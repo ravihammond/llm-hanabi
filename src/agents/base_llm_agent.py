@@ -260,11 +260,14 @@ class BaseLLMAgent(Agent):
                     "possible_ranks": possible_ranks,
                 }
                 # For agents that are not the current agent, include the card identity.
-                if agent != player_idx and other_hands is not None:
+                if (agent == player_idx) == player_idx:
                     # For a 2-agent game, the opponent's hand is always at index 0.
                     card_info["card_identity"] = self._card_to_string(other_hands[0, card_idx])
                 agent_hand.append(card_info)
             hand_info[agent] = agent_hand
+
+        if player_idx != 0:
+            hand_info = [hand_info[1], hand_info[0]]
 
         return hand_info
 
