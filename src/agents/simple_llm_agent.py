@@ -18,9 +18,6 @@ from agents.mappings import (
     ACTION_TO_ID, 
     ID_TO_ACTION,
     ID_TO_COLOUR,
-    ID_TO_RANK,
-    CARD_ID_TO_RANK,
-    CARD_TO_CARD_ID,
 )
 
 class SimpleLLMAgent(BaseLLMAgent):
