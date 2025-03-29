@@ -81,7 +81,6 @@ def run_game(args):
             rng, env_state, obs, reward, dones, legal_moves = _step_env(
                 rng, env_state, env_actions
             )
-            print("obs new size:", obs["agent_0"].shape)
 
             done = dones["__all__"]
             cum_rew += reward["__all__"]
@@ -120,8 +119,8 @@ def parse_args():
     parser.add_argument("--agent0", type=str, default="llm_simple")
     parser.add_argument("--agent1", type=str, default="llm_simple")
     parser.add_argument("--model", type=str, default="None")
-    parser.add_argument("--model0", type=str, default="gpt-3.5-turbo")
-    parser.add_argument("--model1", type=str, default="gpt-3.5-turbo")
+    parser.add_argument("--model0", type=str, default="meta-llama/llama-3.3-70b-instruct:free")
+    parser.add_argument("--model1", type=str, default="meta-llama/llama-3.3-70b-instruct:free")
     parser.add_argument("--self_verif", type=str, default=0)
     parser.add_argument("--verbose", type=int, default=1)
     parser.add_argument("--seed", type=int, default=None)
