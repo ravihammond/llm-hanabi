@@ -24,6 +24,7 @@ class LLMModelWrapper:
         self,
         system_message,
         model="deepseek/deepseek-r1",
+        max_retries=100,
         top_p=0.95,
         frequency_penalty=0,
         presence_penalty=0,
@@ -32,6 +33,7 @@ class LLMModelWrapper:
         **kwargs
     ):
         self._model = model
+        self._max_retries = max_retries
         self._messages = [{"role": "system", "content": system_message}]
         self._model_params = {
             "top_p": top_p,
@@ -60,18 +62,24 @@ class LLMModelWrapper:
             print(f"\n{bcolors.OKBLUE}<{agent_name} Prompt>{bcolors.ENDC}")
             print(user_input)
         self._messages.append({"role": "user", "content": user_input})
-        try:
-            completion = self._chat_completion()
-            assistant_reply = completion.choices[0].message.content
-            self._messages.append({"role": "assistant", "content": assistant_reply})
-            if verbose >= 1:
-                print(f"\n{bcolors.OKBLUE}<{agent_name} Response>{bcolors.ENDC}")
-                print(f"{bcolors.OKGREEN}{assistant_reply}{bcolors.ENDC}")
-            return assistant_reply
-        except OpenAIError as e:
-            if "context_length_exceeded" in str(e):
-                print("Context length exceeded. Here is the conversation context:")
-                pprint(self._messages)
-            print(f"Error: {e}")
-            raise
+
+        attempt = 0
+        while attempt < self._max_retries:
+            try:
+                completion = self._chat_completion()
+                assistant_reply = completion.choices[0].message.content.strip()
+                if len(assistant_reply) >= 5:
+                    self._messages.append({"role": "assistant", "content": assistant_reply})
+                    if verbose >= 1:
+                        print(f"\n{bcolors.OKBLUE}<{agent_name} Response>{bcolors.ENDC}")
+                        print(f"{bcolors.OKGREEN}{assistant_reply}{bcolors.ENDC}")
+                    return assistant_reply
+                else:
+                    attempt += 1
+            except OpenAIError as e:
+                print(f"Error: {e}")
+                raise
+
+        print("Max retries reached. No valid response obtained.")
+        return None
 
