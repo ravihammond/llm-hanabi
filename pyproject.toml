@@ -18,7 +18,6 @@ dependencies = [
   "openai",
   "dotenv",
   "easydict",
-  "fuzzywuzzy",
 ]
 
 [project.optional-dependencies]

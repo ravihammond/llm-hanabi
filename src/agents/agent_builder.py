@@ -1,7 +1,5 @@
 from agents.manual_agent import ManualAgent
-from agents.old_llm_agent import OldLLMAgent
 from agents.simple_llm_agent import SimpleLLMAgent
-from agents.self_verif_llm_agent import SelfVerifLLMAgent
 
 class AgentBuilder():
     def __init__(
@@ -31,20 +29,6 @@ class AgentBuilder():
                 self._model_name,
                 self._verbose,
                 self._self_verification,
-            )
-        elif version == "llm_self_verif":
-            return SelfVerifLLMAgent(
-                self._env,
-                self._player_idx,
-                self._model_name,
-                self._verbose
-            )
-        elif version == "llm_old":
-            return OldLLMAgent(
-                self._env,
-                self._player_idx,
-                self._model_name,
-                self._verbose
             )
         else:
             print("Error: unknown agent version:", version)
