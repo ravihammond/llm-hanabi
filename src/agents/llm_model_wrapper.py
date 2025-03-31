@@ -2,10 +2,10 @@ import os
 import backoff
 from openai import OpenAI, OpenAIError
 from pprint import pprint
-from dotenv import load_dotenv
+from dotenv import load_dotenv, find_dotenv
 
 # Load environment variables from a .env file
-load_dotenv()
+load_dotenv(find_dotenv())
 
 # Color helper class.
 class bcolors:
