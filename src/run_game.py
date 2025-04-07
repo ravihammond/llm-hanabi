@@ -72,7 +72,7 @@ def run_game(args):
             ]
 
             action = actions[curr_player]
-            print(f"Action played: {env.action_encoding[action]}")
+            print(f"\nAction played: {env.action_encoding[action]}")
 
             env_actions = {
                 agent: jnp.array(actions[i]) for i, agent in enumerate(env.agents)

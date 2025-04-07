@@ -1,17 +1,15 @@
-import json
-import jax
 from jax import numpy as jnp
 import numpy as np
+import json
 import chex
-from typing import Dict
 from easydict import EasyDict as edict
-from textwrap import dedent
-from pprint import pprint
+from rapidfuzz import process, fuzz
+import pprint
 
 from agents.agent import Agent
 from agents.llm_model_wrapper import LLMModelWrapper
 from agents.mappings import (
-    ID_TO_CARD,
+    ACTION_TO_ID,
     ID_TO_COLOUR,
     ID_TO_RANK,
     FULL_COLOUR_NAMES
@@ -38,32 +36,136 @@ class BaseLLMAgent(Agent):
         self._chat_agent = self._initialise_chat_agent()
 
     def _initialise_chat_agent(self):
-        return LLMModelWrapper(self._system_message(), model=self._model_name)
+        def validate_response_callback(response: dict) -> tuple:
+            print("validate_response_callback called")
+            value_threshold = 80
+            ambiguous_margin = 1
+
+            # # Fuzzy match the key "action" in the JSON object.
+            # response_keys = response.keys()
+            # best_key, key_score, _ = process.extractOne(
+            #     "action", response_keys, scorer=fuzz.ratio
+            # )
+            # if key_score < key_threshold:
+            #     return (
+            #         False,
+            #         f"No key closely matches 'action'. Best match '{best_key}' "
+            #         f"with score {key_score}.",
+            #     )
+
+            action_value = response["action"]
+            if not isinstance(action_value, str):
+                return False, "The action value is not a string."
+
+            action_value_lower = action_value.lower()
+            value_options = list(ACTION_TO_ID.keys())
+
+            # Fuzzy match the action value against the provided options.
+            results = process.extract(
+                action_value_lower, value_options, scorer=fuzz.ratio
+            )
+            results.sort(key=lambda x: x[1], reverse=True)
+
+            if not results:
+                return False, f"No value closely matches '{action_value}'."
+            elif results[0][1] < value_threshold:
+                best_value, best_score, _ = results[0]
+                return (
+                    False,
+                    f"No value closely matches '{action_value}'. Closest match: "
+                    f"'{best_value}' with score {best_score:.2f}.",
+                )
+
+            best_value, best_score, _ = results[0]
+            # Check for ambiguity between the top two matching values.
+            if len(results) > 1:
+                second_value, second_score, _ = results[1]
+                if best_score - second_score <= ambiguous_margin:
+                    diff = best_score - second_score
+                    return (
+                        False,
+                        f"Ambiguous match: top option '{best_value}' (score "
+                        f"{best_score:.2f}), second '{second_value}' (score "
+                        f"{second_score:.2f}), diff {diff:.2f}.",
+                    )
+            return True, best_value
+
+        json_schema = {"string": "<string>", "reason": "<string>"}
+        formatted_str = pprint.pformat(json_schema, indent=4, width=1)
+
+        if formatted_str.startswith("{") and not formatted_str.startswith("{\n"):
+            formatted_str = "{\n " + formatted_str[1:]
+
+        if formatted_str.endswith("}") and formatted_str[-2] != "\n":
+            formatted_str = formatted_str[:-1] + "\n}"
+
+        content_requirements = {
+            "action": "One of the valid actions that you have chosen to take.",
+            "reason": "Offer a detailed, step-by-step explanation of your reasoning. "
+                      "Include context, examples, or any relevant background "
+                      "information that supports your answer."
+        }
+
+        return LLMModelWrapper(
+            system_message=self._system_message(),
+            json_schema=json_schema,
+            content_requirements=content_requirements,
+            validation_callback=validate_response_callback,
+            model=self._model_name,
+            verbose=self._verbose,
+            agent_name=f"Player {self._player_idx}"
+        )
 
     def _system_message(self):
         return NotImplementedError
 
-    def _step(self, agent, prompt, agent_name) -> str:
-        result = agent.step(prompt, self._verbose, agent_name)
+    def _step(self, agent, prompt) -> str:
+        result = agent.step(prompt, list(ACTION_TO_ID.keys()))
+        print("Result:", result)
+        exit()
         return result
 
-    def _parse_response(self, response_text, key):
-        try:
-            result = json.loads(response_text)
-            return result.get(key, "")
-        except Exception as e:
-            print(f"Error parsing response for key '{key}': {e}")
-            exit()
+    # def _choose_name_instructions(self):
+    #     return dedent(
+    #         "Your response needs to be valid JSON that contains two keys. "
+    #         "The first key is 'action', and the value is one of the valid "
+    #         "actions you have chosen to take. And the second key "
+    #         "is 'reason', and the value is one sentence with the reason why "
+    #         "you have chosen to take that action. Just respond "
+    #         "with the plain text, and don't wrap the JSON with ``` characters."
+    #     )
 
-    def _choose_name_instructions(self):
-        return dedent(
-            "Your response needs to be valid JSON that contains two keys. "
-            "The first key is 'action', and the value is one of the valid "
-            f"ations you have chosen to take. And the second key "
-            "is 'reason', and the value is one sentence with the reason why "
-            f"you have chosen to take that action. Just respond "
-            "with the plain text, and don't wrap the JSON with ``` characters."
-        )
+# class BaseLLMAgent(Agent):
+#     def __init__(self, env, player_idx, model_name, verbose):
+#         Agent.__init__(self, env, player_idx)
+#         self._model_name = model_name
+#         self._verbose = verbose
+#         self._chat_agent = self._initialise_chat_agent()
+#
+#     def _initialise_chat_agent(self):
+#         return LLMModelWrapper(
+#             self._system_message(),
+#             model=self._model_name,
+#             verbose=self._verbose,
+#             agent_name=f"Player {self._player_idx}",
+#         )
+#
+#     def _system_message(self):
+#         return NotImplementedError
+#
+#     def _step(self, agent, prompt) -> str:
+#         result = agent.step(prompt, ACTION_TO_ID.keys())
+#         return result
+#
+#     def _choose_name_instructions(self):
+#         return dedent(
+#             "Your response needs to be valid JSON that contains two keys. "
+#             "The first key is 'action', and the value is one of the valid "
+#             f"ations you have chosen to take. And the second key "
+#             "is 'reason', and the value is one sentence with the reason why "
+#             f"you have chosen to take that action. Just respond "
+#             "with the plain text, and don't wrap the JSON with ``` characters."
+#         )
 
     def _obs_vector_to_obs(self, obs_vector, legal_moves, game_turn, score):
         env = self._env
