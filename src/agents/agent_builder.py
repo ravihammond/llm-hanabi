@@ -1,4 +1,5 @@
 from agents.manual_agent import ManualAgent
+from agents.verbose_llm_agent import VerboseLLMAgent
 from agents.simple_llm_agent import SimpleLLMAgent
 
 class AgentBuilder():
@@ -22,13 +23,20 @@ class AgentBuilder():
                 self._env,
                 self._player_idx,
             )
+        elif version == "llm_verbose":
+            return VerboseLLMAgent(
+                self._env,
+                self._player_idx,
+                self._model_name,
+                self._verbose,
+                self._self_verification,
+            )
         elif version == "llm_simple":
             return SimpleLLMAgent(
                 self._env,
                 self._player_idx,
                 self._model_name,
                 self._verbose,
-                self._self_verification,
             )
         else:
             print("Error: unknown agent version:", version)

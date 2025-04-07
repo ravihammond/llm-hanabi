@@ -18,6 +18,8 @@ dependencies = [
   "openai",
   "dotenv",
   "easydict",
+  "litellm",
+  "rapidfuzz",
 ]
 
 [project.optional-dependencies]
