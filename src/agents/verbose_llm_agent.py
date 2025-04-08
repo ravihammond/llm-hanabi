@@ -6,7 +6,7 @@ from pprint import pprint
 
 from agents.base_llm_agent import BaseLLMAgent
 
-from agents.llm_model_wrapper import LLMModelWrapper
+from util.llm_model_wrapper import LLMModelWrapper
 from agents.prompt_text.self_verif_prompt_text import (
     VERIFICATION_SYSTEM_MESSAGE
 )

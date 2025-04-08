@@ -7,7 +7,7 @@ from rapidfuzz import process, fuzz
 import pprint
 
 from agents.agent import Agent
-from agents.llm_model_wrapper import LLMModelWrapper
+from utils.llm_model_wrapper import LLMModelWrapper
 from agents.mappings import (
     ACTION_TO_ID,
     ID_TO_COLOUR,
@@ -16,16 +16,46 @@ from agents.mappings import (
 )
 
 
-class bcolors:
-    HEADER = '\033[95m'
-    OKBLUE = '\033[94m'
-    OKCYAN = '\033[96m'
-    OKGREEN = '\033[92m'
-    WARNING = '\033[93m'
-    FAIL = '\033[91m'
-    ENDC = '\033[0m'
-    BOLD = '\033[1m'
-    UNDERLINE = '\033[4m'
+    def validate_response_callback(response: dict) -> tuple:
+        value_threshold = 80
+        ambiguous_margin = 1
+
+        action_value = response["action"]
+        if not isinstance(action_value, str):
+            return False, "The action value is not a string."
+
+        action_value_lower = action_value.lower()
+        value_options = list(ACTION_TO_ID.keys())
+
+        # Fuzzy match the action value against the provided options.
+        results = process.extract(
+            action_value_lower, value_options, scorer=fuzz.ratio
+        )
+        results.sort(key=lambda x: x[1], reverse=True)
+
+        if not results:
+            return False, f"No value closely matches '{action_value}'."
+        elif results[0][1] < value_threshold:
+            best_value, best_score, _ = results[0]
+            return (
+                False,
+                f"No value closely matches '{action_value}'. Closest match: "
+                f"'{best_value}' with score {best_score:.2f}.",
+            )
+
+        best_value, best_score, _ = results[0]
+        # Check for ambiguity between the top two matching values.
+        if len(results) > 1:
+            second_value, second_score, _ = results[1]
+            if best_score - second_score <= ambiguous_margin:
+                diff = best_score - second_score
+                return (
+                    False,
+                    f"Ambiguous match: top option '{best_value}' (score "
+                    f"{best_score:.2f}), second '{second_value}' (score "
+                    f"{second_score:.2f}), diff {diff:.2f}.",
+                )
+        return True, best_value
 
 
 class BaseLLMAgent(Agent):
@@ -36,59 +66,6 @@ class BaseLLMAgent(Agent):
         self._chat_agent = self._initialise_chat_agent()
 
     def _initialise_chat_agent(self):
-        def validate_response_callback(response: dict) -> tuple:
-            print("validate_response_callback called")
-            value_threshold = 80
-            ambiguous_margin = 1
-
-            # # Fuzzy match the key "action" in the JSON object.
-            # response_keys = response.keys()
-            # best_key, key_score, _ = process.extractOne(
-            #     "action", response_keys, scorer=fuzz.ratio
-            # )
-            # if key_score < key_threshold:
-            #     return (
-            #         False,
-            #         f"No key closely matches 'action'. Best match '{best_key}' "
-            #         f"with score {key_score}.",
-            #     )
-
-            action_value = response["action"]
-            if not isinstance(action_value, str):
-                return False, "The action value is not a string."
-
-            action_value_lower = action_value.lower()
-            value_options = list(ACTION_TO_ID.keys())
-
-            # Fuzzy match the action value against the provided options.
-            results = process.extract(
-                action_value_lower, value_options, scorer=fuzz.ratio
-            )
-            results.sort(key=lambda x: x[1], reverse=True)
-
-            if not results:
-                return False, f"No value closely matches '{action_value}'."
-            elif results[0][1] < value_threshold:
-                best_value, best_score, _ = results[0]
-                return (
-                    False,
-                    f"No value closely matches '{action_value}'. Closest match: "
-                    f"'{best_value}' with score {best_score:.2f}.",
-                )
-
-            best_value, best_score, _ = results[0]
-            # Check for ambiguity between the top two matching values.
-            if len(results) > 1:
-                second_value, second_score, _ = results[1]
-                if best_score - second_score <= ambiguous_margin:
-                    diff = best_score - second_score
-                    return (
-                        False,
-                        f"Ambiguous match: top option '{best_value}' (score "
-                        f"{best_score:.2f}), second '{second_value}' (score "
-                        f"{second_score:.2f}), diff {diff:.2f}.",
-                    )
-            return True, best_value
 
         json_schema = {"string": "<string>", "reason": "<string>"}
         formatted_str = pprint.pformat(json_schema, indent=4, width=1)
