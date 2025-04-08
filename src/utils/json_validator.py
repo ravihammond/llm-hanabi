@@ -1,7 +1,6 @@
-import argparse
 import json
 import inspect
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, Tuple
 from dateutil.parser import isoparse
 
 
@@ -10,31 +9,6 @@ ValidatorFunc = Callable[[Any], Tuple[bool, Any, str]]
 
 # Schema definition type.
 SchemaDefinition = Dict[str, Any]
-
-def _validate_timestamp(value: Any) -> Tuple[bool, Any, str]:
-    """Validate that value is a valid ISO 8601 timestamp.
-    Args:
-        value (Any): The value to validate.
-    Returns:
-        Tuple[bool, Any, str]: (True, value, "") if valid, otherwise (False, value, error message).
-    """
-    try:
-        isoparse(value)
-        return True, value, ""
-    except Exception:
-        return False, value, "Invalid ISO 8601 formatted timestamp."
-
-def _validate_answer(value: Any) -> Tuple[bool, Any, str]:
-    """Custom validator for the 'answer' key.
-    Args:
-        value (Any): The value to validate.
-    Returns:
-        Tuple[bool, Any, str]: (True, value, "") if valid; otherwise (False, value, error message).
-    """
-    valid_answers = ["42", "forty-two", "the answer"]
-    if isinstance(value, str) and value in valid_answers:
-        return True, value, ""
-    return False, value, "Invalid answer. Must be one of: " + ", ".join(valid_answers)
 
 class JsonValidator:
     """A flexible JSON validator for LLM responses.
@@ -186,7 +160,10 @@ class JsonValidator:
             return
         if isinstance(schema, type):
             if not isinstance(data, schema):
-                raise ValueError(f"At {path}, expected type {schema.__name__} but got {type(data).__name__}")
+                raise ValueError(
+                    f"At {path}, expected type {schema.__name__} but got "
+                    "{type(data).__name__}"
+                )
             return
         if isinstance(schema, str):
             if not isinstance(data, str):
