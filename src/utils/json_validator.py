@@ -1,12 +1,9 @@
 import json
 import inspect
-from typing import Any, Callable, Dict, Tuple
-from dateutil.parser import isoparse
+from typing import Any, Dict, Optional, Tuple
+from rapidfuzz import process, fuzz
 
-# Type alias for custom validator function.
-ValidatorFunc = Callable[[Any], Tuple[bool, Any, str]]
-
-# Schema definition type.
+# Schema definition type
 SchemaDefinition = Dict[str, Any]
 
 
@@ -17,7 +14,7 @@ class JsonValidator:
         schema (Dict[str, SchemaDefinition]): The expected JSON schema.
     """
 
-    def __init__(self, schema: Dict[str, SchemaDefinition]):
+    def __init__(self, schema: Dict[str, SchemaDefinition]) -> None:
         """Initializes a JsonValidator instance.
 
         Validates the given schema's format before saving it.
@@ -29,17 +26,18 @@ class JsonValidator:
         Raises:
             ValueError: If the schema is not correctly formatted.
         """
-        self._validate_schema_format(schema)
+        self._validate_schema(schema)
         self.schema = schema
 
-    def _validate_schema_format(
+    def _validate_schema(
         self, schema: Dict[str, SchemaDefinition], path: str = ""
     ) -> None:
         """Recursively validates that the schema has a correct format.
 
-        This function ensures that each schema definition is a dictionary with
-        a valid 'type' key, that any optional 'content_description' is a string,
-        and that any provided validator is callable and has the proper signature.
+        Ensures that each schema definition is a dict with a valid 'type'
+        key, and that optional keys like 'content_instruction' are of the correct
+        type. Also validates that any custom validator is callable and has the
+        correct signature.
 
         Args:
             schema: The schema (or sub-schema) to validate.
@@ -72,12 +70,11 @@ class JsonValidator:
             if isinstance(type_info, list):
                 if len(type_info) != 1:
                     raise ValueError(
-                        f"List schema for key '{current_path}' must have exactly one element."
+                        f"List schema for key '{current_path}' must have exactly "
+                        "one element."
                     )
                 if isinstance(type_info[0], dict):
-                    self._validate_schema_format(
-                        type_info[0], path=current_path + "[*]"
-                    )
+                    self._validate_schema(type_info[0], path=current_path + "[*]")
             if "validator" in definition:
                 validator_func = definition["validator"]
                 if not callable(validator_func):
@@ -87,27 +84,28 @@ class JsonValidator:
                 sig = inspect.signature(validator_func)
                 if len(sig.parameters) != 1:
                     raise ValueError(
-                        f"Validator for key '{current_path}' must accept exactly one argument."
+                        f"Validator for key '{current_path}' must accept exactly one "
+                        "argument."
                     )
                 exp_return = Tuple[bool, Any, str]
                 if sig.return_annotation is inspect.Signature.empty:
                     raise ValueError(
                         f"Validator for key '{current_path}' must have a return type "
-                        f"annotation of Tuple[bool, Any, str]."
+                        "annotation of Tuple[bool, Any, str]."
                     )
                 if sig.return_annotation != exp_return:
                     raise ValueError(
-                        f"Validator for key '{current_path}' must have a return type of "
-                        f"Tuple[bool, Any, str]."
+                        f"Validator for key '{current_path}' must have a return type "
+                        "of Tuple[bool, Any, str]."
                     )
-            if "content_description" in definition and not isinstance(
-                definition["content_description"], str
+            if "content_instruction" in definition and not isinstance(
+                definition["content_instruction"], str
             ):
                 raise ValueError(
                     f"Content description for key '{current_path}' must be a string."
                 )
             if isinstance(type_info, dict):
-                self._validate_schema_format(type_info, path=current_path)
+                self._validate_schema(type_info, path=current_path)
 
     def get_schema_string(self, pretty: bool = False) -> str:
         """Returns a JSON string representing the schema.
@@ -122,81 +120,101 @@ class JsonValidator:
         Returns:
             A JSON string representing the schema.
         """
-        def build_schema(schema: Dict[str, SchemaDefinition]) -> Dict[str, Any]:
-            result = {}
-            for key, definition in schema.items():
-                type_info = definition.get("type")
-                if isinstance(type_info, dict):
-                    result[key] = build_schema(type_info)
-                elif isinstance(type_info, list):
-                    elem = type_info[0]
-                    if isinstance(elem, dict):
-                        child = build_schema(elem)
-                    elif isinstance(elem, type):
-                        child = f"<{elem.__name__}>"
-                    elif isinstance(elem, str):
-                        child = f"<{elem}>"
-                    else:
-                        child = f"<{str(elem)}>"
-                    result[key] = {"type": "<list>", "child": child}
-                else:
-                    if isinstance(type_info, type):
-                        result[key] = f"<{type_info.__name__}>"
-                    elif isinstance(type_info, str):
-                        result[key] = f"<{type_info}>"
-                    else:
-                        result[key] = f"<{str(type_info)}>"
-            return result
-
-        schema_repr = build_schema(self.schema)
+        schema_repr = self._build_schema(self.schema)
         if pretty:
             return json.dumps(schema_repr, indent=2)
         return json.dumps(schema_repr, separators=(",", ":"))
 
+    def _build_schema(
+        self, schema: Dict[str, SchemaDefinition]
+    ) -> Dict[str, Any]:
+        """Builds a dictionary representation of the schema.
+
+        Args:
+            schema: The JSON schema dictionary.
+
+        Returns:
+            A dictionary where each key is mapped to a string or nested dict
+            representing the expected type.
+        """
+        result = {}
+        for key, definition in schema.items():
+            type_info = definition.get("type")
+            if isinstance(type_info, dict):
+                result[key] = self._build_schema(type_info)
+            elif isinstance(type_info, list):
+                elem = type_info[0]
+                if isinstance(elem, dict):
+                    child = self._build_schema(elem)
+                elif isinstance(elem, type):
+                    child = f"<{elem.__name__}>"
+                elif isinstance(elem, str):
+                    child = f"<{elem}>"
+                else:
+                    child = f"<{str(elem)}>"
+                result[key] = {"type": "<list>", "child": child}
+            else:
+                if isinstance(type_info, type):
+                    result[key] = f"<{type_info.__name__}>"
+                elif isinstance(type_info, str):
+                    result[key] = f"<{type_info}>"
+                else:
+                    result[key] = f"<{str(type_info)}>"
+        return result
+
     def get_content_requirements(self) -> Dict[str, Any]:
         """Recursively builds a dictionary of content requirements.
 
-        For each key with a 'content_description', the expected type is added.
+        For each key with a 'content_instruction', the expected type is added.
 
         Returns:
             A dictionary mapping keys to their content description and type.
         """
-        def traverse(schema: Dict[str, SchemaDefinition]) -> Dict[str, Any]:
-            result = {}
-            for key, definition in schema.items():
-                type_info = definition.get("type")
-                if "content_description" in definition and definition[
-                    "content_description"
-                ]:
-                    if isinstance(type_info, type):
-                        type_str = f"<{type_info.__name__}>"
-                    elif isinstance(type_info, str):
-                        type_str = f"<{type_info}>"
-                    elif isinstance(type_info, list):
-                        type_str = "<list>"
-                    else:
-                        type_str = f"<{str(type_info)}>"
-                    result[key] = {
-                        "content_description": definition["content_description"],
-                        "value": type_str,
-                    }
-                if isinstance(type_info, dict):
-                    nested = traverse(type_info)
-                    if nested:
-                        result[key] = nested
-                if isinstance(type_info, list):
-                    if len(type_info) == 1 and isinstance(type_info[0], dict):
-                        nested = traverse(type_info[0])
-                        result[key] = nested
-            return result
+        return self._traverse_content_requirements(self.schema)
 
-        return traverse(self.schema)
+    def _traverse_content_requirements(
+        self, schema: Dict[str, SchemaDefinition]
+    ) -> Dict[str, Any]:
+        """Helper to recursively traverse the schema and extract content requirements.
+
+        Args:
+            schema: The JSON schema dictionary.
+
+        Returns:
+            A dictionary of content requirements.
+        """
+        result = {}
+        for key, definition in schema.items():
+            type_info = definition.get("type")
+            if "content_instruction" in definition and definition["content_instruction"]:
+                if isinstance(type_info, type):
+                    type_str = f"<{type_info.__name__}>"
+                elif isinstance(type_info, str):
+                    type_str = f"<{type_info}>"
+                elif isinstance(type_info, list):
+                    type_str = "<list>"
+                else:
+                    type_str = f"<{str(type_info)}>"
+                result[key] = {
+                    "content_instruction": definition["content_instruction"],
+                    "value": type_str,
+                }
+            if isinstance(type_info, dict):
+                nested = self._traverse_content_requirements(type_info)
+                if nested:
+                    result[key] = nested
+            if isinstance(type_info, list) and len(type_info) == 1:
+                if isinstance(type_info[0], dict):
+                    nested = self._traverse_content_requirements(type_info[0])
+                    result[key] = nested
+        return result
 
     def get_content_requirements_string(self) -> str:
         """Returns a formatted string of the content requirements.
 
         Returns:
-            A string with bullet points listing each key and its content description.
+            A string with bullet points listing each key and its content
+            description.
         """
         cr_dict = self.get_content_requirements()
 
@@ -204,14 +222,14 @@ class JsonValidator:
             lines = []
             indent_str = "  " * indent
             for key, value in d.items():
-                if isinstance(value, dict) and "content_description" in value:
-                    line = f'{indent_str}- "{key}": {value["content_description"]}'
+                if isinstance(value, dict) and "content_instruction" in value:
+                    line = f'{indent_str}- "{key}": {value["content_instruction"]}'
                     lines.append(line)
                 elif isinstance(value, dict):
                     line = f'{indent_str}- "{key}":'
                     lines.append(line)
-                    nested_str = format_requirements(value, indent=indent + 1)
-                    lines.append(nested_str)
+                    nested = format_requirements(value, indent=indent + 1)
+                    lines.append(nested)
                 else:
                     line = f'{indent_str}- "{key}": {value}'
                     lines.append(line)
@@ -219,79 +237,7 @@ class JsonValidator:
 
         return format_requirements(cr_dict)
 
-    def _validate_schema(
-        self, data: Any, schema: Any, path: str = ""
-    ) -> None:
-        """Recursively validates the given data against the schema.
-
-        For container schemas (dict or list), this method recurses into elements.
-        For base cases (Python types or string descriptions), it performs a type check.
-        If a custom validator is provided, it is run before further recursion.
-
-        Args:
-            data: The JSON data (or subcomponent) to validate.
-            schema: The schema (or sub-schema) to validate against.
-            path: The current path for error messages.
-
-        Raises:
-            ValueError: If data does not conform to the schema.
-        """
-        # Process definition dict with a "type" key.
-        if isinstance(schema, dict) and "type" in schema:
-            if "validator" in schema and callable(schema["validator"]):
-                success, new_value, err_msg = schema["validator"](data)
-                if not success:
-                    raise ValueError(
-                        f"Custom validation failed at {path}: {err_msg}"
-                    )
-                data = new_value
-            expected = schema["type"]
-            self._validate_schema(data, expected, path)
-            return
-        # When schema is a dict (i.e., mapping keys to sub-schemas).
-        if isinstance(schema, dict):
-            if not isinstance(data, dict):
-                raise ValueError(
-                    f"At {path}, expected object/dict but got {type(data).__name__}"
-                )
-            for key, sub_schema in schema.items():
-                current_path = f"{path}.{key}" if path else key
-                if key not in data:
-                    raise ValueError(f"Missing key '{current_path}'.")
-                self._validate_schema(data[key], sub_schema, current_path)
-            return
-        # When schema is a list.
-        if isinstance(schema, list):
-            if not isinstance(data, list):
-                raise ValueError(
-                    f"At {path}, expected list but got {type(data).__name__}"
-                )
-            if len(schema) != 1:
-                raise ValueError(
-                    f"List schema at {path} must have exactly one element."
-                )
-            element_schema = schema[0]
-            for idx, elem in enumerate(data):
-                self._validate_schema(elem, element_schema, f"{path}[{idx}]")
-            return
-        # Base case: schema is a simple Python type.
-        if isinstance(schema, type):
-            if not isinstance(data, schema):
-                raise ValueError(
-                    f"At {path}, expected type {schema.__name__} but got "
-                    f"{type(data).__name__}"
-                )
-            return
-        # Base case: schema is a string description (expecting a str).
-        if isinstance(schema, str):
-            if not isinstance(data, str):
-                raise ValueError(
-                    f"At {path}, expected string but got {type(data).__name__}"
-                )
-            return
-        raise ValueError(f"At {path}, unknown schema specification: {schema}")
-
-    def validate(self, json_response: str) -> Tuple[bool, Any, str]:
+    def validate(self, json_response: str) -> Any:
         """Validates a JSON response against the stored schema.
 
         Decodes the JSON string and recursively verifies that all keys exist and
@@ -305,13 +251,240 @@ class JsonValidator:
             A tuple (success, data, error_message) where 'success' is True if the
             JSON data is valid; otherwise, False.
         """
-        try:
-            data = json.loads(json_response)
-        except json.JSONDecodeError as e:
-            return False, None, f"Invalid JSON: {e}"
-        try:
-            self._validate_schema(data, self.schema)
-        except ValueError as e:
-            return False, data, f"Validation error: {e}"
-        return True, data, ""
+        cleaned_response = self._extract_json_content(json_response)
+        data = json.loads(cleaned_response)
+        self._validate_data(data, self.schema)
+        return data
+
+    def _extract_json_content(self, input_string: str) -> str:
+        """Extracts the first JSON object found in the input string.
+
+        Args:
+            input_string: The string containing JSON.
+
+        Returns:
+            The extracted JSON substring if found; otherwise, raises ValueError.
+        """
+        start = input_string.find("{")
+        if start == -1:
+            raise ValueError(
+                "Invalid JSON string: could not find '{' in json string."
+            )
+
+        count = 0
+        for i in range(start, len(input_string)):
+            if input_string[i] == "{":
+                count += 1
+            elif input_string[i] == "}":
+                count -= 1
+                if count == 0:
+                    return input_string[start : i + 1]
+
+        raise ValueError(
+            "Invalid JSON string: could not find closing '}' in json string."
+        )
+
+    def _validate_data(
+        self,
+        data: Any,
+        schema: Any,
+        path: str = "",
+        parent: Optional[Any] = None,
+        key_in_parent: Optional[Any] = None,
+    ) -> None:
+        """Recursively validates the given data against the schema.
+
+        This function dispatches validation based on the type of the schema.
+        For primitive types or string descriptions, it validates directly. For
+        dictionaries and lists, specialized helper methods are used.
+
+        If a custom validator exists in the schema, it is applied and, upon a
+        successful return, further recursion into that subtree is halted.
+
+        Args:
+            data: The JSON data (or subcomponent) to validate.
+            schema: The schema (or sub-schema) to validate against.
+            path: The current path for error messages.
+            parent: The parent container holding the data.
+            key_in_parent: The key or index in the parent corresponding to data.
+
+        Raises:
+            ValueError: If data does not conform to the schema.
+        """
+        if isinstance(schema, type) or isinstance(schema, str):
+            self._validate_primitive(data, schema, path)
+            return
+
+        if isinstance(schema, dict):
+            # If a custom validator exists, apply it and do not recurse further.
+            if "type" in schema and "validator" in schema and callable(schema["validator"]):
+                self._apply_custom_validator(data, schema, path, parent, key_in_parent)
+                return
+            # Otherwise, if a "type" key exists, delegate validation using it.
+            if "type" in schema:
+                expected = schema["type"]
+                self._validate_data(data, expected, path, parent, key_in_parent)
+                return
+            # If no "type" key exists, validate as a dict.
+            self._validate_dict(data, schema, path)
+            return
+
+        if isinstance(schema, list):
+            self._validate_list(data, schema, path, parent, key_in_parent)
+            return
+
+        raise ValueError(f"At {path}, unknown schema specification: {schema}")
+
+    def _validate_primitive(self, data: Any, expected: Any, path: str) -> None:
+        """Validates that the primitive data matches the expected type.
+
+        Args:
+            data: The data to validate.
+            expected: The expected primitive type or string identifier.
+            path: The current path for error messages.
+
+        Raises:
+            ValueError: If data does not match the expected type.
+        """
+        if isinstance(expected, type):
+            if not isinstance(data, expected):
+                raise ValueError(
+                    f"At {path}, expected type {expected.__name__} but got "
+                    f"{type(data).__name__}"
+                )
+        elif isinstance(expected, str):
+            if not isinstance(data, str):
+                raise ValueError(
+                    f"At {path}, expected string but got {type(data).__name__}"
+                )
+
+    def _apply_custom_validator(
+        self,
+        data: Any,
+        schema: Dict[str, Any],
+        path: str,
+        parent: Optional[Any],
+        key_in_parent: Optional[Any],
+    ) -> Any:
+        """Applies a custom validator from the schema if available.
+
+        If the validator returns new data, the parent's container is updated.
+        Further recursion is halted assuming the custom validator has assured
+        the correctness of this subtree.
+
+        Args:
+            data: The data to validate.
+            schema: The schema containing the custom validator.
+            path: The current path for error messages.
+            parent: The parent container holding the data.
+            key_in_parent: The key or index in the parent corresponding to data.
+
+        Returns:
+            The new data returned by the custom validator, or the original data.
+
+        Raises:
+            ValueError: If the custom validator fails.
+        """
+        success, new_data, err_msg = schema["validator"](data)
+        if not success:
+            raise ValueError(f"Custom validation failed at {path}: {err_msg}")
+        if parent is not None and key_in_parent is not None:
+            parent[key_in_parent] = new_data
+        else:
+            if isinstance(data, dict) and isinstance(new_data, dict):
+                data.clear()
+                data.update(new_data)
+            else:
+                data = new_data
+        return new_data
+
+    def _validate_dict(self, data: Any, schema: Dict[str, Any], path: str) -> None:
+        """Recursively validates that a dictionary data matches the schema.
+
+        Args:
+            data: The dictionary to validate.
+            schema: The schema dict mapping keys to sub-schemas.
+            path: The current path for error messages.
+
+        Raises:
+            ValueError: If data is not a dict or validation fails.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"At {path}, expected object/dict but got {type(data).__name__}"
+            )
+        self._correct_keys(data, schema, path)
+        for key, sub_schema in schema.items():
+            current_path = f"{path}.{key}" if path else key
+            if key not in data:
+                raise ValueError(f"Missing key '{current_path}'.")
+            self._validate_data(data[key], sub_schema, current_path, data, key)
+
+    def _validate_list(
+        self, data: Any, schema: list, path: str, parent: Optional[Any], key_in_parent: Optional[Any]
+    ) -> None:
+        """Recursively validates that a list's elements match the schema.
+
+        Args:
+            data: The list to validate.
+            schema: A list with exactly one element defining the expected schema.
+            path: The current path for error messages.
+            parent: The parent container holding data.
+            key_in_parent: The key/index in the parent corresponding to data.
+
+        Raises:
+            ValueError: If data is not a list or validation fails.
+        """
+        if not isinstance(data, list):
+            raise ValueError(
+                f"At {path}, expected list but got {type(data).__name__}"
+            )
+        if len(schema) != 1:
+            raise ValueError(
+                f"List schema at {path} must have exactly one element."
+            )
+        element_schema = schema[0]
+        for idx, elem in enumerate(data):
+            self._validate_data(elem, element_schema, f"{path}[{idx}]", data, idx)
+
+    def _correct_keys(
+        self,
+        data: Dict[str, Any],
+        schema: Dict[str, Any],
+        path: str = "",
+        key_match_threshold: int = 80,
+    ) -> None:
+        """Corrects misspelled keys in a dictionary using fuzzy matching.
+
+        For each expected key in the schema, if the key is missing from data,
+        the best-matching key is found. If the match meets the threshold, the key
+        in data is renamed to the expected key.
+
+        Args:
+            data: The dictionary from the JSON response.
+            schema: The expected schema dict containing correct keys.
+            path: The current JSON path for error messages.
+            key_match_threshold: The minimum score required to accept a match.
+
+        Raises:
+            ValueError: If no sufficiently close match is found.
+        """
+        for expected_key in schema.keys():
+            if expected_key not in data:
+                best_match = process.extractOne(
+                    expected_key, list(data.keys()), scorer=fuzz.ratio
+                )
+                if best_match is None:
+                    raise ValueError(
+                        f"No key found in response for expected key "
+                        f"'{path + expected_key}'."
+                    )
+                best_key, best_score, _ = best_match
+                if best_score < key_match_threshold:
+                    raise ValueError(
+                        f"No key closely matches expected key '{path + expected_key}'. "
+                        f"Best match '{best_key}' with score {best_score}."
+                    )
+                data[expected_key] = data.pop(best_key)
+
 
