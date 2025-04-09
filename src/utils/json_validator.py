@@ -35,9 +35,9 @@ class JsonValidator:
         """Recursively validates that the schema has a correct format.
 
         Ensures that each schema definition is a dict with a valid 'type'
-        key, and that optional keys like 'content_instruction' are of the correct
-        type. Also validates that any custom validator is callable and has the
-        correct signature.
+        key, and that optional keys like 'content_instruction', 'validator_callback'
+        and 'validate' are of the correct type. Also validates that any custom 
+        validator_callback is callable and has the correct signature.
 
         Args:
             schema: The schema (or sub-schema) to validate.
@@ -51,6 +51,11 @@ class JsonValidator:
             if not isinstance(definition, dict):
                 raise ValueError(
                     f"Schema definition for key '{current_path}' must be a dict."
+                )
+            # Check if "validate" is provided and ensure it's a boolean
+            if "validate" in definition and not isinstance(definition["validate"], bool):
+                raise ValueError(
+                    f"Validate key for '{current_path}' must be a bool."
                 )
             if "type" not in definition:
                 raise ValueError(
@@ -75,27 +80,27 @@ class JsonValidator:
                     )
                 if isinstance(type_info[0], dict):
                     self._validate_schema(type_info[0], path=current_path + "[*]")
-            if "validator" in definition:
-                validator_func = definition["validator"]
+            if "validator_callback" in definition:
+                validator_func = definition["validator_callback"]
                 if not callable(validator_func):
                     raise ValueError(
-                        f"Validator for key '{current_path}' must be callable."
+                        f"Validator_callback for key '{current_path}' must be callable."
                     )
                 sig = inspect.signature(validator_func)
                 if len(sig.parameters) != 1:
                     raise ValueError(
-                        f"Validator for key '{current_path}' must accept exactly one "
+                        f"Validator_callback for key '{current_path}' must accept exactly one "
                         "argument."
                     )
                 exp_return = Tuple[bool, Any, str]
                 if sig.return_annotation is inspect.Signature.empty:
                     raise ValueError(
-                        f"Validator for key '{current_path}' must have a return type "
+                        f"Validator_callback for key '{current_path}' must have a return type "
                         "annotation of Tuple[bool, Any, str]."
                     )
                 if sig.return_annotation != exp_return:
                     raise ValueError(
-                        f"Validator for key '{current_path}' must have a return type "
+                        f"Validator_callback for key '{current_path}' must have a return type "
                         "of Tuple[bool, Any, str]."
                     )
             if "content_instruction" in definition and not isinstance(
@@ -241,7 +246,7 @@ class JsonValidator:
         """Validates a JSON response against the stored schema.
 
         Decodes the JSON string and recursively verifies that all keys exist and
-        that their values match the expected types or pass custom validators.
+        that their values match the expected types or pass custom validator_callbacks.
         Extra keys not defined in the schema are ignored.
 
         Args:
@@ -298,7 +303,7 @@ class JsonValidator:
         For primitive types or string descriptions, it validates directly. For
         dictionaries and lists, specialized helper methods are used.
 
-        If a custom validator exists in the schema, it is applied and, upon a
+        If a custom validator_callback exists in the schema, it is applied and, upon a
         successful return, further recursion into that subtree is halted.
 
         Args:
@@ -311,14 +316,17 @@ class JsonValidator:
         Raises:
             ValueError: If data does not conform to the schema.
         """
+        if isinstance(schema, dict) and schema.get("validate") is False:
+            return
+
         if isinstance(schema, type) or isinstance(schema, str):
             self._validate_primitive(data, schema, path)
             return
 
         if isinstance(schema, dict):
-            # If a custom validator exists, apply it and do not recurse further.
-            if "type" in schema and "validator" in schema and callable(schema["validator"]):
-                self._apply_custom_validator(data, schema, path, parent, key_in_parent)
+            # If a custom validator_callback exists, apply it and do not recurse further.
+            if "type" in schema and "validator_callback" in schema and callable(schema["validator_callback"]):
+                self._apply_custom_validator_callback(data, schema, path, parent, key_in_parent)
                 return
             # Otherwise, if a "type" key exists, delegate validation using it.
             if "type" in schema:
@@ -358,7 +366,7 @@ class JsonValidator:
                     f"At {path}, expected string but got {type(data).__name__}"
                 )
 
-    def _apply_custom_validator(
+    def _apply_custom_validator_callback(
         self,
         data: Any,
         schema: Dict[str, Any],
@@ -366,26 +374,26 @@ class JsonValidator:
         parent: Optional[Any],
         key_in_parent: Optional[Any],
     ) -> Any:
-        """Applies a custom validator from the schema if available.
+        """Applies a custom validator_callback from the schema if available.
 
-        If the validator returns new data, the parent's container is updated.
-        Further recursion is halted assuming the custom validator has assured
+        If the validator_callback returns new data, the parent's container is updated.
+        Further recursion is halted assuming the custom validator_callback has assured
         the correctness of this subtree.
 
         Args:
             data: The data to validate.
-            schema: The schema containing the custom validator.
+            schema: The schema containing the custom validator_callback.
             path: The current path for error messages.
             parent: The parent container holding the data.
             key_in_parent: The key or index in the parent corresponding to data.
 
         Returns:
-            The new data returned by the custom validator, or the original data.
+            The new data returned by the custom validator_callback, or the original data.
 
         Raises:
-            ValueError: If the custom validator fails.
+            ValueError: If the custom validator_callback fails.
         """
-        success, new_data, err_msg = schema["validator"](data)
+        success, new_data, err_msg = schema["validator_callback"](data)
         if not success:
             raise ValueError(f"Custom validation failed at {path}: {err_msg}")
         if parent is not None and key_in_parent is not None:
@@ -486,5 +494,4 @@ class JsonValidator:
                         f"Best match '{best_key}' with score {best_score}."
                     )
                 data[expected_key] = data.pop(best_key)
-
 

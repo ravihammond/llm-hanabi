@@ -24,7 +24,7 @@ class BaseLLMAgent(Agent):
         self._chat_agent = self._initialise_chat_agent()
 
     def _initialise_chat_agent(self):
-        def answer_validator(response: Any) -> Tuple[bool, Any, str]:
+        def answer_validator_callback(response: Any) -> Tuple[bool, Any, str]:
             value_threshold = 80
             ambiguous_margin = 1
 
@@ -92,7 +92,7 @@ class BaseLLMAgent(Agent):
                     "listed above. Say the action exactly as they're written in the "
                     "Valid Actions list."
                 ),
-                "validator": answer_validator,
+                "validator_callback": answer_validator_callback,
             },
             "rationale": {
                 "type": str,

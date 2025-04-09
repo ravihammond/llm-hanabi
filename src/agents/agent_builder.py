@@ -1,6 +1,7 @@
 from agents.manual_agent import ManualAgent
 from agents.verbose_llm_agent import VerboseLLMAgent
 from agents.simple_llm_agent import SimpleLLMAgent
+from agents.stub_agents import Play0Agent
 
 class AgentBuilder():
     def __init__(
@@ -37,6 +38,11 @@ class AgentBuilder():
                 self._player_idx,
                 self._model_name,
                 self._verbose,
+            )
+        elif version == "play_0":
+            return Play0Agent(
+                self._env,
+                self._player_idx,
             )
         else:
             print("Error: unknown agent version:", version)

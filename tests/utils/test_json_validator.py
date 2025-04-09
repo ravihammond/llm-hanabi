@@ -50,7 +50,7 @@ def validate_answer(value: Any) -> Tuple[bool, Any, str]:
     )
 
 
-# Additional dummy validator to test _apply_custom_validator parent's update
+# Additional dummy validator to test _apply_custom_validator_callback parent's update
 def dummy_transform_validator(value: Any) -> Tuple[bool, Any, str]:
     """A dummy validator that transforms the input to its string upper-case form."""
     if isinstance(value, str):
@@ -82,7 +82,7 @@ sample_schema = {
             "Provide a short, concise response directly addressing the question. "
             "It should be a clear one- or two-sentence summary."
         ),
-        "validator": validate_answer,
+        "validator_callback": validate_answer,
     },
     "explanation": {
         "type": str,
@@ -101,7 +101,7 @@ sample_schema = {
                     "formatted as an ISO 8601 string (e.g., "
                     "\"2025-04-07T12:34:56Z\")."
                 ),
-                "validator": validate_timestamp,
+                "validator_callback": validate_timestamp,
             }
         },
     },
@@ -192,7 +192,7 @@ def test_constructor_validator_not_callable():
         "test": {
             "type": str,
             "content_instruction": "Validator not callable.",
-            "validator": 42,
+            "validator_callback": 42,
         }
     }
     with pytest.raises(ValueError) as excinfo:
@@ -205,7 +205,7 @@ def test_constructor_validator_wrong_parameter_count():
         "test": {
             "type": str,
             "content_instruction": "Validator with wrong parameter count.",
-            "validator": lambda a, b: (True, a, ""),
+            "validator_callback": lambda a, b: (True, a, ""),
         }
     }
     with pytest.raises(ValueError) as excinfo:
@@ -220,7 +220,7 @@ def test_constructor_validator_missing_return_annotation():
         "test": {
             "type": str,
             "content_instruction": "Validator with no return annotation.",
-            "validator": invalid_validator,
+            "validator_callback": invalid_validator,
         }
     }
     with pytest.raises(ValueError) as excinfo:
@@ -235,7 +235,7 @@ def test_constructor_validator_wrong_return_annotation():
         "test": {
             "type": str,
             "content_instruction": "Validator with wrong return annotation.",
-            "validator": wrong_return_validator,
+            "validator_callback": wrong_return_validator,
         }
     }
     with pytest.raises(ValueError) as excinfo:
@@ -248,6 +248,13 @@ def test_constructor_content_instruction_not_string():
     with pytest.raises(ValueError) as excinfo:
         JsonValidator(schema)
     assert "must be a string" in str(excinfo.value)
+
+
+def test_constructor_validate_key_wrong_type():
+    schema = {"test": {"type": int, "content_instruction": "Test", "validate": "no"}}
+    with pytest.raises(ValueError) as excinfo:
+        JsonValidator(schema)
+    assert "Validate key for 'test' must be a bool" in str(excinfo.value)
 
 
 # -----------------------------------------------------------------------------
@@ -326,7 +333,7 @@ def test_validate_data_custom_validator_success(validator):
     try:
         validator._validate_data(
             "forty-two",
-            {"type": str, "validator": validate_answer},
+            {"type": str, "validator_callback": validate_answer},
             "answer",
         )
     except Exception as e:
@@ -336,7 +343,7 @@ def test_validate_data_custom_validator_success(validator):
 def test_validate_data_custom_validator_failure(validator):
     with pytest.raises(ValueError) as excinfo:
         validator._validate_data(
-            "invalid", {"type": str, "validator": validate_answer}, "answer"
+            "invalid", {"type": str, "validator_callback": validate_answer}, "answer"
         )
     assert "Invalid answer" in str(excinfo.value)
 
@@ -355,6 +362,7 @@ def test_validate_valid_json(validator):
     assert data_out["flag"] == base_valid["flag"]
     assert data_out["items"] == base_valid["items"]
     assert data_out["details"] == base_valid["details"]
+
 
 def test_validate_invalid_json(validator):
     json_str = (
@@ -489,18 +497,18 @@ def test_extract_json_content_nested(validator):
 
 
 # -----------------------------------------------------------------------------
-# Tests for _apply_custom_validator()
+# Tests for _apply_custom_validator_callback()
 # -----------------------------------------------------------------------------
 def test_apply_custom_validator_updates_parent(validator):
     # Test that when a custom validator returns a new value,
     # and a parent container is provided, the parent is updated.
     test_schema = {
         "type": str,
-        "validator": dummy_transform_validator,
+        "validator_callback": dummy_transform_validator,
     }
     parent = {"key": "original"}
-    # Call _apply_custom_validator on parent["key"].
-    new_value = validator._apply_custom_validator(
+    # Call _apply_custom_validator_callback on parent["key"].
+    new_value = validator._apply_custom_validator_callback(
         parent["key"],
         test_schema,
         "key",
@@ -513,14 +521,14 @@ def test_apply_custom_validator_updates_parent(validator):
 
 
 def test_apply_custom_validator_without_parent(validator):
-    # Test _apply_custom_validator when no parent is provided.
+    # Test _apply_custom_validator_callback when no parent is provided.
     test_schema = {
         "type": str,
-        "validator": dummy_transform_validator,
+        "validator_callback": dummy_transform_validator,
     }
     data = "test"
     # No parent provided; expect the function to return the transformed value.
-    new_value = validator._apply_custom_validator(
+    new_value = validator._apply_custom_validator_callback(
         data, test_schema, "dummy", None, None
     )
     assert new_value == "TEST"
@@ -529,10 +537,10 @@ def test_apply_custom_validator_without_parent(validator):
 def test_apply_custom_validator_failure(validator):
     test_schema = {
         "type": str,
-        "validator": validate_answer,  # This one rejects values not in allowed list.
+        "validator_callback": validate_answer,  # This one rejects values not in allowed list.
     }
     with pytest.raises(ValueError) as excinfo:
-        validator._apply_custom_validator("not allowed", test_schema, "key", None, None)
+        validator._apply_custom_validator_callback("not allowed", test_schema, "key", None, None)
     assert "Invalid answer" in str(excinfo.value)
 
 
@@ -561,4 +569,56 @@ def test_correct_keys_failure(validator):
     with pytest.raises(ValueError) as excinfo:
         validator._correct_keys(data, schema, "test")
     assert "No key closely matches expected key" in str(excinfo.value)
+
+
+# -----------------------------------------------------------------------------
+# Tests for the "validate" flag functionality
+# -----------------------------------------------------------------------------
+def test_skip_validation_for_key(validator):
+    # Create a schema that skips validation for a key.
+    schema = {"skip": {"type": int, "content_instruction": "Skip validation.", "validate": False}}
+    v = JsonValidator(schema)
+    # Pass a value that is the wrong type (string instead of int)
+    json_str = json.dumps({"skip": "not an int"})
+    # Since validate is False, no error should be raised and value remains unvalidated.
+    data_out = v.validate(json_str)
+    assert data_out["skip"] == "not an int"
+
+
+def test_skip_validation_in_nested_schema():
+    # Create a schema with a nested key that should skip validation.
+    schema = {
+        "outer": {
+            "type": {
+                "inner": {"type": int, "content_instruction": "Inner number.", "validate": False}
+            },
+            "content_instruction": "An outer object."
+        }
+    }
+    v = JsonValidator(schema)
+    # Even though inner is not an int, validation should be skipped.
+    json_str = json.dumps({"outer": {"inner": "any value"}})
+    data_out = v.validate(json_str)
+    assert data_out["outer"]["inner"] == "any value"
+
+
+def test_explicit_validate_true_triggers_validation():
+    # Even though validate is explicitly set to True, validation should occur.
+    schema = {"force": {"type": int, "content_instruction": "Force validation.", "validate": True}}
+    v = JsonValidator(schema)
+    json_str = json.dumps({"force": "not an int"})
+    with pytest.raises(ValueError) as excinfo:
+        v.validate(json_str)
+    assert "expected type int" in str(excinfo.value)
+
+
+def test_skip_validation_at_root_level():
+    # If the root-level schema itself has validate: False, nothing is validated.
+    schema = {"data": {"type": dict, "content_instruction": "Some data.", "validate": False}}
+    v = JsonValidator(schema)
+    # Pass invalid data for 'data' (even though it should be a dict, we pass a list)
+    json_str = json.dumps({"data": ["invalid", "data"]})
+    # No validation should be performed and error should not be raised.
+    data_out = v.validate(json_str)
+    assert data_out["data"] == ["invalid", "data"]
 

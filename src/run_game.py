@@ -55,7 +55,7 @@ def run_game(args):
 
         print("\n" + "=" * 40 + "\n")
 
-        while not done:
+        while int(np.sum(env_state.life_tokens)) > 0 and not done:
             env.render(env_state)
 
             curr_player = np.where(env_state.cur_player_idx == 1)[0][0]
