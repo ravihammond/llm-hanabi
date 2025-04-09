@@ -47,9 +47,8 @@ class SimpleLLMAgent(BaseLLMAgent):
         )
 
         result = self._step(self._chat_agent, prompt)
-        # candidate_action_text = self._parse_response(
-        #     result_json, "action").lower()
-        action_id = ACTION_TO_ID[result.lower()]
+        action = result["best_action"].lower()
+        action_id = ACTION_TO_ID[action]
 
         return action_id
 

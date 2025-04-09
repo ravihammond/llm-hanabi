@@ -68,19 +68,44 @@ class BaseLLMAgent(Agent):
             return True, best_value, ""
 
         response_schema = {
-            "action": {
+            "game_state": {
                 "type": str,
                 "content_instruction": (
-                    "One of the valid actions that you have chosen to take."
+                    "Provide a summary of the current game state. Include teammate "
+                    "actions, your previous actions, and incorporate any outstanding key "
+                    "reminders from earlier actions, if available."
+                ),
+            },
+            "action_options": {
+                "type": str,
+                "content_instruction": (
+                    "Give a few promising action options from the Valid Actions list "
+                    "along with the benefit for each, the risks for each of them, "
+                    "and what the teammate might do in response. Say the actions "
+                    "exactly as they are written in the Valid Actions list."
+                ),
+            },
+            "best_action": {
+                "type": str,
+                "content_instruction": (
+                    "Select the optimal action. The chosen action should be one of the options "
+                    "listed above. Say the action exactly as they're written in the "
+                    "Valid Actions list."
                 ),
                 "validator": answer_validator,
             },
-            "reason": {
+            "rationale": {
                 "type": str,
                 "content_instruction": (
-                    "Give a step-by-step explanation of your reasoning. Include "
-                    "context, examples, or any relevant background information that supports "
-                    "your answer."
+                    "Provide a step-by-step explanation of why the selected action is the best "
+                    "choice compared to the other options."
+                ),
+            },
+            "key_reminders": {
+                "type": str,
+                "content_instruction": (
+                    "List any critical observations or reminders from this state, this action "
+                    "or previous actions that should be taken into account in future actions."
                 ),
             },
         }
@@ -97,52 +122,8 @@ class BaseLLMAgent(Agent):
         return NotImplementedError
 
     def _step(self, agent, prompt) -> str:
-        result = agent.step(prompt, list(ACTION_TO_ID.keys()))
-        print("Result:", result)
-        exit()
+        result = agent.step(prompt)
         return result
-
-    # def _choose_name_instructions(self):
-    #     return dedent(
-    #         "Your response needs to be valid JSON that contains two keys. "
-    #         "The first key is 'action', and the value is one of the valid "
-    #         "actions you have chosen to take. And the second key "
-    #         "is 'reason', and the value is one sentence with the reason why "
-    #         "you have chosen to take that action. Just respond "
-    #         "with the plain text, and don't wrap the JSON with ``` characters."
-    #     )
-
-# class BaseLLMAgent(Agent):
-#     def __init__(self, env, player_idx, model_name, verbose):
-#         Agent.__init__(self, env, player_idx)
-#         self._model_name = model_name
-#         self._verbose = verbose
-#         self._chat_agent = self._initialise_chat_agent()
-#
-#     def _initialise_chat_agent(self):
-#         return LLMModelWrapper(
-#             self._system_message(),
-#             model=self._model_name,
-#             verbose=self._verbose,
-#             agent_name=f"Player {self._player_idx}",
-#         )
-#
-#     def _system_message(self):
-#         return NotImplementedError
-#
-#     def _step(self, agent, prompt) -> str:
-#         result = agent.step(prompt, ACTION_TO_ID.keys())
-#         return result
-#
-#     def _choose_name_instructions(self):
-#         return dedent(
-#             "Your response needs to be valid JSON that contains two keys. "
-#             "The first key is 'action', and the value is one of the valid "
-#             f"ations you have chosen to take. And the second key "
-#             "is 'reason', and the value is one sentence with the reason why "
-#             f"you have chosen to take that action. Just respond "
-#             "with the plain text, and don't wrap the JSON with ``` characters."
-#         )
 
     def _obs_vector_to_obs(self, obs_vector, legal_moves, game_turn, score):
         env = self._env
