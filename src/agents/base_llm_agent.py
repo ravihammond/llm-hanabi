@@ -1,10 +1,10 @@
 from jax import numpy as jnp
 import numpy as np
-import json
 import chex
 from easydict import EasyDict as edict
 from rapidfuzz import process, fuzz
-import pprint
+from typing import Any, Tuple
+from pprint import pprint
 
 from agents.agent import Agent
 from utils.llm_model_wrapper import LLMModelWrapper
@@ -16,48 +16,6 @@ from agents.mappings import (
 )
 
 
-    def validate_response_callback(response: dict) -> tuple:
-        value_threshold = 80
-        ambiguous_margin = 1
-
-        action_value = response["action"]
-        if not isinstance(action_value, str):
-            return False, "The action value is not a string."
-
-        action_value_lower = action_value.lower()
-        value_options = list(ACTION_TO_ID.keys())
-
-        # Fuzzy match the action value against the provided options.
-        results = process.extract(
-            action_value_lower, value_options, scorer=fuzz.ratio
-        )
-        results.sort(key=lambda x: x[1], reverse=True)
-
-        if not results:
-            return False, f"No value closely matches '{action_value}'."
-        elif results[0][1] < value_threshold:
-            best_value, best_score, _ = results[0]
-            return (
-                False,
-                f"No value closely matches '{action_value}'. Closest match: "
-                f"'{best_value}' with score {best_score:.2f}.",
-            )
-
-        best_value, best_score, _ = results[0]
-        # Check for ambiguity between the top two matching values.
-        if len(results) > 1:
-            second_value, second_score, _ = results[1]
-            if best_score - second_score <= ambiguous_margin:
-                diff = best_score - second_score
-                return (
-                    False,
-                    f"Ambiguous match: top option '{best_value}' (score "
-                    f"{best_score:.2f}), second '{second_value}' (score "
-                    f"{second_score:.2f}), diff {diff:.2f}.",
-                )
-        return True, best_value
-
-
 class BaseLLMAgent(Agent):
     def __init__(self, env, player_idx, model_name, verbose):
         Agent.__init__(self, env, player_idx)
@@ -66,28 +24,70 @@ class BaseLLMAgent(Agent):
         self._chat_agent = self._initialise_chat_agent()
 
     def _initialise_chat_agent(self):
+        def answer_validator(response: Any) -> Tuple[bool, Any, str]:
+            value_threshold = 80
+            ambiguous_margin = 1
 
-        json_schema = {"string": "<string>", "reason": "<string>"}
-        formatted_str = pprint.pformat(json_schema, indent=4, width=1)
+            action_value = response
+            if not isinstance(action_value, str):
+                return False, None, "The action value is not a string."
 
-        if formatted_str.startswith("{") and not formatted_str.startswith("{\n"):
-            formatted_str = "{\n " + formatted_str[1:]
+            action_value_lower = action_value.lower()
+            value_options = list(ACTION_TO_ID.keys())
 
-        if formatted_str.endswith("}") and formatted_str[-2] != "\n":
-            formatted_str = formatted_str[:-1] + "\n}"
+            # Fuzzy match the action value against the provided options.
+            results = process.extract(
+                action_value_lower, value_options, scorer=fuzz.ratio
+            )
+            results.sort(key=lambda x: x[1], reverse=True)
 
-        content_requirements = {
-            "action": "One of the valid actions that you have chosen to take.",
-            "reason": "Offer a detailed, step-by-step explanation of your reasoning. "
-                      "Include context, examples, or any relevant background "
-                      "information that supports your answer."
+            if not results:
+                return False, None, f"No value closely matches '{action_value}'."
+            elif results[0][1] < value_threshold:
+                best_value, best_score, _ = results[0]
+                return (
+                    False,
+                    None,
+                    f"No value closely matches '{action_value}'. Closest match: "
+                    f"'{best_value}' with score {best_score:.2f}.",
+                )
+
+            best_value, best_score, _ = results[0]
+            # Check for ambiguity between the top two matching values.
+            if len(results) > 1:
+                second_value, second_score, _ = results[1]
+                if best_score - second_score <= ambiguous_margin:
+                    diff = best_score - second_score
+                    return (
+                        False,
+                        None,
+                        f"Ambiguous match: top option '{best_value}' (score "
+                        f"{best_score:.2f}), second '{second_value}' (score "
+                        f"{second_score:.2f}), diff {diff:.2f}.",
+                    )
+            return True, best_value, ""
+
+        response_schema = {
+            "action": {
+                "type": str,
+                "content_instruction": (
+                    "One of the valid actions that you have chosen to take."
+                ),
+                "validator": answer_validator,
+            },
+            "reason": {
+                "type": str,
+                "content_instruction": (
+                    "Give a step-by-step explanation of your reasoning. Include "
+                    "context, examples, or any relevant background information that supports "
+                    "your answer."
+                ),
+            },
         }
 
         return LLMModelWrapper(
+            response_schema=response_schema,
             system_message=self._system_message(),
-            json_schema=json_schema,
-            content_requirements=content_requirements,
-            validation_callback=validate_response_callback,
             model=self._model_name,
             verbose=self._verbose,
             agent_name=f"Player {self._player_idx}"
