@@ -87,7 +87,7 @@ class RunMetadata(BaseModel):
     start_time: datetime.datetime
     end_time: Optional[datetime.datetime] = None
     git_commit_hash: Optional[str] = None
-    config_args: Dict[str, Any] # Command-line arguments used
+    config_args: Dict[str, Any]
     environment_details: Optional[Dict[str, Any]] = None
     total_games_planned: Optional[int] = None
     total_games_completed: Optional[int] = None

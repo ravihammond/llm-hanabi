@@ -9,14 +9,14 @@ class Agent(ABC):
         self._env = env
         self._player_idx = player_idx
 
-    def act(self, obs, curr_player, turn, score, legal_moves):
+    def act(self, obs, curr_player, turn, score, legal_moves, game_id):
         if curr_player != self._player_idx:
             return len(legal_moves) - 1
 
-        actions = self._act(obs, curr_player, turn, score, legal_moves)
+        actions = self._act(obs, curr_player, turn, score, legal_moves, game_id)
 
         return actions
 
-    def _act(self, obs, curr_player, turn, score, legal_moves):
+    def _act(self, obs, curr_player, turn, score, legal_moves, game_id):
         return NotImplementedError
 
