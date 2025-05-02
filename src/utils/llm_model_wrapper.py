@@ -1,3 +1,243 @@
+# -*- coding: utf-8 -*-
+import os
+import json
+import traceback
+import time
+import datetime
+from typing import Any, List, Optional, Tuple, Callable, Dict
+from dotenv import load_dotenv, find_dotenv
+import litellm
+from litellm import completion, BudgetManager, completion_cost
+from pprint import pprint
+import logging # Use standard logging
+logger = logging.getLogger(__name__)
+
+from utils.json_validator import JsonValidator, SchemaDefinition
+from utils.utils import bcolors
+from persistence import GameRecorder, LLMLogEntry, LLMMetadata
+
+# Load environment variables
+load_dotenv(find_dotenv())
+
+class LLMModelWrapper:
+    """A wrapper for LLM model interactions with JSON validation and persistence logging."""
+
+    def __init__(
+        self,
+        response_schema: SchemaDefinition,
+        system_message: str,
+        model: str = "google/palm-2-chat-bison",
+        recorder: Optional[GameRecorder] = None,
+        agent_name: str = "LLMAgent",
+        verbose: int = 1,
+        max_retries: int = 10,
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = 1000000,
+        top_p: Optional[float] = None,
+        top_k: Optional[int] = None,
+    ) -> None:
+        """Initializes the LLMModelWrapper."""
+        self._model = model
+        self._response_validator = JsonValidator(response_schema)
+        self._messages = [{"role": "system", "content": system_message}]
+        self._recorder = recorder
+        self._agent_name = agent_name
+        self._verbose = verbose
+        self._max_retries = max_retries
+
+        self._temperature = temperature
+        self._max_tokens = max_tokens
+        self._top_p = top_p
+        self._top_k = top_k
+
+        logger.info(f"LLM Wrapper Created for Agent: {self._agent_name}, Model: {model}")
+        logger.debug(f"{bcolors.OKBLUE}<{self._agent_name} System Prompt>{bcolors.ENDC}\n{system_message}")
+
+    def _construct_llm_params(self) -> Dict[str, Any]:
+        """Constructs the parameter dictionary for the litellm call."""
+        params = {
+            "temperature": self._temperature,
+            "max_tokens": self._max_tokens,
+            "top_p": self._top_p,
+            "top_k": self._top_k,
+        }
+        # Filter out None values
+        return {k: v for k, v in params.items() if v is not None}
+
+    def _log_llm_event(self, **kwargs):
+        """Helper to safely log LLM events via the recorder."""
+        if self._recorder:
+            try:
+                log_entry = LLMLogEntry(**kwargs)
+                self._recorder.record_llm_interaction(log_entry)
+            except Exception as e:
+                logger.error(f"[{self._agent_name}] Failed to record LLM interaction: {e}", exc_info=True)
+        else:
+            logger.debug(f"[{self._agent_name}] Recorder not configured, skipping LLM log.")
+
+
+    def step(
+        self,
+        prompt: str,
+        game_id: str,
+        turn_number: int,
+        player_index: int,
+    ) -> Optional[Dict[str, Any]]: # Return type is parsed dictionary
+        """Executes LLM call, validates, and logs."""
+
+        json_instructions = self._create_json_instructions()
+        full_prompt = prompt + json_instructions
+
+        logger.info(f"\n{bcolors.OKBLUE}<{self._agent_name} Prompt>{bcolors.ENDC}\n{full_prompt}")
+
+        # Use current message history + new prompt
+        current_messages = self._messages + [{"role": "user", "content": full_prompt}]
+        llm_params = self._construct_llm_params()
+
+        for attempt in range(1, self._max_retries + 1):
+            call_timestamp = datetime.datetime.utcnow()
+            call_metadata = LLMMetadata(
+                temperature=llm_params.get("temperature"),
+                max_output_tokens=llm_params.get("max_tokens"),
+                top_p=llm_params.get("top_p"),
+                top_k=llm_params.get("top_k"),
+            )
+
+            # --- Log LLM Call ---
+            self._log_llm_event(
+                game_id=game_id,
+                turn_number=turn_number,
+                player_index=player_index,
+                agent_name=self._agent_name,
+                timestamp=call_timestamp,
+                event_type="llm_call",
+                model_name=self._model,
+                prompt=full_prompt,
+                metadata=call_metadata,
+            )
+
+            response_metadata = LLMMetadata()
+            start_time = time.time()
+            completion_response = None
+            llm_response_content = None
+            error_message = None
+            parsed_result = None
+
+            try:
+                completion_response = completion(
+                    model=f"openrouter/{self._model}",
+                    messages=current_messages,
+                    **llm_params
+                )
+                end_time = time.time()
+
+                # Extract Response Details
+                if completion_response:
+                    llm_response_content = completion_response.choices[0].message.content.strip()
+                    response_metadata.latency_ms = (end_time - start_time) * 1000
+                    usage = getattr(completion_response, 'usage', None)
+                    if usage:
+                         # Ensure these attributes exist before accessing
+                         response_metadata.input_token_count = getattr(usage, 'prompt_tokens', None)
+                         response_metadata.output_token_count = getattr(usage, 'completion_tokens', None)
+                         response_metadata.raw_usage_data = usage.dict() # Store raw usage if needed
+                    response_metadata.finish_reason = getattr(completion_response.choices[0], 'finish_reason', None)
+                    try:
+                        # Ensure completion_response has the necessary structure for cost calculation
+                        cost = completion_cost(completion_response=completion_response)
+                        response_metadata.cost_usd = cost
+                        if self._recorder and cost is not None and cost > 0:
+                            self._recorder.update_total_cost(cost)
+                    except Exception as cost_e:
+                        logger.warning(f"[{self._agent_name}] Could not calculate cost: {cost_e}")
+
+                logger.info(f"\n<{self._agent_name} Response Turn {turn_number} Attempt {attempt}>")
+                logger.info(f"\n{bcolors.OKBLUE}<{self._agent_name} Response>{bcolors.ENDC}\n"
+                            f"{bcolors.OKGREEN}{llm_response_content}{bcolors.ENDC}")
+                logger.debug(f"Response Metadata: {response_metadata.model_dump_json(indent=2)}")
+
+                # Validate JSON Response
+                if not llm_response_content:
+                     raise ValueError("Received empty response content.")
+                parsed_result = self._response_validator.validate(llm_response_content)
+
+                # Log Successful Response
+                self._log_llm_event(
+                    game_id=game_id,
+                    turn_number=turn_number,
+                    player_index=player_index,
+                    agent_name=self._agent_name,
+                    timestamp=datetime.datetime.utcnow(), # Timestamp of successful processing
+                    event_type="llm_response",
+                    model_name=self._model,
+                    response=llm_response_content,
+                    parsed_result=parsed_result, # Log the validated dict
+                    metadata=response_metadata, # Include extracted metadata
+                 )
+
+                # --- Update message history on success ---
+                self._messages.append({"role": "user", "content": full_prompt})
+                # Store the validated/parsed content? Or raw response? Storing raw for now.
+                self._messages.append({"role": "assistant", "content": llm_response_content})
+                return parsed_result # Return the validated dictionary
+
+            except json.JSONDecodeError as jde:
+                error_message = f"JSON Decode Error: {jde}. Response was: {llm_response_content}"
+                event_type = "json_decode_error"
+            except ValueError as ve: # Catch validation errors from JsonValidator
+                error_message = f"Validation Error: {ve}. Response was: {llm_response_content}"
+                event_type = "validation_error"
+            except Exception as e: # Catch API errors, connection errors etc. from litellm
+                error_message = f"API/Network Error: {e.__class__.__name__}: {e}"
+                event_type = "llm_error"
+                logger.error(f"{bcolors.FAIL}{traceback.format_exc()}{bcolors.ENDC}")
+
+            # --- Error Handling & Logging ---
+            if error_message:
+                logger.warning(f"{bcolors.WARNING}[{self._agent_name}] Attempt {attempt} failed: {error_message}{bcolors.ENDC}")
+                # Log Error Event
+                self._log_llm_event(
+                    game_id=game_id,
+                    turn_number=turn_number,
+                    player_index=player_index,
+                    agent_name=self._agent_name,
+                    timestamp=datetime.datetime.utcnow(),
+                    event_type=event_type,
+                    model_name=self._model,
+                    error_message=error_message,
+                    prompt=full_prompt,
+                    response=llm_response_content,
+                    metadata=response_metadata,
+                 )
+            if attempt < self._max_retries:
+                logger.warning(f"{bcolors.WARNING}[{self._agent_name}] Retrying... (Attempt {attempt + 1}/{self._max_retries}){bcolors.ENDC}")
+            else:
+                logger.error(f"{bcolors.FAIL}[{self._agent_name}] Max retries ({self._max_retries}) reached. No valid response obtained.{bcolors.ENDC}")
+                raise ValueError(f"LLM failed after {self._max_retries} attempts. Last error: {error_message}")
+
+        return None
+
+    def _create_json_instructions(self) -> str:
+        """Generates JSON formatting instructions for the LLM prompt.
+
+        Returns:
+            A string containing JSON schema and content requirements instructions.
+        """
+        json_instructions = (
+            "# Response Format\n\n"
+            "You must output responses strictly in JSON format. Follow the JSON "
+            "schema and instructions exactly as specified below.\n\n"
+            f"JSON Schema:\n{self._response_validator.get_schema_string(pretty=True)}"
+            "\n\n"
+            "Content Requirements:\n"
+            f"{self._response_validator.get_content_requirements_string()}\n\n"
+            "Instructions:\n"
+            "1. Output only one JSON object that strictly adheres to the schema above.\n"
+            "2. Do not include any extra text, markdown formatting, or additional keys "
+            "beyond those specified.\n"
+        )
+        return json_instructions
+
 # import os
 # import json
 # import traceback  # For stacktrace output
@@ -174,268 +414,3 @@
 #             "beyond those specified.\n"
 #         )
 #         return json_instructions
-
-# -*- coding: utf-8 -*-
-import os
-import json
-import traceback
-import time
-import datetime
-from typing import Any, List, Optional, Tuple, Callable, Dict
-from dotenv import load_dotenv, find_dotenv
-from litellm import completion, BudgetManager, completion_cost
-from pprint import pprint
-import logging # Use standard logging
-logger = logging.getLogger(__name__)
-
-from utils.json_validator import JsonValidator, SchemaDefinition
-from utils.utils import bcolors
-from persistence import GameRecorder, LLMLogEntry, LLMMetadata
-
-# Load environment variables
-load_dotenv(find_dotenv())
-
-class LLMModelWrapper:
-    """A wrapper for LLM model interactions with JSON validation and persistence logging."""
-
-    def __init__(
-        self,
-        response_schema: SchemaDefinition,
-        system_message: str,
-        model: str = "google/palm-2-chat-bison",
-        recorder: Optional[GameRecorder] = None,
-        agent_name: str = "LLMAgent",
-        verbose: int = 1,
-        max_retries: int = 3,
-        temperature: float = 0.7,
-        max_tokens: Optional[int] = 512,
-        top_p: Optional[float] = None,
-        top_k: Optional[int] = None,
-    ) -> None:
-        """Initializes the LLMModelWrapper."""
-        self._model = model
-        self._response_validator = JsonValidator(response_schema)
-        self._messages = [{"role": "system", "content": system_message}]
-        self._recorder = recorder
-        self._agent_name = agent_name
-        self._verbose = verbose
-        self._max_retries = max_retries
-
-        self._temperature = temperature
-        self._max_tokens = max_tokens
-        self._top_p = top_p
-        self._top_k = top_k
-
-        logger.info(f"LLM Wrapper Created for Agent: {self._agent_name}, Model: {model}")
-        logger.debug(f"{bcolors.OKBLUE}<{self._agent_name} System Prompt>{bcolors.ENDC}\n{system_message}")
-
-    def _construct_llm_params(self) -> Dict[str, Any]:
-        """Constructs the parameter dictionary for the litellm call."""
-        params = {
-            "temperature": self._temperature,
-            "max_tokens": self._max_tokens,
-            "top_p": self._top_p,
-            "top_k": self._top_k,
-        }
-        # Filter out None values
-        return {k: v for k, v in params.items() if v is not None}
-
-    def _log_llm_event(self, **kwargs):
-        """Helper to safely log LLM events via the recorder."""
-        if self._recorder:
-            try:
-                log_entry = LLMLogEntry(**kwargs)
-                self._recorder.record_llm_interaction(log_entry)
-            except Exception as e:
-                logger.error(f"[{self._agent_name}] Failed to record LLM interaction: {e}", exc_info=True)
-        else:
-            logger.debug(f"[{self._agent_name}] Recorder not configured, skipping LLM log.")
-
-
-    def step(
-        self,
-        prompt: str,
-        # --- Add context needed for logging ---
-        game_id: str,
-        turn_number: int,
-        player_index: int,
-        # agent_name is already stored in self._agent_name
-    ) -> Optional[Dict[str, Any]]: # Return type is parsed dictionary
-        """Executes LLM call, validates, and logs."""
-
-        json_instructions = self._create_json_instructions()
-        full_prompt = prompt + json_instructions
-
-        logger.info(f"\n{bcolors.OKBLUE}<{self._agent_name} Prompt>{bcolors.ENDC}\n{full_prompt}")
-
-        # Use current message history + new prompt
-        current_messages = self._messages + [{"role": "user", "content": full_prompt}]
-        llm_params = self._construct_llm_params()
-
-        for attempt in range(1, self._max_retries + 1):
-            call_timestamp = datetime.datetime.utcnow()
-            call_metadata = LLMMetadata(
-                temperature=llm_params.get("temperature"),
-                max_output_tokens=llm_params.get("max_tokens"),
-                top_p=llm_params.get("top_p"),
-                top_k=llm_params.get("top_k"),
-            )
-
-            # --- Log LLM Call ---
-            self._log_llm_event(
-                game_id=game_id,
-                turn_number=turn_number,
-                player_index=player_index,
-                agent_name=self._agent_name,
-                timestamp=call_timestamp,
-                event_type="llm_call",
-                model_name=self._model,
-                prompt=full_prompt, # Log the full prompt sent
-                metadata=call_metadata,
-            )
-
-            response_metadata = LLMMetadata() # Initialize for response
-            start_time = time.time()
-            completion_response = None
-            llm_response_content = None
-            error_message = None
-            parsed_result = None
-
-            try:
-                # Set API Key if needed (better to use environment variables or litellm config)
-                # os.environ["OPENROUTER_API_KEY"] = str(os.getenv("OPENROUTER_API_KEY"))
-                completion_response = completion(
-                    model=f"openrouter/{self._model}", # Assuming OpenRouter prefix
-                    messages=current_messages,
-                    **llm_params
-                    # Optional: stream=True ?
-                    # Optional: api_base, api_key if not using env vars
-                )
-                end_time = time.time()
-
-                # --- Extract Response Details ---
-                if completion_response:
-                    llm_response_content = completion_response.choices[0].message.content.strip()
-                    response_metadata.latency_ms = (end_time - start_time) * 1000
-                    # --- Safely access usage data (structure varies by model!) ---
-                    usage = getattr(completion_response, 'usage', None)
-                    if usage:
-                         # Ensure these attributes exist before accessing
-                         response_metadata.input_token_count = getattr(usage, 'prompt_tokens', None)
-                         response_metadata.output_token_count = getattr(usage, 'completion_tokens', None)
-                         response_metadata.raw_usage_data = usage.dict() # Store raw usage if needed
-                    response_metadata.finish_reason = getattr(completion_response.choices[0], 'finish_reason', None)
-                    # --- Calculate Cost (Example) ---
-                    try:
-                        # Ensure completion_response has the necessary structure for cost calculation
-                        cost = completion_cost(completion_response=completion_response)
-                        response_metadata.cost_usd = cost
-                        if self._recorder and cost is not None and cost > 0:
-                            self._recorder.update_total_cost(cost)
-                    except Exception as cost_e:
-                        logger.warning(f"[{self._agent_name}] Could not calculate cost: {cost_e}")
-
-                logger.info(f"\n<{self._agent_name} Response Turn {turn_number} Attempt {attempt}>")
-                logger.info(f"{bcolors.OKGREEN}{llm_response_content}{bcolors.ENDC}")
-                logger.debug(f"Response Metadata: {response_metadata.model_dump_json(indent=2)}")
-
-                # --- Validate JSON Response ---
-                if not llm_response_content:
-                     raise ValueError("Received empty response content.")
-                parsed_result = self._response_validator.validate(llm_response_content)
-
-                # --- Log Successful Response ---
-                self._log_llm_event(
-                    game_id=game_id,
-                    turn_number=turn_number,
-                    player_index=player_index,
-                    agent_name=self._agent_name,
-                    timestamp=datetime.datetime.utcnow(), # Timestamp of successful processing
-                    event_type="llm_response",
-                    model_name=self._model,
-                    response=llm_response_content,
-                    parsed_result=parsed_result, # Log the validated dict
-                    metadata=response_metadata, # Include extracted metadata
-                 )
-
-                # --- Update message history on success ---
-                self._messages.append({"role": "user", "content": full_prompt})
-                # Store the validated/parsed content? Or raw response? Storing raw for now.
-                self._messages.append({"role": "assistant", "content": llm_response_content})
-                return parsed_result # Return the validated dictionary
-
-            except json.JSONDecodeError as jde:
-                error_message = f"JSON Decode Error: {jde}. Response was: {llm_response_content}"
-                event_type = "json_decode_error"
-            except ValueError as ve: # Catch validation errors from JsonValidator
-                error_message = f"Validation Error: {ve}. Response was: {llm_response_content}"
-                event_type = "validation_error"
-            except Exception as e: # Catch API errors, connection errors etc. from litellm
-                error_message = f"API/Network Error: {e.__class__.__name__}: {e}"
-                event_type = "llm_error"
-                logger.error(f"{bcolors.FAIL}{traceback.format_exc()}{bcolors.ENDC}")
-
-            # --- Error Handling & Logging ---
-            if error_message:
-                logger.warning(f"{bcolors.WARNING}[{self._agent_name}] Attempt {attempt} failed: {error_message}{bcolors.ENDC}")
-                # Log Error Event
-                self._log_llm_event(
-                    game_id=game_id,
-                    turn_number=turn_number,
-                    player_index=player_index,
-                    agent_name=self._agent_name,
-                    timestamp=datetime.datetime.utcnow(),
-                    event_type=event_type,
-                    model_name=self._model,
-                    error_message=error_message,
-                    prompt=full_prompt,
-                    response=llm_response_content,
-                    metadata=response_metadata,
-                 )
-            if attempt < self._max_retries:
-                logger.warning(f"{bcolors.WARNING}[{self._agent_name}] Retrying... (Attempt {attempt + 1}/{self._max_retries}){bcolors.ENDC}")
-            else:
-                logger.error(f"{bcolors.FAIL}[{self._agent_name}] Max retries ({self._max_retries}) reached. No valid response obtained.{bcolors.ENDC}")
-                raise ValueError(f"LLM failed after {self._max_retries} attempts. Last error: {error_message}")
-
-        return None
-
-    def _create_json_instructions(self) -> str:
-        """Generates JSON formatting instructions for the LLM prompt.
-
-        Returns:
-            A string containing JSON schema and content requirements instructions.
-        """
-        json_instructions = (
-            "# Response Format\n\n"
-            "You must output responses strictly in JSON format. Follow the JSON "
-            "schema and instructions exactly as specified below.\n\n"
-            f"JSON Schema:\n{self._response_validator.get_schema_string(pretty=True)}"
-            "\n\n"
-            "Content Requirements:\n"
-            f"{self._response_validator.get_content_requirements_string()}\n\n"
-            "Instructions:\n"
-            "1. Output only one JSON object that strictly adheres to the schema above.\n"
-            "2. Do not include any extra text, markdown formatting, or additional keys "
-            "beyond those specified.\n"
-        )
-        return json_instructions
-
-
-    # def _create_json_instructions(self) -> str:
-    #     """Generates JSON formatting instructions for the LLM prompt."""
-    #     json_instructions = (
-    #         "\n\n# Response Format\n\n" # Added newline for spacing
-    #         "You must output responses strictly in JSON format. Follow the JSON "
-    #         "schema and instructions exactly as specified below.\n\n"
-    #         f"JSON Schema:\n```json\n{self._response_validator.get_schema_string(pretty=True)}\n```" # Use markdown code block
-    #         "\n\n"
-    #         "Content Requirements:\n"
-    #         f"{self._response_validator.get_content_requirements_string()}\n\n"
-    #         "Instructions:\n"
-    #         "1. Output only one JSON object that strictly adheres to the schema above.\n"
-    #         "2. Do not include any extra text, markdown formatting, commentary, or keys "
-    #         "beyond those specified in the schema.\n"
-    #         "3. Ensure the JSON is valid and parsable.\n"
-    #     )
-    #     return json_instructions

@@ -11,6 +11,8 @@ import uuid
 import sys
 from typing import Any, Dict, List, Tuple, Optional
 from pathlib import Path
+from pprint import pprint
+import os
 
 import jax
 import jax.numpy as jnp
@@ -21,6 +23,7 @@ from jaxmarl.environments.hanabi.hanabi import HanabiGame, HanabiEnv
 from agents import AgentBuilder
 from persistence import GameRecorder, RunMetadata
 from utils.logging_utils import setup_logging
+from utils.utils import capture_stack
 
 # Type Aliases
 PRNGKey = jax.Array
@@ -125,7 +128,7 @@ def parse_arguments() -> argparse.Namespace:
     env_group.add_argument("--num_ranks", type=int, default=5, help="Number of ranks per color suit in the game.")
     env_group.add_argument("--hand_size", type=int, default=None, help="Number of cards per hand, if not hand size will be 5 for 2 and 3 player games, and will be 4 for 4 and 5 player games.")
     env_group.add_argument("--max_info_tokens", type=int, default=8, help="Maximum number of information tokens in the game.")
-    env_group.add_argument("--max_life_tokens", type=int, default=8, help="Maximum number of lives in the game.")
+    env_group.add_argument("--max_life_tokens", type=int, default=3, help="Maximum number of lives in the game.")
     env_group.add_argument("--num_cards_of_rank", type=str, default="3,2,2,2,1", help="Number of cards for each rank per color, in order of ascending ranks.")
 
     args = parser.parse_args()
@@ -266,10 +269,24 @@ def run_single_game(
         agent_names=agent_names
     )
 
-    # Reset Environment
     obs_dict, env_state = env.reset(reset_rng)
+    last_state = None
     try:
-        initial_deck_list = np.asarray(env_state.deck).tolist()
+        initial_deck_list = np.array(env_state.deck)
+        num_starting_hand_cards = env.hand_size * env.num_agents
+        initial_hands = np.asarray(env_state.player_hands).reshape(
+            num_starting_hand_cards, env.num_colors, env.num_ranks
+        )
+        initial_deck_list[:num_starting_hand_cards] = initial_hands
+        initial_deck_list = initial_deck_list.reshape(initial_deck_list.shape[0], -1)
+        initial_deck_list = np.argmax(initial_deck_list, axis=1)
+        initial_deck_list = initial_deck_list.tolist()
+
+        # colours = ['R', 'Y', 'G', 'W', 'B']
+        # ranks = ['1', '2', '3', '4', '5']
+        # for idx in initial_deck_list:
+        #     card = colours[idx // env.num_colors] + ranks[idx % env.num_ranks]
+        #     print(card)
     except Exception as e:
         logger.error("Failed to get initial deck for game %s: %s", game_id, e)
         initial_deck_list = []
@@ -281,8 +298,10 @@ def run_single_game(
     termination_reason = "in_progress"
 
     logger.info("--- Starting Game %d (%s) ---", game_index, game_id)
+    logger.info("\n" + "=" * 40 + "\n")
 
     while not done:
+        logger.info("\n%s", env.get_obs_str(env_state, last_state))
         # Check game ending conditions before taking action
         deck_empty = env_state.num_cards_dealt >= env.deck_size
         last_round_count = env_state.last_round_count + deck_empty
@@ -305,40 +324,29 @@ def run_single_game(
         current_player_idx = np.where(env_state.cur_player_idx == 1)[0][0]
         current_agent_id_str = env.agents[current_player_idx]
 
-        logger.info(
-            "\n--- Game %s | Turn %d | Player %d (%s) ---"
-            "\nScore: %d, Lives: %d, Info: %d, Deck: %d",
-            game_id, turn, current_player_idx, agent_names[current_player_idx],
-            int(env_state.score), int(env_state.life_tokens),
-            int(env_state.info_tokens),
-            env_params.deck_size - int(env_state.cur_card_idx)
-        )
-
         current_obs = obs_dict[current_agent_id_str]
-        legal_moves_dict: LegalMovesDict = env.get_legal_moves(env_state)
-        current_legal_moves: LegalMovesArray = legal_moves_dict[current_agent_id_str]
+        legal_moves_dict = env.get_legal_moves(env_state)
+        current_legal_moves = legal_moves_dict[current_agent_id_str]
 
-        # Agent selects action (LLM logging happens within agent.act -> wrapper.step)
-        selected_action_array = agents[current_player_idx].act(
+        action = agents[current_player_idx].act(
             obs=current_obs,
-            # Pass necessary context for agent's decision and logging
-            current_player_idx=current_player_idx,
-            turn_count=turn,
+            curr_player=current_player_idx,
+            turn=turn,
             score=int(env_state.score),
             legal_moves=current_legal_moves,
             game_id=game_id
         )
-        # Ensure it's a Python int for recording and logging
-        selected_action_int = int(selected_action_array.item())
-        actions_taken.append(selected_action_int)
 
-        action_str = getattr(env, 'action_encoding', {}).get(selected_action_int, f"ID:{selected_action_int}")
+        # Ensure it's a Python int for recording and logging
+        actions_taken.append(int(action))
+
+        action_str = getattr(env, 'action_encoding', {}).get(action, f"ID:{action}")
         logger.info("Player %d (%s) chose action: %s (%d)",
-                    current_player_idx, agent_names[current_player_idx], action_str, selected_action_int)
+                    current_player_idx, agent_names[current_player_idx], action_str, action)
 
         # Prepare actions dict for env.step (only current player's action matters)
         actions_for_step = {
-            agent_id: (selected_action_array if i == current_player_idx
+            agent_id: (action if i == current_player_idx
                        else jnp.array(0, dtype=jnp.int32)) # Dummy action 0 for others
             for i, agent_id in enumerate(env.agents)
         }
@@ -346,7 +354,8 @@ def run_single_game(
         # Step the environment
         rng, step_rng = jax.random.split(rng)
         try:
-            env_state, obs_dict, reward_dict, done_dict, info_dict = env.step(
+            last_state = env_state
+            obs_dict, env_state, reward_dict, done_dict, info_dict = env.step(
                 step_rng, env_state, actions_for_step
             )
             step_reward = float(reward_dict["__all__"])
@@ -363,6 +372,7 @@ def run_single_game(
                 "Game %s Turn %d End: StepReward=%.1f, CumulReward=%.1f, Score=%d, Done=%s",
                 game_id, turn - 1, step_reward, cumulative_reward, int(env_state.score), done
             )
+            logger.info("\n" + "=" * 40 + "\n")
 
         except Exception as e:
             logger.error(
@@ -464,8 +474,6 @@ def main():
         agents, agent_names = create_agents(args, env, recorder)
 
         # Run the simulation games
-        # Use jax.disable_jit context manager if JIT control is needed per-step basis
-        # Here, it controls the step_fn selection, so context manager isn't strictly needed around loop
         for i in range(args.num_games):
             game_rng = jax.random.fold_in(base_rng, i)
             try:
@@ -519,8 +527,6 @@ def main():
             f"{'='*60}"
         )
         logger.info(summary)
-        # Always print final summary to console for easy visibility
-        print(summary)
 
 
 if __name__ == "__main__":

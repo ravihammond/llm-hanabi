@@ -13,9 +13,11 @@ class Agent(ABC):
         if curr_player != self._player_idx:
             return len(legal_moves) - 1
 
-        actions = self._act(obs, curr_player, turn, score, legal_moves, game_id)
+        action = self._act(obs, curr_player, turn, score, legal_moves, game_id)
+ 
+        print("from agent, returning action:", action)
 
-        return actions
+        return action
 
     def _act(self, obs, curr_player, turn, score, legal_moves, game_id):
         return NotImplementedError

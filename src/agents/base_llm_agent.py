@@ -432,29 +432,28 @@ class BaseLLMAgent(Agent):
             return True, best_value, ""
 
         response_schema = {
-            "game_state": {
-                "type": str,
-                "content_instruction": (
-                    "Provide a summary of the current game state. Include teammate "
-                    "actions, your previous actions, and incorporate any outstanding key "
-                    "reminders from earlier actions, if available."
-                ),
-            },
-            "action_options": {
-                "type": str,
-                "content_instruction": (
-                    "Give the most promising action options from the Valid Actions list "
-                    "along with the benefit for each, the risks for each of them, "
-                    "and what the teammate might do in response. Say the actions "
-                    "exactly as they are written in the Valid Actions list."
-                ),
-                "validate": False,
-            },
+            # "game_state": {
+            #     "type": str,
+            #     "content_instruction": (
+            #         "Provide a summary of the current game state. Include teammate "
+            #         "actions, your previous actions, and incorporate any outstanding key "
+            #         "reminders from earlier actions, if available."
+            #     ),
+            # },
+            # "action_options": {
+            #     "type": str,
+            #     "content_instruction": (
+            #         "Give the most promising action options from the Valid Actions list "
+            #         "along why they are promising actions. Say the actions "
+            #         "exactly as they are written in the Valid Actions list."
+            #     ),
+            #     "validate": False,
+            # },
             "best_action": {
                 "type": str,
                 "content_instruction": (
-                    "Select the optimal action. The chosen action should be one of the options "
-                    "listed above. Say the action exactly as they're written in the "
+                    "Select the best action to play right now. "
+                    "Say the action exactly as it is written in the "
                     "Valid Actions list."
                 ),
                 "validator_callback": answer_validator_callback,
@@ -462,19 +461,19 @@ class BaseLLMAgent(Agent):
             "rationale": {
                 "type": str,
                 "content_instruction": (
-                    "Provide a step-by-step explanation of why the selected action is the best "
+                    "Provide an explanation for why the selected action is the best "
                     "choice compared to the other options."
                 ),
             },
-            "key_reminders": {
-                "type": str,
-                "content_instruction": (
-                    "Take into account the history of the game, all past actions, all "
-                    "critical state observations, the best_action that you will play "
-                    "on this turn, and provide a dot point list description of the "
-                    "most important things that you need to remember for future turns, "
-                ),
-            },
+            # "key_reminders": {
+            #     "type": str,
+            #     "content_instruction": (
+            #         "Take into account the history of the game, all past actions, all "
+            #         "critical state observations, the best_action that you will play "
+            #         "on this turn, and provide a dot point list description of the "
+            #         "most important things that you need to remember for future turns, "
+            #     ),
+            # },
         }
 
         return LLMModelWrapper(
@@ -495,27 +494,25 @@ class BaseLLMAgent(Agent):
         self,
         agent: LLMModelWrapper,
         prompt: str,
-        # --- Add context for logging ---
         game_id: str,
         turn: int,
-        # player_idx is self._player_idx
-    ) -> Optional[Dict[str, Any]]: # Return validated dictionary or None
+    ) -> Optional[Dict[str, Any]]:
         """Calls the LLM wrapper's step method with logging context."""
         try:
             result = agent.step(
                 prompt,
                 game_id=game_id,
                 turn_number=turn,
-                player_index=self._player_idx # Agent knows its own index
-                # agent_name is handled internally by the wrapper now
+                player_index=self._player_idx
             )
+            print("result")
             return result
-        except ValueError as e: # Catch the ValueError raised by wrapper on max retries
-             logger.error(f"[{self._agent_name}] LLM step failed after retries: {e}")
-             return None # Indicate failure to the calling method (_act)
+        except ValueError as e:
+            logger.error(f"[{self._agent_name}] LLM step failed after retries: {e}")
+            return None
         except Exception as e:
-             logger.error(f"[{self._agent_name}] Unexpected error during LLM step: {e}", exc_info=True)
-             return None
+            logger.error(f"[{self._agent_name}] Unexpected error during LLM step: {e}", exc_info=True)
+            return None
 
     def _obs_vector_to_obs(self, obs_vector, legal_moves, game_turn, score):
         return obs_vector_to_obs(
