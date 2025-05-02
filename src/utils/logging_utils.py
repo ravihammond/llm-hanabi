@@ -203,7 +203,7 @@ def setup_logging(level: int | str = logging.INFO) -> None:
     if _COLOUR_ENABLED:
         levelname = "%(log_color)s" + levelname + "%(reset)s"
 
-    fmt = f"{timestamp} [{levelname}] %(name)-25s: %(message)s"
+    fmt = f"{timestamp} [{levelname}] %(name)s: %(message)s"
     date_fmt = "%Y-%m-%d %H:%M:%S"
 
     formatter = PprintColorFormatter(fmt=fmt, datefmt=date_fmt, style="%")
@@ -216,7 +216,7 @@ def setup_logging(level: int | str = logging.INFO) -> None:
     root.addHandler(console_handler)
     root.setLevel(level)
 
-    noisy_libs = {"LiteLLM", "httpx", "jax"}
+    noisy_libs = {"LiteLLM", "httpx", "jax", "httpcore"}
     quiet_level = logging.CRITICAL if root.level > logging.DEBUG else logging.WARNING
     for name in noisy_libs:
         logging.getLogger(name).setLevel(quiet_level)
