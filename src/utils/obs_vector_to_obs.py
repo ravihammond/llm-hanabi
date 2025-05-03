@@ -27,7 +27,7 @@ def obs_vector_to_obs(env, player_idx, obs_vector, legal_moves, game_turn, score
     # Decode discards.
     discards = decode_discards(segments["discards"], env)
     # Decode last action.
-    last_action = decode_last_action(segments["last_action"], env)
+    last_action = decode_last_action(segments["last_action"], env, player_idx)
     # Decode belief features.
     belief_array = decode_belief(segments["belief"], env)
     # Decode hand information (using both raw hands and belief info).
@@ -112,49 +112,59 @@ def decode_discards(discard_feats, env):
             start_idx += seg_length
     return discards
 
-def decode_last_action(last_action_feats, env):
-    la_idx = 0
-    la = last_action_feats
-    la_idx += env.num_agents  # skip acting_player_relative_index.
-    move_type_onehot = la[la_idx: la_idx + 4]
-    la_idx += 4
-    la_idx += env.num_agents  # skip target_player_relative_index.
-    color_revealed_onehot = la[la_idx: la_idx + env.num_colors]
-    la_idx += env.num_colors
-    rank_revealed_onehot = la[la_idx: la_idx + env.num_ranks]
-    la_idx += env.num_ranks
-    reveal_outcome_seg = la[la_idx: la_idx + env.hand_size]
-    la_idx += env.hand_size
-    pos_played_discarded_seg = la[la_idx: la_idx + env.hand_size]
-    la_idx += env.hand_size
-    played_discarded_card_flat = la[la_idx: la_idx + env.num_colors * env.num_ranks]
-    la_idx += env.num_colors * env.num_ranks
-    card_played_score_val = int(la[la_idx])
-    la_idx += 1
-    added_info_tokens_val = int(la[la_idx])
-    la_idx += 1
+def decode_last_action(last_action_feats, env, player_idx):
+    la = np.asarray(last_action_feats)
+    idx = 0
 
+    # 1) acting / target players – one‑hot, length = num_agents
+    acting_rel_onehot  = la[idx : idx + env.num_agents];         idx += env.num_agents
+    move_type_onehot   = la[idx : idx + 4];                      idx += 4
+    target_rel_onehot  = la[idx : idx + env.num_agents];         idx += env.num_agents
+
+    # 2) hint contents
+    color_onehot       = la[idx : idx + env.num_colors];         idx += env.num_colors
+    rank_onehot        = la[idx : idx + env.num_ranks];          idx += env.num_ranks
+
+    # 3) outcome masks & card identity
+    reveal_mask        = la[idx : idx + env.hand_size];          idx += env.hand_size
+    slot_mask          = la[idx : idx + env.hand_size];          idx += env.hand_size
+    card_flat          = la[idx : idx + env.num_colors * env.num_ranks]
+    idx += env.num_colors * env.num_ranks
+    card_played_score  = int(la[idx]);                           idx += 1
+    added_info_tokens  = int(la[idx])
+
+    # ---------- helpers ----------
+    rel_to_abs = lambda rel: (player_idx + rel) % env.num_agents
     move_types = ["Play", "Discard", "Hint Colour", "Hint Rank"]
-    move_type = move_types[int(np.argmax(move_type_onehot))] if np.sum(move_type_onehot) > 0 else None
+    colour_names = ["R", "Y", "G", "W", "B"]
 
-    colour_names = ["Red", "Yellow", "Green", "White", "Blue"]
-    color_revealed = colour_names[int(np.argmax(color_revealed_onehot))] if np.sum(color_revealed_onehot) > 0 else None
-    rank_revealed = int(np.argmax(rank_revealed_onehot)) + 1 if np.sum(rank_revealed_onehot) > 0 else None
+    acting_player_idx = rel_to_abs(int(np.argmax(acting_rel_onehot)))
+    target_player_idx = rel_to_abs(int(np.argmax(target_rel_onehot))) \
+                        if target_rel_onehot.sum() else None
 
-    reveal_outcome = [f"Card slot {i}" for i, val in enumerate(reveal_outcome_seg) if val > 0]
-    pos_played_discarded = int(np.argmax(pos_played_discarded_seg)) if np.sum(pos_played_discarded_seg) > 0 else None
-    card_array = np.array(played_discarded_card_flat).reshape(env.num_colors, env.num_ranks)
-    played_discarded_card = card_to_string(card_array) if pos_played_discarded is not None else None
+    color_revealed = (
+        colour_names[int(np.argmax(color_onehot))]
+        if color_onehot.sum() else None
+    )
+    rank_revealed = int(np.argmax(rank_onehot) + 1) if rank_onehot.sum() else None
+    reveal_outcome_indices = np.where(reveal_mask > 0)[0].tolist()
+
+    card_array = np.array(card_flat).reshape(env.num_colors, env.num_ranks)
+    played_discarded_card = card_to_string(card_array) if slot_mask.sum() else None
+    pos_played_discarded  = int(np.argmax(slot_mask)) if slot_mask.sum() else None
 
     return {
-        "added_info_tokens": added_info_tokens_val,
-        "card_played_score": bool(card_played_score_val),
+        "acting_player_idx": acting_player_idx,
+        "target_player_idx": target_player_idx,
+        "move_type": move_types[int(np.argmax(move_type_onehot))] \
+                     if move_type_onehot.sum() else None,
         "color_revealed": color_revealed,
-        "move_type": move_type,
-        "played_discarded_card": played_discarded_card,
-        "pos_played_discarded": pos_played_discarded,
         "rank_revealed": rank_revealed,
-        "reveal_outcome": reveal_outcome,
+        "reveal_outcome_indices": reveal_outcome_indices,
+        "pos_played_discarded": pos_played_discarded,
+        "played_discarded_card": played_discarded_card,
+        "card_played_score": bool(card_played_score),
+        "added_info_tokens": added_info_tokens,
     }
 
 def decode_belief(belief_feats, env):
