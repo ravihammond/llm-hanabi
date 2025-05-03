@@ -10,6 +10,7 @@ from .simple_llm_agent import SimpleLLMAgent
 from .stub_agents import Play0Agent
 
 from persistence import GameRecorder
+from utils.llm_model_wrapper import LLMMode
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ class AgentBuilder:
         model_name: Optional[str],
         recorder: Optional[GameRecorder],
         agent_name: str = "agent",
+        llm_mode: Optional[LLMMode] = "full_chat",
     ) -> None:
         """Initializes the AgentBuilder.
 
@@ -33,16 +35,18 @@ class AgentBuilder:
             recorder: The GameRecorder instance for logging (required by LLM agents).
             agent_name_base: The base name for the agent (e.g., "llm_simple").
                                The player index will be appended by the agent itself.
+            llm_mode: The history mode ('full_chat' or 'single_turn') for LLM agents.
         """
         self._env = env
         self._player_idx = player_idx
         self._model_name = model_name
         self._recorder = recorder
         self._agent_name = agent_name
+        self._llm_mode = llm_mode
 
         logger.debug(
-            "AgentBuilder initialized for Player %d (Name: %s, Model: %s)",
-            player_idx, agent_name, model_name
+            "AgentBuilder initialized for Player %d (Name: %s, Model: %s, Mode: %s)",
+            player_idx, agent_name, model_name, llm_mode
         )
 
     def build(self, agent_type: str) -> Agent:
@@ -76,6 +80,7 @@ class AgentBuilder:
             "model_name": self._model_name,
             "recorder": self._recorder,
             "agent_name": self._agent_name,
+            "llm_mode": self._llm_mode,
         }
 
         if agent_type == "manual":
@@ -86,6 +91,8 @@ class AgentBuilder:
                 raise ValueError(f"GameRecorder instance is required for LLM agent type '{agent_type}'")
             if not self._model_name:
                  raise ValueError(f"Model name is required for LLM agent type '{agent_type}'")
+            if self._llm_mode not in ["full_chat", "single_turn"]:
+                 raise ValueError(f"Invalid llm_mode '{self._llm_mode}' for agent type '{agent_type}'.")
             return SimpleLLMAgent(**llm_params)
 
         elif agent_type == "play_0":

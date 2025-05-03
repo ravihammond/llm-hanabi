@@ -15,8 +15,6 @@ class Agent(ABC):
 
         action = self._act(obs, curr_player, turn, score, legal_moves, game_id)
  
-        print("from agent, returning action:", action)
-
         return action
 
     def _act(self, obs, curr_player, turn, score, legal_moves, game_id):

@@ -88,7 +88,6 @@ class RunMetadata(BaseModel):
     end_time: Optional[datetime.datetime] = None
     git_commit_hash: Optional[str] = None
     config_args: Dict[str, Any]
-    environment_details: Optional[Dict[str, Any]] = None
     total_games_planned: Optional[int] = None
     total_games_completed: Optional[int] = None
     total_cost_usd: Optional[float] = Field(default=0.0) # Initialize cost to 0

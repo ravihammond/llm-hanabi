@@ -24,6 +24,7 @@ from agents import AgentBuilder
 from persistence import GameRecorder, RunMetadata
 from utils.logging_utils import setup_logging
 from utils.utils import capture_stack
+from utils.llm_model_wrapper import LLMMode
 
 # Type Aliases
 PRNGKey = jax.Array
@@ -34,6 +35,8 @@ Info = Dict[str, Any]
 LegalMovesArray = jnp.ndarray
 LegalMovesDict = Dict[str, LegalMovesArray]
 AgentList = List[Any]
+
+VALID_LLM_MODES: List[LLMMode] = ["full_chat", "single_turn"]
 
 # Initialize logger for this module
 logger = logging.getLogger(__name__)
@@ -105,20 +108,33 @@ def parse_arguments() -> argparse.Namespace:
     agent_group.add_argument("--agent1", type=str, default="llm_simple", help="Type of agent for player 1.")
     agent_group.add_argument("--model0", type=str, default="google/palm-2-chat-bison", help="LLM Model for agent 0.")
     agent_group.add_argument("--model1", type=str, default="google/palm-2-chat-bison", help="LLM Model for agent 1.")
-    agent_group.add_argument("--agent", type=str, default=None, help="Override type for both agents if agent0/1 not set.")
-    agent_group.add_argument("--model", type=str, default=None, help="Override model for both agents if model0/1 not set.")
+    agent_group.add_argument(
+        "--llm_mode0", type=str, default="single_turn", choices=VALID_LLM_MODES,
+        help="LLM history mode for agent 0."
+    )
+    agent_group.add_argument(
+        "--llm_mode1", type=str, default="single_turn", choices=VALID_LLM_MODES,
+        help="LLM history mode for agent 1."
+    )
+    agent_group.add_argument("--agent", type=str, default="None", help="Override type for both agents if agent0/1 not set.")
+    agent_group.add_argument("--model", type=str, default="None", help="Override model for both agents if model0/1 not set.")
+    agent_group.add_argument(
+        "--llm_mode", type=str, default="None", choices=VALID_LLM_MODES,
+        help="Override LLM history mode for all agents."
+    )
 
     # Simulation parameters group
     sim_group = parser.add_argument_group('Simulation Parameters')
     sim_group.add_argument("--num_games", type=int, default=1, help="Number of games to simulate.")
-    sim_group.add_argument("--seed", type=int, default=None, help="Base random seed for the run. Random if None.")
-    sim_group.add_argument("--use_jit", type=lambda x: (str(x).lower() == 'true'), default=True, help="Use JAX JIT compilation (True/False).")
+    sim_group.add_argument("--seed", type=int, default="None", help="Base random seed for the run. Random if None.")
+    sim_group.add_argument("--use_jit", type=int, default=0, help="Use JAX JIT compilation (1/0).")
 
     # Recording parameters group
     rec_group = parser.add_argument_group('Recording Parameters')
     rec_group.add_argument("--output_dir", type=str, default=str(DEFAULT_OUTPUT_DIR), help="Directory to save simulation run data.")
-    rec_group.add_argument("--run_title", type=str, default=None, help="Optional descriptive title for the run.")
-    rec_group.add_argument("--run_id", type=str, default=None, help="Specify run ID. Generated if None.")
+    rec_group.add_argument("--run_group", type=str, default="default_group", help="Optional group to add this run to.")
+    rec_group.add_argument("--run_title", type=str, default="None", help="Optional descriptive title for the run.")
+    rec_group.add_argument("--run_id", type=str, default="None", help="Specify run ID. Generated if None.")
     rec_group.add_argument("--verbose", type=int, default=1, choices=[0, 1, 2], help="Verbosity level (0: WARNING, 1: INFO, 2: DEBUG).")
 
     # Hanabi environment
@@ -126,7 +142,7 @@ def parse_arguments() -> argparse.Namespace:
     env_group.add_argument("--num_agents", type=int, default=2, choices=[2, 3, 4, 5], help="Number of Hanabi players in one game.")
     env_group.add_argument("--num_colors", type=int, default=5, help="Number of color suits in the game.")
     env_group.add_argument("--num_ranks", type=int, default=5, help="Number of ranks per color suit in the game.")
-    env_group.add_argument("--hand_size", type=int, default=None, help="Number of cards per hand, if not hand size will be 5 for 2 and 3 player games, and will be 4 for 4 and 5 player games.")
+    env_group.add_argument("--hand_size", type=str, default="None", help="Number of cards per hand, if not hand size will be 5 for 2 and 3 player games, and will be 4 for 4 and 5 player games.")
     env_group.add_argument("--max_info_tokens", type=int, default=8, help="Maximum number of information tokens in the game.")
     env_group.add_argument("--max_life_tokens", type=int, default=3, help="Maximum number of lives in the game.")
     env_group.add_argument("--num_cards_of_rank", type=str, default="3,2,2,2,1", help="Number of cards for each rank per color, in order of ascending ranks.")
@@ -134,12 +150,15 @@ def parse_arguments() -> argparse.Namespace:
     args = parser.parse_args()
 
     # Apply global overrides if specific args were not provided from default
-    if args.agent is not None:
+    if args.agent != "None":
         if args.agent0 == parser.get_default("agent0"): args.agent0 = args.agent
         if args.agent1 == parser.get_default("agent1"): args.agent1 = args.agent
-    if args.model is not None:
+    if args.model != "None":
         if args.model0 == parser.get_default("model0"): args.model0 = args.model
         if args.model1 == parser.get_default("model1"): args.model1 = args.model
+    if args.llm_mode != "None":
+        if args.llm_mode0 == parser.get_default("llm_mode0"): args.llm_mode0 = args.llm_mode
+        if args.llm_mode1 == parser.get_default("llm_mode1"): args.llm_mode1 = args.llm_mode
 
     return args
 
@@ -156,11 +175,12 @@ def setup_environment(args, seed: int) -> Tuple[HanabiGame, Any, PRNGKey]:
     """
     # Turn into a list
     num_cards_of_rank = [int(x) for x in args.num_cards_of_rank.split(",")]
+    hand_size = int(args.hand_size) if args.hand_size != "None" else None
     env_params = {
         "num_agents": args.num_agents,
         "num_colors": args.num_colors,
         "num_ranks": args.num_ranks,
-        "hand_size": args.hand_size,
+        "hand_size": hand_size,
         "max_info_tokens": args.max_info_tokens,
         "max_life_tokens": args.max_life_tokens,
         "num_cards_of_ranks": np.array(num_cards_of_rank),
@@ -172,7 +192,7 @@ def setup_environment(args, seed: int) -> Tuple[HanabiGame, Any, PRNGKey]:
         num_agents=args.num_agents,
         num_colors=args.num_colors,
         num_ranks=args.num_ranks,
-        hand_size=args.hand_size,
+        hand_size=hand_size,
         max_info_tokens=args.max_info_tokens,
         max_life_tokens=args.max_life_tokens,
         num_cards_of_rank=np.array(num_cards_of_rank),
@@ -201,32 +221,47 @@ def create_agents(
 
     Raises:
         ValueError: If agent creation fails.
+        AttributeError: If required agent arguments (e.g., llm_mode) are missing
+                from `args`.
     """
     agents = []
     agent_names = []
     num_agents = len(env.agents) # Typically 2 for Hanabi
     for i in range(num_agents):
-        agent_type = getattr(args, f"agent{i}")
-        model_name = getattr(args, f"model{i}")
-
-        logger.debug("Preparing Agent %d: type=%s, model=%s", i, agent_type, model_name)
         try:
+            agent_type = getattr(args, f"agent{i}")
+            model_name = getattr(args, f"model{i}")
+            llm_mode = getattr(args, f"llm_mode{i}")
+
+            logger.debug(
+                    "Preparing Agent %d: type=%s, model=%s, mode=%s",
+                    i, agent_type, model_name, llm_mode
+            )
+
             # AgentBuilder handles internal logging and parameter passing
             builder = AgentBuilder(
                 env=env,
                 player_idx=i,
                 model_name=model_name,
                 recorder=recorder,
-                agent_name=agent_type # Base name for the agent type
+                agent_name=agent_type,
+                llm_mode=llm_mode,
             )
             agent = builder.build(agent_type)
             agents.append(agent)
             # Retrieve the name assigned by the agent/builder (should include player index)
             agent_names.append(getattr(agent, '_agent_name', f"{agent_type}_{i}"))
+        except AttributeError as e:
+             logger.error(
+                 "Missing configuration argument for agent %d: %s. "
+                 "Ensure args like agent%d, model%d, llm_mode%d exist.",
+                 i, e, i, i, i
+             )
+             raise AttributeError(f"Missing config for agent {i}") from e
         except Exception as e:
             logger.error(
-                "Failed to build agent %d (Type: %s, Model: %s): %s",
-                i, agent_type, model_name, e, exc_info=True
+                "Failed to build agent %d (Type: %s, Model: %s, Mode: %s): %s",
+                i, agent_type, model_name, llm_mode, e, exc_info=True
             )
             # Re-raise to halt execution if agent creation is critical
             raise ValueError(f"Could not build agent {i} of type {agent_type}") from e
@@ -281,12 +316,6 @@ def run_single_game(
         initial_deck_list = initial_deck_list.reshape(initial_deck_list.shape[0], -1)
         initial_deck_list = np.argmax(initial_deck_list, axis=1)
         initial_deck_list = initial_deck_list.tolist()
-
-        # colours = ['R', 'Y', 'G', 'W', 'B']
-        # ranks = ['1', '2', '3', '4', '5']
-        # for idx in initial_deck_list:
-        #     card = colours[idx // env.num_colors] + ranks[idx % env.num_ranks]
-        #     print(card)
     except Exception as e:
         logger.error("Failed to get initial deck for game %s: %s", game_id, e)
         initial_deck_list = []
@@ -411,13 +440,13 @@ def main():
     setup_logging(log_level)
 
     # Prepare run metadata
-    start_time = datetime.datetime.utcnow()
-    run_id = args.run_id or f"run_{start_time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-    output_dir = Path(args.output_dir).resolve()
+    start_time = datetime.datetime.now(datetime.timezone.utc)
+    run_id = args.run_id if args.run_id != "None" else f"run_{start_time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    output_dir = Path(os.path.join(args.output_dir, args.run_group)).resolve()
     git_hash = get_git_commit_hash()
 
     # Prepare base RNG seed
-    if args.seed is None:
+    if args.seed == "None":
         base_seed = random.randint(0, 2**31 - 1)
         logger.info("Using randomly generated base seed: %d", base_seed)
     else:
@@ -464,11 +493,6 @@ def main():
 
     try:
         env, env_params, _ = setup_environment(args, seed=base_seed)
-        recorder.run_metadata.environment_details = {
-             "env_name": "hanabi",
-             "env_params": env_params._asdict() if hasattr(env_params, '_asdict') else str(env_params),
-        }
-        recorder._save_run_metadata() # Save updated metadata
 
         # Create agents (once, pass recorder)
         agents, agent_names = create_agents(args, env, recorder)
