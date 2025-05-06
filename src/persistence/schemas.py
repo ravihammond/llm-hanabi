@@ -4,8 +4,7 @@
 import datetime
 from typing import Any, Dict, List, Optional
 
-import numpy as np
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, Field
 
 
 # --- LLM Interaction Schemas ---
@@ -37,7 +36,7 @@ class LLMLogEntry(BaseModel):
     turn_number: int
     player_index: int # Absolute player index (0 or 1)
     agent_name: str # Descriptive name of the agent instance
-    timestamp: datetime.datetime = Field(default_factory=datetime.datetime.utcnow)
+    timestamp: datetime.datetime
     event_type: str # E.g., "llm_call", "llm_response", "llm_error", "validation_error"
     model_name: str # Specific model used for this call
     prompt: Optional[str] = None # The exact text sent to the API
@@ -52,18 +51,8 @@ class LLMLogEntry(BaseModel):
 
 class GameReplayData(BaseModel):
     """Core data needed to replay a game using the environment. Stored as lists."""
-    deck: List[Any] # Store raw deck elements (e.g., integers or tuples)
+    deck: List[int] # Store raw deck elements (e.g., integers or tuples)
     actions: List[int] # Store action integers
-
-    class Config:
-        arbitrary_types_allowed = True # Allow numpy initially if needed
-
-    # Keep validators if you pass numpy arrays initially
-    @validator('deck', 'actions', pre=True, each_item=False)
-    def convert_numpy_to_list(cls, v):
-        if isinstance(v, np.ndarray):
-            return v.tolist()
-        return v
 
 
 class GameMetadata(BaseModel):
@@ -71,9 +60,12 @@ class GameMetadata(BaseModel):
     game_id: str
     run_id: str
     game_index_in_run: int
+    start_time: datetime.datetime
+    end_time: datetime.datetime
     num_players: int
-    agent_names: List[str] # List of agent identifiers for this game
+    agent_names: List[str]
     final_score: int
+    nonzero_score: int
     num_actions: int
     termination_reason: str # E.g., "deck_empty", "lives_zero", "max_score", "error"
 
@@ -84,6 +76,7 @@ class RunMetadata(BaseModel):
     """Metadata describing an entire simulation run."""
     run_id: str
     run_title: Optional[str] = None
+    base_seed: int
     start_time: datetime.datetime
     end_time: Optional[datetime.datetime] = None
     git_commit_hash: Optional[str] = None

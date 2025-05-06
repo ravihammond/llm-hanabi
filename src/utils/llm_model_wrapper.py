@@ -26,6 +26,7 @@ import os as _os
 import time as _time
 import traceback as _tb
 from typing import Any, Dict, List, Literal, Optional
+from pprint import pprint
 
 import litellm as _litellm
 from dotenv import find_dotenv as _find_dotenv
@@ -92,7 +93,7 @@ class LLMModelWrapper:
         max_retries: int = 10,
         llm_mode: LLMMode = "full_chat",
         temperature: float = 0.7,
-        max_tokens: Optional[int] = None, # Defaulting to None lets provider decide
+        max_tokens: Optional[int] = None,
         top_p: Optional[float] = None,
         top_k: Optional[int] = None,
     ) -> None:
@@ -483,8 +484,7 @@ class LLMModelWrapper:
         event_type_map = {
             _json.JSONDecodeError: "json_decode_error",
             # Assuming JsonValidator raises ValidationError from Pydantic/jsonschema
-            "ValidationError": "validation_error",
-             ValueError: "validation_error", # Catch validation value errors
+            ValueError: "validation_error", # Catch validation value errors
         }
         # Use specific type if mapped, otherwise a general error type
         # Check by type, not just name string, for robustness

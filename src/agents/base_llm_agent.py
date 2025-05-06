@@ -25,7 +25,7 @@ class BaseLLMAgent(Agent):
         recorder: Optional[GameRecorder] = None,
         agent_name: str = "BaseLLMAgent",
         temperature: float = 0.7,
-        max_tokens: Optional[int] = 512,
+        max_tokens: Optional[int] = None,
         llm_mode: LLMMode = "full_chat",
     ):
         """Initializes the BaseLLMAgent."""
@@ -91,23 +91,24 @@ class BaseLLMAgent(Agent):
             return True, best_value, ""
 
         response_schema = {
-            # "game_state": {
-            #     "type": str,
-            #     "content_instruction": (
-            #         "Provide a summary of the current game state. Include teammate "
-            #         "actions, your previous actions, and incorporate any outstanding key "
-            #         "reminders from earlier actions, if available."
-            #     ),
-            # },
-            # "action_options": {
-            #     "type": str,
-            #     "content_instruction": (
-            #         "Give the most promising action options from the Valid Actions list "
-            #         "along why they are promising actions. Say the actions "
-            #         "exactly as they are written in the Valid Actions list."
-            #     ),
-            #     "validate": False,
-            # },
+            "game_state": {
+                "type": str,
+                "content_instruction": (
+                    "Provide a summary of the current game state. Include teammate "
+                    "actions, your previous actions, and incorporate any outstanding key "
+                    "reminders from earlier actions, if available."
+                ),
+                "validate": False,
+            },
+            "action_options": {
+                "type": str,
+                "content_instruction": (
+                    "Give the most promising action options from the Valid Actions list "
+                    "along why they are promising actions. Say the actions "
+                    "exactly as they are written in the Valid Actions list."
+                ),
+                "validate": False,
+            },
             "best_action": {
                 "type": str,
                 "content_instruction": (
@@ -123,16 +124,18 @@ class BaseLLMAgent(Agent):
                     "Provide an explanation for why the selected action is the best "
                     "choice compared to the other options."
                 ),
+                "validate": False,
             },
-            # "key_reminders": {
-            #     "type": str,
-            #     "content_instruction": (
-            #         "Take into account the history of the game, all past actions, all "
-            #         "critical state observations, the best_action that you will play "
-            #         "on this turn, and provide a dot point list description of the "
-            #         "most important things that you need to remember for future turns, "
-            #     ),
-            # },
+            "key_reminders": {
+                "type": str,
+                "content_instruction": (
+                    "Take into account the history of the game, all past actions, all "
+                    "critical state observations, the best_action that you will play "
+                    "on this turn, and provide a dot point list description of the "
+                    "most important things that you need to remember for future turns, "
+                ),
+                "validate": False,
+            },
         }
 
         return LLMModelWrapper(
@@ -165,7 +168,6 @@ class BaseLLMAgent(Agent):
                 turn_number=turn,
                 player_index=self._player_idx
             )
-            print("result")
             return result
         except ValueError as e:
             logger.error(f"[{self._agent_name}] LLM step failed after retries: {e}")

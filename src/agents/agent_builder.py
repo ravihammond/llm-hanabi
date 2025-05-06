@@ -33,7 +33,7 @@ class AgentBuilder:
             player_idx: The index (0, 1, ...) of the player this agent represents.
             model_name: The identifier for the LLM model (if applicable).
             recorder: The GameRecorder instance for logging (required by LLM agents).
-            agent_name_base: The base name for the agent (e.g., "llm_simple").
+            agent_name_base: The base name for the agent (e.g., "llm").
                                The player index will be appended by the agent itself.
             llm_mode: The history mode ('full_chat' or 'single_turn') for LLM agents.
         """
@@ -54,7 +54,7 @@ class AgentBuilder:
 
         Args:
             agent_type: The string identifier for the desired agent type
-                       (e.g., "manual", "llm_simple").
+                       (e.g., "manual", "llm").
 
         Returns:
             An initialized instance of the requested Agent subclass.
@@ -86,7 +86,7 @@ class AgentBuilder:
         if agent_type == "manual":
             return ManualAgent(**base_params)
 
-        elif agent_type == "llm_simple":
+        elif agent_type == "llm":
             if not self._recorder:
                 raise ValueError(f"GameRecorder instance is required for LLM agent type '{agent_type}'")
             if not self._model_name:

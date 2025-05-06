@@ -23,8 +23,11 @@ class GameRecorder:
         output_dir: str,
         run_id: str,
         run_metadata: RunMetadata,
+        *,
+        save_enabled: bool=True,
     ):
         """Initializes the recorder for a specific run."""
+        self.save_enabled = save_enabled
         self.run_id = run_id
         self.base_output_dir = Path(output_dir)
         self.run_dir = self.base_output_dir / run_id
@@ -38,17 +41,24 @@ class GameRecorder:
         # Basic lock for updating shared run metadata fields like cost
         self._metadata_lock = threading.Lock()
 
-        self.run_dir.mkdir(parents=True, exist_ok=True)
-        self.games_dir.mkdir(parents=True, exist_ok=True)
-        logger.info("Recorder initialized. Output directory: %s", self.run_dir)
+        if self.save_enabled:
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+            self.games_dir.mkdir(parents=True, exist_ok=True)
+            logger.info("Recorder initialized. Output directory: %s", self.run_dir)
+        else:
+            logger.info("Recorder initialised in NO‑SAVE mode – "
+                "no files will be written.")
 
         self.run_metadata = run_metadata
         self._save_run_metadata() # Save initial state
+
 
     def _get_run_metadata_path(self) -> Path:
         return self.run_dir / "run_metadata.json"
 
     def _save_run_metadata(self) -> None:
+        if not self.save_enabled:
+            return
         """Saves the current state of run_metadata to its file (thread-safe)."""
         meta_path = self._get_run_metadata_path()
         with self._metadata_lock: # Ensure only one thread writes metadata at a time
@@ -72,6 +82,8 @@ class GameRecorder:
         return self.current_game_id
 
     def record_llm_interaction(self, log_entry: LLMLogEntry) -> None:
+        if not self.save_enabled:
+            return
         """Records a single LLM interaction event."""
         if not self.current_game_id or log_entry.game_id != self.current_game_id:
             logger.warning(
@@ -80,10 +92,11 @@ class GameRecorder:
             )
             return
 
-        llm_log_path = self.games_dir / f"{log_entry.game_id}_llm.jsonl"
+        game_specific_dir = self.games_dir / log_entry.game_id
+        llm_log_path = game_specific_dir / "llm.jsonl"
         try:
              # Use model_dump for Pydantic V2+
-             entry_dict = log_entry.model_dump(mode='json')
+             entry_dict = log_entry.model_dump(mode="json", exclude_none=True)
         except AttributeError: # Fallback for Pydantic V1
              entry_dict = log_entry.dict()
 
@@ -92,12 +105,17 @@ class GameRecorder:
     def finalize_game(
         self,
         game_id: str,
+        start_time: datetime.datetime,
+        end_time: datetime.datetime,
         score: int,
+        nonzero_score: int,
         num_actions: int,
         termination_reason: str,
         actions: List[int],
         deck: List[Any],
     ) -> None:
+        if not self.save_enabled:
+            return
         """Finalizes recording for a completed game."""
         if not self.current_game_id or game_id != self.current_game_id:
             logger.error("Attempting finalize game '%s', but current game is '%s'. Mismatch!",
@@ -112,14 +130,18 @@ class GameRecorder:
         game_meta = GameMetadata(
             game_id=game_id,
             run_id=self.run_id,
-            game_index_in_run=self.current_game_index, # Use stored index
+            game_index_in_run=self.current_game_index,
+            start_time=start_time,
+            end_time=end_time,
             num_players=self.current_num_players,
             agent_names=self.current_agent_names,
             final_score=score,
+            nonzero_score=nonzero_score,
             num_actions=num_actions,
             termination_reason=termination_reason,
         )
-        meta_path = self.games_dir / f"{game_id}_meta.json"
+        game_specific_dir = self.games_dir / game_id
+        meta_path = game_specific_dir / "meta.json"
         try:
             # Use model_dump for Pydantic V2+
             savers.save_json(game_meta.model_dump(mode='json'), meta_path)
@@ -128,13 +150,13 @@ class GameRecorder:
 
         # 2. Save Game Replay Data
         replay_data = GameReplayData(deck=deck, actions=actions)
-        tensors_to_save = {
-            # Ensure deck elements are suitable for numpy array conversion
-            "deck": np.asarray(replay_data.deck),
-            "actions": np.asarray(replay_data.actions, dtype=np.int32)
-        }
-        data_path = self.games_dir / f"{game_id}_data.safetensors"
-        savers.save_game_tensors(tensors_to_save, data_path)
+        try:
+            replay_dict = replay_data.model_dump(mode='json')
+        except AttributeError:
+            replay_dict = replay_data.dict()
+        game_specific_dir = self.games_dir / game_id
+        replay_path = game_specific_dir / "replay.json"
+        savers.save_json(replay_dict, replay_path)
 
         # Reset current game context
         self.current_game_id = None
@@ -159,6 +181,8 @@ class GameRecorder:
         end_time: datetime.datetime,
         completed_games: int,
     ) -> None:
+        if not self.save_enabled:
+            return
         """Updates the run metadata with final information upon run completion."""
         logger.info("Finalizing run: %s", self.run_id)
         # Lock shouldn't strictly be necessary here if run is ending, but safe practice

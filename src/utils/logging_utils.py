@@ -1,47 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Colourful, pretty-printed logging utilities.
-
-This module installs a console handler on the *root* logger via
-:func:`setup_logging`.  The handler
-
-* colours the level field when **colourlog** is available; and
-* pretty-prints any ``dict``, ``list``, ``tuple`` or ``set`` that appears
-  either in the *message object itself* or in *format-string arguments*.
-  Should an exception be logged, the entire traceback block is rendered
-  in red for immediate visibility.
-
-Example:
-    >>> import logging
-    >>> from utils.logging_utils import setup_logging
-    >>> setup_logging(logging.DEBUG)
-    >>> log = logging.getLogger(__name__)
-    >>> log.info("Run configuration: %s",
-    ...          {"epochs": 20, "batch_size": 128})
-    2025-05-01 14:44:29 [INFO    ] example                   :
-    Run configuration:
-    { 'batch_size': 128,
-      'epochs': 20}
-"""
-
 from __future__ import annotations
 
 import logging
 import sys
+from pathlib import Path
 from typing import Any, Mapping, Sequence
+import re
+from colorlog import ColoredFormatter
+from colorlog.escape_codes import escape_codes as _escape_codes
 
-try:
-    from colorlog import ColoredFormatter
-    from colorlog.escape_codes import escape_codes as _escape_codes
-
-    _COLOUR_ENABLED = True
-    _BaseFormatter = ColoredFormatter
-except ImportError:  # pragma: no cover – minimal environments
-    _COLOUR_ENABLED = False
-    _BaseFormatter = logging.Formatter
-    _escape_codes: dict[str, str] = {  # type: ignore[assignment]
-        "red": "\033[31m",
-        "reset": "\033[0m",
-    }
+_COLOUR_ENABLED = True
+_BaseFormatter = ColoredFormatter
 
 _DEFAULT_COLOURS: dict[str, str] = {
     "DEBUG": "cyan",
@@ -52,6 +21,42 @@ _DEFAULT_COLOURS: dict[str, str] = {
 }
 
 _internal_logger = logging.getLogger(__name__)
+
+_ANSI_ESCAPE_REGEX = re.compile(r'\x1b\[[0-?]*m')
+
+
+def _strip_ansi_codes(text: str) -> str:
+    return _ANSI_ESCAPE_REGEX.sub('', text)
+
+
+class StreamToLogger:
+    """
+    Fake file-like stream object that redirects writes to a logger instance.
+    """
+    def __init__(self, logger: logging.Logger, log_level: int = logging.ERROR):
+        self.logger = logger
+        self.log_level = log_level
+        self.linebuf = ''
+
+    def write(self, buf: str) -> None:
+        for line in buf.rstrip().splitlines():
+            # Log messages line by line, stripping trailing newline
+            self.logger.log(self.log_level, line.rstrip())
+
+    def flush(self) -> None:
+        # Required for file-like object interface
+        pass
+
+
+class PlainFileFormatter(logging.Formatter):
+    """
+    A logging formatter for files that strips ANSI color codes
+    from the final formatted message.
+    """
+    def format(self, record: logging.LogRecord) -> str:
+        """Formats the record and strips ANSI codes."""
+        formatted_message = super().format(record)
+        return _strip_ansi_codes(formatted_message)
 
 
 class PprintColorFormatter(_BaseFormatter):
@@ -185,35 +190,53 @@ class PprintColorFormatter(_BaseFormatter):
 
         return args
 
-
-def setup_logging(level: int | str = logging.INFO) -> None:
+def setup_logging(
+    level: int | str = logging.INFO,
+    log_file_path: Path | None = None
+) -> None:
     """Install a coloured, pretty-printing console handler on the root logger.
+
+    Optionally, also installs a file handler to write logs to a specified file.
+    Redirects stderr to the logging system. # Updated docstring
 
     Args:
         level: Minimum severity level that should appear in console output.
             May be an integer constant from :pymod:`logging` *or* its textual
             name (for example ``"DEBUG"``).
+        log_file_path: Optional path to a file where all logs (at the specified # Added docstring
+            level or higher) should also be written.
 
     Note:
         The function is idempotent: subsequent calls simply replace the existing
         console handler rather than adding duplicates.
     """
     timestamp = "%(asctime)s"
+    plain_levelname = "%(levelname)-8s"
     levelname = "%(levelname)-8s"
     if _COLOUR_ENABLED:
         levelname = "%(log_color)s" + levelname + "%(reset)s"
 
-    fmt = f"{timestamp} [{levelname}] %(name)s: %(message)s"
+    console_fmt = f"{timestamp} [{levelname}] %(name)s: %(message)s"
+    file_fmt = f"{timestamp} [{plain_levelname}] %(name)s: %(message)s"
     date_fmt = "%Y-%m-%d %H:%M:%S"
 
-    formatter = PprintColorFormatter(fmt=fmt, datefmt=date_fmt, style="%")
+    console_formatter = PprintColorFormatter(fmt=console_fmt, datefmt=date_fmt, style="%")
+    file_formatter = PlainFileFormatter(fmt=file_fmt, datefmt=date_fmt, style="%")
 
     console_handler = logging.StreamHandler(stream=sys.stdout)
-    console_handler.setFormatter(formatter)
+    console_handler.setFormatter(console_formatter)
 
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(console_handler)
+
+    if log_file_path:
+        log_file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_file_path, mode='a', encoding='utf-8')
+        file_handler.setFormatter(file_formatter)
+        root.addHandler(file_handler)
+        _internal_logger.debug("File logging enabled at: %s", log_file_path)
+
     root.setLevel(level)
 
     noisy_libs = {"LiteLLM", "httpx", "jax", "httpcore"}
@@ -227,7 +250,15 @@ def setup_logging(level: int | str = logging.INFO) -> None:
         _internal_logger.debug("colourlog not available – plain output in use.")
 
     _internal_logger.debug(
-        "Logging initialised with root level %s.",
+        "Logging initialized with root level %s.",
         logging.getLevelName(level),
     )
+
+    stderr_logger = logging.getLogger('stderr')
+    stream_to_logger = StreamToLogger(stderr_logger, logging.ERROR)
+    sys.stderr = stream_to_logger
+    _internal_logger.debug("Standard error stream redirected to logging.")
+
+    sys.excepthook = lambda et, ev, tb: root.critical("Unhandled exception", exc_info=(et, ev, tb))
+    _internal_logger.debug("Configured sys.excepthook to log unhandled exceptions.")
 

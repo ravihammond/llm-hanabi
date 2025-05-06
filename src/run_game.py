@@ -16,6 +16,7 @@ import os
 
 import jax
 import jax.numpy as jnp
+from litellm.utils import _strip_stable_vertex_version
 import numpy as np
 from jaxmarl import make
 from jaxmarl.environments.hanabi.hanabi import HanabiGame, HanabiEnv
@@ -37,6 +38,29 @@ LegalMovesDict = Dict[str, LegalMovesArray]
 AgentList = List[Any]
 
 VALID_LLM_MODES: List[LLMMode] = ["full_chat", "single_turn"]
+
+SHORT_MODEL_NAMES: dict[str, str] = {
+    "openai/o3":                       "o3",
+    "openai/o3-mini":                  "o3mini",
+    "openai/o3-mini-high":             "o3high",
+    "openai/o4-mini":                  "o4mini",
+    "openai/o4-mini-high":             "o4high",
+    "openai/gpt-4o":                   "gpt4o",
+    "openai/gpt-4-turbo-preview":      "gpt4t",
+    "openai/gpt-3.5-turbo":            "gpt35",
+    "google/palm-2-chat-bison":        "palm2",
+    "google/gemini-pro":               "gemini",
+    "google/gemini-2.5-pro-exp-03-25": "gemini25",
+    "anthropic/claude-3-opus":         "claude3",
+    "anthropic/claude-2":              "claude2",
+    "anthropic/claude-3.7-sonnet:thinking": "claude37",
+    "mistralai/mixtral-8x22b":         "mix22b",
+    "mistralai/mistral-7b-instruct":   "mistral7b",
+    "meta-llama/llama-3-70b-instruct": "llama3",
+    "meta-llama/llama-2-70b-chat":     "llama2",
+    "perplexity/pplx-70b-chat":        "pplx70b",
+    "deepseek/deepseek-r1":            "deepseekr1",
+}
 
 # Initialize logger for this module
 logger = logging.getLogger(__name__)
@@ -104,8 +128,8 @@ def parse_arguments() -> argparse.Namespace:
 
     # Agent configuration group
     agent_group = parser.add_argument_group('Agent Configuration')
-    agent_group.add_argument("--agent0", type=str, default="llm_simple", help="Type of agent for player 0.")
-    agent_group.add_argument("--agent1", type=str, default="llm_simple", help="Type of agent for player 1.")
+    agent_group.add_argument("--agent0", type=str, default="llm", help="Type of agent for player 0.")
+    agent_group.add_argument("--agent1", type=str, default="llm", help="Type of agent for player 1.")
     agent_group.add_argument("--model0", type=str, default="google/palm-2-chat-bison", help="LLM Model for agent 0.")
     agent_group.add_argument("--model1", type=str, default="google/palm-2-chat-bison", help="LLM Model for agent 1.")
     agent_group.add_argument(
@@ -115,12 +139,6 @@ def parse_arguments() -> argparse.Namespace:
     agent_group.add_argument(
         "--llm_mode1", type=str, default="single_turn", choices=VALID_LLM_MODES,
         help="LLM history mode for agent 1."
-    )
-    agent_group.add_argument("--agent", type=str, default="None", help="Override type for both agents if agent0/1 not set.")
-    agent_group.add_argument("--model", type=str, default="None", help="Override model for both agents if model0/1 not set.")
-    agent_group.add_argument(
-        "--llm_mode", type=str, default="None", choices=VALID_LLM_MODES,
-        help="Override LLM history mode for all agents."
     )
 
     # Simulation parameters group
@@ -136,6 +154,9 @@ def parse_arguments() -> argparse.Namespace:
     rec_group.add_argument("--run_title", type=str, default="None", help="Optional descriptive title for the run.")
     rec_group.add_argument("--run_id", type=str, default="None", help="Specify run ID. Generated if None.")
     rec_group.add_argument("--verbose", type=int, default=1, choices=[0, 1, 2], help="Verbosity level (0: WARNING, 1: INFO, 2: DEBUG).")
+    rec_group.add_argument("--save", type=int, default=1, choices=[0, 1],
+                           help="1 = write games/metadata to disk (default); 0 = skip all file writing.")
+
 
     # Hanabi environment
     env_group = parser.add_argument_group("Hanabi Environment")
@@ -148,17 +169,6 @@ def parse_arguments() -> argparse.Namespace:
     env_group.add_argument("--num_cards_of_rank", type=str, default="3,2,2,2,1", help="Number of cards for each rank per color, in order of ascending ranks.")
 
     args = parser.parse_args()
-
-    # Apply global overrides if specific args were not provided from default
-    if args.agent != "None":
-        if args.agent0 == parser.get_default("agent0"): args.agent0 = args.agent
-        if args.agent1 == parser.get_default("agent1"): args.agent1 = args.agent
-    if args.model != "None":
-        if args.model0 == parser.get_default("model0"): args.model0 = args.model
-        if args.model1 == parser.get_default("model1"): args.model1 = args.model
-    if args.llm_mode != "None":
-        if args.llm_mode0 == parser.get_default("llm_mode0"): args.llm_mode0 = args.llm_mode
-        if args.llm_mode1 == parser.get_default("llm_mode1"): args.llm_mode1 = args.llm_mode
 
     return args
 
@@ -244,7 +254,7 @@ def create_agents(
                 player_idx=i,
                 model_name=model_name,
                 recorder=recorder,
-                agent_name=agent_type,
+                agent_name=f"{agent_type}_{llm_mode}",
                 llm_mode=llm_mode,
             )
             agent = builder.build(agent_type)
@@ -276,10 +286,10 @@ def run_single_game(
     env_params: Dict[str, Any],
     agents: AgentList,
     agent_names: List[str],
+    meta_agent_names: List[str],
     base_rng: PRNGKey,
-    use_jit: bool,
     recorder: GameRecorder,
-) -> float:
+) -> Tuple[float,float]:
     """Runs the simulation loop for one game of Hanabi.
 
     Args:
@@ -301,11 +311,14 @@ def run_single_game(
     game_id = recorder.start_game(
         game_index_in_run=game_index,
         num_players=len(agents),
-        agent_names=agent_names
+        agent_names=meta_agent_names,
     )
 
     obs_dict, env_state = env.reset(reset_rng)
     last_state = None
+    action = len(env.get_legal_moves(env_state)[env.agents[0]]) - 1
+    game_start_time = datetime.datetime.now(datetime.timezone.utc)
+
     try:
         initial_deck_list = np.array(env_state.deck)
         num_starting_hand_cards = env.hand_size * env.num_agents
@@ -322,6 +335,7 @@ def run_single_game(
     actions_taken: List[int] = []
 
     cumulative_reward = 0.0
+    best_score = int(env_state.score)
     turn = 0
     done = False
     termination_reason = "in_progress"
@@ -330,7 +344,11 @@ def run_single_game(
     logger.info("\n" + "=" * 40 + "\n")
 
     while not done:
-        logger.info("\n%s", env.get_obs_str(env_state, last_state))
+        logger.info("\n%s", env.get_obs_str(
+            env_state,
+            old_state=last_state,
+            action=action,
+        ))
         # Check game ending conditions before taking action
         deck_empty = env_state.num_cards_dealt >= env.deck_size
         last_round_count = env_state.last_round_count + deck_empty
@@ -387,6 +405,7 @@ def run_single_game(
             obs_dict, env_state, reward_dict, done_dict, info_dict = env.step(
                 step_rng, env_state, actions_for_step
             )
+            best_score = max(best_score, int(env_state.score))
             step_reward = float(reward_dict["__all__"])
             cumulative_reward += step_reward
             # Check __all__ done flag AFTER checking specific conditions above
@@ -411,6 +430,8 @@ def run_single_game(
             termination_reason = "error_env_step"
             done = True # End the game on error
 
+    game_end_time = datetime.datetime.now(datetime.timezone.utc)
+
     # Finalize game recording
     final_score = int(env_state.score)
     if termination_reason == "in_progress": # Should not happen if loop terminates correctly
@@ -419,7 +440,10 @@ def run_single_game(
 
     recorder.finalize_game(
         game_id=game_id,
+        start_time=game_start_time,
+        end_time=game_end_time,
         score=final_score,
+        nonzero_score=best_score,
         num_actions=len(actions_taken),
         termination_reason=termination_reason,
         actions=actions_taken,
@@ -427,23 +451,45 @@ def run_single_game(
     )
 
     logger.info("--- Game %d (%s) Finished. Final Score: %d ---", game_index, game_id, final_score)
-    return final_score
+    return final_score, best_score
 
 
 def main():
     """Main entry point for the Hanabi simulation script."""
     args = parse_arguments()
 
-    # Setup logging configuration
-    log_level_map = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}
-    log_level = log_level_map.get(args.verbose, logging.INFO)
-    setup_logging(log_level)
+    agent_0_name = (
+        f"{args.agent0}-{args.llm_mode0}-{short_name(args.model0)}").replace("_", "-")
+    agent_1_name = (
+        f"{args.agent1}-{args.llm_mode1}-{short_name(args.model1)}").replace("_", "-")
 
-    # Prepare run metadata
+    meta_agent_names = [
+        f"{args.agent0}_{args.llm_mode0}_{args.model0}",
+        f"{args.agent1}_{args.llm_mode1}_{args.model1}",
+    ]
+
+    if agent_0_name == agent_1_name:
+        run_name = f"{agent_0_name}_selfplay"
+    else:
+        run_name = f"{agent_0_name}_vs_{agent_1_name}"
+
     start_time = datetime.datetime.now(datetime.timezone.utc)
-    run_id = args.run_id if args.run_id != "None" else f"run_{start_time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    datetime_str= start_time.strftime('%Y-%m-%d_%H-%M-%S')
+
+    default_run_id = f"{datetime_str}_{run_name}"
+
+    arg_run_id = f"{datetime_str}_{args.run_id}" 
+    run_id = arg_run_id if args.run_id != "None" else default_run_id
+
     output_dir = Path(os.path.join(args.output_dir, args.run_group)).resolve()
     git_hash = get_git_commit_hash()
+
+    log_level_map = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}
+    log_level = log_level_map.get(args.verbose, logging.INFO)
+    log_file_path = output_dir / run_id / "run.log" if args.save else None
+    if log_file_path:
+        log_file_path.parent.mkdir(parents=True, exist_ok=True)
+    setup_logging(log_level, log_file_path=log_file_path)
 
     # Prepare base RNG seed
     if args.seed == "None":
@@ -455,27 +501,31 @@ def main():
     base_rng = jax.random.PRNGKey(base_seed)
 
     # Ensure output directory exists
-    try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        logger.info("Output directory ensured: %s", output_dir)
-    except OSError as e:
-        logger.critical("Failed to create output directory %s: %s", output_dir, e)
-        sys.exit(1) # Exit if output directory cannot be created
+    if args.save:
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            logger.info("Output directory ensured: %s", output_dir)
+        except OSError as e:
+            logger.critical("Failed to create output directory %s: %s", output_dir, e)
+            sys.exit(1) # Exit if output directory cannot be created
 
     # Initialize GameRecorder
     run_meta = RunMetadata(
         run_id=run_id,
         run_title=args.run_title,
+        base_seed=base_seed,
         start_time=start_time,
         git_commit_hash=git_hash,
         config_args=vars(args),
         total_games_planned=args.num_games,
+        total_games_completed=0,
         total_cost_usd=0.0,
     )
     recorder = GameRecorder(
         output_dir=str(output_dir),
         run_id=run_id,
         run_metadata=run_meta,
+        save_enabled=bool(args.save),
     )
 
     logger.info("=" * 60)
@@ -488,6 +538,7 @@ def main():
     # Variables for tracking run progress
     completed_games = 0
     total_score = 0.0
+    total_nonzero_score = 0.0
     start_run_time = time.time()
     env = None 
 
@@ -501,17 +552,18 @@ def main():
         for i in range(args.num_games):
             game_rng = jax.random.fold_in(base_rng, i)
             try:
-                score = run_single_game(
+                score, nonzero_score = run_single_game(
                     game_index=i,
                     env=env,
                     env_params=env_params,
                     agents=agents,
                     agent_names=agent_names,
+                    meta_agent_names=meta_agent_names,
                     base_rng=game_rng,
-                    use_jit=args.use_jit,
                     recorder=recorder,
                 )
                 total_score += score
+                total_nonzero_score += nonzero_score
                 completed_games += 1
             except Exception as game_error:
                 # Log the error but attempt to continue the run
@@ -537,6 +589,7 @@ def main():
         end_run_time = time.time()
         duration = end_run_time - start_run_time
         avg_score = total_score / completed_games if completed_games > 0 else 0.0
+        avg_nonzero_score = total_nonzero_score / completed_games if completed_games > 0 else 0.0
         final_cost = recorder.run_metadata.total_cost_usd
 
         summary = (
@@ -545,12 +598,19 @@ def main():
             f"{'-'*60}\n"
             f"Completed Games: {completed_games}/{args.num_games}\n"
             f"Average Score:   {avg_score:.2f}\n"
+            f"Average Nonzero Score: {avg_nonzero_score:.2f}\n"
             f"Total LLM Cost:  ${final_cost:.4f}\n"
             f"Total Duration:  {duration:.2f} seconds ({datetime.timedelta(seconds=duration)})\n"
-            f"Data saved to:   {output_dir}\n"
+            f"Data saved to: {str(recorder.run_dir)}\n"
             f"{'='*60}"
         )
         logger.info(summary)
+
+
+def short_name(model_id: str) -> str:
+    cleaned = model_id.split("/", maxsplit=1)[-1]
+    cleaned = cleaned.split(":", maxsplit=1)[0]
+    return SHORT_MODEL_NAMES.get(model_id, cleaned.split("/")[-1])
 
 
 if __name__ == "__main__":
