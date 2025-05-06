@@ -38,7 +38,7 @@ class LLMLogEntry(BaseModel):
     agent_name: str # Descriptive name of the agent instance
     timestamp: datetime.datetime
     event_type: str # E.g., "llm_call", "llm_response", "llm_error", "validation_error"
-    model_name: str # Specific model used for this call
+    llm_model_name: str # Specific model used for this call
     prompt: Optional[str] = None # The exact text sent to the API
     response: Optional[str] = None # The exact text received from the API
     error_message: Optional[str] = None # If event_type indicates an error

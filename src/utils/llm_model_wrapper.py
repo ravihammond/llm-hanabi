@@ -231,7 +231,7 @@ class LLMModelWrapper:
                 agent_name=self._agent_name,
                 timestamp=call_ts,
                 event_type="llm_call",
-                model_name=self._model,
+                llm_model_name=self._model,
                 # Log the specific messages being sent in this attempt
                 prompt=f"Messages sent: {_json.dumps(messages_to_send)}",
                 metadata=call_meta,
@@ -453,7 +453,7 @@ class LLMModelWrapper:
             agent_name=self._agent_name,
             timestamp=_dt.datetime.utcnow(), # Timestamp of successful processing
             event_type="llm_response",
-            model_name=self._model,
+            llm_model_name=self._model,
             response=llm_response_content, # Log the raw response string
             parsed_result=parsed_result.copy(), # Log the validated structure
             metadata=call_meta, # Log the rich metadata collected
@@ -519,7 +519,7 @@ class LLMModelWrapper:
             agent_name=self._agent_name,
             timestamp=_dt.datetime.utcnow(), # Timestamp of failure detection
             event_type=event_type,
-            model_name=self._model,
+            llm_model_name=self._model,
             error_message=error_message,
             prompt=prompt_context, # Log the context that led to the error
             response=None, # No valid response received

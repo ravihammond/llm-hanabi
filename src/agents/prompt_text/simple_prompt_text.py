@@ -38,14 +38,14 @@ On each turn, a player must take one of the three following actions (Give a Hint
 
 ## Game End Conditions:
 - When the deck is empty, each player gets one final turn.
-- The game ends immediately if all three life tokens are lost (very bad).
+- The game ends immediately if all three lives are lost, and the players get a score of 0 (very bad).
 - After the final round (once the deck is exhausted and all players have taken their last turn), the game ends.
-- A perfect game occurs if all five firework stacks are completed up to 5.
+- A perfect game occurs if all five firework stacks are completed up to 5 (score 25).
 
 ## Scoring:
 - If all three lives are lost, the game ends with a score of 0 (very bad).
 - Otherwise, the final score is the sum of the highest number on each firework pile.
-- The maximum possible score is 25, achieved when every pile is completed.
+- The maximum possible score is 25, achieved when every fireworks stack is completed.
 
 When a player takes an action, here are all of the possible actions they make take:
 - Discard card in slot 0 from your hand

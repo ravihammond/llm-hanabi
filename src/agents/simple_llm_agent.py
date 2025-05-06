@@ -76,6 +76,11 @@ class SimpleLLMAgent(BaseLLMAgent):
             f"\n\nPlease consider this entire observation and decide on the best "
             "next action to take from the 'Valid Actions' list. "
         )
+        prompt += dedent(
+            "You cannot play or discard cards from your teammate's hand. Only play a card from your hand if you are certain it is playable based on hints or deduction. Check fireworks status before playing.\n"
+            "When hints are available for your cards (e.g., 'Colour Hint: Blue' or 'Number Hint: 3'), use them. Evaluate possibilities like 'Colours: [Blue]' or 'Ranks: [3]'.\n"
+            "When only one life remains, be extremely cautious about playing cards.\n\n"
+        )
         prompt += "\n"
 
         result = self._step(

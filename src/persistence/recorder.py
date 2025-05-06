@@ -50,14 +50,15 @@ class GameRecorder:
                 "no files will be written.")
 
         self.run_metadata = run_metadata
-        self._save_run_metadata() # Save initial state
+        if self.save_enabled and self.run_metadata is not None:
+            self._save_run_metadata()
 
 
     def _get_run_metadata_path(self) -> Path:
         return self.run_dir / "run_metadata.json"
 
     def _save_run_metadata(self) -> None:
-        if not self.save_enabled:
+        if self.run_metadata is None or not self.save_enabled:
             return
         """Saves the current state of run_metadata to its file (thread-safe)."""
         meta_path = self._get_run_metadata_path()
