@@ -1,44 +1,59 @@
 import numpy as np
 import sys
+import logging
 
 from agents.agent import Agent
-
 from agents.mappings import ID_TO_ACTION
+
+logger = logging.getLogger(__name__)
 
 
 class ManualAgent(Agent):
     def __init__(self, env, player_idx):
         Agent.__init__(self, env, player_idx)
+        logger.info(f"ManualAgent initialized for player {player_idx}.")
 
-    def _act( self, obs, curr_player, turn, score, legal_moves):
-        actions = np.array([20, 20])
-
-        print("valid actions:", [(a, self._env.action_encoding[a]) for a in np.where(legal_moves[curr_player] == 1)[0]])
+    def _act( self, obs, curr_player, turn, score, legal_moves, game_id):
+        valid_actions_str = [
+            (a, self._env.action_encoding.get(a, f"ID:{a}")) 
+            for a in np.where(legal_moves[curr_player] == 1)[0]
+        ]
+        logger.debug("Valid actions for player %d: %s", self._player_idx, valid_actions_str)
 
         if curr_player != self._player_idx:
-            return 20
+            return len(legal_moves[curr_player]) - 1
 
-        # take action input from user
+        # Take action input from user
         while True:
             try:
-                print("---")
-                action = int(input("Insert manual action: "))
-                print("action legal:", legal_moves[curr_player][action])
-                print("---\n")
+                action_str = input(f"--- Player {self._player_idx}, Turn {turn} "
+                    "--- Insert manual action ID: ")
+                action = int(action_str)
+
+                # Validate the chosen action
                 if (
                     action >= 0
-                    and action <= 20
+                    and action < len(legal_moves[curr_player])
                     and legal_moves[curr_player][action] == 1
                 ):
+                    logger.info(
+                        f"Player {self._player_idx} "
+                        f"chose manual action: {action} "
+                        f"({self._env.action_encoding.get(action, f'ID:{action}')})"
+                    )
                     break
                 else:
-                    print("Invalid action.")
+                    logger.warning(f"Invalid or illegal action chosen: {action}. "
+                        "Please choose from valid action IDs shown above.")
+
             except KeyboardInterrupt:
+                logger.warning("KeyboardInterrupt detected. Exiting.")
                 sys.exit(0)
-            except:
-                action = 0
-                print("Invalid action.")
+            except ValueError:
+                logger.warning("Invalid input format. Please enter a whole "
+                    "number (action ID).", exc_info=False)
+            except Exception as e:
+                logger.error(f"An unexpected error occurred during manual "
+                    "action input: {e}. Retrying.", exc_info=True)
 
-        actions[curr_player] = action
-
-        return actions
+        return action

@@ -30,7 +30,7 @@ class SimpleLLMAgent(BaseLLMAgent):
         recorder: Optional[GameRecorder] = None,
         agent_name: str = "SimpleLLMAgent",
         temperature: float = 0.7,
-        max_tokens: Optional[int] = 512,
+        max_tokens: Optional[int] = None,
         llm_mode: LLMMode = "full_chat",
     ):
         """Initializes the SimpleLLMAgent."""
@@ -135,8 +135,6 @@ class SimpleLLMAgent(BaseLLMAgent):
         lines = []
         lines.append("## Last Action (Player {})".format((self._player_idx -1 + self._env.num_agents) % self._env.num_agents))
         last_action = obs.last_action
-        print("last_action")
-        pprint(last_action)
         last_action_type = last_action.get('move_type', 'Unknown')
         details = f"Type: {last_action_type}"
         if last_action_type == "Play":
