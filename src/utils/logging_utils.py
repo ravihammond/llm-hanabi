@@ -15,13 +15,6 @@ from typing import Any, Mapping, Sequence, List
 from colorlog import ColoredFormatter
 from colorlog.escape_codes import escape_codes as _escape_codes
 
-# __all__: List[str] = [
-#     "setup_logging",
-#     "build_summary_queue_handler",
-#     "build_per_game_handler",
-#     "PprintColorFormatter",
-# ]
-
 _COLOUR_ENABLED = True
 _BaseFormatter = ColoredFormatter
 
