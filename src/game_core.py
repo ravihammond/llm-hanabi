@@ -60,7 +60,7 @@ def short_name(model_id: str) -> str:
     return SHORT_MODEL_NAMES.get(model_id, cleaned)
 
 
-def setup_environment(args, seed: int):
+def setup_environment(args, rng: PRNGKey):
     """Create Hanabi env + params and return a fresh JAX key."""
     num_cards_of_rank = [int(x) for x in args.num_cards_of_rank.split(",")]
     hand_size = int(args.hand_size) if args.hand_size != "None" else None
@@ -84,9 +84,8 @@ def setup_environment(args, seed: int):
         max_life_tokens=args.max_life_tokens,
         num_cards_of_rank=np.array(num_cards_of_rank),
     )
-    rng = jax.random.PRNGKey(seed)
-    logging.getLogger(__name__).info("Hanabi environment created (seed=%d)", seed)
-    return env, env_params, rng
+    logging.getLogger(__name__).info(f"Hanabi environment created (rng={rng})")
+    return env, env_params
 
 
 def create_agents(
@@ -113,15 +112,16 @@ def create_agents(
 
 
 def run_single_game(
+    args: argparse.Namespace,
     game_index: int,
-    env: HanabiEnv,
-    env_params: Dict[str, Any],
-    agents: AgentList,
-    agent_names: List[str],
-    meta_agent_names: List[str],
-    base_rng: PRNGKey,
+    # env: HanabiEnv,
+    # env_params: Dict[str, Any],
+    # agents: AgentList,
+    # agent_names: List[str],
+    # meta_agent_names: List[str],
+    game_rng: PRNGKey,
     recorder: GameRecorder,
-) -> Tuple[float,float]:
+) -> Tuple[int,int]:
     """Runs the simulation loop for one game of Hanabi.
 
     Args:
@@ -138,16 +138,16 @@ def run_single_game(
         The final score achieved in the game.
     """
     logger = logging.getLogger(f"game.{game_index:04d}")
-    # log.handlers.extend(logging.getLogger(__name__).handlers)
-    # logger = logging.getLogger(__name__)
 
-    game_rng = jax.random.fold_in(base_rng, game_index)
+    env, env_params = setup_environment(args, rng=game_rng)
+    agents, agent_names = create_agents(args, env, recorder)
+
     rng, reset_rng = jax.random.split(game_rng)
 
     game_id = recorder.start_game(
         game_index_in_run=game_index,
         num_players=len(agents),
-        agent_names=meta_agent_names,
+        agent_names=agent_names,
     )
 
     obs_dict, env_state = env.reset(reset_rng)
@@ -287,4 +287,6 @@ def run_single_game(
     )
 
     logger.info("--- Game %d (%s) Finished. Final Score: %d ---", game_index, game_id, final_score)
+
     return final_score, best_score
+
