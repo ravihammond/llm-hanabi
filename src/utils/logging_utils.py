@@ -15,12 +15,12 @@ from typing import Any, Mapping, Sequence, List
 from colorlog import ColoredFormatter
 from colorlog.escape_codes import escape_codes as _escape_codes
 
-__all__: List[str] = [
-    "setup_logging",
-    "build_summary_queue_handler",
-    "build_per_game_logger",
-    "PprintColorFormatter",
-]
+# __all__: List[str] = [
+#     "setup_logging",
+#     "build_summary_queue_handler",
+#     "build_per_game_handler",
+#     "PprintColorFormatter",
+# ]
 
 _COLOUR_ENABLED = True
 _BaseFormatter = ColoredFormatter
@@ -32,6 +32,8 @@ _DEFAULT_COLOURS: dict[str, str] = {
     "ERROR": "red",
     "CRITICAL": "red,bg_white",
 }
+
+NOISY_LIBS: set[str] = {"httpx", "httpcore", "jax", "jaxlib", "jaxmarl", "LiteLLM", "litellm"}
 
 _internal_logger = logging.getLogger(__name__)
 
@@ -138,6 +140,30 @@ class PprintColorFormatter(_BaseFormatter):
         return args
 
 
+class ExcludeLibrariesFilter(logging.Filter):
+    """Filter that rejects records coming from selected top-level logger names."""
+    def __init__(self, noisy_libs: set[str]):
+        super().__init__()
+        self._noisy = tuple(noisy_libs)  # make it hashable / iterable
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: D401
+        # Keep the record only if its logger is NOT in the banned list
+        top_name = record.name.split(".", 1)[0]
+        return top_name not in self._noisy
+
+
+# class SummaryFilter(logging.Filter):
+#     """Accept ONLY records that were flagged as summary=True."""
+#     def filter(self, record: logging.LogRecord) -> bool:   # noqa: D401
+#         return getattr(record, "summary", False)
+#
+#
+# class GameFilter(logging.Filter):
+#     """Accept ONLY records that are NOT flagged as summary."""
+#     def filter(self, record: logging.LogRecord) -> bool:   # noqa: D401
+#         return not getattr(record, "summary", False)
+
+
 def setup_logging(level: int | str = logging.INFO, *, log_file_path: Path | None = None) -> None:
     """Configure root logger with coloured console + optional file handler."""
 
@@ -151,6 +177,8 @@ def setup_logging(level: int | str = logging.INFO, *, log_file_path: Path | None
 
     console_handler = logging.StreamHandler(stream=sys.stdout)
     console_handler.setFormatter(PprintColorFormatter(fmt=console_fmt, datefmt=date_fmt, style="%"))
+    console_handler.addFilter(ExcludeLibrariesFilter(NOISY_LIBS))
+    # console_handler.addFilter(SummaryFilter())
 
     root = logging.getLogger()
     root.handlers.clear()
@@ -158,18 +186,20 @@ def setup_logging(level: int | str = logging.INFO, *, log_file_path: Path | None
 
     if log_file_path is not None:
         log_file_path.parent.mkdir(parents=True, exist_ok=True)
-        fh = logging.FileHandler(log_file_path, mode="a", encoding="utf-8")
-        fh.setFormatter(PlainFileFormatter(fmt=file_fmt, datefmt=date_fmt, style="%"))
-        root.addHandler(fh)
+        file_handler = logging.FileHandler(log_file_path, mode="a", encoding="utf-8")
+        file_handler.setFormatter(PlainFileFormatter(fmt=file_fmt, datefmt=date_fmt, style="%"))
+        file_handler.addFilter(ExcludeLibrariesFilter(NOISY_LIBS))
+        # file_handler.addFilter(SummaryFilter())
+        root.addHandler(file_handler)
         _internal_logger.debug("File logging enabled at: %s", log_file_path)
 
     root.setLevel(level)
 
-    # Silence noisy libraries unless we're in DEBUG
-    noisy_libs = {"httpx", "jax", "httpcore", "LiteLLM"}
-    quiet_level = logging.CRITICAL if root.level > logging.DEBUG else logging.WARNING
-    for lib in noisy_libs:
-        logging.getLogger(lib).setLevel(quiet_level)
+    for name in NOISY_LIBS:
+        logger = logging.getLogger(name)
+        logger.handlers.clear()
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
 
     # Redirect stderr so that *anything* written there ends up in the logs
     sys.stderr = StreamToLogger(logging.getLogger("stderr"), logging.ERROR)
@@ -179,26 +209,54 @@ def setup_logging(level: int | str = logging.INFO, *, log_file_path: Path | None
 def build_summary_queue_handler(queue: mp.Queue, level: int = logging.INFO) -> None:
     """Attach a :class:`QueueHandler` to *root* inside a worker process."""
     root = logging.getLogger()
-    qh = QueueHandler(queue)
-    qh.setLevel(level)
-    root.addHandler(qh)
+    queue_handler = QueueHandler(queue)
+    queue_handler.setLevel(level)
+    root.addHandler(queue_handler)
 
-def build_per_game_logger(game_idx: int, args, run_id: str) -> logging.Logger:
-    game_dir = Path(args.output_dir) / args.run_group / run_id / "games" / f"game_{game_idx:04d}"
+    for name in NOISY_LIBS:
+        logger = logging.getLogger(name)
+        logger.handlers.clear()
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
+
+def build_per_game_handler(game_idx: int, args, run_id: str) -> RotatingFileHandler:
+    """
+    Create and return a RotatingFileHandler that writes all log records for
+    *one* game to:
+        <output_dir>/<run_group>/<run_id>/games/game_XXXX/game.log
+
+    The handler:
+      • is set to DEBUG level so it captures everything
+      • rolls over at 5 MB, keeping three backups
+      • uses PlainFileFormatter so ANSI colour codes are stripped
+    """
+    game_dir = (
+        Path(args.output_dir)
+        / args.run_group
+        / run_id
+        / "games"
+        / f"game_{game_idx:04d}"
+    )
     game_dir.mkdir(parents=True, exist_ok=True)
 
-    logger = logging.getLogger(f"game.{game_idx:04d}")
-    logger.handlers.clear()                 # keep things idempotent
-    logger.setLevel(logging.DEBUG)          # always accept DEBUG and above
-    logger.propagate = False                # <-- crucial: avoid the QueueHandler on root
-
-    fh = RotatingFileHandler(
+    handler = RotatingFileHandler(
         game_dir / "game.log",
-        mode="w", maxBytes=5_000_000, backupCount=3, encoding="utf-8", delay=True
+        mode="w",
+        maxBytes=5_000_000,
+        backupCount=3,
+        encoding="utf-8",
+        delay=True,
     )
-    fh.setFormatter(PlainFileFormatter(
+    handler.setLevel(logging.DEBUG)
+    # handler.addFilter(GameFilter())
+
+    formatter = PlainFileFormatter(
         fmt="%(asctime)s [%(levelname)-8s] %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S", style="%"))
-    logger.addHandler(fh)
-    return logger            # return the *logger*, not the handler
+        datefmt="%Y-%m-%d %H:%M:%S",
+        style="%",
+    )
+    handler.setFormatter(formatter)
+    handler.addFilter(ExcludeLibrariesFilter(NOISY_LIBS))
+
+    return handler
 

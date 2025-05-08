@@ -22,7 +22,7 @@ class GameRecorder:
         self,
         output_dir: str,
         run_id: str,
-        run_metadata: RunMetadata,
+        run_metadata: RunMetadata | None,
         *,
         save_enabled: bool=True,
     ):

@@ -7,19 +7,16 @@ from __future__ import annotations
 import argparse
 import datetime
 import logging
-import os
 import random
 import subprocess
-import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context, Queue as MPQueue
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from logging.handlers import QueueListener
 
 from game_core import (
@@ -29,7 +26,7 @@ from game_core import (
 from persistence import GameRecorder, RunMetadata
 from utils.logging_utils import (
     setup_logging,
-    build_per_game_logger,
+    build_per_game_handler,
     build_summary_queue_handler,
 )
 
@@ -123,7 +120,7 @@ def main():
 
         logger.info(
             "\n%s\nSimulation %s finished\nGames: %d/%d\nAvg score: %.2f\n"
-            "Avg non‑zero: %.2f\nDuration: %.1fs\nCost: $%.4f\nOutput: %s\n%s",
+                "Avg non‑zero: %.2f\nDuration: %.1fs\nCost: $%.4f\nOutput: %s\n%s",
             "=" * 60,
             run_id,
             completed,
@@ -235,11 +232,15 @@ def run_serial(args, base_rng, recorder, run_id):
 
     for game_idx in range(args.num_games):
         try:
-            score, nonzero = _run_game(
-                args, base_rng, game_idx, run_id, recorder
+            game_idx, score, nonzero_score, duration = _run_game(
+                (args, base_rng, game_idx, run_id, recorder)
+            )
+            logger.info(
+                "Game %d done. Score: %d, Nonzero score: %d, Duration: %s",
+                game_idx, score, nonzero_score, duration
             )
             total_score  += score
-            total_nonzero += nonzero
+            total_nonzero += nonzero_score
             completed    += 1
         except Exception:
             logger.error("Game %d crashed.", game_idx, exc_info=True)
@@ -254,14 +255,14 @@ def run_parallel(args, base_rng, run_id):
     listener = QueueListener(summary_q, *logging.getLogger().handlers)
     listener.start()
 
+    log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
+
+    completed = total_score = total_nonzero = 0
+
     run_game_params = [
-        (args, base_rng, game_idx, run_id)
+        (args, base_rng, game_idx, run_id, None)
         for game_idx in range(args.num_games)
     ]
-
-    log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
-    
-    completed = total_score = total_nonzero = 0
 
     with ProcessPoolExecutor(
         max_workers=args.workers,
@@ -269,11 +270,16 @@ def run_parallel(args, base_rng, run_id):
         initializer=_init_worker,
         initargs=(summary_q, log_level),
     ) as pool:
-        for score, nonzero_score in pool.map(_run_game_star, run_game_params):
+        for game_idx, score, nonzero_score, duration in pool.map(_run_game, run_game_params):
+            logger.info(
+                "Game %d done. Score: %d, Non-zero score: %d, Duration: %s",
+                game_idx, score, nonzero_score, duration
+            )
+
             total_score += score
             total_nonzero += nonzero_score
             completed += 1
-    
+
     listener.stop()
 
     return completed, total_score, total_nonzero
@@ -284,13 +290,22 @@ def _init_worker(summary_q: MPQueue, log_level: int = logging.INFO):
 
 
 def _run_game(
-    args: argparse.Namespace,
-    base_rng: PRNGKey,
-    game_idx: int,
-    run_id: str,
-    recorder: GameRecorder | None = None
-) -> tuple[int, int]:
-    per_game_logger = build_per_game_logger(game_idx, args, run_id)
+    params: Tuple[argparse.Namespace, PRNGKey, int, str, GameRecorder | None]
+) -> Tuple[int, int, int, datetime.timedelta]:
+    args, base_rng, game_idx, run_id, recorder = params
+
+    per_game_handler = build_per_game_handler(game_idx, args, run_id)
+
+    root = logging.getLogger()
+    old_handlers = root.handlers[:]
+    old_level    = root.level
+
+    root.handlers[:] = [per_game_handler]
+    root.setLevel(logging.DEBUG)
+
+    logger = logging.getLogger(__name__)
+    logger.info(f"Starting Game: {game_idx:04d}")
+
     try:
         game_rng = jax.random.fold_in(base_rng, game_idx)
 
@@ -302,29 +317,19 @@ def _run_game(
                 save_enabled=bool(args.save),
             )
 
-        score, nonzero = run_single_game(
+        game_results = run_single_game(
             args,
             game_index=game_idx,
             game_rng=game_rng,
             recorder=recorder,
         )
     finally:
-        root = logging.getLogger()
-        for h in per_game_logger.handlers:
-            h.close()
-            root.removeHandler(h)
+        root.handlers[:] = old_handlers
+        root.setLevel(old_level)
+        per_game_handler.close()
 
-    logging.getLogger(__name__).info(
-        "Game %04d finished. score=%d best=%d", game_idx, score, nonzero
-    )
-
-    return score, nonzero
-
-
-def _run_game_star(params):
-    return _run_game(*params)
+    return game_results
 
 
 if __name__ == "__main__":
     main()
-

@@ -114,14 +114,9 @@ def create_agents(
 def run_single_game(
     args: argparse.Namespace,
     game_index: int,
-    # env: HanabiEnv,
-    # env_params: Dict[str, Any],
-    # agents: AgentList,
-    # agent_names: List[str],
-    # meta_agent_names: List[str],
     game_rng: PRNGKey,
     recorder: GameRecorder,
-) -> Tuple[int,int]:
+) -> Tuple[int, int, int, datetime.timedelta]:
     """Runs the simulation loop for one game of Hanabi.
 
     Args:
@@ -137,7 +132,7 @@ def run_single_game(
     Returns:
         The final score achieved in the game.
     """
-    logger = logging.getLogger(f"game.{game_index:04d}")
+    logger = logging.getLogger(__name__)
 
     env, env_params = setup_environment(args, rng=game_rng)
     agents, agent_names = create_agents(args, env, recorder)
@@ -288,5 +283,5 @@ def run_single_game(
 
     logger.info("--- Game %d (%s) Finished. Final Score: %d ---", game_index, game_id, final_score)
 
-    return final_score, best_score
+    return game_index, final_score, best_score, game_end_time - game_start_time
 

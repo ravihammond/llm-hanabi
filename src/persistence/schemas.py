@@ -83,4 +83,4 @@ class RunMetadata(BaseModel):
     config_args: Dict[str, Any]
     total_games_planned: Optional[int] = None
     total_games_completed: Optional[int] = None
-    total_cost_usd: Optional[float] = Field(default=0.0) # Initialize cost to 0
+    total_cost_usd: Optional[float] = Field(default=0.0)
