@@ -8,7 +8,7 @@
 #   --llm_mode0 single_turn \
 #   --llm_mode1 single_turn \
 #   --num_games 2 \
-#   --jobs 2 \
+#   --workers 2 \
 #   --seed 0 \
 #   --run_group testing \
 #   --run_title test_run \
@@ -22,8 +22,8 @@ python src/run_game.py \
   --model1 deepseek/deepseek-r1 \
   --llm_mode0 single_turn \
   --llm_mode1 single_turn \
-  --num_games 2 \
-  --workers 2 \
+  --num_games 5 \
+  --workers 1 \
   --seed 0 \
   --run_group testing \
   --run_title test_run \
