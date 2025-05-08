@@ -2,7 +2,6 @@
 """Runs Hanabi game simulations using jaxmarl with configurable agents,
 supporting both serial and parallel execution in a single file.
 """
-
 from __future__ import annotations
 
 import argparse
@@ -14,7 +13,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import get_context, Queue
+from multiprocessing import get_context, Queue as MPQueue
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -24,9 +23,7 @@ import numpy as np
 from logging.handlers import QueueListener
 
 from game_core import (
-    create_agents,
     run_single_game,
-    setup_environment,
     short_name,
 )
 from persistence import GameRecorder, RunMetadata
@@ -67,7 +64,7 @@ def _parse_arguments() -> argparse.Namespace:
     # Simulation
     parser.add_argument("--num_games", type=int, default=1)
     parser.add_argument("--seed", default="None")
-    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--use_jit", type=int, choices=[0, 1], default=0)
 
     # Recording
@@ -93,133 +90,30 @@ def _parse_arguments() -> argparse.Namespace:
 def main():
     args = _parse_arguments()
 
-    # Derive human‑readable agent slugs
-    agent_names = []
-    meta_agent_names = []
-    for idx in (0, 1):
-        agent_type = getattr(args, f"agent{idx}")
-        llm_mode = getattr(args, f"llm_mode{idx}")
-        model = getattr(args, f"model{idx}")
-        if "llm" in agent_type:
-            slug = f"{agent_type}-{llm_mode}-{short_name(model)}".replace("_", "-")
-            meta = f"{agent_type}_{llm_mode}_{model}"
-        else:
-            slug = meta = agent_type
-        agent_names.append(slug)
-        meta_agent_names.append(meta)
-
-    run_tag = (
-        f"{agent_names[0]}_selfplay"
-        if agent_names[0] == agent_names[1]
-        else f"{agent_names[0]}_vs_{agent_names[1]}"
-    )
-
-    start_ts = datetime.datetime.now(datetime.timezone.utc)
-    run_ts = start_ts.strftime("%Y-%m-%d_%H-%M-%S")
-    run_id = (
-        f"{run_ts}_{args.run_id}"
-        if args.run_id != "None"
-        else f"{run_ts}_{run_tag}"
-    )
-
-    output_root = Path(args.output_dir).expanduser().resolve()
-    project_root = Path(__file__).resolve().parent.parent
-    git_hash = _get_git_commit_hash(project_root)
-
-    log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
-    log_file = (
-        output_root / args.run_group / run_id / "run.log" if args.save else None
-    )
-    if log_file:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-    setup_logging(log_level, log_file_path=log_file)
-
-    # Base RNG
-    base_seed = (
-        random.randint(0, 2**31 - 1) if args.seed == "None" else int(args.seed)
-    )
-    logger.info("Base seed: %d", base_seed)
-    base_rng = jax.random.PRNGKey(base_seed)
-
-    # Ensure output directories
-    if args.save:
-        (output_root / args.run_group / run_id).mkdir(parents=True, exist_ok=True)
-
-    # Recorder for the parent process
-    run_meta = RunMetadata(
-        run_id=run_id,
-        run_title=args.run_title,
-        base_seed=base_seed,
-        start_time=start_ts,
-        git_commit_hash=git_hash,
-        config_args=vars(args),
-        total_games_planned=args.num_games,
-        total_games_completed=0,
-        total_cost_usd=0.0,
-    )
-    recorder = GameRecorder(
-        output_dir=str(output_root / args.run_group),
-        run_id=run_id,
-        run_metadata=run_meta,
-        save_enabled=bool(args.save),
-    )
+    run_meta, run_recorder, base_rng, agent_names, meta_agent_names = prepare_run(args)
+    run_id = run_meta.run_id
 
     logger.info("=== Hanabi Simulation: %s ===", run_id)
 
-    completed = 0
-    total_score = 0.0
-    total_nonzero = 0.0
     t_start = time.time()
 
+    completed = total_score = total_nonzero = 0
     try:
-        # Prepare environment once in the parent for serial execution
-        env, env_params, _ = setup_environment(args, seed=base_seed)
-        agents, parent_agent_names = create_agents(args, env, recorder)
-
-        if args.jobs == 1:
-            # Serial execution
-            for i in range(args.num_games):
-                per_game_logger = build_per_game_logger(i, args, run_id)
-                try:
-                    score, nz = run_single_game(
-                        game_index=i,
-                        env=env,
-                        env_params=env_params,
-                        agents=agents,
-                        agent_names=parent_agent_names,
-                        meta_agent_names=meta_agent_names,
-                        base_rng=jax.random.fold_in(base_rng, i),
-                        recorder=recorder,
-                    )
-                    total_score += score
-                    total_nonzero += nz
-                    completed += 1
-                except Exception:
-                    logger.error("Game %d crashed.", i, exc_info=True)
-                    if recorder.current_game_id:
-                        recorder.current_game_id = None
-                finally:
-                    root = logging.getLogger()
-                    for h in per_game_logger.handlers:
-                        h.close()
-                        root.removeHandler(h)
+        if args.workers == 1 or args.num_games == 1:
+            completed, total_score, total_nonzero = run_serial(
+                args, base_rng, run_recorder, run_id
+            )
         else:
-            # Parallel execution
-            params_iter = [
-                _create_game_params(i, base_seed, args, run_id) 
-                for i in range(args.num_games)
-            ]
-            for score, nz in _parallel_run(params_iter, args.jobs, log_level):
-                total_score += score
-                total_nonzero += nz
-                completed += 1
+            completed, total_score, total_nonzero = run_parallel(
+                args, base_rng, run_id
+            )
 
     except Exception:
-        logger.critical("Run failed during setup.", exc_info=True)
-
+        logging.getLogger(__name__).critical("Run failed during execution.", exc_info=True)
+        completed = total_score = total_nonzero = 0
     finally:
-        recorder.finalize_run(
-            end_time=datetime.datetime.utcnow(),
+        run_recorder.finalize_run(
+            end_time = datetime.datetime.now(datetime.timezone.utc),
             completed_games=completed,
         )
 
@@ -237,10 +131,76 @@ def main():
             avg,
             avg_nz,
             duration,
-            recorder.run_metadata.total_cost_usd,
-            recorder.run_dir if args.save else "(not saved)",
+            run_recorder.run_metadata.total_cost_usd,
+            run_recorder.run_dir if args.save else "(not saved)",
             "=" * 60,
         )
+
+
+def prepare_run(args: argparse.Namespace) -> tuple[
+    RunMetadata, GameRecorder, jax.Array, List[str], List[str]
+]:
+    """One‑off initialisation executed **once** in the parent process."""
+    # Derive agent slugs
+    agent_slugs, meta_names = [], []
+    for idx in (0, 1):
+        a_type, mode, model = (
+            getattr(args, f"agent{idx}"),
+            getattr(args, f"llm_mode{idx}"),
+            getattr(args, f"model{idx}"),
+        )
+        if "llm" in a_type:
+            slug = f"{a_type}-{mode}-{short_name(model)}".replace("_", "-")
+            meta = f"{a_type}_{mode}_{model}"
+        else:
+            slug = meta = a_type
+        agent_slugs.append(slug)
+        meta_names.append(meta)
+
+    run_tag = (
+        f"{agent_slugs[0]}_selfplay"
+        if agent_slugs[0] == agent_slugs[1]
+        else f"{agent_slugs[0]}_vs_{agent_slugs[1]}"
+    )
+
+    start_ts = datetime.datetime.now(datetime.timezone.utc)
+    run_ts = start_ts.strftime("%Y-%m-%d_%H-%M-%S")
+    run_id = f"{run_ts}_{args.run_id}" if args.run_id != "None" else f"{run_ts}_{run_tag}"
+
+    # Logging
+    log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
+    output_root = Path(args.output_dir).expanduser().resolve()
+    log_file = output_root / args.run_group / run_id / "run.log" if args.save else None
+    if log_file:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+    setup_logging(log_level, log_file_path=log_file)
+
+    # RNG / seeds
+    base_seed = random.randint(0, 2**31 - 1) if args.seed == "None" else int(args.seed)
+    logging.getLogger(__name__).info("Base seed: %d", base_seed)
+    base_rng = jax.random.PRNGKey(base_seed)
+
+    # Recorder (parent only)
+    project_root = Path(__file__).resolve().parent.parent
+    run_meta = RunMetadata(
+        run_id=run_id,
+        run_title=args.run_title,
+        base_seed=base_seed,
+        start_time=start_ts,
+        git_commit_hash=_get_git_commit_hash(project_root),
+        config_args=vars(args),
+        total_games_planned=args.num_games,
+        total_games_completed=0,
+        total_cost_usd=0.0,
+    )
+    run_recorder = GameRecorder(
+        output_dir=str(output_root / args.run_group),
+        run_id=run_id,
+        run_metadata=run_meta,
+        save_enabled=bool(args.save),
+    )
+
+    return run_meta, run_recorder, base_rng, agent_slugs, meta_names
 
 
 def _get_git_commit_hash(project_root: Path) -> Optional[str]:
@@ -270,80 +230,84 @@ def _get_git_commit_hash(project_root: Path) -> Optional[str]:
         return None
 
 
-def _create_game_params(idx: int, base_seed: int, args, run_id: str) -> Dict[str, Any]:
-    """Return a JSON‑serialisable dict with all information required for one game."""
-    return {
-        "index": idx,
-        "seed": int(base_seed + idx * 9973) & 0x7FFFFFFF,
-        "args": args,
-        "run_id": run_id,
-    }
+def run_serial(args, base_rng, recorder, run_id):
+    total_score = total_nonzero = completed = 0
+
+    for game_idx in range(args.num_games):
+        try:
+            score, nonzero = _run_game(
+                args, base_rng, game_idx, run_id, recorder
+            )
+            total_score  += score
+            total_nonzero += nonzero
+            completed    += 1
+        except Exception:
+            logger.error("Game %d crashed.", game_idx, exc_info=True)
+            if recorder.current_game_id:
+                recorder.current_game_id = None
+
+    return completed, total_score, total_nonzero
 
 
-def _parallel_run(
-    game_params: Iterable[Dict[str, Any]],
-    max_workers: int,
-    log_level: int = logging.INFO,
-):
-    """Yield (score, nonzero_score) tuples from games executed in parallel."""
-    summary_q: Queue = Queue()
+def run_parallel(args, base_rng, run_id):
+    summary_q: MPQueue = MPQueue()
     listener = QueueListener(summary_q, *logging.getLogger().handlers)
     listener.start()
 
-    with ProcessPoolExecutor(
-        max_workers=max_workers, mp_context=get_context("spawn")
-    ) as pool:
-        # Give each new process its logging setup
-        pool.map(lambda _: _init_worker(summary_q, log_level), range(max_workers))
-        for res in pool.map(_run_game_worker, game_params):
-            yield res
+    run_game_params = [
+        (args, base_rng, game_idx, run_id)
+        for game_idx in range(args.num_games)
+    ]
 
+    log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
+    
+    completed = total_score = total_nonzero = 0
+
+    with ProcessPoolExecutor(
+        max_workers=args.workers,
+        mp_context=get_context("spawn"),
+        initializer=_init_worker,
+        initargs=(summary_q, log_level),
+    ) as pool:
+        for score, nonzero_score in pool.map(_run_game_star, run_game_params):
+            total_score += score
+            total_nonzero += nonzero_score
+            completed += 1
+    
     listener.stop()
 
+    return completed, total_score, total_nonzero
 
-def _init_worker(summary_q: Queue, log_level: int = logging.INFO):
-    """Initialise logging and random seeds *inside* each worker process."""
-    root = logging.getLogger()
-    root.setLevel(log_level)
+
+def _init_worker(summary_q: MPQueue, log_level: int = logging.INFO):
     build_summary_queue_handler(summary_q, log_level)
 
-    pid = os.getpid() & 0xFFFF
-    np.random.seed(pid)
-    jax_key = jax.random.PRNGKey(pid)
-    jax.random.fold_in(jax_key, pid)  # noqa: F841 – reserve for future use
 
-
-def _run_game_worker(param: Dict[str, Any]) -> Tuple[int, int]:
-    """Worker entry‑point executed in a separate process."""
-    idx: int = param["index"]
-    seed: int = param["seed"]
-    args = param["args"]
-
-    per_game_logger = build_per_game_logger(idx, args, param["run_id"])
-
+def _run_game(
+    args: argparse.Namespace,
+    base_rng: PRNGKey,
+    game_idx: int,
+    run_id: str,
+    recorder: GameRecorder | None = None
+) -> tuple[int, int]:
+    per_game_logger = build_per_game_logger(game_idx, args, run_id)
     try:
-        env, env_params, _ = setup_environment(args, seed=seed)
+        game_rng = jax.random.fold_in(base_rng, game_idx)
 
-        recorder = GameRecorder(
-            output_dir=Path(args.output_dir) / args.run_group,
-            run_id=param["run_id"],
-            run_metadata=None,  # Worker recorder logs only LLM interactions
-            save_enabled=bool(args.save),
-        )
-
-        agents, agent_names = create_agents(args, env, recorder)
+        if recorder is None:
+            recorder = GameRecorder(
+                output_dir=Path(args.output_dir) / args.run_group,
+                run_id=run_id,
+                run_metadata=None,
+                save_enabled=bool(args.save),
+            )
 
         score, nonzero = run_single_game(
-            game_index=idx,
-            env=env,
-            env_params=env_params,
-            agents=agents,
-            agent_names=agent_names,
-            meta_agent_names=agent_names,
-            base_rng=jax.random.PRNGKey(seed),
+            args,
+            game_index=game_idx,
+            game_rng=game_rng,
             recorder=recorder,
         )
-
     finally:
         root = logging.getLogger()
         for h in per_game_logger.handlers:
@@ -351,9 +315,14 @@ def _run_game_worker(param: Dict[str, Any]) -> Tuple[int, int]:
             root.removeHandler(h)
 
     logging.getLogger(__name__).info(
-        "Game %04d finished. score=%d best=%d", idx, score, nonzero
+        "Game %04d finished. score=%d best=%d", game_idx, score, nonzero
     )
+
     return score, nonzero
+
+
+def _run_game_star(params):
+    return _run_game(*params)
 
 
 if __name__ == "__main__":
