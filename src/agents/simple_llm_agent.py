@@ -79,9 +79,8 @@ class SimpleLLMAgent(BaseLLMAgent):
         prompt += dedent(
             "You cannot play or discard cards from your teammate's hand. Only play a card from your hand if you are certain it is playable based on hints or deduction. Check fireworks status before playing.\n"
             "When hints are available for your cards (e.g., 'Colour Hint: Blue' or 'Number Hint: 3'), use them. Evaluate possibilities like 'Colours: [Blue]' or 'Ranks: [3]'.\n"
-            "When only one life remains, be extremely cautious about playing cards.\n\n"
+            "When only one life remains, be extremely cautious about playing cards.\n"
         )
-        prompt += "\n"
 
         result = self._step(
             agent=self._chat_agent,
@@ -178,7 +177,6 @@ class SimpleLLMAgent(BaseLLMAgent):
                 card_identity = f" Card: *{card['card_identity']}*," if "card_identity" in card.keys() else ""
                 lines.append(f"- Slot {i}:{card_identity} Hints(Color:{card['color_hint']}, Rank:{card['rank_hint']}), Possible Colors: {colors_str}, Possible Ranks: {card['possible_ranks']}")
             lines.append("")
-        lines.append("\n")
 
         return "\n".join(lines)
 
