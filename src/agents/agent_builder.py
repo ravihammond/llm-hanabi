@@ -25,6 +25,7 @@ class AgentBuilder:
         recorder: Optional[GameRecorder],
         agent_name: str = "agent",
         llm_mode: Optional[LLMMode] = "full_chat",
+        h_group: int = 0,
     ) -> None:
         """Initializes the AgentBuilder.
 
@@ -43,10 +44,11 @@ class AgentBuilder:
         self._recorder = recorder
         self._agent_name = agent_name
         self._llm_mode = llm_mode
+        self._h_group = h_group
 
         logger.debug(
-            "AgentBuilder initialized for Player %d (Name: %s, Model: %s, Mode: %s)",
-            player_idx, agent_name, model_name, llm_mode
+            "AgentBuilder initialized for Player %d (Name: %s, Model: %s, Mode: %s, H-Group: %s)",
+            player_idx, agent_name, model_name, llm_mode, h_group
         )
 
     def build(self, agent_type: str) -> Agent:
@@ -81,6 +83,7 @@ class AgentBuilder:
             "recorder": self._recorder,
             "agent_name": self._agent_name,
             "llm_mode": self._llm_mode,
+            "h_group": self._h_group,
         }
 
         if agent_type == "manual":
@@ -93,6 +96,8 @@ class AgentBuilder:
                  raise ValueError(f"Model name is required for LLM agent type '{agent_type}'")
             if self._llm_mode not in ["full_chat", "single_turn"]:
                  raise ValueError(f"Invalid llm_mode '{self._llm_mode}' for agent type '{agent_type}'.")
+            if self._h_group not in [0, 1]:
+                 raise ValueError(f"Invalid h_group '{self._h_group}' for agent type '{agent_type}'.")
             return SimpleLLMAgent(**llm_params)
 
         elif agent_type == "play_0":

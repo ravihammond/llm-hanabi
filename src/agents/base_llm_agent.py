@@ -27,6 +27,7 @@ class BaseLLMAgent(Agent):
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
         llm_mode: LLMMode = "full_chat",
+        h_group: int = 0,
     ):
         """Initializes the BaseLLMAgent."""
         super().__init__(env, player_idx) # Use super() for cleaner inheritance
@@ -39,6 +40,7 @@ class BaseLLMAgent(Agent):
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._llm_mode = llm_mode
+        self._h_group = h_group
 
         # Initialize chat agent (which now takes recorder and agent_name)
         self._chat_agent = self._initialise_chat_agent()
@@ -96,15 +98,16 @@ class BaseLLMAgent(Agent):
                 "content_instruction": (
                     "Provide a summary of the current game state. Include teammate "
                     "actions, your previous actions, and incorporate any outstanding key "
-                    "reminders from earlier actions, if available."
+                    "reminders from earlier actions, if available, and any important "
+                    "things to taken into account when choosing an action to take."
                 ),
                 "validate": False,
             },
             "action_options": {
                 "type": str,
                 "content_instruction": (
-                    "Give the most promising action options from the Valid Actions list "
-                    "along why they are promising actions. Say the actions "
+                    "List the the most promising action options from the Valid Actions list, "
+                    "along why each of them are promising actions. Say the actions "
                     "exactly as they are written in the Valid Actions list."
                 ),
                 "validate": False,
@@ -149,6 +152,37 @@ class BaseLLMAgent(Agent):
             llm_mode=self._llm_mode,
         )
 
+    def _act(
+        self,
+        obs_vector: chex.Array,
+        curr_player: int,
+        turn: int,
+        score: int,
+        legal_moves_arr: chex.Array,
+        game_id: str,
+    ) -> int:
+        valid_actions = np.where(legal_moves_arr == 1)[0]
+        if curr_player != self._player_idx:
+            return valid_actions[0]
+
+        obs = self._obs_vector_to_obs(obs_vector, legal_moves_arr, turn, score)
+
+        observation_prompt = self._observation_prompt(obs)
+
+        prompt = observation_prompt
+        prompt += self._instruction_prompt()
+
+        result = self._step(
+            agent=self._chat_agent,
+            prompt=prompt,
+            game_id=game_id,
+            turn=turn
+        )
+        action = result["best_action"].lower()
+        action_id = ACTION_TO_ID[action]
+
+        return action_id
+
     def _system_message(self) -> str:
         # Keep as abstract method or provide a default
         raise NotImplementedError("Subclasses must implement _system_message()")
@@ -185,3 +219,9 @@ class BaseLLMAgent(Agent):
             game_turn,
             score,
         )
+
+    def _observation_prompt(self, obs):
+        raise NotImplementedError("Subclasses must implement _observation_prompt()")
+
+    def _instruction_prompt(self):
+        raise NotImplementedError("Subclasses must implement _instruction_prompt()")

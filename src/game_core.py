@@ -102,8 +102,8 @@ def create_agents(
             player_idx=i,
             model_name=getattr(args, f"model{i}"),
             recorder=recorder,
-            agent_name=f"{getattr(args, f'agent{i}')}_{getattr(args, f'llm_mode{i}')}",
-            llm_mode=getattr(args, f"llm_mode{i}"),
+            agent_name=f"{getattr(args, f'agent{i}')}_{getattr(args, f'llm_mode{i}')}", llm_mode=getattr(args, f"llm_mode{i}"),
+            h_group=getattr(args, f"h_group{i}"),
         )
         agent = builder.build(getattr(args, f"agent{i}"))
         agents.append(agent)
@@ -281,7 +281,7 @@ def run_single_game(
         deck=initial_deck_list,
     )
 
-    logger.info("--- Game %d (%s) Finished. Final Score: %d ---", game_index, game_id, final_score)
+    logger.info("--- Game %d (%s) Finished. Final Score: %d, Nonzero Score: %d ---", game_index, game_id, final_score, best_score)
 
     return game_index, final_score, best_score, game_end_time - game_start_time
 

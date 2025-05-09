@@ -136,7 +136,7 @@ def decode_last_action(last_action_feats, env, player_idx):
     # ---------- helpers ----------
     rel_to_abs = lambda rel: (player_idx + rel) % env.num_agents
     move_types = ["Play", "Discard", "Hint Colour", "Hint Rank"]
-    colour_names = ["R", "Y", "G", "W", "B"]
+    colour_names = ["Red", "Yellow", "Green", "White", "Blue"]
 
     acting_player_idx = rel_to_abs(int(np.argmax(acting_rel_onehot)))
     target_player_idx = rel_to_abs(int(np.argmax(target_rel_onehot))) \

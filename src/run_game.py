@@ -57,6 +57,8 @@ def _parse_arguments() -> argparse.Namespace:
     parser.add_argument("--model1", default="google/palm-2-chat-bison")
     parser.add_argument("--llm_mode0", default="single_turn", choices=VALID_LLM_MODES)
     parser.add_argument("--llm_mode1", default="single_turn", choices=VALID_LLM_MODES)
+    parser.add_argument("--h_group0", type=int, default=0)
+    parser.add_argument("--h_group1", type=int, default=0)
 
     # Simulation
     parser.add_argument("--num_games", type=int, default=1)
@@ -69,7 +71,7 @@ def _parse_arguments() -> argparse.Namespace:
     parser.add_argument("--run_group", default="default_group")
     parser.add_argument("--run_title", default="None")
     parser.add_argument("--run_id", default="None")
-    parser.add_argument("--verbose", type=int, choices=[0, 1, 2], default=1)
+    parser.add_argument("--verbose", type=int, choices=[0, 1, 2], default=2)
     parser.add_argument("--save", type=int, choices=[0, 1], default=1)
 
     # Hanabi environment
@@ -141,14 +143,16 @@ def prepare_run(args: argparse.Namespace) -> tuple[
     # Derive agent slugs
     agent_slugs, meta_names = [], []
     for idx in (0, 1):
-        a_type, mode, model = (
+        a_type, mode, model, h_group = (
             getattr(args, f"agent{idx}"),
             getattr(args, f"llm_mode{idx}"),
             getattr(args, f"model{idx}"),
+            getattr(args, f"h_group{idx}"),
         )
+        h_group_str = "-hgroup" if h_group else ""
         if "llm" in a_type:
-            slug = f"{a_type}-{mode}-{short_name(model)}".replace("_", "-")
-            meta = f"{a_type}_{mode}_{model}"
+            slug = f"{a_type}-{mode}{h_group_str}-{short_name(model)}".replace("_", "-")
+            meta = f"{a_type}_{mode}{h_group_str}_{model}"
         else:
             slug = meta = a_type
         agent_slugs.append(slug)
@@ -293,16 +297,19 @@ def _run_game(
     params: Tuple[argparse.Namespace, PRNGKey, int, str, GameRecorder | None]
 ) -> Tuple[int, int, int, datetime.timedelta]:
     args, base_rng, game_idx, run_id, recorder = params
-
-    per_game_handler = build_per_game_handler(game_idx, args, run_id)
-
     root = logging.getLogger()
-    old_handlers = root.handlers[:]
-    old_level    = root.level
 
-    root.handlers[:] = [per_game_handler]
+    old_handlers: list[logging.Handler] = root.handlers[:]  
+    old_level: int                     = root.level
+    per_game_handler: logging.Handler | None = None
+
+    if args.save:
+        per_game_handler = build_per_game_handler(game_idx, args, run_id)
+        old_handlers = root.handlers[:]
+        old_level    = root.level
+        root.handlers[:] = [per_game_handler]
+
     root.setLevel(logging.DEBUG)
-
     logger = logging.getLogger(__name__)
     logger.info(f"Starting Game: {game_idx:04d}")
 
@@ -324,9 +331,12 @@ def _run_game(
             recorder=recorder,
         )
     finally:
-        root.handlers[:] = old_handlers
-        root.setLevel(old_level)
-        per_game_handler.close()
+        if args.save:
+            root.handlers[:] = old_handlers
+            root.setLevel(old_level)
+            if per_game_handler is not None:
+                per_game_handler.flush()
+                per_game_handler.close()
 
     return game_results
 
