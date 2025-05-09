@@ -145,18 +145,6 @@ class ExcludeLibrariesFilter(logging.Filter):
         return top_name not in self._noisy
 
 
-# class SummaryFilter(logging.Filter):
-#     """Accept ONLY records that were flagged as summary=True."""
-#     def filter(self, record: logging.LogRecord) -> bool:   # noqa: D401
-#         return getattr(record, "summary", False)
-#
-#
-# class GameFilter(logging.Filter):
-#     """Accept ONLY records that are NOT flagged as summary."""
-#     def filter(self, record: logging.LogRecord) -> bool:   # noqa: D401
-#         return not getattr(record, "summary", False)
-
-
 def setup_logging(level: int | str = logging.INFO, *, log_file_path: Path | None = None) -> None:
     """Configure root logger with coloured console + optional file handler."""
 
@@ -213,16 +201,7 @@ def build_summary_queue_handler(queue: mp.Queue, level: int = logging.INFO) -> N
         logger.propagate = False
 
 def build_per_game_handler(game_idx: int, args, run_id: str) -> RotatingFileHandler:
-    """
-    Create and return a RotatingFileHandler that writes all log records for
-    *one* game to:
-        <output_dir>/<run_group>/<run_id>/games/game_XXXX/game.log
-
-    The handler:
-      • is set to DEBUG level so it captures everything
-      • rolls over at 5 MB, keeping three backups
-      • uses PlainFileFormatter so ANSI colour codes are stripped
-    """
+    """RotatingFileHandler that writes all log records for one game"""
     game_dir = (
         Path(args.output_dir)
         / args.run_group
@@ -241,7 +220,6 @@ def build_per_game_handler(game_idx: int, args, run_id: str) -> RotatingFileHand
         delay=True,
     )
     handler.setLevel(logging.DEBUG)
-    # handler.addFilter(GameFilter())
 
     formatter = PlainFileFormatter(
         fmt="%(asctime)s [%(levelname)-8s] %(name)s: %(message)s",

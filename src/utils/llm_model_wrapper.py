@@ -494,7 +494,7 @@ class LLMModelWrapper:
                  event_type = mapped_event
                  break
 
-        log_level = _logger.ERROR if is_final else _logger.warning
+        log_level = _logger.error if is_final else _logger.warning
         log_level(
             "%s[%s] Attempt %d failed: %s%s",
             bcolors.FAIL if is_final else bcolors.WARNING,
