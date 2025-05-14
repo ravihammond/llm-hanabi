@@ -97,13 +97,18 @@ def create_agents(
     agents: AgentList = []
     names: List[str] = []
     for i in range(len(env.agents)):
+        llm_parms = {
+            "model": getattr(args, f"model{i}"),
+            "recorder": recorder,
+            "llm_mode": getattr(args, f"llm_mode{i}"),
+            "stub": getattr(args, f"llm_stub{i}"),
+        }
         builder = AgentBuilder(
             env=env,
             player_idx=i,
-            model_name=getattr(args, f"model{i}"),
-            recorder=recorder,
-            agent_name=f"{getattr(args, f'agent{i}')}_{getattr(args, f'llm_mode{i}')}", llm_mode=getattr(args, f"llm_mode{i}"),
+            agent_name=f"{getattr(args, f'agent{i}')}_{getattr(args, f'llm_mode{i}')}", 
             h_group=getattr(args, f"h_group{i}"),
+            llm_params=llm_parms,
         )
         agent = builder.build(getattr(args, f"agent{i}"))
         agents.append(agent)
@@ -207,7 +212,7 @@ def run_single_game(
         current_legal_moves = legal_moves_dict[current_agent_id_str]
 
         action = agents[current_player_idx].act(
-            obs=current_obs,
+            obs_vector=current_obs,
             curr_player=current_player_idx,
             turn=turn,
             score=int(env_state.score),

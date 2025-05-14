@@ -53,12 +53,19 @@ def _parse_arguments() -> argparse.Namespace:
     # Agent configuration
     parser.add_argument("--agent0", default="llm")
     parser.add_argument("--agent1", default="llm")
+    parser.add_argument("--agent2", default="llm")
     parser.add_argument("--model0", default="google/palm-2-chat-bison")
     parser.add_argument("--model1", default="google/palm-2-chat-bison")
+    parser.add_argument("--model2", default="google/palm-2-chat-bison")
     parser.add_argument("--llm_mode0", default="single_turn", choices=VALID_LLM_MODES)
     parser.add_argument("--llm_mode1", default="single_turn", choices=VALID_LLM_MODES)
+    parser.add_argument("--llm_mode2", default="single_turn", choices=VALID_LLM_MODES)
     parser.add_argument("--h_group0", type=int, default=0)
     parser.add_argument("--h_group1", type=int, default=0)
+    parser.add_argument("--h_group2", type=int, default=0)
+    parser.add_argument("--llm_stub0", type=int, default=0)
+    parser.add_argument("--llm_stub1", type=int, default=0)
+    parser.add_argument("--llm_stub2", type=int, default=0)
 
     # Simulation
     parser.add_argument("--num_games", type=int, default=1)
