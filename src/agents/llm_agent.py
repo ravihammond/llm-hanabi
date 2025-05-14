@@ -6,6 +6,9 @@ from easydict import EasyDict as edict
 from rapidfuzz import process, fuzz
 from typing import Any, Tuple, Optional, List, Dict # Added Optional, List, Dict
 import logging
+from pprint import pprint
+
+from agents.prompt_builder import PromptBuilder
 logger = logging.getLogger(__name__)
 
 from agents.agent import Agent
@@ -16,40 +19,35 @@ from persistence import GameRecorder # Allow Optional recorder
 from agents.mappings import ACTION_TO_ID
 
 
-class BaseLLMAgent(Agent):
+class LLMAgent(Agent):
     def __init__(
         self,
         env,
         player_idx: int,
-        model_name: str,
-        recorder: Optional[GameRecorder] = None,
         agent_name: str = "BaseLLMAgent",
-        temperature: float = 0.7,
-        max_tokens: Optional[int] = None,
-        llm_mode: LLMMode = "full_chat",
         h_group: int = 0,
+        llm_params: Dict[str, Any]={},
     ):
         """Initializes the BaseLLMAgent."""
         super().__init__(env, player_idx) # Use super() for cleaner inheritance
-        self._model_name = model_name
         # --- Store recorder and agent_name ---
-        self._recorder = recorder
         self._agent_name = agent_name
 
         # Store LLM params to pass to wrapper
-        self._temperature = temperature
-        self._max_tokens = max_tokens
-        self._llm_mode = llm_mode
         self._h_group = h_group
+        self._llm_params = llm_params
+        self._prompt_builder = PromptBuilder(env, player_idx)
 
         # Initialize chat agent (which now takes recorder and agent_name)
         self._chat_agent = self._initialise_chat_agent()
         logger.info(f"Initialized {self._agent_name} (Player {self._player_idx})")
 
-
     def _initialise_chat_agent(self) -> LLMModelWrapper:
         """Initializes the LLMModelWrapper with schema, system message, and recorder."""
-        def answer_validator_callback(response: Any) -> Tuple[bool, Any, str]:
+        def answer_validator_callback(
+            response: Any,
+            kwargs: Dict[str, Any],
+        ) -> Tuple[bool, Any, str]:
             value_threshold = 80
             ambiguous_margin = 1
 
@@ -58,7 +56,7 @@ class BaseLLMAgent(Agent):
                 return False, None, "The action value is not a string."
 
             action_value_lower = action_value.lower()
-            value_options = list(ACTION_TO_ID.keys())
+            value_options = kwargs["legal_action_strings"]
 
             # Fuzzy match the action value against the provided options.
             results = process.extract(
@@ -143,85 +141,62 @@ class BaseLLMAgent(Agent):
 
         return LLMModelWrapper(
             response_schema=response_schema,
-            system_message=self._system_message(),
-            model=self._model_name,
-            recorder=self._recorder,
+            system_message=self._prompt_builder.system_prompt(self._h_group),
             agent_name=self._agent_name,
-            temperature=self._temperature,
-            max_tokens=self._max_tokens,
-            llm_mode=self._llm_mode,
+            **self._llm_params,
         )
 
-    def _act(
+    def act(
         self,
         obs_vector: chex.Array,
         curr_player: int,
         turn: int,
         score: int,
-        legal_moves_arr: chex.Array,
+        legal_moves: chex.Array,
         game_id: str,
     ) -> int:
-        valid_actions = np.where(legal_moves_arr == 1)[0]
+        valid_actions = np.where(legal_moves == 1)[0]
         if curr_player != self._player_idx:
             return valid_actions[0]
 
-        obs = self._obs_vector_to_obs(obs_vector, legal_moves_arr, turn, score)
-
-        observation_prompt = self._observation_prompt(obs)
-
-        prompt = observation_prompt
-        prompt += self._instruction_prompt()
-
-        result = self._step(
-            agent=self._chat_agent,
-            prompt=prompt,
-            game_id=game_id,
-            turn=turn
-        )
-        action = result["best_action"].lower()
-        action_id = ACTION_TO_ID[action]
-
-        return action_id
-
-    def _system_message(self) -> str:
-        # Keep as abstract method or provide a default
-        raise NotImplementedError("Subclasses must implement _system_message()")
-
-    def _step(
-        self,
-        agent: LLMModelWrapper,
-        prompt: str,
-        game_id: str,
-        turn: int,
-    ) -> Optional[Dict[str, Any]]:
-        """Calls the LLM wrapper's step method with logging context."""
-        try:
-            result = agent.step(
-                prompt,
-                game_id=game_id,
-                turn_number=turn,
-                player_index=self._player_idx
-            )
-            return result
-        except ValueError as e:
-            logger.error(f"[{self._agent_name}] LLM step failed after retries: {e}")
-            return None
-        except Exception as e:
-            logger.error(f"[{self._agent_name}] Unexpected error during LLM step: {e}", exc_info=True)
-            return None
-
-    def _obs_vector_to_obs(self, obs_vector, legal_moves, game_turn, score):
-        return obs_vector_to_obs(
+        obs = obs_vector_to_obs(
             self._env,
             self._player_idx,
             obs_vector,
             legal_moves,
-            game_turn,
+            turn,
             score,
         )
+        observation_prompt = self._prompt_builder.observation_prompt(obs)
 
-    def _observation_prompt(self, obs):
-        raise NotImplementedError("Subclasses must implement _observation_prompt()")
+        prompt = observation_prompt
+        prompt += self._prompt_builder.instruction_prompt()
+        legal_action_strings = self._prompt_builder.get_action_str_list(obs)
 
-    def _instruction_prompt(self):
-        raise NotImplementedError("Subclasses must implement _instruction_prompt()")
+        try:
+            result = self._chat_agent.step(
+                prompt,
+                game_id=game_id,
+                turn_number=turn,
+                player_index=self._player_idx,
+                extra_kwargs={
+                    "legal_action_strings": legal_action_strings,
+                },
+            )
+        except ValueError as e:
+            logger.error(f"[{self._agent_name}] LLM step failed after retries: {e}")
+            return -1
+        except Exception as e:
+            logger.error(f"[{self._agent_name}] Unexpected error during LLM step: {e}", exc_info=True)
+            return -1
+
+        action_str = result["best_action"].lower()
+
+        action_strings = self._prompt_builder.get_action_str_list()
+        action_str_to_id = {
+            action.lower(): id for id, action in enumerate(action_strings)
+        }
+
+        action_id = action_str_to_id[action_str]
+
+        return action_id

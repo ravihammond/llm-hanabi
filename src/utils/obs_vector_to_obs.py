@@ -5,9 +5,9 @@ from jax import numpy as jnp
 from pprint import pprint
 
 from agents.mappings import (
-    ID_TO_COLOUR,
+    ID_TO_COLOR,
     ID_TO_RANK,
-    FULL_COLOUR_NAMES
+    FULL_COLOR_NAMES
 )
 
 def obs_vector_to_obs(env, player_idx, obs_vector, legal_moves, game_turn, score):
@@ -108,7 +108,7 @@ def decode_discards(discard_feats, env):
             segment = discards_matrix[color, start_idx: start_idx + seg_length]
             count = int(np.sum(segment))
             for _ in range(count):
-                discards.append(f"{ID_TO_COLOUR[color]} {ID_TO_RANK[rank]}")
+                discards.append(f"{ID_TO_COLOR[color]} {ID_TO_RANK[rank]}")
             start_idx += seg_length
     return discards
 
@@ -121,7 +121,7 @@ def decode_last_action(last_action_feats, env, player_idx):
     move_type_onehot   = la[idx : idx + 4];                      idx += 4
     target_rel_onehot  = la[idx : idx + env.num_agents];         idx += env.num_agents
 
-    # 2) hint contents
+    # 2) clue contents
     color_onehot       = la[idx : idx + env.num_colors];         idx += env.num_colors
     rank_onehot        = la[idx : idx + env.num_ranks];          idx += env.num_ranks
 
@@ -135,8 +135,8 @@ def decode_last_action(last_action_feats, env, player_idx):
 
     # ---------- helpers ----------
     rel_to_abs = lambda rel: (player_idx + rel) % env.num_agents
-    move_types = ["Play", "Discard", "Hint Colour", "Hint Rank"]
-    colour_names = ["Red", "Yellow", "Green", "White", "Blue"]
+    move_types = ["Play", "Discard", "Clue Color", "Clue Rank"]
+    colour_names = [ID_TO_COLOR[i] for i in range(env.num_colors)]
 
     acting_player_idx = rel_to_abs(int(np.argmax(acting_rel_onehot)))
     target_player_idx = rel_to_abs(int(np.argmax(target_rel_onehot))) \
@@ -175,52 +175,56 @@ def decode_belief(belief_feats, env):
     )
 
 def decode_hand_info(hands_feats, belief_array, env, player_idx):
-    hand_info = [None] * env.num_agents
+    card_vec_len = env.num_colors * env.num_ranks
+    num_others   = env.num_agents - 1
+    hand_info: list[list[dict]] = []
 
-    # For a 2-agent game, extract the raw hand for the opponent.
-    if env.num_agents > 1:
-        other_hands_len = (env.num_agents - 1) * env.hand_size * (env.num_colors * env.num_ranks)
-        other_hands_flat = hands_feats[:other_hands_len]
-        other_hands = np.array(other_hands_flat).reshape(env.num_agents - 1, env.hand_size, env.num_colors, env.num_ranks)
+    if num_others > 0:
+        other_hands = np.array(hands_feats[: num_others * env.hand_size * card_vec_len]) \
+                          .reshape(num_others, env.hand_size,
+                                   env.num_colors, env.num_ranks)
     else:
-        other_hands = None
+        other_hands = np.empty((0, env.hand_size, env.num_colors, env.num_ranks))
 
-    # Loop over absolute agent indices.
+    def abs_to_rel(abs_idx: int) -> int:
+        return (abs_idx - player_idx - 1) % env.num_agents
+
     for agent in range(env.num_agents):
-        agent_hand = []
-        for card_idx in range(env.hand_size):
-            # Extract belief for this card.
-            belief_card = belief_array[agent, card_idx, :]
-            knowledge_part = belief_card[: env.num_colors * env.num_ranks].reshape(env.num_colors, env.num_ranks)
-            color_hint_part = belief_card[env.num_colors * env.num_ranks: env.num_colors * env.num_ranks + env.num_colors]
-            rank_hint_part = belief_card[env.num_colors * env.num_ranks + env.num_colors:]
-            if np.any(color_hint_part > 0):
-                ch_index = int(np.argmax(color_hint_part))
-                color_hint = FULL_COLOUR_NAMES.get(env.color_map[ch_index], env.color_map[ch_index])
-            else:
-                color_hint = "None"
-            if np.any(rank_hint_part > 0):
-                rank_hint = str(int(np.argmax(rank_hint_part)) + 1)
-            else:
-                rank_hint = "None"
-            possible_colors = [FULL_COLOUR_NAMES.get(env.color_map[i], env.color_map[i])
-                                for i in range(env.num_colors) if np.any(knowledge_part[i] > 0)]
-            possible_ranks = [i+1 for i in range(env.num_ranks) if np.any(knowledge_part[:, i] > 0)]
-            card_info = {
-                "color_hint": color_hint,
-                "rank_hint": rank_hint,
+        cards_for_player: list[dict] = []
+        for slot in range(env.hand_size):
+            belief_card = belief_array[agent, slot, :]
+
+            k_part = belief_card[:card_vec_len].reshape(env.num_colors, env.num_ranks)
+            color_clue_part = belief_card[card_vec_len : card_vec_len + env.num_colors]
+            rank_clue_part  = belief_card[card_vec_len + env.num_colors :]
+
+            color_clue = (
+                FULL_COLOR_NAMES.get(env.color_map[int(np.argmax(color_clue_part))])
+                if color_clue_part.any() else "None"
+            )
+            rank_clue = str(int(np.argmax(rank_clue_part)) + 1) if rank_clue_part.any() else "None"
+
+            possible_colors = [
+                FULL_COLOR_NAMES.get(env.color_map[c])
+                for c in range(env.num_colors) if k_part[c].any()
+            ]
+            possible_ranks = [r + 1 for r in range(env.num_ranks) if k_part[:, r].any()]
+
+            card_dict = {
+                "color_clue": color_clue,
+                "rank_clue": rank_clue,
                 "possible_colors": possible_colors,
                 "possible_ranks": possible_ranks,
             }
-            # For agents that are not the current agent, include the card identity.
-            if (agent == player_idx) == player_idx:
-                # For a 2-agent game, the opponent's hand is always at index 0.
-                card_info["card_identity"] = card_to_string(other_hands[0, card_idx])
-            agent_hand.append(card_info)
-        hand_info[agent] = agent_hand
 
-    if player_idx != 0:
-        hand_info = [hand_info[1], hand_info[0]]
+            if agent != player_idx:
+                rel_idx = abs_to_rel(agent)
+                true_card_tensor = other_hands[rel_idx, slot]
+                card_dict["card_identity"] = card_to_string(true_card_tensor)
+
+            cards_for_player.append(card_dict)
+
+        hand_info.append(cards_for_player)
 
     return hand_info
 
@@ -229,5 +233,5 @@ def card_to_string(card: chex.Array) -> str:
         return ""
     color = int(jnp.argmax(card.sum(axis=1), axis=0))
     rank = int(jnp.argmax(card.sum(axis=0), axis=0))
-    return f"{ID_TO_COLOUR[color]} {ID_TO_RANK[rank]}"
+    return f"{ID_TO_COLOR[color]} {ID_TO_RANK[rank]}"
 

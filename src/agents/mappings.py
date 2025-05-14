@@ -152,7 +152,7 @@ CARD_TO_CARD_ID = {
     "Blue 5": 24,
 }
 
-ID_TO_COLOUR = {
+ID_TO_COLOR = {
     0: "Red",
     1: "Yellow",
     2: "Green",
@@ -196,10 +196,18 @@ CARD_ID_TO_RANK = {
     24: 5,
 }
 
-FULL_COLOUR_NAMES = {
-        "R": "Red",
-        "Y": "Yellow",
-        "G": "Green",
-        "W": "White",
-        "B": "Blue"
-    }
+FULL_COLOR_NAMES = {
+    "R": "Red",
+    "Y": "Yellow",
+    "G": "Green",
+    "W": "White",
+    "B": "Blue"
+}
+
+COLORS = [
+    "Red",
+    "Yellow",
+    "Green",
+    "White",
+    "Blue"
+]

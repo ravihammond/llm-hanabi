@@ -1,6 +1,7 @@
 import json
 import inspect
 from typing import Any, Dict, Optional, Tuple
+from pydantic import validator
 from rapidfuzz import process, fuzz
 
 # Schema definition type
@@ -87,10 +88,10 @@ class JsonValidator:
                         f"Validator_callback for key '{current_path}' must be callable."
                     )
                 sig = inspect.signature(validator_func)
-                if len(sig.parameters) != 1:
+                if len(sig.parameters) not in (1, 2):
                     raise ValueError(
-                        f"Validator_callback for key '{current_path}' must accept exactly one "
-                        "argument."
+                        f"Validator_callback for key '{current_path}' must accept either "
+                        "one positional argument (data) or two arguments (data, kwargs)."
                     )
                 exp_return = Tuple[bool, Any, str]
                 if sig.return_annotation is inspect.Signature.empty:
@@ -242,7 +243,7 @@ class JsonValidator:
 
         return format_requirements(cr_dict)
 
-    def validate(self, json_response: str) -> Any:
+    def validate(self, json_response: str, kwargs: Dict[str, Any]={}) -> Any:
         """Validates a JSON response against the stored schema.
 
         Decodes the JSON string and recursively verifies that all keys exist and
@@ -258,7 +259,7 @@ class JsonValidator:
         """
         cleaned_response = self._extract_json_content(json_response)
         data = json.loads(cleaned_response)
-        self._validate_data(data, self.schema)
+        self._validate_data(data, self.schema, kwargs=kwargs)
         return data
 
     def _extract_json_content(self, input_string: str) -> str:
@@ -296,6 +297,7 @@ class JsonValidator:
         path: str = "",
         parent: Optional[Any] = None,
         key_in_parent: Optional[Any] = None,
+        kwargs: Dict[str, Any] = {},
     ) -> None:
         """Recursively validates the given data against the schema.
 
@@ -326,19 +328,23 @@ class JsonValidator:
         if isinstance(schema, dict):
             # If a custom validator_callback exists, apply it and do not recurse further.
             if "type" in schema and "validator_callback" in schema and callable(schema["validator_callback"]):
-                self._apply_custom_validator_callback(data, schema, path, parent, key_in_parent)
+                self._apply_custom_validator_callback(data, schema, path, parent, key_in_parent, kwargs=kwargs)
                 return
             # Otherwise, if a "type" key exists, delegate validation using it.
             if "type" in schema:
                 expected = schema["type"]
-                self._validate_data(data, expected, path, parent, key_in_parent)
+                self._validate_data(
+                    data, expected, path, parent, key_in_parent, kwargs=kwargs
+                )
                 return
             # If no "type" key exists, validate as a dict.
-            self._validate_dict(data, schema, path)
+            self._validate_dict(data, schema, path, kwargs=kwargs)
             return
 
         if isinstance(schema, list):
-            self._validate_list(data, schema, path, parent, key_in_parent)
+            self._validate_list(
+                data, schema, path, parent, key_in_parent, kwargs=kwargs
+            )
             return
 
         raise ValueError(f"At {path}, unknown schema specification: {schema}")
@@ -373,6 +379,7 @@ class JsonValidator:
         path: str,
         parent: Optional[Any],
         key_in_parent: Optional[Any],
+        kwargs: Dict[str, Any] = {},
     ) -> Any:
         """Applies a custom validator_callback from the schema if available.
 
@@ -393,7 +400,12 @@ class JsonValidator:
         Raises:
             ValueError: If the custom validator_callback fails.
         """
-        success, new_data, err_msg = schema["validator_callback"](data)
+        """Call the validator regardless of whether it expects the extra kwargs."""
+        validator_callback = schema["validator_callback"]
+        if len(inspect.signature(validator).parameters) == 1:
+            success, new_data, err_msg = validator_callback(data)                       # legacy style
+        else:
+            success, new_data, err_msg = validator_callback(data, kwargs=kwargs)
         if not success:
             raise ValueError(f"Custom validation failed at {path}: {err_msg}")
         if parent is not None and key_in_parent is not None:
@@ -406,7 +418,13 @@ class JsonValidator:
                 data = new_data
         return new_data
 
-    def _validate_dict(self, data: Any, schema: Dict[str, Any], path: str) -> None:
+    def _validate_dict(
+        self,
+        data: Any,
+        schema: Dict[str, Any],
+        path: str,
+        kwargs: Dict[str, Any] = {},
+    ) -> None:
         """Recursively validates that a dictionary data matches the schema.
 
         Args:
@@ -426,10 +444,18 @@ class JsonValidator:
             current_path = f"{path}.{key}" if path else key
             if key not in data:
                 raise ValueError(f"Missing key '{current_path}'.")
-            self._validate_data(data[key], sub_schema, current_path, data, key)
+            self._validate_data(
+                data[key], sub_schema, current_path, data, key, kwargs=kwargs
+            )
 
     def _validate_list(
-        self, data: Any, schema: list, path: str, parent: Optional[Any], key_in_parent: Optional[Any]
+        self,
+        data: Any,
+        schema: list,
+        path: str,
+        parent: Optional[Any],
+        key_in_parent: Optional[Any],
+        kwargs: Dict[str, Any] = {},
     ) -> None:
         """Recursively validates that a list's elements match the schema.
 
@@ -453,7 +479,14 @@ class JsonValidator:
             )
         element_schema = schema[0]
         for idx, elem in enumerate(data):
-            self._validate_data(elem, element_schema, f"{path}[{idx}]", data, idx)
+            self._validate_data(
+                elem,
+                element_schema,
+                f"{path}[{idx}]",
+                data,
+                idx,
+                kwargs=kwargs
+            )
 
     def _correct_keys(
         self,

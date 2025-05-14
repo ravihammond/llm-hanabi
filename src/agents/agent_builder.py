@@ -2,11 +2,11 @@
 """Builds agent instances for the Hanabi simulation."""
 
 import logging
-from typing import Any, Optional
+from typing import Any, Optional, Dict
 
 from .agent import Agent
 from .manual_agent import ManualAgent
-from .simple_llm_agent import SimpleLLMAgent
+from .llm_agent import LLMAgent
 from .stub_agents import Play0Agent
 
 from persistence import GameRecorder
@@ -21,11 +21,9 @@ class AgentBuilder:
         self,
         env: Any,
         player_idx: int,
-        model_name: Optional[str],
-        recorder: Optional[GameRecorder],
         agent_name: str = "agent",
-        llm_mode: Optional[LLMMode] = "full_chat",
         h_group: int = 0,
+        llm_params: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Initializes the AgentBuilder.
 
@@ -40,15 +38,13 @@ class AgentBuilder:
         """
         self._env = env
         self._player_idx = player_idx
-        self._model_name = model_name
-        self._recorder = recorder
         self._agent_name = agent_name
-        self._llm_mode = llm_mode
         self._h_group = h_group
+        self._llm_params = llm_params if llm_params else {}
 
         logger.debug(
-            "AgentBuilder initialized for Player %d (Name: %s, Model: %s, Mode: %s, H-Group: %s)",
-            player_idx, agent_name, model_name, llm_mode, h_group
+            "AgentBuilder initialized for Player %d (Name: %s, H-Group: %s)",
+            player_idx, agent_name, h_group
         )
 
     def build(self, agent_type: str) -> Agent:
@@ -77,28 +73,20 @@ class AgentBuilder:
         }
 
         # Parameters specific to LLM-based agents
-        llm_params = {
+        llm_agent_params = {
             **base_params,
-            "model_name": self._model_name,
-            "recorder": self._recorder,
             "agent_name": self._agent_name,
-            "llm_mode": self._llm_mode,
             "h_group": self._h_group,
+            "llm_params": self._llm_params,
         }
 
         if agent_type == "manual":
             return ManualAgent(**base_params)
 
         elif agent_type == "llm":
-            if not self._recorder:
-                raise ValueError(f"GameRecorder instance is required for LLM agent type '{agent_type}'")
-            if not self._model_name:
-                 raise ValueError(f"Model name is required for LLM agent type '{agent_type}'")
-            if self._llm_mode not in ["full_chat", "single_turn"]:
-                 raise ValueError(f"Invalid llm_mode '{self._llm_mode}' for agent type '{agent_type}'.")
             if self._h_group not in [0, 1]:
                  raise ValueError(f"Invalid h_group '{self._h_group}' for agent type '{agent_type}'.")
-            return SimpleLLMAgent(**llm_params)
+            return LLMAgent(**llm_agent_params)
 
         elif agent_type == "play_0":
             return Play0Agent(**base_params)

@@ -21,6 +21,7 @@ dependencies = [
   "litellm",
   "rapidfuzz",
   "colorlog",
+  "inflect",
 ]
 
 [project.optional-dependencies]
