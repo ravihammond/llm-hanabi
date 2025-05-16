@@ -44,7 +44,7 @@ python src/run_game.py \
   --llm_stub0 1 \
   --llm_stub1 1 \
   --llm_stub2 1 \
-  --num_agents 3 \
+  --num_agents 2 \
   --num_games 1 \
   --workers 1 \
   --seed 0 \

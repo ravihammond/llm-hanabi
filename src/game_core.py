@@ -151,6 +151,7 @@ def run_single_game(
     )
 
     obs_dict, env_state = env.reset(reset_rng)
+    last_obs_dict = None
     last_state = None
     action = len(env.get_legal_moves(env_state)[env.agents[0]]) - 1
     game_start_time = datetime.datetime.now(datetime.timezone.utc)
@@ -208,16 +209,18 @@ def run_single_game(
         current_agent_id_str = env.agents[current_player_idx]
 
         current_obs = obs_dict[current_agent_id_str]
+        last_obs = last_obs_dict[current_agent_id_str] if last_obs_dict else None
         legal_moves_dict = env.get_legal_moves(env_state)
         current_legal_moves = legal_moves_dict[current_agent_id_str]
 
         action = agents[current_player_idx].act(
             obs_vector=current_obs,
+            last_obs_vector=last_obs,
             curr_player=current_player_idx,
             turn=turn,
             score=int(env_state.score),
             legal_moves=current_legal_moves,
-            game_id=game_id
+            game_id=game_id,
         )
 
         # Ensure it's a Python int for recording and logging
@@ -238,6 +241,7 @@ def run_single_game(
         rng, step_rng = jax.random.split(rng)
         try:
             last_state = env_state
+            last_obs_dict = obs_dict
             obs_dict, env_state, reward_dict, done_dict, info_dict = env.step(
                 step_rng, env_state, actions_for_step
             )

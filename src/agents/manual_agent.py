@@ -13,7 +13,15 @@ class ManualAgent(Agent):
         Agent.__init__(self, env, player_idx)
         logger.info(f"ManualAgent initialized for player {player_idx}.")
 
-    def act( self, obs_vector, curr_player, turn, score, legal_moves, game_id):
+    def act(
+        self,
+        obs_vector,
+        last_obs_vector,
+        curr_player,
+        turn, score,
+        legal_moves,
+        game_id,
+    ) -> int:
         valid_actions_str = [
             (a, self._env.action_encoding.get(a, f"ID:{a}")) 
             for a in np.where(legal_moves[curr_player] == 1)[0]
