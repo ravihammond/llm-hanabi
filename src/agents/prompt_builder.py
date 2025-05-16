@@ -43,7 +43,7 @@ class PromptBuilder:
         for rank_id in range(self._env.num_ranks):
             card_count = self._env.num_cards_of_rank[rank_id]
             rank_count_str = self._num_to_words(card_count)
-            copy_str = f"only one copy" 
+            copy_str = f"and only one copy" 
             if card_count > 1:
                 copy_str = f"{rank_count_str} copies" 
             the_str = " the" if card_count == 1 else ""
@@ -73,7 +73,7 @@ class PromptBuilder:
             )
 
         return dedent(f"""\
-            # Hanabi Game Rules:
+            # Hanabi Game Rules
             
             ## Overview and Objective:
             - Hanabi is a cooperative card game in which players take turns working together to build firework card sequences in {num_colors_str} colors.
@@ -83,7 +83,7 @@ class PromptBuilder:
             ## Game Components:
             - Deck: The deck consists of cards in {num_colors_str} colors {all_colors_str}. For each color there are {num_ranks_sentence_str}.
             - Clue Tokens: There are {self._env.max_life_tokens} clue tokens available. These are spent when giving clues and can be regained by discarding a card{play_five_str}.
-            - Life Tokens: There are {self._env.max_info_tokens} tokens available. Each misplayed card causes the loss of one life token; if all {max_life_tokens_str} are lost, the game ends immediately, and all players lose.
+            - Life Tokens: There are {self._env.max_info_tokens} life tokens available. Each misplayed card causes the loss of one life token; if all {max_life_tokens_str} are lost, the game ends immediately, and all players lose.
             - Firework Stacks: There is one stack for each color. Cards are added to these stacks in ascending order.
             - Discard Pile: A common area where discarded or misplayed cards are placed that all players can see.
             - Player Hands: Each player’s hand is arranged so that other players can see the cards, but the owner cannot see their own cards. So you can't see the identies of your own cards, but you know the identies of your teammates cards.
@@ -110,7 +110,7 @@ class PromptBuilder:
             - The game ends immediately with a score of 0 if all three life tokens are lost (bad).
             - This action will draw a new card from the deck if one is available.
             
-            ## Card Positions
+            ## Card Positions:
             - Slots: Your hand comprises cards with slots {card_slots_str}, with slot {self._env.hand_size - 1} as the leftmost card and slot 0 as the rightmost.
             - After play/discard: When a player plays or discards a card from slot X in their hand, the card is removed from the hand, and all cards in higher-numbered slots are shifted down (to the right) one slot.
             - New cards: Any drawn card enters into slot 4 (the leftmost position).
@@ -133,13 +133,13 @@ class PromptBuilder:
             
             [Start of Conventions Rules]
             
-            # Conventions Rules:
+            # Conventions Rules
             
-            ## Chop
+            ## Chop:
             - Definition: Your chop is the rightmost card (smallest slot value) in your hand that has not received any clues.
             - Instructions: When forced to discard, always discard your chop. If a card in your hand has been clueed as useless (and you can clearly tell it won't help because it's already been played), you may discard that card instead of the chop.
             
-            ## Clue Interpretation
+            ## Clue Interpretation:
             - Single Card Focus: When a clue touches two or more cards, it conveys information about only one specific card—the focused card; non-focused cards receive no actionable instruction. The focus card must always be either a Save Clue or a Play Clue.
             - New Cards: Cards are “new” if they had no clues on them prior to this clue.
             - Instructions for determining which card is the focus when a clue touches multiple cards:
@@ -151,7 +151,7 @@ class PromptBuilder:
               - If the chop is included in the clue, the chop card is the focus and it is either a playable card (if it’s a Play Clue) or a critical card (if it’s a Save Clue).
               - If the chop card is not touched by the clue, the focus card (leftmost newly clued card) is a Play Clue or a Delayed Play Clue.
             
-            ## Play Clues
+            ## Play Clues:
             - Play Clue (Direct):
               - Definition: A clue given to signal that the focused card is immediately playable right now (it is the next needed card on its firework stack).
               - Instructions: If the chop card is not touched by a clue, then the focus card is always a Play Clue. When giving a Play Clue, ensure that the focused card will fit directly onto its firework. The Play Clue tells your teammate that their focused card is playable right now.
@@ -160,12 +160,12 @@ class PromptBuilder:
               - Definition: A clue given to a card that is not immediately playable because an earlier card that has received a Play Clue has not been played yet; however, once that missing card is played, the clued card will become playable.
               - Instructions: When giving a Delayed Play Clue, make sure that the missing card will be played soon by either yourself or your teammate. Interpret any such clue as a promise that, after the necessary preceding card is played, the clued card will be safe to play.
             
-            ## Critical Cards
+            ## Critical Cards:
             - Definition: A Critical Card is the last copy of a card of a color and rank combination that hast not been discarded yet, where discarding this critical card makes it impossible to achieve a perfect score.
             - Examples: A 5 (only one copy in each color), a unique rank 1 card (if both other copies are have been discarded), or any rank 2, 3, or 4 card whose other copy has been discarded.
             - Instructions: Always treat critical cards as high priority for saving. If a critical card becomes the chop card, it must receive a Save Clue to ensure it isn't discarded.
             
-            ## Save Clues
+            ## Save Clues:
             - Definition: Clues used to protect critical cards from being discarded.
             - Instructions:
               - Save Clues can only be given to cards on the chop.
@@ -177,25 +177,25 @@ class PromptBuilder:
               - If a clue touches any card that is not on the chop, interpret it as a (Delayed) Play Clue, not a Save Clue.
               - When receiving a Save Clue on your chop, do not discard that card—keep it safe until it becomes playable.
             
-            ## The Three Main Principles
+            ## The Three Main Principles:
             1. Good Touch Principle: Only give clues to cards that are have not been played yet; avoid clueing cards that have already been played.
             2. Save Principle: Including cards that are saved with Save Clues, do not allow other players to discard playable cards. All cards that are playable need to be "protected" by giving them a Play Clue. The following cards must not be discarded: All rank 5 cards, Unique rank 2 cards with only one copy visible, Critical cards with only one copy left undiscarded, and Unique playable cards that are the only copy currently visible.
             3. Minimum Clue Value Principle: Every clue must either make one or more cards safely playable or prevent the discard of a critical card. If a clue does not make a card playable or prevent the discard of a critical card, you should discard instead of wasting a clue.
             
-            ## The Early Game
+            ## The Early Game:
             - Definition: The phase before any player has ever discarded their chop card.
             - Instructions:
               - During this phase, use every available Play Clues and Save Clues to protect critical cards on chop (including 5 and 2 Saves).
               - Avoid discarding while any valid Play or Save Clue remains.
               - Discarding for the first time ends the Early Game and begins the Mid-Game.
             
-            ## General Strategy
+            ## General Strategy:
             - Check Teammate Chops: Always review the rightmost unclued cards in every player’s hand to identify which ones need protection.
             - Clue Selection: Prefer giving Play Clues when possible over Save Clue, as they not only protect critical cards by giving the player something else to do (playing the card) but also facilitate immediate or near-future plays. Use Save Clues only when a critical card on the chop is at risk of being discarded (the player has nothing else to do on their turn).
             - Clue Type: Prefer to use color clues over rank clues for precise information about the card’s identity unless a rnak clue can secure additional plays or prevent a vital discard.
             - Safe Discards: Discard only cards that are clearly non-critical. Protect any card that might be needed for a perfect score.
             
-            ## Prompts
+            ## Prompts:
             - Definition: A Prompt is a clue on a (currently) unplayable card, but it directs a player to immediately play a clued card (which is the card that can be played before the clued card) that they would not normally play right now because they previously didn't have enough information about the cards identity.
             - Instructions:
               - The player receiving the prompt to play the connecting card before the clued card can either be the player receiving the Play Clue, or any other player in the team.
@@ -206,7 +206,7 @@ class PromptBuilder:
             
         if self._env.num_agents > 2:
             prompt_str += dedent(f"""
-                ## Finesse
+                ## Finesse:
                 - Definition: A move where a clue to one player implies that another player must blind-play the connecting lower card (one rank below) from their Finesse Position (leftmost unclued slot) even though it has no clues.
                 - Finesse Position: The card slot containing a player’s leftmost unclued card; this position slides right whenever leftmost cards receive clues
                 - Trigger: You see an unplayable card clued as a Play Clue. If the required lower-rank card is not visible anywhere with clues (the clue is a prompt), assume the player immediately before the clued card holds it in their Finesse Position and must blind-play it.
@@ -218,7 +218,7 @@ class PromptBuilder:
                 - Instructions (for the clue-giver):
                   - You can only give a finesse clue to Teammate 1, which would trigger Teammate 0 to blind-play their card in their Finesse Position before Teamamte 1's turn.
                   - Ensure the clued higher card is unplayable and that the card 1 rank below should exist in Teammate 0's Finesse Position.
-                  - Give the higher card a clue (usually its colour or rank) that unmistakably marks it as a Play Clue.
+                  - Give the higher card a clue (usually its color or rank) that unmistakably marks it as a Play Clue.
             """)
         prompt_str += "\n[End of Conventions Rules]\n"
         return prompt_str
@@ -269,89 +269,109 @@ class PromptBuilder:
         return prompt
 
     def _build_header(self, obs):
-        lines = []
-        lines.append("# Hanabi Game State\n")
-        lines.append("## General Info")
-        lines.append(f"- Game Turn: {obs.game_turn}")
-        lines.append(f"- Score: {obs.score}")
-        lines.append(f"- Life Tokens: {obs.lives}")
-        lines.append(f"- Clue Tokens: {obs.information_tokens}")
-        lines.append(f"- Deck Size: {obs.cards_in_deck}")
-        lines.append("\n")
-        return "\n".join(lines)
+        return dedent(f"""\
+            # Hanabi Game State
+            
+            ## General Info:
+            - Game Turn: {obs.game_turn}
+            - Score: {obs.score}
+            - Life Tokens: {obs.lives}
+            - Clue Tokens: {obs.information_tokens}
+            - Deck Size: {obs.cards_in_deck}\n
+        """)
 
     def _build_fireworks_section(self, obs):
         lines = []
-        lines.append("## Fireworks")
+        lines.append("## Fireworks:")
         lines.append("*(Last card played on each stack, 0 means no card has been played on that stack yet)*")
 
-        fw_str = ", ".join([f"{ID_TO_COLOR[i]}:{rank}" for i, rank in enumerate(obs.fireworks)])
+        fw_str = ", ".join([f"{ID_TO_COLOR[i]}: {rank}" for i, rank in enumerate(obs.fireworks)])
         lines.append(f"- Current Stacks: {fw_str}")
         lines.append("\n")
         return "\n".join(lines)
 
     def _build_discards_section(self, obs):
         lines = []
-        lines.append("## Discard Pile")
+        lines.append("## Discard Pile:")
         lines.append(f"- cards: {', '.join(obs.discards) if obs.discards else 'No cards have been discarded yet'}")
         lines.append("\n")
         return "\n".join(lines)
 
     def _build_last_action_section(self, obs):
-        if obs.game_turn == 0:
-            return ""
+        last_actions = []
+        if self._env.num_agents >= 3 and obs.game_turn >= 2:
+            last_actions.append(obs.second_last_action)
+        if obs.game_turn >= 1:
+            last_actions.append(obs.last_action)
 
         lines = []
-        lines.append("## Teammate's Last Action On Previous Turn")
-        last_action = obs.last_action
-        last_action_type = last_action.get('move_type', 'Unknown')
-        details = f"Type: {last_action_type}"
-        if last_action_type == "Play":
-            details += f", Slot: {last_action['pos_played_discarded']}, Card: {last_action['played_discarded_card']}, Success: {last_action['card_played_score']}"
-        elif last_action_type == "Discard":
-            details += f", Slot: {last_action['pos_played_discarded']}, Card: {last_action['played_discarded_card']}, Clue Tokens Gained: {last_action['added_info_tokens']}"
-        elif last_action_type == "Clue Colour":
-            details += f", Clue: {last_action['color_revealed']}, Affected Slots In Your Hand: {last_action['reveal_outcome_indices']}"
-        elif last_action_type == "Clue Rank":
-            details += f", Clue: {last_action['rank_revealed']}, Affected Slots In Your Hand: {last_action['reveal_outcome_indices']}"
-        lines.append(f"- {details}")
-        lines.append("\n")
+
+        for last_action in last_actions:
+            acting_player_idx = last_action.acting_player_idx - 1
+            acting_player_idx_str = f" {acting_player_idx}" if self._env.num_agents > 2 else ""
+            player_after_acting_player = (acting_player_idx + 2) % self._env.num_agents
+            when_turn = "On The Prevous Turn" if player_after_acting_player == 0 else "Two Turns Ago"
+            lines.append(f"## Teammate{acting_player_idx_str}'s Last Action {when_turn}:")
+
+            last_action_type = last_action.move_type
+            details = f"Action Type: {last_action_type}"
+            if last_action_type in ["Play", "Discard"]:
+                details += f", Slot: {last_action.pos_played_discarded}, Card: {last_action.played_discarded_card}"
+                if last_action_type == "Play":
+                    successful_play = "Yes" if last_action.card_played_score else "No"
+                    details += f", Successful Play: {successful_play}"
+                    if "5" in last_action.played_discarded_card:
+                        details += f", Clue Tokens Gained: {last_action.added_info_tokens}"
+            else:
+                target_player_idx = (last_action.target_player_idx - 1) % self._env.num_agents
+                target_is_me = target_player_idx == (self._env.num_agents - 1)
+                recipient_str = "You" if target_is_me else f"Teammate {target_player_idx}"
+                recipient_str2 = "your" if target_is_me else f"teammate {target_player_idx}'s"
+                clue_value = last_action.color_revealed
+                if last_action_type == "Clue Rank":
+                    clue_value = last_action.rank_revealed
+                details += f", Clue: {clue_value}, Clue Recipient: {recipient_str}, Affected card slots in {recipient_str2} hand: {last_action.reveal_outcome_indices}"
+            lines.append(f"- {details}")
+            lines.append("")
+        lines.append("")
+
         return "\n".join(lines)
 
     def _build_hands_section(self, obs):
         lines = []
 
-        lines.append(f"## Your Hand")
+        lines.append(f"## Your Hand:")
         lines.append("*(Card identities unknown to you)*")
-        for slot, card in enumerate(obs.hand_info[self._player_idx]):
+        for slot, card in enumerate(obs.hand_info[0]):
             self._append_card_line(lines, slot, card)
         lines.append("")
 
         for offset in range(1, self._env.num_agents):
-            idx = (self._player_idx + offset) % self._env.num_agents
-            lines.append(f"## Teammate {idx - 1}'s Hand")
+            teammate_idx_str = f" {offset - 1}" if self._env.num_agents > 2 else ""
+            lines.append(f"## Teammate{teammate_idx_str}'s Hand:")
             lines.append("*(Card identities known to you)*")
-            for slot, card in enumerate(obs.hand_info[idx]):
-                self. _append_card_line(lines, slot, card)
+            for slot, card in enumerate(obs.hand_info[offset]):
+                self._append_card_line(lines, slot, card)
             lines.append("")
         lines.append("")
 
         return "\n".join(lines)
 
     def _append_card_line(self, lines, slot, card):
-        colours_str = f"[{', '.join(card['possible_colors'])}]"
-        identity    = f" Card: *{card.get('card_identity', '')}*," if 'card_identity' in card else ""
+        possible_colors = card.possible_colors
+        colors_str = f"[{', '.join(possible_colors)}]"
+        identity    = f" Card: *{card.card_identity}*," if 'card_identity' in card else ""
         lines.append(
             f"- Slot {slot}:{identity} "
-            f"Clues(Color: {card['color_clue']}, Rank: {card['rank_clue']}), "
-            f"Possible Colors: {colours_str}, Possible Ranks: {card['possible_ranks']}"
+            f"Clues(Color: {card.color_clue}, Rank: {card.rank_clue}), "
+            f"Possible Colors: {colors_str}, Possible Ranks: {card.possible_ranks}"
         )
     def _build_valid_actions_section(self, obs):
         lines = []
-        lines.append("## Valid Actions")
+        lines.append("## Valid Actions:")
         lines.append("*(Choose one action exactly as written)*")
         lines.append(self._action_list_prompt(obs))
-        lines.append("n")
+        lines.append("")
         return "\n".join(lines)
 
     def instruction_prompt(self):

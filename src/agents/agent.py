@@ -5,6 +5,14 @@ class Agent(ABC):
         self._env = env
         self._player_idx = player_idx
 
-    def act(self, obs_vector, curr_player, turn, score, legal_moves, game_id) -> int:
+    def act(
+        self,
+        obs_vector,
+        last_obs_vector,
+        curr_player,
+        turn, score,
+        legal_moves,
+        game_id,
+    ) -> int:
         raise NotImplementedError
 

@@ -10,7 +10,15 @@ from agents.mappings import (
     FULL_COLOR_NAMES
 )
 
-def obs_vector_to_obs(env, player_idx, obs_vector, legal_moves, game_turn, score):
+def obs_vector_to_obs(
+    env,
+    player_idx,
+    obs_vector,
+    last_obs_vector,
+    legal_moves,
+    game_turn,
+    score,
+):
     # Get sizes from the environment.
     hands_n    = env.hands_n_feats
     board_n    = env.board_n_feats
@@ -34,6 +42,15 @@ def obs_vector_to_obs(env, player_idx, obs_vector, legal_moves, game_turn, score
     hand_info = decode_hand_info(
         segments["hands"], belief_array, env, player_idx)
 
+    # Build second last action
+    second_last_action = None
+    if env.num_agents >= 3 and game_turn >= 2:
+        last_obs_segments = split_obs_vector(
+            last_obs_vector, hands_n, board_n, discards_n, last_act_n, belief_n)
+        second_last_action = decode_last_action(
+            last_obs_segments["last_action"], env, player_idx
+        )
+
     # Build final observation dictionary.
     obs = edict()
     obs.game_turn = game_turn
@@ -44,9 +61,12 @@ def obs_vector_to_obs(env, player_idx, obs_vector, legal_moves, game_turn, score
     obs.fireworks = board_info["fireworks"]
     obs.discards = discards
     obs.hand_info = hand_info
-    if game_turn > 0:
+    if game_turn >= 1:
         obs.last_action = last_action
+    if env.num_agents >= 3 and game_turn >= 2 and second_last_action:
+        obs.second_last_action = second_last_action
     obs.legal_moves = legal_moves
+
     return obs
 
 def split_obs_vector(obs_vector, hands_n, board_n, discards_n, last_act_n, belief_n):
@@ -138,8 +158,8 @@ def decode_last_action(last_action_feats, env, player_idx):
     move_types = ["Play", "Discard", "Clue Color", "Clue Rank"]
     colour_names = [ID_TO_COLOR[i] for i in range(env.num_colors)]
 
-    acting_player_idx = rel_to_abs(int(np.argmax(acting_rel_onehot)))
-    target_player_idx = rel_to_abs(int(np.argmax(target_rel_onehot))) \
+    acting_player_idx = int(np.argmax(acting_rel_onehot))
+    target_player_idx = int(np.argmax(target_rel_onehot)) \
                         if target_rel_onehot.sum() else None
 
     color_revealed = (
@@ -153,7 +173,7 @@ def decode_last_action(last_action_feats, env, player_idx):
     played_discarded_card = card_to_string(card_array) if slot_mask.sum() else None
     pos_played_discarded  = int(np.argmax(slot_mask)) if slot_mask.sum() else None
 
-    return {
+    return edict({
         "acting_player_idx": acting_player_idx,
         "target_player_idx": target_player_idx,
         "move_type": move_types[int(np.argmax(move_type_onehot))] \
@@ -165,7 +185,8 @@ def decode_last_action(last_action_feats, env, player_idx):
         "played_discarded_card": played_discarded_card,
         "card_played_score": bool(card_played_score),
         "added_info_tokens": added_info_tokens,
-    }
+    })
+
 
 def decode_belief(belief_feats, env):
     return np.array(belief_feats).reshape(
@@ -177,22 +198,19 @@ def decode_belief(belief_feats, env):
 def decode_hand_info(hands_feats, belief_array, env, player_idx):
     card_vec_len = env.num_colors * env.num_ranks
     num_others   = env.num_agents - 1
-    hand_info: list[list[dict]] = []
+    hand_info: list[list[dict]] = [[],[],[]]
 
     if num_others > 0:
         other_hands = np.array(hands_feats[: num_others * env.hand_size * card_vec_len]) \
-                          .reshape(num_others, env.hand_size,
-                                   env.num_colors, env.num_ranks)
+                          .reshape(num_others, env.hand_size, env.num_colors, env.num_ranks)
     else:
         other_hands = np.empty((0, env.hand_size, env.num_colors, env.num_ranks))
 
-    def abs_to_rel(abs_idx: int) -> int:
-        return (abs_idx - player_idx - 1) % env.num_agents
-
     for agent in range(env.num_agents):
         cards_for_player: list[dict] = []
+        relative_agent_idx = (agent - player_idx) % env.num_agents
         for slot in range(env.hand_size):
-            belief_card = belief_array[agent, slot, :]
+            belief_card = belief_array[relative_agent_idx, slot, :]
 
             k_part = belief_card[:card_vec_len].reshape(env.num_colors, env.num_ranks)
             color_clue_part = belief_card[card_vec_len : card_vec_len + env.num_colors]
@@ -210,21 +228,22 @@ def decode_hand_info(hands_feats, belief_array, env, player_idx):
             ]
             possible_ranks = [r + 1 for r in range(env.num_ranks) if k_part[:, r].any()]
 
-            card_dict = {
+            card_dict = edict({
                 "color_clue": color_clue,
                 "rank_clue": rank_clue,
                 "possible_colors": possible_colors,
                 "possible_ranks": possible_ranks,
-            }
+            })
 
-            if agent != player_idx:
-                rel_idx = abs_to_rel(agent)
-                true_card_tensor = other_hands[rel_idx, slot]
-                card_dict["card_identity"] = card_to_string(true_card_tensor)
+            
+            if relative_agent_idx != 0:
+                offset_relative_agent_idx = (agent - player_idx - 1) % env.num_agents
+                true_card_tensor = other_hands[offset_relative_agent_idx, slot]
+                card_dict.card_identity = card_to_string(true_card_tensor)
 
             cards_for_player.append(card_dict)
 
-        hand_info.append(cards_for_player)
+        hand_info[relative_agent_idx] = cards_for_player
 
     return hand_info
 

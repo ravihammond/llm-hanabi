@@ -149,11 +149,13 @@ class LLMAgent(Agent):
     def act(
         self,
         obs_vector: chex.Array,
+        last_obs_vector: chex.Array,
         curr_player: int,
         turn: int,
         score: int,
         legal_moves: chex.Array,
         game_id: str,
+        second_last_action: Optional[int] = None,
     ) -> int:
         valid_actions = np.where(legal_moves == 1)[0]
         if curr_player != self._player_idx:
@@ -163,6 +165,7 @@ class LLMAgent(Agent):
             self._env,
             self._player_idx,
             obs_vector,
+            last_obs_vector,
             legal_moves,
             turn,
             score,
