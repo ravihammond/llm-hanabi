@@ -96,21 +96,19 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--max_life_tokens", type=int, default=3)
     parser.add_argument("--num_cards_of_rank", default="3,2,2,2,1")
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    logger.info(vars(args))
 
-def modify_args(args: argparse.Namespace) -> argparse.Namespace:
     for arg in ["agent", "model", "llm_mode", "h_group", "llm_stub"]:
         args[arg] = args[arg].split(",")
     args.agent = args.agent.split(",")
     if len(args.agent) == 1:
         args.agent = [args.agent[0]] * args.num_agents
-    return args
 
+    return args
 
 def main():
     args = parse_arguments()
-    logger.info(vars(args))
-    args = modify_args(args)
 
     run_meta, run_recorder, base_rng, agent_names, meta_agent_names = prepare_run(args)
     run_id = run_meta.run_id
@@ -226,11 +224,12 @@ def prepare_run(args: argparse.Namespace) -> tuple[
 
     return run_meta, run_recorder, base_rng, agent_slugs, meta_names
 
-
 def _get_git_commit_hash(project_root: Path) -> Optional[str]:
-    """Return current git commit hash, appending '-dirty' if repo has changes."""
+    """Return current Git commit hash, appending '-dirty'; if no Git metadata,
+    read from COMMIT_HASH file."""
+    # 1) Try real Git first
     try:
-        commit_hash = (
+        commit = (
             subprocess.check_output(
                 ["git", "rev-parse", "HEAD"],
                 cwd=project_root,
@@ -243,16 +242,19 @@ def _get_git_commit_hash(project_root: Path) -> Optional[str]:
             subprocess.run(
                 ["git", "diff-index", "--quiet", "HEAD", "--"],
                 cwd=project_root,
-                stderr=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             ).returncode
             != 0
         )
-        return f"{commit_hash}-dirty" if dirty else commit_hash
+        return f"{commit}-dirty" if dirty else commit
     except (FileNotFoundError, subprocess.CalledProcessError):
-        logger.warning("Could not determine git commit hash.")
+        # 2) Fallback: read COMMIT_HASH if present
+        commit_file = project_root / "COMMIT_HASH"
+        if commit_file.is_file():
+            return commit_file.read_text().strip()
+        logger.info("Using git git has from COMMIT_HASH file.")
         return None
-
 
 def run_serial(args, base_rng, recorder, run_id):
     total_score = total_nonzero = completed = 0
