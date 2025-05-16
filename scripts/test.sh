@@ -32,19 +32,19 @@ python src/run_game.py \
   --agent0 llm \
   --agent1 llm \
   --agent2 llm \
-  --model0 deepseek/deepseek-r1 \
-  --model1 deepseek/deepseek-r1 \
-  --model2 deepseek/deepseek-r1 \
+  --model0 deepseek/deepseek-r1:free \
+  --model1 deepseek/deepseek-r1:free \
+  --model2 deepseek/deepseek-r1:free \
   --llm_mode0 single_turn \
   --llm_mode1 single_turn \
   --llm_mode2 single_turn \
   --h_group0 1 \
   --h_group1 1 \
   --h_group2 1 \
-  --llm_stub0 1 \
-  --llm_stub1 1 \
-  --llm_stub2 1 \
-  --num_agents 2 \
+  --llm_stub0 0 \
+  --llm_stub1 0 \
+  --llm_stub2 0 \
+  --num_agents 3 \
   --num_games 1 \
   --workers 1 \
   --seed 0 \

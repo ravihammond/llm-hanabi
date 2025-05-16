@@ -293,4 +293,3 @@ def run_single_game(
     logger.info("--- Game %d (%s) Finished. Final Score: %d, Nonzero Score: %d ---", game_index, game_id, final_score, best_score)
 
     return game_index, final_score, best_score, game_end_time - game_start_time
-
