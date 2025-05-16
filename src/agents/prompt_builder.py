@@ -111,7 +111,8 @@ class PromptBuilder:
             - This action will draw a new card from the deck if one is available.
             
             ## Card Positions:
-            - Slots: Your hand comprises cards with slots {card_slots_str}, with slot {self._env.hand_size - 1} as the leftmost card and slot 0 as the rightmost.
+            - Slots: Your hand comprises cards with slots {card_slots_str}, with slot {self._env.hand_size - 1} as the leftmost card and slot 0 as the rightmost. The order of all the slots are: 
+              - slot 4: leftmost, slot 3: second leftmost, slot 2: middle card, slot 1: second rightmost, slot 0: rightmost.
             - After play/discard: When a player plays or discards a card from slot X in their hand, the card is removed from the hand, and all cards in higher-numbered slots are shifted down (to the right) one slot.
             - New cards: Any drawn card enters into slot 4 (the leftmost position).
             
@@ -138,8 +139,11 @@ class PromptBuilder:
             ## Chop:
             - Definition: Your chop is the rightmost card (smallest slot value) in your hand that has not received any clues.
             - Instructions: When forced to discard, always discard your chop. If a card in your hand has been clueed as useless (and you can clearly tell it won't help because it's already been played), you may discard that card instead of the chop.
+            - Reminder: If the rightmost slots of your hand (0, 1, etc) have received clues, then those slots are NOT your chop, your shop is the rightmost card that has not received any clues.
             
             ## Clue Interpretation:
+            - (Card slot position reminder): Your hand comprises cards with 5 different slots, with slot {self._env.hand_size - 1} as the leftmost card and slot 0 as the rightmost. The order of all the slots are: 
+              - slot 4: leftmost, slot 3: second leftmost, slot 2: middle card, slot 1: second rightmost, slot 0: rightmost.
             - Single Card Focus: When a clue touches two or more cards, it conveys information about only one specific card—the focused card; non-focused cards receive no actionable instruction. The focus card must always be either a Save Clue or a Play Clue.
             - New Cards: Cards are “new” if they had no clues on them prior to this clue.
             - Instructions for determining which card is the focus when a clue touches multiple cards:
@@ -154,7 +158,8 @@ class PromptBuilder:
             ## Play Clues:
             - Play Clue (Direct):
               - Definition: A clue given to signal that the focused card is immediately playable right now (it is the next needed card on its firework stack).
-              - Instructions: If the chop card is not touched by a clue, then the focus card is always a Play Clue. When giving a Play Clue, ensure that the focused card will fit directly onto its firework. The Play Clue tells your teammate that their focused card is playable right now.
+              - Instructions: If the chop card is not touched by a clue, then the focus card is always the leftmost card, and it is always a Play Clue. When giving a Play Clue, ensure that the focused card will fit directly onto its firework. The Play Clue tells your teammate that their focused card is playable right now.
+              - Instructions: If the chop card is touched by a clue, then the focus card can either be a Play Clue or a Save Clue, it's up to the player to figure out which type of clue it is based on what cards are critical.
               - All Play Clues are interpreted as potential Delayed Play Clues.
             - Delayed Play Clue:
               - Definition: A clue given to a card that is not immediately playable because an earlier card that has received a Play Clue has not been played yet; however, once that missing card is played, the clued card will become playable.
@@ -194,6 +199,7 @@ class PromptBuilder:
             - Clue Selection: Prefer giving Play Clues when possible over Save Clue, as they not only protect critical cards by giving the player something else to do (playing the card) but also facilitate immediate or near-future plays. Use Save Clues only when a critical card on the chop is at risk of being discarded (the player has nothing else to do on their turn).
             - Clue Type: Prefer to use color clues over rank clues for precise information about the card’s identity unless a rnak clue can secure additional plays or prevent a vital discard.
             - Safe Discards: Discard only cards that are clearly non-critical. Protect any card that might be needed for a perfect score.
+            - Identify Meaning of Clues: When it's your turn, and you're trying to interpret clue, always follow the follwing algorithm: Identify which card slot in your hand is the focus of the clue, and then decide on if the clue focus card is a Play Clue or a Save Clue.
             
             ## Prompts:
             - Definition: A Prompt is a clue on a (currently) unplayable card, but it directs a player to immediately play a clued card (which is the card that can be played before the clued card) that they would not normally play right now because they previously didn't have enough information about the cards identity.

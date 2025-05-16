@@ -97,16 +97,18 @@ class LLMAgent(Agent):
                     "Provide a summary of the current game state. Include teammate "
                     "actions, your previous actions, and incorporate any outstanding key "
                     "reminders from earlier actions, if available, and any important "
-                    "things to taken into account when choosing an action to take."
+                    "things to taken into account when choosing an action to take. How "
+                    "do you interpret the meaning of the other players preious actions?"
                 ),
                 "validate": False,
             },
             "action_options": {
                 "type": str,
                 "content_instruction": (
-                    "List the the most promising action options from the Valid Actions list, "
-                    "along why each of them are promising actions. Say the actions "
-                    "exactly as they are written in the Valid Actions list."
+                    "List the most promising action options from the "
+                    "Valid Actions list, along with why each "
+                    "of them are promising actions. Say the actions exactly as they "
+                    "are written in the Valid Actions list."
                 ),
                 "validate": False,
             },
@@ -133,7 +135,7 @@ class LLMAgent(Agent):
                     "Take into account the history of the game, all past actions, all "
                     "critical state observations, the best_action that you will play "
                     "on this turn, and provide a dot point list description of the "
-                    "most important things that you need to remember for future turns, "
+                    "most important things that you need to remember for future turns."
                 ),
                 "validate": False,
             },

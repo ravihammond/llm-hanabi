@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -e
+
+# Find the root of your git working tree
+repo_root="$(git rev-parse --show-toplevel)"
+
+# Compute hash + dirty flag
+hash="$(git rev-parse HEAD)"
+if ! git diff-index --quiet HEAD --; then
+  hash="$hash-dirty"
+fi
+
+# Write to the file at the repo root
+echo "$hash" > "$repo_root/COMMIT_HASH"
