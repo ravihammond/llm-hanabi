@@ -106,7 +106,7 @@ class LLMAgent(Agent):
                 "type": str,
                 "content_instruction": (
                     "List the most promising action options from the "
-                    "Valid Actions list, along with why each "
+                    "Valid Actions list, along with their pros and cons, and why each "
                     "of them are promising actions. Say the actions exactly as they "
                     "are written in the Valid Actions list."
                 ),
@@ -157,10 +157,9 @@ class LLMAgent(Agent):
         score: int,
         legal_moves: chex.Array,
         game_id: str,
-        second_last_action: Optional[int] = None,
     ) -> int:
         valid_actions = np.where(legal_moves == 1)[0]
-        if curr_player != self._player_idx:
+        if len(valid_actions) == 1:
             return valid_actions[0]
 
         obs = obs_vector_to_obs(
@@ -188,12 +187,9 @@ class LLMAgent(Agent):
                     "legal_action_strings": legal_action_strings,
                 },
             )
-        except ValueError as e:
-            logger.error(f"[{self._agent_name}] LLM step failed after retries: {e}")
-            return -1
         except Exception as e:
             logger.error(f"[{self._agent_name}] Unexpected error during LLM step: {e}", exc_info=True)
-            return -1
+            raise e
 
         action_str = result["best_action"].lower()
 

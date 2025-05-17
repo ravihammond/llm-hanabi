@@ -232,7 +232,7 @@ class PromptBuilder:
     def _all_possible_actions(self):
         prompt = dedent(
             "\n## Possible Actions:\n"
-            "When you take an action, here are all of the possible actions you make take:\n"
+            "When you take an action, here are all of the possible actions you may take:\n"
         )
         prompt += self._action_list_prompt()
         return prompt

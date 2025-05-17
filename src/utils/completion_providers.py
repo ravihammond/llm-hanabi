@@ -1,10 +1,8 @@
 import random, types, json
 from typing import Protocol, List, Dict, Any
 import litellm
+from litellm.cost_calculator import completion_cost
 from pprint import pprint
-import numpy as np
-
-from agents.mappings import ACTION_TO_ID
 
 
 class CompletionProvider(Protocol):
@@ -15,15 +13,20 @@ class CompletionProvider(Protocol):
         **kwargs: Any,
     ) -> Any: ...
 
+    def cost(self, completion_response: Any, **kwargs: Any) -> float: ...
+
 
 class LiteLLMProvider(CompletionProvider):
-    def completion(self, model: str, messages: List[Dict[str, str]], **params):
-        return litellm.completion(model=model, messages=messages, **params)
+    def completion(self, model: str, messages: List[Dict[str, str]], **kwargs):
+        return litellm.completion(model=model, messages=messages, **kwargs)
+
+    def cost(self, completion_response: Any, **kwargs) -> float:
+        return completion_cost(completion_response=completion_response, **kwargs)
 
 
 class StubProvider(CompletionProvider):
-    def completion(self, model: str, messages: List[Dict[str, str]], **params):
-        legal_action_strings = params["legal_action_strings"]
+    def completion(self, model: str, messages: List[Dict[str, str]], **kwargs):
+        legal_action_strings = kwargs["legal_action_strings"]
         random_action_str = random.choice(legal_action_strings)
 
         response_dict = {
@@ -43,4 +46,7 @@ class StubProvider(CompletionProvider):
             )],
             usage=types.SimpleNamespace(prompt_tokens=0, completion_tokens=0),
         )
+
+    def cost(self, completion_response: Any, **kwargs) -> float:
+        return 1.0
 

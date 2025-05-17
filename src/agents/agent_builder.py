@@ -7,7 +7,7 @@ from typing import Any, Optional, Dict
 from .agent import Agent
 from .manual_agent import ManualAgent
 from .llm_agent import LLMAgent
-from .stub_agents import Play0Agent
+from .stub_agents import RandomAgent, Play0Agent
 
 from persistence import GameRecorder
 from utils.llm_model_wrapper import LLMMode
@@ -42,11 +42,6 @@ class AgentBuilder:
         self._h_group = h_group
         self._llm_params = llm_params if llm_params else {}
 
-        logger.debug(
-            "AgentBuilder initialized for Player %d (Name: %s, H-Group: %s)",
-            player_idx, agent_name, h_group
-        )
-
     def build(self, agent_type: str) -> Agent:
         """Builds and returns an agent instance based on the specified type.
 
@@ -62,8 +57,8 @@ class AgentBuilder:
                         (like recorder for LLM agents) are missing.
         """
         logger.info(
-            "Building agent type '%s' for player %d (Name: %s)",
-            agent_type, self._player_idx, self._agent_name
+            "Building agent type '%s' for player %d (Name: %s, H-Group: %s)",
+            agent_type, self._player_idx, self._agent_name, self._h_group
         )
 
         # Common parameters for most agents
@@ -82,15 +77,14 @@ class AgentBuilder:
 
         if agent_type == "manual":
             return ManualAgent(**base_params)
-
         elif agent_type == "llm":
             if self._h_group not in [0, 1]:
                  raise ValueError(f"Invalid h_group '{self._h_group}' for agent type '{agent_type}'.")
             return LLMAgent(**llm_agent_params)
-
+        elif agent_type == "random":
+            return RandomAgent(**base_params)
         elif agent_type == "play_0":
             return Play0Agent(**base_params)
-
         else:
             logger.error("Unknown agent type specified: '%s'", agent_type)
             raise ValueError(f"Unknown agent type: {agent_type}")

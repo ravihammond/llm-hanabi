@@ -22,6 +22,7 @@ dependencies = [
   "rapidfuzz",
   "colorlog",
   "inflect",
+  "compact-json",
 ]
 
 [project.optional-dependencies]

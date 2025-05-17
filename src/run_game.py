@@ -5,6 +5,7 @@ supporting both serial and parallel execution in a single file.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import logging
 import random
@@ -39,79 +40,119 @@ Info = Dict[str, Any]
 LegalMovesArray = jnp.ndarray
 LegalMovesDict = Dict[str, LegalMovesArray]
 
-VALID_LLM_MODES: List[str] = ["full_chat", "single_turn"]
-
 logger = logging.getLogger(__name__)
 
+def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
+    """Parse and validate command-line arguments for Hanabi simulation runs.
 
-def parse_arguments() -> argparse.Namespace:
-    """CLI argument parser."""
+    Returns:
+        args: Parsed and expanded arguments (multi-value flags are replicated per num_agents).
+        raw_args: Original namespace before expansion.
+    """
     parser = argparse.ArgumentParser(
-        description="Run Hanabi game simulations.",
+        description="Run Hanabi game simulations with configurable agents, LLM settings, and environment parameters.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
     # Agent configuration
-    # parser.add_argument("--agent0", default="llm")
-    # parser.add_argument("--agent1", default="llm")
-    # parser.add_argument("--agent2", default="llm")
-    # parser.add_argument("--model0", default="deepseek/deepseek")
-    # parser.add_argument("--model1", default="google/palm-2-chat-bison")
-    # parser.add_argument("--model2", default="google/palm-2-chat-bison")
-    # parser.add_argument("--llm_mode0", default="single_turn", choices=VALID_LLM_MODES)
-    # parser.add_argument("--llm_mode1", default="single_turn", choices=VALID_LLM_MODES)
-    # parser.add_argument("--llm_mode2", default="single_turn", choices=VALID_LLM_MODES)
-    # parser.add_argument("--h_group0", type=int, default=0)
-    # parser.add_argument("--h_group1", type=int, default=0)
-    # parser.add_argument("--h_group2", type=int, default=0)
-    # parser.add_argument("--llm_stub0", type=int, default=0)
-    # parser.add_argument("--llm_stub1", type=int, default=0)
-    # parser.add_argument("--llm_stub2", type=int, default=0)
-    parser.add_argument("--agent", default="llm")
-    parser.add_argument("--model", default="deepseek/deepseek")
-    parser.add_argument("--llm_mode", default="single_turn")
-    parser.add_argument("--h_group", type=int, default=0)
-    parser.add_argument("--llm_stub", type=int, default=0)
+    parser.add_argument("--agent", type=str, default="llm",
+        help=(
+            "Comma-separated list of agent types to assign to each player. "
+            "Supported types: 'manual', 'llm', 'random', 'play_0'. "
+            "If only one value is provided, it applies to all players."
+        ))
+    parser.add_argument("--model", type=str, default="deepseek/deepseek-r1:free",
+        help=(
+            "Comma-separated list of LLM model identifiers for each LLM agent, "
+            "e.g. 'openai/gpt-4o', 'google/palm-2-chat-bison'. "
+            "If only one value is provided, it applies to all players."
+        ))
+    parser.add_argument(
+        "--llm_mode", type=str, choices=["single_turn", "full_chat"], default="single_turn",
+        help=(
+            "Comma-separated list of LLM history modes per agent: "
+            "'single_turn' (only current prompt) or 'full_chat' (preserve conversation history). "
+            "If only one value is provided, it applies to all players."
+        ))
+    parser.add_argument(
+        "--h_group", type=str, choices=["0", "1"], default="0",
+        help=(
+            "Comma-separated list indicating whether to enable convention-based prompts (1) "
+            "or not (0) for each LLM agent. "
+            "If only one value is provided, it applies to all players."
+        ))
+    parser.add_argument("--llm_stub", type=str, choices=["0", "1"], default="0",
+        help=(
+            "Comma-separated list to toggle stub LLM provider (1) for testing or real API (0) per agent. "
+            "If only one value is provided, it applies to all players."
+        ))
+    parser.add_argument("--max_retries", type=int, default=10,
+        help="Maximum number of retry attempts for LLM API calls on transient errors.")
 
-    # Simulation
-    parser.add_argument("--num_games", type=int, default=1)
-    parser.add_argument("--seed", default="None")
-    parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--use_jit", type=int, choices=[0, 1], default=0)
+    # Simulation settings
+    parser.add_argument("--num_games", type=int, default=1,
+        help="Total number of Hanabi games to simulate in this run.")
+    parser.add_argument("--seed", type=str, default="None",
+        help="Base random seed. Use 'None' to auto-generate a random seed.")
+    parser.add_argument("--start_idx", type=int, default=0,
+        help="Starting index for game numbering, useful when resuming partial runs.")
+    parser.add_argument("--workers", type=int, default=1,
+        help="Number of parallel worker processes to use for simulations.")
 
-    # Recording
-    parser.add_argument("--output_dir", default="data_output")
-    parser.add_argument("--run_group", default="default_group")
-    parser.add_argument("--run_title", default="None")
-    parser.add_argument("--run_id", default="None")
-    parser.add_argument("--verbose", type=int, choices=[0, 1, 2], default=2)
-    parser.add_argument("--save", type=int, choices=[0, 1], default=1)
+    # Recording and logging
+    parser.add_argument("--output_dir", type=str, default="data_output",
+        help="Root directory for saving simulation outputs and logs.")
+    parser.add_argument("--run_group", type=str, default="default_group",
+        help="Subdirectory name under output_dir to group this run's outputs.")
+    parser.add_argument("--run_id", type=str, default="None",
+        help="Optional identifier for the run; if 'None', a timestamp-based ID is generated.")
+    parser.add_argument("--verbose", type=int, choices=[0, 1, 2], default=2,
+        help="Verbosity level for logging: 0=WARNING, 1=INFO, 2=DEBUG.")
+    parser.add_argument("--save", type=int, choices=[0, 1], default=1,
+        help="Enable (1) or disable (0) saving of simulation data to disk.")
+    parser.add_argument("--console_log", type=int, choices=[0, 1], default=0,
+        help="Enable (1) or disable (0) console logging of per-game output.")
 
-    # Hanabi environment
-    parser.add_argument("--num_agents", type=int, default=2, choices=[2, 3, 4, 5])
-    parser.add_argument("--num_colors", type=int, default=5)
-    parser.add_argument("--num_ranks", type=int, default=5)
-    parser.add_argument("--hand_size", default="None")
-    parser.add_argument("--max_info_tokens", type=int, default=8)
-    parser.add_argument("--max_life_tokens", type=int, default=3)
-    parser.add_argument("--num_cards_of_rank", default="3,2,2,2,1")
+    # Hanabi environment parameters
+    parser.add_argument("--num_agents", type=int, choices=[2, 3, 4, 5], default=2,
+        help="Number of players in the Hanabi game (2–5).")
+    parser.add_argument( "--num_colors", type=int, default=5,
+        help="Number of distinct card colors in the game.")
+    parser.add_argument( "--num_ranks", type=int, default=5,
+        help="Number of ranks per color (e.g., 1 through N).")
+    parser.add_argument( "--hand_size", type=str, default="None",
+        help="Hand size per player; use 'None' to auto-select based on num_agents.")
+    parser.add_argument( "--max_info_tokens", type=int, default=8,
+        help="Maximum number of clue tokens at the start of the game.")
+    parser.add_argument("--max_life_tokens", type=int, default=3,
+        help="Maximum number of life tokens (mistakes allowed) before game over.")
+    parser.add_argument( "--num_cards_of_rank", type=str, default="3,2,2,2,1",
+        help="Comma-separated counts of cards per rank (from rank 1 to num_ranks).")
 
-    args = parser.parse_args()
-    logger.info(vars(args))
+    raw_args = parser.parse_args()
+    args = copy.deepcopy(raw_args)
 
-    for arg in ["agent", "model", "llm_mode", "h_group", "llm_stub"]:
-        args[arg] = args[arg].split(",")
-    args.agent = args.agent.split(",")
-    if len(args.agent) == 1:
-        args.agent = [args.agent[0]] * args.num_agents
+    # Expand multi-value arguments to match num_agents
+    multi_args = ["agent", "model", "llm_mode", "h_group", "llm_stub"]
+    for flag in multi_args:
+        raw_value = getattr(args, flag)
+        items = [v.strip() for v in raw_value.split(",") if v.strip()]
+        if len(items) == 1:
+            items = items * args.num_agents
+        elif len(items) != args.num_agents:
+            parser.error(f"--{flag} requires either 1 or {args.num_agents} values (got {len(items)})")
+        setattr(args, flag, items)
 
-    return args
+    return args, raw_args
+
 
 def main():
-    args = parse_arguments()
+    args, raw_args = parse_arguments()
 
-    run_meta, run_recorder, base_rng, agent_names, meta_agent_names = prepare_run(args)
+    run_meta, run_recorder, base_rng, agent_names, meta_agent_names = prepare_run(args, raw_args)
     run_id = run_meta.run_id
+    setup_logging(args, run_id)
+    logger.info(vars(raw_args))
 
     logger.info("=== Hanabi Simulation: %s ===", run_id)
 
@@ -121,11 +162,11 @@ def main():
     try:
         if args.workers == 1 or args.num_games == 1:
             completed, total_score, total_nonzero = run_serial(
-                args, base_rng, run_recorder, run_id
+                args, base_rng, run_recorder, run_id, agent_names
             )
         else:
             completed, total_score, total_nonzero = run_parallel(
-                args, base_rng, run_id
+                args, base_rng, run_id, agent_names
             )
 
     except Exception:
@@ -157,19 +198,17 @@ def main():
         )
 
 
-def prepare_run(args: argparse.Namespace) -> tuple[
+def prepare_run(args: argparse.Namespace, raw_args: argparse.Namespace) -> tuple[
     RunMetadata, GameRecorder, jax.Array, List[str], List[str]
 ]:
     """One‑off initialisation executed **once** in the parent process."""
     # Derive agent slugs
     agent_slugs, meta_names = [], []
-    for idx in (0, 1):
-        a_type, mode, model, h_group = (
-            getattr(args, f"agent{idx}"),
-            getattr(args, f"llm_mode{idx}"),
-            getattr(args, f"model{idx}"),
-            getattr(args, f"h_group{idx}"),
-        )
+    for idx in range(args.num_agents):
+        a_type = args.agent[idx]
+        mode = args.llm_mode[idx]
+        model = args.model[idx]
+        h_group = int(args.h_group[idx])
         h_group_str = "-hgroup" if h_group else ""
         if "llm" in a_type:
             slug = f"{a_type}-{mode}{h_group_str}-{short_name(model)}".replace("_", "-")
@@ -181,21 +220,12 @@ def prepare_run(args: argparse.Namespace) -> tuple[
 
     run_tag = (
         f"{agent_slugs[0]}_selfplay"
-        if agent_slugs[0] == agent_slugs[1]
-        else f"{agent_slugs[0]}_vs_{agent_slugs[1]}"
+        if len(set(agent_slugs)) == 1
+        else "_vs_".join(agent_slugs)
     )
-
     start_ts = datetime.datetime.now(datetime.timezone.utc)
     run_ts = start_ts.strftime("%Y-%m-%d_%H-%M-%S")
     run_id = f"{run_ts}_{args.run_id}" if args.run_id != "None" else f"{run_ts}_{run_tag}"
-
-    # Logging
-    log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
-    output_root = Path(args.output_dir).expanduser().resolve()
-    log_file = output_root / args.run_group / run_id / "run.log" if args.save else None
-    if log_file:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-    setup_logging(log_level, log_file_path=log_file)
 
     # RNG / seeds
     base_seed = random.randint(0, 2**31 - 1) if args.seed == "None" else int(args.seed)
@@ -206,15 +236,15 @@ def prepare_run(args: argparse.Namespace) -> tuple[
     project_root = Path(__file__).resolve().parent.parent
     run_meta = RunMetadata(
         run_id=run_id,
-        run_title=args.run_title,
         base_seed=base_seed,
         start_time=start_ts,
         git_commit_hash=_get_git_commit_hash(project_root),
-        config_args=vars(args),
+        config_args=vars(raw_args),
         total_games_planned=args.num_games,
         total_games_completed=0,
         total_cost_usd=0.0,
     )
+    output_root = Path(args.output_dir).expanduser().resolve()
     run_recorder = GameRecorder(
         output_dir=str(output_root / args.run_group),
         run_id=run_id,
@@ -256,13 +286,13 @@ def _get_git_commit_hash(project_root: Path) -> Optional[str]:
         logger.info("Using git git has from COMMIT_HASH file.")
         return None
 
-def run_serial(args, base_rng, recorder, run_id):
+def run_serial(args, base_rng, recorder, run_id, agent_names):
     total_score = total_nonzero = completed = 0
-
-    for game_idx in range(args.num_games):
+    for local_idx in range(args.num_games):
+        game_idx = args.start_idx + local_idx
         try:
             game_idx, score, nonzero_score, duration = _run_game(
-                (args, base_rng, game_idx, run_id, recorder)
+                (args, base_rng, game_idx, run_id, recorder, agent_names)
             )
             logger.info(
                 "Game %d done. Score: %d, Nonzero score: %d, Duration: %s",
@@ -279,7 +309,7 @@ def run_serial(args, base_rng, recorder, run_id):
     return completed, total_score, total_nonzero
 
 
-def run_parallel(args, base_rng, run_id):
+def run_parallel(args, base_rng, run_id, agent_names):
     summary_q: MPQueue = MPQueue()
     listener = QueueListener(summary_q, *logging.getLogger().handlers)
     listener.start()
@@ -289,8 +319,8 @@ def run_parallel(args, base_rng, run_id):
     completed = total_score = total_nonzero = 0
 
     run_game_params = [
-        (args, base_rng, game_idx, run_id, None)
-        for game_idx in range(args.num_games)
+        (args, base_rng, args.start_idx + local_idx, run_id, None, agent_names)
+        for local_idx in range(args.num_games)
     ]
 
     with ProcessPoolExecutor(
@@ -319,23 +349,22 @@ def _init_worker(summary_q: MPQueue, log_level: int = logging.INFO):
 
 
 def _run_game(
-    params: Tuple[argparse.Namespace, PRNGKey, int, str, GameRecorder | None]
+    params: Tuple[argparse.Namespace, PRNGKey, int, str, GameRecorder | None, List[str]]
 ) -> Tuple[int, int, int, datetime.timedelta]:
-    args, base_rng, game_idx, run_id, recorder = params
+    args, base_rng, game_idx, run_id, recorder, agent_names = params
     root = logging.getLogger()
 
     old_handlers: list[logging.Handler] = root.handlers[:]  
     old_level: int                     = root.level
     per_game_handler: logging.Handler | None = None
 
-    if args.save:
+    if args.save and not args.console_log:
         per_game_handler = build_per_game_handler(game_idx, args, run_id)
         old_handlers = root.handlers[:]
         old_level    = root.level
         root.handlers[:] = [per_game_handler]
 
     root.setLevel(logging.DEBUG)
-    logger = logging.getLogger(__name__)
     logger.info(f"Starting Game: {game_idx:04d}")
 
     try:
@@ -354,9 +383,10 @@ def _run_game(
             game_index=game_idx,
             game_rng=game_rng,
             recorder=recorder,
+            agent_names=agent_names
         )
     finally:
-        if args.save:
+        if args.save and not args.console_log:
             root.handlers[:] = old_handlers
             root.setLevel(old_level)
             if per_game_handler is not None:
