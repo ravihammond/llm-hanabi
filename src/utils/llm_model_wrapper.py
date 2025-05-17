@@ -28,10 +28,9 @@ import traceback as _tb
 from typing import Any, Dict, List, Literal, Optional
 from pprint import pprint
 
+
 from dotenv import find_dotenv as _find_dotenv
 from dotenv import load_dotenv as _load_dotenv
-from litellm import BudgetManager as _BudgetManager  # noqa: F401 – kept for parity
-from litellm import completion_cost as _completion_cost   # ← keep
 
 from utils.completion_providers import (
     LiteLLMProvider,
@@ -149,8 +148,7 @@ class LLMModelWrapper:
         self._top_p = top_p
         self._top_k = top_k
 
-        self._completion_provider = StubProvider() if stub else LiteLLMProvider()
-        self._using_stub = stub
+        self._provider = StubProvider() if stub else LiteLLMProvider()
 
         _logger.info(
             "LLM Wrapper created for agent '%s' using model '%s' in '%s' mode.",
@@ -177,7 +175,7 @@ class LLMModelWrapper:
         turn_number: int,
         player_index: int,
         extra_kwargs: Dict[str, Any] = {},
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Dict[str, Any]:
         """Generates a validated JSON response from the LLM for a single turn.
 
         Constructs the appropriate context based on the configured `llm_mode`,
@@ -235,8 +233,7 @@ class LLMModelWrapper:
                 timestamp=call_ts,
                 event_type="llm_call",
                 llm_model_name=self._model,
-                # Log the specific messages being sent in this attempt
-                prompt=f"Messages sent: {_json.dumps(messages_to_send)}",
+                context=messages_to_send,
                 metadata=call_meta,
             )
 
@@ -283,7 +280,7 @@ class LLMModelWrapper:
                     attempt=attempt,
                     is_final=is_final_attempt,
                     # Log the messages that *failed*
-                    prompt_context=f"Failed messages: {_json.dumps(messages_to_send)}",
+                    context=messages_to_send,
                     game_id=game_id,
                     turn_number=turn_number,
                     player_index=player_index,
@@ -312,8 +309,8 @@ class LLMModelWrapper:
                 )
 
         # Should be unreachable if loop logic is correct (returns or raises)
-        _logger.error("Exited retry loop unexpectedly in step method.")
-        return None
+        _logger.error("Exited retry loop in step method.")
+        raise RuntimeError("Exieted retry loop in step method.")
 
     # --------------------------------------------------------------------------
     # Internal Helper Methods
@@ -354,7 +351,7 @@ class LLMModelWrapper:
         self,
         messages_to_send: list[dict[str, str]],
         llm_params: dict[str, Any],
-        call_meta: LLMMetadata,           # <- will be populated in-place
+        call_meta: LLMMetadata,
         game_id: str,
         turn_number: int,
         player_index: int,
@@ -367,7 +364,7 @@ class LLMModelWrapper:
         A caller higher up handles retries; this method is “one shot”.
         """
         t0 = _time.monotonic()
-        completion_response = self._completion_provider.completion(
+        completion_response = self._provider.completion(
             model=f"openrouter/{self._model}",
             messages=messages_to_send,
             **llm_params,
@@ -379,33 +376,22 @@ class LLMModelWrapper:
             choice = completion_response.choices[0]
             llm_response_content = choice.message.content.strip()
             call_meta.finish_reason = getattr(choice, "finish_reason", None)
-        except Exception as e:  # malformed provider response
+        except Exception as e:
             raise ValueError(f"Could not parse completion response: {e}") from e
 
         if not llm_response_content:
             raise ValueError("LLM returned empty content.")
 
-        if not self._using_stub:
-            usage = getattr(completion_response, "usage", None)
-            if usage:
-                call_meta.input_token_count = getattr(usage, "prompt_tokens", None)
-                call_meta.output_token_count = getattr(usage, "completion_tokens", None)
-                try:
-                    call_meta.raw_usage_data = usage.dict()
-                except AttributeError:
-                    call_meta.raw_usage_data = getattr(usage, "__dict__", None)
+        usage = getattr(completion_response, "usage", None)
+        if usage:
+            call_meta.input_token_count = getattr(usage, "prompt_tokens", None)
+            call_meta.output_token_count = getattr(usage, "completion_tokens", None)
 
-            try:
-                cost = _completion_cost(completion_response=completion_response)
-                call_meta.cost_usd = cost
-                if self._recorder and cost:
-                    self._recorder.update_total_cost(cost)
-            except Exception:
-                call_meta.cost_usd = None
-        else:  # stub mode – free, zero tokens
-            call_meta.input_token_count = 0
-            call_meta.output_token_count = 0
-            call_meta.cost_usd = 0.0
+        cost = self._provider.cost(completion_response=completion_response)
+        call_meta.cost_usd = cost
+
+        if self._recorder and cost:
+            self._recorder.update_total_cost(cost)
 
         _logger.info(
             "%s<%s Raw LLM Response (Turn %d)>%s\n%s",
@@ -437,131 +423,13 @@ class LLMModelWrapper:
         parsed_result["_raw_response"] = llm_response_content
         return parsed_result
 
-    # def _attempt_completion(
-    #     self,
-    #     messages_to_send: List[Dict[str, str]],
-    #     llm_params: Dict[str, Any],
-    #     call_meta: LLMMetadata, # Pass in to be updated
-    #     game_id: str,
-    #     turn_number: int,
-    #     player_index: int,
-    # ) -> Dict[str, Any]:
-    #     """Executes one LLM API call attempt and handles response parsing.
-    #
-    #     Updates the passed `call_meta` object with details from the response.
-    #
-    #     Args:
-    #         messages_to_send: The list of message dicts for this API call.
-    #         llm_params: Dictionary of parameters for the LiteLLM call.
-    #         call_meta: The LLMMetadata object for this call (will be updated).
-    #         game_id: Current game ID.
-    #         turn_number: Current turn number.
-    #         player_index: Current player index.
-    #
-    #     Returns:
-    #         The validated JSON dictionary parsed from the LLM response. Includes
-    #         a temporary '_raw_response' key.
-    #
-    #     Raises:
-    #         Various exceptions from LiteLLM, JSON decoding, or validation if
-    #         the attempt fails at any stage.
-    #     """
-    #     start_time = _time.monotonic()
-    #     # Use the specific model string required by the API
-    #     # Note: LiteLLM might require provider prefix like "openai/" or "google/"
-    #     # Ensure self._model is correctly formatted (e.g., using litellm.model_cost)
-    #     # Using openrouter prefix as seen in original snippet; adjust if needed.
-    #     completion_response = _completion(
-    #         model=f"openrouter/{self._model}", # Adapt prefix if necessary
-    #         messages=messages_to_send,
-    #         **llm_params
-    #     )
-    #     latency_ms = (_time.monotonic() - start_time) * 1000
-    #
-    #     # --- Update metadata from response ---
-    #     call_meta.latency_ms = latency_ms
-    #     # Safely access nested attributes
-    #     try:
-    #         choice = completion_response.choices[0]
-    #         call_meta.finish_reason = getattr(choice, "finish_reason", None)
-    #         message = getattr(choice, "message", None)
-    #         llm_response_content = getattr(message, "content", "").strip()
-    #     except (AttributeError, IndexError, TypeError) as e:
-    #          _logger.error(f"Error parsing completion response structure: {e}")
-    #          llm_response_content = "" # Ensure it's a string
-    #
-    #     usage = getattr(completion_response, "usage", None)
-    #     if usage:
-    #         call_meta.input_token_count = getattr(usage, "prompt_tokens", None)
-    #         call_meta.output_token_count = getattr(usage, "completion_tokens", None)
-    #         try:
-    #             call_meta.raw_usage_data = usage.dict() # Pydantic V2+
-    #         except AttributeError:
-    #             try:
-    #                 call_meta.raw_usage_data = usage.__dict__ # Fallback
-    #             except AttributeError:
-    #                 call_meta.raw_usage_data = None # Can't get dict
-    #
-    #     # Attempt to calculate cost
-    #     try:
-    #         cost = _completion_cost(completion_response=completion_response)
-    #         call_meta.cost_usd = cost
-    #         if self._recorder and cost is not None and cost > 0:
-    #             self._recorder.update_total_cost(cost)
-    #     except Exception as cost_exc:
-    #         # Non-fatal, just log warning
-    #         _logger.warning(
-    #             "[%s] Could not calculate LLM cost: %s", self._agent_name, cost_exc
-    #         )
-    #         call_meta.cost_usd = None # Ensure cost is None if calculation failed
-    #
-    #
-    #     # --- Log Raw Response ---
-    #     _logger.info(
-    #         "\n%s<%s Raw LLM Response (Turn %d)>\n%s%s%s%s",
-    #         bcolors.OKBLUE, # Header color
-    #         self._agent_name,
-    #         turn_number,
-    #         bcolors.ENDC, # End header color
-    #         bcolors.OKGREEN, # Response color
-    #         llm_response_content,
-    #         bcolors.ENDC, # End response color
-    #     )
-    #     _logger.debug("Response Metadata: %s", call_meta.model_dump_json(indent=2)) # Pydantic v2
-    #
-    #     if not llm_response_content:
-    #         raise ValueError("Received empty response content from LLM.")
-    #
-    #     # --- Validate JSON and Content ---
-    #     parsed_result = self._response_validator.validate(llm_response_content)
-    #
-    #     # --- Log successful response event ---
-    #     # Note: Metadata (call_meta) is already updated by this point
-    #     self._log_llm_event(
-    #         game_id=game_id,
-    #         turn_number=turn_number,
-    #         player_index=player_index,
-    #         agent_name=self._agent_name,
-    #         timestamp=_dt.datetime.utcnow(), # Timestamp of successful processing
-    #         event_type="llm_response",
-    #         llm_model_name=self._model,
-    #         response=llm_response_content, # Log the raw response string
-    #         parsed_result=parsed_result.copy(), # Log the validated structure
-    #         metadata=call_meta, # Log the rich metadata collected
-    #     )
-    #
-    #     # Add raw response temporarily for history update in step()
-    #     parsed_result['_raw_response'] = llm_response_content
-    #
-    #     return parsed_result # Return the validated dictionary
-
     def _handle_attempt_failure(
         self,
         *,
         exc: Exception,
         attempt: int,
         is_final: bool,
-        prompt_context: str, # Changed from 'prompt' to reflect it's the context
+        context: List[Dict[str, str]],
         game_id: str,
         turn_number: int,
         player_index: int,
@@ -608,13 +476,13 @@ class LLMModelWrapper:
             turn_number=turn_number,
             player_index=player_index,
             agent_name=self._agent_name,
-            timestamp=_dt.datetime.utcnow(), # Timestamp of failure detection
+            timestamp=_dt.datetime.utcnow(),
             event_type=event_type,
             llm_model_name=self._model,
             error_message=error_message,
-            prompt=prompt_context, # Log the context that led to the error
-            response=None, # No valid response received
-            metadata=metadata, # Log metadata associated with the failed call
+            context=context,
+            response=None,
+            metadata=metadata,
         )
 
     def _construct_llm_params(self) -> Dict[str, Any]:

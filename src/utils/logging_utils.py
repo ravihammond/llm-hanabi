@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import logging
 import multiprocessing as mp
 import sys
@@ -11,6 +12,8 @@ from logging.handlers import (
 )
 from pathlib import Path
 from typing import Any, Mapping, Sequence, List
+
+from numpy import log
 
 from colorlog import ColoredFormatter
 from colorlog.escape_codes import escape_codes as _escape_codes
@@ -26,7 +29,16 @@ _DEFAULT_COLOURS: dict[str, str] = {
     "CRITICAL": "red,bg_white",
 }
 
-NOISY_LIBS: set[str] = {"httpx", "httpcore", "jax", "jaxlib", "jaxmarl", "LiteLLM", "litellm"}
+NOISY_LIBS: set[str] = {
+    "httpx",
+    "httpcore",
+    "jax",
+    "jaxlib",
+    "jaxmarl",
+    "LiteLLM",
+    "litellm",
+    "compact_json"
+}
 
 _internal_logger = logging.getLogger(__name__)
 
@@ -145,7 +157,12 @@ class ExcludeLibrariesFilter(logging.Filter):
         return top_name not in self._noisy
 
 
-def setup_logging(level: int | str = logging.INFO, *, log_file_path: Path | None = None) -> None:
+def setup_logging(args: argparse.Namespace, run_id: str) -> None:
+    level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
+    output_root = Path(args.output_dir).expanduser().resolve()
+    log_file_path = output_root / args.run_group / run_id / "run.log" if args.save else None
+    if log_file_path:
+        log_file_path.parent.mkdir(parents=True, exist_ok=True)
     """Configure root logger with coloured console + optional file handler."""
 
     timestamp = "%(asctime)s"
