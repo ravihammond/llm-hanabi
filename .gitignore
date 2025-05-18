@@ -72,6 +72,7 @@ Thumbs.db
 .local
 .python_history
 .viminfo
+.venv
 
 data_output
 
