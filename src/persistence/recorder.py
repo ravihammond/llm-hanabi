@@ -44,8 +44,6 @@ class GameRecorder:
         self._run_turn_count: List[int]   = []
 
         self._turn_costs:     List[List[float]] = []
-        self._run_turn_cost_sum:   List[float] = []
-        self._run_turn_cost_count: List[int]   = []
 
         # Basic lock for updating shared run metadata fields like cost
         self._metadata_lock = threading.Lock()
@@ -93,7 +91,7 @@ class GameRecorder:
         self.current_num_players = num_players
         self.current_agent_names = agent_names
         self._turn_durations = [[] for _ in range(num_players)]
-        self._turn_costs     = [[] for _ in range(num_players)]
+        self._turn_costs = [[] for _ in range(num_players)]
 
         logger.info(
             "Starting recording for game: %s (Index: %d, Agents: %s)",
@@ -133,8 +131,8 @@ class GameRecorder:
             if (log_entry.event_type == "llm_response"
                 and log_entry.metadata and log_entry.metadata.cost_usd
             ):
-                p = log_entry.player_index
-                self._turn_costs[p].append(float(log_entry.metadata.cost_usd))
+                player_idx = log_entry.player_index
+                self._turn_costs[player_idx].append(float(log_entry.metadata.cost_usd))
         except Exception:
             logger.debug("Could not record cost from LLM log entry.", exc_info=True)
 
@@ -223,62 +221,35 @@ class GameRecorder:
                     meta = GameMetadata.parse_obj(raw)            # pydantic 1
             else:
                 meta = GameMetadata(
-                    game_id              = game_id,
-                    run_id               = self.run_id,
-                    game_index_in_run    = self.current_game_index,
-                    start_time           = start_time,
-                    num_players          = self.current_num_players,
-                    agent_names          = self.current_agent_names,
+                    game_id = game_id,
+                    run_id = self.run_id,
+                    game_index_in_run = self.current_game_index,
+                    start_time = start_time,
+                    num_players = self.current_num_players,
+                    agent_names = self.current_agent_names,
                 )
 
             # ── update final fields ──────────────────────────────
-            meta.end_time           = end_time
-            meta.final_score        = score
-            meta.nonzero_score      = nonzero_score
-            meta.num_actions        = num_actions
+            meta.end_time = end_time
+            meta.final_score = score
+            meta.nonzero_score = nonzero_score
+            meta.num_actions = num_actions
             meta.termination_reason = termination_reason
-            meta.game_duration      = game_duration_str
+            meta.game_duration = game_duration_str
 
             # average turn durations per agent  (timedelta → str)
-            avg_list = [
+            meta.average_turn_duration = [
                 str(datetime.timedelta(seconds=sum(lst) / len(lst))) if lst else "0:00:00"
                 for lst in self._turn_durations
             ]
-            meta.average_turn_duration = avg_list
 
-            try:
-                game_cost = sum(sum(lst) for lst in self._turn_costs)
-                avg_costs = [
-                    (sum(lst) / len(lst)) if lst else 0.0
-                    for lst in self._turn_costs
-                ]
-            except Exception:
-                game_cost = 0.0
-                avg_costs = ["0.0"] * self.current_num_players
-
-            meta.game_cost_usd         = game_cost
-            meta.average_turn_cost_usd = avg_costs
+            meta.game_cost_usd = float(np.mean(np.hstack(self._turn_costs)))
+            meta.average_turn_cost_usd = np.vectorize(np.mean)(self._turn_costs) 
 
             savers.save_json(meta.model_dump(mode="json"), meta_path)
 
         # replay file
         savers.save_json({"deck": deck, "actions": actions}, replay_path)
-
-        # accumulate for run-level averages 
-        for idx, lst in enumerate(self._turn_durations):
-            if len(self._run_turn_sum) <= idx:
-                self._run_turn_sum.append(0.0)
-                self._run_turn_count.append(0)
-            self._run_turn_sum[idx]   += sum(lst)
-            self._run_turn_count[idx] += len(lst)
-
-        # accumulate cost sums for run-level averaging
-        for idx, lst in enumerate(self._turn_costs):
-            if len(self._run_turn_cost_sum) <= idx:
-                self._run_turn_cost_sum.append(0.0)
-                self._run_turn_cost_count.append(0)
-            self._run_turn_cost_sum[idx]   += sum(lst)
-            self._run_turn_cost_count[idx] += len(lst)
 
         # reset per-game context 
         self.current_game_id    = None

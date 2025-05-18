@@ -68,7 +68,7 @@ def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
             "If only one value is provided, it applies to all players."
         ))
     parser.add_argument(
-        "--llm_mode", type=str, choices=["single_turn", "full_chat"], default="single_turn",
+        "--llm_mode", type=str, choices=["single_turn", "full_chat"], default="full_chat",
         help=(
             "Comma-separated list of LLM history modes per agent: "
             "'single_turn' (only current prompt) or 'full_chat' (preserve conversation history). "
@@ -216,10 +216,9 @@ def prepare_run(
         else:
             full_model_identifier = args.model[player_index]
             model_slug = short_name(full_model_identifier)
-            history_mode = args.llm_mode[player_index].replace("_", "")
             if int(args.h_group[player_index]) == 1:
-                history_mode += "-hgroup"
-            agent_slugs.append(f"{model_slug}-{history_mode}")
+                model_slug += "-hgroup"
+            agent_slugs.append(model_slug)
 
     # Auto-generate run_group if none provided
     run_group = args.run_group

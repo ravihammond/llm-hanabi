@@ -3,10 +3,9 @@
 python src/run_game.py \
   --agent llm \
   --model deepseek/deepseek-r1 \
-  --llm_mode full_chat \
   --num_agents 2 \
-  --num_games 10 \
-  --workers 10 \
+  --num_games 100 \
+  --workers 20 \
   --h_group 0 \
   --seed 0 \
   --start_idx 0 \

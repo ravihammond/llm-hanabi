@@ -171,7 +171,7 @@ class PromptBuilder:
             - Instructions: Always treat critical cards as high priority for saving. If a critical card becomes the chop card, it must receive a Save Clue to ensure it isn't discarded.
             
             ## Save Clues:
-            - Definition: Clues used to protect critical cards from being discarded.
+            - Definition: Clues used to protect critical cards from being discarded. Save Clues can only be given to cards on the chop.
             - Instructions:
               - Save Clues can only be given to cards on the chop.
               - If a clue touches the chp card, it is either a Save Clue or a (Delayed) Play Clue. It's up to you to figure out which type of clue it is based on what cards are critical.
@@ -181,6 +181,7 @@ class PromptBuilder:
               - 2 Save: All rank 2 cards on the chop should be saved with a 2 Save clue if it's the only copy of that card visible in any players hand, even if 2's are not critical. When saving a rank 2 card on the chop, always give a rank 2 clue to indicate that the card is a 2 Save, a because a color clue could be interpreted as a Play Clue.
               - If a clue touches any card that is not on the chop, interpret it as a (Delayed) Play Clue, not a Save Clue.
               - When receiving a Save Clue on your chop, do not discard that card—keep it safe until it becomes playable.
+              - All Save Clues, Critical Save Clues, 5 Saves, and 2 Saves can only be given to cards on the chop.
             
             ## The Three Main Principles:
             1. Good Touch Principle: Only give clues to cards that are have not been played yet; avoid clueing cards that have already been played.
@@ -191,7 +192,7 @@ class PromptBuilder:
             - Definition: The phase before any player has ever discarded their chop card.
             - Instructions:
               - During this phase, use every available Play Clues and Save Clues to protect critical cards on chop (including 5 and 2 Saves).
-              - Avoid discarding while any valid Play or Save Clue remains.
+              - Only discard if there are no valid Play or Save Clue available.
               - Discarding for the first time ends the Early Game and begins the Mid-Game.
             
             ## General Strategy:
@@ -200,6 +201,7 @@ class PromptBuilder:
             - Clue Type: Prefer to use color clues over rank clues for precise information about the card’s identity unless a rnak clue can secure additional plays or prevent a vital discard.
             - Safe Discards: Discard only cards that are clearly non-critical. Protect any card that might be needed for a perfect score.
             - Identify Meaning of Clues: When it's your turn, and you're trying to interpret clue, always follow the follwing algorithm: Identify which card slot in your hand is the focus of the clue, and then decide on if the clue focus card is a Play Clue or a Save Clue.
+            - Ever clue you give always needs to be a valid Save clue when the card you want to save is on the chop, or a Play/Delayed Play Clue following the rules above.
             
             ## Prompts:
             - Definition: A Prompt is a clue on a (currently) unplayable card, but it directs a player to immediately play a clued card (which is the card that can be played before the clued card) that they would not normally play right now because they previously didn't have enough information about the cards identity.

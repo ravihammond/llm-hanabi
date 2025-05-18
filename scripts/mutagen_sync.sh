@@ -1,36 +1,69 @@
 #!/usr/bin/env bash
+# mutagen_sync.sh — Ensure exactly one Mutagen session and auto‐resolve file conflicts
+set -euo pipefail
 
-set -e
+# ─── CONFIGURATION ─────────────────────────────────────────────────────────────
+SESSION_NAME="arrakis-llm-hanabi"
+LOCAL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")"/.. && pwd)"
+REMOTE_USER="ravi"
+REMOTE_HOST="arrakis"
+REMOTE_ROOT="~/Documents/research/hanabi/llm-hanabi"
+IGNORES_FILE="$LOCAL_ROOT/.mutagenignore"
+# ────────────────────────────────────────────────────────────────────────────────
 
-cmd=$1
-if [ "$cmd" == "-h" ] || [ "$cmd" == "--help" ]; then
-  cat <<EOF
-Usage: $(basename $0)
-Description: (Re)create the mutagen link between your Mac and the devbox. 2-way sync between your Mac and the devbox. Runs on Mac only.
-Options:
-    -h/--help: Print usage.
-EOF
-  exit 0
+# build comma-separated ignore list
+IGNORES=$(grep -v '^\s*#' "$IGNORES_FILE" |
+  sed '/^\s*$/d' |
+  paste -sd, -)
+
+# 1) find all sessions with this name
+SESSION_IDS=$(
+  mutagen sync list |
+    awk -v name="Name: $SESSION_NAME" '
+        $0 == name { in_block = 1; next }
+        in_block && /^Identifier:/ { print $2; in_block = 0 }
+      '
+)
+
+# 2) create if none, else pick first and kill extras
+if [ -z "$SESSION_IDS" ]; then
+  mutagen sync create \
+    --name="$SESSION_NAME" \
+    --sync-mode=two-way-safe \
+    --ignore-vcs \
+    --max-staging-file-size="10 MB" \
+    --ignore="$IGNORES" \
+    --default-file-mode=664 \
+    --default-directory-mode=775 \
+    "$LOCAL_ROOT" \
+    "$REMOTE_USER@$REMOTE_HOST:$REMOTE_ROOT"
+  SESSION_IDS=$(
+    mutagen sync list |
+      awk -v name="Name: $SESSION_NAME" '
+          $0 == name { in_block = 1; next }
+          in_block && /^Identifier:/ { print $2; exit }
+        '
+  )
 fi
 
-cwd=$(python -c "import os; print(os.path.dirname(os.path.realpath('${BASH_SOURCE[0]}')))")
-root=$(dirname $cwd)
+KEEP_ID=$(echo "$SESSION_IDS" | head -n1)
+echo "Connected to session '$SESSION_NAME' with ID: $KEEP_ID."
 
-ignored_files=$(grep -o '^[^#]*' $root/.mutagenignore | awk '{ printf("%s,", $0) }')
-ignored_files=${ignored_files%,}
+# terminate any extra sessions
+echo "$SESSION_IDS" | tail -n +2 | while read -r id; do
+  mutagen sync terminate "$id"
+done
 
-mutagen_link_id="arrakis-llm-hanabi"
-ssh_devbox_name="arrakis"
-user="ravi"
-if [ "$(mutagen sync list | grep $mutagen_link_id)" != "" ]; then
-  mutagen sync terminate $mutagen_link_id
+# 3) detect & resolve file conflicts
+conflicts=$(mutagen sync list -l "$KEEP_ID" |
+  awk '/^\s+\(alpha|\s+\(beta/ { print $2 }' |
+  sort -u)
+
+if [ -n "$conflicts" ]; then
+  echo "Resolving file conflicts"
+  echo "$conflicts" | while read -r path; do
+    echo "Deleting remote file: $path"
+    ssh "$REMOTE_USER@$REMOTE_HOST" rm -f "$REMOTE_ROOT/$path" || true
+  done
+  mutagen sync flush "$KEEP_ID"
 fi
-
-mutagen sync create "$root" "$user@$ssh_devbox_name:~/Documents/research/hanabi/llm-hanabi" \
-  --name "$mutagen_link_id" \
-  --sync-mode=two-way-safe \
-  --ignore-vcs \
-  --max-staging-file-size "10 MB" \
-  --ignore "$ignored_files" \
-  --default-file-mode 664 \
-  --default-directory-mode 775
