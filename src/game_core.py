@@ -45,6 +45,7 @@ SHORT_MODEL_NAMES: Dict[str, str] = {
     "meta-llama/llama-2-70b-chat": "llama2",
     "perplexity/pplx-70b-chat": "pplx70b",
     "deepseek/deepseek-r1": "deepseekr1",
+    "deepseek/deepseek-r1:free": "deepseekr1",
 }
 
 logger = logging.getLogger(__name__)

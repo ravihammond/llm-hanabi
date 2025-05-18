@@ -68,7 +68,7 @@ def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
             "If only one value is provided, it applies to all players."
         ))
     parser.add_argument(
-        "--llm_mode", type=str, choices=["single_turn", "full_chat"], default="full_chat",
+        "--llm_mode", type=str, choices=["single_turn", "full_chat"], default="single_turn",
         help=(
             "Comma-separated list of LLM history modes per agent: "
             "'single_turn' (only current prompt) or 'full_chat' (preserve conversation history). "
@@ -323,41 +323,6 @@ def run_serial(args, base_rng, recorder, run_group, run_id, agent_names):
                 recorder.current_game_id = None
 
     return completed, total_score, total_nonzero
-
-
-# def run_parallel(args, base_rng, run_group, run_id, agent_names):
-#     summary_q: MPQueue = MPQueue()
-#     listener = QueueListener(summary_q, *logging.getLogger().handlers)
-#     listener.start()
-#
-#     log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
-#
-#     completed = total_score = total_nonzero = 0
-#
-#     run_game_params = [
-#         (args, base_rng, args.start_idx + local_idx, run_group, run_id, None, agent_names)
-#         for local_idx in range(args.num_games)
-#     ]
-#
-#     with ProcessPoolExecutor(
-#         max_workers=args.workers,
-#         mp_context=get_context("spawn"),
-#         initializer=_init_worker,
-#         initargs=(summary_q, log_level),
-#     ) as pool:
-#         for game_idx, score, nonzero_score, duration in pool.map(_run_game, run_game_params):
-#             logger.info(
-#                 "Game %d done. Score: %d, Non-zero score: %d, Duration: %s",
-#                 game_idx, score, nonzero_score, duration
-#             )
-#
-#             total_score += score
-#             total_nonzero += nonzero_score
-#             completed += 1
-#
-#     listener.stop()
-#
-#     return completed, total_score, total_nonzero
 
 def run_parallel(args, base_rng, run_group, run_id, agent_names):
     summary_q = MPQueue()
