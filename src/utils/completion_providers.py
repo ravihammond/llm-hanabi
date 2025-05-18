@@ -1,9 +1,11 @@
+import logging
 import random, types, json
 from typing import Protocol, List, Dict, Any
 import litellm
 from litellm.cost_calculator import completion_cost
 from pprint import pprint
 
+logger = logging.getLogger(__name__)
 
 class CompletionProvider(Protocol):
     def completion(
@@ -21,7 +23,11 @@ class LiteLLMProvider(CompletionProvider):
         return litellm.completion(model=model, messages=messages, **kwargs)
 
     def cost(self, completion_response: Any, **kwargs) -> float:
-        return completion_cost(completion_response=completion_response, **kwargs)
+        try:
+            return completion_cost(completion_response=completion_response, **kwargs)
+        except Exception:
+            logger.warning("No calculating cost available")
+            return 0.0
 
 
 class StubProvider(CompletionProvider):
