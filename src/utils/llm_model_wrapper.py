@@ -439,20 +439,6 @@ class LLMModelWrapper:
         error_name = exc.__class__.__name__
         error_message = f"{error_name}: {exc}"
 
-        # Map specific exceptions to event types for structured logging
-        event_type_map = {
-            _json.JSONDecodeError: "json_decode_error",
-            # Assuming JsonValidator raises ValidationError from Pydantic/jsonschema
-            ValueError: "validation_error", # Catch validation value errors
-        }
-        # Use specific type if mapped, otherwise a general error type
-        # Check by type, not just name string, for robustness
-        event_type = "llm_error" # Default
-        for exc_type, mapped_event in event_type_map.items():
-             if isinstance(exc, exc_type):
-                 event_type = mapped_event
-                 break
-
         log_level = _logger.error if is_final else _logger.warning
         log_level(
             "%s[%s] Attempt %d failed: %s%s",
@@ -477,7 +463,7 @@ class LLMModelWrapper:
             player_index=player_index,
             agent_name=self._agent_name,
             timestamp=_dt.datetime.utcnow(),
-            event_type=event_type,
+            event_type="llm_error",
             llm_model_name=self._model,
             error_message=error_message,
             context=context,
