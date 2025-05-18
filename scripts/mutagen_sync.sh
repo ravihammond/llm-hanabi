@@ -32,7 +32,7 @@ SESSION_IDS=$(
 if [ -z "$SESSION_IDS" ]; then
   mutagen sync create \
     --name="$SESSION_NAME" \
-    --sync-mode=two-way-safe \
+    --sync-mode=one-way-replica \
     --ignore-vcs \
     --max-staging-file-size="10 MB" \
     --ignore="$IGNORES" \
