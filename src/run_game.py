@@ -102,10 +102,13 @@ def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
     # Recording and logging
     parser.add_argument("--output_dir", type=str, default="data_output",
         help="Root directory for saving simulation outputs and logs.")
-    parser.add_argument("--run_group", type=str, default="default_group",
-        help="Subdirectory name under output_dir to group this run's outputs.")
-    parser.add_argument("--run_id", type=str, default="None",
-        help="Optional identifier for the run; if 'None', a timestamp-based ID is generated.")
+    parser.add_argument("--run_group", type=str, default=None,
+        help=(
+            "If provided, use this as the subdirectory name under --output-dir; "
+            "otherwise auto-generate based on num_agents and agent configs."
+        ))
+    parser.add_argument("--run_id", type=str, default=None,
+        help="Optional identifier for the run; if omitted, only a timestamp-based ID is used.")
     parser.add_argument("--verbose", type=int, choices=[0, 1, 2], default=2,
         help="Verbosity level for logging: 0=WARNING, 1=INFO, 2=DEBUG.")
     parser.add_argument("--save", type=int, choices=[0, 1], default=1,
@@ -149,12 +152,13 @@ def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
 def main():
     args, raw_args = parse_arguments()
 
-    run_meta, run_recorder, base_rng, agent_names, meta_agent_names = prepare_run(args, raw_args)
+    run_meta, run_recorder, base_rng, agent_names = prepare_run(args, raw_args)
     run_id = run_meta.run_id
-    setup_logging(args, run_id)
+    run_group = run_meta.run_group
+    setup_logging(args, run_group, run_id)
     logger.info(vars(raw_args))
 
-    logger.info("=== Hanabi Simulation: %s ===", run_id)
+    logger.info("=== Hanabi Simulation: %s/%s ===", run_group, run_id)
 
     t_start = time.time()
 
@@ -162,11 +166,11 @@ def main():
     try:
         if args.workers == 1 or args.num_games == 1:
             completed, total_score, total_nonzero = run_serial(
-                args, base_rng, run_recorder, run_id, agent_names
+                args, base_rng, run_recorder, run_group, run_id, agent_names
             )
         else:
             completed, total_score, total_nonzero = run_parallel(
-                args, base_rng, run_id, agent_names
+                args, base_rng, run_group, run_id, agent_names
             )
 
     except Exception:
@@ -183,9 +187,10 @@ def main():
         avg_nz = total_nonzero / completed if completed else 0.0
 
         logger.info(
-            "\n%s\nSimulation %s finished\nGames: %d/%d\nAvg score: %.2f\n"
+            "\n%s\nSimulation %s/%s finished\nGames: %d/%d\nAvg score: %.2f\n"
                 "Avg non‑zero: %.2f\nDuration: %.1fs\nCost: $%.4f\nOutput: %s\n%s",
             "=" * 60,
+            run_group,
             run_id,
             completed,
             args.num_games,
@@ -197,47 +202,59 @@ def main():
             "=" * 60,
         )
 
-
-def prepare_run(args: argparse.Namespace, raw_args: argparse.Namespace) -> tuple[
-    RunMetadata, GameRecorder, jax.Array, List[str], List[str]
-]:
-    """One‑off initialisation executed **once** in the parent process."""
-    # Derive agent slugs
-    agent_slugs, meta_names = [], []
-    for idx in range(args.num_agents):
-        a_type = args.agent[idx]
-        mode = args.llm_mode[idx]
-        model = args.model[idx]
-        h_group = int(args.h_group[idx])
-        h_group_str = "-hgroup" if h_group else ""
-        if "llm" in a_type:
-            slug = f"{a_type}-{mode}{h_group_str}-{short_name(model)}".replace("_", "-")
-            meta = f"{a_type}_{mode}{h_group_str}_{model}"
+def prepare_run(
+    args: argparse.Namespace,
+    raw_args: argparse.Namespace
+) -> tuple[RunMetadata, GameRecorder, jax.Array, List[str]]:
+    """One-off initialisation executed **once** in the parent process."""
+    # Build per-agent slugs
+    agent_slugs: list[str] = []
+    for player_index in range(args.num_agents):
+        agent_type = args.agent[player_index]
+        if agent_type != "llm":
+            agent_slugs.append(agent_type)
         else:
-            slug = meta = a_type
-        agent_slugs.append(slug)
-        meta_names.append(meta)
+            full_model_identifier = args.model[player_index]
+            model_slug = short_name(full_model_identifier)
+            history_mode = args.llm_mode[player_index].replace("_", "")
+            if int(args.h_group[player_index]) == 1:
+                history_mode += "-hgroup"
+            agent_slugs.append(f"{model_slug}-{history_mode}")
 
-    run_tag = (
-        f"{agent_slugs[0]}_selfplay"
-        if len(set(agent_slugs)) == 1
-        else "_vs_".join(agent_slugs)
+    # Auto-generate run_group if none provided
+    run_group = args.run_group
+    if args.run_group is None:
+        first_slug = agent_slugs[0]
+        all_same = all(slug == first_slug for slug in agent_slugs)
+        if all_same:
+            group_core = f"{first_slug}_sp"
+        else:
+            group_core = "_vs_".join(agent_slugs)
+        run_group = f"{args.num_agents}p_{group_core}"
+
+    base_seed = (
+        random.randint(0, 2**31 - 1)
+        if args.seed == "None"
+        else int(args.seed)
     )
-    start_ts = datetime.datetime.now(datetime.timezone.utc)
-    run_ts = start_ts.strftime("%Y-%m-%d_%H-%M-%S")
-    run_id = f"{run_ts}_{args.run_id}" if args.run_id != "None" else f"{run_ts}_{run_tag}"
-
-    # RNG / seeds
-    base_seed = random.randint(0, 2**31 - 1) if args.seed == "None" else int(args.seed)
     logging.getLogger(__name__).info("Base seed: %d", base_seed)
     base_rng = jax.random.PRNGKey(base_seed)
 
-    # Recorder (parent only)
+    # Build run_id from timestamp, optionally appending user’s --run_id
+    start_timestamp = datetime.datetime.now(datetime.timezone.utc)
+    timestamp = start_timestamp.strftime("%Y-%m-%d_%H-%M-%S")
+    run_id = f"{timestamp}_{args.run_id}" if args.run_id else timestamp
+    if args.run_id is None:
+        run_info = f"{base_seed}seed_{args.start_idx}start_{args.num_games}games"
+        run_id = f"{timestamp}_{run_info}"
+
+    # Recorder setup
     project_root = Path(__file__).resolve().parent.parent
     run_meta = RunMetadata(
+        run_group=run_group,
         run_id=run_id,
         base_seed=base_seed,
-        start_time=start_ts,
+        start_time=start_timestamp,
         git_commit_hash=_get_git_commit_hash(project_root),
         config_args=vars(raw_args),
         total_games_planned=args.num_games,
@@ -246,18 +263,18 @@ def prepare_run(args: argparse.Namespace, raw_args: argparse.Namespace) -> tuple
     )
     output_root = Path(args.output_dir).expanduser().resolve()
     run_recorder = GameRecorder(
-        output_dir=str(output_root / args.run_group),
+        output_dir=str(output_root / run_group),
         run_id=run_id,
         run_metadata=run_meta,
         save_enabled=bool(args.save),
     )
 
-    return run_meta, run_recorder, base_rng, agent_slugs, meta_names
+    return run_meta, run_recorder, base_rng, agent_slugs
 
 def _get_git_commit_hash(project_root: Path) -> Optional[str]:
     """Return current Git commit hash, appending '-dirty'; if no Git metadata,
     read from COMMIT_HASH file."""
-    # 1) Try real Git first
+    # Try real Git first
     try:
         commit = (
             subprocess.check_output(
@@ -279,20 +296,20 @@ def _get_git_commit_hash(project_root: Path) -> Optional[str]:
         )
         return f"{commit}-dirty" if dirty else commit
     except (FileNotFoundError, subprocess.CalledProcessError):
-        # 2) Fallback: read COMMIT_HASH if present
+        # Fallback: read COMMIT_HASH if present
         commit_file = project_root / "COMMIT_HASH"
         if commit_file.is_file():
             return commit_file.read_text().strip()
         logger.info("Using git git has from COMMIT_HASH file.")
         return None
 
-def run_serial(args, base_rng, recorder, run_id, agent_names):
+def run_serial(args, base_rng, recorder, run_group, run_id, agent_names):
     total_score = total_nonzero = completed = 0
     for local_idx in range(args.num_games):
         game_idx = args.start_idx + local_idx
         try:
             game_idx, score, nonzero_score, duration = _run_game(
-                (args, base_rng, game_idx, run_id, recorder, agent_names)
+                (args, base_rng, game_idx, run_group, run_id, recorder, agent_names)
             )
             logger.info(
                 "Game %d done. Score: %d, Nonzero score: %d, Duration: %s",
@@ -309,7 +326,7 @@ def run_serial(args, base_rng, recorder, run_id, agent_names):
     return completed, total_score, total_nonzero
 
 
-def run_parallel(args, base_rng, run_id, agent_names):
+def run_parallel(args, base_rng, run_group, run_id, agent_names):
     summary_q: MPQueue = MPQueue()
     listener = QueueListener(summary_q, *logging.getLogger().handlers)
     listener.start()
@@ -319,7 +336,7 @@ def run_parallel(args, base_rng, run_id, agent_names):
     completed = total_score = total_nonzero = 0
 
     run_game_params = [
-        (args, base_rng, args.start_idx + local_idx, run_id, None, agent_names)
+        (args, base_rng, args.start_idx + local_idx, run_group, run_id, None, agent_names)
         for local_idx in range(args.num_games)
     ]
 
@@ -349,9 +366,9 @@ def _init_worker(summary_q: MPQueue, log_level: int = logging.INFO):
 
 
 def _run_game(
-    params: Tuple[argparse.Namespace, PRNGKey, int, str, GameRecorder | None, List[str]]
+    params: Tuple[argparse.Namespace, PRNGKey, int, str, str, GameRecorder | None, List[str]]
 ) -> Tuple[int, int, int, datetime.timedelta]:
-    args, base_rng, game_idx, run_id, recorder, agent_names = params
+    args, base_rng, game_idx, run_group, run_id, recorder, agent_names = params
     root = logging.getLogger()
 
     old_handlers: list[logging.Handler] = root.handlers[:]  
@@ -359,7 +376,7 @@ def _run_game(
     per_game_handler: logging.Handler | None = None
 
     if args.save and not args.console_log:
-        per_game_handler = build_per_game_handler(game_idx, args, run_id)
+        per_game_handler = build_per_game_handler(game_idx, args, run_group, run_id)
         old_handlers = root.handlers[:]
         old_level    = root.level
         root.handlers[:] = [per_game_handler]
@@ -372,7 +389,7 @@ def _run_game(
 
         if recorder is None:
             recorder = GameRecorder(
-                output_dir=Path(args.output_dir) / args.run_group,
+                output_dir=Path(args.output_dir) / run_group,
                 run_id=run_id,
                 run_metadata=None,
                 save_enabled=bool(args.save),

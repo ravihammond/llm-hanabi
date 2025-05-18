@@ -157,10 +157,10 @@ class ExcludeLibrariesFilter(logging.Filter):
         return top_name not in self._noisy
 
 
-def setup_logging(args: argparse.Namespace, run_id: str) -> None:
+def setup_logging(args: argparse.Namespace, run_group: str, run_id: str) -> None:
     level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
     output_root = Path(args.output_dir).expanduser().resolve()
-    log_file_path = output_root / args.run_group / run_id / "run.log" if args.save else None
+    log_file_path = output_root / run_group / run_id / "run.log" if args.save else None
     if log_file_path:
         log_file_path.parent.mkdir(parents=True, exist_ok=True)
     """Configure root logger with coloured console + optional file handler."""
@@ -176,7 +176,6 @@ def setup_logging(args: argparse.Namespace, run_id: str) -> None:
     console_handler = logging.StreamHandler(stream=sys.stdout)
     console_handler.setFormatter(PprintColorFormatter(fmt=console_fmt, datefmt=date_fmt, style="%"))
     console_handler.addFilter(ExcludeLibrariesFilter(NOISY_LIBS))
-    # console_handler.addFilter(SummaryFilter())
 
     root = logging.getLogger()
     root.handlers.clear()
@@ -187,7 +186,6 @@ def setup_logging(args: argparse.Namespace, run_id: str) -> None:
         file_handler = logging.FileHandler(log_file_path, mode="a", encoding="utf-8")
         file_handler.setFormatter(PlainFileFormatter(fmt=file_fmt, datefmt=date_fmt, style="%"))
         file_handler.addFilter(ExcludeLibrariesFilter(NOISY_LIBS))
-        # file_handler.addFilter(SummaryFilter())
         root.addHandler(file_handler)
         _internal_logger.debug("File logging enabled at: %s", log_file_path)
 
@@ -217,11 +215,13 @@ def build_summary_queue_handler(queue: mp.Queue, level: int = logging.INFO) -> N
         logger.setLevel(logging.WARNING)
         logger.propagate = False
 
-def build_per_game_handler(game_idx: int, args, run_id: str) -> RotatingFileHandler:
+def build_per_game_handler(
+        game_idx: int, args, run_group: str, run_id: str
+) -> RotatingFileHandler:
     """RotatingFileHandler that writes all log records for one game"""
     game_dir = (
         Path(args.output_dir)
-        / args.run_group
+        / run_group
         / run_id
         / "games"
         / f"game_{game_idx:04d}"

@@ -2,15 +2,14 @@
 
 python src/run_game.py \
   --num_agents 2 \
-  --agent llm \
+  --agent random \
   --model deepseek/deepseek-r1 \
-  --llm_mode full_chat \
+  --llm_mode single_turn \
   --h_group 1 \
   --llm_stub 1 \
-  --num_games 10 \
+  --num_games 1 \
   --seed 0 \
   --start_idx 0 \
-  --workers 10 \
-  --run_group testing \
+  --workers 1 \
   --save 1 \
   --console_log 0

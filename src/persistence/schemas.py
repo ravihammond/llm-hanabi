@@ -81,6 +81,7 @@ class TurnTiming(BaseModel):
 
 class RunMetadata(BaseModel):
     """Metadata describing an entire simulation run."""
+    run_group: str
     run_id: str
     base_seed: int
     git_commit_hash: Optional[str] = None
@@ -90,7 +91,10 @@ class RunMetadata(BaseModel):
     run_duration: Optional[str] = None
     average_game_duration: Optional[str] = None
     average_turn_duration: Optional[List[str]] = None
+    average_score: Optional[float] = None
+    average_nonzero_score: Optional[float] = None
     total_games_planned: Optional[int] = None
     total_games_completed: Optional[int] = None
     total_cost_usd: Optional[float] = None
+    average_game_cost_usd: Optional[float] = None
     average_turn_cost_usd: Optional[List[float]] = None

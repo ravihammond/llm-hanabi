@@ -383,6 +383,11 @@ class PromptBuilder:
     def instruction_prompt(self):
         prompt = dedent(
             f"# Your Instruction:\n"
-            "Please consider all of the Rules and the current Game State, and decide on the best action to take from the \"Valid Actions\" list."
+            "Please consider all of the Rules and the current Game State, and decide on the best action to take from the \"Valid Actions\" list. \n"
+        )
+        prompt += dedent(
+            "You cannot play or discard cards from your teammate's hand. Only play a card from your hand if you are certain it is playable based on hints or deduction based on the rules. Check fireworks status before playing. "
+            "When hints are available for your cards (e.g., 'Colour Hint: Blue' or 'Number Hint: 3'), use them. Evaluate possibilities like 'Colours: [Blue]' or 'Ranks: [3]'. "
+            "When only one life remains, be extremely cautious about playing cards.\n"
         )
         return prompt

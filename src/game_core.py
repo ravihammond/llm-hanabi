@@ -9,17 +9,10 @@ from __future__ import annotations
 import argparse
 import datetime
 import logging
-import os
-import random
-import subprocess
-import sys
-import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import jax
 import jax.numpy as jnp
-from litellm import Run
 import numpy as np
 from jaxmarl import make
 from jaxmarl.environments.hanabi.hanabi import HanabiEnv
