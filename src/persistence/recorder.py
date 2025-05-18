@@ -244,7 +244,10 @@ class GameRecorder:
             ]
 
             meta.game_cost_usd = float(np.mean(np.hstack(self._turn_costs)))
-            meta.average_turn_cost_usd = np.vectorize(np.mean)(self._turn_costs) 
+            meta.average_turn_cost_usd = [
+                float(np.mean(turn_costs))
+                for turn_costs in self._turn_costs
+            ]
 
             savers.save_json(meta.model_dump(mode="json"), meta_path)
 

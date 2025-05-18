@@ -12,4 +12,5 @@ python src/run_game.py \
   --start_idx 0 \
   --workers 1 \
   --save 1 \
+  --run_group testing \
   --console_log 0
