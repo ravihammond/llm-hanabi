@@ -17,7 +17,7 @@ RUN_FLAGS=$(GPUS) $(BASE_FLAGS)
 DOCKER_IMAGE_NAME = jaxmarl
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 # Pass the env variables from the .env file to the container.
-DOCKER_RUN=docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY) $(IMAGE)
+DOCKER_RUN=docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
 USE_CUDA = $(if $(GPUS),true,false)
 ID = $(shell id -u)
 
@@ -26,10 +26,13 @@ build:
 	DOCKER_BUILDKIT=1 docker build --build-arg USE_CUDA=$(USE_CUDA) --build-arg MYUSER=$(MYUSER) --build-arg UID=$(ID) --tag $(IMAGE) --progress=plain ${PWD}/.
 
 run:
-	$(DOCKER_RUN) /bin/bash
+	$(DOCKER_RUN) $(IMAGE) /bin/bash
+
+run-cpu:
+	$(DOCKER_RUN) --gpus 0 $(IMAGE) /bin/bash
 
 test:
-	$(DOCKER_RUN) /bin/bash -c "pytest ./tests/"
+	$(DOCKER_RUN) $(IMAGE) /bin/bash -c "pytest ./tests/"
 
 workflow-test:
 	# without -it flag

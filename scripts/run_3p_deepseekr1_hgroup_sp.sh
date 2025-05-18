@@ -1,5 +1,8 @@
 #!/bin/bash
 
+export CUDA_VISIBLE_DEVICES=-1
+export NVIDIA_VISIBLE_DEVICES=none
+
 python src/run_game.py \
   --agent llm \
   --model deepseek/deepseek-r1 \
