@@ -19,7 +19,6 @@ from pprint import pprint
 
 import jax
 import jax.numpy as jnp
-from jax.config import config
 from logging.handlers import QueueListener
 
 from game_core import (
