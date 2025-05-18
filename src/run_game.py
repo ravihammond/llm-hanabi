@@ -11,7 +11,7 @@ import logging
 import random
 import subprocess
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context, Queue as MPQueue
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -325,38 +325,80 @@ def run_serial(args, base_rng, recorder, run_group, run_id, agent_names):
     return completed, total_score, total_nonzero
 
 
+# def run_parallel(args, base_rng, run_group, run_id, agent_names):
+#     summary_q: MPQueue = MPQueue()
+#     listener = QueueListener(summary_q, *logging.getLogger().handlers)
+#     listener.start()
+#
+#     log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
+#
+#     completed = total_score = total_nonzero = 0
+#
+#     run_game_params = [
+#         (args, base_rng, args.start_idx + local_idx, run_group, run_id, None, agent_names)
+#         for local_idx in range(args.num_games)
+#     ]
+#
+#     with ProcessPoolExecutor(
+#         max_workers=args.workers,
+#         mp_context=get_context("spawn"),
+#         initializer=_init_worker,
+#         initargs=(summary_q, log_level),
+#     ) as pool:
+#         for game_idx, score, nonzero_score, duration in pool.map(_run_game, run_game_params):
+#             logger.info(
+#                 "Game %d done. Score: %d, Non-zero score: %d, Duration: %s",
+#                 game_idx, score, nonzero_score, duration
+#             )
+#
+#             total_score += score
+#             total_nonzero += nonzero_score
+#             completed += 1
+#
+#     listener.stop()
+#
+#     return completed, total_score, total_nonzero
+
 def run_parallel(args, base_rng, run_group, run_id, agent_names):
-    summary_q: MPQueue = MPQueue()
+    summary_q = MPQueue()
     listener = QueueListener(summary_q, *logging.getLogger().handlers)
     listener.start()
 
+    logger = logging.getLogger(__name__)
     log_level = {0: logging.WARNING, 1: logging.INFO, 2: logging.DEBUG}[args.verbose]
-
     completed = total_score = total_nonzero = 0
-
-    run_game_params = [
-        (args, base_rng, args.start_idx + local_idx, run_group, run_id, None, agent_names)
-        for local_idx in range(args.num_games)
-    ]
 
     with ProcessPoolExecutor(
         max_workers=args.workers,
         mp_context=get_context("spawn"),
         initializer=_init_worker,
         initargs=(summary_q, log_level),
-    ) as pool:
-        for game_idx, score, nonzero_score, duration in pool.map(_run_game, run_game_params):
+    ) as executor:
+        futures = [
+            executor.submit(
+                _run_game,
+                (args, base_rng, args.start_idx + i, run_group, run_id, None, agent_names)
+            )
+            for i in range(args.num_games)
+        ]
+
+        for fut in as_completed(futures):
+            try:
+                game_idx, score, nonzero_score, duration = fut.result()
+            except Exception:
+                logger = logging.getLogger(__name__)
+                logger.error("A game crashed.", exc_info=True)
+                continue
+
             logger.info(
                 "Game %d done. Score: %d, Non-zero score: %d, Duration: %s",
                 game_idx, score, nonzero_score, duration
             )
-
-            total_score += score
+            total_score  += score
             total_nonzero += nonzero_score
-            completed += 1
+            completed    += 1
 
     listener.stop()
-
     return completed, total_score, total_nonzero
 
 
