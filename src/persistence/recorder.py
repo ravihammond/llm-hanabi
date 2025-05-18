@@ -338,26 +338,28 @@ class GameRecorder:
         if not self.save_enabled:
             return
 
-        # 1) Overall run duration
+        # Overall run duration
         run_duration_td  = end_time - self.run_metadata.start_time
         run_duration_str = str(run_duration_td)
 
         # Prepare aggregates
         game_durations_sec: List[float] = []
         game_costs: List[float] = []
+        game_scores: List[float] = []
+        game_nonzero_scores: List[float] = []
         agent_turn_sums: List[float] = []
         agent_turn_counts: List[int] = []
         agent_turn_cost_sums: List[float] = []
         agent_turn_cost_counts: List[int] = []
 
-        # 2) Scan each game's meta.json
+        # Scan each game's meta.json
         for meta_path in (self.games_dir).glob("game_*/meta.json"):
             try:
                 data = json.loads(meta_path.read_text())
             except Exception:
                 continue
 
-            # 2a) per-game duration
+            # per-game duration
             gd_str = data.get("game_duration")
             if gd_str:
                 # parse "H:MM:SS[.ffffff]" → seconds
@@ -365,7 +367,15 @@ class GameRecorder:
                 h, m, s = int(parts[0]), int(parts[1]), float(parts[2])
                 game_durations_sec.append(h * 3600 + m * 60 + s)
 
-            # 2b) per-game, per-agent turn durations
+            # per‐game scores
+            final = data.get("final_score")
+            if final is not None:
+                game_scores.append(float(final))
+            nz = data.get("nonzero_score")
+            if nz is not None:
+                game_nonzero_scores.append(float(nz))
+
+            # per-game, per-agent turn durations
             turn_list = data.get("average_turn_duration") or []
             for idx, td_str in enumerate(turn_list):
                 h, m, s = td_str.split(":")
@@ -390,16 +400,15 @@ class GameRecorder:
                 agent_turn_cost_sums[idx]   += cost_val
                 agent_turn_cost_counts[idx] += 1
 
-        # 3) Compute run-level averages
-        # 3a) average_game_duration
+        # average_game_duration
         if game_durations_sec:
             avg_game_sec = sum(game_durations_sec) / len(game_durations_sec)
             avg_game_td  = datetime.timedelta(seconds=avg_game_sec)
             avg_game_str = str(avg_game_td)
         else:
-            avg_game_str = None  # or "0:00:00" if you prefer
+            avg_game_str = None
 
-        # 3b) average_turn_duration (per agent)
+        # average_turn_duration (per agent)
         run_avg_turn_list = [
             str(datetime.timedelta(seconds=(agent_turn_sums[i] / agent_turn_counts[i])))
             if agent_turn_counts[i]
@@ -407,8 +416,16 @@ class GameRecorder:
             for i in range(len(agent_turn_sums))
         ]
 
-        # 3c) cost aggregates 
+        # cost aggregates 
         total_run_cost = sum(game_costs)
+        avg_game_cost = total_run_cost / len(game_costs) if game_costs else 0.0
+
+        avg_score = sum(game_scores) / len(game_scores) if game_scores else 0.0
+        if game_nonzero_scores:
+            avg_nonzero = sum(game_nonzero_scores) / len(game_nonzero_scores)
+        else:
+            avg_nonzero = 0.0
+
         run_avg_turn_cost_list = [
             (
                 agent_turn_cost_sums[i] / agent_turn_cost_counts[i]
@@ -418,14 +435,17 @@ class GameRecorder:
             for i in range(len(agent_turn_cost_sums))
         ]
 
-        # 4) Write back into run_metadata and persist
+        # Write back into run_metadata and persist
         with self._metadata_lock:
             self.run_metadata.end_time = end_time
             self.run_metadata.total_games_completed = completed_games
             self.run_metadata.run_duration = run_duration_str
             self.run_metadata.average_game_duration = avg_game_str
             self.run_metadata.average_turn_duration = run_avg_turn_list
+            self.run_metadata.average_score = avg_score
+            self.run_metadata.average_nonzero_score = avg_nonzero
             self.run_metadata.total_cost_usd = total_run_cost
+            self.run_metadata.average_game_cost_usd = avg_game_cost
             self.run_metadata.average_turn_cost_usd = run_avg_turn_cost_list
 
         self._save_run_metadata()
