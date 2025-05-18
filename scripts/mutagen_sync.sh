@@ -8,13 +8,16 @@ LOCAL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")"/.. && pwd)"
 REMOTE_USER="ravi"
 REMOTE_HOST="arrakis"
 REMOTE_ROOT="~/Documents/research/hanabi/llm-hanabi"
-IGNORES_FILE="$LOCAL_ROOT/.mutagenignore"
+IGNORES_FILE="$LOCAL_ROOT/.gitignore"
 # ────────────────────────────────────────────────────────────────────────────────
 
 # build comma-separated ignore list
-IGNORES=$(grep -v '^\s*#' "$IGNORES_FILE" |
-  sed '/^\s*$/d' |
-  paste -sd, -)
+IGNORES=$(
+  grep -v '^\s*#' "$IGNORES_FILE" |
+    sed '/^\s*$/d' |
+    grep -v '^COMMIT_HASH$' |
+    paste -sd, -
+)
 
 # 1) find all sessions with this name
 SESSION_IDS=$(
