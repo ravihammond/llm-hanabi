@@ -1,6 +1,8 @@
 import logging
 import random, types, json
 from typing import Protocol, List, Dict, Any
+import os
+os.environ["LITELLM_LOG"] = "None"
 import litellm
 from litellm.cost_calculator import completion_cost
 from pprint import pprint
