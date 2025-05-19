@@ -1,10 +1,9 @@
 import numpy as np
 import sys
 import logging
-from utils import utils
 from pprint import pprint
 
-from agents.agent import Agent
+from .agent import Agent
 
 logger = logging.getLogger(__name__)
 

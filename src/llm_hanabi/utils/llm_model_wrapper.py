@@ -32,13 +32,13 @@ from pprint import pprint
 from dotenv import find_dotenv as _find_dotenv
 from dotenv import load_dotenv as _load_dotenv
 
-from utils.completion_providers import (
+from .completion_providers import (
     LiteLLMProvider,
     StubProvider,
 )
-from utils.json_validator import JsonValidator, SchemaDefinition
-from utils.utils import bcolors
-from persistence import GameRecorder, LLMLogEntry, LLMMetadata
+from .json_validator import JsonValidator, SchemaDefinition
+from .utils import bcolors
+from llm_hanabi.persistence import GameRecorder, LLMLogEntry, LLMMetadata
 
 _logger = _logging.getLogger(__name__)
 

@@ -4,7 +4,7 @@ export CUDA_VISIBLE_DEVICES=-1
 export NVIDIA_VISIBLE_DEVICES=none
 export JAX_PLATFORMS=cpu
 
-python src/run_game.py \
+python src/game_runner/run_game.py \
   --agent llm \
   --model deepseek/deepseek-r1 \
   --num_agents 2 \

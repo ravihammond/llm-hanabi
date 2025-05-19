@@ -1,0 +1,4 @@
+[submodule "third_party/ah2ac2"]
+	path = third_party/ah2ac2
+	url = git@github.com:tindiz/ah2ac2.git
+	branch = temporary-showcase

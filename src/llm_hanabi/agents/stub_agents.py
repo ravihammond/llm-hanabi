@@ -1,7 +1,7 @@
 import numpy as np
 import random
 
-from agents.agent import Agent
+from .agent import Agent
 
 
 class RandomAgent(Agent):

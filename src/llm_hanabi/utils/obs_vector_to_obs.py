@@ -4,9 +4,8 @@ import chex
 from jax import numpy as jnp
 from pprint import pprint
 
-from agents.mappings import (
-    ID_TO_COLOR,
-    ID_TO_RANK,
+from llm_hanabi.agents.mappings import (
+    COLORS,
     FULL_COLOR_NAMES
 )
 
@@ -121,14 +120,14 @@ def decode_discards(discard_feats, env):
     total_cards_per_color = int(np.sum(env.num_cards_of_rank))
     discards_matrix = np.array(discard_feats).reshape(env.num_colors, total_cards_per_color)
     discards = []
-    for color in range(env.num_colors):
+    for color_id in range(env.num_colors):
         start_idx = 0
-        for rank in range(env.num_ranks):
-            seg_length = env.num_cards_of_rank[rank]
-            segment = discards_matrix[color, start_idx: start_idx + seg_length]
+        for rank_id in range(env.num_ranks):
+            seg_length = env.num_cards_of_rank[rank_id]
+            segment = discards_matrix[color_id, start_idx: start_idx + seg_length]
             count = int(np.sum(segment))
             for _ in range(count):
-                discards.append(f"{ID_TO_COLOR[color]} {ID_TO_RANK[rank]}")
+                discards.append(f"{COLORS[color_id]} {rank_id + 1}")
             start_idx += seg_length
     return discards
 
@@ -156,7 +155,7 @@ def decode_last_action(last_action_feats, env, player_idx):
     # ---------- helpers ----------
     rel_to_abs = lambda rel: (player_idx + rel) % env.num_agents
     move_types = ["Play", "Discard", "Clue Color", "Clue Rank"]
-    colour_names = [ID_TO_COLOR[i] for i in range(env.num_colors)]
+    colour_names = [COLORS[i] for i in range(env.num_colors)]
 
     acting_player_idx = int(np.argmax(acting_rel_onehot))
     target_player_idx = int(np.argmax(target_rel_onehot)) \
@@ -250,7 +249,7 @@ def decode_hand_info(hands_feats, belief_array, env, player_idx):
 def card_to_string(card: chex.Array) -> str:
     if ~card.any():
         return ""
-    color = int(jnp.argmax(card.sum(axis=1), axis=0))
-    rank = int(jnp.argmax(card.sum(axis=0), axis=0))
-    return f"{ID_TO_COLOR[color]} {ID_TO_RANK[rank]}"
+    color_id = int(jnp.argmax(card.sum(axis=1), axis=0))
+    rank_id = int(jnp.argmax(card.sum(axis=0), axis=0))
+    return f"{COLORS[color_id]} {rank_id + 1}"
 

@@ -1,3 +1,4 @@
+# TODO write new code to run games with ah2ac2 api
 # -*- coding: utf-8 -*-
 """Runs Hanabi game simulations using jaxmarl with configurable agents,
 supporting both serial and parallel execution in a single file.
@@ -25,12 +26,14 @@ from game_core import (
     run_single_game,
     short_name,
 )
-from persistence import GameRecorder, RunMetadata
-from utils.logging_utils import (
+from llm_hanabi.persistence import GameRecorder, RunMetadata
+from llm_hanabi.utils.logging_utils import (
     setup_logging,
     build_per_game_handler,
     build_summary_queue_handler,
 )
+from ah2ac2.evaluation.evaluation_space import EvaluationSpace
+
 
 PRNGKey = jax.Array
 Action = jnp.ndarray
@@ -117,6 +120,8 @@ def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
         help="Enable (1) or disable (0) console logging of per-game output.")
 
     # Hanabi environment parameters
+    parser.add_argument("--ah2ac2", type=int, choices=[0, 1], default=1,
+        help="Enable (1) or disable (0) saving of simulation data to disk.")
     parser.add_argument("--num_agents", type=int, choices=[2, 3, 4, 5], default=2,
         help="Number of players in the Hanabi game (2–5).")
     parser.add_argument( "--num_colors", type=int, default=5,

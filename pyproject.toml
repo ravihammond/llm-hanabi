@@ -1,52 +1,53 @@
-[project]
+[tool.poetry]
 name = "llm-hanabi"
-# Set a static version since we are not reading it from the module
 version = "0.1.0"
 description = "LLM Hanabi Coordination"
 readme = "README.md"
-requires-python = ">=3.8"
-license = { text = "MIT" }
-authors = [{ name = "Ravi Hammond", email = "ravi.hammond@reuben.ox.ac.uk" }]
-# List the core dependencies (update versions as needed)
-dependencies = [
-  "jax>=0.2.12",
-  "jaxlib>=0.1.67",
-  "numpy>=1.19.0",
-  "scipy>=1.5.0",
-  "jaxmarl",
-  "backoff",
-  "openai",
-  "dotenv",
-  "easydict",
-  "litellm",
-  "rapidfuzz",
-  "colorlog",
-  "inflect",
-  "compact-json",
-]
+authors = ["Ravi Hammond <ravi.hammond@reuben.ox.ac.uk>"]
+license = "MIT"
+repository = "https://github.com/ravihammond/llm-hanabi"
 
-[project.optional-dependencies]
-# These extras come from the original repo’s configuration.
+packages = [{ include = "llm_hanabi", from = "src" }]
+
+[tool.poetry.dependencies]
+python = ">=3.10,<4.0"
+jax = "^0.4.33"
+jaxlib = "^0.4.33"
+numpy = "^1.26.4"
+scipy = "^1.12.0"
+jaxmarl = "^0.0.7"
+backoff = "^2.2.1"
+openai = "^1.69.0"
+python-dotenv = "^1.1.0"
+easydict = "^1.13.0"
+litellm = "^1.70.0"
+rapidfuzz = "^3.13.0"
+colorlog = "^6.9.0"
+inflect = "^7.5.0"
+compact-json = "^1.8.1"
+
+ah2ac2 = { path = "third_party/ah2ac2", develop = true }
+
+[tool.poetry.extras]
 algs = [
   "optax",
   "distrax",
-  "flashbax==0.1.0",
+  "flashbax",
   "wandb",
-  "hydra-core>=1.3.2",
-  "omegaconf>=2.3.0",
-  "pettingzoo>=1.24.3",
-  "tqdm>=4.66.0",
-]
-dev = [
-  "pytest",
-  "pygame",
-  "pytest>=6.0.0",
-  "black",
-  "flake8",
-  "isort",
-  "pre-commit",
+  "hydra-core",
+  "omegaconf",
+  "pettingzoo",
+  "tqdm",
 ]
 
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3.5"
+pygame = "^2.6.1"
+black = "^25.1.0"
+flake8 = "^7.2.0"
+isort = "^6.0.1"
+pre-commit = "^4.2.0"
+
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"
