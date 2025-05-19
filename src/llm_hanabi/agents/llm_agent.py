@@ -8,15 +8,12 @@ from typing import Any, Tuple, Optional, List, Dict # Added Optional, List, Dict
 import logging
 from pprint import pprint
 
-from agents.prompt_builder import PromptBuilder
 logger = logging.getLogger(__name__)
 
-from agents.agent import Agent
-from utils.llm_model_wrapper import LLMModelWrapper, LLMMode
-from utils.obs_vector_to_obs import obs_vector_to_obs
-from persistence import GameRecorder # Allow Optional recorder
-
-from agents.mappings import ACTION_TO_ID
+from .agent import Agent
+from .prompt_builder import PromptBuilder
+from llm_hanabi.utils.llm_model_wrapper import LLMModelWrapper
+from llm_hanabi.utils.obs_vector_to_obs import obs_vector_to_obs
 
 
 class LLMAgent(Agent):

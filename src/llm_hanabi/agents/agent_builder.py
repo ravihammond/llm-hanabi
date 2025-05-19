@@ -9,9 +9,6 @@ from .manual_agent import ManualAgent
 from .llm_agent import LLMAgent
 from .stub_agents import RandomAgent, Play0Agent
 
-from persistence import GameRecorder
-from utils.llm_model_wrapper import LLMMode
-
 logger = logging.getLogger(__name__)
 
 class AgentBuilder:

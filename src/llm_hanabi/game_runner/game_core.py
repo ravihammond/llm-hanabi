@@ -17,9 +17,9 @@ import numpy as np
 from jaxmarl import make
 from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
-from agents import AgentBuilder
-from agents.agent import Agent
-from persistence import GameRecorder
+from llm_hanabi.agents import AgentBuilder
+from llm_hanabi.agents.agent import Agent
+from llm_hanabi.persistence import GameRecorder
 
 PRNGKey = jax.Array
 AgentList = List[Any]

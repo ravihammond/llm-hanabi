@@ -1,11 +1,7 @@
 import random, types, json
 from typing import Protocol, List, Dict, Any
-import os
-os.environ["LITELLM_LOG"] = "ERROR"
 import litellm
 import logging
-litellm.suppress_debug_info = True
-logging.getLogger("LiteLLM").setLevel(logging.CRITICAL)
 from litellm.cost_calculator import completion_cost
 
 logger = logging.getLogger(__name__)

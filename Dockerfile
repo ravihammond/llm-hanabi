@@ -16,19 +16,30 @@ USER root
 # Install required system packages
 RUN apt-get update && apt-get install -y tmux
 
-# Install the package and its optional dependencies (non‑editable install)
-RUN pip install -e .[algs,dev]
+# --- START CRUCIAL DEBUGGING for the failing RUN step ---
+# This RUN step is separate from your previous ls, ensuring it's in the same context as poetry install
+RUN echo "--- Debugging Poetry Install Step ---" && \
+    echo "Current directory (should be /home/${MYUSER}/):" && \
+    pwd && \
+    echo "Listing current directory contents:" && \
+    ls -lA . && \
+    echo "Content of pyproject.toml that Poetry will use:" && \
+    cat pyproject.toml && \
+    echo "--- End of pyproject.toml content ---"
+# --- END CRUCIAL DEBUGGING ---
 
-# Switch back to the non‑root user
+# Install Poetry and configure it to install globally
+RUN pip install poetry \
+ && poetry config virtualenvs.create false \
+ && poetry install --no-interaction --no-ansi
+
+# Switch back to the non-root user
 USER ${MYUSER}
 
-# Set environment variables for JAX/TensorFlow (non‑secret settings)
+# Set environment variables for JAX/TensorFlow (non-secret settings)
 ENV XLA_PYTHON_CLIENT_PREALLOCATE=false
 ENV XLA_PYTHON_CLIENT_MEM_FRACTION=0.25
 ENV TF_FORCE_GPU_ALLOW_GROWTH=true
-
-# Optionally install JupyterLab (if needed)
-RUN pip install jupyterlab
 
 # Configure git safe directory
 RUN git config --global --add safe.directory /home/${MYUSER}

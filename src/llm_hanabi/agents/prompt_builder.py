@@ -5,9 +5,7 @@ from pprint import pprint
 
 from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
-from agents.mappings import (
-    ID_TO_COLOR,
-)
+from .mappings import COLORS
 
 class PromptBuilder:
     def __init__(self, env: HanabiEnv, player_idx: int):
@@ -35,7 +33,7 @@ class PromptBuilder:
 
     def _hanabi_rules(self) -> str:
         num_colors_str = self._num_to_words(self._env.num_colors)
-        all_colors_list = [f"{ID_TO_COLOR[i]}" for i in range(self._env.num_colors)]
+        all_colors_list = [f"{COLORS[i]}" for i in range(self._env.num_colors)]
         all_colors_str = f"({', '.join(all_colors_list)})"
         max_life_tokens_str = self._num_to_words(self._env.max_life_tokens)
 
@@ -258,7 +256,7 @@ class PromptBuilder:
         for relative_player_idx in range(self._env.num_agents - 1):
             for color in range(self._env.num_colors):
                 teammate_index = f" {relative_player_idx}" if self._env.num_agents > 2 else ""
-                action_str_list.append(f"Clue {ID_TO_COLOR[color]} to Teammate{teammate_index}")
+                action_str_list.append(f"Clue {COLORS[color]} to Teammate{teammate_index}")
         for relative_player_idx in range(self._env.num_agents - 1):
             for rank in range(1, self._env.num_ranks + 1):
                 teammate_index = f" {relative_player_idx}" if self._env.num_agents > 2 else ""
@@ -293,7 +291,7 @@ class PromptBuilder:
         lines.append("## Fireworks:")
         lines.append("*(Last card played on each stack, 0 means no card has been played on that stack yet)*")
 
-        fw_str = ", ".join([f"{ID_TO_COLOR[i]}: {rank}" for i, rank in enumerate(obs.fireworks)])
+        fw_str = ", ".join([f"{COLORS[i]}: {rank}" for i, rank in enumerate(obs.fireworks)])
         lines.append(f"- Current Stacks: {fw_str}")
         lines.append("\n")
         return "\n".join(lines)
