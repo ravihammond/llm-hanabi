@@ -95,7 +95,7 @@ class LLMAgent(Agent):
                     "actions, your previous actions, and incorporate any outstanding key "
                     "reminders from earlier actions, if available, and any important "
                     "things to taken into account when choosing an action to take. How "
-                    "do you interpret the meaning of the other players preious actions?"
+                    "do you interpret the meaning of the other players previous actions?"
                 ),
                 "validate": False,
             },
@@ -123,16 +123,6 @@ class LLMAgent(Agent):
                 "content_instruction": (
                     "Provide an explanation for why the selected action is the best "
                     "choice compared to the other options."
-                ),
-                "validate": False,
-            },
-            "key_reminders": {
-                "type": str,
-                "content_instruction": (
-                    "Take into account the history of the game, all past actions, all "
-                    "critical state observations, the best_action that you will play "
-                    "on this turn, and provide a dot point list description of the "
-                    "most important things that you need to remember for future turns."
                 ),
                 "validate": False,
             },

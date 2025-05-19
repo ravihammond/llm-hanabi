@@ -160,8 +160,6 @@ def main():
 
     logger.info("=== Hanabi Simulation: %s/%s ===", run_group, run_id)
 
-    t_start = time.time()
-
     completed = total_score = total_nonzero = 0
     try:
         if args.workers == 1 or args.num_games == 1:
@@ -182,13 +180,13 @@ def main():
             completed_games=completed,
         )
 
-        duration = time.time() - t_start
         avg = total_score / completed if completed else 0.0
         avg_nz = total_nonzero / completed if completed else 0.0
 
         logger.info(
             "\n%s\nSimulation %s/%s finished\nGames: %d/%d\nAvg score: %.2f\n"
-                "Avg non‑zero: %.2f\nDuration: %.1fs\nCost: $%.4f\nOutput: %s\n%s",
+                "Avg non‑zero: %.2f\nTotal Duration: %s\nAvg Game Duration: %s\n"
+                "Total Cost: $%.4f\nAvg Game Cost: $%.4f\nOutput Dir: %s\n%s",
             "=" * 60,
             run_group,
             run_id,
@@ -196,8 +194,10 @@ def main():
             args.num_games,
             avg,
             avg_nz,
-            duration,
+            run_recorder.run_metadata.run_duration,
+            run_recorder.run_metadata.average_game_duration,
             run_recorder.run_metadata.total_cost_usd,
+            run_recorder.run_metadata.average_game_cost_usd,
             run_recorder.run_dir if args.save else "(not saved)",
             "=" * 60,
         )
@@ -361,7 +361,7 @@ def run_parallel(args, base_rng, run_group, run_id, agent_names):
             )
             total_score  += score
             total_nonzero += nonzero_score
-            completed    += 1
+            completed += 1
 
     listener.stop()
     return completed, total_score, total_nonzero
