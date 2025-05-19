@@ -6,7 +6,7 @@ export JAX_PLATFORMS=cpu
 
 python src/run_game.py \
   --agent llm \
-  --model deepseek/deepseek-r1:free \
+  --model deepseek/deepseek-r1 \
   --h_group 0 \
   --num_agents 2 \
   --num_games 100 \
