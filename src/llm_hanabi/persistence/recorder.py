@@ -243,7 +243,7 @@ class GameRecorder:
                 for lst in self._turn_durations
             ]
 
-            meta.game_cost_usd = float(np.mean(np.hstack(self._turn_costs)))
+            meta.game_cost_usd = float(np.sum(np.hstack(self._turn_costs)))
             meta.average_turn_cost_usd = [
                 float(np.mean(turn_costs))
                 for turn_costs in self._turn_costs
@@ -253,12 +253,6 @@ class GameRecorder:
 
         # replay file
         savers.save_json({"deck": deck, "actions": actions}, replay_path)
-
-        # reset per-game context 
-        self.current_game_id    = None
-        self.current_game_index = None
-        self.current_agent_names.clear()
-        self.current_num_players = 0
 
     def update_total_cost(self, cost_increment: float) -> None:
         if not self.save_enabled or self.run_metadata is None:
