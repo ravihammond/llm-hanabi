@@ -23,7 +23,7 @@ import jax.numpy as jnp
 from logging.handlers import QueueListener
 
 from game_core import (
-    run_single_game,
+    # run_single_game,
     short_name,
 )
 from llm_hanabi.persistence import GameRecorder, RunMetadata
@@ -422,6 +422,44 @@ def _run_game(
                 per_game_handler.close()
 
     return game_results
+
+
+def run_single_game(
+    args: argparse.Namespace,
+    game_index: int,
+    game_rng: PRNGKey,
+    recorder: GameRecorder,
+    agent_names: List[str],
+) -> Tuple[int, int, int, datetime.timedelta]:
+    eval_space = EvaluationSpace(_EVALUATION_API_KEY)
+
+    # Start timing this game
+    start_time = time.time()
+
+    # Get new environment instance for evaluation.
+    env = eval_space.next_environment()
+    # Connect to the server and get the first observation.
+    obs, legal_moves = await env.reset()
+    # Once connected, more info about the current environment becomes available.
+    logging.info(f"Game ID: {env.info.game_id}")
+
+    if env.info.num_players == 2:
+        agents = {c: agent_spec_2p.init_agent() for c in env.info.candidate_controlling}
+    elif env.info.num_players == 3:
+        agents = {c: agent_spec_3p.init_agent() for c in env.info.candidate_controlling}
+    else:
+        raise ValueError("Invalid environment info.")
+
+    done, score = False, None
+    while not done:
+        env_act = {}
+        for c in env.info.candidate_controlling:
+            env_act[c], agents[c] = agents[c].act(obs[c], legal_moves[c])
+
+        obs, score, done, legal_moves = await env.step(env_act)
+
+    logging.info(f"Final Game Score = {score}")
+    logging.info("Game duration = %.2f seconds", time.time() - start_time)
 
 
 if __name__ == "__main__":
