@@ -1,46 +1,60 @@
-FROM nvcr.io/nvidia/jax:24.10-py3
-
-# Create a non-root user
+# ====================================
+# Base layer – shared by every later stage
+FROM nvcr.io/nvidia/jax:24.10-py3 AS base
 ARG UID
 ARG MYUSER
+
+# create non-root user that matches the host UID
 RUN useradd -u $UID --create-home ${MYUSER}
 
-# Switch to the non-root user to set up the workspace
+RUN pip install --no-cache-dir poetry
+
 USER ${MYUSER}
 WORKDIR /home/${MYUSER}/
-COPY --chown=${MYUSER} --chmod=765 . .
 
-# Switch back to root for installation steps
+ENV PATH="/home/${MYUSER}/.local/bin:${PATH}"
+
+
+# ====================================
+# Generates poetry.lock if needed
+FROM base AS lock
+COPY --chown=${MYUSER} . .
+
+# Refresh / validate lock file
+ENV POETRY_VIRTUALENVS_IN_PROJECT=true
+RUN poetry check --lock || poetry lock --no-interaction
+
+
+# ====================================
+# Exports the poetry.lock back to the host
+FROM scratch AS export-lock
+ARG MYUSER
+COPY --from=lock /home/${MYUSER}/poetry.lock /poetry.lock
+
+
+# ====================================
+# Runtime image used for project
+FROM base AS runtime
 USER root
 
-# Install required system packages
-RUN apt-get update && apt-get install -y tmux
-
-# --- START CRUCIAL DEBUGGING for the failing RUN step ---
-# This RUN step is separate from your previous ls, ensuring it's in the same context as poetry install
-RUN echo "--- Debugging Poetry Install Step ---" && \
-    echo "Current directory (should be /home/${MYUSER}/):" && \
-    pwd && \
-    echo "Listing current directory contents:" && \
-    ls -lA . && \
-    echo "Content of pyproject.toml that Poetry will use:" && \
-    cat pyproject.toml && \
-    echo "--- End of pyproject.toml content ---"
-# --- END CRUCIAL DEBUGGING ---
-
-# Install Poetry and configure it to install globally
-RUN pip install poetry \
- && poetry config virtualenvs.create false \
- && poetry install --no-interaction --no-ansi
-
-# Switch back to the non-root user
+# RUN apt-get update && apt-get install -y tmux
+RUN apt-get update && apt-get install -y --no-install-recommends tmux \
+ && rm -rf /var/lib/apt/lists/*
 USER ${MYUSER}
+WORKDIR /home/${MYUSER}
 
-# Set environment variables for JAX/TensorFlow (non-secret settings)
-ENV XLA_PYTHON_CLIENT_PREALLOCATE=false
-ENV XLA_PYTHON_CLIENT_MEM_FRACTION=0.25
-ENV TF_FORCE_GPU_ALLOW_GROWTH=true
+# copy the full repository
+COPY --chown=${MYUSER} . .
+COPY --from=lock /home/${MYUSER}/poetry.lock .
 
-# Configure git safe directory
+# install Poetry and project dependencies
+ENV POETRY_VIRTUALENVS_IN_PROJECT=true
+RUN poetry install --no-interaction --no-ansi
+
+# JAX/TF memory-management tweaks
+ENV XLA_PYTHON_CLIENT_PREALLOCATE=false \
+    XLA_PYTHON_CLIENT_MEM_FRACTION=0.25 \
+    TF_FORCE_GPU_ALLOW_GROWTH=true
+
+# Tell git inside the container the bind-mounted repo is safe
 RUN git config --global --add safe.directory /home/${MYUSER}
-

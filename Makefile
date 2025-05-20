@@ -19,18 +19,25 @@ DOCKER_RUN = docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_
 USE_CUDA = $(if $(GPUS),true,false)
 ID = $(shell id -u)
 
-.PHONY: build run test workflow-test clean poetry.lock
+.PHONY: lock build run test workflow-test clean
 
-poetry.lock:
-	poetry lock
+lock:
+	DOCKER_BUILDKIT=1 docker buildx build \
+	  --target export-lock \
+	  --output type=local,dest=. \
+	  --build-arg UID=$(ID) \
+	  --build-arg MYUSER=$(MYUSER) \
+	  --progress=plain \
+		.
 
-build: poetry.lock
-	DOCKER_BUILDKIT=1 docker build \
+build: lock
+	DOCKER_BUILDKIT=1 docker buildx build \
 	  --build-arg USE_CUDA=$(USE_CUDA) \
 	  --build-arg MYUSER=$(MYUSER) \
 	  --build-arg UID=$(ID) \
 	  --tag $(IMAGE) \
-	  --progress=plain ${PWD}/.
+	  --progress=plain \
+		.
 
 run:
 	$(DOCKER_RUN) $(IMAGE) /bin/bash
