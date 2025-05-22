@@ -10,8 +10,8 @@ from pprint import pprint
 
 logger = logging.getLogger(__name__)
 
-from .agent import Agent
-from .prompt_builder import PromptBuilder
+from llm_hanabi.agent.agent import Agent
+from llm_hanabi.agent.prompt_builder import PromptBuilder
 from llm_hanabi.utils.llm_model_wrapper import LLMModelWrapper
 from llm_hanabi.utils.obs_vector_to_obs import obs_vector_to_obs
 
@@ -26,7 +26,7 @@ class LLMAgent(Agent):
         llm_params: Dict[str, Any]={},
     ):
         """Initializes the BaseLLMAgent."""
-        super().__init__(env, player_idx) # Use super() for cleaner inheritance
+        super().__init__(env, player_idx)
         # --- Store recorder and agent_name ---
         self._agent_name = agent_name
 
@@ -139,7 +139,6 @@ class LLMAgent(Agent):
         self,
         obs_vector: chex.Array,
         last_obs_vector: chex.Array,
-        curr_player: int,
         turn: int,
         score: int,
         legal_moves: chex.Array,

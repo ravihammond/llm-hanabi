@@ -27,7 +27,6 @@ lock:
 	  --output type=local,dest=. \
 	  --build-arg UID=$(ID) \
 	  --build-arg MYUSER=$(MYUSER) \
-	  --progress=plain \
 		.
 
 build: lock
@@ -36,7 +35,6 @@ build: lock
 	  --build-arg MYUSER=$(MYUSER) \
 	  --build-arg UID=$(ID) \
 	  --tag $(IMAGE) \
-	  --progress=plain \
 		.
 
 run:

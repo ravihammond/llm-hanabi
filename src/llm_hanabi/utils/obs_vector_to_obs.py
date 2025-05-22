@@ -4,7 +4,7 @@ import chex
 from jax import numpy as jnp
 from pprint import pprint
 
-from llm_hanabi.agents.mappings import (
+from llm_hanabi.agent.mappings import (
     COLORS,
     FULL_COLOR_NAMES
 )

@@ -9,7 +9,6 @@ RUN useradd -u $UID --create-home ${MYUSER}
 
 RUN pip install --no-cache-dir poetry
 
-USER ${MYUSER}
 WORKDIR /home/${MYUSER}/
 
 ENV PATH="/home/${MYUSER}/.local/bin:${PATH}"
@@ -18,10 +17,10 @@ ENV PATH="/home/${MYUSER}/.local/bin:${PATH}"
 # ====================================
 # Generates poetry.lock if needed
 FROM base AS lock
-COPY --chown=${MYUSER} . .
+COPY --chown=root . .
 
 # Refresh / validate lock file
-ENV POETRY_VIRTUALENVS_IN_PROJECT=true
+ENV POETRY_VIRTUALENVS_CREATE=false
 RUN poetry check --lock || poetry lock --no-interaction
 
 
@@ -37,24 +36,26 @@ COPY --from=lock /home/${MYUSER}/poetry.lock /poetry.lock
 FROM base AS runtime
 USER root
 
-# RUN apt-get update && apt-get install -y tmux
-RUN apt-get update && apt-get install -y --no-install-recommends tmux \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tmux \
  && rm -rf /var/lib/apt/lists/*
-USER ${MYUSER}
+
 WORKDIR /home/${MYUSER}
 
 # copy the full repository
-COPY --chown=${MYUSER} . .
-COPY --from=lock /home/${MYUSER}/poetry.lock .
+COPY --chown=root pyproject.toml poetry.lock* ./
+COPY --chown=root . .
 
 # install Poetry and project dependencies
-ENV POETRY_VIRTUALENVS_IN_PROJECT=true
-RUN poetry install --no-interaction --no-ansi
+ENV POETRY_VIRTUALENVS_CREATE=false
+RUN poetry install --no-ansi --no-interaction \
+  && rm -rf /root/.cache/pypoetry
 
 # JAX/TF memory-management tweaks
 ENV XLA_PYTHON_CLIENT_PREALLOCATE=false \
     XLA_PYTHON_CLIENT_MEM_FRACTION=0.25 \
     TF_FORCE_GPU_ALLOW_GROWTH=true
 
-# Tell git inside the container the bind-mounted repo is safe
 RUN git config --global --add safe.directory /home/${MYUSER}
+
+USER ${MYUSER}

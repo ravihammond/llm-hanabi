@@ -17,7 +17,6 @@ class ManualAgent(Agent):
         self,
         obs_vector,
         last_obs_vector,
-        curr_player,
         turn, score,
         legal_moves,
         game_id,

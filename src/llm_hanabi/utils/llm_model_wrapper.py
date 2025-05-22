@@ -27,10 +27,7 @@ import time as _time
 import traceback as _tb
 from typing import Any, Dict, List, Literal, Optional
 from pprint import pprint
-
-
-from dotenv import find_dotenv as _find_dotenv
-from dotenv import load_dotenv as _load_dotenv
+from dotenv import find_dotenv, load_dotenv
 
 from .completion_providers import (
     LiteLLMProvider,
@@ -43,7 +40,7 @@ from llm_hanabi.persistence import GameRecorder, LLMLogEntry, LLMMetadata
 _logger = _logging.getLogger(__name__)
 
 # Load environment variables once on module import.
-_load_dotenv(_find_dotenv())
+load_dotenv(find_dotenv())
 
 # Type alias for the supported LLM modes
 LLMMode = Literal["full_chat", "single_turn"]
