@@ -9,8 +9,8 @@ class Agent(ABC):
         self,
         obs_vector,
         last_obs_vector,
-        curr_player,
-        turn, score,
+        turn, 
+        score,
         legal_moves,
         game_id,
     ) -> int:

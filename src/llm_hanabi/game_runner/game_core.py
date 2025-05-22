@@ -17,12 +17,11 @@ import numpy as np
 from jaxmarl import make
 from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
-from llm_hanabi.agents import AgentBuilder
-from llm_hanabi.agents.agent import Agent
+from llm_hanabi.agent import AgentFactory
+from llm_hanabi.agent.agent import Agent
 from llm_hanabi.persistence import GameRecorder
 
 PRNGKey = jax.Array
-AgentList = List[Any]
 
 SHORT_MODEL_NAMES: Dict[str, str] = {
     "openai/o3": "o3",
@@ -91,7 +90,7 @@ def create_agents(
     recorder: GameRecorder,
 ) -> List[Agent]:
     """Instantiate Agent objects for each player."""
-    agents: AgentList = []
+    agents: List[Agent] = []
     for i in range(len(env.agents)):
         llm_parms: Dict[str, Any] = {
             "model": args.model[i],
@@ -100,14 +99,14 @@ def create_agents(
             "stub": int(args.llm_stub[i]),
             "max_retries": args.max_retries,
         }
-        builder: AgentBuilder = AgentBuilder(
-            env        = env,
+        agent: Agent = AgentFactory.create(
+            agent_type = args.agent[i],
+            env = env,
             player_idx = i,
             agent_name = f"Agent_{i}_{args.agent[i]}",
-            h_group    = int(args.h_group[i]),
+            h_group = int(args.h_group[i]),
             llm_params = llm_parms,
         )
-        agent: Agent = builder.build(args.agent[i])
         agents.append(agent)
     return agents
 
@@ -305,13 +304,14 @@ def run_single_game(
             end_time = turn_end_time,
         )
 
-        turn += 1
-
         logger.debug(
             "Game %s Turn %d End: StepReward=%.1f, CumulReward=%.1f, Score=%d, Done=%s",
-            game_id, turn - 1, step_reward, cumulative_reward, int(state.score), done
+            game_id, turn, step_reward, cumulative_reward, int(state.score), done
         )
         logger.info("\n" + "=" * 40 + "\n")
+
+        turn += 1
+
     logger.info("Game %s loop finished. Termination reason: %s", game_id, termination_reason)
 
     game_end_time = datetime.datetime.now(datetime.timezone.utc)

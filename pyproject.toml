@@ -2,13 +2,11 @@
 name = "llm-hanabi"
 version = "0.1.0"
 description = "llm hanabi coordination"
-authors = [
-  { name="ravi hammond", email="ravi.hammond@reuben.ox.ac.uk" }
-]
-readme = "README.md"
-urls = { repository = "https://github.com/ravihammond/llm-hanabi" }
+requires-python = ">=3.10"
+authors = [{ name = "ravi hammond", email = "ravi.hammond@reuben.ox.ac.uk" }]
 license = { text = "mit" }
-requires-python = "~=3.10"
+urls = { repository = "https://github.com/ravihammond/llm-hanabi" }
+readme = "README.md"
 
 dependencies = [
   "jax~=0.4.33",
@@ -16,24 +14,15 @@ dependencies = [
   "numpy~=1.26.4",
   "scipy~=1.12.0",
   "jaxmarl~=0.0.7",
-  "backoff~=2.2.1",
   "python-dotenv~=1.1.0",
   "easydict~=1.13",
   "litellm~=1.70.0",
   "rapidfuzz~=3.13.0",
   "colorlog~=6.9.0",
   "inflect~=7.5.0",
-  "compact-json~=1.8.1",
-  "eel"
+  "compact-json",
+  "websockets",
 ]
-
-[tool.poetry]
-packages = [
-  { include = "llm_hanabi", from = "src" }
-]
-
-[tool.poetry.dependencies]
-ah2ac2 = { path = "third_party/ah2ac2", develop = true }
 
 [project.optional-dependencies]
 algs = [
@@ -46,6 +35,9 @@ algs = [
   "pettingzoo~=1.24.3",
   "tqdm~=4.66.0",
 ]
+
+[tool.poetry]
+packages = [{ include = "llm_hanabi", from = "src" }]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.3.5"

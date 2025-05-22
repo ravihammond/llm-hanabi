@@ -5,6 +5,7 @@ supporting both serial and parallel execution in a single file.
 """
 from __future__ import annotations
 
+import os
 import argparse
 import copy
 import datetime
@@ -15,37 +16,41 @@ import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context, Queue as MPQueue
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 from pprint import pprint
+from dotenv import find_dotenv, load_dotenv
 
 import jax
 import jax.numpy as jnp
+from jaxmarl.environments import MultiAgentEnv
 from logging.handlers import QueueListener
+
+from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
 from game_core import (
     # run_single_game,
     short_name,
 )
+from llm_hanabi.environment.environment import Environment
+from llm_hanabi.environment.environment_factory import EnvironmentFactory
 from llm_hanabi.persistence import GameRecorder, RunMetadata
 from llm_hanabi.utils.logging_utils import (
     setup_logging,
     build_per_game_handler,
     build_summary_queue_handler,
 )
-from ah2ac2.evaluation.evaluation_space import EvaluationSpace
+from llm_hanabi.agent import AgentFactory
+from llm_hanabi.agent.agent import Agent
+from llm_hanabi.persistence import GameRecorder
 
+load_dotenv(find_dotenv())
 
 PRNGKey = jax.Array
-Action = jnp.ndarray
-Reward = Dict[str, jnp.ndarray]
-Done = Dict[str, jnp.ndarray]
-Info = Dict[str, Any]
-LegalMovesArray = jnp.ndarray
-LegalMovesDict = Dict[str, LegalMovesArray]
 
 logger = logging.getLogger(__name__)
 
-def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
+
+def parse_arguments() -> tuple[argparse.Namespace, argparse.Namespace]:
     """Parse and validate command-line arguments for Hanabi simulation runs.
 
     Returns:
@@ -120,8 +125,6 @@ def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
         help="Enable (1) or disable (0) console logging of per-game output.")
 
     # Hanabi environment parameters
-    parser.add_argument("--ah2ac2", type=int, choices=[0, 1], default=1,
-        help="Enable (1) or disable (0) saving of simulation data to disk.")
     parser.add_argument("--num_agents", type=int, choices=[2, 3, 4, 5], default=2,
         help="Number of players in the Hanabi game (2–5).")
     parser.add_argument( "--num_colors", type=int, default=5,
@@ -136,6 +139,11 @@ def parse_arguments() -> Tuple[argparse.Namespace, argparse.Namespace]:
         help="Maximum number of life tokens (mistakes allowed) before game over.")
     parser.add_argument( "--num_cards_of_rank", type=str, default="3,2,2,2,1",
         help="Comma-separated counts of cards per rank (from rank 1 to num_ranks).")
+
+    # AH2AC2 specific parameters
+    parser.add_argument("--environment_type", type=str, choices=["local", "ah2ac2"], default="local",
+        help="Enable (1) or disable (0) saving of simulation data to disk.")
+    parser.add_argument("--ah2ac2_test", type=int, default=1)
 
     raw_args = parser.parse_args()
     args = copy.deepcopy(raw_args)
@@ -171,7 +179,7 @@ def main():
     try:
         if args.workers == 1 or args.num_games == 1:
             completed, total_score, total_nonzero = run_serial(
-                args, base_rng, run_recorder, run_group, run_id, agent_names
+                args, run_recorder, run_group, run_id, agent_names
             )
         else:
             completed, total_score, total_nonzero = run_parallel(
@@ -210,7 +218,7 @@ def main():
 def prepare_run(
     args: argparse.Namespace,
     raw_args: argparse.Namespace
-) -> tuple[RunMetadata, GameRecorder, jax.Array, List[str]]:
+) -> tuple[RunMetadata, GameRecorder, jax.Array, list[str]]:
     """One-off initialisation executed **once** in the parent process."""
     # Build per-agent slugs
     agent_slugs: list[str] = []
@@ -307,13 +315,14 @@ def _get_git_commit_hash(project_root: Path) -> Optional[str]:
         logger.info("Using git git has from COMMIT_HASH file.")
         return None
 
-def run_serial(args, base_rng, recorder, run_group, run_id, agent_names):
+def run_serial(args, recorder, run_group, run_id, agent_names):
     total_score = total_nonzero = completed = 0
-    for local_idx in range(args.num_games):
-        game_idx = args.start_idx + local_idx
+
+    for idx in range(args.num_games):
+        game_idx = args.start_idx + idx
         try:
             game_idx, score, nonzero_score, duration = _run_game(
-                (args, base_rng, game_idx, run_group, run_id, recorder, agent_names)
+                (args, game_idx, run_group, run_id, recorder, agent_names)
             )
             logger.info(
                 "Game %d done. Score: %d, Nonzero score: %d, Duration: %s",
@@ -347,9 +356,9 @@ def run_parallel(args, base_rng, run_group, run_id, agent_names):
         futures = [
             executor.submit(
                 _run_game,
-                (args, base_rng, args.start_idx + i, run_group, run_id, None, agent_names)
+                (args, args.start_idx + idx, run_group, run_id, None, agent_names)
             )
-            for i in range(args.num_games)
+            for idx in range(args.num_games)
         ]
 
         for fut in as_completed(futures):
@@ -377,9 +386,9 @@ def _init_worker(summary_q: MPQueue, log_level: int = logging.INFO):
 
 
 def _run_game(
-    params: Tuple[argparse.Namespace, PRNGKey, int, str, str, GameRecorder | None, List[str]]
-) -> Tuple[int, int, int, datetime.timedelta]:
-    args, base_rng, game_idx, run_group, run_id, recorder, agent_names = params
+    params: tuple[argparse.Namespace, int, str, str, GameRecorder | None, list[str]]
+) -> tuple[int, int, int, datetime.timedelta]:
+    args, game_idx, run_group, run_id, recorder, agent_names = params
     root = logging.getLogger()
 
     old_handlers: list[logging.Handler] = root.handlers[:]  
@@ -393,14 +402,11 @@ def _run_game(
         root.handlers[:] = [per_game_handler]
 
     root.setLevel(logging.DEBUG)
-    logger.info(f"Starting Game: {game_idx:04d}")
 
     try:
-        game_rng = jax.random.fold_in(base_rng, game_idx)
-
         if recorder is None:
             recorder = GameRecorder(
-                output_dir=Path(args.output_dir) / run_group,
+                output_dir=os.path.join(args.output_dir, run_group),
                 run_id=run_id,
                 run_metadata=None,
                 save_enabled=bool(args.save),
@@ -409,7 +415,6 @@ def _run_game(
         game_results = run_single_game(
             args,
             game_index=game_idx,
-            game_rng=game_rng,
             recorder=recorder,
             agent_names=agent_names
         )
@@ -427,40 +432,132 @@ def _run_game(
 def run_single_game(
     args: argparse.Namespace,
     game_index: int,
-    game_rng: PRNGKey,
     recorder: GameRecorder,
-    agent_names: List[str],
-) -> Tuple[int, int, int, datetime.timedelta]:
-    eval_space = EvaluationSpace(_EVALUATION_API_KEY)
+    agent_names: list[str],
+) -> tuple[int, int, int, datetime.timedelta]:
+    env: Environment = EnvironmentFactory.create(args, game_index)
+    agents = create_agents(args, env, recorder)
 
-    # Start timing this game
-    start_time = time.time()
+    game_id = recorder.start_game(
+        game_index_in_run=env.game_id,
+        num_players=env.hanabi_env.num_agents,
+        agent_names=agent_names,
+    )
 
-    # Get new environment instance for evaluation.
-    env = eval_space.next_environment()
-    # Connect to the server and get the first observation.
-    obs, legal_moves = await env.reset()
-    # Once connected, more info about the current environment becomes available.
-    logging.info(f"Game ID: {env.info.game_id}")
+    obs, legal_moves = env.initial_obs()
+    last_obs = None
+    game_start_time = datetime.datetime.now(datetime.timezone.utc)
 
-    if env.info.num_players == 2:
-        agents = {c: agent_spec_2p.init_agent() for c in env.info.candidate_controlling}
-    elif env.info.num_players == 3:
-        agents = {c: agent_spec_3p.init_agent() for c in env.info.candidate_controlling}
-    else:
-        raise ValueError("Invalid environment info.")
+    recorder.start_replay(game_id=game_id, deck=[])
 
-    done, score = False, None
+    score = 0
+    turn = 0
+    done = False
+    termination_reason = "in_progress"
+
+    logger.info("--- Starting Game %d (%s) ---", game_index, game_id)
+
     while not done:
+        logger.info("\n" + "=" * 40 + "\n")
+        logger.info("Turn %d", turn)
+        turn_start_time = datetime.datetime.now(datetime.timezone.utc)
+
+        if done:
+            logger.info("Game %s ending turn %d. Reason: %s", game_id, turn, termination_reason)
+            break
+
         env_act = {}
-        for c in env.info.candidate_controlling:
-            env_act[c], agents[c] = agents[c].act(obs[c], legal_moves[c])
+        action = env.hanabi_env.num_actions - 1
+        current_player_idx = turn % env.hanabi_env.num_agents
+        for c in env.controlling_agents:
+            env_act[c] = int(agents[c].act(
+                obs_vector = obs[c],
+                last_obs_vector=last_obs[c] if last_obs else None,
+                turn = turn,
+                score = int(score),
+                legal_moves=legal_moves[c],
+                game_id = game_id,
+            ))
+            if env_act[c] != action:
+                action = env_act[c]
 
-        obs, score, done, legal_moves = await env.step(env_act)
+        action_str = getattr(env, 'action_encoding', {}).get(action, f"ID:{action}")
+        logger.info("Player %d (%s) chose action: %s (%d)",
+                    current_player_idx, agent_names[current_player_idx], action_str, action)
 
-    logging.info(f"Final Game Score = {score}")
-    logging.info("Game duration = %.2f seconds", time.time() - start_time)
+        last_obs = obs
+        obs, score, done, legal_moves = env.step(env_act)
 
+        logger.debug(
+            "Game %s Turn %d End: Score=%d, Done=%s",
+            game_id, turn, int(score), done
+        )
+        logger.info("\n" + "=" * 40 + "\n")
+
+        turn += 1
+
+    logger.info("Game %s loop finished. Termination reason: %s", game_id, termination_reason)
+
+    game_end_time = datetime.datetime.now(datetime.timezone.utc)
+
+    final_score = int(score)
+    if termination_reason not in ["live_zero", "deck_empty_finished", "max_score"]:
+        final_score = 0
+
+    if termination_reason == "in_progress":
+        logger.warning("Game %s loop finished but termination reason not set. Assuming 'unknown'.", game_id)
+        termination_reason = "unknown"
+
+    deck = [[-1, -1]]
+    actions_taken = [[-1] * env.hanabi_env.num_agents]
+
+    recorder.finalize_game(
+        game_id=game_id,
+        start_time=game_start_time,
+        end_time=game_end_time,
+        score=final_score,
+        nonzero_score=score,
+        num_actions=len(actions_taken),
+        termination_reason=termination_reason,
+        actions=actions_taken,
+        deck=deck,
+    )
+
+    logger.info("--- Game %d (%s) Finished. Final Score: %d, Nonzero Score: %d ---", game_index, game_id, final_score, score)
+
+    return game_index, final_score, score, game_end_time - game_start_time
+
+def create_agents(
+    args: argparse.Namespace,
+    env: Environment,
+    recorder: GameRecorder,
+) -> dict[str, Agent]:
+    """Instantiate Agent objects for each player."""
+    num_agents: int = env.hanabi_env.num_agents
+
+    agent_types: list[str] = [
+        args.agent[i] if env.hanabi_env.agents[i]
+        in env.controlling_agents else f"{num_agents}p_ah2ac2"
+        for i in range(num_agents)
+    ]
+
+    agents: dict[str, Agent] =  {}
+
+    for i, agent_name in enumerate(env.hanabi_env.agents):
+        if agent_name not in env.controlling_agents:
+            continue
+        agent: Agent = AgentFactory.create(
+            args = args,
+            agent_type = agent_types[i],
+            env = env.hanabi_env,
+            recorder = recorder,
+            player_idx = i,
+            agent_name = f"Agent_{i}_{agent_types[i]}",
+            h_group = int(args.h_group[i]),
+        )
+        agents[agent_name] = agent
+
+    return agents
 
 if __name__ == "__main__":
     main()
