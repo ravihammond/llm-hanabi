@@ -38,6 +38,7 @@ NOISY_LIBS: set[str] = {
     "LiteLLM",
     "litellm",
     "compact_json"
+    "websockets"
 }
 
 _internal_logger = logging.getLogger(__name__)
