@@ -18,4 +18,4 @@ python src/llm_hanabi/game_runner/run_ah2ac2_game.py \
   --run_group testing \
   --console_log 0 \
   --environment_type ah2ac2 \
-  --ah2ac2_test 1 0
+  --ah2ac2_test 1
