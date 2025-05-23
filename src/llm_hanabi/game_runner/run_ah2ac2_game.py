@@ -392,11 +392,13 @@ def _run_game(
     root = logging.getLogger()
 
     old_handlers: list[logging.Handler] = root.handlers[:]  
-    old_level: int                     = root.level
+    old_level: int = root.level
     per_game_handler: logging.Handler | None = None
 
+    env: Environment = EnvironmentFactory.create(args, game_idx)
+
     if args.save and not args.console_log:
-        per_game_handler = build_per_game_handler(game_idx, args, run_group, run_id)
+        per_game_handler = build_per_game_handler(env.game_id, args, run_group, run_id)
         old_handlers = root.handlers[:]
         old_level    = root.level
         root.handlers[:] = [per_game_handler]
@@ -414,6 +416,7 @@ def _run_game(
 
         game_results = run_single_game(
             args,
+            env,
             game_index=game_idx,
             recorder=recorder,
             agent_names=agent_names
@@ -431,11 +434,11 @@ def _run_game(
 
 def run_single_game(
     args: argparse.Namespace,
+    env: Environment,
     game_index: int,
     recorder: GameRecorder,
     agent_names: list[str],
 ) -> tuple[int, int, int, datetime.timedelta]:
-    env: Environment = EnvironmentFactory.create(args, game_index)
     agents = create_agents(args, env, recorder)
 
     game_id = recorder.start_game(
@@ -454,6 +457,7 @@ def run_single_game(
     turn = 0
     done = False
     termination_reason = "in_progress"
+    current_player_idx = 0
 
     logger.info("--- Starting Game %d (%s) ---", game_index, game_id)
 
@@ -468,7 +472,6 @@ def run_single_game(
 
         env_act = {}
         action = env.hanabi_env.num_actions - 1
-        current_player_idx = turn % env.hanabi_env.num_agents
         for c in env.controlling_agents:
             env_act[c] = int(agents[c].act(
                 obs_vector = obs[c],
@@ -481,12 +484,22 @@ def run_single_game(
             if env_act[c] != action:
                 action = env_act[c]
 
-        action_str = getattr(env, 'action_encoding', {}).get(action, f"ID:{action}")
+        action_str = getattr(env.hanabi_env, 'action_encoding', {}).get(action, f"ID:{action}")
         logger.info("Player %d (%s) chose action: %s (%d)",
                     current_player_idx, agent_names[current_player_idx], action_str, action)
 
         last_obs = obs
         obs, score, done, legal_moves = env.step(env_act)
+
+        turn_end_time = datetime.datetime.now(datetime.timezone.utc)
+        recorder.record_turn_timing(
+            game_id = game_id,
+            turn_number = turn,
+            player_index = current_player_idx,
+            agent_name = agent_names[current_player_idx],
+            start_time = turn_start_time,
+            end_time = turn_end_time,
+        )
 
         logger.debug(
             "Game %s Turn %d End: Score=%d, Done=%s",
@@ -495,6 +508,7 @@ def run_single_game(
         logger.info("\n" + "=" * 40 + "\n")
 
         turn += 1
+        current_player_idx = turn % env.hanabi_env.num_agents
 
     logger.info("Game %s loop finished. Termination reason: %s", game_id, termination_reason)
 

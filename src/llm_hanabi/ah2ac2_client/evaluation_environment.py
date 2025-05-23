@@ -6,8 +6,6 @@ from pprint import pprint
 import jax.numpy as jnp
 from websockets.sync.client import connect, ClientConnection
 
-logging.getLogger().setLevel(logging.INFO)
-
 
 class EnvironmentInfo(NamedTuple):
     num_players: int
