@@ -15,4 +15,4 @@ python src/llm_hanabi/game_runner/run_game.py \
   --start_idx 0 \
   --save 1 \
   --environment_type ah2ac2 \
-  --ah2ac2_test 1 0
+  --ah2ac2_test 1
