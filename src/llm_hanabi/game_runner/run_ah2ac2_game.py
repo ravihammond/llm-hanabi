@@ -238,7 +238,9 @@ def prepare_run(
     if args.run_group is None:
         first_slug = agent_slugs[0]
         all_same = all(slug == first_slug for slug in agent_slugs)
-        if all_same:
+        if args.environment_type == "ah2ac2":
+            group_core = f"{agent_slugs[0]}_vs_ah2ac2"
+        elif all_same:
             group_core = f"{first_slug}_sp"
         else:
             group_core = "_vs_".join(agent_slugs)
@@ -375,7 +377,7 @@ def run_parallel(args, base_rng, run_group, run_id, agent_names):
             )
             total_score  += score
             total_nonzero += nonzero_score
-            completed    += 1
+            completed += 1
 
     listener.stop()
     return completed, total_score, total_nonzero

@@ -42,7 +42,7 @@ class EvaluationEnvironment:
             open_timeout=60,
             ping_interval=10,
             ping_timeout=60,
-        )  # blocks until the handshake is done
+        )
 
         _ = self.connection.recv()  # discard handshake frame
         logging.info("Connection with the server established.")
