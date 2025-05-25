@@ -10,7 +10,7 @@ python src/llm_hanabi/game_runner/run_ah2ac2_game.py \
   --h_group 0 \
   --llm_stub 0 \
   --num_agents 2 \
-  --num_games 100 \
+  --num_games 2 \
   --workers 1 \
   --seed 0 \
   --start_idx 0 \
@@ -18,4 +18,4 @@ python src/llm_hanabi/game_runner/run_ah2ac2_game.py \
   --run_group testing \
   --console_log 0 \
   --environment_type ah2ac2 \
-  --ah2ac2_test 1
+  --ah2ac2_test 0

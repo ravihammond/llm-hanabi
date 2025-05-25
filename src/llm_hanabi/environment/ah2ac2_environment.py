@@ -29,7 +29,16 @@ class AH2AC2Environment(Environment):
         **kwargs
     ):
         super().__init__(**kwargs)
-        submission_key = os.getenv("AH2AC2_TEST_API_KEY", "None")
+        # submission_key = os.getenv("AH2AC2_TEST_API_KEY", "None")
+
+        # test submission key 1
+        # submission_key="9fe7f5024be689793c3782a85467793768061eb49cec4322bc7f9d9aaf1aecf8"
+
+        # test dev API key
+        # submission_key = "c5ff14decfe6495caff79fe7395839dc9dc6d1c8399911f0977b0242ac170003886a941dc2254e3b91e080c64b31a124"
+        
+        # Prod Deepseek 2p No conventions API Key
+        submission_key = "6ee4651891a64397b936f6213870a5caa3235cbc367f11f0b71b0242ac1800037ca7e9d7d8f743c58abe916fd75f1f22"
 
         env_space = EvaluationSpace(submission_key)
 
@@ -42,7 +51,6 @@ class AH2AC2Environment(Environment):
             self._ah2ac2_env: EvaluationEnvironment = cast(
                 EvaluationEnvironment, env_space.next_environment()
             )
-            env_space.next_environment()
 
         self._obs, self._legal_moves = self._ah2ac2_env.reset()
 
@@ -78,7 +86,9 @@ class EvaluationInfo(BaseModel):
 
 class EvaluationSpace:
     # Only annotation for this attribute:
-    DEFAULT_BASE_URL = "proxy.ah2ac2.com"
+    # DEFAULT_BASE_URL = "proxy.ah2ac2.com"
+    DEFAULT_BASE_URL = "prod-proxy.ah2ac2.com"
+    # DEFAULT_BASE_URL = "dev-proxy.ah2ac2.com"
     BASE_URL_ENV_VAR = "AH2AC2_EVALUATION_BASE_URL"
     evaluation_environment: Optional[EvaluationEnvironment] = None
 
