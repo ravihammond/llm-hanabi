@@ -38,7 +38,10 @@ class AH2AC2Environment(Environment):
         # submission_key = "c5ff14decfe6495caff79fe7395839dc9dc6d1c8399911f0977b0242ac170003886a941dc2254e3b91e080c64b31a124"
         
         # Prod Deepseek 2p No conventions API Key
-        submission_key = "6ee4651891a64397b936f6213870a5caa3235cbc367f11f0b71b0242ac1800037ca7e9d7d8f743c58abe916fd75f1f22"
+        # submission_key = "6ee4651891a64397b936f6213870a5caa3235cbc367f11f0b71b0242ac1800037ca7e9d7d8f743c58abe916fd75f1f22"
+        
+        # Prod Deepseek 2p with Hgroup conventions API Key
+        submission_key = "0b7fbcdf87484b2ab3cecba2123f2a1edb66681c367f11f0b71b0242ac180003ebc31f51cd6f4b25a76873db0c5de42d"
 
         env_space = EvaluationSpace(submission_key)
 
