@@ -15,8 +15,6 @@ python src/llm_hanabi/game_runner/run_game.py \
   --seed 0 \
   --start_idx 0 \
   --save 1 \
-  --run_id rerun-no-future-thoughts \
+  --run_group testing \
+  --run_id \
   --console_log 0
-
-# --run_group 3p_deepseek \
-# --model google/gemini-2.5-pro-preview \
