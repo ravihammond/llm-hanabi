@@ -28,7 +28,7 @@ class AH2AC2Environment(Environment):
         num_agents: int=2,
         **kwargs
     ):
-        super().__init__(**kwargs)
+        super().__init__(num_agents=num_agents, **kwargs)
         # submission_key = os.getenv("AH2AC2_TEST_API_KEY", "None")
 
         # test submission key 1
@@ -41,7 +41,13 @@ class AH2AC2Environment(Environment):
         # submission_key = "6ee4651891a64397b936f6213870a5caa3235cbc367f11f0b71b0242ac1800037ca7e9d7d8f743c58abe916fd75f1f22"
         
         # Prod Deepseek 2p with Hgroup conventions API Key
-        submission_key = "0b7fbcdf87484b2ab3cecba2123f2a1edb66681c367f11f0b71b0242ac180003ebc31f51cd6f4b25a76873db0c5de42d"
+        # submission_key = "0b7fbcdf87484b2ab3cecba2123f2a1edb66681c367f11f0b71b0242ac180003ebc31f51cd6f4b25a76873db0c5de42d"
+
+        # Prod Deepseek 3p No conventions API Key
+        # submission_key = "34bcae9928cd4d3aa41253a8a93cc965bf3eea60367f11f0b71b0242ac1800033301cfa7d91f4f9eba24f576d008cfb2"
+
+        # Prod Deepseek 3p with Hgroup conventions API Key
+        submission_key = "c8f9008936f84cbea09238aa234969e0ee8d8916367f11f0b71b0242ac180003b12f9d03bbb24552a32a2e320fdb487b"
 
         env_space = EvaluationSpace(submission_key)
 
