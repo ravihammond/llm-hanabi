@@ -5,25 +5,22 @@ Based on PureJaxRL Implementation of IPPO, with changes to give a centralised cr
 import jax
 import jax.numpy as jnp
 import flax.linen as nn
-from flax import struct
 import numpy as np
 import optax
 from flax.linen.initializers import constant, orthogonal
-from typing import Sequence, NamedTuple, Any, Tuple, Union, Dict
-import chex
+from typing import Sequence, NamedTuple, Any, Tuple, Union, Dict, cast
 import os
 from safetensors.flax import save_file
 from flax.traverse_util import flatten_dict
 
 from flax.training.train_state import TrainState
 import distrax
-import hydra
 from omegaconf import DictConfig, OmegaConf
+import argparse
 from functools import partial
 import jaxmarl
 from jaxmarl.wrappers.baselines import LogWrapper, JaxMARLWrapper
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv, State
-
 
 import wandb
 import functools
@@ -78,6 +75,7 @@ class ScannedRNN(nn.Module):
         """Applies the module."""
         rnn_state = carry
         ins, resets = x
+        print("ins.shape:", ins.shape)
         rnn_state = jnp.where(
             resets[:, np.newaxis],
             self.initialize_carry(ins.shape[0], ins.shape[1]),
@@ -199,13 +197,13 @@ def make_train(config):
         critic_network = CriticRNN(config=config)
         rng, _rng_actor, _rng_critic = jax.random.split(rng, 3)
         ac_init_x = (
-            jnp.zeros((1, config["NUM_ENVS"], env.observation_space(env.agents[0]).shape)),
+            jnp.zeros((1, config["NUM_ENVS"]) + env.observation_space(env.agents[0]).shape),
             jnp.zeros((1, config["NUM_ENVS"])),
             jnp.zeros((1, config["NUM_ENVS"], env.action_space(env.agents[0]).n)),
         )
+
         ac_init_hstate = ScannedRNN.initialize_carry(config["NUM_ENVS"], config["GRU_HIDDEN_DIM"])
         actor_network_params = actor_network.init(_rng_actor, ac_init_hstate, ac_init_x)
-        print('ac init x',ac_init_x)
         cr_init_x = (
             jnp.zeros((1, config["NUM_ENVS"], 658,)), # NOTE hardcoded
             jnp.zeros((1, config["NUM_ENVS"])),
@@ -520,8 +518,7 @@ def make_train(config):
                         **metric["loss"],
                     }
                 )
-                
-            
+
             metric["update_steps"] = update_steps
             jax.experimental.io_callback(callback, None, metric)
             update_steps = update_steps + 1
@@ -544,10 +541,13 @@ def make_train(config):
 
     return train
 
-@hydra.main(version_base=None, config_path="config", config_name="mappo_homogenous_rnn_hanabi")
-def main(config):
+def main():
+    parser = argparse.ArgumentParser(description="Run MAPPO on Hanabi")
+    parser.add_argument("--config", required=True, type=str, help="Path to the config file")
+    args = parser.parse_args()
 
-    config = OmegaConf.to_container(config)
+    config: Dict = cast(Dict, OmegaConf.to_container(OmegaConf.load(args.config)))
+
     run = wandb.init(
         entity=config["ENTITY"],
         project=config["PROJECT"],
@@ -562,7 +562,6 @@ def main(config):
         
     # save params
     if config['SAVE_PATH'] is not None:
-
         def save_params(params: Dict, filename: Union[str, os.PathLike]) -> None:
             flattened_dict = flatten_dict(params, sep=',')
             save_file(flattened_dict, filename)

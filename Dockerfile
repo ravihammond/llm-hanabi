@@ -1,5 +1,5 @@
 # ====================================
-# Base layer – shared by every later stage
+# base layer – shared by every later stage
 FROM nvcr.io/nvidia/jax:24.10-py3 AS base
 ARG UID
 ARG MYUSER
@@ -11,28 +11,28 @@ RUN pip install --no-cache-dir poetry
 
 WORKDIR /home/${MYUSER}/
 
-ENV PATH="/home/${MYUSER}/.local/bin:${PATH}"
+ENV path="/home/${MYUSER}/.local/bin:${path}"
 
 
 # ====================================
-# Generates poetry.lock if needed
+# generates poetry.lock if needed
 FROM base AS lock
 COPY --chown=root . .
 
-# Refresh / validate lock file
+# refresh / validate lock file
 ENV POETRY_VIRTUALENVS_CREATE=false
 RUN poetry check --lock || poetry lock --no-interaction
 
 
 # ====================================
-# Exports the poetry.lock back to the host
+# exports the poetry.lock back to the host
 FROM scratch AS export-lock
 ARG MYUSER
 COPY --from=lock /home/${MYUSER}/poetry.lock /poetry.lock
 
 
 # ====================================
-# Runtime image used for project
+# runtime image used for project
 FROM base AS runtime
 USER root
 
@@ -46,12 +46,13 @@ WORKDIR /home/${MYUSER}
 COPY --chown=root pyproject.toml poetry.lock* ./
 COPY --chown=root . .
 
-# install Poetry and project dependencies
+# install poetry and project dependencies
+# USER ${MYUSER}
 ENV POETRY_VIRTUALENVS_CREATE=false
 RUN poetry install --no-ansi --no-interaction \
   && rm -rf /root/.cache/pypoetry
 
-# JAX/TF memory-management tweaks
+# jax/tf memory-management tweaks
 ENV XLA_PYTHON_CLIENT_PREALLOCATE=false \
     XLA_PYTHON_CLIENT_MEM_FRACTION=0.25 \
     TF_FORCE_GPU_ALLOW_GROWTH=true
