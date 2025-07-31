@@ -827,6 +827,18 @@ numpy = [
 wrapt = ">=1.11.2"
 
 [[package]]
+name = "dotmap"
+version = "1.3.30"
+description = "ordered, dynamically-expandable dot-access dictionary"
+optional = false
+python-versions = "*"
+groups = ["main"]
+files = [
+    {file = "dotmap-1.3.30-py3-none-any.whl", hash = "sha256:bd9fa15286ea2ad899a4d1dc2445ed85a1ae884a42effb87c89a6ecce71243c6"},
+    {file = "dotmap-1.3.30.tar.gz", hash = "sha256:5821a7933f075fb47563417c0e92e0b7c031158b4c9a6a7e56163479b658b368"},
+]
+
+[[package]]
 name = "easydict"
 version = "1.13"
 description = "Access dict values as attributes (works recursively)."
@@ -875,6 +887,28 @@ etree-dm = ["dm-tree", "etils[etree]"]
 etree-jax = ["etils[etree]", "jax[cpu]"]
 etree-tf = ["etils[etree]", "tensorflow"]
 lazy-imports = ["etils[ecolab]"]
+
+[[package]]
+name = "evosax"
+version = "0.1.6"
+description = "JAX-Based Evolution Strategies"
+optional = false
+python-versions = ">=3.7"
+groups = ["main"]
+files = [
+    {file = "evosax-0.1.6-py3-none-any.whl", hash = "sha256:195145d68c67f5f1de9c580b6f248f624ac9d089de628e67665f7b3616d638e4"},
+    {file = "evosax-0.1.6.tar.gz", hash = "sha256:bc3dd032191f2f878b08127e0c88d270d08fc95e80b379509b14dc265f29484b"},
+]
+
+[package.dependencies]
+chex = "*"
+dotmap = "*"
+flax = "*"
+jax = "*"
+jaxlib = ">=0.1.37"
+matplotlib = "*"
+numpy = "*"
+pyyaml = "*"
 
 [[package]]
 name = "exceptiongroup"
@@ -5439,4 +5473,4 @@ type = ["pytest-mypy"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10"
-content-hash = "24c3351f8916c98d4441291bb642cfc3af6b0d17dd04a386aee49f710af6b5cc"
+content-hash = "8708cc846b38018b5cdba08484838d0b1e876b7cbc70ac6ca16132e3fa285791"
