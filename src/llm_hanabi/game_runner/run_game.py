@@ -183,10 +183,17 @@ def main():
         avg = total_score / completed if completed else 0.0
         avg_nz = total_nonzero / completed if completed else 0.0
 
+        md = run_recorder.run_metadata
+        total_duration = md.run_duration or datetime.timedelta(0)
+        avg_duration = md.average_game_duration or datetime.timedelta(0)
+        total_cost = float(md.total_cost_usd or 0.0)
+        avg_game_cost = float(md.average_game_cost_usd or 0.0)
+        output_dir_str = run_recorder.run_dir if args.save else "(not saved)"
+
         logger.info(
             "\n%s\nSimulation %s/%s finished\nGames: %d/%d\nAvg score: %.2f\n"
-                "Avg non‑zero: %.2f\nTotal Duration: %s\nAvg Game Duration: %s\n"
-                "Total Cost: $%.4f\nAvg Game Cost: $%.4f\nOutput Dir: %s\n%s",
+            "Avg non-zero: %.2f\nTotal Duration: %s\nAvg Game Duration: %s\n"
+            "Total Cost: $%.4f\nAvg Game Cost: $%.4f\nOutput Dir: %s\n%s",
             "=" * 60,
             run_group,
             run_id,
@@ -194,13 +201,14 @@ def main():
             args.num_games,
             avg,
             avg_nz,
-            run_recorder.run_metadata.run_duration,
-            run_recorder.run_metadata.average_game_duration,
-            run_recorder.run_metadata.total_cost_usd,
-            run_recorder.run_metadata.average_game_cost_usd,
-            run_recorder.run_dir if args.save else "(not saved)",
+            total_duration,
+            avg_duration,
+            total_cost,
+            avg_game_cost,
+            output_dir_str,
             "=" * 60,
         )
+
 
 def prepare_run(
     args: argparse.Namespace,

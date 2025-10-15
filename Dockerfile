@@ -60,3 +60,4 @@ ENV XLA_PYTHON_CLIENT_PREALLOCATE=false \
 RUN git config --global --add safe.directory /home/${MYUSER}
 
 USER ${MYUSER}
+

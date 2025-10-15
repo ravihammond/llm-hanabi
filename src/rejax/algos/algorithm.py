@@ -5,6 +5,7 @@ from typing import Any, Callable
 from pprint import pprint
 from gymnax.environments.spaces import Discrete
 from jaxmarl.environments import MultiAgentEnv
+from jaxmarl.environments import spaces as JMSpaces
 import numpy as np
 import inspect
 
@@ -79,6 +80,7 @@ class Algorithm(struct.PyTreeNode):
     def init_base_state(self, rng: chex.PRNGKey):
         return {"rng": rng}
 
+    
     @classmethod
     def create_env(cls, config):
         env_name = config.pop("env")
@@ -91,6 +93,11 @@ class Algorithm(struct.PyTreeNode):
         first = env.agents[0]
         obs_space_dict = env.observation_space(first)
         action_space_dict = env.action_space(first)
+
+        print("\n[create_env() algorithm.py] env_name =", env_name)
+        print("[create_env() algorithm.py] agents =", env.agents)
+        print("[create_env() algorithm.py] obs_space (first agent):", _describe_space(obs_space_dict))
+        print("[create_env() algorithm.py] action_space (first agent):", _describe_space(action_space_dict))
 
         return env, env_params, obs_space_dict, action_space_dict
 
@@ -112,3 +119,23 @@ class Algorithm(struct.PyTreeNode):
     @property
     def config(self):
         return asdict(self)
+
+def _describe_space(space):
+    if isinstance(space, JMSpaces.Box):
+        # shape can be a scalar (e.g., 663) or a tuple
+        raw_shape = space.shape
+        shape = (int(raw_shape),) if np.isscalar(raw_shape) else tuple(raw_shape)
+
+        low  = np.asarray(space.low)
+        high = np.asarray(space.high)
+        low_min  = float(low.min())  # summarize; bounds arrays can be large
+        high_max = float(high.max())
+
+        return (f"Box(shape={shape}, dtype={space.dtype}, "
+                f"low.min={low_min:.3g}, high.max={high_max:.3g})")
+
+    if isinstance(space, JMSpaces.Discrete):
+        return f"Discrete(n={int(space.n)}, dtype={space.dtype})"
+
+    return f"{type(space).__name__}"
+

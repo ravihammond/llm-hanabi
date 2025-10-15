@@ -84,6 +84,32 @@ def setup_environment(args, rng: PRNGKey):
     return env, env_params
 
 
+# def create_agents(
+#     args: argparse.Namespace,
+#     env: HanabiEnv,
+#     recorder: GameRecorder,
+# ) -> List[Agent]:
+#     """Instantiate Agent objects for each player."""
+#     agents: List[Agent] = []
+#     for i in range(len(env.agents)):
+#         llm_parms: Dict[str, Any] = {
+#             "model": args.model[i],
+#             "recorder": recorder,
+#             "llm_mode": args.llm_mode[i],
+#             "stub": int(args.llm_stub[i]),
+#             "max_retries": args.max_retries,
+#         }
+#         agent: Agent = AgentFactory.create(
+#             agent_type = args.agent[i],
+#             env = env,
+#             player_idx = i,
+#             agent_name = f"Agent_{i}_{args.agent[i]}",
+#             h_group = int(args.h_group[i]),
+#             llm_params = llm_parms,
+#         )
+#         agents.append(agent)
+#     return agents
+
 def create_agents(
     args: argparse.Namespace,
     env: HanabiEnv,
@@ -92,20 +118,14 @@ def create_agents(
     """Instantiate Agent objects for each player."""
     agents: List[Agent] = []
     for i in range(len(env.agents)):
-        llm_parms: Dict[str, Any] = {
-            "model": args.model[i],
-            "recorder": recorder,
-            "llm_mode": args.llm_mode[i],
-            "stub": int(args.llm_stub[i]),
-            "max_retries": args.max_retries,
-        }
         agent: Agent = AgentFactory.create(
-            agent_type = args.agent[i],
-            env = env,
-            player_idx = i,
-            agent_name = f"Agent_{i}_{args.agent[i]}",
-            h_group = int(args.h_group[i]),
-            llm_params = llm_parms,
+            args=args,
+            agent_type=args.agent[i],
+            env=env,
+            recorder=recorder,
+            player_idx=i,
+            agent_name=f"Agent_{i}_{args.agent[i]}",
+            h_group=int(args.h_group[i]),
         )
         agents.append(agent)
     return agents
@@ -219,7 +239,6 @@ def run_single_game(
                 agent_action = agent.act(
                     obs_vector = agent_obs,
                     last_obs_vector = agent_last_obs,
-                    curr_player = current_player_idx,
                     turn = turn,
                     score = int(state.score),
                     legal_moves = agent_legal_moves,
