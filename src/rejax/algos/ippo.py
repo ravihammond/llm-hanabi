@@ -6,6 +6,7 @@ import optax
 from flax import linen as nn
 from flax import struct
 from flax.training.train_state import TrainState
+from flax.traverse_util import flatten_dict
 from jax import numpy as jnp
 from pprint import pprint
 
@@ -48,17 +49,20 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         num_agents = len(agents)
 
         def act(obs_dict, rng):
-            obs_batched = jnp.stack([obs_dict[a] for a in agents], axis=1)
+            # obs_batched = jnp.stack([obs_dict[a] for a in agents], axis=1)
+            obs_list = [obs_dict[a] for a in agents]  # each (D,) for 1 env, or (E, D) for E envs
+            first = obs_list[0]
+            obs_batched = jnp.stack(obs_list, axis=0)
 
             if self.normalize_observations:
                 obs_batched = self.normalize_obs(train_state.obs_rms_state, obs_batched)
 
-            per_agent_rank = obs_dict[agents[0]].ndim
-            if obs_batched.ndim == per_agent_rank + 1:
-                obs_flat = obs_batched[0]
+            if first.ndim == 1:
+                obs_flat = obs_batched
                 total_samples = num_agents
                 num_envs = 1
             else:
+                obs_batched = jnp.swapaxes(obs_batched, 0, 1)
                 num_envs = obs_batched.shape[0]
                 obs_flat = obs_batched.reshape((num_envs * num_agents, *obs_batched.shape[2:]))
                 total_samples = num_envs * num_agents
@@ -70,13 +74,11 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
                 ).squeeze(0)
             )(obs_flat, rngs)
 
-            actions = (
-                actions_flat
-                if num_envs == 1 
-                else actions_flat.reshape((num_envs, num_agents))
-            )
-
-            return {a: actions[:, i] for i, a in enumerate(agents)}
+            if num_envs == 1:
+                return {a: actions_flat[i] for i, a in enumerate(agents)}
+            else:
+                actions = actions_flat.reshape((num_envs, num_agents))
+                return {a: actions[:, i] for i, a in enumerate(agents)}
 
         return act
 
@@ -90,6 +92,7 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
 
         action_space = env.action_space(env.agents[0])
         if cls.discrete:
+            print("[create_agent()] action space:", action_space.n)
             actor = DiscretePolicy(action_space.n, **agent_kwargs)
         else:
             actor = GaussianPolicy(
@@ -111,7 +114,17 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         obs_ph  = jnp.empty((1, *shape))
         assert obs_ph.shape[1:] == shape
 
-        actor_params  = self.actor.init(rng_actor,  obs_ph, rng_actor)
+        actor_params = self.actor.init(rng_actor,  obs_ph, rng_actor)
+        print("[initialize_network_params()] obs_ph:", obs_ph.shape)
+
+        # 1) Print the whole param-tree of shapes (safe normal Python print).
+        shape_tree = jax.tree.map(lambda x: getattr(x, "shape", None), actor_params)
+        print("\n[initialize_network_params() ippo.py] Actor param shapes:\n", shape_tree)
+
+        # 2) Or just the very first Dense in the features MLP:
+        kshape = actor_params["params"]["features"]["Dense_0"]["kernel"].shape
+        print("[initialize_network_params() ippo.py] features/Dense_0/kernel shape at INIT =", kshape)
+
         critic_params = self.critic.init(rng_critic, obs_ph)
 
         tx = optax.chain(
@@ -145,7 +158,8 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
 
 
         # Mask out terminals exactly as before
-        last_val = jnp.where(train_state.last_done, 0, last_val)
+        # last_val = jnp.where(train_state.last_done, 0, last_val)
+        last_val = jnp.where(train_state.last_done[:, None], 0, last_val)
         advantages, targets = self.calculate_gae(trajectories, last_val)
 
         def update_epoch(train_state, unused):
@@ -219,8 +233,10 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
                 train_state = train_state.replace(rew_rms_state=rew_rms)
 
             # broadcast to (A, N) so GAE/loss code is unchanged
-            reward = jnp.broadcast_to(reward_all, (self.num_envs, num_agents))
-            done = jnp.broadcast_to(done_all, (self.num_envs, num_agents))
+            # reward = jnp.broadcast_to(reward_all, (self.num_envs, num_agents))
+            # done = jnp.broadcast_to(done_all, (self.num_envs, num_agents))
+            reward = jnp.broadcast_to(reward_all[:, None], (self.num_envs, num_agents))
+            done   = jnp.broadcast_to(done_all[:, None],   (self.num_envs, num_agents))
 
             transition = Trajectory(obs_batched, act, log_p, reward, value, done)
 
@@ -259,10 +275,18 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
 
     def update_actor(self, train_state, batch):
         def actor_loss_fn(params):
+            print("============================")
+            print("obs:", batch.trajectories.obs.shape)
+            print("action:", batch.trajectories.action.shape)
+            # obs.shape: (B, A, O) -> (B * A, O)
+            batched_obs = batch.trajectories.obs.reshape((-1, *batch.trajectories.obs.shape[2:]))
+            batched_action = batch.trajectories.action.reshape((-1, *batch.trajectories.action.shape[2:]))
+            print("batched_obs:", batched_obs)
+            print("batched_action:", batched_action)
             log_prob, entropy = self.actor.apply(
                 params,
-                batch.trajectories.obs,
-                batch.trajectories.action,
+                batched_obs,
+                batched_action,
                 method="log_prob_entropy",
             )
             entropy = entropy.mean()

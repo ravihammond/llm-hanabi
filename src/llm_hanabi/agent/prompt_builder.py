@@ -1,25 +1,25 @@
 import numpy as np
 from textwrap import dedent
-import inflect
 from pprint import pprint
 
 from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
 from .mappings import COLORS
 
+from llm_hanabi.utils.utils import num_to_words
+
+
 class PromptBuilder:
     def __init__(self, env: HanabiEnv, player_idx: int):
         self._env = env
         self._player_idx = player_idx
-        inflect_engine = inflect.engine()
-        self._num_to_words = inflect_engine.number_to_words
 
         self._perfect_score = env.num_colors * env.num_ranks
         self._s_str = "s" if env.num_agents > 2 else ""
 
     def system_prompt(self, use_conventions: bool) -> str:
         system_message = dedent(
-            f"You are playing the card game Hanabi, the {self._num_to_words(self._env.num_agents)} player variant. "
+            f"You are playing the card game Hanabi, the {num_to_words(self._env.num_agents)} player variant. "
             f"Every turn I will give you the state of the game, the action{self._s_str} that your teammate{self._s_str} just took, your teammates hand{self._s_str}, and your hand. "
             "You will then need to choose an action to take based on the state of the game."
         )
@@ -32,15 +32,15 @@ class PromptBuilder:
         return system_message
 
     def _hanabi_rules(self) -> str:
-        num_colors_str = self._num_to_words(self._env.num_colors)
+        num_colors_str = num_to_words(self._env.num_colors)
         all_colors_list = [f"{COLORS[i]}" for i in range(self._env.num_colors)]
         all_colors_str = f"({', '.join(all_colors_list)})"
-        max_life_tokens_str = self._num_to_words(self._env.max_life_tokens)
+        max_life_tokens_str = num_to_words(self._env.max_life_tokens)
 
         num_ranks_sentences = []
         for rank_id in range(self._env.num_ranks):
             card_count = self._env.num_cards_of_rank[rank_id]
-            rank_count_str = self._num_to_words(card_count)
+            rank_count_str = num_to_words(card_count)
             copy_str = f"and only one copy" 
             if card_count > 1:
                 copy_str = f"{rank_count_str} copies" 
@@ -391,3 +391,5 @@ class PromptBuilder:
             "When only one life remains, be extremely cautious about playing cards.\n"
         )
         return prompt
+
+

@@ -3,6 +3,14 @@ import sys
 from types import FrameType
 from typing import Any, Callable, List, Tuple
 
+_NUM_WORDS = {
+    0: "zero", 1: "one", 2: "two", 3: "three", 4: "four",
+    5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine",
+    10: "ten", 11: "eleven", 12: "twelve", 13: "thirteen",
+    14: "fourteen", 15: "fifteen", 16: "sixteen", 17: "seventeen",
+    18: "eighteen", 19: "nineteen", 20: "twenty",
+}
+
 
 class bcolors:
     HEADER = "\033[95m"
@@ -75,3 +83,12 @@ def capture_stack(func: Callable, /, *args: Any, **kwargs: Any, ) -> Any:
 
     print("\n".join(call_log))       # chronological, one call per line
     return result
+
+
+def num_to_words(n: int) -> str:
+    try:
+        n = int(n)
+    except Exception:
+        return str(n)
+    return _NUM_WORDS.get(n, str(n))
+

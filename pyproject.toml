@@ -1,13 +1,16 @@
-[project]
+[tool.poetry]
 name = "llm-hanabi"
 version = "0.1.0"
 description = "Hanabi Coordination with LLMs."
-license = { file = "LICENSE" }
-authors = [{ name = "Ravi Hammond", email = "ravihammond@gmail.com" }]
-urls = { repository = "https://github.com/ravihammond/llm-hanabi" }
-requires-python = ">=3.10"
+license = "LICENSE"
+authors = ["Ravi Hammond <ravihammond@gmail.com>"]
 readme = "README.md"
 keywords = ["hanabi", "jaxmarl", "llm"]
+
+packages = [
+  { include = "llm_hanabi", from = "src" },
+  { include = "rejax", from = "src" },
+]
 
 [tool.poetry.dependencies]
 python = ">=3.10"
@@ -19,10 +22,10 @@ numpy = "~1.26.4"
 scipy = "~1.12.0"
 python-dotenv = "~1.1.0"
 easydict = "~1.13"
-litellm = "~1.70.0"
+openai = "~1.99.9"
+litellm = "~1.63.8"
 rapidfuzz = "~3.13.0"
 colorlog = "~6.9.0"
-inflect = "~7.5.0"
 compact-json = "*"
 websockets = "*"
 attrs = ">=23.2"
@@ -45,3 +48,7 @@ black = "^25.1.0"
 flake8 = "^7.2.0"
 isort = "^6.0.1"
 pre-commit = "^4.2.0"
+
+[build-system]
+requires = ["poetry-core>=1.8.0"]
+build-backend = "poetry.core.masonry.api"

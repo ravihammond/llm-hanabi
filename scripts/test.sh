@@ -6,15 +6,14 @@ export JAX_PLATFORMS=cpu
 
 python src/llm_hanabi/game_runner/run_game.py \
   --agent llm \
-  --model deepseek/deepseek-r1 \
+  --model deepseek/deepseek-r1-distill-qwen-7b \
+  --llm_stub 1 \
   --h_group 0 \
-  --llm_stub 0 \
-  --num_agents 3 \
-  --num_games 10 \
-  --workers 10 \
+  --num_agents 2 \
+  --num_games 1 \
+  --workers 1 \
   --seed 0 \
   --start_idx 0 \
-  --save 1 \
-  --run_group testing \
-  --run_id \
-  --console_log 0
+  --run_group test \
+  --run_id test \
+  --save 0

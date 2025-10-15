@@ -14,6 +14,7 @@ class MLP(nn.Module):
 
     @nn.compact
     def __call__(self, x):
+        print("mlp forward: ", x.shape)
         x = x.reshape((x.shape[0], -1))
         for size in self.hidden_layer_sizes:
             x = nn.Dense(size)(x)
