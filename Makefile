@@ -15,9 +15,11 @@ BASE_FLAGS = -it --rm -v ${PWD}:/home/$(MYUSER) --shm-size 20G
 	RUN_FLAGS = $(GPUS) $(BASE_FLAGS)
 	DOCKER_IMAGE_NAME = llm-hanabi
 	IMAGE = $(DOCKER_IMAGE_NAME):latest
-	DOCKER_RUN = docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
+	DOCKER_RUN = docker run $(RUN_FLAGS)
 	USE_CUDA = $(if $(GPUS),true,false)
 	ID = $(shell id -u)
+
+	# DOCKER_RUN = docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
 
 .PHONY: lock build run test workflow-test clean
 

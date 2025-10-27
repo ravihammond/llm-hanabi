@@ -6,9 +6,7 @@ import optax
 from flax import linen as nn
 from flax import struct
 from flax.training.train_state import TrainState
-from flax.traverse_util import flatten_dict
 from jax import numpy as jnp
-from pprint import pprint
 
 from rejax.algos.algorithm import Algorithm, register_init
 from rejax.algos.mixins import (
@@ -17,6 +15,7 @@ from rejax.algos.mixins import (
     OnPolicyMixin,
 )
 from rejax.networks import DiscretePolicy, GaussianPolicy, VNetwork
+from rejax.logging.wandb_log import wb_log
 
 class Trajectory(struct.PyTreeNode):
     obs: chex.Array
@@ -25,6 +24,11 @@ class Trajectory(struct.PyTreeNode):
     reward: chex.Array
     value: chex.Array
     done: chex.Array
+
+
+class LogStep(struct.PyTreeNode):
+    ep_return: chex.Array
+    ep_length: chex.Array
 
 
 class AdvantageMinibatch(struct.PyTreeNode):
@@ -48,7 +52,7 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         agents = self.env.agents          # ordered names
         num_agents = len(agents)
 
-        def act(obs_dict, rng):
+        def act(obs_dict, rng, avail=None):
             # obs_batched = jnp.stack([obs_dict[a] for a in agents], axis=1)
             obs_list = [obs_dict[a] for a in agents]  # each (D,) for 1 env, or (E, D) for E envs
             first = obs_list[0]
@@ -91,13 +95,14 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         agent_kwargs["hidden_layer_sizes"] = tuple(hidden_layer_sizes)
 
         action_space = env.action_space(env.agents[0])
-        if cls.discrete:
-            print("[create_agent()] action space:", action_space.n)
+        discrete = isinstance(action_space, jaxmarl.environments.spaces.Discrete)
+
+        if discrete:
             actor = DiscretePolicy(action_space.n, **agent_kwargs)
         else:
             actor = GaussianPolicy(
                 np.prod(action_space.shape),
-                (action_space.low, action_space.high), 
+                (action_space.low, action_space.high),
                 **agent_kwargs
             )
 
@@ -115,15 +120,6 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         assert obs_ph.shape[1:] == shape
 
         actor_params = self.actor.init(rng_actor,  obs_ph, rng_actor)
-        print("[initialize_network_params()] obs_ph:", obs_ph.shape)
-
-        # 1) Print the whole param-tree of shapes (safe normal Python print).
-        shape_tree = jax.tree.map(lambda x: getattr(x, "shape", None), actor_params)
-        print("\n[initialize_network_params() ippo.py] Actor param shapes:\n", shape_tree)
-
-        # 2) Or just the very first Dense in the features MLP:
-        kshape = actor_params["params"]["features"]["Dense_0"]["kernel"].shape
-        print("[initialize_network_params() ippo.py] features/Dense_0/kernel shape at INIT =", kshape)
 
         critic_params = self.critic.init(rng_critic, obs_ph)
 
@@ -137,7 +133,7 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         return {"actor_train_state": actor_train_state, "critic_train_state": critic_train_state}
 
     def train_iteration(self, train_state):
-        train_state, trajectories = self.collect_trajectories(train_state)
+        train_state, trajectories, log_steps = self.collect_trajectories(train_state)
 
         agents = self.env.agents
         num_agents  = len(agents)
@@ -175,11 +171,25 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
             return train_state, None
 
         train_state, _ = jax.lax.scan(update_epoch, train_state, None, self.num_epochs)
+
+        ended = log_steps.ep_length > 0
+        total_return = jnp.sum(jnp.where(ended, log_steps.ep_return, 0.0))
+        num_ended = jnp.sum(ended)
+        mean_return = jnp.where(num_ended > 0, total_return / num_ended, 0.0)
+
+        wb_log(
+            {
+                "returns":  mean_return,                 # baseline key used in JaxMARL examples
+                "env_step": train_state.global_step,     # x-axis
+            },
+            train_state.global_step,
+        )
+
         return train_state
 
     def collect_trajectories(self, train_state):
         num_agents = len(self.env.agents)
-        agents     = self.env.agents
+        agents = self.env.agents
 
         def env_step(train_state, _):
             # PRNG split
@@ -188,27 +198,40 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
             rng_steps = jax.random.split(rng_steps, self.num_envs)
             train_state = train_state.replace(rng=rng)
 
+            # (E, A, D)
             obs_batched = jnp.stack([train_state.last_obs[a] for a in agents], axis=1)
 
+            # (E*A, D)
             obs_flat = (
                 obs_batched.transpose(1, 0, *range(2, obs_batched.ndim))
                 .reshape((self.num_envs * num_agents, *obs_batched.shape[2:]))
             )
 
-            act_flat, logp_flat = self.actor.apply(
-                train_state.actor_train_state.params, obs_flat, rng_a, method="action_log_prob"
+            # Legal-action mask 
+            legal_dict = jax.vmap(self.env.get_legal_moves)(train_state.env_state.env_state)
+            avail_batched = jnp.stack([legal_dict[a] for a in agents], axis=1)
+            avail_flat = (
+                avail_batched.transpose(1, 0, 2)
+                .reshape((self.num_envs * num_agents, avail_batched.shape[-1]))
             )
 
+            # Actor & critic forwards
+            act_flat, logp_flat = self.actor.apply(
+                train_state.actor_train_state.params,
+                obs_flat,
+                rng_a,
+                avail_actions=avail_flat,
+                method="action_log_prob",
+            )
+
+            # Unflatten back to (E, A, ...)
             act = act_flat.reshape((self.num_envs, num_agents, *act_flat.shape[1:]))
             log_p  = logp_flat.reshape((self.num_envs, num_agents))
-
             env_action = {a: act[:, i] for i, a in enumerate(agents)}
-
-            # critic forward (local obs)
             value_flat = self.critic.apply(train_state.critic_train_state.params, obs_flat)
             value  = value_flat.reshape((self.num_envs, num_agents))
 
-            # clip (only needed for continuous)
+            # Clip for continuous
             if self.discrete:
                 clipped_act = env_action
             else:
@@ -216,13 +239,13 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
                 clipped_act = {k: jnp.clip(v, low, high) for k, v in env_action.items()}
 
             # env step (vectorised over envs)
-            nxt_obs, env_state, reward_dict, done_dict, _ = self.vmap_step(
+            nxt_obs, env_state, reward_dict, done_dict, info = self.vmap_step(
                 rng_steps, train_state.env_state, clipped_act
             )
             reward_all = reward_dict["__all__"]
             done_all = done_dict["__all__"]
 
-            # normalisation wrappers
+            # Normalisation
             if self.normalize_observations:
                 obs_rms, nxt_obs = self.update_and_normalize_obs(train_state.obs_rms_state, nxt_obs)
                 train_state = train_state.replace(obs_rms_state=obs_rms)
@@ -232,13 +255,17 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
                 )
                 train_state = train_state.replace(rew_rms_state=rew_rms)
 
-            # broadcast to (A, N) so GAE/loss code is unchanged
-            # reward = jnp.broadcast_to(reward_all, (self.num_envs, num_agents))
-            # done = jnp.broadcast_to(done_all, (self.num_envs, num_agents))
+            # Broadcast reward/done to (E, A)
             reward = jnp.broadcast_to(reward_all[:, None], (self.num_envs, num_agents))
-            done   = jnp.broadcast_to(done_all[:, None],   (self.num_envs, num_agents))
+            done = jnp.broadcast_to(done_all[:, None], (self.num_envs, num_agents))
 
+            # === Build learning transition ===
             transition = Trajectory(obs_batched, act, log_p, reward, value, done)
+
+            log_step = LogStep(
+                ep_return = info["returned_episode_returns"],
+                ep_length = info["returned_episode_lengths"],
+            )
 
             # advance runner state
             train_state = train_state.replace(
@@ -247,10 +274,15 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
                 last_done = done_all,
                 global_step = train_state.global_step + self.num_envs,
             )
-            return train_state, transition
 
-        train_state, trajectories = jax.lax.scan(env_step, train_state, None, self.num_steps)
-        return train_state, trajectories
+            return train_state, (transition, log_step)
+
+        train_state, (trajectories, log_steps) = jax.lax.scan(
+            env_step, train_state, None, self.num_steps
+        )
+
+        return train_state, trajectories, log_steps
+
 
     def calculate_gae(self, trajectories, last_val):
         def get_advantages(advantage_and_next_value, transition):
@@ -274,56 +306,77 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         return advantages, advantages + trajectories.value
 
     def update_actor(self, train_state, batch):
+        B, A = batch.trajectories.log_prob.shape  # minibatch size, num_agents
+
+        # Flatten obs/actions over agent axis (and keep feature axes)
+        obs_flat = batch.trajectories.obs.reshape(
+            (B * A, *batch.trajectories.obs.shape[2:])
+        )
+        act_flat = batch.trajectories.action.reshape(
+            (B * A, *batch.trajectories.action.shape[2:])
+        )
+
+        # Also flatten the stored terms so shapes match (BA,)
+        old_logp = batch.trajectories.log_prob.reshape(B * A)
+        adv = batch.advantages.reshape(B * A)
+
+        avail_flat = jnp.ones((B * A, self.action_dim), dtype=obs_flat.dtype)
+
         def actor_loss_fn(params):
-            print("============================")
-            print("obs:", batch.trajectories.obs.shape)
-            print("action:", batch.trajectories.action.shape)
-            # obs.shape: (B, A, O) -> (B * A, O)
-            batched_obs = batch.trajectories.obs.reshape((-1, *batch.trajectories.obs.shape[2:]))
-            batched_action = batch.trajectories.action.reshape((-1, *batch.trajectories.action.shape[2:]))
-            print("batched_obs:", batched_obs)
-            print("batched_action:", batched_action)
-            log_prob, entropy = self.actor.apply(
-                params,
-                batched_obs,
-                batched_action,
-                method="log_prob_entropy",
-            )
-            entropy = entropy.mean()
+            logp_new, entropy = self.actor.apply(
+                params, obs_flat, act_flat, avail_actions=avail_flat,
+                method="log_prob_entropy"
+            )  # (BA,), (BA,)
 
-            # Calculate actor loss
-            ratio = jnp.exp(log_prob - batch.trajectories.log_prob)
-            advantages = (batch.advantages - batch.advantages.mean()) / (
-                batch.advantages.std() + 1e-8
-            )
-            clipped_ratio = jnp.clip(ratio, 1 - self.clip_eps, 1 + self.clip_eps)
-            pi_loss1 = ratio * advantages
-            pi_loss2 = clipped_ratio * advantages
-            pi_loss = -jnp.minimum(pi_loss1, pi_loss2).mean()
-            return pi_loss - self.ent_coef * entropy
+            # Normalise advantages
+            adv_norm = (adv - adv.mean()) / (adv.std() + 1e-8)
 
-        grads = jax.grad(actor_loss_fn)(train_state.actor_train_state.params)
-        return train_state.replace(
+            ratio = jnp.exp(logp_new - old_logp)   # (BA,)
+            clipped = jnp.clip(ratio, 1 - self.clip_eps, 1 + self.clip_eps)
+
+            pi_loss = -jnp.minimum(ratio * adv_norm, clipped * adv_norm).mean()
+            # full actor loss (include entropy bonus)
+            return pi_loss - self.ent_coef * entropy.mean()
+
+        loss, grads = jax.value_and_grad(actor_loss_fn)(train_state.actor_train_state.params)
+        train_state = train_state.replace(
             actor_train_state=train_state.actor_train_state.apply_gradients(grads=grads)
         )
+        return train_state, loss
 
     def update_critic(self, train_state, batch):
-        def critic_loss_fn(params):
-            value = self.critic.apply(params, batch.trajectories.obs)
-            value_pred_clipped = batch.trajectories.value + (
-                value - batch.trajectories.value
-            ).clip(-self.clip_eps, self.clip_eps)
-            value_losses = jnp.square(value - batch.targets)
-            value_losses_clipped = jnp.square(value_pred_clipped - batch.targets)
-            value_loss = 0.5 * jnp.maximum(value_losses, value_losses_clipped).mean()
-            return self.vf_coef * value_loss
+        B, A = batch.targets.shape
+        obs_flat      = batch.trajectories.obs.reshape((B * A, *batch.trajectories.obs.shape[2:]))
+        targets_flat  = batch.targets.reshape(B * A)
+        values_old_fl = batch.trajectories.value.reshape(B * A)
 
-        grads = jax.grad(critic_loss_fn)(train_state.critic_train_state.params)
-        return train_state.replace(
+        def critic_loss_fn(params):
+            value = self.critic.apply(params, obs_flat)  # (BA,)
+            value_pred_clipped = values_old_fl + (value - values_old_fl).clip(-self.clip_eps, self.clip_eps)
+            v_loss = 0.5 * jnp.maximum(
+                jnp.square(value - targets_flat),
+                jnp.square(value_pred_clipped - targets_flat)
+            ).mean()
+            return self.vf_coef * v_loss
+
+        loss, grads = jax.value_and_grad(critic_loss_fn)(train_state.critic_train_state.params)
+        train_state = train_state.replace(
             critic_train_state=train_state.critic_train_state.apply_gradients(grads=grads)
         )
+        return train_state, loss#
 
     def update(self, train_state, batch):
-        train_state = self.update_actor(train_state, batch)
-        train_state = self.update_critic(train_state, batch)
+        train_state, actor_loss  = self.update_actor(train_state, batch)
+        train_state, critic_loss = self.update_critic(train_state, batch)
+        total_loss = actor_loss + critic_loss
+
+        # JIT-safe W&B logging via your helper (uses io_callback underneath)
+        wb_log(
+            {
+                "actor_loss": actor_loss,
+                "critic_loss": critic_loss,
+                "loss": total_loss,
+            },
+            train_state.global_step,
+        )
         return train_state

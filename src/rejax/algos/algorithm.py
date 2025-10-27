@@ -1,11 +1,10 @@
 from copy import deepcopy
 from dataclasses import asdict
-from types import SimpleNamespace
 from typing import Any, Callable
 from pprint import pprint
-from gymnax.environments.spaces import Discrete
 from jaxmarl.environments import MultiAgentEnv
 from jaxmarl.environments import spaces as JMSpaces
+from rejax.logging.log_wrapper import LogWrapper
 import numpy as np
 import inspect
 
@@ -89,15 +88,11 @@ class Algorithm(struct.PyTreeNode):
         if isinstance(num_cards_of_rank, list):
             env_params["num_cards_of_rank"] = np.asarray(num_cards_of_rank, dtype=int)
         env = jaxmarl.make(env_name, **env_params)
+        env = LogWrapper(env)
 
         first = env.agents[0]
         obs_space_dict = env.observation_space(first)
         action_space_dict = env.action_space(first)
-
-        print("\n[create_env() algorithm.py] env_name =", env_name)
-        print("[create_env() algorithm.py] agents =", env.agents)
-        print("[create_env() algorithm.py] obs_space (first agent):", _describe_space(obs_space_dict))
-        print("[create_env() algorithm.py] action_space (first agent):", _describe_space(action_space_dict))
 
         return env, env_params, obs_space_dict, action_space_dict
 
