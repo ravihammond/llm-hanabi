@@ -35,7 +35,7 @@ mutagen sync create \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,poetry.lock" \
+  --ignore="$IGNORES,poetry.lock,!/.env" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \

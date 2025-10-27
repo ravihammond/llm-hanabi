@@ -14,7 +14,6 @@ class MLP(nn.Module):
 
     @nn.compact
     def __call__(self, x):
-        print("mlp forward: ", x.shape)
         x = x.reshape((x.shape[0], -1))
         for size in self.hidden_layer_sizes:
             x = nn.Dense(size)(x)
@@ -23,7 +22,6 @@ class MLP(nn.Module):
 
 
 # Policy networks
-
 
 class DiscretePolicy(nn.Module):
     action_dim: int
@@ -34,29 +32,30 @@ class DiscretePolicy(nn.Module):
         self.features = MLP(self.hidden_layer_sizes, self.activation)
         self.action_logits = nn.Dense(self.action_dim)
 
-    def _action_dist(self, obs):
+    def _action_dist(self, obs, avail_actions=None):
         features = self.features(obs)
         action_logits = self.action_logits(features)
+        if avail_actions is not None:
+            action_logits = action_logits - (1.0 - avail_actions) * 1e10
         return distrax.Categorical(logits=action_logits)
 
-    def __call__(self, obs, rng):
-        action_dist = self._action_dist(obs)
+    def __call__(self, obs, rng, avail_actions=None):
+        action_dist = self._action_dist(obs, avail_actions)
         action = action_dist.sample(seed=rng)
         return action, action_dist.log_prob(action), action_dist.entropy()
 
-    def act(self, obs, rng):
-        action, _, _ = self(obs, rng)
+    def act(self, obs, rng, avail_actions=None):
+        action, _, _ = self(obs, rng, avail_actions)
         return action
 
-    def log_prob_entropy(self, obs, action):
-        action_dist = self._action_dist(obs)
+    def log_prob_entropy(self, obs, action, avail_actions=None):
+        action_dist = self._action_dist(obs, avail_actions)
         return action_dist.log_prob(action), action_dist.entropy()
 
-    def action_log_prob(self, obs, rng):
-        action_dist = self._action_dist(obs)
+    def action_log_prob(self, obs, rng, avail_actions=None):
+        action_dist = self._action_dist(obs, avail_actions)
         action = action_dist.sample(seed=rng)
         return action, action_dist.log_prob(action)
-
 
 def EpsilonGreedyPolicy(qnet: nn.Module) -> Type[nn.Module]:
     class EpsilonGreedyPolicy(qnet):

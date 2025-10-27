@@ -1,26 +1,42 @@
 ippo:
   env: hanabi
+
   agent_kwargs:
-    activation: tanh
+    activation: relu
+    hidden_layer_sizes: [512, 512]
+
   env_params:
     num_agents: 2
     num_colors: 5
     num_ranks: 5
     hand_size: 5
     max_info_tokens: 8
-    max_life_tokens: 8
+    max_life_tokens: 3
     num_cards_of_rank: [3, 2, 2, 2, 1]
-  num_envs: 5
-  num_steps: 100
-  num_epochs: 5
-  num_minibatches: 5
-  learning_rate: 0.00075
+
+  # Rollout & update schedule
+  num_envs: 1024
+  num_steps: 128
+  num_epochs: 4
+  num_minibatches: 4
+
+  # Optimisation
+  learning_rate: 0.0005
   max_grad_norm: 0.5
-  total_timesteps: 100_000
-  eval_freq: 1000
+
+  # Total training time
+  total_timesteps: 10000000000  # 1e10
+
+  # Evaluate once per "update"
+  eval_freq: 131072 # NUM_ENVS * NUM_STEPS = 1024 * 128
+
+  # PPO core
   gamma: 0.99
   gae_lambda: 0.95
   clip_eps: 0.2
   ent_coef: 0.01
   vf_coef: 0.5
+
+  # Cap steps per episode
   max_steps_in_episode: 80
+

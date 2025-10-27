@@ -1,67 +1,94 @@
-import timeit
+import os
+import argparse
+from dotenv import find_dotenv, load_dotenv
 from pprint import pprint
 
 import jax
 import jax.numpy as jnp
 import yaml
-from matplotlib import pyplot as plt
+
+import wandb
 
 from rejax import get_algo
+from rejax.logging.wandb_log import wb_log
 
 
-def main(algo_str, config, seed_id, num_seeds, time_fit):
-    algo_cls = get_algo(algo_str)
+load_dotenv(find_dotenv())
+
+
+def main(args, config):
+    start_wandb(args, config)
+
+    # Build algo from config
+    algo_cls = get_algo(args.algorithm)
     algo = algo_cls.create(**config)
 
+    # Wrap the existing eval_callback to (a) print and (b) log via wb_log
     old_eval_callback = algo.eval_callback
 
-    def eval_callback(algo, ts, rng):
-        lengths, returns = old_eval_callback(algo, ts, rng)
-        jax.debug.print(
-            "Step {}, Mean episode length: {}, Mean return: {}",
+    def eval_callback(algo_obj, ts, rng):
+        lengths, returns = old_eval_callback(algo_obj, ts, rng)
+        # Safe from inside jit’d contexts
+        mean_len = lengths.mean()
+        mean_ret = returns.mean()
+        wb_log(
+            {
+                "episode_length": mean_len,
+                "returns": mean_ret,
+                "env_step": ts.global_step,
+            },
             ts.global_step,
-            lengths.mean(),
-            returns.mean(),
+        )
+        # Also print to console for quick visibility (works in jit): 
+        jax.debug.print(
+            "eval @ step {s}: mean_len={l:.2f}, mean_ret={r:.4f}",
+            s=ts.global_step, l=mean_len, r=mean_ret
         )
         return lengths, returns
 
     algo = algo.replace(eval_callback=eval_callback)
 
-    # Train it
-    key = jax.random.PRNGKey(seed_id)
-    keys = jax.random.split(key, num_seeds)
+    # ---- Train (multi-seed) ----
+    key = jax.random.PRNGKey(args.seed_id)
+    keys = jax.random.split(key, args.num_seeds)
 
+    # vmap over seeds; keep algo static, only rng varies
     vmap_train = jax.jit(jax.vmap(algo_cls.train, in_axes=(None, 0)))
-    ts, (_, returns) = vmap_train(algo, keys)
-    returns.block_until_ready()
+    ts, (lengths_hist, returns_hist) = vmap_train(algo, keys)
 
-    print(f"Achieved mean return of {returns.mean(axis=-1)[:, -1]}")
+    # Make sure we don't exit before XLA work finishes (optional but nice)
+    jax.tree_util.tree_map(lambda x: x.block_until_ready() if hasattr(x, "block_until_ready") else x, returns_hist)
 
-    t = jnp.arange(returns.shape[1]) * algo.eval_freq
-    colors = plt.cm.cool(jnp.linspace(0, 1, num_seeds))
-    for i in range(num_seeds):
-        plt.plot(t, returns.mean(axis=-1)[i], c=colors[i])
-    plt.show()
-
-    if time_fit:
-        print("Fitting 3 times, getting a mean time of... ", end="", flush=True)
-
-        def time_fn():
-            return vmap_train(algo, keys)
-
-        time = timeit.timeit(time_fn, number=3) / 3
-        print(
-            f"{time:.1f} seconds total, equalling to "
-            f"{time / num_seeds:.1f} seconds per seed"
-        )
-
-    # Move local variables to global scope for debugging (run with -i)
-    globals().update(locals())
+    finish_wandb()
 
 
-if __name__ == "__main__":
-    import argparse
+def start_wandb(args, config):
+    # Cleaner tags and optional naming/grouping
+    tags = [f"algo={args.algorithm}", f"seeds={args.num_seeds}"]
+    if "env" in config:
+        tags.append(f"env={config['env']}")
+    if "env_params" in config and isinstance(config["env_params"], dict):
+        # Add a tiny hint (optional)
+        tags.append("jaxmarl")
 
+    run_name = f"{args.algorithm}-seed{args.seed_id}-x{args.num_seeds}"
+
+    wandb.init(
+        entity=os.getenv("WANDB_ENTITY"),
+        project=os.getenv("WANDB_PROJECT"),
+        tags=tags,
+        name=run_name,
+        config=config,
+        mode=args.wandb_mode,  # "online" | "offline" | "disabled"
+    )
+
+
+def finish_wandb():
+    if wandb.run is not None:
+        wandb.run.finish()
+
+
+def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--config",
@@ -91,16 +118,17 @@ if __name__ == "__main__":
         default=1,
         help="Number of seeds to roll out.",
     )
+    parser.add_argument(
+        "--wandb_mode",
+        type=str,
+        default="disabled",
+        help="WandB mode: online, offline, or disabled.",
+    )
+    return parser.parse_args()
 
-    args = parser.parse_args()
 
+if __name__ == "__main__":
+    args = parse_args()
     with open(args.config, "r") as f:
         config = yaml.safe_load(f.read())[args.algorithm]
-
-    main(
-        args.algorithm,
-        config,
-        args.seed_id,
-        args.num_seeds,
-        args.time_fit,
-    )
+    main(args, config)
