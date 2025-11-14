@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir poetry
 
 WORKDIR /home/${MYUSER}/
 
-ENV path="/home/${MYUSER}/.local/bin:${path}"
+ENV PATH="/home/${MYUSER}/.local/bin:${PATH}"
 
 
 # ====================================

@@ -2,17 +2,40 @@
 # mutagen_sync.sh — one-way sync for code, two-way sync for poetry.lock
 set -euo pipefail
 
-# Session names
-SESSION_BASE="arrakis-llm-hanabi"
+# --- Usage & args -------------------------------------------------------------
+if [[ $# -lt 1 ]]; then
+  echo "Usage: $0 <ssh-alias>"
+  echo "  ssh-alias: one of 'arrakis', 'f1'..'f12', or 'fw1'..'fw4'"
+  exit 1
+fi
+
+REMOTE_ALIAS="$1"
+
+# --- Paths (per-remote) -------------------------------------------------------
+# Local repo root (script lives in repo/scripts or similar; go up one dir)
+LOCAL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")"/.. && pwd)"
+
+# Remote repo root depends on destination alias
+case "$REMOTE_ALIAS" in
+arrakis)
+  REMOTE_ROOT="~/Documents/research/hanabi/llm-hanabi"
+  ;;
+f[1-9] | f1[0-2] | fw[1-4])
+  REMOTE_ROOT="~/research/hanabi/llm-hanabi"
+  ;;
+*)
+  echo "Error: unsupported alias '$REMOTE_ALIAS'."
+  echo "Supported: arrakis, f1..f12, fw1..fw4"
+  exit 1
+  ;;
+esac
+
+# Session names (unique per-remote)
+SESSION_BASE="llm-hanabi-${REMOTE_ALIAS}"
 CODE_SESSION="${SESSION_BASE}-code"
 LOCK_SESSION="${SESSION_BASE}-lock"
 
-# Paths and common options
-LOCAL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")"/.. && pwd)"
-REMOTE_USER="ravi"
-REMOTE_HOST="arrakis"
-REMOTE_ROOT="~/Documents/research/hanabi/llm-hanabi"
-
+# --- Ignore list from .gitignore ---------------------------------------------
 IGNORES_FILE="$LOCAL_ROOT/.gitignore"
 IGNORES=$(
   grep -v '^\s*#' "$IGNORES_FILE" |
@@ -21,14 +44,21 @@ IGNORES=$(
     paste -sd, -
 )
 
-# Helper: terminate a session if it exists
+# --- Helpers -----------------------------------------------------------------
 terminate_session() {
-  if [ "$(mutagen sync list | grep $1)" != "" ]; then
-    mutagen sync terminate $1
-  fi
+  # Try to terminate; ignore if it doesn't exist
+  mutagen sync terminate "$1" >/dev/null 2>&1 || true
 }
 
-# Session A – code (one-way, poetry.lock ignored)
+remote_rm_path() {
+  # Safely rm a path *on the remote* under $REMOTE_ROOT
+  # We expand '~' on the remote by using \$HOME.
+  local rel_under_home="${REMOTE_ROOT#~/}"
+  local target_rel="$1" # path relative to repo root
+  ssh -n "$REMOTE_ALIAS" bash -lc "rm -rf \"\$HOME/${rel_under_home%/}/$target_rel\""
+}
+
+# --- Session A – code (one-way, poetry.lock ignored) -------------------------
 terminate_session "$CODE_SESSION"
 mutagen sync create \
   --name="$CODE_SESSION" \
@@ -39,9 +69,9 @@ mutagen sync create \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \
-  "$REMOTE_USER@$REMOTE_HOST:$REMOTE_ROOT"
+  "$REMOTE_ALIAS:$REMOTE_ROOT"
 
-# Session B – lock file (two-way, *only* poetry.lock)
+# --- Session B – lock file (two-way, *only* poetry.lock) ---------------------
 terminate_session "$LOCK_SESSION"
 mutagen sync create \
   --name="$LOCK_SESSION" \
@@ -51,29 +81,33 @@ mutagen sync create \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \
-  "$REMOTE_USER@$REMOTE_HOST:$REMOTE_ROOT"
+  "$REMOTE_ALIAS:$REMOTE_ROOT"
 
-# Wait for both sessions to finish initial scan
+# --- Wait for both sessions to finish initial scan ---------------------------
 mutagen sync flush "$CODE_SESSION" "$LOCK_SESSION"
 
-# Conflict detection/resolution for the code session only
-conflicts=$(mutagen sync list -l "$CODE_SESSION" |
-  awk '/^[[:space:]]+\(alpha\)|^[[:space:]]+\(beta\)/ { print $2 }' |
-  sort -u)
+# --- Conflict detection/resolution for the code session only -----------------
+conflicts=$(
+  mutagen sync list -l "$CODE_SESSION" |
+    awk '/^[[:space:]]+\(alpha\)|^[[:space:]]+\(beta\)/ { print $2 }' |
+    sort -u
+)
 
-if [ -n "$conflicts" ]; then
+if [ -n "${conflicts}" ]; then
   echo "Conflicts detected:"
   echo "$conflicts"
-
-  read -r -p "Delete these remote paths to resolve conflicts? (y/N): " confirm
+  read -r -p "Delete these remote paths to resolve conflicts on '$REMOTE_ALIAS'? (y/N): " confirm
   if ! [[ "$confirm" =~ ^[Yy]$ ]]; then
     echo "Conflict resolution aborted by user."
     exit 1
   fi
 
-  echo "$conflicts" | while read -r path; do
-    echo "Deleting remote file: $REMOTE_USER@$REMOTE_HOST:$REMOTE_ROOT/$path"
-    ssh -n "$REMOTE_USER@$REMOTE_HOST" rm -rf "$REMOTE_ROOT/$path" || true
-  done
+  # Delete each conflicted path on the remote under $REMOTE_ROOT
+  while IFS= read -r path; do
+    [[ -z "$path" ]] && continue
+    echo "Deleting remote: $REMOTE_ALIAS:$REMOTE_ROOT/$path"
+    remote_rm_path "$path" || true
+  done <<<"$conflicts"
+
   mutagen sync flush "$CODE_SESSION"
 fi
