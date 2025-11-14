@@ -11,11 +11,11 @@
 "VF_COEF": 0.5
 "MAX_GRAD_NORM": 0.5
 "ANNEAL_LR": True
-"ENT_COEF": 0.05 # !!!
+"ENT_COEF": 0.01 # !!!
 
 # Actor Critic Network Hyperparameters
 "CRITIC_CENTRALIZED": False # !!!
-"RNN": "LSTM" # !!!
+"RNN": LSTM # !!! [False, "LSTM", "GRU"]
 "NUM_RNN_LAYERS": 2
 "NUM_FF_LAYERS": 0
 "LAYER_WIDTH": 512
@@ -23,6 +23,10 @@
 "ACTOR_FF_STREAM": False
 "CRITIC_FF_STREAM": False
 "MULTIPLY_PUBLIC_PRIVATE": True
+
+# Convention Parameters
+"CONVENTION": ["C", 0, "P", 4]
+"R_MIX": [0.0, 0.0, 0.0]
 
 # Belief Model Hyperparameters
 "BM_LR": 1e-3
@@ -32,9 +36,10 @@
 "NUM_FF_LAYERS_DECODER": 0
 
 # OBL Hyperparameters
-"OBL": False # !!!
+"OBL": True # !!!
 "ACTING_PLAYER_ONLY": True # !!!
 "k": 2 # !!!
+"CONV_AWARE": True # !!!
 
 # Environment Parameters
 "ENV_NAME": "hanabi"
@@ -42,8 +47,8 @@
 
 # WandB Params
 "WANDB_MODE": "online"
-"ENTITY": "jforkel"
-"PROJECT": "new-obl"
+"ENTITY": "shshnkreddy"
+"PROJECT": "hanabi-obl"
 "LOG_INTERVAL": 1000
 "XP_LOGGING": True
 "GREEDY_EVAL": True
@@ -56,3 +61,6 @@
 "TRAIN_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": False
 "BELIEF_MODEL_FOLDER": False
+
+# Hyperparameter Sweep
+"HYP_TUNE": False
