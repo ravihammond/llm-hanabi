@@ -10,6 +10,7 @@ keywords = ["hanabi", "jaxmarl", "llm"]
 packages = [
   { include = "llm_hanabi", from = "src" },
   { include = "rejax", from = "src" },
+  { include = "obl", from = "src" },
 ]
 
 [tool.poetry.dependencies]
