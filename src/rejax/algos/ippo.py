@@ -24,6 +24,7 @@ class Trajectory(struct.PyTreeNode):
     reward: chex.Array
     value: chex.Array
     done: chex.Array
+    legal_actions: chex.Array
 
 
 class LogStep(struct.PyTreeNode):
@@ -52,7 +53,7 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         agents = self.env.agents          # ordered names
         num_agents = len(agents)
 
-        def act(obs_dict, rng, avail=None):
+        def act(obs_dict, rng, legal_actions=None):
             # obs_batched = jnp.stack([obs_dict[a] for a in agents], axis=1)
             obs_list = [obs_dict[a] for a in agents]  # each (D,) for 1 env, or (E, D) for E envs
             first = obs_list[0]
@@ -71,12 +72,34 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
                 obs_flat = obs_batched.reshape((num_envs * num_agents, *obs_batched.shape[2:]))
                 total_samples = num_envs * num_agents
 
+            if legal_actions is None:
+                legal_flat = jnp.ones((total_samples, self.action_dim), dtype=obs_flat.dtype)
+            else:
+                legal_list = [legal_actions[a] for a in agents]
+                if first.ndim == 1:
+                    legal_flat = jnp.stack(legal_list, axis=0)  # (A, action_dim)
+                else:
+                    legal_batched = jnp.stack(legal_list, axis=1)  # (E, A, action_dim)
+                    legal_flat = (
+                        legal_batched.transpose(1, 0, 2)  # -> (A, E, action_dim)
+                        .reshape((num_envs * num_agents, legal_batched.shape[-1]))
+                    )
+
             rngs = jax.random.split(rng, total_samples)
-            actions_flat = jax.vmap(
-                lambda ob, rg: self.actor.apply(
-                    train_state.actor_train_state.params, ob[None], rg, method="act"
-                ).squeeze(0)
-            )(obs_flat, rngs)
+
+            def _apply_one(ob, rg, av):
+                if self.discrete:
+                    return self.actor.apply(
+                        train_state.actor_train_state.params, ob[None], rg,
+                        legal_actions=av[None], method="act"
+                    ).squeeze(0)
+                else:
+                    return self.actor.apply(
+                        train_state.actor_train_state.params, ob[None], rg, method="act"
+                    ).squeeze(0)
+
+            actions_flat = jax.vmap(_apply_one)(obs_flat, rngs, legal_flat)
+
 
             if num_envs == 1:
                 return {a: actions_flat[i] for i, a in enumerate(agents)}
@@ -209,10 +232,10 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
 
             # Legal-action mask 
             legal_dict = jax.vmap(self.env.get_legal_moves)(train_state.env_state.env_state)
-            avail_batched = jnp.stack([legal_dict[a] for a in agents], axis=1)
-            avail_flat = (
-                avail_batched.transpose(1, 0, 2)
-                .reshape((self.num_envs * num_agents, avail_batched.shape[-1]))
+            legal_batched = jnp.stack([legal_dict[a] for a in agents], axis=1)
+            legal_flat = (
+                legal_batched.transpose(1, 0, 2)
+                .reshape((self.num_envs * num_agents, legal_batched.shape[-1]))
             )
 
             # Actor & critic forwards
@@ -220,7 +243,7 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
                 train_state.actor_train_state.params,
                 obs_flat,
                 rng_a,
-                avail_actions=avail_flat,
+                legal_actions=legal_flat,
                 method="action_log_prob",
             )
 
@@ -259,8 +282,16 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
             reward = jnp.broadcast_to(reward_all[:, None], (self.num_envs, num_agents))
             done = jnp.broadcast_to(done_all[:, None], (self.num_envs, num_agents))
 
-            # === Build learning transition ===
-            transition = Trajectory(obs_batched, act, log_p, reward, value, done)
+            # Build learning transition
+            transition = Trajectory(
+                obs_batched,
+                act,
+                log_p,
+                reward,
+                value,
+                done,
+                legal_actions=legal_batched
+            )
 
             log_step = LogStep(
                 ep_return = info["returned_episode_returns"],
@@ -320,13 +351,17 @@ class IPPO(OnPolicyMixin, NormalizeObservationsMixin, NormalizeRewardsMixin, Alg
         old_logp = batch.trajectories.log_prob.reshape(B * A)
         adv = batch.advantages.reshape(B * A)
 
-        avail_flat = jnp.ones((B * A, self.action_dim), dtype=obs_flat.dtype)
+        legal_flat = batch.trajectories.legal_actions.reshape(B * A, -1)
+        legal_flat = legal_flat.astype(obs_flat.dtype)
 
         def actor_loss_fn(params):
             logp_new, entropy = self.actor.apply(
-                params, obs_flat, act_flat, avail_actions=avail_flat,
-                method="log_prob_entropy"
-            )  # (BA,), (BA,)
+                params,
+                obs_flat,
+                act_flat,
+                legal_actions=legal_flat,
+                method="log_prob_entropy",
+            )
 
             # Normalise advantages
             adv_norm = (adv - adv.mean()) / (adv.std() + 1e-8)

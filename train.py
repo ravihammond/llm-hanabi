@@ -11,17 +11,27 @@ import wandb
 
 from rejax import get_algo
 from rejax.logging.wandb_log import wb_log
+from rejax.evaluate import debug_rewards_once
 
 
 load_dotenv(find_dotenv())
 
 
 def main(args, config):
+    print("args:")
+    pprint(vars(args))
+    print("config:")
+    pprint(config)
+
     start_wandb(args, config)
 
     # Build algo from config
     algo_cls = get_algo(args.algorithm)
     algo = algo_cls.create(**config)
+
+    if args.debug_rewards_once:
+        debug_rewards_once(algo.env, algo.env_params, seed=args.seed_id, steps=6)
+
 
     # Wrap the existing eval_callback to (a) print and (b) log via wb_log
     old_eval_callback = algo.eval_callback
@@ -123,6 +133,11 @@ def parse_args():
         type=str,
         default="disabled",
         help="WandB mode: online, offline, or disabled.",
+    )
+    parser.add_argument(
+        "--debug-rewards-once",
+        action="store_true",
+        help="Print a few reward dicts (non-JIT) to verify '__all__' etc., then continue.",
     )
     return parser.parse_args()
 

@@ -32,28 +32,28 @@ class DiscretePolicy(nn.Module):
         self.features = MLP(self.hidden_layer_sizes, self.activation)
         self.action_logits = nn.Dense(self.action_dim)
 
-    def _action_dist(self, obs, avail_actions=None):
+    def _action_dist(self, obs, legal_actions=None):
         features = self.features(obs)
         action_logits = self.action_logits(features)
-        if avail_actions is not None:
-            action_logits = action_logits - (1.0 - avail_actions) * 1e10
+        if legal_actions is not None:
+            action_logits = action_logits - (1.0 - legal_actions) * 1e10
         return distrax.Categorical(logits=action_logits)
 
-    def __call__(self, obs, rng, avail_actions=None):
-        action_dist = self._action_dist(obs, avail_actions)
+    def __call__(self, obs, rng, legal_actions=None):
+        action_dist = self._action_dist(obs, legal_actions)
         action = action_dist.sample(seed=rng)
         return action, action_dist.log_prob(action), action_dist.entropy()
 
-    def act(self, obs, rng, avail_actions=None):
-        action, _, _ = self(obs, rng, avail_actions)
+    def act(self, obs, rng, legal_actions=None):
+        action, _, _ = self(obs, rng, legal_actions)
         return action
 
-    def log_prob_entropy(self, obs, action, avail_actions=None):
-        action_dist = self._action_dist(obs, avail_actions)
+    def log_prob_entropy(self, obs, action, legal_actions=None):
+        action_dist = self._action_dist(obs, legal_actions)
         return action_dist.log_prob(action), action_dist.entropy()
 
-    def action_log_prob(self, obs, rng, avail_actions=None):
-        action_dist = self._action_dist(obs, avail_actions)
+    def action_log_prob(self, obs, rng, legal_actions=None):
+        action_dist = self._action_dist(obs, legal_actions)
         action = action_dist.sample(seed=rng)
         return action, action_dist.log_prob(action)
 
