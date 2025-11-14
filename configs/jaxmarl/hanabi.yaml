@@ -39,4 +39,3 @@ ippo:
 
   # Cap steps per episode
   max_steps_in_episode: 80
-

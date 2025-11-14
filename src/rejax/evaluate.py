@@ -30,13 +30,15 @@ def evaluate_single(
         rng, rng_act, rng_step = jax.random.split(state.rng, 3)
 
         # Forward pass through the (shared-param) policy
-        actions = act(state.last_obs, rng_act)            # dict keyed by agent id
+        legal = env.get_legal_moves(state.env_state.env_state)  # CHANGED
+        actions = act(state.last_obs, rng_act, legal)
 
         # Environment step
-        obs, env_state, rewards, dones, _ = env.step(
+        obs, env_state, rewards, dones, info = env.step(
             rng_step, state.env_state, actions
         )
 
+        ep_ret_inc = info.get("returned_episode_returns", jnp.array(0.0, jnp.float32))
         return EvalState(
             rng=rng,
             env_state=env_state,
@@ -95,3 +97,33 @@ def evaluate(
     seeds = jax.random.split(rng, num_seeds)
     vmap_collect = jax.vmap(evaluate_single, in_axes=(None, None, None, 0, None))
     return vmap_collect(act, env, env_params, seeds, max_steps_in_episode)
+
+def debug_rewards_once(env, env_params, seed: int = 0, steps: int = 5):
+    """
+    Non-JIT probe: reset env and print a few reward dicts to verify keys and values.
+    Uses random actions; goal is only to confirm reward dict structure (__all__ etc).
+    """
+    key = jax.random.PRNGKey(seed)
+    key, k_reset = jax.random.split(key)
+    obs, state = env.reset(k_reset)
+
+    print("[debug] agents:", env.agents)
+
+    for t in range(steps):
+        # sample random actions per-agent (not necessarily legal; this is just a probe)
+        key, k_act, k_step = jax.random.split(key, 3)
+        subkeys = jax.random.split(k_act, len(env.agents))
+        actions = {a: env.action_space(a).sample(subkeys[i]) for i, a in enumerate(env.agents)}
+
+        obs, state, rewards, dones, info = env.step(k_step, state, actions)
+
+        has_all = "__all__" in rewards
+        all_val = float(rewards["__all__"]) if has_all else None
+        print(f"[debug] t={t} reward_keys={list(rewards.keys())} has__all__={has_all}  __all__={all_val}")
+
+        # stop early on team termination if available
+        if "__all__" in dones and bool(dones["__all__"]):
+            print("[debug] episode ended at t=", t)
+            break
+
+    print("[debug] done.")
