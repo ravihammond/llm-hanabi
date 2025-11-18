@@ -113,11 +113,14 @@ def make_train(config, run_name, wandb_run_name):
     def _get_init_update_state(rng, actor_critic_params, belief_model_params):
         # INIT ACTOR-CRITIC NETWORK
         ac_network = ActorCritic(env.action_space(env.agents[0]).n, config=config)
+        obs_shape = env.observation_space(env.agents[0]).shape
+        if not isinstance(obs_shape, tuple):
+            obs_shape = (int(obs_shape),)
 
         if config["ACTOR_CRITIC_FOLDER"] == False:
             rng, _rng = jax.random.split(rng)
             init_x = (
-                jnp.zeros((1, config["NUM_ACTORS"], env.observation_space(env.agents[0]).shape)), # obs
+                jnp.zeros((1, config["NUM_ACTORS"], *obs_shape)), #obs
                 jnp.zeros((1, config["NUM_ACTORS"], env.hand_size * env.num_colors * env.num_ranks)), # hand
                 jnp.zeros((1, config["NUM_ACTORS"])), # done
                 jnp.zeros((1, config["NUM_ACTORS"], env.action_space(env.agents[0]).n)) # avail_actions
@@ -153,7 +156,7 @@ def make_train(config, run_name, wandb_run_name):
 
         if config["BELIEF_MODEL_FOLDER"] == False:
             init_x = (
-                jnp.zeros((1, config["NUM_ACTORS"], env.observation_space(env.agents[0]).shape)), # obs
+                jnp.zeros((1, config["NUM_ACTORS"], *obs_shape)), #obs
                 jnp.zeros((1, config["NUM_ACTORS"])), # done
                 jnp.zeros((1, config["NUM_ACTORS"], env.hand_size * env.num_colors * env.num_ranks)), # hand
                 jnp.zeros((1, config["NUM_ACTORS"], env.num_colors * env.num_ranks)), # hand_plus_deck
