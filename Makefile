@@ -1,25 +1,48 @@
 # Include .env file if it exists
 -include .env
 
-NVCC_RESULT := $(shell which nvcc 2> NULL; rm NULL)
-NVCC_TEST   := $(notdir $(NVCC_RESULT))
-ifeq ($(NVCC_TEST),nvcc)
-	GPUS = --gpus all
+# ---------- GPU selection via extra make goal ----------
+# Usage:
+#   make run 1,2,5   -> exposes GPUs 1,2,5
+#   make run         -> exposes all GPUs if nvcc is present, else CPU-only
+EXTRA_GOALS := $(filter-out lock build run test workflow-test clean,$(MAKECMDGOALS))
+DEVICES     := $(firstword $(EXTRA_GOALS))
+
+# Detect nvcc to decide default GPU usage when no DEVICES provided
+NVCC_PATH   := $(shell command -v nvcc 2>/dev/null)
+HAVE_NVCC   := $(if $(NVCC_PATH),1,0)
+
+# Compute the --gpus flag (note the required quoting for multiple IDs)
+ifdef DEVICES
+GPUS = --gpus '"device=$(DEVICES)"'
 else
-	GPUS =
+ifeq ($(HAVE_NVCC),1)
+GPUS = --gpus all
+else
+GPUS =
+endif
 endif
 
-# Set flags for docker run / build
-MYUSER = myuser
-BASE_FLAGS = -it --rm -v ${PWD}:/home/$(MYUSER) --shm-size 20G
-	RUN_FLAGS = $(GPUS) $(BASE_FLAGS)
-	DOCKER_IMAGE_NAME = llm-hanabi
-	IMAGE = $(DOCKER_IMAGE_NAME):latest
-	DOCKER_RUN = docker run $(RUN_FLAGS)
-	USE_CUDA = $(if $(GPUS),true,false)
-	ID = $(shell id -u)
+# If an extra goal (like "1,2,5") was provided, make it a no-op target so make won't error
+ifneq ($(strip $(DEVICES)),)
+.PHONY: $(DEVICES)
+$(DEVICES):
+	@:
+endif
 
-	# DOCKER_RUN = docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
+# ---------- Docker flags & common vars ----------
+# MYUSER = $(USER)
+ID := $(shell id -u)
+
+BASE_FLAGS = -it --rm -v ${PWD}:/home/$(USER)  --shm-size 20G
+RUN_FLAGS = $(GPUS) $(BASE_FLAGS)
+
+DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
+IMAGE = $(DOCKER_IMAGE_NAME):latest
+DOCKER_RUN = docker run $(RUN_FLAGS) --env-file .env
+USE_CUDA = $(if $(GPUS),true,false)
+
+# DOCKER_RUN = docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
 
 .PHONY: lock build run test workflow-test clean
 
@@ -28,13 +51,13 @@ lock:
 		--target export-lock \
 		--output type=local,dest=. \
 		--build-arg UID=$(ID) \
-		--build-arg MYUSER=$(MYUSER) \
+		--build-arg MYUSER=$(USER) \
 		.
 
 build: lock
 	DOCKER_BUILDKIT=1 docker buildx build \
 		--build-arg USE_CUDA=$(USE_CUDA) \
-		--build-arg MYUSER=$(MYUSER) \
+		--build-arg MYUSER=$(USER) \
 		--build-arg UID=$(ID) \
 		--tag $(IMAGE) \
 		.
@@ -47,7 +70,7 @@ test:
 
 workflow-test:
 	# without -it flag
-	docker run --rm \
+	docker run --rm $(GPUS) \
 		-v ${PWD}:/home/workdir \
 		--shm-size 20G \
 		$(IMAGE) \
