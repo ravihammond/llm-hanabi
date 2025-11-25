@@ -5,7 +5,7 @@
 # Usage:
 #   make run 1,2,5   -> exposes GPUs 1,2,5
 #   make run         -> exposes all GPUs if nvcc is present, else CPU-only
-EXTRA_GOALS := $(filter-out lock build run test workflow-test clean,$(MAKECMDGOALS))
+EXTRA_GOALS := $(filter-out lock build run run-detached test workflow-test clean,$(MAKECMDGOALS))
 DEVICES     := $(firstword $(EXTRA_GOALS))
 
 # Detect nvcc to decide default GPU usage when no DEVICES provided
@@ -36,13 +36,16 @@ ID := $(shell id -u)
 
 BASE_FLAGS = -it --rm -v ${PWD}:/home/$(USER)  --shm-size 20G
 RUN_FLAGS = $(GPUS) $(BASE_FLAGS)
+DET_FLAGS=-d -v ${PWD}:/home/$(USER) --shm-size 20G
+DET_RUN_FLAGS=$(GPUS) $(DET_FLAGS)
+WANDB_FLAGS = -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
 
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
-DOCKER_RUN = docker run $(RUN_FLAGS) --env-file .env
+DOCKER_RUN = docker run $(RUN_FLAGS) $(WANDB_FLAGS) --env-file .env 
 USE_CUDA = $(if $(GPUS),true,false)
-
-# DOCKER_RUN = docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
+WORKDIR = /home/$(USER)/src/obl/obl_train/
+DOCKER_RUN_DETACHED = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --env-file .env -w $(WORKDIR)
 
 .PHONY: lock build run test workflow-test clean
 
@@ -65,6 +68,9 @@ build: lock
 run:
 	$(DOCKER_RUN) $(IMAGE) /bin/bash
 
+run-detached:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u train.py
+
 test:
 	$(DOCKER_RUN) $(IMAGE) /bin/bash -c "pytest ./tests/"
 
@@ -80,4 +86,3 @@ clean:
 	-docker rmi $(IMAGE)
 	-docker image prune -f
 	-docker builder prune -af
-

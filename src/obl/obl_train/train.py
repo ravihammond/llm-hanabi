@@ -389,19 +389,45 @@ def make_train(config, run_name, wandb_run_name):
 
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-                if config["CONVENTION_POLICY_ROLLOUTS"]:
-                    def _unset_conv_action(avail_actions_A):
+
+                def _unset_conv_action(avail_actions_A):
+                    for agent in env.agents:
+                        avail_actions_A[agent] = avail_actions_A[agent].at[verifier.hint_action_idx].set(False)
+                    return avail_actions_A
+
+                def _set_hint_action_only_if_conv_applies(avail_actions_A):
+                    def _set_hint_action_only(avail_actions_A):
+                        new_avail_actions_A = {}
                         for agent in env.agents:
-                            avail_actions_A[agent] = avail_actions_A[agent].at[verifier.hint_action_idx].set(False)
-                        return avail_actions_A
+                            new_avail_actions_A[agent] = jnp.zeros_like(avail_actions_A[agent], dtype=jnp.float32) # set all actions to False
+                            new_avail_actions_A[agent] = new_avail_actions_A[agent].at[verifier.hint_action_idx].set(True)
+
+                        return new_avail_actions_A
                     
-                    convention_applies_E = jax.vmap(verifier.check_convention_applies, (0,))(env_state_E_.env_state.env_state)
-                    unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,))(avail_actions_EA_)
+                    avail_actions_A = jax.lax.cond(
+                        (avail_actions_A[env.agents[0]][verifier.hint_action_idx]).astype(jnp.bool_),   # check if hint action is available
+                        _set_hint_action_only,
+                        lambda x: x,
+                        avail_actions_A,
+                    )
+                    return avail_actions_A
                     
+                convention_applies_E = jax.vmap(verifier.check_convention_applies, (0,))(env_state_E_.env_state.env_state)
+                unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,))(avail_actions_EA_)
+                set_hint_action_only_if_conv_applies_EA_ = jax.vmap(_set_hint_action_only_if_conv_applies, (0,))(avail_actions_EA_)
+                
+                if "IF" in config["CONV_POLICY_ROLLOUTS"]:
                     avail_actions_EA_ = jax.tree_util.tree_map(
-                        lambda a, b: jnp.where(convention_applies_E[:, None], a, b),
+                        lambda a, b: jnp.where(convention_applies_E[:, None], a, b),   # if convention doens't apply, don't let pi break it
                         avail_actions_EA_,
                         unset_conv_actions_EA_,
+                    )
+                    
+                if "FI" in config["CONV_POLICY_ROLLOUTS"]:
+                    avail_actions_EA_ = jax.tree_util.tree_map(
+                        lambda a, b: jnp.where(convention_applies_E[:, None], a, b),   # if convention does apply, force it to take conv action
+                        set_hint_action_only_if_conv_applies_EA_,
+                        avail_actions_EA_,
                     )
 
                     
@@ -1305,6 +1331,15 @@ def _get_run_name_and_tags(config):
             level = str(int(re.search(r'L\d+', actor_critic_filename).group()[1]) + 1)
             run_name += "_L" + level
             tags += ["L" + level]
+        if config["CONV_POLICY_ROLLOUTS"] == "IF":
+            run_name += "_IF"
+            tags += ["IF"]
+        elif config["CONV_POLICY_ROLLOUTS"] == "FI":
+            run_name += "_FI"
+            tags += ["FI"]
+        elif config["CONV_POLICY_ROLLOUTS"] == "IFAOIF":
+            run_name += "_IFAOIF"
+            tags += ["IFAOIF"]
 
     return run_name, tags
 
@@ -1321,8 +1356,6 @@ def single_run(config):
     wandb_run_name = run_name + config["SUFFIX"]
 
     run = wandb.init(
-        project=config["PROJECT"],
-        entity=config["ENTITY"],
         name=wandb_run_name,
         tags=tags,
         config=config,
