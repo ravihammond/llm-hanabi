@@ -1179,6 +1179,7 @@ def make_train(config, run_name, wandb_run_name):
 
             print('\n')
             print("Outer Update Step:", i+1)
+            print("Outer Update Step:", i + 1)
 
             before_update = time.time()
             update_states = pmapped_update(update_states, jnp.arange(config["NUM_GPUS"])) 
@@ -1356,6 +1357,8 @@ def single_run(config):
     wandb_run_name = run_name + config["SUFFIX"]
 
     run = wandb.init(
+        # project=config["PROJECT"],
+        # entity=config["ENTITY"],
         name=wandb_run_name,
         tags=tags,
         config=config,
