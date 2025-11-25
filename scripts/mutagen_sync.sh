@@ -5,7 +5,7 @@ set -euo pipefail
 # --- Usage & args -------------------------------------------------------------
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <ssh-alias>"
-  echo "  ssh-alias: one of 'arrakis', 'f1'..'f12', or 'fw1'..'fw4'"
+  echo "  ssh-alias: one of 'arrakis', 'f1'..'f13', or 'fw1'..'fw4'"
   exit 1
 fi
 
@@ -20,12 +20,12 @@ case "$REMOTE_ALIAS" in
 arrakis)
   REMOTE_ROOT="~/Documents/research/hanabi/llm-hanabi"
   ;;
-f[1-9] | f1[0-2] | fw[1-4])
+f[1-9] | f1[0-3] | fw[1-4])
   REMOTE_ROOT="~/research/hanabi/llm-hanabi"
   ;;
 *)
   echo "Error: unsupported alias '$REMOTE_ALIAS'."
-  echo "Supported: arrakis, f1..f12, fw1..fw4"
+  echo "Supported: arrakis, f1..f13, fw1..fw4"
   exit 1
   ;;
 esac
