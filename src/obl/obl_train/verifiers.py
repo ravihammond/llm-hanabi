@@ -6,7 +6,8 @@ import chex
 from functools import partial
 from typing import Union
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
-
+from typing import NamedTuple
+from flax import struct
 action_encoding = {0: 'D0',
  1: 'D1',
  2: 'D2',
@@ -29,8 +30,14 @@ action_encoding = {0: 'D0',
  19: 'H5 to P1 relative',
  20: 'N'}
 
+discard_action_range = (0,4)
+play_action_range = (5, 9)
+
 # cards per rank
 num_cards_of_rank=jnp.array([3, 2, 2, 2, 1])
+num_colors = 5
+num_ranks = 5
+hand_size = 5
 
 class UnitConventionVerifier: # NOTE: for 2P Hanabi only
     def __init__(self, convention: Tuple[str, int, str, int]):
@@ -48,6 +55,23 @@ class UnitConventionVerifier: # NOTE: for 2P Hanabi only
             raise ValueError(f"Invalid hint type: {self.hint_type}")
 
     def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray) -> Tuple[bool, bool, bool]:
+        
+        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+        # check if convention applies
+        convention_applies = self.check_convention_applies(state)
+        
+        # check if convention action is taken
+        def convention_action_taken() -> bool:
+            played = jnp.equal(actions[cur_player_idx], self.hint_action_idx)
+            return played
+
+        convention_action_taken_ = convention_action_taken()
+        convention_broken = jnp.logical_and(jnp.logical_not(convention_applies), convention_action_taken_)
+        convention_played = jnp.logical_and(convention_applies, convention_action_taken_)
+            
+        return convention_applies, convention_played, convention_broken, convention_action_taken_
+
+    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State) -> bool:
         
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
 
@@ -94,9 +118,6 @@ class UnitConventionVerifier: # NOTE: for 2P Hanabi only
             # card has already been played
             is_already_played = rank < jnp.sum(color_fireworks)
 
-            # there is another card of the same color and same rank in the hand
-            # is_card_duplicate = jnp.sum(player_hand.at[:, color, rank].get()) > 1
-
             # there is a card of lesser rank for which all cards have been discarded
             def is_card_unplayable(color, rank) -> bool:
                 def get_discard_sums(color, rank) -> int:
@@ -121,17 +142,14 @@ class UnitConventionVerifier: # NOTE: for 2P Hanabi only
             convention_applies = jnp.logical_and(hint_applies, discard_convention_applies_check())
         else:
             raise ValueError(f"Invalid action type: {self.action_type}")
-        
-        # check if convention action is taken
-        def convention_action_taken() -> bool:
-            played = jnp.equal(actions[cur_player_idx], self.hint_action_idx)
-            return played
 
-        convention_action_taken_ = convention_action_taken()
-        convention_broken = jnp.logical_and(jnp.logical_not(convention_applies), convention_action_taken_)
-        convention_played = jnp.logical_and(convention_applies, convention_action_taken_)
-            
-        return convention_applies, convention_played, convention_broken, convention_action_taken_
+        return convention_applies
+
+
+@struct.dataclass
+class ConventionEnvState:
+    env_state: jaxmarl.environments.hanabi.hanabi_game.State
+    conv_hint_knowledge: jnp.ndarray # (num_agents, hand_size)
 
 # Reward wrapper based on verifiers
 class UnitConventionRewardWrapper(JaxMARLWrapper):
@@ -142,24 +160,29 @@ class UnitConventionRewardWrapper(JaxMARLWrapper):
         self.verifier = UnitConventionVerifier(convention)
 
     @partial(jax.jit, static_argnums=0)
-    def reset(self, key: chex.PRNGKey) -> Tuple[chex.Array, jaxmarl.environments.hanabi.hanabi_game.State]:
+    def reset(self, key: chex.PRNGKey) -> Tuple[chex.Array, ConventionEnvState]:
         obs, env_state = self._env.reset(key)
-        return obs, env_state
+        state = ConventionEnvState(env_state, jnp.zeros((self._env.num_agents, self._env.hand_size), dtype=jnp.bool_))
+        return obs, state
 
     @partial(jax.jit, static_argnums=0)
     def step(
         self,
         key: chex.PRNGKey,
-        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        state: ConventionEnvState,
         action: Union[int, float],
-    ) -> Tuple[chex.Array, jaxmarl.environments.hanabi.hanabi_game.State, float, bool, dict]:
+    ) -> Tuple[chex.Array, ConventionEnvState, float, bool, dict]:
         # calculate convention rewards first
         actions_array = jnp.array([action[agent] for agent in self._env.agents])
-        convention_applies, convention_played, convention_broken, convention_action_taken = self.verifier.verify(state, actions_array)
+        convention_applies, convention_played, convention_broken, convention_action_taken = self.verifier.verify(state.env_state, actions_array)
+
+        # update conv hint knowledge
+        conv_hint_knowledge = self.update_conv_hint_knowledge(state, actions_array, convention_action_taken)
     
+        # reward shaping
         convention_reward = (self.r_mix[0] * convention_applies + self.r_mix[1] * convention_played + self.r_mix[2] * convention_broken).squeeze()
         
-        obs, env_state, reward, done, info = self._env.step(key, state, action)
+        obs, env_state, reward, done, info = self._env.step(key, state.env_state, action)
         
         info["env_reward"] = self._batchify_floats(reward)
         info["convention_reward"] = convention_reward.repeat(self._env.num_agents)
@@ -169,8 +192,63 @@ class UnitConventionRewardWrapper(JaxMARLWrapper):
         info["convention_action_taken"] = convention_action_taken.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
         shaped_reward = {agent: reward[agent] + convention_reward for agent in self._env.agents}
         shaped_reward["__all__"] = convention_reward + reward["__all__"]
+
+        state = state.replace(conv_hint_knowledge=conv_hint_knowledge, env_state=env_state)
         
-        return obs, env_state, shaped_reward, done, info
+        return obs, state, shaped_reward, done, info
+
+    
+    @partial(jax.jit, static_argnums=0)
+    def update_conv_hint_knowledge(self, state: ConventionEnvState, actions: jnp.ndarray, convention_action_taken: bool) -> jnp.ndarray:
+        
+    
+        cur_player_idx = jnp.nonzero(state.env_state.cur_player_idx, size=1)[0][0] # current player idx (who took the action)
+        belief_player_idx = (cur_player_idx + 1) % 2 # player know's hint knowledge must be update
+        action = actions[cur_player_idx]
+
+        conv_hint_knowledge = state.conv_hint_knowledge
+
+        def _update_conv_hint_convention_action_taken(conv_hint_knowledge: jnp.ndarray) -> jnp.ndarray:
+            conv_hint_knowledge = conv_hint_knowledge.at[belief_player_idx, self.verifier.action_slot].set(True)
+            return conv_hint_knowledge
+
+        def _update_conv_hint_play_or_discard_action(conv_hint_knowledge: jnp.ndarray, action_slot: int) -> jnp.ndarray:
+            cur_player_conv_hint_knowledge = conv_hint_knowledge.at[cur_player_idx].get()
+            left_rolled_conv_hint_knowledge = jnp.roll(cur_player_conv_hint_knowledge, axis=0, shift=-1)
+
+            mask = jnp.arange(hand_size) < action_slot
+            updated_values = jnp.where(mask, cur_player_conv_hint_knowledge, left_rolled_conv_hint_knowledge)
+            updated_values = updated_values.at[4].set(False)  # new card
+            cur_player_conv_hint_knowledge = updated_values
+
+            conv_hint_knowledge = conv_hint_knowledge.at[cur_player_idx].set(cur_player_conv_hint_knowledge)
+            return conv_hint_knowledge
+
+        # update hand hint knowledge if convention action was taken
+        conv_hint_knowledge = jax.lax.cond(convention_action_taken, _update_conv_hint_convention_action_taken, lambda x: x, conv_hint_knowledge)
+
+        # update hand hint knowledge if play or discard action was taken
+        def _is_discard_action(action: int) -> Tuple[bool, int]:
+            return jnp.logical_and(
+                action >= 0,
+                action <= 4,
+            ), action
+
+        def _is_play_action(action: int) -> Tuple[bool, int]:
+            return jnp.logical_and(
+                action >= 5,
+                action <= 9,
+            ), action-5
+
+        is_discard_action, discard_action_slot = _is_discard_action(action)
+        is_play_action, play_action_slot = _is_play_action(action)
+
+        # update conv hint knowledge if discard action was taken
+        conv_hint_knowledge = jax.lax.cond(is_discard_action, _update_conv_hint_play_or_discard_action, lambda x,y: x, conv_hint_knowledge, discard_action_slot)
+        conv_hint_knowledge = jax.lax.cond(is_play_action, _update_conv_hint_play_or_discard_action, lambda x,y: x, conv_hint_knowledge, play_action_slot)
+        
+        return conv_hint_knowledge
+        
     
 class UnitConventionBeliefMarginalizer:
     def __init__(self, convention: Tuple[str, int, str, int]):
@@ -186,24 +264,24 @@ class UnitConventionBeliefMarginalizer:
         else:
             raise ValueError(f"Invalid hint type: {self.hint_type}")
 
-    def marginalize(self, state: jaxmarl.environments.hanabi.hanabi_game.State, prev_actions: jnp.ndarray, belief_player_idx: int) -> jnp.ndarray:
+    def marginalize(self, state: ConventionEnvState, belief_player_idx: int) -> jnp.ndarray:
 
         def is_card_playable(color, rank) -> bool:
             # check if card is playable
-            color_fireworks = state.fireworks.at[color].get()
+            color_fireworks = state.env_state.fireworks.at[color].get()
             is_playable = rank == jnp.sum(color_fireworks)
             return is_playable
 
         def is_card_discardable(color, rank) -> bool:
             # check if card is discardable
-            color_fireworks = state.fireworks.at[color].get()
+            color_fireworks = state.env_state.fireworks.at[color].get()
 
             # card has already been played
             is_already_played = rank < jnp.sum(color_fireworks)
 
             def is_card_unplayable(color, rank) -> bool:
                 def get_discard_sums(color, rank) -> int:
-                    discard_sums = jnp.sum(state.discard_pile.at[:, color, rank].get())
+                    discard_sums = jnp.sum(state.env_state.discard_pile.at[:, color, rank].get())
                     return discard_sums
 
                 # get sums for all ranks
@@ -218,11 +296,9 @@ class UnitConventionBeliefMarginalizer:
             can_discard = jnp.logical_or(is_card_unplayable(color, rank), is_already_played)
             return can_discard
         
-        card_knowledge = state.card_knowledge
+        card_knowledge = state.env_state.card_knowledge
         
-        def _marginalize(card_knowledge: jnp.ndarray) -> jnp.ndarray:
-            
-            single_card_knowledge = card_knowledge.at[belief_player_idx, self.action_slot].get()  
+        def _marginalize(single_card_knowledge: jnp.ndarray) -> jnp.ndarray:
 
             # generate all possible cards that agree with the convention
             rr, cc = jnp.meshgrid(jnp.arange(5), jnp.arange(5))
@@ -239,14 +315,14 @@ class UnitConventionBeliefMarginalizer:
             # filter to ones that agree with existing card knowledge
             single_card_knowledge = jnp.logical_and(single_card_knowledge, all_valid_cards)
             
-            card_knowledge = card_knowledge.at[belief_player_idx, self.action_slot].set(single_card_knowledge)
-            return card_knowledge
+            return single_card_knowledge
 
-        prev_player = (belief_player_idx + 1) % 2
-        convention_action_taken = jnp.equal(prev_actions[prev_player], self.hint_action_idx)
-        card_knowledge = jax.lax.cond(convention_action_taken, _marginalize, lambda x: x, card_knowledge)
+        belief_player_marginalized_card_knowledge = jax.vmap(_marginalize, in_axes=(0))(card_knowledge.at[belief_player_idx].get()) # shape (hand_size, num_colors*num_ranks)
+        belief_player_card_knowledge = jnp.where(state.conv_hint_knowledge.at[belief_player_idx].get()[...,jnp.newaxis], belief_player_marginalized_card_knowledge, card_knowledge.at[belief_player_idx].get())
+        card_knowledge = card_knowledge.at[belief_player_idx].set(belief_player_card_knowledge) # shape (num_agents, hand_size, num_colors*num_ranks)
 
         return card_knowledge
+
         
 
 
