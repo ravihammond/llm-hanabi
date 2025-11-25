@@ -89,7 +89,7 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
 
         def body_fn(val):
             ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, prev_action, action_matrix = val
-            avail_actions_A_ = env.get_legal_moves(env_state)
+            avail_actions_A_ = env.get_legal_moves(env_state.env_state)
             actions = {}
             actions_array = jnp.zeros((env.num_agents,), dtype=jnp.int32)
             
@@ -112,14 +112,14 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
         
                 def record_card_knowledge():
                     card_position = actions[agent_id] - env.hand_size
-                    color, rank = jnp.nonzero(env_state.player_hands[i][card_position], size=1)
+                    color, rank = jnp.nonzero(env_state.env_state.player_hands[i][card_position], size=1)
                     color, rank = color[0], rank[0]
 
                     cards_with_same_color_CR = (jnp.arange(env.num_colors)[:, None] == color).astype(jnp.int32)
                     cards_with_same_rank_CR = (jnp.arange(env.num_ranks)[None, :] == rank).astype(jnp.int32)
 
-                    card_knowledge_CR = env_state.card_knowledge[i][card_position].reshape((env.num_colors, env.num_ranks))
-                    hand_plus_deck_CR = env_state.player_hands[i].sum(axis=0) + env_state.deck.sum(axis=0)
+                    card_knowledge_CR = env_state.env_state.card_knowledge[i][card_position].reshape((env.num_colors, env.num_ranks))
+                    hand_plus_deck_CR = env_state.env_state.player_hands[i].sum(axis=0) + env_state.env_state.deck.sum(axis=0)
                     possible_cards_CR = card_knowledge_CR * (0 < hand_plus_deck_CR)
                     color_known = 1.0 * jnp.sum(possible_cards_CR * cards_with_same_color_CR) == jnp.sum(possible_cards_CR)
                     rank_known = 1.0 * jnp.sum(possible_cards_CR * cards_with_same_rank_CR) == jnp.sum(possible_cards_CR)
@@ -137,7 +137,7 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
                 num_rank_known += is_play * (1 - color_known) * rank_known
                 num_both_known += is_play * color_known * rank_known
             
-            cur_player_idx = jnp.nonzero(env_state.cur_player_idx, size=1)[0][0]
+            cur_player_idx = jnp.nonzero(env_state.env_state.cur_player_idx, size=1)[0][0]
             cur_action = actions_array.at[cur_player_idx].get()
 
             action_matrix = jax.lax.cond(
@@ -351,7 +351,7 @@ action_encoding =  {0: 'D0', 1: 'D1', 2: 'D2', 3: 'D3', 4: 'D4', 5: 'P0', 6: 'P1
 def generate_action_plots(action_matrix, process_id):
     action_matrix = action_matrix / (action_matrix.sum(axis=1, keepdims=True)+1e-10)
     hint_rows = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    play_cols = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    play_cols = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     hint_play_action_matrix = action_matrix[jnp.array(hint_rows), :][:, jnp.array(play_cols)]
     fig, ax = plt.subplots(figsize=(10, 10))
     im = ax.imshow(hint_play_action_matrix, cmap='viridis')
