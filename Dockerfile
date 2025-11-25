@@ -54,7 +54,7 @@ RUN poetry install --no-ansi --no-interaction \
 
 # jax/tf memory-management tweaks
 ENV XLA_PYTHON_CLIENT_PREALLOCATE=false \
-    XLA_PYTHON_CLIENT_MEM_FRACTION=0.25 \
+    XLA_PYTHON_CLIENT_MEM_FRACTION=0.95 \
     TF_FORCE_GPU_ALLOW_GROWTH=true
 
 RUN git config --global --add safe.directory /home/${MYUSER}
