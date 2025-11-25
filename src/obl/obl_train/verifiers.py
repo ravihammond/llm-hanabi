@@ -118,9 +118,6 @@ class UnitConventionVerifier: # NOTE: for 2P Hanabi only
             # card has already been played
             is_already_played = rank < jnp.sum(color_fireworks)
 
-            # there is another card of the same color and same rank in the hand
-            # is_card_duplicate = jnp.sum(player_hand.at[:, color, rank].get()) > 1
-
             # there is a card of lesser rank for which all cards have been discarded
             def is_card_unplayable(color, rank) -> bool:
                 def get_discard_sums(color, rank) -> int:
