@@ -1263,8 +1263,7 @@ def make_train(config, run_name, wandb_run_name):
         print("Number of outer updates: ", config["NUM_OUTER_UPDATES"])
         for i in range(config["NUM_OUTER_UPDATES"]):
 
-            print('
-')
+            print('\n')
             print("Outer Update Step:", i + 1)
 
             # Distributed training step across devices.
@@ -1528,8 +1527,8 @@ def single_run(config):
 
     # Configure WandB run.
     run = wandb.init(
-        project=config["PROJECT"],
-        entity=config["ENTITY"],
+        # project=config["PROJECT"],
+        # entity=config["ENTITY"],
         name=wandb_run_name,
         tags=tags,
         config=config,

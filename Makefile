@@ -36,10 +36,11 @@ ID := $(shell id -u)
 
 BASE_FLAGS = -it --rm -v ${PWD}:/home/$(USER)  --shm-size 20G
 RUN_FLAGS = $(GPUS) $(BASE_FLAGS)
+WANDB_FLAGS = -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
 
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
-DOCKER_RUN = docker run $(RUN_FLAGS) --env-file .env
+DOCKER_RUN = docker run $(RUN_FLAGS) $(WANDB_FLAGS) --env-file .env 
 USE_CUDA = $(if $(GPUS),true,false)
 
 # DOCKER_RUN = docker run $(RUN_FLAGS) -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)

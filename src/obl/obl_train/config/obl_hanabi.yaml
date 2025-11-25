@@ -47,8 +47,8 @@
 
 # WandB Params
 "WANDB_MODE": "online"
-"ENTITY": "ravihammond"
-"PROJECT": "hanabi-llm"
+# "ENTITY": "ravihammond"
+# "PROJECT": "hanabi-llm"
 "LOG_INTERVAL": 1000
 "XP_LOGGING": True
 "GREEDY_EVAL": True
