@@ -2,7 +2,7 @@
 "LR": 5e-4
 "NUM_ENVS": 1024
 "NUM_STEPS": 128
-"TOTAL_TIMESTEPS": 1e10
+"TOTAL_TIMESTEPS": 1e9
 "UPDATE_EPOCHS": 4
 "NUM_MINIBATCHES": 4
 "GAMMA": 0.999
@@ -26,7 +26,7 @@
 
 # Convention Parameters
 "CONVENTION": ["C", 0, "P", 4]
-"R_MIX": [0.0, 0.0, 0.0] # Convention applies, Correctly played, Convention broken
+"R_MIX": [0.0, 0.0, 0.0]
 
 # Belief Model Hyperparameters
 "BM_LR": 1e-3
@@ -39,7 +39,7 @@
 "OBL": True # !!!
 "ACTING_PLAYER_ONLY": True # !!!
 "k": 2 # !!!
-"CONV_AWARE": True # !!!
+"CONV_AWARE_SAMPLING": False # !!!
 
 # Environment Parameters
 "ENV_NAME": "hanabi"
@@ -47,8 +47,8 @@
 
 # WandB Params
 "WANDB_MODE": "online"
-"ENTITY": "ravihammond"
-"PROJECT": "hanabi-llm"
+"ENTITY": "shshnkreddy"
+"PROJECT": "hanabi-obl"
 "LOG_INTERVAL": 1000
 "XP_LOGGING": True
 "GREEDY_EVAL": True
@@ -57,8 +57,9 @@
 
 # Saving and Loading Weights
 "SEED": 10
-"TRAIN_POLICY": True
-"TRAIN_BELIEF_MODEL": False
+"TRAIN_POLICY": False
+"CONVENTION_POLICY_ROLLOUTS": False # !!!
+"TRAIN_BELIEF_MODEL": True
 "ACTOR_CRITIC_FOLDER": False
 "BELIEF_MODEL_FOLDER": False
 
