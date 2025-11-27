@@ -6,16 +6,16 @@
 "UPDATE_EPOCHS": 4
 "NUM_MINIBATCHES": 4
 "GAMMA": 0.999
-"GAE_LAMBDA": 0.9 # !!!
+"GAE_LAMBDA": 0.9
 "CLIP_EPS": 0.2
 "VF_COEF": 0.5
 "MAX_GRAD_NORM": 0.5
 "ANNEAL_LR": True
-"ENT_COEF": 0.01 # !!!
+"ENT_COEF": 0.01
 
 # Actor Critic Network Hyperparameters
-"CRITIC_CENTRALIZED": False # !!!
-"RNN": LSTM # !!! [False, "LSTM", "GRU"]
+"CRITIC_CENTRALIZED": False
+"RNN": LSTM # [False, "LSTM", "GRU"]
 "NUM_RNN_LAYERS": 2
 "NUM_FF_LAYERS": 0
 "LAYER_WIDTH": 512
@@ -36,19 +36,17 @@
 "NUM_FF_LAYERS_DECODER": 0
 
 # OBL Hyperparameters
-"OBL": True # !!!
-"ACTING_PLAYER_ONLY": True # !!!
-"k": 2 # !!!
-"CONV_AWARE_SAMPLING": False # !!!
+"OBL": False
+"ACTING_PLAYER_ONLY": True
+"k": 2
+"CONV_AWARE_SAMPLING": False
 
 # Environment Parameters
 "ENV_NAME": "hanabi"
 "ENV_KWARGS": {'num_agents': 2}
 
 # WandB Params
-"WANDB_MODE": "online"
-# "ENTITY": "ravihammond"
-# "PROJECT": "hanabi-llm"
+"WANDB_MODE": "online" # ["online", "offline", "disabled"]
 "LOG_INTERVAL": 1000
 "XP_LOGGING": True
 "GREEDY_EVAL": True
@@ -56,10 +54,10 @@
 "CHECKPOINTS": False
 
 # Saving and Loading Weights
-"SEED": 10
-"TRAIN_POLICY": False
-"CONV_POLICY_ROLLOUTS": "FI" # ["None", "IF", "FI", "IFAOIF"]
-"TRAIN_BELIEF_MODEL": True
+"SEED": 0
+"TRAIN_POLICY": True
+"CONV_POLICY_ROLLOUTS": "None" # ["None", "IF", "FI", "IFAOIF"]
+"TRAIN_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": False
 "BELIEF_MODEL_FOLDER": False
 
