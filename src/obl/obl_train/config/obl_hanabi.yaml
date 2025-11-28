@@ -11,7 +11,7 @@
 "VF_COEF": 0.5
 "MAX_GRAD_NORM": 0.5
 "ANNEAL_LR": True
-"ENT_COEF": 0.01 # !!!
+"ENT_COEF": 0.03 # !!!
 
 # Actor Critic Network Hyperparameters
 "CRITIC_CENTRALIZED": False # !!!
@@ -36,7 +36,7 @@
 "NUM_FF_LAYERS_DECODER": 0
 
 # OBL Hyperparameters
-"OBL": True # !!!
+"OBL": False # !!!
 "ACTING_PLAYER_ONLY": True # !!!
 "k": 2 # !!!
 "CONV_AWARE_SAMPLING": False # !!!
@@ -55,11 +55,12 @@
 
 # Saving and Loading Weights
 "SEED": 10
-"TRAIN_POLICY": False
-"CONV_POLICY_ROLLOUTS": "FI" # ["None", "IF", "FI", "IFAOIF"]
-"TRAIN_BELIEF_MODEL": True
+"TRAIN_POLICY": True
+"CONV_POLICY_ROLLOUTS": "None" # ["None", "IF", "FI", "IFFI"]
+"TRAIN_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": False
 "BELIEF_MODEL_FOLDER": False
+"CONV_AWARE_BELIEF_MODEL": False # just for logging purposes
 
 # Hyperparameter Sweep
 "HYP_TUNE": False

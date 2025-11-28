@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
 from verifiers import UnitConventionRewardWrapper
+from flax import struct
 
 def batchify(x_E_: dict, agent_list, num_actors):
     x_PE_ = jnp.stack([x_E_[a] for a in agent_list])
@@ -364,3 +365,49 @@ def generate_action_plots(action_matrix, process_id):
     ax.set_title(f"Process {process_id}")
     plt.tight_layout()
     return fig
+
+# @struct.dataclass
+# class BMEvalTransition:
+#     env_state: jaxmarl.environments.hanabi.hanabi_game.State
+#     actions: jnp.ndarray
+
+# def evaluate_belief_model(bm_train_state, config, agent_params=None):
+#     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+#     env = UnitConventionRewardWrapper(env, config["CONVENTION"], [0.0, 0.0, 0.0]) # don't shape, just get stats
+    
+#     rng, _rng = jax.random.split(rng)
+#     obs_O_, env_state = env.reset(_rng)
+    
+#     agent = Agent(config, env)
+
+#     num_rollouts = 5000
+    
+#     def play_game(belief_model_params, agent_params):
+#         rng, _rng = jax.random.split(rng)
+#         obs_O_, env_state = env.reset(_rng)
+#         hidden_states_L1W_ = agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], 1, config["LAYER_WIDTH"])
+#         cum_reward = 0.0
+#         done = False
+#         init_transition = BMEvalTransition(env_state, jnp.array([-1]), cum_reward)
+
+#         def _env_step(val):
+#             rng, done, env_state, obs_O_, hidden_states_L1W_, cum_reward = val
+#             avail_actions_A_ = env.get_legal_moves(env_state)
+#             rng, _rng = jax.random.split(rng)
+#             hidden_states_L1W_, actions = agent.act(
+#                 agent_params, obs_O_[None], jnp.array([done]), avail_actions_A_[None], hidden_states_L1W_
+#             )
+#             actions = actions[0]
+#             rng, _rng = jax.random.split(rng)
+#             obs_O_, env_state, reward, done, _ = env.step(_rng, env_state, actions)
+#             done = dones["__all__"]
+#             return (rng, env_state, obs_O_, hidden_states_L1W_, cum_reward + reward["__all__"]), BMEvalTransition(env_state, actions)
+
+#         init_val = (rng, env_state, obs_O_, hidden_states_L1W_, 0.0)
+#         carry, transitions = jax.lax.scan(_env_step, init_val, jnp.arange(num_rollouts))
+        
+#         return cum_reward
+
+#     @jax.jit
+#     def evaluate_belief_models_batch(belief_model_params, agent_params):
+#         return jax.vmap(play_game, (0, 0))(belief_model_params, agent_params)
