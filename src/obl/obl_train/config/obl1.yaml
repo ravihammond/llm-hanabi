@@ -4,3 +4,4 @@ defaults:
 
 # OBL Hyperparameters
 "OBL": True
+"BELIEF_MODEL_FOLDER": False
