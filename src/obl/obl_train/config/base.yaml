@@ -6,16 +6,16 @@
 "UPDATE_EPOCHS": 4
 "NUM_MINIBATCHES": 4
 "GAMMA": 0.999
-"GAE_LAMBDA": 0.9 # !!!
+"GAE_LAMBDA": 0.9
 "CLIP_EPS": 0.2
 "VF_COEF": 0.5
 "MAX_GRAD_NORM": 0.5
 "ANNEAL_LR": True
-"ENT_COEF": 0.03 # !!!
+"ENT_COEF": 0.01
 
 # Actor Critic Network Hyperparameters
-"CRITIC_CENTRALIZED": False # !!!
-"RNN": LSTM # !!! [False, "LSTM", "GRU"]
+"CRITIC_CENTRALIZED": False
+"RNN": LSTM # [False, "LSTM", "GRU"]
 "NUM_RNN_LAYERS": 2
 "NUM_FF_LAYERS": 0
 "LAYER_WIDTH": 512
@@ -46,7 +46,7 @@
 "ENV_KWARGS": {'num_agents': 2}
 
 # WandB Params
-"WANDB_MODE": "online"
+"WANDB_MODE": "online" # ["online", "offline", "disabled"]
 "LOG_INTERVAL": 1000
 "XP_LOGGING": True
 "GREEDY_EVAL": True

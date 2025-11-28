@@ -1,4 +1,5 @@
-
+import sys
+import argparse
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -11,7 +12,8 @@ from jaxmarl.wrappers.baselines import LogWrapper
 import wandb
 import hydra
 from hydra.core.hydra_config import HydraConfig
-from omegaconf import OmegaConf
+from hydra import initialize, compose
+from omegaconf import OmegaConf, DictConfig
 import os
 import re
 import time
@@ -1168,6 +1170,7 @@ def make_train(config, run_name, wandb_run_name):
 
             print('\n')
             print("Outer Update Step:", i+1)
+            print("Outer Update Step:", i + 1)
 
             before_update = time.time()
             update_states = pmapped_update(update_states, jnp.arange(config["NUM_GPUS"])) 
@@ -1260,18 +1263,29 @@ def make_train(config, run_name, wandb_run_name):
 
 # Set run name and tags
 def _get_run_name_and_tags(config):
-    run_name= ""
+    run_name = ""
     tags = []
     num_agents = str(config["ENV_KWARGS"]["num_agents"]) + "P"
+
     if config["TRAIN_POLICY"]:
         if config["OBL"]:
-            run_name += "OBL_" + num_agents
-            tags += ["OBL", num_agents]
-            if config["BELIEF_MODEL_FOLDER"] == False:
-                run_name += "_L1"
+            # Determine the level first
+            if config["BELIEF_MODEL_FOLDER"] is False:
+                level = "1"
                 tags += ["L1", "CountBM"]
                 
             else:
+                belief_model_filename = sorted(
+                    [f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")]
+                )[0]
+                # extract the number after 'L' and increment
+                level = str(int(re.search(r"L(\d+)", belief_model_filename).group(1)) + 1)
+                tags += [f"L{level}"]
+
+            # Now build the OBL name with the level included
+            run_name += f"OBL{level}_{num_agents}"
+            tags += ["OBL", num_agents]
+
                 belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
                 level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
                 run_name += "_L" + level
@@ -1290,23 +1304,17 @@ def _get_run_name_and_tags(config):
                 run_name += "_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
                 tags += ["CONV_AWARE_SAMPLING"]
                 tags += [config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
+
         elif config["CRITIC_CENTRALIZED"]:
-            run_name+= "MAPPO"
+            run_name += "MAPPO"
             tags += ["MAPPO"]
-            run_name+= "_" + num_agents
+            run_name += "_" + num_agents
             tags += [num_agents]
         else:
-            run_name+= "IPPO"
-            run_name+= "_" + num_agents
+            run_name += "IPPO"
+            run_name += "_" + num_agents
             tags += [num_agents]
             tags += ["IPPO"]
-
-        if config["RNN"] not in ["LSTM", "GRU"]:
-            run_name+= "_FF"
-            tags += "FF"
-        else:
-            run_name += "_" + config["RNN"]
-            tags += [config["RNN"]]
 
         if any(float(x) != 0.0 for x in config["R_MIX"]):
             convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
@@ -1316,14 +1324,17 @@ def _get_run_name_and_tags(config):
     elif config["TRAIN_BELIEF_MODEL"]:
         run_name += "BM_" + num_agents
         tags += ["BM", num_agents]
-        if config["ACTOR_CRITIC_FOLDER"] == False:
+        if config["ACTOR_CRITIC_FOLDER"] is False:
             run_name += "_L0"
             tags += ["L0"]
         else:
-            actor_critic_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
-            level = str(int(re.search(r'L\d+', actor_critic_filename).group()[1]) + 1)
+            actor_critic_filename = sorted(
+                [f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")]
+            )[0]
+            level = str(int(re.search(r"L(\d+)", actor_critic_filename).group(1)) + 1)
             run_name += "_L" + level
             tags += ["L" + level]
+
         if config["CONV_POLICY_ROLLOUTS"] == "IF":
             run_name += "_IF_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
             tags += ["IF_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
@@ -1349,6 +1360,8 @@ def single_run(config):
     wandb_run_name = run_name + config["SUFFIX"]
 
     run = wandb.init(
+        # project=config["PROJECT"],
+        # entity=config["ENTITY"],
         name=wandb_run_name,
         tags=tags,
         config=config,
@@ -1369,7 +1382,7 @@ def tune(default_config):
     print('Default Config:', default_config)
 
     if default_config["SEED"] != False:
-        default_seed = default_config["SEED"]        
+        default_seed = default_config["SEED"]
     else:
         default_seed = np.random.randint(10000)
 
@@ -1415,13 +1428,36 @@ def tune(default_config):
     )
     wandb.agent(sweep_id, objective)
 
-@hydra.main(version_base=None, config_path="config", config_name="obl_hanabi")
-def main(config):
-    config = OmegaConf.to_container(config)
-    if config["HYP_TUNE"]:
-        tune(config)
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "experiment",
+        nargs="?",
+        default="ippo",
+        help="Experiment config name (e.g. ippo, obl, obl_variant)",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    config_name = args.experiment
+
+    # Tell Hydra where configs live and compose the chosen one
+    with initialize(version_base=None, config_path="config"):
+        cfg = compose(config_name=config_name)
+
+
+    print(OmegaConf.to_yaml(cfg))
+
+    cfg_dict = OmegaConf.to_container(cfg, resolve=True)
+
+    if cfg_dict.get("HYP_TUNE", False):
+        tune(cfg_dict)
     else:
-        single_run(config)
+        single_run(cfg_dict)
+
 
 if __name__ == "__main__":
     main()
