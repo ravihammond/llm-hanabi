@@ -39,7 +39,7 @@
 "OBL": False # !!!
 "ACTING_PLAYER_ONLY": True # !!!
 "k": 2 # !!!
-"CONV_AWARE_SAMPLING": False # !!!
+"CONV_BELIEF_INJECTION": False # !!!
 
 # Environment Parameters
 "ENV_NAME": "hanabi"
@@ -56,7 +56,7 @@
 # Saving and Loading Weights
 "SEED": 10
 "TRAIN_POLICY": True
-"CONV_POLICY_ROLLOUTS": "None" # ["None", "IF", "FI", "IFFI"]
+"CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFFI"]
 "TRAIN_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": False
 "BELIEF_MODEL_FOLDER": False
