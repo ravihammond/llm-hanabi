@@ -13,12 +13,13 @@ import wandb
 import hydra
 from hydra.core.hydra_config import HydraConfig
 from hydra import initialize, compose
+from hydra.core.global_hydra import GlobalHydra
 from omegaconf import OmegaConf, DictConfig
 import os
 import re
 import time
 from networks import LSTMEncoder, LSTMDecoder, BeliefModel, ActorCritic, sample_hand_from_belief_learned
-from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots
+from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from verifiers import UnitConventionRewardWrapper, UnitConventionBeliefMarginalizer, UnitConventionVerifier
@@ -1228,6 +1229,13 @@ def make_train(config, run_name, wandb_run_name):
                 fig = plot_xp_matrix(sp_scores, xp_scores)
                 wandb.log({f"XP_Matrix": fig})
 
+            # if config["TRAIN_BELIEF_MODEL"]:
+            #     before_bm_eval = time.time()
+            #     transitions = evaluate_belief_models(bm_train_states, config, actor_critic_params)
+            #     now = time.time()
+            #     print("Time for BM Evaluation:", now-before_bm_eval)
+                # print("Transitions:", transitions)
+
             # SAVE CHECKPOINT
             if config["TRAIN_POLICY"]:
                 if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
@@ -1441,18 +1449,18 @@ def main():
     config_name = args.experiment
 
     # Tell Hydra where configs live and compose the chosen one
+    # This will create a Hydra output directory automatically
     with initialize(version_base=None, config_path="config"):
         cfg = compose(config_name=config_name)
-
-
-    print(OmegaConf.to_yaml(cfg))
-
-    cfg_dict = OmegaConf.to_container(cfg, resolve=True)
-
-    if cfg_dict.get("HYP_TUNE", False):
-        tune(cfg_dict)
-    else:
-        single_run(cfg_dict)
+        
+        print(OmegaConf.to_yaml(cfg))
+        
+        cfg_dict = OmegaConf.to_container(cfg, resolve=True)
+        
+        if cfg_dict.get("HYP_TUNE", False):
+            tune(cfg_dict)
+        else:
+            single_run(cfg_dict)
 
 
 if __name__ == "__main__":

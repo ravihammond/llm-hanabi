@@ -17,6 +17,11 @@ class Agent:
             action_1 = distrax.Categorical(action_logits_11A).sample(seed=rng).squeeze(axis=-1)
         return hidden_state_L1W_, action_1
     
+    def initialize_params(self, rng, init_hidden_state_L1W_, init_x):
+        return self.model.init(rng, init_hidden_state_L1W_, init_x)
+    
     @staticmethod
     def initialize_hidden_state(rnn, num_rnn_layers, batch_size, hidden_size):
         return ActorCritic.initialize_hidden_state(rnn, num_rnn_layers, batch_size, hidden_size)
+
+    
