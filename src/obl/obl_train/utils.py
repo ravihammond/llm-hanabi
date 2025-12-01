@@ -6,6 +6,7 @@ from safetensors.flax import save_file, load_file
 from flax.traverse_util import flatten_dict
 import wandb
 from hydra.core.hydra_config import HydraConfig
+from hydra.core.global_hydra import GlobalHydra
 import jax
 import jax.numpy as jnp
 import itertools
@@ -15,8 +16,11 @@ import jaxmarl
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
-from verifiers import UnitConventionRewardWrapper
+from verifiers import UnitConventionRewardWrapper, UnitConventionVerifier
 from flax import struct
+from networks import LSTMEncoder, BeliefModel
+from jaxmarl.wrappers.baselines import LogWrapper
+from functools import partial
 
 def batchify(x_E_: dict, agent_list, num_actors):
     x_PE_ = jnp.stack([x_E_[a] for a in agent_list])
@@ -35,8 +39,35 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id):
 
     params = train_state.params
 
-    save_dir = HydraConfig.get().runtime.output_dir
+    # Try to get output directory from Hydra
+    save_dir = None
+    try:
+        # First try HydraConfig (when using @hydra.main)
+        save_dir = HydraConfig.get().runtime.output_dir
+    except (ValueError, AttributeError):
+        # Try GlobalHydra instance (when using initialize/compose)
+        try:
+            gh = GlobalHydra.instance()
+            if gh.is_initialized():
+                # Access the hydra config from the global instance
+                hydra_cfg = gh.hydra
+                if hasattr(hydra_cfg, 'runtime') and hasattr(hydra_cfg.runtime, 'output_dir'):
+                    save_dir = hydra_cfg.runtime.output_dir
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+    
+    # If still no output dir, create Hydra-style output directory
+    if save_dir is None:
+        import datetime
+        # Get the current working directory to create absolute path
+        cwd = os.getcwd()
+        now = datetime.datetime.now()
+        date_str = now.strftime("%Y-%m-%d")
+        time_str = now.strftime("%H-%M-%S")
+        save_dir = os.path.join(cwd, "outputs", date_str, time_str)
+    
     os.makedirs(save_dir, exist_ok=True)
+    print("Save directory:", save_dir)
 
     def _do_save(params):
         file_path = f"{save_dir}/{run_name}_seed_{process_id}.safetensors"
@@ -366,48 +397,129 @@ def generate_action_plots(action_matrix, process_id):
     plt.tight_layout()
     return fig
 
-# @struct.dataclass
-# class BMEvalTransition:
-#     env_state: jaxmarl.environments.hanabi.hanabi_game.State
-#     actions: jnp.ndarray
+@struct.dataclass
+class BMEvalTransition:
+    env_state: jaxmarl.environments.hanabi.hanabi_game.State
+    actions: jnp.ndarray
+    encoded_state: jnp.ndarray
+    hidden_state: jnp.ndarray
+    bm_hidden_state: jnp.ndarray
+    info: jnp.ndarray
 
-# def evaluate_belief_model(bm_train_state, config, agent_params=None):
-#     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-#     env = UnitConventionRewardWrapper(env, config["CONVENTION"], [0.0, 0.0, 0.0]) # don't shape, just get stats
-    
-#     rng, _rng = jax.random.split(rng)
-#     obs_O_, env_state = env.reset(_rng)
-    
-#     agent = Agent(config, env)
+def evaluate_belief_models(bm_train_state, config, all_agents_params):
+    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    env = UnitConventionRewardWrapper(env, config["CONVENTION"], [0.0, 0.0, 0.0]) # don't shape, just get stats
+    verifier = UnitConventionVerifier(config["CONVENTION"])
 
-#     num_rollouts = 5000
-    
-#     def play_game(belief_model_params, agent_params):
-#         rng, _rng = jax.random.split(rng)
-#         obs_O_, env_state = env.reset(_rng)
-#         hidden_states_L1W_ = agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], 1, config["LAYER_WIDTH"])
-#         cum_reward = 0.0
-#         done = False
-#         init_transition = BMEvalTransition(env_state, jnp.array([-1]), cum_reward)
+    env = LogWrapper(env)
+       
+    agent = Agent(config, env)
 
-#         def _env_step(val):
-#             rng, done, env_state, obs_O_, hidden_states_L1W_, cum_reward = val
-#             avail_actions_A_ = env.get_legal_moves(env_state)
-#             rng, _rng = jax.random.split(rng)
-#             hidden_states_L1W_, actions = agent.act(
-#                 agent_params, obs_O_[None], jnp.array([done]), avail_actions_A_[None], hidden_states_L1W_
-#             )
-#             actions = actions[0]
-#             rng, _rng = jax.random.split(rng)
-#             obs_O_, env_state, reward, done, _ = env.step(_rng, env_state, actions)
-#             done = dones["__all__"]
-#             return (rng, env_state, obs_O_, hidden_states_L1W_, cum_reward + reward["__all__"]), BMEvalTransition(env_state, actions)
+    def rollout(belief_model_params, agent_params):
+        rng = jax.random.PRNGKey(42)
+        rng, _rng = jax.random.split(rng)
+        rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
+        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,))(rng_E_)
+        hidden_state_LBW_ = agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"])
+        bm_hidden_state_LBW_ = LSTMEncoder.initialize_hidden_state(
+            config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
+        )
 
-#         init_val = (rng, env_state, obs_O_, hidden_states_L1W_, 0.0)
-#         carry, transitions = jax.lax.scan(_env_step, init_val, jnp.arange(num_rollouts))
+        def _env_step(carry, unused):
+            rng, done_B, env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_, cum_reward = carry
+            avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
+            def _unset_conv_action(avail_actions_A):
+                new_avail_actions_A = {}
+                for agent in env.agents:
+                    new_avail_actions_A[agent] = avail_actions_A[agent].at[verifier.hint_action_idx].set(False)
+                return new_avail_actions_A
+
+            def _set_hint_action_only_if_conv_applies(avail_actions_A):                    
+                new_avail_actions_A = {}
+                for agent in env.agents:
+                    new_avail_actions_A[agent] = jnp.zeros_like(avail_actions_A[agent], dtype=jnp.float32) # set all actions to False
+                    new_avail_actions_A[agent] = new_avail_actions_A[agent].at[verifier.hint_action_idx].set(True)
+
+                return new_avail_actions_A
+
+            def _action_selection(convention_applies_E, A_actions_EA, B_actions_EA):
+                new_avail_actions_EA = {}
+                for agent in env.agents:
+                    new_avail_actions_EA[agent] = jnp.where(convention_applies_E, A_actions_EA[agent], B_actions_EA[agent])
+                return new_avail_actions_EA
+                
+            convention_applies_E = jax.vmap(verifier.check_convention_applies, (0,))(env_state_E_.env_state.env_state)
+            unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,))(avail_actions_EA_)
+            set_hint_action_only_if_conv_applies_EA_ = jax.vmap(_set_hint_action_only_if_conv_applies, (0,))(avail_actions_EA_)
+            
+            if "IF" in config["CONV_PI_INJECTION"]:
+                avail_actions_EA_ = _action_selection(convention_applies_E, avail_actions_EA_, unset_conv_actions_EA_)
+                
+            if "FI" in config["CONV_PI_INJECTION"]:
+                avail_actions_EA_ = _action_selection(convention_applies_E, set_hint_action_only_if_conv_applies_EA_, avail_actions_EA_)
+
+            avail_actions_BA = jax.lax.stop_gradient(
+                batchify(avail_actions_EA_, env.agents, config["NUM_ACTORS"])
+            )
+            # Batchify observations from E×P dict to B×O array.
+            obs_BO = batchify(obs_EO_, env.agents, config["NUM_ACTORS"])
+            
+            # Reshape hidden states from (L, B, W) to (B, L, 1, W) for actor-critic input
+            # transpose(1, 0, 2) converts (L, B, W) -> (B, L, W), then add dimension to get (B, L, 1, W)
+            hidden_state_BL1W_ = jax.tree.map(lambda x: x.transpose(1, 0, 2)[:, :, None, :], hidden_state_LBW_)
+            _act = partial(agent.act, agent_params)
+            rng, _rng = jax.random.split(rng)
+            rng_B_ = jax.random.split(_rng, config["NUM_ACTORS"])
+            next_hidden_state_BL1W_, actions_B = jax.vmap(_act, (0, 0, 0, 0, 0))(obs_BO, done_B, avail_actions_BA, hidden_state_BL1W_, rng_B_)
+            # Reshape back from (B, L, 1, W) to (L, B, W)
+            next_hidden_state_LBW_ = jax.tree.map(lambda x: x.squeeze(axis=2).transpose(1, 0, 2), next_hidden_state_BL1W_)
+            
+            next_bm_hidden_state_LBW_, encoded_state_BW = bm_train_state.apply_fn(
+                belief_model_params,
+                bm_hidden_state_LBW_,
+                obs_BO,
+                done_B,
+                method=BeliefModel.encode,
+            )
+
+            # STEP ENV
+            rng, _rng = jax.random.split(rng)
+            rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
+            # Unbatch actions back into env dict form (E×P), then squeeze extra dimension
+            env_act_E1_ = unbatchify(actions_B, env.agents, config["NUM_ENVS"], env.num_agents)
+            env_act_E_ = jax.tree.map(lambda x: x.squeeze(), env_act_E1_)
+            # Step all environments in parallel.
+            next_obs_EO_, next_env_state_E_, reward_E_, next_done_E_, info_EP_ = jax.vmap(
+                env.step, in_axes=(0, 0, 0)
+            )(rng_E_, env_state_E_, env_act_E_)
+            # Batchify rewards and dones.
+            reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
+            next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
+            # Re-shape info dict to B dimension.
+            info_B_ = jax.tree.map(lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])), info_EP_)
+
+            transition = BMEvalTransition(
+                env_state_E_.env_state.env_state,
+                actions_B,
+                encoded_state_BW,
+                hidden_state_LBW_,
+                bm_hidden_state_LBW_,
+                info_B_   
+            )
+
+            return (rng, next_done_B, next_env_state_E_, next_obs_EO_, next_hidden_state_LBW_, next_bm_hidden_state_LBW_, cum_reward + reward_B.sum()), transition
+
+        init_carry = (rng, jnp.zeros((config["NUM_ACTORS"],), dtype=jnp.bool_), env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_, 0.0)
+        _, transitions = jax.lax.scan(_env_step, init_carry, length=80)
         
-#         return cum_reward
+        return transitions
 
-#     @jax.jit
-#     def evaluate_belief_models_batch(belief_model_params, agent_params):
-#         return jax.vmap(play_game, (0, 0))(belief_model_params, agent_params)
+    @jax.jit
+    def evaluate_belief_models_batch(belief_model_params, agent_params):
+        return jax.vmap(rollout, (0, 0))(belief_model_params, agent_params)
+
+    agents_params_batch = jax.tree.map(lambda *xs: jnp.stack(xs), *all_agents_params)
+    transitions = evaluate_belief_models_batch(bm_train_state.params, agents_params_batch)
+
+    return transitions
+
