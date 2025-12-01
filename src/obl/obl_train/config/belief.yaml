@@ -1,10 +1,10 @@
 defaults:
-  - obl1
+  - obl
   - _self_
 
 "TRAIN_BELIEF_MODEL": True
 "TRAIN_POLICY": False
-"CONV_POLICY_ROLLOUTS": "None" # ["None", "IF", "FI", "IFAOIF"]
+"CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFAOIF"]
 
 # Belief Model Hyperparameters
 "BM_LR": 1e-3

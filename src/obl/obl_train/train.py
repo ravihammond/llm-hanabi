@@ -416,10 +416,10 @@ def make_train(config, run_name, wandb_run_name):
                 unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,))(avail_actions_EA_)
                 set_hint_action_only_if_conv_applies_EA_ = jax.vmap(_set_hint_action_only_if_conv_applies, (0,))(avail_actions_EA_)
                 
-                if "IF" in config["CONV_POLICY_ROLLOUTS"]:
+                if "IF" in config["CONV_PI_INJECTION"]:
                     avail_actions_EA_ = _action_selection(convention_applies_E, avail_actions_EA_, unset_conv_actions_EA_)
                     
-                if "FI" in config["CONV_POLICY_ROLLOUTS"]:
+                if "FI" in config["CONV_PI_INJECTION"]:
                     avail_actions_EA_ = _action_selection(convention_applies_E, set_hint_action_only_if_conv_applies_EA_, avail_actions_EA_)
 
                 avail_actions_BA = jax.lax.stop_gradient(
@@ -650,9 +650,8 @@ def make_train(config, run_name, wandb_run_name):
                         lambda x: jnp.nonzero(x, size=1)[0][0]
                     )(traj_batch_B_.env_state.env_state.env_state.cur_player_idx)
                     
-                    if config["CONV_AWARE_SAMPLING"]:
+                    if config["CONV_BELIEF_INJECTION"]:
                         # For convention-aware belief marginalisation, we use previous actions.
-                        # prev_action_EA = traj_batch_B_.prev_action.reshape((env.num_agents, config["NUM_ENVS"])).swapaxes(0, 1)
                         log_env_state_E_ = traj_batch_B_.env_state
                         conv_env_state_E_ = log_env_state_E_.env_state
                         card_knowledge_EPHX = jax.vmap(belief_marginalizer.marginalize, (0,0))(conv_env_state_E_, acting_player_idx_E)
@@ -1285,25 +1284,22 @@ def _get_run_name_and_tags(config):
             # Now build the OBL name with the level included
             run_name += f"OBL{level}_{num_agents}"
             tags += ["OBL", num_agents]
-
-                belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
-                level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
-                run_name += "_L" + level
-                tags += ["L" + level]
-                if config["CONV_AWARE_BELIEF_MODEL"]:
-                    run_name += "_CONV_AWARE_BM_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-                    tags += ["CONV_AWARE_BM_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
+            belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
+            level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
+            run_name += "_L" + level
+            tags += ["L" + level]
+            if config["CONV_AWARE_BELIEF_MODEL"]:
+                run_name += "_CONV_AWARE_BM_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
+                tags += ["CONV_AWARE_BM_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
             if config["CRITIC_CENTRALIZED"]:
                 run_name += "_CENTRAL"
                 tags += ["CENTRAL"]
             else:
                 run_name += "_LOCAL"
                 tags += ["LOCAL"]
-            if config["CONV_AWARE_SAMPLING"]:
-                run_name += "_CONV_AWARE_SAMPLING"
-                run_name += "_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-                tags += ["CONV_AWARE_SAMPLING"]
-                tags += [config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
+            if config["CONV_BELIEF_INJECTION"]:
+                run_name += "_BELIEF_INJECTION"
+                tags += ["_BELIEF_INJECTION"]
 
         elif config["CRITIC_CENTRALIZED"]:
             run_name += "MAPPO"
@@ -1329,21 +1325,21 @@ def _get_run_name_and_tags(config):
             tags += ["L0"]
         else:
             actor_critic_filename = sorted(
-                [f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")]
+                [f for f in os.listdir(config["ACTOR_CRITIC_FOLDER"]) if f.endswith(".safetensors")]
             )[0]
-            level = str(int(re.search(r"L(\d+)", actor_critic_filename).group(1)) + 1)
+            level = str(int(re.search(r"L(\d+)", actor_critic_filename).group(1)))
             run_name += "_L" + level
             tags += ["L" + level]
 
-        if config["CONV_POLICY_ROLLOUTS"] == "IF":
-            run_name += "_IF_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            tags += ["IF_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
-        elif config["CONV_POLICY_ROLLOUTS"] == "FI":
-            run_name += "_FI_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            tags += ["FI_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
-        elif config["CONV_POLICY_ROLLOUTS"] == "IFFI":
-            run_name += "_IFFI_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            tags += ["IFFI_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
+        if config["CONV_PI_INJECTION"] == "IF":
+            run_name += "_IF_PI_INJECTION"
+            tags += ["IF_PI_INJECTION"]
+        elif config["CONV_PI_INJECTION"] == "FI":
+            run_name += "_FI_PI_INJECTION"
+            tags += ["FI_PI_INJECTION"]
+        elif config["CONV_PI_INJECTION"] == "IFFI":
+            run_name += "_IFFI_PI_INJECTION"
+            tags += ["IFFI_PI_INJECTION"]
 
     return run_name, tags
 
@@ -1435,7 +1431,7 @@ def parse_args() -> argparse.Namespace:
         "experiment",
         nargs="?",
         default="ippo",
-        help="Experiment config name (e.g. ippo, obl, obl_variant)",
+        help="Experiment config name (e.g. ippo, obl, oblpiconv, oblbeliefconv)",
     )
     return parser.parse_args()
 
