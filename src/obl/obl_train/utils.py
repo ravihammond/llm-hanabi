@@ -18,9 +18,10 @@ from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
 from verifiers import UnitConventionRewardWrapper, UnitConventionVerifier
 from flax import struct
-from networks import LSTMEncoder, BeliefModel
+from networks import LSTMEncoder, BeliefModel, sample_hand_from_belief_learned
 from jaxmarl.wrappers.baselines import LogWrapper
 from functools import partial
+from flax.training.train_state import TrainState
 
 def batchify(x_E_: dict, agent_list, num_actors):
     x_PE_ = jnp.stack([x_E_[a] for a in agent_list])
@@ -414,6 +415,7 @@ def evaluate_belief_models(bm_train_state, config, all_agents_params):
     env = LogWrapper(env)
        
     agent = Agent(config, env)
+ 
 
     def rollout(belief_model_params, agent_params):
         rng = jax.random.PRNGKey(42)
@@ -426,7 +428,7 @@ def evaluate_belief_models(bm_train_state, config, all_agents_params):
         )
 
         def _env_step(carry, unused):
-            rng, done_B, env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_, cum_reward = carry
+            rng, done_B, env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_ = carry
             avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
             def _unset_conv_action(avail_actions_A):
                 new_avail_actions_A = {}
@@ -498,28 +500,62 @@ def evaluate_belief_models(bm_train_state, config, all_agents_params):
             # Re-shape info dict to B dimension.
             info_B_ = jax.tree.map(lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])), info_EP_)
 
-            transition = BMEvalTransition(
-                env_state_E_.env_state.env_state,
-                actions_B,
-                encoded_state_BW,
-                hidden_state_LBW_,
-                bm_hidden_state_LBW_,
-                info_B_   
+
+            next_obs_BO = batchify(next_obs_EO_, env.agents, config["NUM_ACTORS"])
+            # sample hand of new state
+            _, next_encoded_state_BW = bm_train_state.apply_fn(
+                belief_model_params,
+                next_bm_hidden_state_LBW_,
+                next_obs_BO,
+                next_done_B,
+                method=BeliefModel.encode,
             )
 
-            return (rng, next_done_B, next_env_state_E_, next_obs_EO_, next_hidden_state_LBW_, next_bm_hidden_state_LBW_, cum_reward + reward_B.sum()), transition
+            # Convert cur_player_idx (one-hot) to index array, same as in train.py
+            acting_player_idx_E = jax.vmap(
+                lambda x: jnp.nonzero(x, size=1)[0][0]
+            )(next_env_state_E_.env_state.env_state.cur_player_idx)
+            
+            # Create a TrainState with the correct params for this batch (belief_model_params from vmap)            
+            temp_bm_train_state = bm_train_state.replace(params=belief_model_params)
+            
+            fict_env_state_E_, bm_metrics_E_ = sample_hand_from_belief_learned(
+                temp_bm_train_state,
+                rng,
+                next_env_state_E_.env_state.env_state,
+                next_encoded_state_BW,
+                next_obs_BO,
+                acting_player_idx_E,
+            )
 
-        init_carry = (rng, jnp.zeros((config["NUM_ACTORS"],), dtype=jnp.bool_), env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_, 0.0)
-        _, transitions = jax.lax.scan(_env_step, init_carry, length=80)
-        
-        return transitions
+            # convention_played has shape (E, P) - get first player's value (all players have same value)
+            p0_convention_played_E = info_EP_["convention_played"][:, 0]  # Shape: (E,)
+            p1_sampled_correctly_E = jax.vmap(verifier.check_own_hand_sampled_correctly, (0,))(fict_env_state_E_).squeeze()
+
+
+            # Compute mean only where convention played, handle empty case
+            num_applies = p0_convention_played_E.sum()
+            bm_acc = jnp.where(
+                num_applies > 0,
+                (p1_sampled_correctly_E * p0_convention_played_E).sum() / num_applies,
+                1.0, # if no convention played, assume 100% accuracy
+            )
+
+            return (rng, next_done_B, next_env_state_E_, next_obs_EO_, next_hidden_state_LBW_, next_bm_hidden_state_LBW_), (bm_acc, p0_convention_played_E.mean())
+
+        init_carry = (rng, jnp.zeros((config["NUM_ACTORS"],), dtype=jnp.bool_), env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_)
+        _, (bm_acc, conv_played) = jax.lax.scan(_env_step, init_carry, length=240)
+
+        final_bm_acc = bm_acc.mean()
+        final_conv_played_mean = conv_played.mean()
+        return final_bm_acc, final_conv_played_mean
 
     @jax.jit
     def evaluate_belief_models_batch(belief_model_params, agent_params):
         return jax.vmap(rollout, (0, 0))(belief_model_params, agent_params)
 
     agents_params_batch = jax.tree.map(lambda *xs: jnp.stack(xs), *all_agents_params)
-    transitions = evaluate_belief_models_batch(bm_train_state.params, agents_params_batch)
+    bm_eval_results = evaluate_belief_models_batch(bm_train_state.params, agents_params_batch)
 
-    return transitions
+    return bm_eval_results
 
