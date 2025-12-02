@@ -122,9 +122,9 @@ def make_train(config, run_name, wandb_run_name):
     # If we are training only the belief model, override a bunch of config flags.
     if config["TRAIN_BELIEF_MODEL"]:
         assert config["TRAIN_POLICY"] == False
-        config["OBL"] == False
+        config["OBL"] = False
         config["ACTING_PLAYER_ONLY"] = False
-        config["BELIEF_MODEL_FOLDER"] = False
+        config["BELIEF_MODEL_FOLDER"] = False 
         config["NUM_STEPS"] = config["BM_NUM_STEPS"]
         config["TOTAL_TIMESTEPS"] = config["BM_TOTAL_TIMESTEPS"]
 
@@ -168,6 +168,11 @@ def make_train(config, run_name, wandb_run_name):
         belief_model_filenames = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])
         belief_model_params_list = [unflatten_dict(load_file(os.path.join(config["BELIEF_MODEL_FOLDER"], f)), sep=",") for f in belief_model_filenames]
         belief_model_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *belief_model_params_list[:config["NUM_GPUS"]])
+        print("Loaded BeliefModel Weights from: ")
+        for f in belief_model_filenames:
+            print(
+                os.path.join(config["BELIEF_MODEL_FOLDER"], f)
+            )
 
     # Similarly, load (or initialise dummy) actor-critic params for each device.
     if config["ACTOR_CRITIC_FOLDER"] == False:
@@ -176,6 +181,9 @@ def make_train(config, run_name, wandb_run_name):
         actor_critic_filenames = sorted([f for f in os.listdir(config["ACTOR_CRITIC_FOLDER"]) if f.endswith(".safetensors")])
         actor_critic_params_list = [unflatten_dict(load_file(os.path.join(config["ACTOR_CRITIC_FOLDER"], f)), sep=",") for f in actor_critic_filenames]
         actor_critic_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *actor_critic_params_list[:config["NUM_GPUS"]])
+        print("Loaded ActorCritic Weights from: ")
+        for f in actor_critic_filenames:
+            print(f)
 
     # Wrap environment with a logging wrapper that records episode-level stats.
     env = LogWrapper(env)
@@ -1170,7 +1178,6 @@ def make_train(config, run_name, wandb_run_name):
 
             print('\n')
             print("Outer Update Step:", i+1)
-            print("Outer Update Step:", i + 1)
 
             before_update = time.time()
             update_states = pmapped_update(update_states, jnp.arange(config["NUM_GPUS"])) 
@@ -1229,28 +1236,31 @@ def make_train(config, run_name, wandb_run_name):
                 fig = plot_xp_matrix(sp_scores, xp_scores)
                 wandb.log({f"XP_Matrix": fig})
 
-            # if config["TRAIN_BELIEF_MODEL"]:
-            #     before_bm_eval = time.time()
-            #     transitions = evaluate_belief_models(bm_train_states, config, actor_critic_params)
-            #     now = time.time()
-            #     print("Time for BM Evaluation:", now-before_bm_eval)
-                # print("Transitions:", transitions)
+            if config["TRAIN_BELIEF_MODEL"]:
+                before_bm_eval = time.time()
+                config["CONV_PI_INJECTION"] = "IFFI"
+                bm_acc, conv_played = evaluate_belief_models(bm_train_states, config, actor_critic_params)
+                now = time.time()
+                print("Time for BM Evaluation:", now-before_bm_eval)
+                print("BM Accuracy:", bm_acc)
+                print("Conv Played Mean:", conv_played)
 
             # SAVE CHECKPOINT
-            if config["TRAIN_POLICY"]:
-                if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
-                    pass
-                print("Save ActorCritic Weights")
-                list_train_states = [jax.tree.map(lambda x: x[j], train_states) for j in range(config["NUM_GPUS"])]
-                for process_id, train_state in enumerate(list_train_states):
-                    save_model_checkpoint(train_state, run_name, wandb_run_name, process_id)
-            if config["TRAIN_BELIEF_MODEL"]:
-                if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
-                    pass
-                print("Save BeliefModel Weights")
-                list_bm_train_states = [jax.tree.map(lambda x: x[j], bm_train_states) for j in range(config["NUM_GPUS"])]
-                for process_id, bm_train_state in enumerate(list_bm_train_states):
-                    save_model_checkpoint(bm_train_state, run_name, wandb_run_name, process_id)
+            if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
+                pass
+            
+            else:
+                if config["TRAIN_POLICY"]:
+                    print("Save ActorCritic Weights")
+                    list_train_states = [jax.tree.map(lambda x: x[j], train_states) for j in range(config["NUM_GPUS"])]
+                    for process_id, train_state in enumerate(list_train_states):
+                        save_model_checkpoint(train_state, run_name, wandb_run_name, process_id)
+
+                if config["TRAIN_BELIEF_MODEL"]:
+                    print("Save BeliefModel Weights")
+                    list_bm_train_states = [jax.tree.map(lambda x: x[j], bm_train_states) for j in range(config["NUM_GPUS"])]
+                    for process_id, bm_train_state in enumerate(list_bm_train_states):
+                        save_model_checkpoint(bm_train_state, run_name, wandb_run_name, process_id)         
             
             # COMPUTE REMAINING TIME
             elapsed = now - last_call_time
