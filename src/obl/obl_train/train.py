@@ -389,7 +389,7 @@ def make_train(config, run_name, wandb_run_name):
 
         # Generate initial convention index
         rng, _rng = jax.random.split(rng)
-        num_conventions = len(config["CONVENTION"])
+        num_conventions = len(conventions)
         convention_idx = jax.random.randint(
 			_rng, (config["NUM_ENVS"],), 0, num_conventions
 		) 
@@ -614,10 +614,10 @@ def make_train(config, run_name, wandb_run_name):
                 )
 
                 # Check if any agent in the env is done
-                env_done_E = jnp.any(next_done_E_, axis=-1)
+                env_done_E = next_done_E_["__all__"]
 
                 rng, _rng = jax.random.split(rng)
-                num_conventions = len(config["CONVENTIONS"])
+                num_conventions = len(conventions)
                 new_convention_index = jax.random.randint(
                     _rng, (config["NUM_ENVS"],), 0, num_conventions)
                 # If done, take new convention index, otherwise keep old inddex
@@ -1766,7 +1766,7 @@ def tune(default_config):
 
 
 def load_json_list(path):
-    print("load_json_list:", path)
+    print("Load json list:", path)
     if path == "None":
         return []
     file = open(path)
