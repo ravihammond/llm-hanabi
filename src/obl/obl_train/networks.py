@@ -376,6 +376,7 @@ class ScannedMultiLayerLSTM(nn.Module):
     @nn.compact
     def __call__(self, carry_LBW_, x_B_):
         ins_BW, resets_B = x_B_
+
         carry_LBW_ = tuple(
             jnp.where(resets_B[None, :, None], self.initialize_hidden_state(self.num_layers, ins_BW.shape[0], ins_BW.shape[1])[i], carry_LBW_[i])
             for i in range(len(carry_LBW_))
