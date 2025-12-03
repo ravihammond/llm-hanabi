@@ -25,7 +25,7 @@
 "MULTIPLY_PUBLIC_PRIVATE": True
 
 # Convention Parameters
-"CONVENTION": ["C", 0, "P", 4]
+"CONVENTION": C0P4.json
 "R_MIX": [0.0, 0.0, 0.0]
 
 # Belief Model Hyperparameters

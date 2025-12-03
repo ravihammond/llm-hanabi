@@ -5,9 +5,9 @@ defaults:
 "EVAL_POLICY": False
 "EVAL_BELIEF_MODEL": True
 "CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFAOIF"]
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1/C0P4/"
+"ACTOR_CRITIC_FOLDER": "src/obl/obl_train/models/CONV_OBL_L1/C0P4/"
 # "ACTOR_CRITIC_FOLDER": False
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0/C0P4/"
+"BELIEF_MODEL_FOLDER": "src/obl/obl_train/models/CONV_BM_L0/C0P4/"
 
 # Convention Parameters
-"CONVENTION": ["C", 0, "P", 4]
+"CONVENTION": C0P4.json

@@ -3,9 +3,9 @@ defaults:
   - _self_
 
 "CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFAOIF"]
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/outputs/CONV_OBL_L1/C0P0/"
+"ACTOR_CRITIC_FOLDER": "src/obl/obl_train/outputs/CONV_OBL_L1/C0P0/"
 # "ACTOR_CRITIC_FOLDER": False
 "WANDB_MODE": "disabled"
 
 # Convention Parameters
-"CONVENTION": ["C", 0, "P", 0]
+"CONVENTION": C0P0.json
