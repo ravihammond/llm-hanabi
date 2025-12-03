@@ -3,10 +3,10 @@ defaults:
   - _self_
 
 # Conv-Aware OBL Hyperparameters
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/outputs/CONV_BM_L1_NO_INJECTION/C0P4/"
-"CONV_PI_INJECTION": "None"
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/outputs/CONV_BM_L0/C0P2/"
+"CONV_PI_INJECTION": "IF"
 "CONV_BELIEF_INJECTION": False
 "CONV_AWARE_BELIEF_MODEL": True
 
 # Convention
-"CONVENTION": ["C", 0, "P", 4]
+"CONVENTION": ["C", 0, "P", 2]

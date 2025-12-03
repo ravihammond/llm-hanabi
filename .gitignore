@@ -73,6 +73,7 @@ Thumbs.db
 .python_history
 .viminfo
 .venv
+*.aws
 
 data_output
 

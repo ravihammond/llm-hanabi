@@ -121,8 +121,8 @@ def make_train(config, run_name, wandb_run_name):
     verifier = UnitConventionVerifier(config["CONVENTION"])
     # If we are training only the belief model, override a bunch of config flags.
     if config["TRAIN_BELIEF_MODEL"]:
-        assert config["TRAIN_POLICY"] == False
-        config["OBL"] = False
+        assert config["TRAIN_POLICY"] is False
+        config["OBL"] = True
         config["ACTING_PLAYER_ONLY"] = False
         config["BELIEF_MODEL_FOLDER"] = False 
         config["NUM_STEPS"] = config["BM_NUM_STEPS"]
@@ -1238,8 +1238,9 @@ def make_train(config, run_name, wandb_run_name):
 
             if config["TRAIN_BELIEF_MODEL"]:
                 before_bm_eval = time.time()
-                config["CONV_PI_INJECTION"] = "IFFI"
-                bm_acc, conv_played = evaluate_belief_models(bm_train_states, config, actor_critic_params)
+                if config["ACTOR_CRITIC_FOLDER"] is False and config["CONV_PI_INJECTION"] == "None":
+                    config["CONV_PI_INJECTION"] = "IFFI"
+                bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, config)
                 now = time.time()
                 print("Time for BM Evaluation:", now-before_bm_eval)
                 print("BM Accuracy:", bm_acc)
@@ -1254,13 +1255,13 @@ def make_train(config, run_name, wandb_run_name):
                     print("Save ActorCritic Weights")
                     list_train_states = [jax.tree.map(lambda x: x[j], train_states) for j in range(config["NUM_GPUS"])]
                     for process_id, train_state in enumerate(list_train_states):
-                        save_model_checkpoint(train_state, run_name, wandb_run_name, process_id)
+                        save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config)
 
                 if config["TRAIN_BELIEF_MODEL"]:
                     print("Save BeliefModel Weights")
                     list_bm_train_states = [jax.tree.map(lambda x: x[j], bm_train_states) for j in range(config["NUM_GPUS"])]
                     for process_id, bm_train_state in enumerate(list_bm_train_states):
-                        save_model_checkpoint(bm_train_state, run_name, wandb_run_name, process_id)         
+                        save_model_checkpoint(bm_train_state, run_name, wandb_run_name, process_id, config)         
             
             # COMPUTE REMAINING TIME
             elapsed = now - last_call_time
