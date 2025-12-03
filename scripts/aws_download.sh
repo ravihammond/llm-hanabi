@@ -1,0 +1,1 @@
+aws s3 cp --recursive s3://llm-hanabi-s3/models/ src/obl/obl_train/models/
