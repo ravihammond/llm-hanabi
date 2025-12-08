@@ -123,7 +123,6 @@ class Transition(NamedTuple):
     hand_plus_deck: jnp.ndarray
     card_knowledge: jnp.ndarray
     convention_index: jnp.ndarray
-    num_conventions: jnp.ndarray
 
 
 def make_train(config, run_name, wandb_run_name):
@@ -141,6 +140,7 @@ def make_train(config, run_name, wandb_run_name):
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     conventions = load_json_list(os.path.join("conventions",config["CONVENTION"]))
+    config["NUM_CONVENTIONS"] = len(conventions)
     env = UnitConventionRewardWrapper(env, conventions, config["R_MIX"])
     # Helper for belief marginalisation used in OBL fictitious rollouts.
     belief_marginalizer = UnitConventionBeliefMarginalizer(conventions)
@@ -309,6 +309,7 @@ def make_train(config, run_name, wandb_run_name):
             num_ff_layers_encoder=config["NUM_FF_LAYERS_ENCODER"],
             num_ff_layers_decoder=config["NUM_FF_LAYERS_DECODER"],
             count_based=count_based,
+            num_conventions=config["NUM_CONVENTIONS"],
         )
 
         if config["BELIEF_MODEL_FOLDER"] == False:
@@ -334,6 +335,7 @@ def make_train(config, run_name, wandb_run_name):
                         env.num_colors * env.num_ranks,
                     )
                 ),  # card_knowledge
+                jnp.zeros((1, config["NUM_ACTORS"]), dtype=jnp.int32),  # convention_index
             )
             # Hidden state for belief model encoder.
             init_hidden = LSTMEncoder.initialize_hidden_state(
@@ -474,7 +476,9 @@ def make_train(config, run_name, wandb_run_name):
                 ) = runner_state  # Could make obs and done either both batches or both dicts
 
                 # Retrieve convention index from environment state
-                convention_index = env_state_E_.env_state.convention_index
+                convention_index = env_state_E_.env_state.convention_index  # shape (E,)
+                # B = P * E, where batchify flattens (P, E) -> (B,) with E varying fastest.
+                convention_index_B = jnp.tile(convention_index, env.num_agents)  # shape (B,)
 
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(
@@ -600,6 +604,7 @@ def make_train(config, run_name, wandb_run_name):
                     bm_hidden_state_LBW_,
                     obs_BO,
                     done_B,
+                    convention_index_B,
                     method=BeliefModel.encode,
                 )
 
@@ -659,8 +664,7 @@ def make_train(config, run_name, wandb_run_name):
                     encoded_state_BW,
                     hand_plus_deck_BX,
                     card_knowledge_BHX,
-                    next_convention_index,
-                    num_conventions,
+                    convention_index=convention_index_B,
                 )
                 # Update runner state with next env and network states.
                 runner_state = (
@@ -698,21 +702,21 @@ def make_train(config, run_name, wandb_run_name):
                 rng,
             ) = runner_state
 
-            # collect convention metrics before fictitious rollouts
-            convention_mask = traj_batch_TB_.info["convention_action_taken"]
-            num_convention = convention_mask.sum() + 1e-8
+            # # collect convention metrics before fictitious rollouts
+            # convention_mask = traj_batch_TB_.info["convention_action_taken"]
+            # num_convention = convention_mask.sum() + 1e-8
 
             # These metrics summarise convention compliance over the trajectory.
-            break_rate = (
-                traj_batch_TB_.info["convention_broken"] * convention_mask
-            ).sum() / num_convention
-            play_rate = (
-                traj_batch_TB_.info["convention_played"] * convention_mask
-            ).sum() / num_convention
-            applies_rate = (traj_batch_TB_.info["convention_applies"]).mean()
-            action_taken_rate = (traj_batch_TB_.info["convention_action_taken"]).mean()
-            env_reward = traj_batch_TB_.info["env_reward"].mean()
-            convention_reward = traj_batch_TB_.info["convention_reward"].mean()
+            # break_rate = (
+            #     traj_batch_TB_.info["convention_broken"] * convention_mask
+            # ).sum() / num_convention
+            # play_rate = (
+            #     traj_batch_TB_.info["convention_played"] * convention_mask
+            # ).sum() / num_convention
+            # applies_rate = (traj_batch_TB_.info["convention_applies"]).mean()
+            # action_taken_rate = (traj_batch_TB_.info["convention_action_taken"]).mean()
+            # env_reward = traj_batch_TB_.info["env_reward"].mean()
+            # convention_reward = traj_batch_TB_.info["convention_reward"].mean()
 
             # COMPUTE TD(LAMBDA) TARGETS
             def _compute_targets(
@@ -1172,6 +1176,7 @@ def make_train(config, run_name, wandb_run_name):
                                 traj_batch_TM_.hand,
                                 traj_batch_TM_.hand_plus_deck,
                                 traj_batch_TM_.card_knowledge,
+                                traj_batch_TM_.convention_index,
                             ),
                         )
 
@@ -1294,47 +1299,93 @@ def make_train(config, run_name, wandb_run_name):
             bm_loss_info = jax.tree.map(lambda x: x.mean(), bm_loss_info)
             bm_metrics = jax.tree.map(lambda x: x.mean(), bm_metrics_TE_)
 
-            metric["loss"] = {
-                "total_loss": loss_info[0],
-                "value_loss": loss_info[1][0],
-                "loss_actor": loss_info[1][1],
-                "entropy": loss_info[1][2],
-                "clip_frac": loss_info[1][3],
-                "ratio": loss_info[1][4],
-                "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
-                "entropy_learned_BM": bm_metrics["entropy_legal"],
-                "entropy_count_BM": bm_metrics["entropy_count"],
-                "loss_belief_model": bm_loss_info[0],
-                "entropy_belief_model": bm_loss_info[1][0],
-                "loss_count": bm_loss_info[1][1],
-            }
+            # Build loss dict conditionally, depending on what is actually being trained.
+            loss_dict = {}
+            # PPO / policy losses
+            if config["TRAIN_POLICY"]:
+                loss_dict.update(
+                    {
+                        "training_score": metric["returned_episode_returns"],
+                        "total_loss": loss_info[0],
+                        "value_loss": loss_info[1][0],
+                        "loss_actor": loss_info[1][1],
+                        "entropy": loss_info[1][2],
+                        "clip_frac": loss_info[1][3],
+                        "ratio": loss_info[1][4],
+                        "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
+                    }
+                )
+            # Belief-model losses
+            if config["TRAIN_BELIEF_MODEL"]:
+                loss_dict.update(
+                    {
+                        # "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
+                        # "entropy_learned_BM": bm_metrics["entropy_legal"],
+                        # "entropy_count_BM": bm_metrics["entropy_count"],
+                        "loss": bm_loss_info[0],
+                        # "entropy_belief_model": bm_loss_info[1][0],
+                        # "loss_count": bm_loss_info[1][1],
+                    }
+                )
+            metric["loss"] = loss_dict
 
             def callback(
                 metric,
                 process_id,
                 update_steps,
-                break_rate,
-                play_rate,
-                applies_rate,
-                env_reward,
-                convention_reward,
-                action_taken_rate,
+                # break_rate,
+                # play_rate,
+                # applies_rate,
+                # env_reward,
+                # convention_reward,
+                # action_taken_rate,
             ):
+                # Scalars from device -> host Python ints
+                step = int(jax.device_get(update_steps))  # 0-based global step
+                pid = int(jax.device_get(process_id))
+
+                # Map 0-based step -> 1-based outer/inner indices
+                inner_idx = (step % config["NUM_UPDATES_PER_INNER_LOOP"]) + 1
+
+                # metric["loss"] is a dict of DeviceArrays; bring to Python floats
+                raw_loss_dict = metric["loss"]
+                host_loss_dict = {
+                    name: float(jax.device_get(value))
+                    for name, value in raw_loss_dict.items()
+                }
+
+                # Decide which keys we *print* (rest still go to WandB)
+                printed_parts = []
+
+                if config["TRAIN_POLICY"]:
+                    # Print only score + total loss for policy training
+                    if "training_score" in host_loss_dict:
+                        printed_parts.append(f"Score: {host_loss_dict['training_score']:.3f}")
+                    if "total_loss" in host_loss_dict:
+                        printed_parts.append(f"Loss: {host_loss_dict['total_loss']:.6f}")
+
+                if config["TRAIN_BELIEF_MODEL"]:
+                    # Print only a single 'loss' for BM training
+                    if "loss" in host_loss_dict:
+                        printed_parts.append(f"Loss: {host_loss_dict['loss']:.6f}")
+
+                if printed_parts:
+                    header = (
+                        f"Inner: {inner_idx}/{config['NUM_UPDATES_PER_INNER_LOOP']}, "
+                        f"Global step: {step}, "
+                    )
+                    prefix = ""
+                    if config["NUM_GPUS"] > 1:
+                        prefix = f"[device {pid}] "
+
+                    print(prefix + header + " ".join(printed_parts))
+
+                # Re-key *all* metrics for WandB exactly as before
                 metric["loss"] = {
-                    f"{process_id}/{key}": metric["loss"][key] for key in metric["loss"]
+                    f"{pid}/{name}": value for name, value in raw_loss_dict.items()
                 }
-                dict_to_log = {
-                    f"{process_id}/EP Returns": metric["returned_episode_returns"],
-                    f"UpdateStep": update_steps,
-                    f"{process_id}/Break Rate": break_rate,
-                    f"{process_id}/Correct Play Rate": play_rate,
-                    f"{process_id}/Applies Rate": applies_rate,
-                    f"{process_id}/Env Reward": env_reward,
-                    f"{process_id}/Convention Reward": convention_reward,
-                    f"{process_id}/Convention Action Taken Rate": action_taken_rate,
-                    **metric["loss"],
-                }
-                wandb.log(dict_to_log)
+                wandb.log(metric["loss"], step=step)
+
 
             jax.experimental.io_callback(
                 callback,
@@ -1342,12 +1393,12 @@ def make_train(config, run_name, wandb_run_name):
                 metric,
                 process_id,
                 update_steps,
-                break_rate,
-                play_rate,
-                applies_rate,
-                env_reward,
-                convention_reward,
-                action_taken_rate,
+                # break_rate,
+                # play_rate,
+                # applies_rate,
+                # env_reward,
+                # convention_reward,
+                # action_taken_rate,
             )
             rng = update_state[-1]
             update_steps = update_steps + 1
@@ -1375,21 +1426,22 @@ def make_train(config, run_name, wandb_run_name):
     def train(rng):
         rng, _rng = jax.random.split(rng)
         _rng = jax.random.split(_rng, config["NUM_GPUS"])
+
+        # Initialise inner loop function
         update_states = jax.pmap(_get_init_update_state, axis_name="devices")(
             _rng, actor_critic_params_stacked, belief_model_params_stacked
         )
 
         pmapped_update = jax.pmap(update_agents, axis_name="devices")
 
-        wandb.log({"Avg SP": 0, "Min SP": 0, "Max SP": 0, "Avg XP": 0, "UpdateStep": 0})
         last_call_time = time.time()
 
         print("Number of GPUs: ", config["NUM_GPUS"])
         print("Number of outer updates: ", config["NUM_OUTER_UPDATES"])
 
-        for i in range(config["NUM_OUTER_UPDATES"]):
-            print("\n")
-            print("Outer Update Step:", i + 1)
+        num_outer_updates = config["NUM_OUTER_UPDATES"]
+        for i in range(num_outer_updates):
+            print(f"\nOuter Update: {i + 1}/{num_outer_updates}\n")
 
             before_update = time.time()
             update_states = pmapped_update(
@@ -1397,138 +1449,44 @@ def make_train(config, run_name, wandb_run_name):
             )
             jax.block_until_ready(update_states)
             now = time.time()
-            print("Time for Update:", now - before_update)
+            print("Outer duration:", now - before_update)
 
             # GET ALL WEIGHTS ON ONE GPU
             update_states_one_gpu = jax.tree.map(
                 lambda x: jax.device_put(x, jax.devices()[0]), update_states
             )
             train_states = update_states_one_gpu[0][0]
-            actor_critic_params = [
-                jax.tree.map(lambda x: x[j], train_states).params
-                for j in range(config["NUM_GPUS"])
-            ]
             bm_train_states = update_states_one_gpu[0][1]  # TODO
             update_steps = update_states_one_gpu[1][0]
 
             # Create WANDB DICT_TO_LOG
             dict_to_log = {}
 
-            # COMPUTE SP AND XP SCORES
-            if config["XP_LOGGING"] and not config["TRAIN_BELIEF_MODEL"]:
-                before_xp = time.time()
-                rng, _rng = jax.random.split(rng)
-                (
-                    sp_scores,
-                    xp_scores,
-                    sp_play_card_knowledge,
-                    xp_play_card_knowledge,
-                    sp_action_matrices,
-                    xp_action_matrices,
-                    sp_convention_metrics,
-                    xp_convention_metrics,
-                ) = get_cross_play_scores(_rng, actor_critic_params, config)
-                avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
-                min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
+            # crossplay_eval(config, rng, train_states, dict_to_log, update_steps)
 
-                dict_to_log["Avg SP"] = avg_sp_score
-                dict_to_log["Min SP"] = min_sp_score
-                dict_to_log["Max SP"] = max_sp_score
-                dict_to_log["Avg XP"] = avg_xp_score
-                dict_to_log["UpdateStep"] = update_steps
+            # belief_eval(config, bm_train_states)
 
-                play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"]
-                sp_play_card_knowledge = list(sp_play_card_knowledge)
-                sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
-                sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
-                sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
-                for j in range(len(play_card_knowledge_names)):
-                    for process_id in range(config["NUM_GPUS"]):
-                        dict_to_log[
-                            f"{process_id}_eval/{play_card_knowledge_names[j]}"
-                        ] = sp_play_card_knowledge[j][process_id]
-                for process_id in range(config["NUM_GPUS"]):
-                    dict_to_log[f"{process_id}_eval/FracConventionApplies"] = (
-                        sp_convention_metrics[0][process_id]
-                    )
-                    dict_to_log[f"{process_id}_eval/FracConventionPlayed"] = (
-                        sp_convention_metrics[1][process_id]
-                    )
-                    dict_to_log[f"{process_id}_eval/FracConventionBroken"] = (
-                        sp_convention_metrics[2][process_id]
-                    )
-                    dict_to_log[f"{process_id}_eval/CumConventionActionTaken"] = (
-                        sp_convention_metrics[3][process_id]
-                    )
-                print("Avg SP:", avg_sp_score)
-                print("Avg XP:", avg_xp_score)
-                print("Max SP:", max_sp_score)
-                print("Min SP:", min_sp_score)
-                now = time.time()
-                print("Time for XP:", now - before_xp)
-
-                for process_id in range(config["NUM_GPUS"]):
-                    fig = generate_action_plots(
-                        sp_action_matrices[process_id], process_id
-                    )
-                    wandb.log({f"ActionMatrix/SP_{process_id}": fig})
-
-                fig = plot_xp_matrix(sp_scores, xp_scores)
-                wandb.log({f"XP_Matrix": fig})
-
-            if config["TRAIN_BELIEF_MODEL"]:
-                before_bm_eval = time.time()
-                if (
-                    config["ACTOR_CRITIC_FOLDER"] is False
-                    and config["CONV_PI_INJECTION"] == "None"
-                ):
-                    config["CONV_PI_INJECTION"] = "IFFI"
-                bm_acc, conv_played = evaluate_belief_models(
-                    bm_train_states, train_states.params, config
-                )
-                now = time.time()
-                print("Time for BM Evaluation:", now - before_bm_eval)
-                print("BM Accuracy:", bm_acc)
-                print("Conv Played Mean:", conv_played)
-
-            # SAVE CHECKPOINT
-            if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"] - 1:
-                pass
-
-            else:
+            # Save Model Checkpoint
+            if config["CHECKPOINTS"] or i == config["NUM_OUTER_UPDATES"] - 1:
+                # Saving OBL policy
                 if config["TRAIN_POLICY"]:
-                    print("Save ActorCritic Weights")
-                    list_train_states = [
-                        jax.tree.map(lambda x: x[j], train_states)
-                        for j in range(config["NUM_GPUS"])
-                    ]
-                    for process_id, train_state in enumerate(list_train_states):
-                        save_model_checkpoint(
-                            train_state, run_name, wandb_run_name, process_id, config
-                        )
-
+                    save_checkpoint(config, "ActorCritic", train_states, run_name, wandb_run_name)
+                # Saving Belief policy
                 if config["TRAIN_BELIEF_MODEL"]:
-                    print("Save BeliefModel Weights")
-                    list_bm_train_states = [
-                        jax.tree.map(lambda x: x[j], bm_train_states)
-                        for j in range(config["NUM_GPUS"])
-                    ]
-                    for process_id, bm_train_state in enumerate(list_bm_train_states):
-                        save_model_checkpoint(
-                            bm_train_state, run_name, wandb_run_name, process_id, config
-                        )
+                    save_checkpoint(config, "BeliefModel", bm_train_states, run_name, wandb_run_name)
 
-            # COMPUTE REMAINING TIME
+            # Compute Remaining Time
             elapsed = now - last_call_time
             if i >= 2:
                 remaining = elapsed * (config["NUM_OUTER_UPDATES"] - i + 1) / 3600
             else:
                 remaining = 0
-            dict_to_log["Time remaining in hours"] = remaining
+            # dict_to_log["Time remaining in hours"] = remaining
             last_call_time = time.time()
 
-            # WANDB
-            wandb.log(dict_to_log)
+            # Log to Wandb
+            update_steps = int(jax.device_get(update_steps))
+            wandb.log(dict_to_log, step=update_steps)
 
         return {"update_states": update_states}
 
@@ -1585,8 +1543,103 @@ def update_config(config, env):
     config["NUM_GPUS"] = jax.device_count()
 
 
-# Set run name and tags
-def _get_run_name_and_tags(config):
+def crossplay_eval(config, rng, train_states, dict_to_log, update_steps):
+    if not config["XP_LOGGING"] or config["TRAIN_BELIEF_MODEL"]:
+        return
+    actor_critic_params = [
+        jax.tree.map(lambda x: x[j], train_states).params
+        for j in range(config["NUM_GPUS"])
+    ]
+
+    if not config["XP_LOGGING"] or config["TRAIN_BELIEF_MODEL"]:
+        return
+
+    before_xp = time.time()
+    rng, _rng = jax.random.split(rng)
+    (
+        sp_scores,
+        xp_scores,
+        sp_play_card_knowledge,
+        xp_play_card_knowledge,
+        sp_action_matrices,
+        xp_action_matrices,
+        sp_convention_metrics,
+        xp_convention_metrics,
+    ) = get_cross_play_scores(_rng, actor_critic_params, config)
+    avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
+    min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
+
+    dict_to_log["Avg SP"] = avg_sp_score
+    dict_to_log["Min SP"] = min_sp_score
+    dict_to_log["Max SP"] = max_sp_score
+    dict_to_log["Avg XP"] = avg_xp_score
+
+    play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"]
+    sp_play_card_knowledge = list(sp_play_card_knowledge)
+    sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
+    sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
+    sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
+    for j in range(len(play_card_knowledge_names)):
+        for process_id in range(config["NUM_GPUS"]):
+            dict_to_log[
+                f"{process_id}_eval/{play_card_knowledge_names[j]}"
+            ] = sp_play_card_knowledge[j][process_id]
+    for process_id in range(config["NUM_GPUS"]):
+        dict_to_log[f"{process_id}_eval/FracConventionApplies"] = (
+            sp_convention_metrics[0][process_id]
+        )
+        dict_to_log[f"{process_id}_eval/FracConventionPlayed"] = (
+            sp_convention_metrics[1][process_id]
+        )
+        dict_to_log[f"{process_id}_eval/FracConventionBroken"] = (
+            sp_convention_metrics[2][process_id]
+        )
+        dict_to_log[f"{process_id}_eval/CumConventionActionTaken"] = (
+            sp_convention_metrics[3][process_id]
+        )
+    print("Avg SP:", avg_sp_score)
+    print("Avg XP:", avg_xp_score)
+    print("Max SP:", max_sp_score)
+    print("Min SP:", min_sp_score)
+    now = time.time()
+    print("Time for XP:", now - before_xp)
+
+    for process_id in range(config["NUM_GPUS"]):
+        fig = generate_action_plots(
+            sp_action_matrices[process_id], process_id
+        )
+        wandb.log({f"ActionMatrix/SP_{process_id}": fig})
+
+    fig = plot_xp_matrix(sp_scores, xp_scores)
+    wandb.log({f"XP_Matrix": fig})
+
+
+def belief_eval(config, bm_train_states):
+    if not config["TRAIN_BELIEF_MODEL"]:
+        return
+    before_bm_eval = time.time()
+    if config["ACTOR_CRITIC_FOLDER"] is False and config["CONV_PI_INJECTION"] == "None":
+        config["CONV_PI_INJECTION"] = "IFFI"
+    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, config)
+    now = time.time()
+    print("Time for BM Evaluation:", now-before_bm_eval)
+    print("BM Accuracy:", bm_acc)
+    print("Conv Played Mean:", conv_played)
+
+
+def save_checkpoint(config, model_name, train_states, run_name, wandb_run_name):
+    print(f"Save {model_name} Weights")
+    list_train_states = [
+        jax.tree.map(lambda x: x[j], train_states)
+        for j in range(config["NUM_GPUS"])
+    ]
+    for process_id, train_state in enumerate(list_train_states):
+        save_model_checkpoint(
+            train_state, run_name, wandb_run_name, process_id, config
+        )
+
+
+def get_run_name_and_tags(config):
     run_name = ""
     tags = []
     num_agents = str(config["ENV_KWARGS"]["num_agents"]) + "P"
@@ -1654,11 +1707,8 @@ def _get_run_name_and_tags(config):
                 tags += [convention_name]
 
     elif config["TRAIN_BELIEF_MODEL"]:
-        run_name += "BM_" + num_agents
-        tags += ["BM", num_agents]
         if config["ACTOR_CRITIC_FOLDER"] is False:
-            run_name += "_L0"
-            tags += ["L0"]
+            level = 0
         else:
             actor_critic_filename = sorted(
                 [
@@ -1668,18 +1718,12 @@ def _get_run_name_and_tags(config):
                 ]
             )[0]
             level = str(int(re.search(r"L(\d+)", actor_critic_filename).group(1)))
-            run_name += "_L" + level
-            tags += ["L" + level]
+        run_name += f"BM{level}_" + num_agents
+        tags += [f"BM{level}", num_agents]
 
-        if config["CONV_PI_INJECTION"] == "IF":
-            run_name += "_IF_PI_INJECTION"
-            tags += ["IF_PI_INJECTION"]
-        elif config["CONV_PI_INJECTION"] == "FI":
-            run_name += "_FI_PI_INJECTION"
-            tags += ["FI_PI_INJECTION"]
-        elif config["CONV_PI_INJECTION"] == "IFFI":
-            run_name += "_IFFI_PI_INJECTION"
-            tags += ["IFFI_PI_INJECTION"]
+        if convention_name:
+            run_name += "_" + convention_name
+            tags += [convention_name]
 
     return run_name, tags
 
@@ -1691,17 +1735,21 @@ def single_run(config):
         seed = np.random.randint(10000)
     rng = jax.random.PRNGKey(seed)
 
-    run_name, tags = _get_run_name_and_tags(config)
-    wandb_run_name = run_name + config["SUFFIX"]
+    run_name, tags = get_run_name_and_tags(config)
+    default_wandb_run_name = run_name + config["SUFFIX"]
+    if config.get("RUN_NAME_OVERRIDE"):
+        wandb_run_name = config["RUN_NAME_OVERRIDE"]
+    else:
+        wandb_run_name = default_wandb_run_name
 
     run = wandb.init(
-        # project=config["PROJECT"],
-        # entity=config["ENTITY"],
         name=wandb_run_name,
         tags=tags,
         config=config,
         mode=config["WANDB_MODE"],
     )
+    wandb.define_metric("update_steps")                # axis variable
+    # wandb.define_metric("*", step_metric="update_steps")
     wandb.run.log_code(".")
     with jax.disable_jit(False):
         train_jit = make_train(config, run_name, wandb_run_name)
@@ -1713,7 +1761,7 @@ def tune(default_config):
     default_config["CHECKPOINTS"] = False
     default_config["TOTAL_TIMESTEPS"] = 1e9
     default_config["RNN"] = "LSTM"
-    run_name, tags = _get_run_name_and_tags(default_config)
+    run_name, tags = get_run_name_and_tags(default_config)
     wandb_run_name = run_name + default_config["SUFFIX"]
     print("Default Config:", default_config)
 
