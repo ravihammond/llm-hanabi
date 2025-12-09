@@ -1,143 +1,367 @@
-import argparse
+"""Self-play evaluation using the modular metric system.
+
+This module defines a JAX-based self-play evaluation pipeline that integrates
+with the metric plugin system defined in :mod:`metrics`.
+
+The design follows these principles:
+
+* All core functions are defined at module level (no nested function
+  definitions), to keep the file easy to read and navigate.
+* A single JAX-jitted core function, :func:`_eval_core`, performs the heavy
+  computation (batched self-play and metric accumulation).
+* A lightweight public wrapper, :func:`evaluate_self_play`, handles device
+  transfer and conversion of aggregated metric state into a flat dictionary
+  of Python scalars.
+"""
+
+from functools import partial
+from typing import Any, Dict, Sequence, Tuple
+
 import jax
 import jax.numpy as jnp
-import optax
-from flax.training.train_state import TrainState
 import jaxmarl
-from hydra import initialize, compose
-from omegaconf import OmegaConf
 import os
-from networks import BeliefModel
-from utils import get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models
-from safetensors.flax import load_file
-from flax.traverse_util import unflatten_dict
 
-def evaluate(config):
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    obs_shape = env.observation_space(env.agents[0]).shape
-    if not isinstance(obs_shape, tuple):
-        # Ensure we always treat observation as tuple-shaped.
-        obs_shape = (int(obs_shape),)
-    # Configure OBL-specific behaviour.
-    if config["OBL"]:
-        # Public RNN is used so the recurrent state sees only public info.
-        config["PUBLIC_RNN"] = True
-        if config["ACTING_PLAYER_ONLY"]:
-            # For OBL_APO, discounting and GAE need to be 1.0.
-            assert config["k"] % env.num_agents == 0
-            config["GAMMA"] = 1
-            config["GAE_LAMBDA"] = 1
-    else:
-        # Without OBL, we always compute values for both acting and non-acting players.
-        config["ACTING_PLAYER_ONLY"] = False # Necessary since GAE always uses values from the perspective of both acting and non-acting player
+from agent import Agent
+from metrics import MetricData, make_metric_suite
+from verifiers import UnitConventionRewardWrapper
 
-    # If we use a public RNN, we also add FF streams with private info.
-    if config["PUBLIC_RNN"]:
-        config["ACTOR_FF_STREAM"] = True
-        config["CRITIC_FF_STREAM"] = True
-    config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
-    config["NUM_GPUS"] = jax.device_count()
+from utils import (
+    batchify,
+    unbatchify,
+    load_json_list,
+    to_hashable,
+    save_model_checkpoint,
+)
 
-    rng = jax.random.PRNGKey(config["SEED"])
 
-    belief_model = BeliefModel(
-        hidden_size=config["LAYER_WIDTH"],
-        num_colors=env.num_colors, 
-        num_ranks=env.num_ranks,
-        hand_size=env.hand_size,
-        num_rnn_layers=config["NUM_RNN_LAYERS"],
-        num_ff_layers_encoder=config["NUM_FF_LAYERS_ENCODER"],
-        num_ff_layers_decoder=config["NUM_FF_LAYERS_DECODER"],
-    )
+def _episode_cond_fn(
+    carry: Tuple[
+        jax.Array,  # rng
+        Any,        # env_state
+        Any,        # obs
+        jax.Array,  # done
+        Any,        # metric_state
+        jax.Array,  # step_index
+        Tuple[Any, ...],  # hidden_states
+        Any,        # params
+    ],
+) -> jax.Array:
+    """Loop condition for a single self-play episode.
 
-    if config["BELIEF_MODEL_FOLDER"] is not False:
-        belief_model_filenames = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])
-        belief_model_params_list = [unflatten_dict(load_file(os.path.join(config["BELIEF_MODEL_FOLDER"], f)), sep=",") for f in belief_model_filenames]
-        belief_model_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *belief_model_params_list[:config["NUM_GPUS"]])
+    Args:
+        carry: Tuple containing the episode loop state. Only the ``done``
+            flag is inspected.
 
-    else:
-        belief_model_params_stacked = jnp.zeros(config["NUM_GPUS"])
+    Returns:
+        Boolean scalar JAX array indicating whether the loop should continue.
+    """
+    _, _, _, done, _, _, _, _ = carry
+    return jnp.logical_not(done)
 
-    bm_train_state = TrainState.create(
-        apply_fn=belief_model.apply,
-        params=belief_model_params_stacked,
-        tx=optax.adam(learning_rate=config["BM_LR"]),
-    )
 
-    if config["ACTOR_CRITIC_FOLDER"] is not False:
-        actor_critic_filenames = sorted([f for f in os.listdir(config["ACTOR_CRITIC_FOLDER"]) if f.endswith(".safetensors")])
-        actor_critic_params_list = [unflatten_dict(load_file(os.path.join(config["ACTOR_CRITIC_FOLDER"], f)), sep=",") for f in actor_critic_filenames]
-        actor_critic_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *actor_critic_params_list[:config["NUM_GPUS"]])
-        print("Loaded ActorCritic Weights from: ")
-        for f in actor_critic_filenames:
-            print(
-                os.path.join(config["ACTOR_CRITIC_FOLDER"], f)
-            )
-    else:
-        actor_critic_params_stacked = jnp.zeros(config["NUM_GPUS"])
+def _episode_body_fn(
+    carry: Tuple[
+        jax.Array,       # rng
+        Any,             # env_state
+        Any,             # obs
+        jax.Array,       # done
+        Any,             # metric_state
+        jax.Array,       # step_index
+        Tuple[Any, ...], # hidden_states
+        Any,             # params
+    ],
+    env: Any,
+    agent: Agent,
+    update_all,
+) -> Tuple[
+    jax.Array,
+    Any,
+    Any,
+    jax.Array,
+    Any,
+    jax.Array,
+    Tuple[Any, ...],
+    Any,
+]:
+    """Single environment step and metric update for one episode.
 
-    rng = jax.random.PRNGKey(config["SEED"])
+    This function is used as the body of :func:`jax.lax.while_loop`. Static
+    objects such as ``env``, ``agent`` and the metric update function
+    ``update_all`` are closed over via :func:`functools.partial`.
+
+    Args:
+        carry: Tuple containing the current loop state:
+            ``(rng, env_state, obs, done, metric_state, step_index,
+            hidden_states, params)``.
+        env: JaxMARL environment instance.
+        agent: Agent wrapper around the ActorCritic network.
+        update_all: Metric update function produced by
+            :func:`metrics.make_metric_suite`.
+
+    Returns:
+        Updated loop state with environment, metric and hidden states advanced
+        by one step.
+    """
+    (
+        rng,
+        env_state,
+        obs,
+        done,
+        metric_state,
+        step_index,
+        hidden_states,
+        params,
+    ) = carry
+
+    # Compute available actions for each agent.
+    avail_actions = env.get_legal_moves(env_state.env_state)
+
+    # Sample actions from the policy for each agent.
     rng, _rng = jax.random.split(rng)
+    rngs_agents = jax.random.split(_rng, env.num_agents)
 
-    if config["EVAL_POLICY"]:
-        # eval policy
-        sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(_rng, actor_critic_params_list, config)
-        avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
-        min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
-        print("Avg SP:", avg_sp_score)
-        print("Avg XP:", avg_xp_score)
-        print("Max SP:", max_sp_score)
-        print("Min SP:", min_sp_score)
+    actions: Dict[str, jax.Array] = {}
+    actions_array = jnp.zeros((env.num_agents,), dtype=jnp.int32)
+    new_hidden_states_list = []
 
-        for process_id in range(config["NUM_GPUS"]):
-            print(f"Process {process_id} - FracConventionApplies: {sp_convention_metrics[0][process_id]}")
-            print(f"Process {process_id} - FracConventionPlayed: {sp_convention_metrics[1][process_id]}")
-            print(f"Process {process_id} - FracConventionBroken: {sp_convention_metrics[2][process_id]}")
-            print(f"Process {process_id} - CumConventionActionTaken: {sp_convention_metrics[3][process_id]}")
+    for i, agent_id in enumerate(env.agents):
+        h_state, action = agent.act(
+            params,
+            obs[agent_id][None],
+            jnp.array([done]),
+            avail_actions[agent_id][None],
+            hidden_states[i],
+            rngs_agents[i],
+        )
+        act_val = action[0]
+        actions[agent_id] = act_val
+        actions_array = actions_array.at[i].set(act_val)
+        new_hidden_states_list.append(h_state)
 
+    new_hidden_states = tuple(new_hidden_states_list)
 
-            fig = generate_action_plots(sp_action_matrices[process_id], process_id)
-            save_dir= './results/'
-            os.makedirs(save_dir, exist_ok=True)
-            fig.savefig(os.path.join(save_dir, f"action_matrix_{process_id}.png"))
-    
-        fig = plot_xp_matrix(sp_scores, xp_scores)
-        save_dir= './results/'
-        os.makedirs(save_dir, exist_ok=True)
-        fig.savefig(os.path.join(save_dir, "xp_matrix.png"))
+    # Step the environment forward.
+    rng, _rng = jax.random.split(rng)
+    next_obs, next_env_state, reward, dones, info = env.step(_rng, env_state, actions)
+    next_done = dones["__all__"]
 
-    if config["EVAL_BELIEF_MODEL"]:
-        bm_acc, conv_played = evaluate_belief_models(bm_train_state, actor_critic_params_stacked, config)
-        print("BM Accuracy:", bm_acc)
-        print("Conv Played Mean:", conv_played)
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "experiment",
-        nargs="?",
-        default="ippo",
-        help="Experiment config name (e.g. ippo, obl, oblpiconv, oblbeliefconv)",
+    # Build the metric data packet for this step.
+    data = MetricData(
+        env_state=env_state,
+        next_env_state=next_env_state,
+        obs=obs,
+        actions=actions_array,
+        reward=reward["__all__"],
+        done=next_done,
+        info=info,
+        step_index=step_index,
     )
-    return parser.parse_args()
 
-def main():
-    args = parse_args()
-    config_name = args.experiment
+    new_metric_state = update_all(metric_state, data)
 
-    # Tell Hydra where configs live and compose the chosen one
-    # This will create a Hydra output directory automatically
-    with initialize(version_base=None, config_path="config"):
-        cfg = compose(config_name=config_name)
-        
-        print(OmegaConf.to_yaml(cfg))
-        
-        cfg_dict = OmegaConf.to_container(cfg, resolve=True)
-        
-        # disable jit
-        with jax.disable_jit(False):
-            evaluate(cfg_dict)
+    return (
+        rng,
+        next_env_state,
+        next_obs,
+        next_done,
+        new_metric_state,
+        step_index + 1,
+        new_hidden_states,
+        params,
+    )
 
 
-if __name__ == "__main__":
-    main()
+def _play_single_episode(
+    seed: jax.Array,
+    params: Any,
+    env: Any,
+    agent: Agent,
+    init_all,
+    update_all,
+    final_all,
+    config: Dict[str, Any],
+):
+    """Runs a single self-play episode and returns per-metric summaries.
+
+    This function sets up the initial episode state, runs a while loop until
+    termination, and then converts per-metric state into per-episode summaries.
+
+    Args:
+        seed: JAX PRNGKey to seed the environment and policy sampling.
+        params: Actor-critic parameters used by the :class:`Agent`.
+        env: JaxMARL environment instance wrapped by
+            :class:`UnitConventionRewardWrapper`.
+        agent: Agent wrapper used for action selection.
+        init_all: Function returned by :func:`make_metric_suite` that
+            initialises all metric states for a single episode.
+        update_all: Function returned by :func:`make_metric_suite` that
+            updates all metric states for a single step.
+        final_all: Function returned by :func:`make_metric_suite` that
+            converts final per-metric states into per-episode summaries.
+        config: Experiment configuration; used here to configure the RNN
+            hidden state shapes.
+
+    Returns:
+        Per-episode metric summary state (a tuple with one entry per metric).
+        This structure is later aggregated across episodes.
+    """
+    rng, _rng = jax.random.split(seed)
+    obs, env_state = env.reset(_rng)
+
+    # One hidden state tensor per agent.
+    hidden_states = tuple(
+        agent.initialize_hidden_state(
+            config["RNN"],
+            config["NUM_RNN_LAYERS"],
+            1,
+            config["LAYER_WIDTH"],
+        )
+        for _ in range(env.num_agents)
+    )
+
+    metric_state = init_all()
+    done = jnp.array(False)
+    step_index = jnp.array(0, dtype=jnp.int32)
+
+    carry = (
+        rng,
+        env_state,
+        obs,
+        done,
+        metric_state,
+        step_index,
+        hidden_states,
+        params,
+    )
+
+    body_fn = partial(
+        _episode_body_fn,
+        env=env,
+        agent=agent,
+        update_all=update_all,
+    )
+
+    final_carry = jax.lax.while_loop(
+        _episode_cond_fn,
+        body_fn,
+        carry,
+    )
+
+    (
+        _rng_out,
+        _env_state_out,
+        _obs_out,
+        _done_out,
+        final_metric_state,
+        _step_index_out,
+        _hidden_states_out,
+        _params_out,
+    ) = final_carry
+
+    per_episode_summaries = final_all(final_metric_state)
+    return per_episode_summaries
+
+
+def _eval_core(
+    rng: jax.Array,
+    params: Any,
+    env: Any,
+    agent: Agent,
+    init_all,
+    update_all,
+    final_all,
+    aggregate_all,
+    config: Dict[str, Any],
+    num_episodes: int,
+):
+    """
+    Core evaluation that assumes env/agent/metrics are already constructed.
+    This function is JIT-ed from evaluate_self_play; we do NOT construct
+    the env inside jit to avoid TracerBoolConversionError.
+    """
+    # Run many episodes in parallel via vmap.
+    seeds = jax.random.split(rng, num_episodes)
+
+    play_fn = partial(
+        _play_single_episode,
+        env=env,
+        agent=agent,
+        init_all=init_all,
+        update_all=update_all,
+        final_all=final_all,
+        config=config,
+    )
+    # in_axes: seed is batched (axis 0), params is shared (None)
+    batched_states = jax.vmap(play_fn, in_axes=(0, None))(seeds, params)
+
+    # Aggregate per-episode summaries across episodes for each metric.
+    aggregated_states = aggregate_all(batched_states)
+    return aggregated_states
+
+
+def evaluate_selfplay(
+    rng: jax.Array,
+    params: Any,
+    config: Dict[str, Any],
+    metric_names: Sequence[str],
+    num_episodes: int = 1000,
+) -> Dict[str, float]:
+    """Runs self-play evaluation for a single parameter set.
+
+    This is the public entry point you call from your training loop.
+    It builds env/agent/metrics outside JIT, then JIT-compiles the
+    pure JAX core that runs episodes.
+    """
+
+    # Build metric suite once per call.
+    metrics, init_all, update_all, final_all, aggregate_all = make_metric_suite(
+        metric_names, config
+    )
+
+    # Recreate environment and wrapper for evaluation (outside jit).
+    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    conventions = load_json_list(os.path.join("conventions",config["CONVENTION"]))
+    convention_rewards = (0.0, 0.0, 0.0)
+    env = UnitConventionRewardWrapper(env, conventions, convention_rewards)
+
+    # Actor-critic agent wrapper.
+    agent = Agent(config, env)
+
+    # JIT the core; env/agent/metric functions/config are static Python args.
+    eval_core_jit = jax.jit(
+        _eval_core,
+        static_argnames=(
+            "env",
+            "agent",
+            "init_all",
+            "update_all",
+            "final_all",
+            "aggregate_all",
+            "config",
+            "num_episodes",
+        ),
+    )
+
+    aggregated_states = eval_core_jit(
+        rng,
+        params,
+        env=env,
+        agent=agent,
+        init_all=init_all,
+        update_all=update_all,
+        final_all=final_all,
+        aggregate_all=aggregate_all,
+        config=config,
+        num_episodes=num_episodes,
+    )
+
+    # Move results to host and convert to scalar dict.
+    aggregated_states = jax.device_get(aggregated_states)
+
+    result: Dict[str, float] = {}
+    for metric, agg_state in zip(metrics, aggregated_states):
+        metric_dict = metric.compute_dict(agg_state)
+        result.update(metric_dict)
+
+    return result

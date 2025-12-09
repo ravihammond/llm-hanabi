@@ -64,3 +64,14 @@
 
 # Hyperparameter Sweep
 "HYP_TUNE": False
+
+# Eval
+NUM_EVAL_EPISODES: 1000
+POLICY_EVAL_METRICS:
+  - return
+  - episode_length
+  - convention_stats
+  - hint_action_frequency
+BELIEF_EVAL_METRICS:
+  - belief_hand_quality
+  - episode_length

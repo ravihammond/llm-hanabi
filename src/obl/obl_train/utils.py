@@ -1,4 +1,4 @@
-from typing import Dict, Union
+from typing import Dict, Union, Any
 import os
 import inspect
 import shutil
@@ -23,6 +23,8 @@ from jaxmarl.wrappers.baselines import LogWrapper
 from functools import partial
 from flax.training.train_state import TrainState
 from omegaconf import OmegaConf
+import json
+from flax.core import FrozenDict
 
 
 def batchify(x_E_: dict, agent_list, num_actors):
@@ -67,6 +69,26 @@ def unbatchify(x_B_: jnp.ndarray, agent_list, num_envs, num_agents):
     x_PE_ = x_B_.reshape((num_agents, num_envs, -1))
     x_E_ = {a: x_PE_[i] for i, a in enumerate(agent_list)}
     return x_E_
+
+def load_json_list(path):
+    if path == "None":
+        return []
+    file = open(path)
+    return json.load(file)
+
+
+def to_hashable(x: Any) -> Union[FrozenDict, tuple, Any]:
+    """
+    Recursively converts:
+    - dict -> FrozenDict
+    - list -> tuple
+    So that the object becomes hashable for JAX static arguments.
+    """
+    if isinstance(x, dict):
+        return FrozenDict({k: to_hashable(v) for k, v in x.items()})
+    elif isinstance(x, list):
+        return tuple(to_hashable(v) for v in x)
+    return x
 
 
 def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config):

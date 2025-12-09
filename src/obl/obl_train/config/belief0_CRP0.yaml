@@ -11,4 +11,8 @@ defaults:
 
 "RUN_NAME_OVERRIDE": "test"
 
-"LOG_INTERVAL": 5
+"LOG_INTERVAL": 1
+
+BELIEF_EVAL_METRICS:
+  - belief_hand_quality
+  - episode_length

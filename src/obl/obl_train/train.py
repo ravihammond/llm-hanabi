@@ -19,6 +19,10 @@ from omegaconf import OmegaConf, DictConfig
 import os
 import re
 import time
+import copy
+from pprint import pprint
+
+
 from networks import (
     LSTMEncoder,
     LSTMDecoder,
@@ -29,11 +33,9 @@ from networks import (
 from utils import (
     batchify,
     unbatchify,
+    load_json_list,
+    to_hashable,
     save_model_checkpoint,
-    get_cross_play_scores,
-    plot_xp_matrix,
-    generate_action_plots,
-    evaluate_belief_models,
 )
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
@@ -42,8 +44,7 @@ from verifiers import (
     UnitConventionBeliefMarginalizer,
     UnitConventionVerifier,
 )
-import copy
-import json
+from eval import evaluate_selfplay
 
 # ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
 # T = NUM_STEPS
@@ -1312,7 +1313,7 @@ def make_train(config, run_name, wandb_run_name):
                         "entropy": loss_info[1][2],
                         "clip_frac": loss_info[1][3],
                         "ratio": loss_info[1][4],
-                        "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
+                        # "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
                     }
                 )
             # Belief-model losses
@@ -1381,9 +1382,10 @@ def make_train(config, run_name, wandb_run_name):
                     print(prefix + header + " ".join(printed_parts))
 
                 # Re-key *all* metrics for WandB exactly as before
-                metric["loss"] = {
-                    f"{pid}/{name}": value for name, value in raw_loss_dict.items()
-                }
+                if config["NUM_GPUS"] > 1:
+                    metric["loss"] = {
+                        f"{pid}/{name}": value for name, value in raw_loss_dict.items()
+                    }
                 wandb.log(metric["loss"], step=step)
 
 
@@ -1421,6 +1423,7 @@ def make_train(config, run_name, wandb_run_name):
         update_state, metric = jax.lax.scan(
             _update_step, update_state, None, config["NUM_UPDATES_PER_INNER_LOOP"]
         )
+
         return update_state
 
     def train(rng):
@@ -1440,8 +1443,8 @@ def make_train(config, run_name, wandb_run_name):
         print("Number of outer updates: ", config["NUM_OUTER_UPDATES"])
 
         num_outer_updates = config["NUM_OUTER_UPDATES"]
-        for i in range(num_outer_updates):
-            print(f"\nOuter Update: {i + 1}/{num_outer_updates}\n")
+        for outer_step in range(num_outer_updates):
+            print(f"\nOuter Update: {outer_step + 1}/{num_outer_updates}\n")
 
             before_update = time.time()
             update_states = pmapped_update(
@@ -1449,7 +1452,9 @@ def make_train(config, run_name, wandb_run_name):
             )
             jax.block_until_ready(update_states)
             now = time.time()
-            print("Outer duration:", now - before_update)
+            print("Duration:", now - before_update)
+
+            print("\nEvaluation:")
 
             # GET ALL WEIGHTS ON ONE GPU
             update_states_one_gpu = jax.tree.map(
@@ -1457,17 +1462,12 @@ def make_train(config, run_name, wandb_run_name):
             )
             train_states = update_states_one_gpu[0][0]
             bm_train_states = update_states_one_gpu[0][1]  # TODO
-            update_steps = update_states_one_gpu[1][0]
+            update_steps = update_states_one_gpu[1][0] - 1
 
-            # Create WANDB DICT_TO_LOG
-            dict_to_log = {}
-
-            # crossplay_eval(config, rng, train_states, dict_to_log, update_steps)
-
-            # belief_eval(config, bm_train_states)
+            evaluate(config, train_states, bm_train_states, rng, update_steps)
 
             # Save Model Checkpoint
-            if config["CHECKPOINTS"] or i == config["NUM_OUTER_UPDATES"] - 1:
+            if config["CHECKPOINTS"] or outer_step == config["NUM_OUTER_UPDATES"] - 1:
                 # Saving OBL policy
                 if config["TRAIN_POLICY"]:
                     save_checkpoint(config, "ActorCritic", train_states, run_name, wandb_run_name)
@@ -1475,18 +1475,15 @@ def make_train(config, run_name, wandb_run_name):
                 if config["TRAIN_BELIEF_MODEL"]:
                     save_checkpoint(config, "BeliefModel", bm_train_states, run_name, wandb_run_name)
 
-            # Compute Remaining Time
-            elapsed = now - last_call_time
-            if i >= 2:
-                remaining = elapsed * (config["NUM_OUTER_UPDATES"] - i + 1) / 3600
-            else:
-                remaining = 0
-            # dict_to_log["Time remaining in hours"] = remaining
-            last_call_time = time.time()
+            # # Compute Remaining Time
+            # elapsed = now - last_call_time
+            # if i >= 2:
+            #     remaining = elapsed * (config["NUM_OUTER_UPDATES"] - i + 1) / 3600
+            # else:
+            #     remaining = 0
 
-            # Log to Wandb
-            update_steps = int(jax.device_get(update_steps))
-            wandb.log(dict_to_log, step=update_steps)
+            # # dict_to_log["Time remaining in hours"] = remaining
+            # last_call_time = time.time()
 
         return {"update_states": update_states}
 
@@ -1543,88 +1540,43 @@ def update_config(config, env):
     config["NUM_GPUS"] = jax.device_count()
 
 
-def crossplay_eval(config, rng, train_states, dict_to_log, update_steps):
-    if not config["XP_LOGGING"] or config["TRAIN_BELIEF_MODEL"]:
-        return
-    actor_critic_params = [
-        jax.tree.map(lambda x: x[j], train_states).params
-        for j in range(config["NUM_GPUS"])
-    ]
+def evaluate(config, train_states, bm_train_states, rng, update_steps):
+    # Evaluation
+    metric_names = []
+    if config["TRAIN_POLICY"]:
+        metric_names = config["POLICY_EVAL_METRICS"]
+        model_params = train_states.params
+    elif config["TRAIN_BELIEF_MODEL"]:
+        metric_names = config["BELIEF_EVAL_METRICS"]
+        model_params = bm_train_states.params
 
-    if not config["XP_LOGGING"] or config["TRAIN_BELIEF_MODEL"]:
-        return
+    rng, eval_rng = jax.random.split(rng)
+    eval_metrics = evaluate_selfplay(
+        eval_rng,
+        model_params,
+        to_hashable(config),
+        metric_names,
+        num_episodes=config["NUM_EVAL_EPISODES"],
+    )
 
-    before_xp = time.time()
-    rng, _rng = jax.random.split(rng)
-    (
-        sp_scores,
-        xp_scores,
-        sp_play_card_knowledge,
-        xp_play_card_knowledge,
-        sp_action_matrices,
-        xp_action_matrices,
-        sp_convention_metrics,
-        xp_convention_metrics,
-    ) = get_cross_play_scores(_rng, actor_critic_params, config)
-    avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
-    min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
+    print("eval_metrics:")
+    print(eval_metrics)
 
-    dict_to_log["Avg SP"] = avg_sp_score
-    dict_to_log["Min SP"] = min_sp_score
-    dict_to_log["Max SP"] = max_sp_score
-    dict_to_log["Avg XP"] = avg_xp_score
-
-    play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"]
-    sp_play_card_knowledge = list(sp_play_card_knowledge)
-    sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
-    sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
-    sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
-    for j in range(len(play_card_knowledge_names)):
-        for process_id in range(config["NUM_GPUS"]):
-            dict_to_log[
-                f"{process_id}_eval/{play_card_knowledge_names[j]}"
-            ] = sp_play_card_knowledge[j][process_id]
-    for process_id in range(config["NUM_GPUS"]):
-        dict_to_log[f"{process_id}_eval/FracConventionApplies"] = (
-            sp_convention_metrics[0][process_id]
-        )
-        dict_to_log[f"{process_id}_eval/FracConventionPlayed"] = (
-            sp_convention_metrics[1][process_id]
-        )
-        dict_to_log[f"{process_id}_eval/FracConventionBroken"] = (
-            sp_convention_metrics[2][process_id]
-        )
-        dict_to_log[f"{process_id}_eval/CumConventionActionTaken"] = (
-            sp_convention_metrics[3][process_id]
-        )
-    print("Avg SP:", avg_sp_score)
-    print("Avg XP:", avg_xp_score)
-    print("Max SP:", max_sp_score)
-    print("Min SP:", min_sp_score)
-    now = time.time()
-    print("Time for XP:", now - before_xp)
-
-    for process_id in range(config["NUM_GPUS"]):
-        fig = generate_action_plots(
-            sp_action_matrices[process_id], process_id
-        )
-        wandb.log({f"ActionMatrix/SP_{process_id}": fig})
-
-    fig = plot_xp_matrix(sp_scores, xp_scores)
-    wandb.log({f"XP_Matrix": fig})
+    update_steps = int(jax.device_get(update_steps))
+    wandb.log(eval_metrics, step=update_steps)
 
 
-def belief_eval(config, bm_train_states):
-    if not config["TRAIN_BELIEF_MODEL"]:
-        return
-    before_bm_eval = time.time()
-    if config["ACTOR_CRITIC_FOLDER"] is False and config["CONV_PI_INJECTION"] == "None":
-        config["CONV_PI_INJECTION"] = "IFFI"
-    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, config)
-    now = time.time()
-    print("Time for BM Evaluation:", now-before_bm_eval)
-    print("BM Accuracy:", bm_acc)
-    print("Conv Played Mean:", conv_played)
+# def belief_eval(config, bm_train_states):
+#     if not config["TRAIN_BELIEF_MODEL"]:
+#         return
+#     before_bm_eval = time.time()
+#     if config["ACTOR_CRITIC_FOLDER"] is False and config["CONV_PI_INJECTION"] == "None":
+#         config["CONV_PI_INJECTION"] = "IFFI"
+#     bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, config)
+#     now = time.time()
+#     print("Time for BM Evaluation:", now-before_bm_eval)
+#     print("BM Accuracy:", bm_acc)
+#     print("Conv Played Mean:", conv_played)
 
 
 def save_checkpoint(config, model_name, train_states, run_name, wandb_run_name):
@@ -1811,14 +1763,6 @@ def tune(default_config):
         sweep_config, entity=default_config["ENTITY"], project=default_config["PROJECT"]
     )
     wandb.agent(sweep_id, objective)
-
-
-def load_json_list(path):
-    print("Load json list:", path)
-    if path == "None":
-        return []
-    file = open(path)
-    return json.load(file)
 
 
 def parse_args() -> argparse.Namespace:
