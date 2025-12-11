@@ -15,9 +15,8 @@ defaults:
 "LOG_INTERVAL": 1
 
 EVAL_BELIEF_MODEL: True
-# EVAL_BELIEF_MODEL: False
 NUM_EVAL_EPISODES: 5000
 BELIEF_EVAL_METRICS:
   - episode_length
   - belief_hand_quality
-
+  - actor_convention_stats

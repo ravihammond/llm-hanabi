@@ -1556,7 +1556,7 @@ def evaluate(config, policy_state, belief_state, rng, update_steps):
     eval_metrics = evaluate_selfplay(
         eval_rng,
         policy_state.params,
-        belief_state.params,
+        belief_state,
         to_hashable(config),
         metric_names,
     )

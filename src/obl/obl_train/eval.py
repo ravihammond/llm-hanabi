@@ -6,13 +6,13 @@ Refactored to match the training architecture:
 3. Input construction (obs/hand/done/avail) matching train.py.
 4. Active masking/freezing so auto-resetting envs do not pollute metrics.
 """
-
 from functools import partial
 from typing import Any, Dict, Sequence
 
 import jax
 import jax.numpy as jnp
 import jaxmarl
+from flax.training.train_state import TrainState
 
 from agent import Agent
 from metrics import MetricData, MetricSuite
@@ -24,7 +24,7 @@ from utils import batchify, unbatchify
 def evaluate_selfplay(
     rng: jax.Array,
     agent_params: Any,
-    belief_state: Any,
+    belief_state: TrainState,
     config: Dict[str, Any],
     metric_names: Sequence[str],
 ) -> Dict[str, float]:
@@ -56,13 +56,7 @@ def evaluate_selfplay(
 
     run_episodes_jit = jax.jit(
         _run_episodes,
-        static_argnames=(
-            "env",
-            "agent",
-            "belief_state",
-            "metrics",
-            "config",
-        ),
+        static_argnames=("env", "metrics", "config", "agent"),
     )
 
     # Get metrics after running batched episodes.
@@ -138,7 +132,7 @@ def _run_episodes(
     )
 
     final_carry = jax.lax.while_loop(_batch_not_done_condition, run_step, carry)
-    final_metric_state_E = final_carry[5]
+    final_metric_state_E = final_carry[4]
 
     # final_metric_state_E has env axis; finalise per episode then aggregate.
     per_episode_summaries = jax.vmap(metrics.finalise, in_axes=0)(final_metric_state_E)
@@ -184,7 +178,8 @@ def _run_step(
     hanabi_state_E = env_state_E.env_state
     obs_BO = batchify(obs_EO, env.agents, num_actors)
 
-    done_B = done_E_to_done_B(done_E, env.num_agents)
+    # Convert done_E to done_B
+    done_B =jnp.repeat(done_E[:, None], env.num_agents, axis=1).reshape(-1)
 
     # Run belief model
     if config["EVAL_BELIEF_MODEL"]:
@@ -260,13 +255,13 @@ def _run_step(
     )
 
     # Update all metrics
-    candidate_metric_state_E = jax.vmap(
+    next_metric_state_E = jax.vmap(
         metrics_update, in_axes=(0, 0)
     )(metric_state_E, data_E)
 
     # Freeze metrics for envs already done
-    next_metric_state_E = freeze_with_done(
-        done_E, metric_state_E, candidate_metric_state_E
+    frozen_next_metric_state_E = freeze_with_done(
+        done_E, metric_state_E, next_metric_state_E
     )
 
     # Update done flags and step indices
@@ -279,12 +274,22 @@ def _run_step(
         frozen_next_env_state_E,
         frozen_next_obs_EO,
         next_done_E,
-        next_metric_state_E,
+        frozen_next_metric_state_E,
         next_step_index_E,
         next_policy_hidden_LBW,
         next_belief_hidden_LBW,
     )
     return next_carry
+
+
+def freeze_with_done(done_E, old_tree, new_tree):
+    num_envs = done_E.shape[0]
+
+    def freeze_leaf(old_leaf, new_leaf):
+        mask = done_E.reshape((num_envs,) + (1,) * (new_leaf.ndim - 1))
+        return jnp.where(mask, old_leaf, new_leaf)
+
+    return jax.tree_map(freeze_leaf, old_tree, new_tree)
 
 
 def compute_belief_diagnostics(
@@ -326,7 +331,7 @@ def compute_belief_diagnostics(
     # sample_hand_from_belief_learned expects:
     #   (TrainState, rng, hanabi_state_E, encoded_state_BW, obs_BO, acting_player_idx_E)
     _, bm_metrics_E = sample_hand_from_belief_learned(
-        belief_state.params,
+        belief_state,
         rng,
         hanabi_state_E,
         encoded_state_BW,
@@ -350,17 +355,3 @@ def compute_belief_diagnostics(
     return rng, next_belief_hidden_states, info_update
 
 
-def freeze_with_done(done_E, old_tree, new_tree):
-    num_envs = done_E.shape[0]
-
-    def freeze_leaf(old_leaf, new_leaf):
-        mask = done_E.reshape((num_envs,) + (1,) * (new_leaf.ndim - 1))
-        return jnp.where(mask, old_leaf, new_leaf)
-
-    return jax.tree_map(freeze_leaf, old_tree, new_tree)
-
-
-def done_E_to_done_B(done_E: jnp.ndarray, num_agents: int) -> jnp.ndarray:
-    """Convert env-level done (E,) to actor-level done (B,)."""
-    # (E,) -> (E, A) -> (B,)
-    return jnp.repeat(done_E[:, None], num_agents, axis=1).reshape(-1)

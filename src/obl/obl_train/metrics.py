@@ -163,33 +163,33 @@ class MetricBase:
 METRIC_REGISTRY: Dict[str, MetricBase] = {}
 
 
-def register_metric(cls: Type[MetricBase]) -> Type[MetricBase]:
-    """Class decorator that registers a MetricBase subclass.
+def register_metric(name: str):
+    """Class decorator that registers a MetricBase subclass under a given name.
 
-    The decorated class must define a unique ``name`` attribute. An
-    instance of the class is constructed immediately and stored in
-    :data:`METRIC_REGISTRY`.
-
-    Example::
-
-        @register_metric
+    Usage:
+        @register_metric("return")
         class ReturnMetric(MetricBase):
-            name = "return"
             keys = ("return",)
-            ...
 
     Args:
-        cls: The metric class to register.
+        name: The string key used in config and in METRIC_REGISTRY.
 
     Returns:
-        The same class, for decorator chaining.
+        A class decorator.
     """
-    instance = cls()
-    name = instance.name
-    if name in METRIC_REGISTRY:
-        raise ValueError(f"Duplicate metric name registered: {name}")
-    METRIC_REGISTRY[name] = instance
-    return cls
+    def decorator(cls: Type[MetricBase]) -> Type[MetricBase]:
+        instance = cls()
+
+        # Optionally keep the name on the instance/class for introspection
+        instance.name = name
+        cls.name = name  # type: ignore[attr-defined]
+
+        if name in METRIC_REGISTRY:
+            raise ValueError(f"Duplicate metric name registered: {name}")
+        METRIC_REGISTRY[name] = instance
+        return cls
+
+    return decorator
 
 
 class MetricSuite:
@@ -220,11 +220,9 @@ class MetricSuite:
                      for m, bs in zip(self.metrics, batched_states))
 
 
-@register_metric
+@register_metric("return")
 class ReturnMetric(MetricBase):
     """Tracks the total (shaped) return per episode and its mean across episodes."""
-
-    name = "return"
     keys = ("return",)
 
     def init_state(self, config: Dict[str, Any]) -> jnp.ndarray:
@@ -237,11 +235,9 @@ class ReturnMetric(MetricBase):
         return {"return": float(aggregated_state)}
 
 
-@register_metric
+@register_metric("episode_length")
 class EpisodeLengthMetric(MetricBase):
     """Tracks the episode length (number of steps) and its mean across episodes."""
-
-    name = "episode_length"
     keys = ("episode_length",)
 
     def init_state(self, config: Dict[str, Any]) -> jnp.ndarray:
@@ -256,7 +252,7 @@ class EpisodeLengthMetric(MetricBase):
         return {"episode_length": float(aggregated_state)}
 
 
-@register_metric
+@register_metric("actor_convention_stats")
 class ConventionStatsMetric(MetricBase):
     """Tracks convention application and adherence statistics.
 
@@ -284,7 +280,6 @@ class ConventionStatsMetric(MetricBase):
       action was taken per episode.
     """
 
-    name = "convention_stats"
     keys = (
         "conv_applies_rate",
         "conv_played_rate",
@@ -323,7 +318,7 @@ class ConventionStatsMetric(MetricBase):
         }
 
 
-@register_metric
+@register_metric("hint_action_frequency")
 class HintActionFrequencyMetric(MetricBase):
     """Tracks how often hint actions are selected.
 
@@ -339,60 +334,6 @@ class HintActionFrequencyMetric(MetricBase):
     no effect.
     """
 
-    name = "hint_action_frequency"
-    keys = ("hint_action_freq",)
-
-    def init_state(self, config: Dict[str, Any]) -> Dict[str, jnp.ndarray]:
-        start = 10
-        end = 20
-        return {
-            "count_hint": jnp.array(0.0, dtype=jnp.float32),
-            "count_total": jnp.array(0.0, dtype=jnp.float32),
-            "hint_start": jnp.array(start, dtype=jnp.int32),
-            "hint_end": jnp.array(end, dtype=jnp.int32),
-        }
-
-    def update_state(self, state: Dict[str, jnp.ndarray], data: MetricData):
-        start = state["hint_start"]
-        end = state["hint_end"]
-
-        def _update_with_hints():
-            # actions shape: (num_agents,)
-            is_hint = jnp.logical_and(
-                data.actions >= start, data.actions < end
-            ).astype(jnp.float32)
-            return {
-                **state,
-                "count_hint": state["count_hint"] + is_hint.mean(),
-                "count_total": state["count_total"] + 1.0,
-            }
-
-        # If hint range is not configured, keep state unchanged.
-        valid_range = jnp.logical_and(start >= 0, end > start)
-        return jax.lax.cond(valid_range, _update_with_hints, lambda: state)
-
-    def compute_dict(self, aggregated_state: Dict[str, jnp.ndarray]) -> Dict[str, float]:
-        count_hint = aggregated_state["count_hint"]
-        count_total = aggregated_state["count_total"] + 1e-10
-        return {"hint_action_freq": float(count_hint / count_total)} 
-
-@register_metric
-class NewMetric(MetricBase):
-    """Tracks how often hint actions are selected.
-
-    This metric is useful both for policy evaluation and for belief-model
-    training diagnostics, as hint frequency often correlates with how much
-    information is being communicated between agents.
-
-    It assumes that actions are encoded as integers where a contiguous
-    range of indices correspond to hint actions. These indices can be
-    configured via the following config keys:
-
-    If these keys are not provided, the metric defaults to zeros and has
-    no effect.
-    """
-
-    name = "new_metric"
     keys = ("hint_action_freq",)
 
     def init_state(self, config: Dict[str, Any]) -> Dict[str, jnp.ndarray]:
@@ -430,7 +371,7 @@ class NewMetric(MetricBase):
         return {"hint_action_freq": float(count_hint / count_total)} 
 
 
-@register_metric
+@register_metric("belief_hand_quality")
 class BeliefHandQualityMetric(MetricBase):
     """
     Tracks belief-model diagnostics during evaluation.
@@ -449,7 +390,6 @@ class BeliefHandQualityMetric(MetricBase):
 
     # Name used in config lists, e.g. BELIEF_EVAL_METRICS:
     #   - valid_percentage_hands
-    name: str = "belief_hand_quality"
     # Output keys that will appear in the final metric dict.
     keys: Tuple[str, ...] = ("valid_percentage_hands", "entropy_learned_BM")
 

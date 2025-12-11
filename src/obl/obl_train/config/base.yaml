@@ -73,3 +73,6 @@ POLICY_EVAL_METRICS:
   - convention_stats
   - hint_action_frequency
 EVAL_BELIEF_MODEL: False
+BELIEF_EVAL_METRICS:
+  - episode_length
+  - belief_hand_quality
