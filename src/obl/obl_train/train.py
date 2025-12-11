@@ -1,4 +1,3 @@
-import sys
 import argparse
 import jax
 import jax.numpy as jnp
@@ -10,12 +9,8 @@ import distrax
 import jaxmarl
 from jaxmarl.wrappers.baselines import LogWrapper
 import wandb
-import hydra
-from hydra.core.hydra_config import HydraConfig
 from hydra import initialize, compose
-from hydra.core.global_hydra import GlobalHydra
-from pathlib import Path
-from omegaconf import OmegaConf, DictConfig
+from omegaconf import OmegaConf
 import os
 import re
 import time
@@ -140,14 +135,15 @@ def make_train(config, run_name, wandb_run_name):
     """
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    conventions = load_json_list(os.path.join("conventions",config["CONVENTION"]))
+    update_config(config, env)
+
+    conventions = config["CONVENTIONS"]
     config["NUM_CONVENTIONS"] = len(conventions)
     env = UnitConventionRewardWrapper(env, conventions, config["R_MIX"])
     # Helper for belief marginalisation used in OBL fictitious rollouts.
     belief_marginalizer = UnitConventionBeliefMarginalizer(conventions)
     verifier = UnitConventionVerifier(conventions)
 
-    update_config(config, env)
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:
@@ -1457,14 +1453,16 @@ def make_train(config, run_name, wandb_run_name):
             print("\nEvaluation:")
 
             # GET ALL WEIGHTS ON ONE GPU
-            update_states_one_gpu = jax.tree.map(
-                lambda x: jax.device_put(x, jax.devices()[0]), update_states
-            )
-            train_states = update_states_one_gpu[0][0]
-            bm_train_states = update_states_one_gpu[0][1]  # TODO
-            update_steps = update_states_one_gpu[1][0] - 1
+            update_states_first_device = jax.tree.map(lambda x: x[0], update_states)
 
-            evaluate(config, train_states, bm_train_states, rng, update_steps)
+            # Now unpack the structure
+            train_states = update_states_first_device[0][0]
+            bm_train_states = update_states_first_device[0][1]
+            update_steps = update_states_first_device[1] - 1
+
+            evaluate(
+                config, train_states, bm_train_states, rng, update_steps
+            )
 
             # Save Model Checkpoint
             if config["CHECKPOINTS"] or outer_step == config["NUM_OUTER_UPDATES"] - 1:
@@ -1539,44 +1537,48 @@ def update_config(config, env):
     # Number of available devices (usually GPUs).
     config["NUM_GPUS"] = jax.device_count()
 
+    if config["CONVENTION_FILE"]:
+        config["CONVENTIONS"] = load_json_list(os.path.join(
+            "conventions",
+            config["CONVENTION_FILE"]
+        ))
 
-def evaluate(config, train_states, bm_train_states, rng, update_steps):
+
+def evaluate(config, policy_state, belief_state, rng, update_steps):
     # Evaluation
     metric_names = []
     if config["TRAIN_POLICY"]:
         metric_names = config["POLICY_EVAL_METRICS"]
-        model_params = train_states.params
     elif config["TRAIN_BELIEF_MODEL"]:
         metric_names = config["BELIEF_EVAL_METRICS"]
-        model_params = bm_train_states.params
 
     rng, eval_rng = jax.random.split(rng)
     eval_metrics = evaluate_selfplay(
         eval_rng,
-        model_params,
+        policy_state.params,
+        belief_state.params,
         to_hashable(config),
         metric_names,
-        num_episodes=config["NUM_EVAL_EPISODES"],
     )
 
     print("eval_metrics:")
-    print(eval_metrics)
+    pprint(eval_metrics)
 
     update_steps = int(jax.device_get(update_steps))
     wandb.log(eval_metrics, step=update_steps)
 
 
-# def belief_eval(config, bm_train_states):
-#     if not config["TRAIN_BELIEF_MODEL"]:
-#         return
-#     before_bm_eval = time.time()
-#     if config["ACTOR_CRITIC_FOLDER"] is False and config["CONV_PI_INJECTION"] == "None":
-#         config["CONV_PI_INJECTION"] = "IFFI"
-#     bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, config)
-#     now = time.time()
-#     print("Time for BM Evaluation:", now-before_bm_eval)
-#     print("BM Accuracy:", bm_acc)
-#     print("Conv Played Mean:", conv_played)
+def belief_eval(config, bm_train_states):
+    if not config["TRAIN_BELIEF_MODEL"]:
+        return
+    before_bm_eval = time.time()
+    if config["ACTOR_CRITIC_FOLDER"] is False and config["CONV_PI_INJECTION"] == "None":
+        config["CONV_PI_INJECTION"] = "IFFI"
+    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, config)
+    now = time.time()
+    print("Time for BM Evaluation:", now-before_bm_eval)
+    print("BM Accuracy:", bm_acc)
+    print("Conv Played Mean:", conv_played)
 
 
 def save_checkpoint(config, model_name, train_states, run_name, wandb_run_name):
@@ -1595,7 +1597,7 @@ def get_run_name_and_tags(config):
     run_name = ""
     tags = []
     num_agents = str(config["ENV_KWARGS"]["num_agents"]) + "P"
-    convention_name = config["CONVENTION"].split('.')[0]
+    convention_name = os.path.splitext(config["CONVENTION_FILE"])[0]
 
     if config["TRAIN_POLICY"]:
         if config["OBL"]:

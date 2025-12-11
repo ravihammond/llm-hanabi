@@ -4,15 +4,20 @@ defaults:
 
 "CONV_PI_INJECTION": "IF" # ["None", "IF", "FI", "IFAOIF"]
 "ACTOR_CRITIC_FOLDER": False
-"WANDB_MODE": "online" # ["online", "offline", "disabled"]
+# "WANDB_MODE": "enabled" # ["online", "offline", "disabled"]
+"WANDB_MODE": "disabled" # ["online", "offline", "disabled"]
 
 # Convention Parameters
-"CONVENTION": CRP0.json
+"CONVENTION_FILE": CRP0.json
 
 "RUN_NAME_OVERRIDE": "test"
 
 "LOG_INTERVAL": 1
 
+EVAL_BELIEF_MODEL: True
+# EVAL_BELIEF_MODEL: False
+NUM_EVAL_EPISODES: 5000
 BELIEF_EVAL_METRICS:
-  - belief_hand_quality
   - episode_length
+  - belief_hand_quality
+

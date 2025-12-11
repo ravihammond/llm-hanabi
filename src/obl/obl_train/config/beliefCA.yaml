@@ -8,4 +8,4 @@ defaults:
 "WANDB_MODE": "disabled"
 
 # Convention Parameters
-"CONVENTION": C0P0.json
+"CONVENTION_FILE": C0P0.json

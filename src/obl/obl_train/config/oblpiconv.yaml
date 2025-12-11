@@ -9,4 +9,4 @@ defaults:
 "CONV_AWARE_BELIEF_MODEL": True
 
 # Convention
-"CONVENTION": ["C", 0, "P", 2]
+"CONVENTION_FILE": CRP2.json

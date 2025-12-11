@@ -1,37 +1,88 @@
-from networks import ActorCritic
-import jax.numpy as jnp
+from __future__ import annotations
+
+from typing import Any, Tuple
+
 import distrax
+import jax
+import jax.numpy as jnp
+
+from networks import ActorCritic
+
 
 class Agent:
-    def __init__(self, config, env):
-        self.model = ActorCritic(env.action_space(env.agents[0]).n, config=config)
-        self.env = env
-        self.greedy_eval = config["GREEDY_EVAL"]
+    """Batched policy wrapper for the ActorCritic network.
 
-    def act(self, params, obs_1O, done_1, avail_actions_1A, hidden_state_L1W_, rng):
+    The Agent is designed for batched evaluation, where we have
+    B = num_envs * num_agents actors in parallel.
 
-        # Ensure batch dimension exists (vmap may pass (O,) instead of (1, O))
-        if obs_1O.ndim == 1:
-            obs_1O = obs_1O[None, :]  # (O,) -> (1, O)
-        if done_1.ndim == 0:
-            done_1 = done_1[None]  # () -> (1,)
-        if avail_actions_1A.ndim == 1:
-            avail_actions_1A = avail_actions_1A[None, :]  # (A,) -> (1, A)
-        
-        hand_1Y = jnp.zeros((obs_1O.shape[0], self.env.hand_size * self.env.num_colors * self.env.num_ranks))
-        # Add time dimension: (B, ...) -> (T=1, B, ...)
-        hidden_state_L1W_, action_logits_11A, _ = self.model.apply(params, hidden_state_L1W_, (obs_1O[None], hand_1Y[None], done_1[None], avail_actions_1A[None]))
-        if self.greedy_eval: 
-            action_1 = jnp.argmax(action_logits_11A, axis=-1).squeeze(axis=0)
+    Shapes:
+        hidden_state_LBW_: (L, B, W)
+        obs_BO:            (B, O)
+        hand_BY:           (B, Y)
+        done_B:            (B,)
+        legal_moves_BA:  (B, A)
+    """
+
+    def __init__(self, config: dict, env: Any, params) -> None:
+        self._env = env
+        self._config = config
+        action_dim = self._env.action_space(env.agents[0]).n
+        self._network = ActorCritic(action_dim, config=config)
+        self._params = params
+        self._num_envs = config["NUM_EVAL_EPISODES"]
+        self._num_agents = self._env.num_agents
+        self._num_actors = self._num_envs * self._num_agents
+
+    def act(
+        self,
+        rng: jax.Array,
+        hanabi_state_E: jnp.ndarray,
+        obs_BO: jnp.ndarray,
+        hidden_state_LBW_: jnp.ndarray,
+        done_B: jnp.ndarray,
+        legal_moves_BA: jnp.ndarray,
+    ) -> Tuple[jax.Array, jnp.ndarray, jnp.ndarray]:
+        # Hand encoding (minus deck/knowledge usage)
+        # Hands: (E, P, H, C, R)
+        hand_EPHCR = hanabi_state_E.player_hands
+        hand_BHX = hand_EPHCR.swapaxes(0, 1).reshape(
+            (self._num_actors, hand_EPHCR.shape[2], -1)
+        )
+        hand_BY = hand_BHX.reshape((self._num_actors, -1))
+
+        ac_in_1B_ = (
+            obs_BO[None],
+            hand_BY[None],
+            done_B[None],
+            legal_moves_BA[None]
+        )
+
+        rng, act_rng = jax.random.split(rng)
+
+        # (params, hidden_state_LBW_, (obs_1BO, hand_1BY, done_1B, avail_1BA))
+        next_hidden_state_LBW_, action_logits_1BA, _ = self._network.apply(
+            self._params,
+            hidden_state_LBW_,
+            ac_in_1B_,
+        )
+
+        # Drop the time dimension: (1, B, A) -> (B, A)
+        action_logits_BA = action_logits_1BA.squeeze(0)
+
+        # Greedy vs stochastic selection.
+        if self._config["GREEDY_EVAL"]:
+            action_B = jnp.argmax(action_logits_BA, axis=-1)
         else:
-            action_1 = distrax.Categorical(action_logits_11A).sample(seed=rng).squeeze(axis=-1)
-        return hidden_state_L1W_, action_1
-    
-    def initialize_params(self, rng, init_hidden_state_L1W_, init_x):
-        return self.model.init(rng, init_hidden_state_L1W_, init_x)
-    
-    @staticmethod
-    def initialize_hidden_state(rnn, num_rnn_layers, batch_size, hidden_size):
-        return ActorCritic.initialize_hidden_state(rnn, num_rnn_layers, batch_size, hidden_size)
+            pi_B = distrax.Categorical(logits=action_logits_BA)
+            action_B = pi_B.sample(seed=act_rng)
 
-    
+        return rng, next_hidden_state_LBW_, action_B
+
+    def init_hidden_state(self, num_actors) -> jnp.ndarray:
+        """Initialise ActorCritic hidden state in (L, B, W) format."""
+        ActorCritic.initialize_hidden_state(
+            self._config["RNN"],
+            self._config["NUM_RNN_LAYERS"],
+            num_actors,
+            self._config["LAYER_WIDTH"],
+        )

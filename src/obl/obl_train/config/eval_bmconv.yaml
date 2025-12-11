@@ -10,4 +10,4 @@ defaults:
 "BELIEF_MODEL_FOLDER": "src/obl/obl_train/models/CONV_BM_L0/C0P4/"
 
 # Convention Parameters
-"CONVENTION": C0P4.json
+"CONVENTION_FILE": C0P4.json

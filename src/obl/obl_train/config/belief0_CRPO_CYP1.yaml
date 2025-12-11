@@ -7,4 +7,4 @@ defaults:
 "WANDB_MODE": "disabled"
 
 # Convention Parameters
-"CONVENTION": CRP0_CYP1.json
+"CONVENTION_FILE": CRP0_CYP1.json

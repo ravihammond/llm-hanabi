@@ -25,7 +25,7 @@
 "MULTIPLY_PUBLIC_PRIVATE": True
 
 # Convention Parameters
-"CONVENTION": C0P4.json
+"CONVENTION_FILE": C0P4.json
 "R_MIX": [0.0, 0.0, 0.0]
 
 # Belief Model Hyperparameters
@@ -72,6 +72,4 @@ POLICY_EVAL_METRICS:
   - episode_length
   - convention_stats
   - hint_action_frequency
-BELIEF_EVAL_METRICS:
-  - belief_hand_quality
-  - episode_length
+EVAL_BELIEF_MODEL: False

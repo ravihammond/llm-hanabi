@@ -192,59 +192,32 @@ def register_metric(cls: Type[MetricBase]) -> Type[MetricBase]:
     return cls
 
 
-def make_metric_suite(metric_names: Sequence[str], config: Dict[str, Any]):
-    """Builds a static suite of metrics from a list of metric names.
+class MetricSuite:
+    def __init__(self, metric_names, config):
+        self.config = config
+        metrics = []
+        for name in metric_names:
+            try:
+                metric = METRIC_REGISTRY[name]
+            except KeyError as exc:
+                raise ValueError(
+                    f"Unknown metric '{name}'. Available metrics: {list(METRIC_REGISTRY.keys())}"
+                ) from exc
+            metrics.append(metric)
+        self.metrics = tuple(metrics)
 
-    The returned functions are pure and JAX-friendly. They close over a
-    tuple of metric instances whose membership and order are determined
-    by ``metric_names`` and therefore remain fixed for the duration of
-    the run.
+    def init(self):
+        return tuple(m.init_state(self.config) for m in self.metrics)
 
-    Args:
-        metric_names: Sequence of metric names to include in the suite.
-        config: Experiment configuration, passed to each metric's
-            :meth:`init_state`.
+    def update(self, states, data):
+        return tuple(m.update_state(s, data) for m, s in zip(self.metrics, states))
 
-    Returns:
-        A 5-tuple ``(metrics, init_all, update_all, final_all, aggregate_all)``:
+    def finalise(self, states):
+        return tuple(m.finalise_episode(s) for m, s in zip(self.metrics, states))
 
-        * ``metrics``: Tuple of metric instances in the order specified.
-        * ``init_all()``: Returns a tuple of per-metric states for one episode.
-        * ``update_all(states, data)``: Updates all metric states for one step.
-        * ``final_all(states)``: Converts per-metric states into per-episode
-          summary states.
-        * ``aggregate_all(batched_states)``: Aggregates batched per-episode
-          states across episodes for each metric.
-    """
-    metrics = []
-    for name in metric_names:
-        try:
-            metric = METRIC_REGISTRY[name]
-        except KeyError as exc:
-            raise ValueError(
-                f"Unknown metric '{name}'. Available metrics: {list(METRIC_REGISTRY.keys())}"
-            ) from exc
-        metrics.append(metric)
-    metrics = tuple(metrics)
-
-    def init_all():
-        return tuple(m.init_state(config) for m in metrics)
-
-    def update_all(states, data: MetricData):
-        new_states = []
-        for m, s in zip(metrics, states):
-            new_states.append(m.update_state(s, data))
-        return tuple(new_states)
-
-    def final_all(states):
-        return tuple(m.finalise_episode(s) for m, s in zip(metrics, states))
-
-    def aggregate_all(batched_states):
-        return tuple(
-            m.aggregate_episodes(bs) for m, bs in zip(metrics, batched_states)
-        )
-
-    return metrics, init_all, update_all, final_all, aggregate_all
+    def aggregate(self, batched_states):
+        return tuple(m.aggregate_episodes(bs)
+                     for m, bs in zip(self.metrics, batched_states))
 
 
 @register_metric

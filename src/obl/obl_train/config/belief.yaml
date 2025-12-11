@@ -12,3 +12,8 @@ defaults:
 "BM_TOTAL_TIMESTEPS": 1.5e8
 "NUM_FF_LAYERS_ENCODER": 2
 "NUM_FF_LAYERS_DECODER": 0
+
+EVAL_BELIEF_MODEL: True
+BELIEF_EVAL_METRICS:
+  - belief_hand_quality
+  - episode_length

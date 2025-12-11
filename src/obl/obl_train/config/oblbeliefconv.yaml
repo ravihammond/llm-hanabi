@@ -9,4 +9,4 @@ defaults:
 "CONV_BELIEF_INJECTION": True
 
 # Convention
-"CONVENTION": C0P4.json
+"CONVENTION_FILE": C0P4.json
