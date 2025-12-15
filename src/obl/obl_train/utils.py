@@ -119,17 +119,26 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
         cum_convention_applies = 0
         cum_convention_played = 0
         cum_convention_broken = 0
-        cum_convention_action_taken = 0
-        ep_step = 0 
+        cum_convention_action_taken = 1e-10
+        cum_conv_slot_action_taken = 1e-10
+        cum_conv_slot_rank_known = 0
+        cum_conv_slot_color_known = 0
+        cum_conv_slot_both_known = 0
+        cum_conv_slot_neither_known = 0
+        ep_step = 1e-10 
+
+        if config["CONVENTION"][2] == "P": # play action
+            p2_conv_action_idx = config["CONVENTION"][3] + 5
+        elif config["CONVENTION"][2] == "D":
+            p2_conv_action_idx = config["CONVENTION"][3]
 
         def cond_fn(val):
-            ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, prev_action, action_matrix = val
+            ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = val
             return jnp.logical_not(done)
 
         def body_fn(val):
-            ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, prev_action, action_matrix = val
+            ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = val
             avail_actions_A_ = env.get_legal_moves(env_state.env_state)
-
             def _unset_conv_action(avail_actions_A):
                 new_avail_actions_A = {}
                 for agent in env.agents:
@@ -198,12 +207,21 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
                     return False, False
 
                 color_known, rank_known = jax.lax.cond(is_play, record_card_knowledge, do_nothing)
-                
+
                 num_plays += is_play
                 num_neither_known += is_play * (1 - color_known) * (1 - rank_known)
                 num_color_known += is_play * color_known * (1 - rank_known)
                 num_rank_known += is_play * (1 - color_known) * rank_known
                 num_both_known += is_play * color_known * rank_known
+
+                is_conv_action_taken = jnp.equal(actions[agent_id], p2_conv_action_idx)
+                cum_conv_slot_action_taken += is_conv_action_taken
+                # Only count for the acting player (i == cur_player_idx) to match cum_convention_action_taken counting
+                is_acting_player = jnp.equal(i, jnp.nonzero(env_state.env_state.cur_player_idx, size=1)[0][0])
+                cum_conv_slot_rank_known += is_conv_action_taken * is_acting_player * (1 - color_known) * rank_known
+                cum_conv_slot_color_known += is_conv_action_taken * is_acting_player * color_known * (1 - rank_known)
+                cum_conv_slot_both_known += is_conv_action_taken * is_acting_player * color_known * rank_known
+                cum_conv_slot_neither_known += is_conv_action_taken * is_acting_player * (1 - color_known) * (1 - rank_known)
             
             cur_player_idx = jnp.nonzero(env_state.env_state.cur_player_idx, size=1)[0][0]
             cur_action = actions_array.at[cur_player_idx].get()
@@ -225,21 +243,26 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
             cum_convention_action_taken += info["convention_action_taken"].mean()
             done = dones["__all__"]
             ep_step += 1
-            return (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cur_action, action_matrix)
+            return (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, cur_action, action_matrix)
 
-        init_val = (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, -1, action_matrix)
-        ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, _, _, _, _, _, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, _, action_matrix = jax.lax.while_loop(cond_fn, body_fn, init_val)
+        init_val = (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, -1, action_matrix)
+        ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, _, _, _, _, _, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, _, action_matrix = jax.lax.while_loop(cond_fn, body_fn, init_val)
     
         percent_neither_known = num_neither_known / num_plays 
         percent_color_known = num_color_known / num_plays
         percent_rank_known = num_rank_known / num_plays 
         percent_both_known = num_both_known / num_plays
 
-        percent_convention_applies = cum_convention_applies / (ep_step + 1e-8)
-        percent_convention_played = cum_convention_played / (cum_convention_action_taken + 1e-8) 
-        percent_convention_broken = cum_convention_broken / (cum_convention_action_taken + 1e-8)
+        percent_conv_slot_rank_known = cum_conv_slot_rank_known / (cum_conv_slot_action_taken)
+        percent_conv_slot_color_known = cum_conv_slot_color_known / (cum_conv_slot_action_taken)
+        percent_conv_slot_both_known = cum_conv_slot_both_known / (cum_conv_slot_action_taken)
+        percent_conv_slot_neither_known = cum_conv_slot_neither_known / (cum_conv_slot_action_taken)
 
-        return cum_reward, (percent_neither_known, percent_color_known, percent_rank_known, percent_both_known, action_matrix, percent_convention_applies, percent_convention_played, percent_convention_broken, cum_convention_action_taken)
+        percent_convention_applies = cum_convention_applies / (ep_step)
+        percent_convention_played = cum_convention_played / (cum_convention_action_taken) 
+        percent_convention_broken = cum_convention_broken / (cum_convention_action_taken)
+
+        return cum_reward, (percent_neither_known, percent_color_known, percent_rank_known, percent_both_known, percent_conv_slot_neither_known, percent_conv_slot_color_known, percent_conv_slot_rank_known, percent_conv_slot_both_known, action_matrix, percent_convention_applies, percent_convention_played, percent_convention_broken, cum_convention_action_taken)
 
     def evaluate_joint_policy(rngs, agents_params):
         return jax.vmap(play_game, (0, None))(rngs, agents_params)
@@ -255,6 +278,10 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
     percent_color_known_batch_outs = []
     percent_rank_known_batch_outs = []
     percent_both_known_batch_outs = []
+    percent_conv_slot_rank_known_batch_outs = []
+    percent_conv_slot_color_known_batch_outs = []
+    percent_conv_slot_both_known_batch_outs = []
+    percent_conv_slot_neither_known_batch_outs = []
     action_matrix_batch_outs = []
     percent_convention_applies_batch_outs = []
     percent_convention_played_batch_outs = []
@@ -267,13 +294,17 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
         joint_policy_index_tuples_batch = joint_policy_index_tuples[start:stop]
         joint_policies_list_batch = [[all_agents_params[i] for i in index_tuple] for index_tuple in joint_policy_index_tuples_batch]
         joint_policies_batch = jax.tree.map(lambda *xs: jnp.stack(xs), *joint_policies_list_batch)
-        cum_reward, (percent_neither_known, percent_color_known, percent_rank_known, percent_both_known, action_matrix, percent_convention_applies, percent_convention_played, percent_convention_broken, cum_convention_action_taken) = evaluate_joint_policies_batch(rngs_batch, joint_policies_batch)
+        cum_reward, (percent_neither_known, percent_color_known, percent_rank_known, percent_both_known, percent_conv_slot_neither_known, percent_conv_slot_color_known, percent_conv_slot_rank_known, percent_conv_slot_both_known, action_matrix, percent_convention_applies, percent_convention_played, percent_convention_broken, cum_convention_action_taken) = evaluate_joint_policies_batch(rngs_batch, joint_policies_batch)
 
         scores_batch_outs.append(cum_reward)
         percent_neither_known_batch_outs.append(percent_neither_known)
         percent_color_known_batch_outs.append(percent_color_known)
         percent_rank_known_batch_outs.append(percent_rank_known)
         percent_both_known_batch_outs.append(percent_both_known)
+        percent_conv_slot_rank_known_batch_outs.append(percent_conv_slot_rank_known)
+        percent_conv_slot_color_known_batch_outs.append(percent_conv_slot_color_known)
+        percent_conv_slot_both_known_batch_outs.append(percent_conv_slot_both_known)
+        percent_conv_slot_neither_known_batch_outs.append(percent_conv_slot_neither_known)
         action_matrix_batch_outs.append(action_matrix)
         percent_convention_applies_batch_outs.append(percent_convention_applies)
         percent_convention_played_batch_outs.append(percent_convention_played)
@@ -288,6 +319,10 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
     percent_color_known = jnp.concatenate(percent_color_known_batch_outs, axis=0)
     percent_rank_known = jnp.concatenate(percent_rank_known_batch_outs, axis=0)
     percent_both_known = jnp.concatenate(percent_both_known_batch_outs, axis=0)
+    percent_conv_slot_rank_known = jnp.concatenate(percent_conv_slot_rank_known_batch_outs, axis=0)
+    percent_conv_slot_color_known = jnp.concatenate(percent_conv_slot_color_known_batch_outs, axis=0)
+    percent_conv_slot_both_known = jnp.concatenate(percent_conv_slot_both_known_batch_outs, axis=0)
+    percent_conv_slot_neither_known = jnp.concatenate(percent_conv_slot_neither_known_batch_outs, axis=0)
     action_matrix = jnp.concatenate(action_matrix_batch_outs, axis=0)
     percent_convention_applies = jnp.concatenate(percent_convention_applies_batch_outs, axis=0)
     percent_convention_played = jnp.concatenate(percent_convention_played_batch_outs, axis=0)
@@ -311,6 +346,18 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
     sp_percent_both_known = percent_both_known[:sp_len].mean(axis=-1)
     xp_percent_both_known = percent_both_known[sp_len:].mean(axis=-1)
 
+    sp_percent_conv_slot_rank_known = percent_conv_slot_rank_known[:sp_len].mean(axis=-1)
+    xp_percent_conv_slot_rank_known = percent_conv_slot_rank_known[sp_len:].mean(axis=-1)
+    
+    sp_percent_conv_slot_color_known = percent_conv_slot_color_known[:sp_len].mean(axis=-1)
+    xp_percent_conv_slot_color_known = percent_conv_slot_color_known[sp_len:].mean(axis=-1)
+    
+    sp_percent_conv_slot_both_known = percent_conv_slot_both_known[:sp_len].mean(axis=-1)
+    xp_percent_conv_slot_both_known = percent_conv_slot_both_known[sp_len:].mean(axis=-1)
+    
+    sp_percent_conv_slot_neither_known = percent_conv_slot_neither_known[:sp_len].mean(axis=-1)
+    xp_percent_conv_slot_neither_known = percent_conv_slot_neither_known[sp_len:].mean(axis=-1)
+
     sp_action_matrices = action_matrix[:sp_len].mean(axis=1)
     xp_action_matrices = action_matrix[sp_len:].mean(axis=1)
 
@@ -323,7 +370,7 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
     sp_cum_convention_action_taken = cum_convention_action_taken[:sp_len].mean(axis=1)
     xp_cum_convention_action_taken = cum_convention_action_taken[sp_len:].mean(axis=1)
 
-    return sp_scores, xp_scores, (sp_percent_neither_known, sp_percent_color_known, sp_percent_rank_known, sp_percent_both_known), (xp_percent_neither_known, xp_percent_color_known, xp_percent_rank_known, xp_percent_both_known), sp_action_matrices, xp_action_matrices, (sp_percent_convention_applies, sp_percent_convention_played, sp_percent_convention_broken, sp_cum_convention_action_taken), (xp_percent_convention_applies, xp_percent_convention_played, xp_percent_convention_broken, xp_cum_convention_action_taken)
+    return sp_scores, xp_scores, (sp_percent_neither_known, sp_percent_color_known, sp_percent_rank_known, sp_percent_both_known, sp_percent_conv_slot_neither_known, sp_percent_conv_slot_color_known, sp_percent_conv_slot_rank_known, sp_percent_conv_slot_both_known), (xp_percent_neither_known, xp_percent_color_known, xp_percent_rank_known, xp_percent_both_known, xp_percent_conv_slot_rank_known, xp_percent_conv_slot_color_known, xp_percent_conv_slot_both_known, xp_percent_conv_slot_neither_known), sp_action_matrices, xp_action_matrices, (sp_percent_convention_applies, sp_percent_convention_played, sp_percent_convention_broken, sp_cum_convention_action_taken), (xp_percent_convention_applies, xp_percent_convention_played, xp_percent_convention_broken, xp_cum_convention_action_taken)
 
 def play_game_render(rng, agents_params, config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])

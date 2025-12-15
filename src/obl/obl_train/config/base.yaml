@@ -12,6 +12,7 @@
 "MAX_GRAD_NORM": 0.5
 "ANNEAL_LR": True
 "ENT_COEF": 0.01
+"CONV_ACTION_MASKING_COEF": 0.0
 
 # Actor Critic Network Hyperparameters
 "CRITIC_CENTRALIZED": False

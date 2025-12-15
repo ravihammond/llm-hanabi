@@ -412,6 +412,7 @@ class ActorCritic(nn.Module):
 
     @nn.compact
     def __call__(self, hidden_state_LBW_, x_TB_):
+
         obs_TBO, hand_TBY, dones_TB, avail_actions_TBA = x_TB_
 
         # UNIFORMLY RANDOM POLICY
