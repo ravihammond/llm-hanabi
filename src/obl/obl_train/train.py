@@ -930,6 +930,19 @@ def make_train(config, run_name, wandb_run_name):
                             actor_mask_TM * actor_losses_TM
                         ).sum() / actor_mask_TM.sum()
 
+                        # conv action masking loss
+                        conv_applies_TM = traj_batch_TM_.info["convention_applies"]
+                        conv_applies_TMA = jnp.asarray(conv_applies_TM).astype(jnp.float32)[..., None].repeat(action_logits_TMA.shape[-1], axis=-1)
+                        conv_not_applies_TMA = 1. - conv_applies_TMA
+                
+                        conv_action_one_hot_TM_ = jnp.zeros_like(traj_batch_TM_.avail_actions, dtype=jnp.float32)
+                        conv_action_one_hot_TM_ = conv_action_one_hot_TM_.at[:,:,verifier.hint_action_idx].set(1)
+
+                        # get probs for all actions
+                        prob_TMA = jax.nn.softmax(action_logits_TMA, axis=-1)
+
+                        conv_action_masking_loss = (prob_TMA * conv_action_one_hot_TM_ * conv_not_applies_TMA).sum() / (conv_not_applies_TMA.sum() + 1e-10)
+
                         # Entropy bonus encourages exploration.
                         entropy = (
                             actor_mask_TM * pi_TMA_.entropy()
@@ -939,6 +952,7 @@ def make_train(config, run_name, wandb_run_name):
                             actor_loss
                             + config["VF_COEF"] * value_loss
                             - config["ENT_COEF"] * entropy
+                            + config["CONV_ACTION_MASKING_COEF"] * conv_action_masking_loss
                         )
 
                         # EXTRA DIAGNOSTICS
@@ -954,6 +968,7 @@ def make_train(config, run_name, wandb_run_name):
                             entropy,
                             clip_frac,
                             ratio,
+                            conv_action_masking_loss,
                         )
 
                     if config["TRAIN_POLICY"]:
@@ -965,7 +980,7 @@ def make_train(config, run_name, wandb_run_name):
                         train_state = train_state.apply_gradients(grads=grads)
                     else:
                         # If not training policy, no-op loss.
-                        total_loss = (0, (0, 0, 0, 0, 0, 0))
+                        total_loss = (0, (0, 0, 0, 0, 0, 0, 0))
 
                     def _bm_loss_fn(bm_params):
                         """
@@ -1119,6 +1134,7 @@ def make_train(config, run_name, wandb_run_name):
                 "entropy": loss_info[1][2],
                 "clip_frac": loss_info[1][3],
                 "ratio": loss_info[1][4],
+                "conv_action_masking_loss": loss_info[1][5],
                 "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
                 "entropy_learned_BM": bm_metrics["entropy_legal"],
                 "entropy_count_BM": bm_metrics["entropy_count"],
@@ -1209,7 +1225,7 @@ def make_train(config, run_name, wandb_run_name):
                 dict_to_log["Avg XP"] = avg_xp_score
                 dict_to_log["UpdateStep"] = update_steps
                 
-                play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"]
+                play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both", "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
                 sp_play_card_knowledge = list(sp_play_card_knowledge)
                 sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
                 sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
@@ -1303,8 +1319,8 @@ def _get_run_name_and_tags(config):
             # Now build the OBL name with the level included
             run_name += f"OBL{level}_{num_agents}"
             tags += ["OBL", num_agents]
-            belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
-            level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
+            # belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
+            # level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
             run_name += "_L" + level
             tags += ["L" + level]
             if config["CONV_AWARE_BELIEF_MODEL"]:

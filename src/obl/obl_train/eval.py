@@ -11,6 +11,8 @@ from networks import BeliefModel
 from utils import get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
+from agent import Agent
+from networks import ActorCritic
 
 def evaluate(config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
@@ -74,7 +76,19 @@ def evaluate(config):
                 os.path.join(config["ACTOR_CRITIC_FOLDER"], f)
             )
     else:
-        actor_critic_params_stacked = jnp.zeros(config["NUM_GPUS"])
+        
+        agent = Agent(config, env)
+        init_x = (
+            jnp.zeros((1, config["NUM_ACTORS"], *obs_shape)),  # obs
+            jnp.zeros((1, config["NUM_ACTORS"], env.hand_size * env.num_colors * env.num_ranks)),  # hand
+            jnp.zeros((1, config["NUM_ACTORS"])),  # done
+            jnp.zeros((1, config["NUM_ACTORS"], env.action_space(env.agents[0]).n)),  # avail_actions
+        )
+        init_hidden_state_L1W_ = ActorCritic.initialize_hidden_state(
+            config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
+        )
+        actor_critic_params = [agent.initialize_params(rng, init_hidden_state_L1W_, init_x)]*config["NUM_GPUS"]
+        actor_critic_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *actor_critic_params)
 
     rng = jax.random.PRNGKey(config["SEED"])
     rng, _rng = jax.random.split(rng)
@@ -90,10 +104,18 @@ def evaluate(config):
         print("Min SP:", min_sp_score)
 
         for process_id in range(config["NUM_GPUS"]):
-            print(f"Process {process_id} - FracConventionApplies: {sp_convention_metrics[0][process_id]}")
-            print(f"Process {process_id} - FracConventionPlayed: {sp_convention_metrics[1][process_id]}")
-            print(f"Process {process_id} - FracConventionBroken: {sp_convention_metrics[2][process_id]}")
-            print(f"Process {process_id} - CumConventionActionTaken: {sp_convention_metrics[3][process_id]}")
+            print(f"Seed {process_id} - FracConventionApplies: {sp_convention_metrics[0][process_id]}")
+            print(f"Seed {process_id} - FracConventionPlayed: {sp_convention_metrics[1][process_id]}")
+            print(f"Seed {process_id} - FracConventionBroken: {sp_convention_metrics[2][process_id]}")
+            print(f"Seed {process_id} - FracNeitherKnown: {sp_play_card_knowledge[0][process_id]}")
+            print(f"Seed {process_id} - FracColorKnown: {sp_play_card_knowledge[1][process_id]}")
+            print(f"Seed {process_id} - FracRankKnown: {sp_play_card_knowledge[2][process_id]}")
+            print(f"Seed {process_id} - FracBothKnown: {sp_play_card_knowledge[3][process_id]}")
+            print(f"Seed {process_id} - CumConventionActionTaken: {sp_convention_metrics[3][process_id]}")
+            print(f"Seed {process_id} - FracConvSlotNeitherKnown: {sp_play_card_knowledge[4][process_id]}")
+            print(f"Seed {process_id} - FracConvSlotColorKnown: {sp_play_card_knowledge[5][process_id]}")
+            print(f"Seed {process_id} - FracConvSlotRankKnown: {sp_play_card_knowledge[6][process_id]}")
+            print(f"Seed {process_id} - FracConvSlotBothKnown: {sp_play_card_knowledge[7][process_id]}")
 
 
             fig = generate_action_plots(sp_action_matrices[process_id], process_id)
