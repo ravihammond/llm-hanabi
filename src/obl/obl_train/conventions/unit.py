@@ -7,7 +7,8 @@ from functools import partial
 from typing import Union
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 from flax import struct
-from jaxmarl.environments.spaces import Discrete, Box
+from jaxmarl.environments.spaces import Box
+
 
 action_encoding = {0: 'D0',
  1: 'D1',
@@ -250,9 +251,9 @@ class UnitConventionRewardWrapper(JaxMARLWrapper):
         self.r_mix = r_mix
         self.conv_aware_obs = conv_aware_obs
         if self.conv_aware_obs:
-            self.obs_size = self.obs_size + 100
-            self.observation_space = {i: Box(low=0, high=1, shape=(self.obs_size,)) for i in env.agents}
-
+            self._env.obs_size = self._env.obs_size + 100
+            self._env.observation_spaces = {i: Box(low=0, high=1, shape=(self._env.obs_size,)) for i in env.agents}
+    
     @partial(jax.jit, static_argnums=0)
     def get_conv_features(self, convention: jnp.ndarray) -> jnp.ndarray:
         feats = jnp.zeros((2,5,2,5), dtype=jnp.float32)
@@ -422,7 +423,7 @@ class UnitConventionBeliefMarginalizer:
         card_knowledge = card_knowledge.at[belief_player_idx].set(belief_player_card_knowledge) # shape (num_agents, hand_size, num_colors*num_ranks)
 
         return card_knowledge
-
+    
         
 if __name__ == "__main__":
     ENV_NAME = "hanabi"
