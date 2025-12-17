@@ -11,4 +11,5 @@ defaults:
 "CONV_ACTION_MASKING_COEF": 0.0
 
 # Convention
-"CONVENTION": ["C", 0, "P", 0]
+"CONVENTIONS": [["C", 0, "P", 3], ["C", 4, "P", 3]]
+"CONV_AWARE_OBS": True

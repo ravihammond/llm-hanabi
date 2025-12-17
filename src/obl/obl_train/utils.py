@@ -16,10 +16,10 @@ import jaxmarl
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
-from verifiers import UnitConventionRewardWrapper, UnitConventionVerifier
+from conventions.unit import UnitConventionRewardWrapper, UnitConventionVerifier
 from flax import struct
 from networks import LSTMEncoder, BeliefModel, sample_hand_from_belief_learned
-from jaxmarl.wrappers.baselines import LogWrapper
+from wrappers import ConvLogWrapper
 from functools import partial
 from flax.training.train_state import TrainState
 from omegaconf import OmegaConf
@@ -90,10 +90,10 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
     OmegaConf.save(config, config_path)
     print("Config saved to: ", config_path)
 
-def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_size=1):
+def get_cross_play_scores(rng, all_agents_params, convention, config, joint_policy_batch_size=1):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    env = UnitConventionRewardWrapper(env, config["CONVENTION"], [0.0, 0.0, 0.0]) # don't shape, just get stats
-    verifier = UnitConventionVerifier(config["CONVENTION"])
+    env = UnitConventionRewardWrapper(env, [0.0, 0.0, 0.0], conv_aware_obs=config["CONV_AWARE_OBS"]) # don't shape, just get stats
+    verifier = UnitConventionVerifier
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
 
     n = len(all_agents_params)
@@ -110,7 +110,7 @@ def get_cross_play_scores(rng, all_agents_params, config, joint_policy_batch_siz
 
     def play_game(rng, agents_params):
         rng, _rng = jax.random.split(rng)
-        obs_O_, env_state = env.reset(_rng)
+        obs_O_, env_state = env.reset(_rng, convention)
         hidden_states_L1W_ = [agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], 1, config["LAYER_WIDTH"]) for _ in agents_params]
         cum_reward = 0.0
         done = False
@@ -469,7 +469,7 @@ def generate_action_plots(action_matrix, process_id):
     play_cols = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     hint_play_action_matrix = action_matrix[jnp.array(hint_rows), :][:, jnp.array(play_cols)]
     fig, ax = plt.subplots(figsize=(10, 10))
-    im = ax.imshow(hint_play_action_matrix, cmap='viridis')
+    im = ax.imshow(hint_play_action_matrix, cmap='viridis', vmin=0, vmax=1)
     cbar = plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
     cbar.set_label("Frequency")
     ax.set_xticks(range(len(play_cols)))
@@ -489,20 +489,22 @@ class BMEvalTransition:
     bm_hidden_state: jnp.ndarray
     info: jnp.ndarray
 
-def evaluate_belief_models(bm_train_state, agent_params, config):
+def evaluate_belief_models(bm_train_state, agent_params, convention, config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    env = UnitConventionRewardWrapper(env, config["CONVENTION"], [0.0, 0.0, 0.0]) # don't shape, just get stats
-    verifier = UnitConventionVerifier(config["CONVENTION"])
+    env = UnitConventionRewardWrapper(env, [0.0, 0.0, 0.0], conv_aware_obs=config["CONV_AWARE_OBS"]) # don't shape, just get stats
+    verifier = UnitConventionVerifier
 
-    env = LogWrapper(env)
+    env = ConvLogWrapper(env)
     agent = Agent(config, env)
+
+    convention_E = jnp.repeat(convention[jnp.newaxis, :], config["NUM_ENVS"], axis=0)
 
     def rollout(belief_model_params, agent_params):
         
         rng = jax.random.PRNGKey(42)
         rng, _rng = jax.random.split(rng)
         rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,))(rng_E_)
+        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,0))(rng_E_, convention_E)
         hidden_state_LBW_ = agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"])
         bm_hidden_state_LBW_ = LSTMEncoder.initialize_hidden_state(
             config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
@@ -511,17 +513,19 @@ def evaluate_belief_models(bm_train_state, agent_params, config):
         def _env_step(carry, unused):
             rng, done_B, env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_ = carry
             avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-            def _unset_conv_action(avail_actions_A):
+            def _unset_conv_action(avail_actions_A, convention: jnp.ndarray):
+                hint_action_idx = verifier.get_hint_action_idx(convention)
                 new_avail_actions_A = {}
                 for agent in env.agents:
-                    new_avail_actions_A[agent] = avail_actions_A[agent].at[verifier.hint_action_idx].set(False)
+                    new_avail_actions_A[agent] = avail_actions_A[agent].at[hint_action_idx].set(False)
                 return new_avail_actions_A
 
-            def _set_hint_action_only_if_conv_applies(avail_actions_A):                    
+            def _set_hint_action_only_if_conv_applies(avail_actions_A, convention: jnp.ndarray):                    
+                hint_action_idx = verifier.get_hint_action_idx(convention)
                 new_avail_actions_A = {}
                 for agent in env.agents:
                     new_avail_actions_A[agent] = jnp.zeros_like(avail_actions_A[agent], dtype=jnp.float32) # set all actions to False
-                    new_avail_actions_A[agent] = new_avail_actions_A[agent].at[verifier.hint_action_idx].set(True)
+                    new_avail_actions_A[agent] = new_avail_actions_A[agent].at[hint_action_idx].set(True)
 
                 return new_avail_actions_A
 
@@ -531,9 +535,9 @@ def evaluate_belief_models(bm_train_state, agent_params, config):
                     new_avail_actions_EA[agent] = jnp.where(convention_applies_E, A_actions_EA[agent], B_actions_EA[agent])
                 return new_avail_actions_EA
                 
-            convention_applies_E = jax.vmap(verifier.check_convention_applies, (0,))(env_state_E_.env_state.env_state)
-            unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,))(avail_actions_EA_)
-            set_hint_action_only_if_conv_applies_EA_ = jax.vmap(_set_hint_action_only_if_conv_applies, (0,))(avail_actions_EA_)
+            convention_applies_E = jax.vmap(verifier.check_convention_applies, (0,0))(env_state_E_.env_state.env_state, convention_E)
+            unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,0))(avail_actions_EA_, convention_E)
+            set_hint_action_only_if_conv_applies_EA_ = jax.vmap(_set_hint_action_only_if_conv_applies, (0,0))(avail_actions_EA_, convention_E)
             
             if "IF" in config["CONV_PI_INJECTION"]:
                 avail_actions_EA_ = _action_selection(convention_applies_E, avail_actions_EA_, unset_conv_actions_EA_)
@@ -613,7 +617,7 @@ def evaluate_belief_models(bm_train_state, agent_params, config):
 
             # convention_played has shape (E, P) - get first player's value (all players have same value)
             p0_convention_played_E = info_EP_["convention_played"][:, 0]  # Shape: (E,)
-            p1_sampled_correctly_E = jax.vmap(verifier.check_own_hand_sampled_correctly, (0,))(fict_env_state_E_).squeeze()
+            p1_sampled_correctly_E = jax.vmap(verifier.check_own_hand_sampled_correctly, (0,0))(fict_env_state_E_, convention_E).squeeze()
 
 
             # Compute mean only where convention played, handle empty case

@@ -22,7 +22,8 @@ from networks import LSTMEncoder, LSTMDecoder, BeliefModel, ActorCritic, sample_
 from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
-from verifiers import UnitConventionRewardWrapper, UnitConventionBeliefMarginalizer, UnitConventionVerifier
+from conventions.unit import UnitConventionRewardWrapper, UnitConventionBeliefMarginalizer, UnitConventionVerifier, encode_convention
+from wrappers import ConvLogWrapper
 import copy
 
 # ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
@@ -100,6 +101,7 @@ class Transition(NamedTuple):
     encoded_state: jnp.ndarray
     hand_plus_deck: jnp.ndarray
     card_knowledge: jnp.ndarray
+    conv_action_index: jnp.ndarray
 
 
 def make_train(config, run_name, wandb_run_name):
@@ -116,10 +118,30 @@ def make_train(config, run_name, wandb_run_name):
     """
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    env = UnitConventionRewardWrapper(env, config["CONVENTION"], config["R_MIX"])
+    env = UnitConventionRewardWrapper(env, conv_aware_obs=config["CONV_AWARE_OBS"])
+    # Wrap environment with a logging wrapper that records episode-level stats.
+    env = ConvLogWrapper(env)
     # Helper for belief marginalisation used in OBL fictitious rollouts.
-    belief_marginalizer = UnitConventionBeliefMarginalizer(config["CONVENTION"])
-    verifier = UnitConventionVerifier(config["CONVENTION"])
+    belief_marginalizer = UnitConventionBeliefMarginalizer
+    verifier = UnitConventionVerifier
+
+    # Split conventions accross environments
+    num_conventions = len(config["CONVENTIONS"])
+    conventions_encoded = jnp.stack([encode_convention(c) for c in config["CONVENTIONS"]])
+    
+    # Calculate how many environments each convention should get
+    envs_per_convention = config["NUM_ENVS"] // num_conventions
+    remainder = config["NUM_ENVS"] % num_conventions
+    
+    # Create array of indices [0, 0, ..., 1, 1, ..., N-1, N-1]
+    convention_indices = jnp.repeat(jnp.arange(num_conventions), envs_per_convention)
+    
+    # Handle remainder by cycling through conventions
+    if remainder > 0:
+        convention_indices = jnp.concatenate([convention_indices, jnp.arange(remainder)])
+        
+    conventions_E = conventions_encoded[convention_indices]
+
     # If we are training only the belief model, override a bunch of config flags.
     if config["TRAIN_BELIEF_MODEL"]:
         assert config["TRAIN_POLICY"] is False
@@ -186,9 +208,6 @@ def make_train(config, run_name, wandb_run_name):
         for f in actor_critic_filenames:
             print(f)
 
-    # Wrap environment with a logging wrapper that records episode-level stats.
-    env = LogWrapper(env)
-
     def linear_schedule(count):
         """
         Compute a linear learning rate schedule based on update step `count`.
@@ -230,6 +249,7 @@ def make_train(config, run_name, wandb_run_name):
         if not isinstance(obs_shape, tuple):
             # Ensure we always treat observation as tuple-shaped.
             obs_shape = (int(obs_shape),)
+            print('Obs shape:', obs_shape)
 
         if config["ACTOR_CRITIC_FOLDER"] == False:
             # Freshly initialise actor-critic parameters.
@@ -327,7 +347,7 @@ def make_train(config, run_name, wandb_run_name):
         # Reset NUM_ENVS independent environments.
         rng, _rng = jax.random.split(rng)
         rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,))(rng_E_)
+        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,0))(rng_E_, conventions_E)
         # All actors start as "done" to ensure RNN/reset behaviour is correct.
         done_B = jnp.ones((config["NUM_ACTORS"]), dtype=bool)
         # Initial hidden state for actor-critic and belief model encoders.
@@ -402,17 +422,19 @@ def make_train(config, run_name, wandb_run_name):
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
 
-                def _unset_conv_action(avail_actions_A):
+                def _unset_conv_action(avail_actions_A, convention: jnp.ndarray):
+                    hint_action_idx = verifier.get_hint_action_idx(convention)
                     new_avail_actions_A = {}
                     for agent in env.agents:
-                        new_avail_actions_A[agent] = avail_actions_A[agent].at[verifier.hint_action_idx].set(False)
+                        new_avail_actions_A[agent] = avail_actions_A[agent].at[hint_action_idx].set(False)
                     return new_avail_actions_A
 
-                def _set_hint_action_only_if_conv_applies(avail_actions_A):                    
+                def _set_hint_action_only_if_conv_applies(avail_actions_A, convention: jnp.ndarray):                    
+                    hint_action_idx = verifier.get_hint_action_idx(convention)
                     new_avail_actions_A = {}
                     for agent in env.agents:
                         new_avail_actions_A[agent] = jnp.zeros_like(avail_actions_A[agent], dtype=jnp.float32) # set all actions to False
-                        new_avail_actions_A[agent] = new_avail_actions_A[agent].at[verifier.hint_action_idx].set(True)
+                        new_avail_actions_A[agent] = new_avail_actions_A[agent].at[hint_action_idx].set(True)
 
                     return new_avail_actions_A
 
@@ -422,9 +444,9 @@ def make_train(config, run_name, wandb_run_name):
                         new_avail_actions_EA[agent] = jnp.where(convention_applies_E, A_actions_EA[agent], B_actions_EA[agent])
                     return new_avail_actions_EA
                     
-                convention_applies_E = jax.vmap(verifier.check_convention_applies, (0,))(env_state_E_.env_state.env_state)
-                unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,))(avail_actions_EA_)
-                set_hint_action_only_if_conv_applies_EA_ = jax.vmap(_set_hint_action_only_if_conv_applies, (0,))(avail_actions_EA_)
+                convention_applies_E = jax.vmap(verifier.check_convention_applies, (0,0))(env_state_E_.env_state.env_state, conventions_E)
+                unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,0))(avail_actions_EA_, conventions_E)
+                set_hint_action_only_if_conv_applies_EA_ = jax.vmap(_set_hint_action_only_if_conv_applies, (0,0))(avail_actions_EA_, conventions_E)
                 
                 if "IF" in config["CONV_PI_INJECTION"]:
                     avail_actions_EA_ = _action_selection(convention_applies_E, avail_actions_EA_, unset_conv_actions_EA_)
@@ -500,6 +522,10 @@ def make_train(config, run_name, wandb_run_name):
                 next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 # Re-shape info dict to B dimension.
                 info_B_ = jax.tree.map(lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])), info_EP_)
+                # Get convention action index for each environment
+                _conv_action_index_E = jax.vmap(verifier.get_hint_action_idx, (0,))(conventions_E)
+                conv_action_index_E = {i: _conv_action_index_E for i in env.agents}
+                conv_action_index_B = batchify(conv_action_index_E, env.agents, config["NUM_ACTORS"])
                 # Package step data into Transition (still single time step).
                 transition_B_ = Transition(
                     done_B,
@@ -517,6 +543,7 @@ def make_train(config, run_name, wandb_run_name):
                     encoded_state_BW,
                     hand_plus_deck_BX,
                     card_knowledge_BHX,
+                    conv_action_index_B,
                 )
                 # Update runner state with next env and network states.
                 runner_state = (
@@ -933,16 +960,22 @@ def make_train(config, run_name, wandb_run_name):
 
                         # conv action masking loss
                         conv_applies_TM = traj_batch_TM_.info["convention_applies"]
-                        conv_applies_TMA = jnp.asarray(conv_applies_TM).astype(jnp.float32)[..., None].repeat(action_logits_TMA.shape[-1], axis=-1)
-                        conv_not_applies_TMA = 1. - conv_applies_TMA
+                        conv_not_applies_TM = 1.0 - jnp.asarray(conv_applies_TM).astype(jnp.float32)
                 
-                        conv_action_one_hot_TM_ = jnp.zeros_like(traj_batch_TM_.avail_actions, dtype=jnp.float32)
-                        conv_action_one_hot_TM_ = conv_action_one_hot_TM_.at[:,:,verifier.hint_action_idx].set(1)
+                        conv_action_one_hot_TMA = jax.nn.one_hot(
+                            traj_batch_TM_.conv_action_index, 
+                            num_classes=action_logits_TMA.shape[-1],
+                            dtype=jnp.float32
+                        )
 
                         # get probs for all actions
                         prob_TMA = jax.nn.softmax(action_logits_TMA, axis=-1)
+                        
+                        # Probability of taking the convention action at each step
+                        prob_conv_action_TM = (prob_TMA * conv_action_one_hot_TMA).sum(axis=-1)
 
-                        conv_action_masking_loss = (prob_TMA * conv_action_one_hot_TM_ * conv_not_applies_TMA).sum() / (conv_not_applies_TMA.sum() + 1e-10)
+                        # Loss: minimize prob of convention action when convention does NOT apply
+                        conv_action_masking_loss = (prob_conv_action_TM * conv_not_applies_TM).sum() / (conv_not_applies_TM.sum() + 1e-10)
 
                         # Entropy bonus encourages exploration.
                         entropy = (
@@ -1214,54 +1247,60 @@ def make_train(config, run_name, wandb_run_name):
 
             # COMPUTE SP AND XP SCORES
             if config["XP_LOGGING"] and not config["TRAIN_BELIEF_MODEL"]:
-                before_xp = time.time()
-                rng, _rng = jax.random.split(rng)
-                sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(_rng, actor_critic_params, config)
-                avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
-                min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
+                for convention in config["CONVENTIONS"]:
+                    conv_str_repr = convention[0] + str(convention[1]) + convention[2] + str(convention[3])
+                    convention_encoded = encode_convention(convention)
+                    before_xp = time.time()
+                    rng, _rng = jax.random.split(rng)
+                    sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(_rng, actor_critic_params, convention_encoded, config)
+                    avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
+                    min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
 
-                dict_to_log["Avg SP"] = avg_sp_score
-                dict_to_log["Min SP"] = min_sp_score
-                dict_to_log["Max SP"] = max_sp_score
-                dict_to_log["Avg XP"] = avg_xp_score
-                dict_to_log["UpdateStep"] = update_steps
-                
-                play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both", "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
-                sp_play_card_knowledge = list(sp_play_card_knowledge)
-                sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
-                sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
-                sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
-                for j in range(len(play_card_knowledge_names)):
+                    dict_to_log["Avg SP"] = avg_sp_score
+                    dict_to_log["Min SP"] = min_sp_score
+                    dict_to_log["Max SP"] = max_sp_score
+                    dict_to_log["Avg XP"] = avg_xp_score
+                    dict_to_log["UpdateStep"] = update_steps
+                    
+                    play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both", "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
+                    sp_play_card_knowledge = list(sp_play_card_knowledge)
+                    sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
+                    sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
+                    sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
+                    for j in range(len(play_card_knowledge_names)):
+                        for process_id in range(config["NUM_GPUS"]):
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/{play_card_knowledge_names[j]}"] = sp_play_card_knowledge[j][process_id]
                     for process_id in range(config["NUM_GPUS"]):
-                        dict_to_log[f"{process_id}_eval/{play_card_knowledge_names[j]}"] = sp_play_card_knowledge[j][process_id]
-                for process_id in range(config["NUM_GPUS"]):
-                    dict_to_log[f"{process_id}_eval/FracConventionApplies"] = sp_convention_metrics[0][process_id]
-                    dict_to_log[f"{process_id}_eval/FracConventionPlayed"] = sp_convention_metrics[1][process_id]
-                    dict_to_log[f"{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
-                    dict_to_log[f"{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
-                print("Avg SP:", avg_sp_score)
-                print("Avg XP:", avg_xp_score)
-                print("Max SP:", max_sp_score)
-                print("Min SP:", min_sp_score)
-                now = time.time()
-                print("Time for XP:", now-before_xp)
+                        dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionApplies"] = sp_convention_metrics[0][process_id]
+                        dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionPlayed"] = sp_convention_metrics[1][process_id]
+                        dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
+                        dict_to_log[f"{conv_str_repr}/{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
+                    print(f"{conv_str_repr} Avg SP:", avg_sp_score)
+                    print(f"{conv_str_repr} Avg XP:", avg_xp_score)
+                    print(f"{conv_str_repr} Max SP:", max_sp_score)
+                    print(f"{conv_str_repr} Min SP:", min_sp_score)
+                    now = time.time()
+                    print(f"{conv_str_repr} Time for XP:", now-before_xp)
 
-                for process_id in range(config["NUM_GPUS"]):
-                    fig = generate_action_plots(sp_action_matrices[process_id], process_id)
-                    wandb.log({f"ActionMatrix/SP_{process_id}": fig})
+                    for process_id in range(config["NUM_GPUS"]):
+                        fig = generate_action_plots(sp_action_matrices[process_id], process_id)
+                        wandb.log({f"{conv_str_repr}/ActionMatrix/SP_{process_id}": fig})
 
-                fig = plot_xp_matrix(sp_scores, xp_scores)
-                wandb.log({f"XP_Matrix": fig})
+                    fig = plot_xp_matrix(sp_scores, xp_scores)
+                    wandb.log({f"{conv_str_repr}/XP_Matrix": fig})
 
             if config["TRAIN_BELIEF_MODEL"]:
-                before_bm_eval = time.time()
-                if config["ACTOR_CRITIC_FOLDER"] is False and config["CONV_PI_INJECTION"] == "None":
-                    config["CONV_PI_INJECTION"] = "IFFI"
-                bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, config)
-                now = time.time()
-                print("Time for BM Evaluation:", now-before_bm_eval)
-                print("BM Accuracy:", bm_acc)
-                print("Conv Played Mean:", conv_played)
+                for convention in config["CONVENTIONS"]:
+                    conv_str_repr = convention[0] + str(convention[1]) + convention[2] + str(convention[3])
+                    convention_encoded = encode_convention(convention)
+                    before_bm_eval = time.time()
+                    if config["ACTOR_CRITIC_FOLDER"] is False:
+                        config["CONV_PI_INJECTION"] = "IFFI"
+                    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, convention_encoded, config)
+                    now = time.time()
+                    print(f"{conv_str_repr} Time for BM Evaluation:", now-before_bm_eval)
+                    print(f"{conv_str_repr} BM Accuracy:", bm_acc)
+                    print(f"{conv_str_repr} Conv Played Mean:", conv_played)
 
             # SAVE CHECKPOINT
             if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:

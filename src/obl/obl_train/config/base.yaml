@@ -25,10 +25,6 @@
 "CRITIC_FF_STREAM": False
 "MULTIPLY_PUBLIC_PRIVATE": True
 
-# Convention Parameters
-"CONVENTION": ["C", 0, "P", 4]
-"R_MIX": [0.0, 0.0, 0.0]
-
 # Belief Model Hyperparameters
 "BM_LR": 1e-3
 "BM_NUM_STEPS": 128
@@ -65,3 +61,8 @@
 
 # Hyperparameter Sweep
 "HYP_TUNE": False
+
+# Convention Parameters
+"R_MIX": [0.0, 0.0, 0.0]
+"CONVENTIONS": [["C", 0, "P", 4]]
+"CONV_AWARE_OBS": False
