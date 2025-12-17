@@ -1294,9 +1294,10 @@ def make_train(config, run_name, wandb_run_name):
                     conv_str_repr = convention[0] + str(convention[1]) + convention[2] + str(convention[3])
                     convention_encoded = encode_convention(convention)
                     before_bm_eval = time.time()
+                    _config = copy.deepcopy(config)
                     if config["ACTOR_CRITIC_FOLDER"] is False:
-                        config["CONV_PI_INJECTION"] = "IFFI"
-                    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, convention_encoded, config)
+                        _config["CONV_PI_INJECTION"] = "IFFI" # only do this for bm eval rollouts
+                    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, convention_encoded, _config)
                     now = time.time()
                     print(f"{conv_str_repr} Time for BM Evaluation:", now-before_bm_eval)
                     print(f"{conv_str_repr} BM Accuracy:", bm_acc)
