@@ -16,7 +16,7 @@ import jaxmarl
 import matplotlib.pyplot as plt
 from matplotlib.colors import LinearSegmentedColormap
 import numpy as np
-from conventions.unit import UnitConventionRewardWrapper, UnitConventionVerifier
+from conventions.unit import UnitConventionRewardWrapper, UnitConventionVerifier, encode_convention, decode_convention
 from flax import struct
 from networks import LSTMEncoder, BeliefModel, sample_hand_from_belief_learned
 from wrappers import ConvLogWrapper
@@ -127,10 +127,12 @@ def get_cross_play_scores(rng, all_agents_params, convention, config, joint_poli
         cum_conv_slot_neither_known = 0
         ep_step = 1e-10 
 
-        if config["CONVENTION"][2] == "P": # play action
-            p2_conv_action_idx = config["CONVENTION"][3] + 5
-        elif config["CONVENTION"][2] == "D":
-            p2_conv_action_idx = config["CONVENTION"][3]
+        def get_p2_conv_action_idx(convention):
+            # convention[2]==0 : play, [2]==1 : discard
+            is_play = (convention[2] == 0)
+            return convention[3] + jax.lax.select(is_play, 5, 0)
+
+        p2_conv_action_idx = get_p2_conv_action_idx(convention)
 
         def cond_fn(val):
             ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = val
@@ -142,14 +144,14 @@ def get_cross_play_scores(rng, all_agents_params, convention, config, joint_poli
             def _unset_conv_action(avail_actions_A):
                 new_avail_actions_A = {}
                 for agent in env.agents:
-                    new_avail_actions_A[agent] = avail_actions_A[agent].at[verifier.hint_action_idx].set(False)
+                    new_avail_actions_A[agent] = avail_actions_A[agent].at[verifier.get_hint_action_idx(convention)].set(False)
                 return new_avail_actions_A
 
             def _set_hint_action_only_if_conv_applies(avail_actions_A):                    
                 new_avail_actions_A = {}
                 for agent in env.agents:
                     new_avail_actions_A[agent] = jnp.zeros_like(avail_actions_A[agent], dtype=jnp.float32) # set all actions to False
-                    new_avail_actions_A[agent] = new_avail_actions_A[agent].at[verifier.hint_action_idx].set(True)
+                    new_avail_actions_A[agent] = new_avail_actions_A[agent].at[verifier.get_hint_action_idx(convention)].set(True)
 
                 return new_avail_actions_A
 
@@ -159,7 +161,7 @@ def get_cross_play_scores(rng, all_agents_params, convention, config, joint_poli
                     new_avail_actions_A[agent] = jnp.where(convention_applies, avail_actions_A[agent], avail_actions_B[agent])
                 return new_avail_actions_A
 
-            convention_applies = verifier.check_convention_applies(env_state.env_state)
+            convention_applies = verifier.check_convention_applies(env_state.env_state, convention)
             
             if "IF" in config["CONV_PI_INJECTION"]:
                 avail_actions_A_ = _action_selection(convention_applies, avail_actions_A_, _unset_conv_action(avail_actions_A_))
@@ -644,4 +646,41 @@ def evaluate_belief_models(bm_train_state, agent_params, convention, config):
     bm_eval_results = evaluate_belief_models_batch(bm_train_state.params, agent_params)
 
     return bm_eval_results
+
+def get_convention_metrics(info_dict_B, convention_B, convention):
+    idxs = jnp.where(convention_B == convention)[0]
+    info_dict_B = jax.tree_util.tree_map(lambda x: x[idxs], info_dict_B)
+
+    convention_mask = info_dict_B["convention_action_taken"]
+    num_convention = convention_mask.sum() + 1e-8
+
+    break_rate = (
+        info_dict_B["convention_broken"] * convention_mask
+    ).sum() / num_convention
+    play_rate = (
+        info_dict_B["convention_played"] * convention_mask
+    ).sum() / num_convention
+    applies_rate = (info_dict_B["convention_applies"]).mean()
+    action_taken_rate = (info_dict_B["convention_action_taken"]).mean()
+
+    return break_rate, play_rate, applies_rate, action_taken_rate
+
+def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id):
+    metric['loss'] = {f"{process_id}/{key}": metric["loss"][key] for key in metric["loss"]}
+    dict_to_log = {
+        f"{process_id}/EP Returns": metric["returned_episode_returns"],
+        f"UpdateStep": update_steps,
+        f"{process_id}/Env Reward": env_reward,
+        f"{process_id}/Convention Reward": conv_reward,
+        **metric["loss"],
+    }
+    wandb.log(dict_to_log)
+
+def log_convention_metrics(info_dict_B, convention_B, conventions_encoded, process_id):
+
+    for convention in conventions_encoded:
+        conv_list = decode_convention(convention)
+        conv_str_repr = conv_list[0] +  str(conv_list[1]) + conv_list[2] + str(conv_list[3])
+        convention_metrics = get_convention_metrics(info_dict_B, convention_B, convention)
+        wandb.log({f"{conv_str_repr}/{process_id}_Break Rate": convention_metrics[0], f"{conv_str_repr}/{process_id}_Play Rate": convention_metrics[1], f"{conv_str_repr}/{process_id}_Applies Rate": convention_metrics[2], f"{conv_str_repr}/{process_id}_Action Taken Rate": convention_metrics[3]})
 

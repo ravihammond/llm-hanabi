@@ -65,9 +65,9 @@ def encode_convention(convention: Tuple[str, int, str, int]) -> int:
 
 def decode_convention(encoding: jnp.ndarray) -> Tuple[str, int, str, int]:
     hint_type = "C" if encoding[0] == 0 else "R"
-    hint_slot = encoding[1]
+    hint_slot = encoding[1].item()
     action_type = "P" if encoding[2] == 0 else "D"
-    action_slot = encoding[3]
+    action_slot = encoding[3].item()
     return [hint_type, hint_slot, action_type, action_slot]
 
 class UnitConventionVerifier: # NOTE: for 2P Hanabi only
@@ -246,18 +246,21 @@ class ConventionEnvState:
 
 # Reward wrapper based on verifiers
 class UnitConventionRewardWrapper(JaxMARLWrapper):
-    def __init__(self, env, r_mix: Tuple[float, float, float] = [0.0, 0.0, -1.0], conv_aware_obs: bool = False):
+    def __init__(self, env, r_mix: Tuple[float, float, float] = [0.0, 0.0, 0.0], conv_aware_obs: bool = False):
         super().__init__(env)
         self.r_mix = r_mix
         self.conv_aware_obs = conv_aware_obs
         if self.conv_aware_obs:
-            self._env.obs_size = self._env.obs_size + 100
+            # self._env.obs_size = self._env.obs_size + 100
+            self._env.obs_size = self._env.obs_size + 50
             self._env.observation_spaces = {i: Box(low=0, high=1, shape=(self._env.obs_size,)) for i in env.agents}
     
     @partial(jax.jit, static_argnums=0)
     def get_conv_features(self, convention: jnp.ndarray) -> jnp.ndarray:
-        feats = jnp.zeros((2,5,2,5), dtype=jnp.float32)
-        feats = feats.at[convention[0], convention[1], convention[2], convention[3]].set(1.0)
+        # feats = jnp.zeros((2,5,2,5), dtype=jnp.float32)
+        # feats = feats.at[convention[0], convention[1], convention[2], convention[3]].set(1.0)
+        feats = jnp.zeros((2,5,5), dtype=jnp.float32)
+        feats = feats.at[convention[0], convention[1], convention[3]].set(1.0)
         return feats.flatten()
 
     @partial(jax.jit, static_argnums=0)
