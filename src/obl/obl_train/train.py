@@ -19,7 +19,7 @@ import os
 import re
 import time
 from networks import LSTMEncoder, LSTMDecoder, BeliefModel, ActorCritic, sample_hand_from_belief_learned
-from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models
+from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models, log_global_metrics, log_convention_metrics
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from conventions.unit import UnitConventionRewardWrapper, UnitConventionBeliefMarginalizer, UnitConventionVerifier, encode_convention
@@ -85,6 +85,10 @@ class Transition(NamedTuple):
         Counts of card types in hand + deck (for belief model training).
     card_knowledge : jnp.ndarray
         Current player belief over possible cards (per card slot).
+    convention: jnp.ndarray
+        Convention for the transition.
+    conv_action_index: jnp.ndarray
+        Index of the convention action for each transition.
     """
     done: jnp.ndarray
     action: jnp.ndarray
@@ -101,6 +105,7 @@ class Transition(NamedTuple):
     encoded_state: jnp.ndarray
     hand_plus_deck: jnp.ndarray
     card_knowledge: jnp.ndarray
+    convention: jnp.ndarray
     conv_action_index: jnp.ndarray
 
 
@@ -118,7 +123,11 @@ def make_train(config, run_name, wandb_run_name):
     """
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    env = UnitConventionRewardWrapper(env, conv_aware_obs=config["CONV_AWARE_OBS"])
+    env = UnitConventionRewardWrapper(
+        env,
+        r_mix=config["R_MIX"],
+        conv_aware_obs=config["CONV_AWARE_OBS"]
+    )
     # Wrap environment with a logging wrapper that records episode-level stats.
     env = ConvLogWrapper(env)
     # Helper for belief marginalisation used in OBL fictitious rollouts.
@@ -141,7 +150,7 @@ def make_train(config, run_name, wandb_run_name):
         convention_indices = jnp.concatenate([convention_indices, jnp.arange(remainder)])
         
     conventions_E = conventions_encoded[convention_indices]
-
+    
     # If we are training only the belief model, override a bunch of config flags.
     if config["TRAIN_BELIEF_MODEL"]:
         assert config["TRAIN_POLICY"] is False
@@ -181,6 +190,9 @@ def make_train(config, run_name, wandb_run_name):
     config["NUM_UPDATES_PER_INNER_LOOP"] = config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
     # Number of available devices (usually GPUs).
     config["NUM_GPUS"] = jax.device_count()
+
+    _conventions_E = {i: conventions_E for i in env.agents}
+    convention_B = batchify(_conventions_E, env.agents, config["NUM_ACTORS"])
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:
@@ -249,7 +261,7 @@ def make_train(config, run_name, wandb_run_name):
         if not isinstance(obs_shape, tuple):
             # Ensure we always treat observation as tuple-shaped.
             obs_shape = (int(obs_shape),)
-            print('Obs shape:', obs_shape)
+        print('Obs shape:', obs_shape)
 
         if config["ACTOR_CRITIC_FOLDER"] == False:
             # Freshly initialise actor-critic parameters.
@@ -525,7 +537,7 @@ def make_train(config, run_name, wandb_run_name):
                 # Get convention action index for each environment
                 _conv_action_index_E = jax.vmap(verifier.get_hint_action_idx, (0,))(conventions_E)
                 conv_action_index_E = {i: _conv_action_index_E for i in env.agents}
-                conv_action_index_B = batchify(conv_action_index_E, env.agents, config["NUM_ACTORS"])
+                conv_action_index_B = batchify(conv_action_index_E, env.agents, config["NUM_ACTORS"]).squeeze()
                 # Package step data into Transition (still single time step).
                 transition_B_ = Transition(
                     done_B,
@@ -543,6 +555,7 @@ def make_train(config, run_name, wandb_run_name):
                     encoded_state_BW,
                     hand_plus_deck_BX,
                     card_knowledge_BHX,
+                    convention_B,
                     conv_action_index_B,
                 )
                 # Update runner state with next env and network states.
@@ -581,19 +594,7 @@ def make_train(config, run_name, wandb_run_name):
                 rng,
             ) = runner_state
 
-            # collect convention metrics before fictitious rollouts
-            convention_mask = traj_batch_TB_.info["convention_action_taken"]
-            num_convention = convention_mask.sum() + 1e-8  
-
-            # These metrics summarise convention compliance over the trajectory.
-            break_rate = (
-                traj_batch_TB_.info["convention_broken"] * convention_mask
-            ).sum() / num_convention
-            play_rate = (
-                traj_batch_TB_.info["convention_played"] * convention_mask
-            ).sum() / num_convention
-            applies_rate = (traj_batch_TB_.info["convention_applies"]).mean()
-            action_taken_rate = (traj_batch_TB_.info["convention_action_taken"]).mean()
+            jax.experimental.io_callback(log_convention_metrics, None, traj_batch_TB_.info, convention_B, conventions_encoded, process_id)
             env_reward = traj_batch_TB_.info["env_reward"].mean()
             convention_reward = traj_batch_TB_.info["convention_reward"].mean()
 
@@ -1177,23 +1178,7 @@ def make_train(config, run_name, wandb_run_name):
                 "loss_count": bm_loss_info[1][1],
             }
 
-            def callback(metric, process_id, update_steps, break_rate, play_rate, applies_rate, env_reward, convention_reward, action_taken_rate):
-                metric["loss"] = {f"{process_id}/{key}": metric["loss"][key] for key in metric["loss"]}
-                dict_to_log = {
-                    f"{process_id}/EP Returns": metric["returned_episode_returns"],
-                    f"UpdateStep": update_steps,
-                    f"{process_id}/Break Rate": break_rate,
-                    f"{process_id}/Correct Play Rate": play_rate,
-                    f"{process_id}/Applies Rate": applies_rate,
-                    f"{process_id}/Env Reward": env_reward,
-                    f"{process_id}/Convention Reward": convention_reward,
-                    f"{process_id}/Convention Action Taken Rate": action_taken_rate,
-                    **metric["loss"],
-                    
-                }
-                wandb.log(dict_to_log)
-
-            jax.experimental.io_callback(callback, None, metric, process_id, update_steps, break_rate, play_rate, applies_rate, env_reward, convention_reward, action_taken_rate)
+            jax.experimental.io_callback(log_global_metrics, None, metric, update_steps, env_reward, convention_reward, process_id)
             rng = update_state[-1]
             update_steps = update_steps + 1
 
@@ -1300,8 +1285,11 @@ def make_train(config, run_name, wandb_run_name):
                     bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, convention_encoded, _config)
                     now = time.time()
                     print(f"{conv_str_repr} Time for BM Evaluation:", now-before_bm_eval)
-                    print(f"{conv_str_repr} BM Accuracy:", bm_acc)
-                    print(f"{conv_str_repr} Conv Played Mean:", conv_played)
+                    
+                    for process_id in range(config["NUM_GPUS"]):
+                        print(f"{conv_str_repr} Seed {process_id} - BM Accuracy:", bm_acc[process_id])
+                        print(f"{conv_str_repr} Seed {process_id} - Conv Played Mean:", conv_played[process_id])
+                        wandb.log({f"{conv_str_repr}/{process_id}_eval/BM Accuracy": bm_acc[process_id], f"{conv_str_repr}/{process_id}_eval/Conv Played Mean": conv_played[process_id]})
 
             # SAVE CHECKPOINT
             if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
@@ -1365,8 +1353,8 @@ def _get_run_name_and_tags(config):
             run_name += "_L" + level
             tags += ["L" + level]
             if config["CONV_AWARE_BELIEF_MODEL"]:
-                run_name += "_CONV_AWARE_BM_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-                tags += ["CONV_AWARE_BM_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
+                run_name += "_CONV_AWARE_BM" #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
+                tags += ["CONV_AWARE_BM_"] #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
             if config["CRITIC_CENTRALIZED"]:
                 run_name += "_CENTRAL"
                 tags += ["CENTRAL"]
@@ -1389,9 +1377,9 @@ def _get_run_name_and_tags(config):
             tags += ["IPPO"]
 
         if any(float(x) != 0.0 for x in config["R_MIX"]):
-            convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            run_name += "_" + convention_name
-            tags += [convention_name]
+            # convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
+            run_name += "R_MIX" + str(config["R_MIX"])
+            tags += ["R_MIX" + str(config["R_MIX"])]
 
     elif config["TRAIN_BELIEF_MODEL"]:
         run_name += "BM_" + num_agents
