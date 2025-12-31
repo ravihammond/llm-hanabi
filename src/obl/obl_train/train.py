@@ -126,7 +126,8 @@ def make_train(config, run_name, wandb_run_name):
     env = UnitConventionRewardWrapper(
         env,
         r_mix=config["R_MIX"],
-        conv_aware_obs=config["CONV_AWARE_OBS"]
+        conv_aware_obs=config["CONV_AWARE_OBS"],
+        include_discard=config["INCLUDE_DISCARD"]
     )
     # Wrap environment with a logging wrapper that records episode-level stats.
     env = ConvLogWrapper(env)
@@ -1045,16 +1046,21 @@ def make_train(config, run_name, wandb_run_name):
                             traj_batch_TM_.hand.shape[:2]
                             + (env.hand_size, -1)
                         )
+
+                        weights_TM = jnp.ones_like(traj_batch_TM_.info["convention_applies"])
+                        weights_TM = weights_TM * (1 - traj_batch_TM_.info["convention_applies"]) + traj_batch_TM_.info["convention_applies"] * config["CONV_WEIGHT"]
+                        weights_TM1 = weights_TM[..., jnp.newaxis]
+                        
                         # Cross-entropy losses for count and legal distributions.
                         loss_count = jnp.mean(
                             optax.losses.softmax_cross_entropy(
                                 logits_new_card_count_TMHX, hand_TMHX
-                            )
+                            ) * weights_TM1
                         )
                         loss_legal = jnp.mean(
                             optax.losses.softmax_cross_entropy(
                                 logits_new_card_legal_TMHX, hand_TMHX
-                            )
+                            ) * weights_TM1
                         )
 
                         entropy_count = jnp.mean(

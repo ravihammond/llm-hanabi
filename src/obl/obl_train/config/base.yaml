@@ -66,3 +66,4 @@
 "R_MIX": [0.0, 0.0, 0.0]
 "CONVENTIONS": [["C", 0, "P", 4]]
 "CONV_AWARE_OBS": False
+"INCLUDE_DISCARD": False
