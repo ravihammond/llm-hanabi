@@ -246,21 +246,27 @@ class ConventionEnvState:
 
 # Reward wrapper based on verifiers
 class UnitConventionRewardWrapper(JaxMARLWrapper):
-    def __init__(self, env, r_mix: Tuple[float, float, float] = [0.0, 0.0, 0.0], conv_aware_obs: bool = False):
+    def __init__(self, env, r_mix: Tuple[float, float, float] = [0.0, 0.0, 0.0], conv_aware_obs: bool = False, include_discard: bool = False):
         super().__init__(env)
         self.r_mix = r_mix
         self.conv_aware_obs = conv_aware_obs
+        self.include_discard = include_discard
         if self.conv_aware_obs:
-            # self._env.obs_size = self._env.obs_size + 100
-            self._env.obs_size = self._env.obs_size + 50
+            if self.include_discard:
+                self._env.obs_size = self._env.obs_size + 100
+            else:
+                self._env.obs_size = self._env.obs_size + 50
+            
             self._env.observation_spaces = {i: Box(low=0, high=1, shape=(self._env.obs_size,)) for i in env.agents}
     
     @partial(jax.jit, static_argnums=0)
     def get_conv_features(self, convention: jnp.ndarray) -> jnp.ndarray:
-        # feats = jnp.zeros((2,5,2,5), dtype=jnp.float32)
-        # feats = feats.at[convention[0], convention[1], convention[2], convention[3]].set(1.0)
-        feats = jnp.zeros((2,5,5), dtype=jnp.float32)
-        feats = feats.at[convention[0], convention[1], convention[3]].set(1.0)
+        if self.include_discard:
+            feats = jnp.zeros((2,5,2,5), dtype=jnp.float32)
+            feats = feats.at[convention[0], convention[1], convention[2], convention[3]].set(1.0) 
+        else:
+            feats = jnp.zeros((2,5,5), dtype=jnp.float32)
+            feats = feats.at[convention[0], convention[1], convention[3]].set(1.0)  # convention[2] is play or discard
         return feats.flatten()
 
     @partial(jax.jit, static_argnums=0)
