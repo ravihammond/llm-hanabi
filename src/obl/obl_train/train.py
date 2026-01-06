@@ -1442,7 +1442,6 @@ def single_run(config):
 def tune(default_config):
     default_config["CHECKPOINTS"] = False
     default_config["TOTAL_TIMESTEPS"] = 1e9
-    default_config["RNN"] = "LSTM"
     run_name, tags = _get_run_name_and_tags(default_config)
     wandb_run_name = run_name + default_config["SUFFIX"]
     print('Default Config:', default_config)
@@ -1453,7 +1452,7 @@ def tune(default_config):
         default_seed = np.random.randint(10000)
 
     def objective():
-        wandb.init(project=default_config["PROJECT"])
+        wandb.init(project="multi-sweeps")
         config = copy.deepcopy(default_config)
         for k, v in dict(wandb.config).items():
             config[k] = v
@@ -1465,24 +1464,28 @@ def tune(default_config):
         out = train_jit(rng)
     
     sweep_config = {
-        "name": f"r_shaping_sweep_lstm",
+        "name": f"conv_action_masking_coef_sweep",
         "method": "grid",
         "metric": {
             "name": "Avg SP",
             "goal": "maximize",
         },
         "parameters": {
-            "CONVENTION": {
+            "CONV_ACTION_MASKING_COEF": {
                 "values": [
-                    ["C", 0, "P", 4],
-                    # ["C", 0, "P", 0],
-                ]
-            },
-            "R_MIX": {
-                "values": [
-                    [0.0, 0.2, 0.0],
-                    [0.0, 0.1, 0.0],
-                    [0.0, 0.05, 0.0],
+                    0.000001,
+                    0.000005,
+                    0.00001,
+                    0.00005,
+                    0.0001,
+                    0.0005,
+                    0.001,
+                    0.005,
+                    0.01,
+                    0.05,
+                    0.1,
+                    0.2,
+                    0.5,
                 ]
             }
         }
@@ -1490,7 +1493,7 @@ def tune(default_config):
 
     wandb.login()
     sweep_id = wandb.sweep(
-        sweep_config, entity=default_config["ENTITY"], project=default_config["PROJECT"]
+        sweep_config, entity="shshnkreddy", project="multi-sweeps"
     )
     wandb.agent(sweep_id, objective)
 
