@@ -64,8 +64,8 @@ mutagen sync create \
   --name="$CODE_SESSION" \
   --sync-mode=one-way-replica \
   --ignore-vcs \
-  --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,poetry.lock,!/.env,!/.aws,!/models" \
+  --max-staging-file-size="100 MB" \
+  --ignore="$IGNORES,poetry.lock,!/.env,!/.aws,!/models/,!src/obl/obl_train/models/" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \
