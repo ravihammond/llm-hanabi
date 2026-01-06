@@ -92,7 +92,7 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
 
 def get_cross_play_scores(rng, all_agents_params, convention, config, joint_policy_batch_size=1):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    env = UnitConventionRewardWrapper(env, [0.0, 0.0, 0.0], conv_aware_obs=config["CONV_AWARE_OBS"]) # don't shape, just get stats
+    env = UnitConventionRewardWrapper(env, [0.0, 0.0, 0.0], conv_aware_obs=config["CONV_AWARE_OBS"], include_discard=config["INCLUDE_DISCARD"]) # don't shape, just get stats
     verifier = UnitConventionVerifier
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
 
@@ -493,7 +493,7 @@ class BMEvalTransition:
 
 def evaluate_belief_models(bm_train_state, agent_params, convention, config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    env = UnitConventionRewardWrapper(env, [0.0, 0.0, 0.0], conv_aware_obs=config["CONV_AWARE_OBS"]) # don't shape, just get stats
+    env = UnitConventionRewardWrapper(env, [0.0, 0.0, 0.0], conv_aware_obs=config["CONV_AWARE_OBS"], include_discard=config["INCLUDE_DISCARD"]) # don't shape, just get stats
     verifier = UnitConventionVerifier
 
     env = ConvLogWrapper(env)
@@ -647,22 +647,26 @@ def evaluate_belief_models(bm_train_state, agent_params, convention, config):
 
     return bm_eval_results
 
-def get_convention_metrics(info_dict_B, convention_B, convention):
-    idxs = jnp.where(convention_B == convention)[0]
-    info_dict_B = jax.tree_util.tree_map(lambda x: x[idxs], info_dict_B)
+def get_convention_metrics(info_dict_TB, convention_B4, convention4):
+    """
+    info_dict_TB: pytree; leaves shaped (T, B, ...)
+    convention_B4: (B, 4)
+    convention4: (4,)
+    """
+    # Row-wise match on the 4-vector convention.
+    mask_B = jnp.all(convention_B4 == convention4[None, :], axis=-1)  # (B,)
+    idxs = jnp.where(mask_B)[0]  # (n,)
 
-    convention_mask = info_dict_B["convention_action_taken"]
-    num_convention = convention_mask.sum() + 1e-8
+    # Slice B-axis (axis=1) for every logged field.
+    info_sel = jax.tree_util.tree_map(lambda x: jnp.take(x, idxs, axis=1), info_dict_TB)
 
-    break_rate = (
-        info_dict_B["convention_broken"] * convention_mask
-    ).sum() / num_convention
-    play_rate = (
-        info_dict_B["convention_played"] * convention_mask
-    ).sum() / num_convention
-    applies_rate = (info_dict_B["convention_applies"]).mean()
-    action_taken_rate = (info_dict_B["convention_action_taken"]).mean()
+    convention_mask = info_sel["convention_action_taken"]  # (T, n)
+    denom = convention_mask.sum() + 1e-8
 
+    break_rate = (info_sel["convention_broken"] * convention_mask).sum() / denom
+    play_rate = (info_sel["convention_played"] * convention_mask).sum() / denom
+    applies_rate = info_sel["convention_applies"].mean()
+    action_taken_rate = info_sel["convention_action_taken"].mean()
     return break_rate, play_rate, applies_rate, action_taken_rate
 
 def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id):
@@ -676,11 +680,11 @@ def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id
     }
     wandb.log(dict_to_log)
 
-def log_convention_metrics(info_dict_B, convention_B, conventions_encoded, process_id):
+def log_convention_metrics(info_dict_TB, convention_B, conventions_encoded, process_id):
 
     for convention in conventions_encoded:
         conv_list = decode_convention(convention)
         conv_str_repr = conv_list[0] +  str(conv_list[1]) + conv_list[2] + str(conv_list[3])
-        convention_metrics = get_convention_metrics(info_dict_B, convention_B, convention)
+        convention_metrics = get_convention_metrics(info_dict_TB, convention_B, convention)
         wandb.log({f"{conv_str_repr}/{process_id}_Break Rate": convention_metrics[0], f"{conv_str_repr}/{process_id}_Play Rate": convention_metrics[1], f"{conv_str_repr}/{process_id}_Applies Rate": convention_metrics[2], f"{conv_str_repr}/{process_id}_Action Taken Rate": convention_metrics[3]})
 
