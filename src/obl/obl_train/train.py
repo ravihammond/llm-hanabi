@@ -134,16 +134,18 @@ def make_train(config, run_name, wandb_run_name):
     PPO updates, cross-play evaluation and checkpointing).
     """
     # Create base Hanabi environment and apply convention-based reward wrapper.
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    update_config(config, env)
+    update_config(config)
+
+    env_kwargs = dict(config["ENV_KWARGS"])
+    env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
+    env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
 
     conventions = config["CONVENTIONS"]
     config["NUM_CONVENTIONS"] = len(conventions)
-    env = UnitConventionRewardWrapper(env, conventions, config["R_MIX"])
+    env = UnitConventionRewardWrapper(config, env, conventions, config["R_MIX"])
     # Helper for belief marginalisation used in OBL fictitious rollouts.
-    belief_marginalizer = UnitConventionBeliefMarginalizer(conventions)
-    verifier = UnitConventionVerifier(conventions)
-
+    belief_marginalizer = UnitConventionBeliefMarginalizer(config, conventions)
+    verifier = UnitConventionVerifier(config, conventions)
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:
@@ -1450,7 +1452,7 @@ def make_train(config, run_name, wandb_run_name):
             now = time.time()
             print("Duration:", now - before_update)
 
-            print("\nEvaluation:")
+            print("\nEvaluation:\n")
 
             # GET ALL WEIGHTS ON ONE GPU
             update_states_first_device = jax.tree.map(lambda x: x[0], update_states)
@@ -1488,7 +1490,8 @@ def make_train(config, run_name, wandb_run_name):
     return train
 
 
-def update_config(config, env):
+def update_config(config):
+    num_agents = config["ENV_KWARGS"]["num_agents"]
     # If we are training only the belief model, override a bunch of config flags.
     if config["TRAIN_BELIEF_MODEL"]:
         assert config["TRAIN_POLICY"] is False
@@ -1504,7 +1507,7 @@ def update_config(config, env):
         config["PUBLIC_RNN"] = True
         if config["ACTING_PLAYER_ONLY"]:
             # For OBL_APO, discounting and GAE need to be 1.0.
-            assert config["k"] % env.num_agents == 0
+            assert config["k"] % num_agents == 0
             config["GAMMA"] = 1
             config["GAE_LAMBDA"] = 1
     else:
@@ -1520,7 +1523,7 @@ def update_config(config, env):
 
     # Derived configuration quantities.
     # NUM_ACTORS is number of per-player environments (one per player per env).
-    config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
+    config["NUM_ACTORS"] = num_agents * config["NUM_ENVS"]
     # NUM_UPDATES is total PPO-like update steps.
     config["NUM_UPDATES"] = (
         int(config["TOTAL_TIMESTEPS"]) // config["NUM_STEPS"] // config["NUM_ENVS"]
@@ -1561,8 +1564,8 @@ def evaluate(config, policy_state, belief_state, rng, update_steps):
         metric_names,
     )
 
-    print("eval_metrics:")
-    pprint(eval_metrics)
+    for key, value in eval_metrics.items():
+        print(f"{key}: {value}")
 
     update_steps = int(jax.device_get(update_steps))
     wandb.log(eval_metrics, step=update_steps)
@@ -1780,10 +1783,18 @@ def parse_args() -> argparse.Namespace:
 
 def main():
     args = parse_args()
-    config_name = args.experiment
+    raw_path = args.experiment
+
+    # We assume everything is of the form "config/<name>.yaml"
+    # Strip the fixed prefix and suffix to get the Hydra config name.
+    if not raw_path.startswith("config/") or not raw_path.endswith(".yaml"):
+        raise ValueError(
+            f"Expected experiment argument like 'config/name.yaml', got: {raw_path}"
+        )
+
+    config_name = raw_path[len("config/") : -len(".yaml")]  # -> "belief0_CRP0_CYP1"
 
     # Tell Hydra where configs live and compose the chosen one
-    # This will create a Hydra output directory automatically
     with initialize(version_base=None, config_path="config"):
         cfg = compose(config_name=config_name)
 
@@ -1795,7 +1806,6 @@ def main():
             tune(cfg_dict)
         else:
             single_run(cfg_dict)
-
 
 if __name__ == "__main__":
     main()

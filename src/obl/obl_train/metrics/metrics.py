@@ -3,7 +3,7 @@
 This module defines a plugin-style metric system for evaluating agents and
 belief models during self-play. Metrics are implemented as small classes that
 operate on JAX-compatible state. During evaluation, each metric receives a
-`MetricData` struct at every environment step and accumulates whatever
+`MetricsData` struct at every environment step and accumulates whatever
 statistics it needs.
 
 To add a new metric, implement a subclass of :class:`MetricBase`, decorate
@@ -11,15 +11,13 @@ it with :func:`register_metric`, and add its ``name`` to the metric list in
 your config.
 """
 
-from typing import Any, Dict, Sequence, Tuple, Type
-
 import jax
 import jax.numpy as jnp
 from flax import struct
-
+from typing import Any, Dict, Tuple, Type
 
 @struct.dataclass
-class MetricData:
+class MetricsData:
     """Container for data passed to metrics at each environment step.
 
     Metrics can selectively use whichever fields they need. All fields should
@@ -30,6 +28,10 @@ class MetricData:
         env_state: Environment state *before* the step. This is typically a
             wrapper-specific state (e.g. ConventionEnvState) and may itself
             be a PyTree.
+        fict_env_state: Fictitious environment state produced by
+            the belief model's sampled hand for this step. This is the
+            same type as the underlying env_state.env_state and is used
+            by belief-related metrics to assess correctness.
         next_env_state: Environment state *after* the step.
         obs: Raw observations *before* the step. Shape and structure depend on
             the specific environment, but are typically a dict keyed by agent.
@@ -46,6 +48,7 @@ class MetricData:
     """
 
     env_state: Any
+    fict_env_state: Any
     next_env_state: Any
     obs: Any
     actions: jnp.ndarray
@@ -55,7 +58,7 @@ class MetricData:
     step_index: jnp.ndarray
 
 
-class MetricBase:
+class Metrics:
     """Base class for self-play evaluation metrics.
 
     Each metric instance is responsible for maintaining its own internal
@@ -95,7 +98,7 @@ class MetricBase:
         """
         raise NotImplementedError
 
-    def update_state(self, state: Any, data: MetricData) -> Any:
+    def update_state(self, state: Any, data: MetricsData) -> Any:
         """Updates metric state given a single environment step.
 
         The implementation must be side-effect free and solely use JAX
@@ -103,7 +106,7 @@ class MetricBase:
 
         Args:
             state: Current metric state for this episode.
-            data: :class:`MetricData` describing the transition.
+            data: :class:`MetricsData` describing the transition.
 
         Returns:
             Updated metric state.
@@ -160,7 +163,7 @@ class MetricBase:
 
 
 # Global registry mapping metric names to instances.
-METRIC_REGISTRY: Dict[str, MetricBase] = {}
+METRIC_REGISTRY: Dict[str, Metrics] = {}
 
 
 def register_metric(name: str):
@@ -177,7 +180,7 @@ def register_metric(name: str):
     Returns:
         A class decorator.
     """
-    def decorator(cls: Type[MetricBase]) -> Type[MetricBase]:
+    def decorator(cls: Type[Metrics]) -> Type[Metrics]:
         instance = cls()
 
         # Optionally keep the name on the instance/class for introspection
@@ -192,7 +195,7 @@ def register_metric(name: str):
     return decorator
 
 
-class MetricSuite:
+class MetricsSuite:
     def __init__(self, metric_names, config):
         self.config = config
         metrics = []
@@ -221,14 +224,14 @@ class MetricSuite:
 
 
 @register_metric("return")
-class ReturnMetric(MetricBase):
+class ReturnMetrics(Metrics):
     """Tracks the total (shaped) return per episode and its mean across episodes."""
     keys = ("return",)
 
     def init_state(self, config: Dict[str, Any]) -> jnp.ndarray:
         return jnp.array(0.0, dtype=jnp.float32)
 
-    def update_state(self, state: jnp.ndarray, data: MetricData) -> jnp.ndarray:
+    def update_state(self, state: jnp.ndarray, data: Metrics) -> jnp.ndarray:
         return state + data.reward
 
     def compute_dict(self, aggregated_state: jnp.ndarray) -> Dict[str, float]:
@@ -236,14 +239,14 @@ class ReturnMetric(MetricBase):
 
 
 @register_metric("episode_length")
-class EpisodeLengthMetric(MetricBase):
+class EpisodeLengthMetrics(Metrics):
     """Tracks the episode length (number of steps) and its mean across episodes."""
     keys = ("episode_length",)
 
     def init_state(self, config: Dict[str, Any]) -> jnp.ndarray:
         return jnp.array(0, dtype=jnp.int32)
 
-    def update_state(self, state: jnp.ndarray, data: MetricData) -> jnp.ndarray:
+    def update_state(self, state: jnp.ndarray, data: MetricsData) -> jnp.ndarray:
         # Increment length for every step until termination.
         return state + jnp.array(1, dtype=jnp.int32)
 
@@ -252,8 +255,8 @@ class EpisodeLengthMetric(MetricBase):
         return {"episode_length": float(aggregated_state)}
 
 
-@register_metric("actor_convention_stats")
-class ConventionStatsMetric(MetricBase):
+@register_metric("actor_convention")
+class ConventionStatsMetrics(Metrics):
     """Tracks convention application and adherence statistics.
 
     This metric expects the environment to be wrapped by
@@ -291,7 +294,7 @@ class ConventionStatsMetric(MetricBase):
         # [applies_sum, played_sum, broken_sum, action_taken_sum, steps]
         return jnp.zeros(5, dtype=jnp.float32)
 
-    def update_state(self, state: jnp.ndarray, data: MetricData) -> jnp.ndarray:
+    def update_state(self, state: jnp.ndarray, data: MetricsData) -> jnp.ndarray:
         info = data.info
 
         # Each of these is broadcast to num_agents in UnitConventionRewardWrapper.
@@ -319,7 +322,7 @@ class ConventionStatsMetric(MetricBase):
 
 
 @register_metric("hint_action_frequency")
-class HintActionFrequencyMetric(MetricBase):
+class HintActionFrequencyMetrics(Metrics):
     """Tracks how often hint actions are selected.
 
     This metric is useful both for policy evaluation and for belief-model
@@ -346,7 +349,7 @@ class HintActionFrequencyMetric(MetricBase):
             "hint_end": jnp.array(end, dtype=jnp.int32),
         }
 
-    def update_state(self, state: Dict[str, jnp.ndarray], data: MetricData):
+    def update_state(self, state: Dict[str, jnp.ndarray], data: MetricsData):
         start = state["hint_start"]
         end = state["hint_end"]
 
@@ -371,84 +374,3 @@ class HintActionFrequencyMetric(MetricBase):
         return {"hint_action_freq": float(count_hint / count_total)} 
 
 
-@register_metric("belief_hand_quality")
-class BeliefHandQualityMetric(MetricBase):
-    """
-    Tracks belief-model diagnostics during evaluation.
-
-    This metric expects the per-step `MetricData.info` dict to contain:
-      * "valid_percentage_hands": scalar float – fraction of envs whose
-        sampled hand/deck was globally valid at this step.
-      * "entropy_learned_BM": scalar float – mean entropy of the belief
-        model's legal-card distribution at this step.
-
-    It then:
-      * accumulates sums over steps,
-      * converts them to per-episode means in `finalise_episode`, and
-      * averages across episodes in `aggregate_episodes`.
-    """
-
-    # Name used in config lists, e.g. BELIEF_EVAL_METRICS:
-    #   - valid_percentage_hands
-    # Output keys that will appear in the final metric dict.
-    keys: Tuple[str, ...] = ("valid_percentage_hands", "entropy_learned_BM")
-
-    def init_state(self, config: Dict[str, Any]) -> Dict[str, jnp.ndarray]:
-        # Running sums + step count for a single episode.
-        return {
-            "sum_valid": jnp.array(0.0, dtype=jnp.float32),
-            "sum_entropy": jnp.array(0.0, dtype=jnp.float32),
-            "count": jnp.array(0.0, dtype=jnp.float32),
-        }
-
-    def update_state(self, state: Dict[str, jnp.ndarray], data: MetricData
-                     ) -> Dict[str, jnp.ndarray]:
-        """
-        Accumulate per-step belief diagnostics.
-
-        We assume that when this metric is enabled, `data.info` contains
-        the two scalar entries "valid_percentage_hands" and
-        "entropy_learned_BM". If for some reason they are missing, we
-        treat them as zero for that step.
-        """
-        # Extract scalars from info; default to 0.0 if missing.
-        valid = data.info["valid_percentage_hands"]
-        entropy = data.info["entropy_learned_BM"]
-
-        # Convert to JAX arrays (in case they arrive as Python floats).
-        valid = jnp.asarray(valid, dtype=jnp.float32)
-        entropy = jnp.asarray(entropy, dtype=jnp.float32)
-
-        return {
-            "sum_valid": state["sum_valid"] + valid,
-            "sum_entropy": state["sum_entropy"] + entropy,
-            "count": state["count"] + 1.0,
-        }
-
-    def finalise_episode(self, state: Dict[str, jnp.ndarray]
-                         ) -> Dict[str, jnp.ndarray]:
-        """
-        Convert running sums into per-episode means.
-
-        This runs *inside* JAX, so we keep everything as arrays.
-        """
-        denom = jnp.maximum(state["count"], 1.0)
-        mean_valid = state["sum_valid"] / denom
-        mean_entropy = state["sum_entropy"] / denom
-        return {
-            "valid_percentage_hands": mean_valid,
-            "entropy_learned_BM": mean_entropy,
-        }
-
-    # We can keep the default `aggregate_episodes`, which just averages
-    # these per-episode means across the episode batch.
-
-    def compute_dict(self, aggregated_state: Dict[str, jnp.ndarray]
-                     ) -> Dict[str, float]:
-        """
-        Convert aggregated JAX arrays to plain Python floats for logging.
-        """
-        return {
-            "valid_percentage_hands": float(aggregated_state["valid_percentage_hands"]),
-            "entropy_learned_BM": float(aggregated_state["entropy_learned_BM"]),
-        }

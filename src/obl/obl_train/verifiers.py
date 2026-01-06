@@ -6,15 +6,7 @@ import chex
 from functools import partial
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 from flax import struct
-
-# --- Constants ---
-# Mapping for parsing config strings to integers
-HINT_TYPE_MAP = {"C": 0, "R": 1}
-ACTION_TYPE_MAP = {"P": 0, "D": 1}
-
-# Cards per rank
-num_cards_of_rank = jnp.array([3, 2, 2, 2, 1])
-hand_size = 5
+from constants import COLOUR_TO_INDEX, HINT_TYPE_MAP, ACTION_TYPE_MAP
 
 
 @struct.dataclass
@@ -23,28 +15,53 @@ class ConventionEnvState:
     conv_hint_knowledge: jnp.ndarray  # (num_agents, hand_size)
     convention_index: jnp.ndarray = jnp.int32(0)  # Index into the convention list
 
-
 class UnitConventionVerifier:
-    def __init__(self, conventions: List[Tuple[str, int, str, int]]):
+    def __init__(self, config, conventions: List[Tuple[str, int, str, int]]):
         # Convert list of conventions into JAX arrays for lookup
-        # Arrays will be of shape (Num_Conventions,)
+        # conventions: (hint_type, hint_slot, action_type, action_slot)
+        #   hint_type: "C" (colour) or "R" (rank)
+        #   hint_slot:
+        #       if hint_type == "C": colour code string ("R","Y","G","W","B")
+        #       if hint_type == "R": rank index int 0..4
 
+        self._config = config
         self.num_conventions = len(conventions)
 
         h_types, h_slots, a_types, a_slots, h_action_idxs = [], [], [], [], []
 
         for conv in conventions:
-            ht, hs, at, as_ = conv
-            h_types.append(HINT_TYPE_MAP[ht])
-            h_slots.append(hs)
-            a_types.append(ACTION_TYPE_MAP[at])
-            a_slots.append(as_)
+            hint_type_str, hint_slot_raw, action_type_str, action_slot = conv
 
-            # Precompute hint action index
-            if ht == "C":
-                h_action_idxs.append(10 + hs)
+            # Map hint type / action type to IDs
+            hint_type_id = HINT_TYPE_MAP[hint_type_str]
+            action_type_id = ACTION_TYPE_MAP[action_type_str]
+
+            # --- Decode hint slot depending on hint type ---
+            if hint_type_str == "C":
+                # Colour hint: convert "R","Y","G","W","B" -> 0..4
+                if isinstance(hint_slot_raw, str):
+                    hint_slot_idx = COLOUR_TO_INDEX[hint_slot_raw]
+                else:
+                    # If someone still passes an int, accept it as-is
+                    hint_slot_idx = int(hint_slot_raw)
             else:
-                h_action_idxs.append(15 + hs)
+                # Rank hint: expect integer 0..4
+                hint_slot_idx = int(hint_slot_raw)
+
+            h_types.append(hint_type_id)
+            h_slots.append(hint_slot_idx)
+            a_types.append(action_type_id)
+            a_slots.append(action_slot)
+
+            # --- Precompute hint action index in Hanabi action space ---
+            # Colour hints: action indices 10..14 (one per colour)
+            # Rank hints:   action indices 15..19 (one per rank)
+            if hint_type_str == "C":
+                hint_action_index = 10 + hint_slot_idx
+            else:
+                hint_action_index = 15 + hint_slot_idx
+
+            h_action_idxs.append(hint_action_index)
 
         self.hint_types = jnp.array(h_types, dtype=jnp.int32)
         self.hint_slots = jnp.array(h_slots, dtype=jnp.int32)
@@ -122,6 +139,7 @@ class UnitConventionVerifier:
         # Sum discards for all ranks of this color
         all_ranks = jnp.arange(5)
         discard_sums = jax.vmap(get_discard_sums, in_axes=[None, 0])(color, all_ranks)
+        num_cards_of_rank = jnp.array(self._config["ENV_KWARGS"]["num_cards_of_rank"])
         ranks_discarded = jnp.equal(discard_sums, num_cards_of_rank)
         rank_unplayable = jnp.cumsum(ranks_discarded).at[rank].get() > 0
         is_card_discardable = jnp.logical_or(rank_unplayable, is_already_played)
@@ -135,7 +153,8 @@ class UnitConventionVerifier:
 
 
 class UnitConventionBeliefMarginalizer:
-    def __init__(self, conventions: List[Tuple[str, int, str, int]]):
+    def __init__(self, config, conventions: List[Tuple[str, int, str, int]]):
+        self._config = config
         # Similar init logic as Verifier
         h_types, h_slots, a_types, a_slots = [], [], [], []
         for conv in conventions:
@@ -168,6 +187,7 @@ class UnitConventionBeliefMarginalizer:
             discard_sums = jax.vmap(get_discard_sums, in_axes=[None, 0])(
                 color, jnp.arange(5)
             )
+            num_cards_of_rank = jnp.array(self._config["ENV_KWARGS"]["num_cards_of_rank"])
             ranks_discarded = jnp.equal(discard_sums, num_cards_of_rank)
             rank_unplayable = jnp.cumsum(ranks_discarded).at[rank].get() > 0
             return jnp.logical_or(rank_unplayable, is_already_played)
@@ -205,14 +225,16 @@ class UnitConventionBeliefMarginalizer:
 class UnitConventionRewardWrapper(JaxMARLWrapper):
     def __init__(
         self,
+        config,
         env,
         conventions: List[Tuple[str, int, str, int]],
         r_mix: Tuple[float, float, float] = [0.0, 0.0, -1.0],
     ):
         super().__init__(env)
+        self._config = config
         self.r_mix = r_mix
         # Initialize verifier with the LIST of conventions
-        self.verifier = UnitConventionVerifier(conventions)
+        self.verifier = UnitConventionVerifier(config, conventions)
 
     @partial(jax.jit, static_argnums=0)
     def reset(self, key: chex.PRNGKey) -> Tuple[chex.Array, ConventionEnvState]:
@@ -301,6 +323,7 @@ class UnitConventionRewardWrapper(JaxMARLWrapper):
         def _update_conv_hint_play_or_discard_action(chk, action_slot):
             cur_player_chk = chk.at[cur_player_idx].get()
             left_rolled = jnp.roll(cur_player_chk, axis=0, shift=-1)
+            hand_size = cur_player_chk.shape[0]
             mask = jnp.arange(hand_size) < action_slot
             updated = jnp.where(mask, cur_player_chk, left_rolled)
             updated = updated.at[4].set(False)

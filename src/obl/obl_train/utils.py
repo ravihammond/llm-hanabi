@@ -91,6 +91,10 @@ def to_hashable(x: Any) -> Union[FrozenDict, tuple, Any]:
     return x
 
 
+def convention_to_str(convention: Dict) -> str:
+    return "".join(map(str, convention))
+
+
 def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config):
     """Saves the model parameters and configuration to disk and logs to WandB.
 

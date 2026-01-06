@@ -6,16 +6,18 @@ Refactored to match the training architecture:
 3. Input construction (obs/hand/done/avail) matching train.py.
 4. Active masking/freezing so auto-resetting envs do not pollute metrics.
 """
-from functools import partial
-from typing import Any, Dict, Sequence
 
+import contextlib
+from flax.training.train_state import TrainState
+from functools import partial
+import numpy as np
 import jax
 import jax.numpy as jnp
 import jaxmarl
-from flax.training.train_state import TrainState
+from typing import Any, Dict, Sequence
 
 from agent import Agent
-from metrics import MetricData, MetricSuite
+from metrics import MetricsData, MetricsSuite
 from verifiers import UnitConventionRewardWrapper
 from networks import BeliefModel, LSTMEncoder, sample_hand_from_belief_learned
 from utils import batchify, unbatchify
@@ -34,10 +36,15 @@ def evaluate_selfplay(
     runs many episodes in parallel as a single batched environment.
     """
     # Build environment and wrapper (no LogWrapper in eval, by design).
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    conventions = config["CONVENTIONS"]
-    convention_rewards = (0.0, 0.0, 0.0)
-    env = UnitConventionRewardWrapper(env, conventions, convention_rewards)
+    env_kwargs = dict(config["ENV_KWARGS"])
+    env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
+    env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
+    env = UnitConventionRewardWrapper(
+        config,
+        env,
+        config["CONVENTIONS"],
+        (0.0, 0.0, 0.0)
+    )
 
     # Agent wrapper (only needed for shapes / config sanity).
     agent = Agent(config, env, agent_params)
@@ -51,25 +58,34 @@ def evaluate_selfplay(
         config["LAYER_WIDTH"],
     )
 
-    # Metric suite.
-    metrics = MetricSuite(metric_names, config)
+    # Metrics suite.
+    metrics = MetricsSuite(metric_names, config)
 
-    run_episodes_jit = jax.jit(
-        _run_episodes,
-        static_argnames=("env", "metrics", "config", "agent"),
-    )
+    # Disable JIT in debug mode.
+    if config["EVAL_DEBUG"]:
+        context = jax.disable_jit()
+        run_episodes = _run_episodes
+    else:
+        context = contextlib.nullcontext()
+        run_episodes = jax.jit(
+            _run_episodes,
+            static_argnames=("env", "metrics", "config", "agent"),
+        )
 
-    # Get metrics after running batched episodes.
-    aggregated_states = jax.device_get(run_episodes_jit(
-        rng,
-        env=env,
-        agent=agent,
-        belief_state=belief_state,
-        policy_hidden_LBW=policy_hidden_LBW,
-        belief_hidden_LBW=belief_hidden_LBW,
-        metrics=metrics,
-        config=config,
-    ))
+    with context:
+        # Get metrics after running batched episodes.
+        aggregated_states = jax.device_get(
+            run_episodes(
+                rng,
+                env=env,
+                agent=agent,
+                belief_state=belief_state,
+                policy_hidden_LBW=policy_hidden_LBW,
+                belief_hidden_LBW=belief_hidden_LBW,
+                metrics=metrics,
+                config=config,
+            )
+        )
 
     result: Dict[str, float] = {}
     for metric, agg_state in zip(metrics.metrics, aggregated_states):
@@ -86,12 +102,11 @@ def _run_episodes(
     belief_state: Any,
     policy_hidden_LBW: jax.Array,
     belief_hidden_LBW: jax.Array,
-    metrics: MetricSuite,
+    metrics: MetricsSuite,
     config: Dict[str, Any],
 ):
     # Dimensions
     num_envs = config["NUM_EVAL_EPISODES"]
-    num_actors = num_envs * env.num_agents
 
     # Batched reset
     rng, reset_rng = jax.random.split(rng)
@@ -170,6 +185,13 @@ def _run_step(
         belief_hidden_LBW,
     ) = carry
 
+    if config["EVAL_DEBUG"]:
+        # jax.debug.print("Turn: {}", step_index_E[0], ordered=True)
+        env_state0 = jax.tree_map(lambda x: x[0], env_state_E)
+        def print_callback(state):
+            env.render(state)
+        jax.debug.callback(print_callback, env_state0.env_state, ordered=True)
+
     # Dimensions
     num_envs = config["NUM_EVAL_EPISODES"]
     num_actors = num_envs * env.num_agents
@@ -183,7 +205,9 @@ def _run_step(
 
     # Run belief model
     if config["EVAL_BELIEF_MODEL"]:
-        rng, next_belief_hidden_LBW, belief_info = compute_belief_diagnostics(
+        (
+            rng, next_belief_hidden_LBW, belief_info, fict_env_state_E
+        ) = compute_belief_diagnostics(
             rng,
             belief_state,
             belief_hidden_LBW,
@@ -196,6 +220,7 @@ def _run_step(
     else:
         belief_info = {}
         next_belief_hidden_LBW = belief_hidden_LBW
+        fict_env_state_E = env_state_E.env_state
 
     # Get legal moves
     legal_moves_EA = jax.vmap(env.get_legal_moves)(hanabi_state_E)
@@ -242,9 +267,13 @@ def _run_step(
         info_EP = dict(info_EP)
         info_EP.update(belief_info)
 
+    if config["EVAL_DEBUG"]:
+        jax.debug.print("\nAction: {}", actions_EP[0], ordered=True)
+
     # Create data to send to metrics
-    data_E = MetricData(
+    data_E = MetricsData(
         env_state=env_state_E,
+        fict_env_state=fict_env_state_E,
         next_env_state=frozen_next_env_state_E,
         obs=obs_EO,
         actions=actions_EP,
@@ -279,6 +308,10 @@ def _run_step(
         next_policy_hidden_LBW,
         next_belief_hidden_LBW,
     )
+
+    if config["EVAL_DEBUG"]:
+        jax.debug.print("\n" + "-" * 50 + "\n", ordered=True)
+
     return next_carry
 
 
@@ -330,7 +363,7 @@ def compute_belief_diagnostics(
 
     # sample_hand_from_belief_learned expects:
     #   (TrainState, rng, hanabi_state_E, encoded_state_BW, obs_BO, acting_player_idx_E)
-    _, bm_metrics_E = sample_hand_from_belief_learned(
+    fict_env_state_E, bm_metrics_E = sample_hand_from_belief_learned(
         belief_state,
         rng,
         hanabi_state_E,
@@ -352,6 +385,6 @@ def compute_belief_diagnostics(
         "valid_percentage_hands": valid_percentage_hands,
         "entropy_learned_BM": entropy_learned_BM,
     }
-    return rng, next_belief_hidden_states, info_update
+    return rng, next_belief_hidden_states, info_update, fict_env_state_E
 
 

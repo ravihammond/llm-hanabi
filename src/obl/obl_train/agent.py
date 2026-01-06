@@ -70,7 +70,7 @@ class Agent:
         action_logits_BA = action_logits_1BA.squeeze(0)
 
         # Greedy vs stochastic selection.
-        if self._config["GREEDY_EVAL"]:
+        if self._config["TRAIN_POLICY"] and self._config["GREEDY_EVAL"]:
             action_B = jnp.argmax(action_logits_BA, axis=-1)
         else:
             pi_B = distrax.Categorical(logits=action_logits_BA)
@@ -80,7 +80,7 @@ class Agent:
 
     def init_hidden_state(self, num_actors) -> jnp.ndarray:
         """Initialise ActorCritic hidden state in (L, B, W) format."""
-        ActorCritic.initialize_hidden_state(
+        return ActorCritic.initialize_hidden_state(
             self._config["RNN"],
             self._config["NUM_RNN_LAYERS"],
             num_actors,

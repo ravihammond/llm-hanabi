@@ -28,7 +28,7 @@ from typing import Sequence, Dict
 
 
 class LSTMEncoder(nn.Module):
-    hidden_size: int = 512  # TODO replace with config everywhere
+    hidden_size: int = 512
     num_ff_layers: int = 2
     num_rnn_layers: int = 2
     num_conventions: int = 1
