@@ -74,25 +74,26 @@ def decode_convention(encoding: jnp.ndarray) -> Tuple[str, int, str, int]:
 
 class UnitConventionVerifier(BaseConventionVerifier): # NOTE: for 2P Hanabi only
 
-    @staticmethod
-    def get_conv_action_idxs(state: jaxmarl.environments.hanabi.hanabi_game.State, convention: jnp.ndarray) -> jnp.ndarray:
+    def __init__(self, convention: Tuple[str, int, str, int]):
+        self.convention = encode_convention(convention)
+
+    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State) -> jnp.ndarray:
         
         conv_action_idx = jax.lax.cond(
-            convention[0] == 0, # color
-            lambda: 10 + convention[1],
-            lambda: 15 + convention[1],
+            self.convention[0] == 0, # color
+            lambda: 10 + self.convention[1],
+            lambda: 15 + self.convention[1],
         )
 
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         conv_action_idxs = conv_action_idxs.at[conv_action_idx].set(True)
         return conv_action_idxs
 
-    @staticmethod
-    def check_convention_applies(state: jaxmarl.environments.hanabi.hanabi_game.State, convention: jnp.ndarray) -> bool:
-        hint_type = convention[0]
-        hint_slot = convention[1]
-        action_type = convention[2]
-        action_slot = convention[3]
+    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State) -> bool:
+        hint_type = self.convention[0]
+        hint_slot = self.convention[1]
+        action_type = self.convention[2]
+        action_slot = self.convention[3]
 
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
 
@@ -173,11 +174,10 @@ class UnitConventionVerifier(BaseConventionVerifier): # NOTE: for 2P Hanabi only
         return convention_applies
 
 
-    @staticmethod
-    def check_own_hand_sampled_correctly(state: jaxmarl.environments.hanabi.hanabi_game.State, convention: jnp.ndarray) -> bool:
+    def check_own_hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State) -> bool:
 
-        action_type = convention[2]
-        action_slot = convention[3]
+        action_type = self.convention[2]
+        action_slot = self.convention[3]
 
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         player_hand = state.player_hands.at[cur_player_idx].get()
@@ -232,38 +232,38 @@ class UnitConventionVerifier(BaseConventionVerifier): # NOTE: for 2P Hanabi only
         return sampled_correctly
 
 
-class UnitConventionRewardWrapper(BaseConventionRewardWrapper):
-    def __init__(self, env: jaxmarl.environments.hanabi.hanabi.HanabiEnv, r_mix: Tuple[float, float, float] = [0.0, 0.0, 0.0], verifiers: List[BaseConventionVerifier] = None, **kwargs):
-        super().__init__(env, r_mix, verifiers, **kwargs)
-        self.convention = encode_convention(kwargs["convention"])
+# class UnitConventionRewardWrapper(BaseConventionRewardWrapper):
+#     def __init__(self, env: jaxmarl.environments.hanabi.hanabi.HanabiEnv, r_mix: Tuple[float, float, float] = [0.0, 0.0, 0.0], verifiers: List[BaseConventionVerifier] = None, **kwargs):
+#         super().__init__(env, r_mix, verifiers, **kwargs)
+#         self.convention = encode_convention(kwargs["convention"])
 
-    def step(self, key: chex.PRNGKey, state: BaseConventionEnvState, action: jnp.ndarray, **kwargs) -> Tuple[chex.Array, BaseConventionEnvState, float, bool, dict]:
-        kwargs = dict(kwargs)
-        kwargs["convention"] = self.convention
-        return super().step(key, state, action, **kwargs)
+#     def step(self, key: chex.PRNGKey, state: BaseConventionEnvState, action: jnp.ndarray, **kwargs) -> Tuple[chex.Array, BaseConventionEnvState, float, bool, dict]:
+#         kwargs = dict(kwargs)
+#         kwargs["convention"] = self.convention
+#         return super().step(key, state, action, **kwargs)
     
         
-if __name__ == "__main__":
-    import sys
-    sys.path.append("..")
-    ENV_NAME = "hanabi"
-    ENV_KWARGS = {'num_agents': 2}
-    env = jaxmarl.make(ENV_NAME, **ENV_KWARGS)
-    convention = ("R", 4, "D", 4)
-    convention = encode_convention(convention)
-    verifier = UnitConventionVerifier
-    env = UnitConventionRewardWrapper(env=env, verifiers=[verifier], r_mix=[0.0, 0.0, 0.0], convention=convention)
-    obs, state = env.reset(jax.random.key(0))
+# if __name__ == "__main__":
+#     import sys
+#     sys.path.append("..")
+#     ENV_NAME = "hanabi"
+#     ENV_KWARGS = {'num_agents': 2}
+#     env = jaxmarl.make(ENV_NAME, **ENV_KWARGS)
+#     convention = ("R", 4, "D", 4)
+#     convention = encode_convention(convention)
+#     verifier = UnitConventionVerifier
+#     env = UnitConventionRewardWrapper(env=env, verifiers=[verifier], r_mix=[0.0, 0.0, 0.0], convention=convention)
+#     obs, state = env.reset(jax.random.key(0))
 
-    # fake transition
-    actions = {
-        'agent_0': 20,
-        'agent_1': 20,
-    }
-    obs, state, reward, done, info = env.step(jax.random.key(0), state, actions)
-    print(obs)
-    print(reward)
-    print(done)
-    print(info)
+#     # fake transition
+#     actions = {
+#         'agent_0': 20,
+#         'agent_1': 20,
+#     }
+#     obs, state, reward, done, info = env.step(jax.random.key(0), state, actions)
+#     print(obs)
+#     print(reward)
+#     print(done)
+#     print(info)
     
     

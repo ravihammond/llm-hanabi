@@ -11,39 +11,38 @@ from flax import struct
 
 class BaseConventionVerifier(ABC):
  
-    @staticmethod
+    
     @abstractmethod
-    def check_convention_applies(state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
         raise NotImplementedError
 
-    @staticmethod
+    
     @abstractmethod
-    def get_conv_action_idxs(state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
         raise NotImplementedError
 
-    @staticmethod
     @abstractmethod
-    def check_own_hand_sampled_correctly(state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+    def check_own_hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
         raise NotImplementedError
 
-    @classmethod
-    def convention_action_taken(cls, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+ 
+    def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        conv_action_mask = cls.get_conv_action_idxs(state, **kwargs)
+        conv_action_mask = self.get_conv_action_idxs(state, **kwargs)
         return conv_action_mask[actions[cur_player_idx]]
 
-    @classmethod
+    
     def verify(
-        cls,
+        self,
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         actions: jnp.ndarray,
         **kwargs
     ) -> Tuple[bool, bool, bool, bool]:
         # check if convention applies
-        convention_applies = cls.check_convention_applies(state, **kwargs)
+        convention_applies = self.check_convention_applies(state, **kwargs)
 
         # check if convention action is taken
-        convention_action_taken = cls.convention_action_taken(state, actions, **kwargs)
+        convention_action_taken = self.convention_action_taken(state, actions, **kwargs)
 
         # calculate convention stats
         convention_broken = jnp.logical_and(jnp.logical_not(convention_applies), convention_action_taken)
