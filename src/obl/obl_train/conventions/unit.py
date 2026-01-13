@@ -8,6 +8,7 @@ from typing import Union
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 from flax import struct
 from jaxmarl.environments.spaces import Box
+from conventions.base import BaseConventionVerifier
 
 
 action_encoding = {0: 'D0',
@@ -32,7 +33,7 @@ action_encoding = {0: 'D0',
  19: 'H5 to P1 relative',
  20: 'N'}
 
-discard_action_range = (0,4)
+discard_action_range = (0, 4)
 play_action_range = (5, 9)
 
 # cards per rank
@@ -70,10 +71,10 @@ def decode_convention(encoding: jnp.ndarray) -> Tuple[str, int, str, int]:
     action_slot = encoding[3].item()
     return [hint_type, hint_slot, action_type, action_slot]
 
-class UnitConventionVerifier: # NOTE: for 2P Hanabi only
+class UnitConventionVerifier(BaseConventionVerifier): # NOTE: for 2P Hanabi only
 
     @staticmethod
-    def get_hint_action_idx(convention: jnp.ndarray) -> int:
+    def get_conv_action_idxs(state: jaxmarl.environments.hanabi.hanabi_game.State, convention: jnp.ndarray) -> int:
         
         return jax.lax.cond(
             convention[0] == 0, # color
@@ -81,25 +82,25 @@ class UnitConventionVerifier: # NOTE: for 2P Hanabi only
             lambda: 15 + convention[1],
         )
 
-    @staticmethod
-    def convention_action_taken(state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, convention: jnp.ndarray) -> bool:
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        hint_action_idx = UnitConventionVerifier.get_hint_action_idx(convention)
-        return jnp.equal(actions[cur_player_idx], hint_action_idx)
+    # @staticmethod
+    # def convention_action_taken(state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, convention: jnp.ndarray) -> bool:
+    #     cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+    #     hint_action_idx = UnitConventionVerifier.get_hint_action_idx(convention)
+    #     return jnp.equal(actions[cur_player_idx], hint_action_idx)
 
-    @staticmethod
-    def verify(state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, convention: jnp.ndarray) -> Tuple[bool, bool, bool]:
-        # check if convention applies
-        convention_applies = UnitConventionVerifier.check_convention_applies(state, convention) # NOTE: using class method to avoid passing self
+    # @staticmethod
+    # def verify(state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, convention: jnp.ndarray) -> Tuple[bool, bool, bool]:
+    #     # check if convention applies
+    #     convention_applies = UnitConventionVerifier.check_convention_applies(state, convention) # NOTE: using class method to avoid passing self
 
-        # check if convention action is taken
-        convention_action_taken = UnitConventionVerifier.convention_action_taken(state, actions, convention)
+    #     # check if convention action is taken
+    #     convention_action_taken = UnitConventionVerifier.convention_action_taken(state, actions, convention)
 
-        # calculate convention stats
-        convention_broken = jnp.logical_and(jnp.logical_not(convention_applies), convention_action_taken)
-        convention_played = jnp.logical_and(convention_applies, convention_action_taken)
+    #     # calculate convention stats
+    #     convention_broken = jnp.logical_and(jnp.logical_not(convention_applies), convention_action_taken)
+    #     convention_played = jnp.logical_and(convention_applies, convention_action_taken)
             
-        return convention_applies, convention_played, convention_broken, convention_action_taken
+    #     return convention_applies, convention_played, convention_broken, convention_action_taken
 
     @staticmethod
     def check_convention_applies(state: jaxmarl.environments.hanabi.hanabi_game.State, convention: jnp.ndarray) -> bool:
