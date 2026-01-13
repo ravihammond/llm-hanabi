@@ -9,7 +9,7 @@ import argparse
 from jaxmarl.wrappers.baselines import load_params
 from jaxmarl.environments.hanabi.pretrained.obl_r2d2_agent import OBLAgentR2D2
 from conventions.unit import UnitConventionVerifier
-from conventions.base import BaseConventionRewardWrapper
+from conventions.base import BaseConventionRewardWrapper, UnionConventionVerifier
 
 env = make("hanabi")
 conventions = [("C", 0, "P", 4), ("C", 1, "P", 4), ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
@@ -17,11 +17,11 @@ verifiers = []
 for convention in conventions:
     verifier = UnitConventionVerifier(convention)
     verifiers.append(verifier)
-env = BaseConventionRewardWrapper(env=env, verifiers=verifiers, r_mix=[0.0, 0.0, 0.0])
+verifier = UnionConventionVerifier(verifiers)
+env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
 
 batchify = lambda x: jnp.stack([x[agent] for agent in env.agents])
 unbatchify = lambda x: {agent: x[i] for i, agent in enumerate(env.agents)}
-
 
 class ManualPlayer:
     def __init__(self, player_idx):
