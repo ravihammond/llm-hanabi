@@ -8,7 +8,7 @@ from typing import Union
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 from flax import struct
 from jaxmarl.environments.spaces import Box
-from base import BaseConventionVerifier, BaseConventionRewardWrapper, BaseConventionEnvState
+from conventions.base import BaseConventionVerifier, BaseConventionRewardWrapper, BaseConventionEnvState
 from typing import List
 
 # action_encoding = {0: 'D0',
@@ -235,7 +235,7 @@ class UnitConventionVerifier(BaseConventionVerifier): # NOTE: for 2P Hanabi only
 class UnitConventionRewardWrapper(BaseConventionRewardWrapper):
     def __init__(self, env: jaxmarl.environments.hanabi.hanabi.HanabiEnv, r_mix: Tuple[float, float, float] = [0.0, 0.0, 0.0], verifiers: List[BaseConventionVerifier] = None, **kwargs):
         super().__init__(env, r_mix, verifiers, **kwargs)
-        self.convention = kwargs["convention"]
+        self.convention = encode_convention(kwargs["convention"])
 
     def step(self, key: chex.PRNGKey, state: BaseConventionEnvState, action: jnp.ndarray, **kwargs) -> Tuple[chex.Array, BaseConventionEnvState, float, bool, dict]:
         kwargs = dict(kwargs)
@@ -252,10 +252,8 @@ if __name__ == "__main__":
     convention = ("R", 4, "D", 4)
     convention = encode_convention(convention)
     verifier = UnitConventionVerifier
-    
     env = UnitConventionRewardWrapper(env=env, verifiers=[verifier], r_mix=[0.0, 0.0, 0.0], convention=convention)
     obs, state = env.reset(jax.random.key(0))
-    # print(obs)
 
     # fake transition
     actions = {
