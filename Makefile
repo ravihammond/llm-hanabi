@@ -5,7 +5,7 @@
 # Usage:
 #   make run 1,2,5   -> exposes GPUs 1,2,5
 #   make run         -> exposes all GPUs if nvcc is present, else CPU-only
-EXTRA_GOALS := $(filter-out lock build run run-detached test workflow-test clean,$(MAKECMDGOALS))
+EXTRA_GOALS := $(filter-out lock build run run-detached test play-game workflow-test clean,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
 # Everything after the first extra goal is passed to train.py
 TRAIN_ARGS := $(wordlist 2,$(words $(EXTRA_GOALS)),$(EXTRA_GOALS))
@@ -75,6 +75,10 @@ run-detached:
 
 test:
 	$(DOCKER_RUN) $(IMAGE) /bin/bash -c "pytest ./tests/"
+
+MANUAL_GAME_ARGS := --player0 obl --player1 obl --weight0 ./pretrained/obl-r2d2-flax/icml_OBL5/OFF_BELIEF1_SHUFFLE_COLOR0_LOAD1_BZA0_BELIEF_a.safetensors --weight1 ./pretrained/obl-r2d2-flax/icml_OBL5/OFF_BELIEF1_SHUFFLE_COLOR0_LOAD1_BZA0_BELIEF_a.safetensors
+play-game:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "python -u manual_game.py $(MANUAL_GAME_ARGS) > debug.log 2>&1"
 
 workflow-test:
 	# without -it flag

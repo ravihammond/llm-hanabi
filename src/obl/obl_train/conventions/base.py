@@ -180,10 +180,9 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
         info["convention_played"] = convention_played.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
         info["convention_broken"] = convention_broken.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
         info["convention_action_taken"] = convention_action_taken.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
-        # need to repeat all_info for all agents
-        for key, value in all_info.items():
-            info[key] = value.repeat(self._env.num_agents)
-        info["all_info"] = {key: value for key, value in all_info.items()}
+        # Expose per-verifier (unreduced) convention stats without overwriting the reduced scalars above.
+        # Shape note: if `value` is (num_verifiers,), repeating for `num_agents` yields (num_verifiers * num_agents,).
+        info["all_info"] = {k: v[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0) for k, v in all_info.items()}
         shaped_reward = {agent: reward[agent] + convention_reward for agent in self._env.agents}
         shaped_reward["__all__"] = convention_reward + reward["__all__"]
 
