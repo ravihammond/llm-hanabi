@@ -23,7 +23,9 @@ from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_sc
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from conventions.unit import UnitConventionRewardWrapper, UnitConventionBeliefMarginalizer, UnitConventionVerifier, encode_convention
-from wrappers import ConvLogWrapper
+from conventions.base import BaseConventionRewardWrapper
+from conventions.utils import get_verifier
+from jaxmarl.wrappers.baselines import LogWrapper
 import copy
 
 # ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
@@ -85,7 +87,7 @@ class Transition(NamedTuple):
         Counts of card types in hand + deck (for belief model training).
     card_knowledge : jnp.ndarray
         Current player belief over possible cards (per card slot).
-    convention: jnp.ndarray
+    convention: jnp.ndarray -- Not used now
         Convention for the transition.
     conv_action_index: jnp.ndarray
         Index of the convention action for each transition.
@@ -105,7 +107,7 @@ class Transition(NamedTuple):
     encoded_state: jnp.ndarray
     hand_plus_deck: jnp.ndarray
     card_knowledge: jnp.ndarray
-    convention: jnp.ndarray
+    # convention: jnp.ndarray
     conv_action_index: jnp.ndarray
 
 
@@ -123,34 +125,13 @@ def make_train(config, run_name, wandb_run_name):
     """
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    env = UnitConventionRewardWrapper(
-        env,
-        r_mix=config["R_MIX"],
-        conv_aware_obs=config["CONV_AWARE_OBS"],
-        include_discard=config["INCLUDE_DISCARD"]
-    )
+    verifier = get_verifier(config)
+    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=config["R_MIX"])
     # Wrap environment with a logging wrapper that records episode-level stats.
-    env = ConvLogWrapper(env)
+    env = LogWrapper(env)
     # Helper for belief marginalisation used in OBL fictitious rollouts.
-    belief_marginalizer = UnitConventionBeliefMarginalizer
-    verifier = UnitConventionVerifier
-
-    # Split conventions accross environments
-    num_conventions = len(config["CONVENTIONS"])
-    conventions_encoded = jnp.stack([encode_convention(c) for c in config["CONVENTIONS"]])
-    
-    # Calculate how many environments each convention should get
-    envs_per_convention = config["NUM_ENVS"] // num_conventions
-    remainder = config["NUM_ENVS"] % num_conventions
-    
-    # Create array of indices [0, 0, ..., 1, 1, ..., N-1, N-1]
-    convention_indices = jnp.repeat(jnp.arange(num_conventions), envs_per_convention)
-    
-    # Handle remainder by cycling through conventions
-    if remainder > 0:
-        convention_indices = jnp.concatenate([convention_indices, jnp.arange(remainder)])
-        
-    conventions_E = conventions_encoded[convention_indices]
+    # belief_marginalizer = UnitConventionBeliefMarginalizer
+    # verifier = UnitConventionVerifier
     
     # If we are training only the belief model, override a bunch of config flags.
     if config["TRAIN_BELIEF_MODEL"]:
@@ -191,9 +172,6 @@ def make_train(config, run_name, wandb_run_name):
     config["NUM_UPDATES_PER_INNER_LOOP"] = config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
     # Number of available devices (usually GPUs).
     config["NUM_GPUS"] = jax.device_count()
-
-    _conventions_E = {i: conventions_E for i in env.agents}
-    convention_B = batchify(_conventions_E, env.agents, config["NUM_ACTORS"])
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:
@@ -360,7 +338,7 @@ def make_train(config, run_name, wandb_run_name):
         # Reset NUM_ENVS independent environments.
         rng, _rng = jax.random.split(rng)
         rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,0))(rng_E_, conventions_E)
+        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,0))(rng_E_)
         # All actors start as "done" to ensure RNN/reset behaviour is correct.
         done_B = jnp.ones((config["NUM_ACTORS"]), dtype=bool)
         # Initial hidden state for actor-critic and belief model encoders.
@@ -435,15 +413,15 @@ def make_train(config, run_name, wandb_run_name):
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
 
-                def _unset_conv_action(avail_actions_A, convention: jnp.ndarray):
-                    hint_action_idx = verifier.get_hint_action_idx(convention)
+                def _unset_conv_action(avail_actions_A):
+                    hint_action_idxs_A  = verifier.get_conv_action_idxs(env_state_E_.env_state.env_state)
                     new_avail_actions_A = {}
                     for agent in env.agents:
-                        new_avail_actions_A[agent] = avail_actions_A[agent].at[hint_action_idx].set(False)
+                        new_avail_actions_A[agent] = jnp.logical_and(avail_actions_A[agent], jnp.logical_not(hint_action_idxs_A))
                     return new_avail_actions_A
 
-                def _set_hint_action_only_if_conv_applies(avail_actions_A, convention: jnp.ndarray):                    
-                    hint_action_idx = verifier.get_hint_action_idx(convention)
+                def _set_hint_action_only_if_conv_applies(avail_actions_A):                    
+                    hint_action_idxs_A = verifier.get_conv_action_idxs(env_state_E_.env_state.env_state)
                     new_avail_actions_A = {}
                     for agent in env.agents:
                         new_avail_actions_A[agent] = jnp.zeros_like(avail_actions_A[agent], dtype=jnp.float32) # set all actions to False
