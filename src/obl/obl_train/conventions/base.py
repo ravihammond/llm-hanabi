@@ -9,13 +9,14 @@ import chex
 from typing import List, Union
 from flax import struct
 
+N_ACTIONS = 21
+
 class BaseConventionVerifier(ABC):
  
     @abstractmethod
     def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
         raise NotImplementedError
 
-    
     @abstractmethod
     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
         raise NotImplementedError
@@ -24,7 +25,6 @@ class BaseConventionVerifier(ABC):
     def check_own_hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
         raise NotImplementedError
 
- 
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         conv_action_mask = self.get_conv_action_idxs(state, **kwargs)
@@ -48,6 +48,40 @@ class BaseConventionVerifier(ABC):
             
         return convention_applies, convention_played, convention_broken, convention_action_taken, {}
 
+    def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
+        def _unset_conv_action(avail_actions):
+            conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
+            new_avail_actions = {}
+            for agent in agents:
+                new_avail_actions[agent] = jnp.logical_and(avail_actions[agent], jnp.logical_not(conv_action_idxs))
+            return new_avail_actions
+        def _set_hint_action_only_if_conv_applies(avail_actions):
+            conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
+            new_avail_actions = {}
+            for agent in agents:
+                new_avail_actions[agent] = jnp.zeros_like(avail_actions[agent], dtype=jnp.float32) # set all actions to False
+                new_avail_actions[agent] = jnp.logical_or(new_avail_actions[agent], conv_action_idxs).astype(jnp.float32)
+            return new_avail_actions
+
+        convention_applies = self.check_convention_applies(state, **kwargs)
+        if "IF" in mask_type:
+            avail_actions = jax.lax.cond(convention_applies, lambda: avail_actions, lambda: _unset_conv_action(avail_actions))
+        if "FI" in mask_type:
+            avail_actions = jax.lax.cond(convention_applies, lambda: _set_hint_action_only_if_conv_applies(avail_actions), lambda: avail_actions)
+        
+        return avail_actions
+
+    def get_conv_action_idxs_for_loss(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        actions_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        convention_applies = self.check_convention_applies(state, **kwargs)
+        conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
+        actions_idxs = jax.lax.cond(convention_applies, lambda: conv_action_idxs, lambda: actions_idxs)
+        return actions_idxs
+
+    def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+        convention_action_taken = self.convention_action_taken(state, **kwargs)
+        return jax.lax.cond(convention_action_taken, lambda: self.check_own_hand_sampled_correctly(state, **kwargs), lambda: True)  # If convention action is not taken, then sampling is correct by default
+
 class UnionConventionVerifier:
     def __init__(self, verifiers: List[BaseConventionVerifier]):
         self.verifiers = tuple(verifiers)
@@ -68,14 +102,53 @@ class UnionConventionVerifier:
         convention_played_any = jnp.any(convention_played, axis=0)
         convention_broken_any = jnp.any(convention_broken, axis=0)
         convention_action_taken_any = jnp.any(convention_action_taken, axis=0)
-        extra_info = {
-            "convention_applies_all": convention_applies,
-            "convention_played_all": convention_played,
-            "convention_broken_all": convention_broken,
-            "convention_action_taken_all": convention_action_taken,
+        all_info = {
+            "convention_applies": convention_applies,
+            "convention_played": convention_played,
+            "convention_broken": convention_broken,
+            "convention_action_taken": convention_action_taken,
         }
-        return convention_applies_any, convention_played_any, convention_broken_any, convention_action_taken_any, extra_info
+        return convention_applies_any, convention_played_any, convention_broken_any, convention_action_taken_any, all_info
 
+    # return the action indexes of conventions that apply
+    def get_conv_action_idxs_for_loss(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        for verifier in self.verifiers:
+            action_idxs = jax.logical_or(action_idxs, verifier.get_conv_action_idxs_for_loss(state, **kwargs))
+        return action_idxs
+
+    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        for verifier in self.verifiers:
+            action_idxs = jax.logical_or(action_idxs, verifier.get_conv_action_idxs(state, **kwargs))
+        return action_idxs
+
+    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+        convention_applies = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
+        for i, verifier in enumerate(self.verifiers):
+            convention_applies_i = verifier.check_convention_applies(state, **kwargs)
+            convention_applies = convention_applies.at[i].set(convention_applies_i)
+        return jnp.any(convention_applies, axis=0)
+
+    # not applicable? -- and not used in training
+    def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> jnp.ndarray:
+        convention_action_taken = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
+        for i, verifier in enumerate(self.verifiers):
+            convention_action_taken_i = verifier.convention_action_taken(state, actions, **kwargs)
+            convention_action_taken = convention_action_taken.at[i].set(convention_action_taken_i)
+        return convention_action_taken
+
+    def action_mask(self, agents, state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: jnp.ndarray, mask_type: str, **kwargs) -> jnp.ndarray:
+        for verifier in self.verifiers:
+            avail_actions = verifier.get_available_actions(agents, state, avail_actions, mask_type, **kwargs)
+        return avail_actions
+
+    def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        hand_sampled_correctly = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
+        for i, verifier in enumerate(self.verifiers):
+            hand_sampled_correctly_i = verifier.hand_sampled_correctly(state, **kwargs)
+            hand_sampled_correctly = hand_sampled_correctly.at[i].set(hand_sampled_correctly_i)
+        return hand_sampled_correctly
 
 @struct.dataclass
 class BaseConventionEnvState:
@@ -97,7 +170,7 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
     def step(self, key: chex.PRNGKey, state: BaseConventionEnvState, action: jnp.ndarray, **kwargs) -> Tuple[chex.Array, BaseConventionEnvState, float, bool, dict]:
         actions_array = jnp.array([action[agent] for agent in self._env.agents])
 
-        convention_applies, convention_played, convention_broken, convention_action_taken, extra_info = self.verifier.verify(state.env_state, actions_array, **kwargs)
+        convention_applies, convention_played, convention_broken, convention_action_taken, all_info = self.verifier.verify(state.env_state, actions_array, **kwargs)
         convention_reward = (self.r_mix[0] * convention_applies + self.r_mix[1] * convention_played + self.r_mix[2] * convention_broken).squeeze()
         obs, env_state, reward, done, info = self._env.step(key, state.env_state, action)
         
@@ -107,10 +180,10 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
         info["convention_played"] = convention_played.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
         info["convention_broken"] = convention_broken.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
         info["convention_action_taken"] = convention_action_taken.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
-        # need to repeat extra_info for all agents
-        for key, value in extra_info.items():
+        # need to repeat all_info for all agents
+        for key, value in all_info.items():
             info[key] = value.repeat(self._env.num_agents)
-        info["extra_info"] = {key: value for key, value in extra_info.items()}
+        info["all_info"] = {key: value for key, value in all_info.items()}
         shaped_reward = {agent: reward[agent] + convention_reward for agent in self._env.agents}
         shaped_reward["__all__"] = convention_reward + reward["__all__"]
 
