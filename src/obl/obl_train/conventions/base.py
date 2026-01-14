@@ -29,8 +29,7 @@ class BaseConventionVerifier(ABC):
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         conv_action_mask = self.get_conv_action_idxs(state, **kwargs)
         return conv_action_mask[actions[cur_player_idx]]
-
-    
+ 
     def verify(
         self,
         state: jaxmarl.environments.hanabi.hanabi_game.State,
