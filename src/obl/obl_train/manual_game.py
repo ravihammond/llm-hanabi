@@ -13,8 +13,8 @@ from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
 
 env = make("hanabi")
-conventions = [("C", 0, "P", 4), ("C", 1, "P", 4), ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
-verifier = get_verifier(verifier_type="unit", conventions=conventions)
+conventions = [("C", 0, "P", 4), ("C", 1, "P", 4)] #, ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
+verifier = get_verifier({"VERIFIER_TYPE": "unit", "CONVENTIONS": conventions})
 env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
 
 batchify = lambda x: jnp.stack([x[agent] for agent in env.agents])
@@ -148,7 +148,7 @@ def play_game(args):
             print('Convention applies: ', infos['convention_applies'])
             print('Convention played: ', infos['convention_played'])
             print('Convention broken: ', infos['convention_broken'])
-            print('Extra info: ', infos['extra_info'])
+            print('All info: ', infos['all_info'])
 
             done = dones["__all__"]
             cum_rew += reward["__all__"]
