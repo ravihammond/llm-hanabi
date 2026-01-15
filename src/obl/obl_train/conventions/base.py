@@ -53,7 +53,7 @@ class BaseConventionVerifier(ABC):
             conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
             new_avail_actions = {}
             for agent in agents:
-                new_avail_actions[agent] = jnp.logical_and(avail_actions[agent], jnp.logical_not(conv_action_idxs))
+                new_avail_actions[agent] = jnp.logical_and(avail_actions[agent], jnp.logical_not(conv_action_idxs)).astype(jnp.float32)
             return new_avail_actions
         def _set_hint_action_only_if_conv_applies(avail_actions):
             conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
@@ -78,8 +78,8 @@ class BaseConventionVerifier(ABC):
         actions_idxs = jax.lax.cond(convention_applies, lambda: conv_action_idxs, lambda: actions_idxs)
         return actions_idxs
 
-    def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
-        convention_action_taken = self.convention_action_taken(state, **kwargs)
+    def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+        convention_action_taken = self.convention_action_taken(state, actions, **kwargs)
         return jax.lax.cond(convention_action_taken, lambda: self.check_own_hand_sampled_correctly(state, **kwargs), lambda: True)  # If convention action is not taken, then sampling is correct by default
 
 class UnionConventionVerifier:
@@ -138,15 +138,15 @@ class UnionConventionVerifier:
             convention_action_taken = convention_action_taken.at[i].set(convention_action_taken_i)
         return convention_action_taken
 
-    def action_mask(self, agents, state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: jnp.ndarray, mask_type: str, **kwargs) -> jnp.ndarray:
+    def get_available_actions(self, agents, state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: jnp.ndarray, mask_type: str, **kwargs) -> jnp.ndarray:
         for verifier in self.verifiers:
             avail_actions = verifier.get_available_actions(agents, state, avail_actions, mask_type, **kwargs)
-        return avail_actions
+        return avail_actions # NOTE: if avail_actions is empty set, what to do??
 
-    def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+    def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> jnp.ndarray:
         hand_sampled_correctly = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
         for i, verifier in enumerate(self.verifiers):
-            hand_sampled_correctly_i = verifier.hand_sampled_correctly(state, **kwargs)
+            hand_sampled_correctly_i = verifier.hand_sampled_correctly(state, actions, **kwargs)
             hand_sampled_correctly = hand_sampled_correctly.at[i].set(hand_sampled_correctly_i)
         return hand_sampled_correctly
 

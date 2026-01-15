@@ -3,6 +3,12 @@ from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from omegaconf import DictConfig
 
+def get_convention_str(type, convention) -> str:
+    if type == "unit":
+        return f"{convention[0]}{convention[1]}{convention[2]}{convention[3]}"
+    else:
+        raise ValueError(f"Invalid convention type: {type}")
+
 def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConventionVerifier]:
     verifier_type = config.get("VERIFIER_TYPE", "unit")
     if verifier_type == "unit":
@@ -10,9 +16,11 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
         assert isinstance(conventions, list), "conventions must be a list"
         assert len(conventions) > 0, "conventions must be a non-empty list"
         verifiers = []
+        convention_strs = []
         for convention in conventions:
             verifier = UnitConventionVerifier(convention)
             verifiers.append(verifier)
-        return UnionConventionVerifier(verifiers)
+            convention_strs.append(get_convention_str(verifier_type, convention))
+        return UnionConventionVerifier(verifiers), convention_strs
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")
