@@ -6,8 +6,8 @@ defaults:
 "EVAL_BELIEF_MODEL": True
 "CONV_PI_INJECTION": "IFFI" # ["None", "IF", "FI", "IFAOIF"]
 "ACTOR_CRITIC_FOLDER": False
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0/C0P0/"
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0/C0P4/"
 "CONV_AWARE_BELIEF_MODEL": True
 
 # Convention Parameters
-"CONVENTION": ["C", 0, "P", 0]
+"CONVENTIONS": [["C", 0, "P", 4]]

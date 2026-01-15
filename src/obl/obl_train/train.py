@@ -47,6 +47,7 @@ from functools import partial
 # W = LAYER_WIDTH
 # L = NUM_RNN_LAYERS
 # Q = T*E
+# J = NUM_VERIFIERS
 
 class Transition(NamedTuple):
     """
@@ -87,7 +88,7 @@ class Transition(NamedTuple):
         Counts of card types in hand + deck (for belief model training).
     card_knowledge : jnp.ndarray
         Current player belief over possible cards (per card slot).
-    convention: jnp.ndarray -- Not used now
+    convention: jnp.ndarray -- NOT USED NOW
         Convention for the transition.
     conv_action_idxs: jnp.ndarray
         Indexes of the convention actions for each transition.
@@ -125,7 +126,8 @@ def make_train(config, run_name, wandb_run_name):
     """
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    verifier = get_verifier(config)
+    verifier, convention_strs = get_verifier(config)
+    config["CONVENTIONS_STR"] = convention_strs
     env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=config["R_MIX"])
     # Wrap environment with a logging wrapper that records episode-level stats.
     env = LogWrapper(env)
@@ -412,8 +414,14 @@ def make_train(config, run_name, wandb_run_name):
 
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-                get_available_actions_fn = partial(verifier.get_available_actions, agents=env.agents, mask_type=config["CONV_PI_INJECTION"])
-                avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0,0))(env_state_E_.env_state.env_state, avail_actions_EA_)
+                get_available_actions_fn = partial(
+                    verifier.get_available_actions,
+                    env.agents,
+                    mask_type=config["CONV_PI_INJECTION"],
+                )
+                avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
+                    env_state_E_.env_state.env_state, avail_actions_EA_
+                )
 
                 avail_actions_BA = jax.lax.stop_gradient(
                     batchify(avail_actions_EA_, env.agents, config["NUM_ACTORS"])
@@ -1181,9 +1189,9 @@ def make_train(config, run_name, wandb_run_name):
             # COMPUTE SP AND XP SCORES
             if config["XP_LOGGING"] and not config["TRAIN_BELIEF_MODEL"]:
 
-                def log_eval_policy_metrics(rng, i, conv_str_repr):
+                def log_eval_policy_metrics(rng, conv_idx, conv_str_repr):
                     before_xp = time.time()
-                    sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(rng, actor_critic_params, i, config)
+                    sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(rng, actor_critic_params, conv_idx, config)
                     avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
                     min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
 
@@ -1193,7 +1201,7 @@ def make_train(config, run_name, wandb_run_name):
                     dict_to_log["Avg XP"] = avg_xp_score
                     dict_to_log["UpdateStep"] = update_steps
                     
-                    play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both", "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
+                    play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"] # "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
                     sp_play_card_knowledge = list(sp_play_card_knowledge)
                     sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
                     sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
@@ -1220,21 +1228,21 @@ def make_train(config, run_name, wandb_run_name):
                     fig = plot_xp_matrix(sp_scores, xp_scores)
                     wandb.log({f"{conv_str_repr}/XP_Matrix": fig})
                 
-                for i, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
+                for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
                     rng, _rng = jax.random.split(rng)
-                    log_eval_policy_metrics(_rng, i, conv_str_repr)
+                    log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
 
                 rng, _rng = jax.random.split(rng)
                 log_eval_policy_metrics(_rng, -1, "All")
 
                 
             if config["TRAIN_BELIEF_MODEL"]:
-                def log_eval_bm_metrics(rng, i, conv_str_repr):
+                def log_eval_bm_metrics(rng, conv_idx, conv_str_repr):
                     before_bm_eval = time.time()
                     _config = copy.deepcopy(config)
                     if config["ACTOR_CRITIC_FOLDER"] is False:
                         _config["CONV_PI_INJECTION"] = "IFFI" # only do this for bm eval rollouts
-                    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, i, _config)
+                    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, conv_idx, _config)
                     now = time.time()
                     print(f"{conv_str_repr} Time for BM Evaluation:", now-before_bm_eval)
                     
@@ -1243,9 +1251,9 @@ def make_train(config, run_name, wandb_run_name):
                         print(f"{conv_str_repr} Seed {process_id} - Conv Played Mean:", conv_played[process_id])
                         wandb.log({f"{conv_str_repr}/{process_id}_eval/BM Accuracy": bm_acc[process_id], f"{conv_str_repr}/{process_id}_eval/Conv Played Mean": conv_played[process_id]})
 
-                for i, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
+                for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
                     rng, _rng = jax.random.split(rng)
-                    log_eval_bm_metrics(_rng, i, conv_str_repr)
+                    log_eval_bm_metrics(_rng, conv_idx, conv_str_repr)
 
                 rng, _rng = jax.random.split(rng)
                 log_eval_bm_metrics(_rng, -1, "All")

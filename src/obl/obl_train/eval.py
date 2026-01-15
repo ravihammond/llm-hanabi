@@ -14,9 +14,13 @@ from flax.traverse_util import unflatten_dict
 from agent import Agent
 from networks import ActorCritic
 from conventions.unit import encode_convention
+from conventions.utils import get_verifier
+import time
 
 def evaluate(config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    verifier, convention_strs = get_verifier(config)
+    config["CONVENTIONS_STR"] = convention_strs
     obs_shape = env.observation_space(env.agents[0]).shape
     if not isinstance(obs_shape, tuple):
         # Ensure we always treat observation as tuple-shaped.
@@ -88,54 +92,54 @@ def evaluate(config):
         init_hidden_state_L1W_ = ActorCritic.initialize_hidden_state(
             config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
         )
-        actor_critic_params = [agent.initialize_params(rng, init_hidden_state_L1W_, init_x)]*config["NUM_GPUS"]
-        actor_critic_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *actor_critic_params)
+        actor_critic_params_list = [agent.initialize_params(rng, init_hidden_state_L1W_, init_x)]*config["NUM_GPUS"]
+        actor_critic_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *actor_critic_params_list)
 
     rng = jax.random.PRNGKey(config["SEED"])
     rng, _rng = jax.random.split(rng)
 
     if config["EVAL_POLICY"]:
-        for convention in config["CONVENTIONS"]:
-            conv_str_repr = convention[0] + str(convention[1]) + convention[2] + str(convention[3])
-            convention_encoded = encode_convention(convention)
-            # eval policy
-            sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(_rng, actor_critic_params_list, convention_encoded, config)
+        def log_eval_policy_metrics(rng, conv_idx, conv_str_repr):
+            before_xp = time.time()
+            sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(rng, actor_critic_params_list, conv_idx, config)
             avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
             min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
-            print("Avg SP:", avg_sp_score)
-            print("Avg XP:", avg_xp_score)
-            print("Max SP:", max_sp_score)
-            print("Min SP:", min_sp_score)
+
+            now = time.time()
+            print(f"{conv_str_repr} Time for XP:", now-before_xp)
 
             for process_id in range(config["NUM_GPUS"]):
                 print(f"{conv_str_repr} Seed {process_id} - FracConventionApplies: {sp_convention_metrics[0][process_id]}")
                 print(f"{conv_str_repr} Seed {process_id} - FracConventionPlayed: {sp_convention_metrics[1][process_id]}")
                 print(f"{conv_str_repr} Seed {process_id} - FracConventionBroken: {sp_convention_metrics[2][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracNeitherKnown: {sp_play_card_knowledge[0][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracColorKnown: {sp_play_card_knowledge[1][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracRankKnown: {sp_play_card_knowledge[2][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracBothKnown: {sp_play_card_knowledge[3][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - CumConventionActionTaken: {sp_convention_metrics[3][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracConvSlotNeitherKnown: {sp_play_card_knowledge[4][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracConvSlotColorKnown: {sp_play_card_knowledge[5][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracConvSlotRankKnown: {sp_play_card_knowledge[6][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracConvSlotBothKnown: {sp_play_card_knowledge[7][process_id]}")
 
-                fig = generate_action_plots(sp_action_matrices[process_id], process_id)
-                save_dir= f'./results/{conv_str_repr}'
-                os.makedirs(save_dir, exist_ok=True)
-                fig.savefig(os.path.join(save_dir, f"action_matrix_{process_id}.png"))
-    
-            fig = plot_xp_matrix(sp_scores, xp_scores)
-            save_dir= './results/'
-            os.makedirs(save_dir, exist_ok=True)
-            fig.savefig(os.path.join(save_dir, "xp_matrix.png"))
+                if conv_idx == -1:
+                    print(f"Avg SP:", avg_sp_score)
+                    print(f"Avg XP:", avg_xp_score)
+                    print(f"Max SP:", max_sp_score)
+                    print(f"Min SP:", min_sp_score)
+
+                    print(f"Seed {process_id} - FracNeitherKnown: {sp_play_card_knowledge[0][process_id]}")
+                    print(f"Seed {process_id} - FracColorKnown: {sp_play_card_knowledge[1][process_id]}")
+                    print(f"Seed {process_id} - FracRankKnown: {sp_play_card_knowledge[2][process_id]}")
+                    print(f"Seed {process_id} - FracBothKnown: {sp_play_card_knowledge[3][process_id]}")
+
+                    fig = generate_action_plots(sp_action_matrices[process_id], process_id)
+                    save_dir= './results/'
+                    os.makedirs(save_dir, exist_ok=True)
+                    fig.savefig(os.path.join(save_dir, f"action_matrix_{process_id}.png"))
+
+        for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
+            rng, _rng = jax.random.split(rng)
+            log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
+
+        rng, _rng = jax.random.split(rng)
+        log_eval_policy_metrics(_rng, -1, "All")
+        
 
     if config["EVAL_BELIEF_MODEL"]:
-        for convention in config["CONVENTIONS"]:
-            conv_str_repr = convention[0] + str(convention[1]) + convention[2] + str(convention[3])
-            convention_encoded = encode_convention(convention)
-            bm_acc, conv_played = evaluate_belief_models(bm_train_state, actor_critic_params_stacked, convention_encoded, config)
+        for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
+            bm_acc, conv_played = evaluate_belief_models(bm_train_state, actor_critic_params_stacked, conv_idx, config)
             print(f"{conv_str_repr} BM Accuracy:", bm_acc)
             print(f"{conv_str_repr} Conv Played Mean:", conv_played)
 
