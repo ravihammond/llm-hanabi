@@ -7,7 +7,7 @@ defaults:
 "WANDB_MODE": "online"
 
 # Conv-Aware OBL Hyperparameters
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_MULTI/v0/" 
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0_V2/C0P4" 
 "CONV_AWARE_BELIEF_MODEL": True
 "CONV_ACTION_MASKING_COEF": 0.0
 "CONV_PI_INJECTION": "None"
@@ -20,13 +20,13 @@ defaults:
 "NUM_FF_LAYERS": 0
 
 # Convention
-"CONV_AWARE_OBS": True
+"CONV_AWARE_OBS": False
 "CONVENTIONS": [
-  # ["C", 0, "P", 0], 
-  # ["C", 1, "P", 1],
-  # ["C", 0, "P", 2],
-  # ["C", 3, "P", 3],
-  ["C", 0, "P", 0],
+  ["C", 0, "P", 4], 
+  # ["C", 1, "P", 4],
+  # ["C", 2, "P", 4],
+  # ["C", 3, "P", 4],
+  # ["C", 4, "P", 4],
 ]
 # "CONVENTIONS": [
 #   # ["C", 0, "P", 3], ["C", 0, "P", 4],

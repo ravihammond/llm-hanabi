@@ -109,9 +109,6 @@ def evaluate(config):
             print(f"{conv_str_repr} Time for XP:", now-before_xp)
 
             for process_id in range(config["NUM_GPUS"]):
-                print(f"{conv_str_repr} Seed {process_id} - FracConventionApplies: {sp_convention_metrics[0][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracConventionPlayed: {sp_convention_metrics[1][process_id]}")
-                print(f"{conv_str_repr} Seed {process_id} - FracConventionBroken: {sp_convention_metrics[2][process_id]}")
 
                 if conv_idx == -1:
                     print(f"Avg SP:", avg_sp_score)
@@ -128,6 +125,11 @@ def evaluate(config):
                     save_dir= './results/'
                     os.makedirs(save_dir, exist_ok=True)
                     fig.savefig(os.path.join(save_dir, f"action_matrix_{process_id}.png"))
+
+                else:
+                    print(f"{conv_str_repr} Seed {process_id} - FracConventionApplies: {sp_convention_metrics[0][process_id]}")
+                    print(f"{conv_str_repr} Seed {process_id} - FracConventionPlayed: {sp_convention_metrics[1][process_id]}")
+                    print(f"{conv_str_repr} Seed {process_id} - FracConventionBroken: {sp_convention_metrics[2][process_id]}")
 
         for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
             rng, _rng = jax.random.split(rng)

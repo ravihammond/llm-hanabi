@@ -19,13 +19,11 @@ import os
 import re
 import time
 from networks import LSTMEncoder, LSTMDecoder, BeliefModel, ActorCritic, sample_hand_from_belief_learned
-from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models, log_global_metrics, log_convention_metrics
+from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models, log_convention_metrics, log_global_metrics
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
-from conventions.unit import UnitConventionRewardWrapper, UnitConventionBeliefMarginalizer, UnitConventionVerifier, encode_convention
 from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
-from jaxmarl.wrappers.baselines import LogWrapper
 import copy
 from functools import partial
 # ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
@@ -340,7 +338,7 @@ def make_train(config, run_name, wandb_run_name):
         # Reset NUM_ENVS independent environments.
         rng, _rng = jax.random.split(rng)
         rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,0))(rng_E_)
+        obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
         # All actors start as "done" to ensure RNN/reset behaviour is correct.
         done_B = jnp.ones((config["NUM_ACTORS"]), dtype=bool)
         # Initial hidden state for actor-critic and belief model encoders.
@@ -490,7 +488,21 @@ def make_train(config, run_name, wandb_run_name):
                 reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 # Re-shape info dict to B dimension.
-                info_B_ = jax.tree.map(lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])), info_EP_)
+                # Most info leaves are (E, P) and can be reshaped to (B,).
+                # But `info["all_info"][k]` is (E, P, J) where J=num_verifiers; we must
+                # preserve the trailing J axis. Otherwise, when J==1 it gets flattened
+                # into B and downstream `take(i, axis=-1)` slices the actor axis.
+                info_all_EPJ = info_EP_["all_info"]
+                info_B_ = {
+                    **jax.tree.map(
+                        lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])),
+                        {k: v for k, v in info_EP_.items() if k != "all_info"},
+                    ),
+                    "all_info": jax.tree.map(
+                        lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"], x.shape[-1])),
+                        info_all_EPJ,
+                    ),
+                }
                 # Get convention action indexes for each environment
                 _conv_action_idxs_E = jax.vmap(verifier.get_conv_action_idxs_for_loss)(env_state_E_.env_state.env_state)
                 conv_action_idxs_E = {i: _conv_action_idxs_E for i in env.agents}
@@ -551,7 +563,7 @@ def make_train(config, run_name, wandb_run_name):
                 rng,
             ) = runner_state
 
-            jax.experimental.io_callback(log_convention_metrics, None, traj_batch_TB_.info, process_id, config["CONVENTIONS_STR"])
+            jax.experimental.io_callback(log_convention_metrics, None, traj_batch_TB_.info, process_id, jnp.arange(len(config["CONVENTIONS"])))
             env_reward = traj_batch_TB_.info["env_reward"].mean()
             convention_reward = traj_batch_TB_.info["convention_reward"].mean()
 
@@ -1195,38 +1207,39 @@ def make_train(config, run_name, wandb_run_name):
                     avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
                     min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
 
-                    dict_to_log["Avg SP"] = avg_sp_score
-                    dict_to_log["Min SP"] = min_sp_score
-                    dict_to_log["Max SP"] = max_sp_score
-                    dict_to_log["Avg XP"] = avg_xp_score
-                    dict_to_log["UpdateStep"] = update_steps
-                    
-                    play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"] # "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
-                    sp_play_card_knowledge = list(sp_play_card_knowledge)
-                    sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
-                    sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
-                    sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
-                    for j in range(len(play_card_knowledge_names)):
-                        for process_id in range(config["NUM_GPUS"]):
-                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/{play_card_knowledge_names[j]}"] = sp_play_card_knowledge[j][process_id]
-                    for process_id in range(config["NUM_GPUS"]):
-                        dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionApplies"] = sp_convention_metrics[0][process_id]
-                        dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionPlayed"] = sp_convention_metrics[1][process_id]
-                        dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
-                        dict_to_log[f"{conv_str_repr}/{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
-                    print(f"{conv_str_repr} Avg SP:", avg_sp_score)
-                    print(f"{conv_str_repr} Avg XP:", avg_xp_score)
-                    print(f"{conv_str_repr} Max SP:", max_sp_score)
-                    print(f"{conv_str_repr} Min SP:", min_sp_score)
                     now = time.time()
                     print(f"{conv_str_repr} Time for XP:", now-before_xp)
 
-                    for process_id in range(config["NUM_GPUS"]):
-                        fig = generate_action_plots(sp_action_matrices[process_id], process_id)
-                        wandb.log({f"{conv_str_repr}/ActionMatrix/SP_{process_id}": fig})
+                    if conv_idx == -1:
 
-                    fig = plot_xp_matrix(sp_scores, xp_scores)
-                    wandb.log({f"{conv_str_repr}/XP_Matrix": fig})
+                        dict_to_log["Avg SP"] = avg_sp_score
+                        dict_to_log["Min SP"] = min_sp_score
+                        dict_to_log["Max SP"] = max_sp_score
+                        dict_to_log["Avg XP"] = avg_xp_score
+                        dict_to_log["UpdateStep"] = update_steps
+                        
+                        play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"] # "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
+                        sp_play_card_knowledge = list(sp_play_card_knowledge)
+                        # sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
+                        # sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
+                        # sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
+                        for j in range(len(play_card_knowledge_names)):
+                            for process_id in range(config["NUM_GPUS"]):
+                                dict_to_log[f"{process_id}_eval/{play_card_knowledge_names[j]}"] = sp_play_card_knowledge[j][process_id]
+        
+                        for process_id in range(config["NUM_GPUS"]):
+                            fig = generate_action_plots(sp_action_matrices[process_id], process_id)
+                            wandb.log({f"{process_id}_eval/ActionMatrix/SP_{process_id}": fig})
+
+                        fig = plot_xp_matrix(sp_scores, xp_scores)
+                        wandb.log({f"{conv_str_repr}/XP_Matrix": fig})
+
+                    else:
+                        for process_id in range(config["NUM_GPUS"]):
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionApplies"] = sp_convention_metrics[0][process_id]
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionPlayed"] = sp_convention_metrics[1][process_id]
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
                 
                 for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
                     rng, _rng = jax.random.split(rng)
@@ -1255,8 +1268,8 @@ def make_train(config, run_name, wandb_run_name):
                     rng, _rng = jax.random.split(rng)
                     log_eval_bm_metrics(_rng, conv_idx, conv_str_repr)
 
-                rng, _rng = jax.random.split(rng)
-                log_eval_bm_metrics(_rng, -1, "All")
+                # rng, _rng = jax.random.split(rng)
+                # log_eval_bm_metrics(_rng, -1, "All")
 
             # SAVE CHECKPOINT
             if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
