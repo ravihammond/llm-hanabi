@@ -532,7 +532,18 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
             reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
             next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
             # Re-shape info dict to B dimension.
-            info_B_ = jax.tree.map(lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])), info_EP_)
+            # Preserve verifier axis `J` inside `all_info` (shape (E,P,J) -> (B,J)).
+            info_all_EPJ = info_EP_["all_info"]
+            info_B_ = {
+                **jax.tree.map(
+                    lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])),
+                    {k: v for k, v in info_EP_.items() if k != "all_info"},
+                ),
+                "all_info": jax.tree.map(
+                    lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"], x.shape[-1])),
+                    info_all_EPJ,
+                ),
+            }
 
 
             next_obs_BO = batchify(next_obs_EO_, env.agents, config["NUM_ACTORS"])
@@ -546,7 +557,10 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
             )
 
             # Convert cur_player_idx (one-hot) to index array, same as in train.py
-            acting_player_idx_E = jax.vmap(
+            # acting_player_idx_E = jax.vmap(
+            #     lambda x: jnp.nonzero(x, size=1)[0][0]
+            # )(env_state_E_.env_state.env_state.cur_player_idx)
+            belief_player_idx_E = jax.vmap(
                 lambda x: jnp.nonzero(x, size=1)[0][0]
             )(next_env_state_E_.env_state.env_state.cur_player_idx)
             
@@ -559,7 +573,7 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
                 next_env_state_E_.env_state.env_state,
                 next_encoded_state_BW,
                 next_obs_BO,
-                acting_player_idx_E,
+                belief_player_idx_E,
             )
 
             # J = num_verifiers
@@ -567,10 +581,18 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
             # shape (num_agents,). Here we have a batch of E states, so vmap it and reshape
             # the actions from B (E * num_agents) back to (E, num_agents).
             actions_EP = jnp.stack([env_act_E_[agent] for agent in env.agents], axis=1)
+            fict_player_hands_EPHCR = fict_env_state_E_.player_hands
+            # move all hands one step back, so that the receiving player is the belief player
+            player_hands_EPHCR = env_state_E_.env_state.env_state.player_hands
+            re_sampled_player_hands_EPHCR = player_hands_EPHCR.at[:, belief_player_idx_E].set(fict_player_hands_EPHCR.at[:, belief_player_idx_E].get())
+            resampled_env_state_E_ = env_state_E_.env_state.env_state.replace(player_hands=re_sampled_player_hands_EPHCR) # replace the receiving player's hand with the resampled hand
+
             p0_convention_action_taken_EJ = jax.vmap(verifier.convention_action_taken, in_axes=(0, 0))(
-                fict_env_state_E_, actions_EP
+                env_state_E_.env_state.env_state, actions_EP
             )
-            p1_hand_sampled_correctly_EJ = jax.vmap(verifier.hand_sampled_correctly)(fict_env_state_E_, actions_EP)
+            # p1_hand_sampled_correctly_EJ = jax.vmap(verifier.check_own_hand_sampled_correctly)(fict_env_state_E_)
+            
+            p1_hand_sampled_correctly_EJ = jax.vmap(verifier.check_convention_applies_all)(resampled_env_state_E_)
             
             if conv_idx > -1:
                 p0_convention_action_taken_E = p0_convention_action_taken_EJ.at[:, conv_idx].get()
@@ -613,7 +635,7 @@ def log_convention_metrics(info_dict_TB, process_id, conventions):
         play_rate = (info_dict_TB["convention_played"] * mask_B).sum() / denom
         applies_rate = info_dict_TB["convention_applies"].mean()
         action_taken_rate = info_dict_TB["convention_action_taken"].mean()
-        wandb.log({f"{convention}/{process_id}_Break Rate": break_rate, f"{convention}/{process_id}_Play Rate": play_rate, f"{convention}/{process_id}_Applies Rate": applies_rate, f"{convention}/{process_id}_Action Taken Rate": action_taken_rate})
+        wandb.log({f"CONV_{convention}/{process_id}_Break Rate": break_rate, f"CONV_{convention}/{process_id}_Play Rate": play_rate, f"CONV_{convention}/{process_id}_Applies Rate": applies_rate, f"CONV_{convention}/{process_id}_Action Taken Rate": action_taken_rate})
 
     # J = NUM_VERIFIERS
     all_info_TBJ = info_dict_TB["all_info"]
@@ -622,3 +644,14 @@ def log_convention_metrics(info_dict_TB, process_id, conventions):
         _log_convention_metrics(_all_info_TB, convention)
 
     _log_convention_metrics(info_dict_TB, "All")
+
+def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id):
+    metric['loss'] = {f"{process_id}/{key}": metric["loss"][key] for key in metric["loss"]}
+    dict_to_log = {
+        f"{process_id}/EP Returns": metric["returned_episode_returns"],
+        f"UpdateStep": update_steps,
+        f"{process_id}/Env Reward": env_reward,
+        f"{process_id}/Convention Reward": conv_reward,
+        **metric["loss"],
+    }
+    wandb.log(dict_to_log)
