@@ -1,11 +1,12 @@
 from typing import Union
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
+from conventions.chop import ChopConventionVerifier
 from omegaconf import DictConfig
 
 def get_convention_str(type, convention) -> str:
     if type == "unit":
-        return f"{convention[0]}{convention[1]}{convention[2]}{convention[3]}"
+        return f"{convention[0]}{convention[1]}{convention[2]}{convention[3]})"
     else:
         raise ValueError(f"Invalid convention type: {type}")
 
@@ -21,6 +22,18 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
             verifier = UnitConventionVerifier(convention)
             verifiers.append(verifier)
             convention_strs.append(get_convention_str(verifier_type, convention))
+        return UnionConventionVerifier(verifiers), convention_strs
+    elif "h-group" in verifier_type:
+        conventions = config.get("CONVENTIONS", [])
+        assert isinstance(conventions, list), "conventions must be a list"
+        assert len(conventions) > 0, "conventions must be a non-empty list"
+        verifiers = []
+        convention_strs = []
+        for convention in conventions:
+            if "chop" in convention:
+                verifier = ChopConventionVerifier()
+                verifiers.append(verifier)
+                convention_strs.append("Chop")
         return UnionConventionVerifier(verifiers), convention_strs
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

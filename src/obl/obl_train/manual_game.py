@@ -13,8 +13,9 @@ from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
 
 env = make("hanabi")
-conventions = [("C", 0, "P", 4), ("C", 1, "P", 4)] #, ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
-verifier = get_verifier({"VERIFIER_TYPE": "unit", "CONVENTIONS": conventions})
+# conventions = [("C", 0, "P", 4), ("C", 1, "P", 4)] #, ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
+conventions = [("chop")]
+verifier, _ = get_verifier({"VERIFIER_TYPE": "h-group", "CONVENTIONS": conventions})
 env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
 
 batchify = lambda x: jnp.stack([x[agent] for agent in env.agents])

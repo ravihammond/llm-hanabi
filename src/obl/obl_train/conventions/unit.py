@@ -174,62 +174,62 @@ class UnitConventionVerifier(BaseConventionVerifier): # NOTE: for 2P Hanabi only
         return convention_applies
 
 
-    def check_own_hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State) -> bool:
+    # def check_own_hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State) -> bool:
 
-        action_type = self.convention[2]
-        action_slot = self.convention[3]
+    #     action_type = self.convention[2]
+    #     action_slot = self.convention[3]
 
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        player_hand = state.player_hands.at[cur_player_idx].get()
+    #     cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+    #     player_hand = state.player_hands.at[cur_player_idx].get()
         
-        def play_convention_applies_check() -> bool:
-            # check if the card at slot action_slot is playable
-            card = player_hand.at[action_slot].get()
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            color_fireworks = state.fireworks.at[color].get()
-            is_playable = rank == jnp.sum(color_fireworks)
+    #     def play_convention_applies_check() -> bool:
+    #         # check if the card at slot action_slot is playable
+    #         card = player_hand.at[action_slot].get()
+    #         color, rank = jnp.nonzero(card, size=1)
+    #         color = color[0]
+    #         rank = rank[0]
+    #         color_fireworks = state.fireworks.at[color].get()
+    #         is_playable = rank == jnp.sum(color_fireworks)
 
-            return is_playable
+    #         return is_playable
 
-        # check if discard convention applies
-        def discard_convention_applies_check() -> bool:
-            # check if card at slot action_slot is discardable
-            card = player_hand.at[action_slot].get()
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            color_fireworks = state.fireworks.at[color].get()
+    #     # check if discard convention applies
+    #     def discard_convention_applies_check() -> bool:
+    #         # check if card at slot action_slot is discardable
+    #         card = player_hand.at[action_slot].get()
+    #         color, rank = jnp.nonzero(card, size=1)
+    #         color = color[0]
+    #         rank = rank[0]
+    #         color_fireworks = state.fireworks.at[color].get()
 
-            # card has already been played
-            is_already_played = rank < jnp.sum(color_fireworks)
+    #         # card has already been played
+    #         is_already_played = rank < jnp.sum(color_fireworks)
 
-            # there is a card of lesser rank for which all cards have been discarded
-            def is_card_unplayable(color, rank) -> bool:
-                def get_discard_sums(color, rank) -> int:
-                    discard_sums = jnp.sum(state.discard_pile.at[:, color, rank].get())
-                    return discard_sums
+    #         # there is a card of lesser rank for which all cards have been discarded
+    #         def is_card_unplayable(color, rank) -> bool:
+    #             def get_discard_sums(color, rank) -> int:
+    #                 discard_sums = jnp.sum(state.discard_pile.at[:, color, rank].get())
+    #                 return discard_sums
 
-                # get sums for all ranks
-                discard_sums = jax.vmap(get_discard_sums, in_axes=[None, 0])(color, jnp.arange(5)) # for all ranks (0-4)
+    #             # get sums for all ranks
+    #             discard_sums = jax.vmap(get_discard_sums, in_axes=[None, 0])(color, jnp.arange(5)) # for all ranks (0-4)
                 
-                # check if cards of ranks have been discarded
-                ranks_discarded = jnp.equal(discard_sums, NUM_CARDS_OF_RANK)
+    #             # check if cards of ranks have been discarded
+    #             ranks_discarded = jnp.equal(discard_sums, NUM_CARDS_OF_RANK)
                 
-                rank_unplayable = jnp.cumsum(ranks_discarded).at[rank].get() > 0   # rank-1? both work imo
-                return rank_unplayable
+    #             rank_unplayable = jnp.cumsum(ranks_discarded).at[rank].get() > 0   # rank-1? both work imo
+    #             return rank_unplayable
             
-            is_card_discardable = jnp.logical_or(is_card_unplayable(color, rank), is_already_played)
-            return is_card_discardable
+    #         is_card_discardable = jnp.logical_or(is_card_unplayable(color, rank), is_already_played)
+    #         return is_card_discardable
 
-        sampled_correctly = jax.lax.cond(
-            action_type == 0, # play
-            lambda: play_convention_applies_check(),
-            lambda: discard_convention_applies_check(),
-        )
+    #     sampled_correctly = jax.lax.cond(
+    #         action_type == 0, # play
+    #         lambda: play_convention_applies_check(),
+    #         lambda: discard_convention_applies_check(),
+    #     )
 
-        return sampled_correctly
+    #     return sampled_correctly
 
 
 # class UnitConventionRewardWrapper(BaseConventionRewardWrapper):
