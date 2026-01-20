@@ -4,10 +4,17 @@ defaults:
 
 "EVAL_POLICY": False
 "EVAL_BELIEF_MODEL": True
-"CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFAOIF"]
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1/C0P4/"
-# "ACTOR_CRITIC_FOLDER": False
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0/C0P4/"
+"CONV_PI_INJECTION": "IFFI" # ["None", "IF", "FI", "IFFI"]
+"ACTOR_CRITIC_FOLDER": False
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0_V2/C0_4P4/"
+"CONV_AWARE_BELIEF_MODEL": True
 
 # Convention Parameters
-"CONVENTION": ["C", 0, "P", 4]
+"CONVENTIONS": [
+  ["C", 0, "P", 4],
+  ["C", 1, "P", 4],
+  ["C", 2, "P", 4],
+  ["C", 3, "P", 4],
+  ["C", 4, "P", 4],
+]
+"SEED": 42

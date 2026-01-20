@@ -12,6 +12,7 @@
 "MAX_GRAD_NORM": 0.5
 "ANNEAL_LR": True
 "ENT_COEF": 0.01
+"CONV_ACTION_MASKING_COEF": 0.0
 
 # Actor Critic Network Hyperparameters
 "CRITIC_CENTRALIZED": False
@@ -22,11 +23,7 @@
 "PUBLIC_RNN": False
 "ACTOR_FF_STREAM": False
 "CRITIC_FF_STREAM": False
-"MULTIPLY_PUBLIC_PRIVATE": True
-
-# Convention Parameters
-"CONVENTION": ["C", 0, "P", 4]
-"R_MIX": [0.0, 0.0, 0.0]
+"MULTIPLY_PUBLIC_PRIVATE": True # should be false? it's not used
 
 # Belief Model Hyperparameters
 "BM_LR": 1e-3
@@ -64,3 +61,9 @@
 
 # Hyperparameter Sweep
 "HYP_TUNE": False
+
+# Convention Parameters
+"R_MIX": [0.0, 0.0, 0.0]
+"CONVENTIONS": [["C", 0, "P", 4]]
+"CONV_AWARE_OBS": False
+"INCLUDE_DISCARD": False

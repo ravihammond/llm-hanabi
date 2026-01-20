@@ -412,6 +412,7 @@ class ActorCritic(nn.Module):
 
     @nn.compact
     def __call__(self, hidden_state_LBW_, x_TB_):
+
         obs_TBO, hand_TBY, dones_TB, avail_actions_TBA = x_TB_
 
         # UNIFORMLY RANDOM POLICY
@@ -434,15 +435,20 @@ class ActorCritic(nn.Module):
 
         embedding_obs_actor_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(obs_actor_TBO))
         embedding_obs_critic_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(obs_critic_TB_))
-        for layer in range(self.config["NUM_RNN_LAYERS"]):
+        for _ in range(self.config["NUM_RNN_LAYERS"]):
             embedding_obs_actor_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(embedding_obs_actor_TBW))
             embedding_obs_critic_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(embedding_obs_critic_TBW))
 
+        # FF case
         if self.config["RNN"] not in ["LSTM", "GRU"]:
             actor_mean_TBW = embedding_obs_actor_TBW
             critic_mean_TBW = embedding_obs_critic_TBW
+        # RNN case
         else:
             embedding_obs_rnn_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(obs_rnn_TB_))
+
+            for _ in range(max(0,self.config["NUM_FF_LAYERS"]-1)):
+                embedding_obs_rnn_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(embedding_obs_rnn_TBW))
 
             rnn_in_TB_ = (embedding_obs_rnn_TBW, dones_TB)
             if self.config["RNN"] == "LSTM":
@@ -463,9 +469,9 @@ class ActorCritic(nn.Module):
                 else:
                     critic_mean_TBW = jnp.concatenate([embedding_obs_critic_TBW, critic_mean_TBW], axis=-1) # Strictly speaking the last dimension is 2 * B
 
-        for layer in range(self.config["NUM_FF_LAYERS"]):
-            actor_mean_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(2), bias_init=constant(0.0))(actor_mean_TBW))
-            critic_mean_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(2), bias_init=constant(0.0))(critic_mean_TBW))
+        for _ in range(self.config["NUM_FF_LAYERS"]):
+            actor_mean_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(actor_mean_TBW))
+            critic_mean_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(critic_mean_TBW))
 
         action_logits_TBA = nn.Dense(self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0))(actor_mean_TBW)
         action_logits_TBA = action_logits_TBA - 1e10 * (1 - avail_actions_TBA)

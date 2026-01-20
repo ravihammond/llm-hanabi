@@ -6,7 +6,7 @@ defaults:
 "EVAL_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1/C0P4/"
 "BELIEF_MODEL_FOLDER": False
-"CONV_PI_INJECTION": "IF"
+"CONV_PI_INJECTION": "None"
 
 # Convention parameters
-"CONVENTION": ["C", 0, "P", 4]
+"CONVENTIONS": [["C", 0, "P", 4]]

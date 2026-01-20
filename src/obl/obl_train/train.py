@@ -19,11 +19,13 @@ import os
 import re
 import time
 from networks import LSTMEncoder, LSTMDecoder, BeliefModel, ActorCritic, sample_hand_from_belief_learned
-from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models
+from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models, log_convention_metrics, log_global_metrics
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
-from verifiers import UnitConventionRewardWrapper, UnitConventionBeliefMarginalizer, UnitConventionVerifier
+from conventions.base import BaseConventionRewardWrapper
+from conventions.utils import get_verifier
 import copy
+from functools import partial
 # ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
 # T = NUM_STEPS
 # K = k
@@ -43,6 +45,7 @@ import copy
 # W = LAYER_WIDTH
 # L = NUM_RNN_LAYERS
 # Q = T*E
+# J = NUM_VERIFIERS
 
 class Transition(NamedTuple):
     """
@@ -83,6 +86,10 @@ class Transition(NamedTuple):
         Counts of card types in hand + deck (for belief model training).
     card_knowledge : jnp.ndarray
         Current player belief over possible cards (per card slot).
+    convention: jnp.ndarray -- NOT USED NOW
+        Convention for the transition.
+    conv_action_idxs: jnp.ndarray
+        Indexes of the convention actions for each transition.
     """
     done: jnp.ndarray
     action: jnp.ndarray
@@ -99,6 +106,8 @@ class Transition(NamedTuple):
     encoded_state: jnp.ndarray
     hand_plus_deck: jnp.ndarray
     card_knowledge: jnp.ndarray
+    # convention: jnp.ndarray
+    conv_action_idxs: jnp.ndarray
 
 
 def make_train(config, run_name, wandb_run_name):
@@ -115,10 +124,15 @@ def make_train(config, run_name, wandb_run_name):
     """
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    env = UnitConventionRewardWrapper(env, config["CONVENTION"], config["R_MIX"])
+    verifier, convention_strs = get_verifier(config)
+    config["CONVENTIONS_STR"] = convention_strs
+    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=config["R_MIX"])
+    # Wrap environment with a logging wrapper that records episode-level stats.
+    env = LogWrapper(env)
     # Helper for belief marginalisation used in OBL fictitious rollouts.
-    belief_marginalizer = UnitConventionBeliefMarginalizer(config["CONVENTION"])
-    verifier = UnitConventionVerifier(config["CONVENTION"])
+    # belief_marginalizer = UnitConventionBeliefMarginalizer
+    # verifier = UnitConventionVerifier
+    
     # If we are training only the belief model, override a bunch of config flags.
     if config["TRAIN_BELIEF_MODEL"]:
         assert config["TRAIN_POLICY"] is False
@@ -185,9 +199,6 @@ def make_train(config, run_name, wandb_run_name):
         for f in actor_critic_filenames:
             print(f)
 
-    # Wrap environment with a logging wrapper that records episode-level stats.
-    env = LogWrapper(env)
-
     def linear_schedule(count):
         """
         Compute a linear learning rate schedule based on update step `count`.
@@ -229,6 +240,7 @@ def make_train(config, run_name, wandb_run_name):
         if not isinstance(obs_shape, tuple):
             # Ensure we always treat observation as tuple-shaped.
             obs_shape = (int(obs_shape),)
+        print('Obs shape:', obs_shape)
 
         if config["ACTOR_CRITIC_FOLDER"] == False:
             # Freshly initialise actor-critic parameters.
@@ -326,7 +338,7 @@ def make_train(config, run_name, wandb_run_name):
         # Reset NUM_ENVS independent environments.
         rng, _rng = jax.random.split(rng)
         rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-        obs_EO_, env_state_E_ = jax.vmap(env.reset, in_axes=(0,))(rng_E_)
+        obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
         # All actors start as "done" to ensure RNN/reset behaviour is correct.
         done_B = jnp.ones((config["NUM_ACTORS"]), dtype=bool)
         # Initial hidden state for actor-critic and belief model encoders.
@@ -400,36 +412,14 @@ def make_train(config, run_name, wandb_run_name):
 
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-
-                def _unset_conv_action(avail_actions_A):
-                    new_avail_actions_A = {}
-                    for agent in env.agents:
-                        new_avail_actions_A[agent] = avail_actions_A[agent].at[verifier.hint_action_idx].set(False)
-                    return new_avail_actions_A
-
-                def _set_hint_action_only_if_conv_applies(avail_actions_A):                    
-                    new_avail_actions_A = {}
-                    for agent in env.agents:
-                        new_avail_actions_A[agent] = jnp.zeros_like(avail_actions_A[agent], dtype=jnp.float32) # set all actions to False
-                        new_avail_actions_A[agent] = new_avail_actions_A[agent].at[verifier.hint_action_idx].set(True)
-
-                    return new_avail_actions_A
-
-                def _action_selection(convention_applies_E, A_actions_EA, B_actions_EA):
-                    new_avail_actions_EA = {}
-                    for agent in env.agents:
-                        new_avail_actions_EA[agent] = jnp.where(convention_applies_E, A_actions_EA[agent], B_actions_EA[agent])
-                    return new_avail_actions_EA
-                    
-                convention_applies_E = jax.vmap(verifier.check_convention_applies, (0,))(env_state_E_.env_state.env_state)
-                unset_conv_actions_EA_ = jax.vmap(_unset_conv_action, (0,))(avail_actions_EA_)
-                set_hint_action_only_if_conv_applies_EA_ = jax.vmap(_set_hint_action_only_if_conv_applies, (0,))(avail_actions_EA_)
-                
-                if "IF" in config["CONV_PI_INJECTION"]:
-                    avail_actions_EA_ = _action_selection(convention_applies_E, avail_actions_EA_, unset_conv_actions_EA_)
-                    
-                if "FI" in config["CONV_PI_INJECTION"]:
-                    avail_actions_EA_ = _action_selection(convention_applies_E, set_hint_action_only_if_conv_applies_EA_, avail_actions_EA_)
+                get_available_actions_fn = partial(
+                    verifier.get_available_actions,
+                    env.agents,
+                    mask_type=config["CONV_PI_INJECTION"],
+                )
+                avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
+                    env_state_E_.env_state.env_state, avail_actions_EA_
+                )
 
                 avail_actions_BA = jax.lax.stop_gradient(
                     batchify(avail_actions_EA_, env.agents, config["NUM_ACTORS"])
@@ -498,7 +488,25 @@ def make_train(config, run_name, wandb_run_name):
                 reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 # Re-shape info dict to B dimension.
-                info_B_ = jax.tree.map(lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])), info_EP_)
+                # Most info leaves are (E, P) and can be reshaped to (B,).
+                # But `info["all_info"][k]` is (E, P, J) where J=num_verifiers; we must
+                # preserve the trailing J axis. Otherwise, when J==1 it gets flattened
+                # into B and downstream `take(i, axis=-1)` slices the actor axis.
+                info_all_EPJ = info_EP_["all_info"]
+                info_B_ = {
+                    **jax.tree.map(
+                        lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])),
+                        {k: v for k, v in info_EP_.items() if k != "all_info"},
+                    ),
+                    "all_info": jax.tree.map(
+                        lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"], x.shape[-1])),
+                        info_all_EPJ,
+                    ),
+                }
+                # Get convention action indexes for each environment
+                _conv_action_idxs_E = jax.vmap(verifier.get_conv_action_idxs_for_loss)(env_state_E_.env_state.env_state)
+                conv_action_idxs_E = {i: _conv_action_idxs_E for i in env.agents}
+                conv_action_idxs_B = batchify(conv_action_idxs_E, env.agents, config["NUM_ACTORS"]).squeeze()
                 # Package step data into Transition (still single time step).
                 transition_B_ = Transition(
                     done_B,
@@ -516,6 +524,8 @@ def make_train(config, run_name, wandb_run_name):
                     encoded_state_BW,
                     hand_plus_deck_BX,
                     card_knowledge_BHX,
+                    # convention_B,
+                    conv_action_idxs_B,
                 )
                 # Update runner state with next env and network states.
                 runner_state = (
@@ -553,19 +563,7 @@ def make_train(config, run_name, wandb_run_name):
                 rng,
             ) = runner_state
 
-            # collect convention metrics before fictitious rollouts
-            convention_mask = traj_batch_TB_.info["convention_action_taken"]
-            num_convention = convention_mask.sum() + 1e-8  
-
-            # These metrics summarise convention compliance over the trajectory.
-            break_rate = (
-                traj_batch_TB_.info["convention_broken"] * convention_mask
-            ).sum() / num_convention
-            play_rate = (
-                traj_batch_TB_.info["convention_played"] * convention_mask
-            ).sum() / num_convention
-            applies_rate = (traj_batch_TB_.info["convention_applies"]).mean()
-            action_taken_rate = (traj_batch_TB_.info["convention_action_taken"]).mean()
+            jax.experimental.io_callback(log_convention_metrics, None, traj_batch_TB_.info, process_id, jnp.arange(len(config["CONVENTIONS"])))
             env_reward = traj_batch_TB_.info["env_reward"].mean()
             convention_reward = traj_batch_TB_.info["convention_reward"].mean()
 
@@ -660,14 +658,13 @@ def make_train(config, run_name, wandb_run_name):
                     )(traj_batch_B_.env_state.env_state.env_state.cur_player_idx)
                     
                     if config["CONV_BELIEF_INJECTION"]:
-                        # For convention-aware belief marginalisation, we use previous actions.
-                        log_env_state_E_ = traj_batch_B_.env_state
-                        conv_env_state_E_ = log_env_state_E_.env_state
-                        card_knowledge_EPHX = jax.vmap(belief_marginalizer.marginalize, (0,0))(conv_env_state_E_, acting_player_idx_E)
+                        # # For convention-aware belief marginalisation, we use previous actions.
+                        # log_env_state_E_ = traj_batch_B_.env_state
+                        # conv_env_state_E_ = log_env_state_E_.env_state
+                        # card_knowledge_EPHX = jax.vmap(belief_marginalizer.marginalize, (0,0))(conv_env_state_E_, acting_player_idx_E)
+                        raise NotImplementedError("Convention-aware belief marginalisation not implemented yet")
 
-                    else: 
-                        # Without convention-aware marginalisation, use raw card_knowledge.
-                        card_knowledge_EPHX = traj_batch_B_.env_state.env_state.env_state.card_knowledge           
+                    card_knowledge_EPHX = traj_batch_B_.env_state.env_state.env_state.card_knowledge           
                     
                     # Sample new hands / decks from the belief model.
                     fict_env_state_E_, bm_metrics_E_ = sample_hand_from_belief_learned(
@@ -930,6 +927,21 @@ def make_train(config, run_name, wandb_run_name):
                             actor_mask_TM * actor_losses_TM
                         ).sum() / actor_mask_TM.sum()
 
+                        # conv action masking loss
+                        conv_applies_TM = traj_batch_TM_.info["convention_applies"]
+                        conv_not_applies_TM = 1.0 - jnp.asarray(conv_applies_TM).astype(jnp.float32)
+                
+                        conv_action_idxs_TMA = traj_batch_TM_.conv_action_idxs
+
+                        # get probs for all actions
+                        prob_TMA = jax.nn.softmax(action_logits_TMA, axis=-1)
+                        
+                        # Probability of taking the convention action at each step
+                        prob_conv_action_TM = (prob_TMA * conv_action_idxs_TMA).sum(axis=-1)
+
+                        # Loss: minimize prob of convention action when convention does NOT apply
+                        conv_action_masking_loss = (prob_conv_action_TM * conv_not_applies_TM).sum() / (conv_not_applies_TM.sum() + 1e-10)
+
                         # Entropy bonus encourages exploration.
                         entropy = (
                             actor_mask_TM * pi_TMA_.entropy()
@@ -939,6 +951,7 @@ def make_train(config, run_name, wandb_run_name):
                             actor_loss
                             + config["VF_COEF"] * value_loss
                             - config["ENT_COEF"] * entropy
+                            + config["CONV_ACTION_MASKING_COEF"] * conv_action_masking_loss
                         )
 
                         # EXTRA DIAGNOSTICS
@@ -954,6 +967,7 @@ def make_train(config, run_name, wandb_run_name):
                             entropy,
                             clip_frac,
                             ratio,
+                            conv_action_masking_loss,
                         )
 
                     if config["TRAIN_POLICY"]:
@@ -965,7 +979,7 @@ def make_train(config, run_name, wandb_run_name):
                         train_state = train_state.apply_gradients(grads=grads)
                     else:
                         # If not training policy, no-op loss.
-                        total_loss = (0, (0, 0, 0, 0, 0, 0))
+                        total_loss = (0, (0, 0, 0, 0, 0, 0, 0))
 
                     def _bm_loss_fn(bm_params):
                         """
@@ -995,16 +1009,21 @@ def make_train(config, run_name, wandb_run_name):
                             traj_batch_TM_.hand.shape[:2]
                             + (env.hand_size, -1)
                         )
+
+                        weights_TM = jnp.ones_like(traj_batch_TM_.info["convention_applies"])
+                        weights_TM = weights_TM * (1 - traj_batch_TM_.info["convention_applies"]) + traj_batch_TM_.info["convention_applies"] * config["CONV_WEIGHT"]
+                        weights_TM1 = weights_TM[..., jnp.newaxis]
+                        
                         # Cross-entropy losses for count and legal distributions.
                         loss_count = jnp.mean(
                             optax.losses.softmax_cross_entropy(
                                 logits_new_card_count_TMHX, hand_TMHX
-                            )
+                            ) * weights_TM1
                         )
                         loss_legal = jnp.mean(
                             optax.losses.softmax_cross_entropy(
                                 logits_new_card_legal_TMHX, hand_TMHX
-                            )
+                            ) * weights_TM1
                         )
 
                         entropy_count = jnp.mean(
@@ -1111,7 +1130,6 @@ def make_train(config, run_name, wandb_run_name):
             bm_loss_info = jax.tree.map(lambda x: x.mean(), bm_loss_info)
             bm_metrics = jax.tree.map(lambda x: x.mean(), bm_metrics_TE_)
 
-
             metric["loss"] = {
                 "total_loss": loss_info[0],
                 "value_loss": loss_info[1][0],
@@ -1119,6 +1137,7 @@ def make_train(config, run_name, wandb_run_name):
                 "entropy": loss_info[1][2],
                 "clip_frac": loss_info[1][3],
                 "ratio": loss_info[1][4],
+                "conv_action_masking_loss": loss_info[1][5],
                 "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
                 "entropy_learned_BM": bm_metrics["entropy_legal"],
                 "entropy_count_BM": bm_metrics["entropy_count"],
@@ -1127,23 +1146,7 @@ def make_train(config, run_name, wandb_run_name):
                 "loss_count": bm_loss_info[1][1],
             }
 
-            def callback(metric, process_id, update_steps, break_rate, play_rate, applies_rate, env_reward, convention_reward, action_taken_rate):
-                metric["loss"] = {f"{process_id}/{key}": metric["loss"][key] for key in metric["loss"]}
-                dict_to_log = {
-                    f"{process_id}/EP Returns": metric["returned_episode_returns"],
-                    f"UpdateStep": update_steps,
-                    f"{process_id}/Break Rate": break_rate,
-                    f"{process_id}/Correct Play Rate": play_rate,
-                    f"{process_id}/Applies Rate": applies_rate,
-                    f"{process_id}/Env Reward": env_reward,
-                    f"{process_id}/Convention Reward": convention_reward,
-                    f"{process_id}/Convention Action Taken Rate": action_taken_rate,
-                    **metric["loss"],
-                    
-                }
-                wandb.log(dict_to_log)
-
-            jax.experimental.io_callback(callback, None, metric, process_id, update_steps, break_rate, play_rate, applies_rate, env_reward, convention_reward, action_taken_rate)
+            jax.experimental.io_callback(log_global_metrics, None, metric, update_steps, env_reward, convention_reward, process_id)
             rng = update_state[-1]
             update_steps = update_steps + 1
 
@@ -1197,54 +1200,76 @@ def make_train(config, run_name, wandb_run_name):
 
             # COMPUTE SP AND XP SCORES
             if config["XP_LOGGING"] and not config["TRAIN_BELIEF_MODEL"]:
-                before_xp = time.time()
-                rng, _rng = jax.random.split(rng)
-                sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(_rng, actor_critic_params, config)
-                avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
-                min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
 
-                dict_to_log["Avg SP"] = avg_sp_score
-                dict_to_log["Min SP"] = min_sp_score
-                dict_to_log["Max SP"] = max_sp_score
-                dict_to_log["Avg XP"] = avg_xp_score
-                dict_to_log["UpdateStep"] = update_steps
+                def log_eval_policy_metrics(rng, conv_idx, conv_str_repr):
+                    before_xp = time.time()
+                    sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(rng, actor_critic_params, conv_idx, config)
+                    avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
+                    min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
+
+                    now = time.time()
+                    print(f"{conv_str_repr} Time for XP:", now-before_xp)
+
+                    if conv_idx == -1:
+
+                        dict_to_log["Avg SP"] = avg_sp_score
+                        dict_to_log["Min SP"] = min_sp_score
+                        dict_to_log["Max SP"] = max_sp_score
+                        dict_to_log["Avg XP"] = avg_xp_score
+                        dict_to_log["UpdateStep"] = update_steps
+                        
+                        play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"] # "NeitherConv", "OnlyColorConv", "OnlyRankConv", "BothConv"]
+                        sp_play_card_knowledge = list(sp_play_card_knowledge)
+                        # sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
+                        # sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
+                        # sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
+                        for j in range(len(play_card_knowledge_names)):
+                            for process_id in range(config["NUM_GPUS"]):
+                                dict_to_log[f"{process_id}_eval/{play_card_knowledge_names[j]}"] = sp_play_card_knowledge[j][process_id]
+        
+                        for process_id in range(config["NUM_GPUS"]):
+                            fig = generate_action_plots(sp_action_matrices[process_id], process_id)
+                            wandb.log({f"{process_id}_eval/ActionMatrix/SP_{process_id}": fig})
+
+                        fig = plot_xp_matrix(sp_scores, xp_scores)
+                        wandb.log({f"{conv_str_repr}/XP_Matrix": fig})
+
+                    else:
+                        for process_id in range(config["NUM_GPUS"]):
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionApplies"] = sp_convention_metrics[0][process_id]
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionPlayed"] = sp_convention_metrics[1][process_id]
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
+                            dict_to_log[f"{conv_str_repr}/{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
                 
-                play_card_knowledge_names = ["Neither", "OnlyColor", "OnlyRank", "Both"]
-                sp_play_card_knowledge = list(sp_play_card_knowledge)
-                sp_play_card_knowledge[2] += sp_play_card_knowledge[3]
-                sp_play_card_knowledge[1] += sp_play_card_knowledge[2]
-                sp_play_card_knowledge[0] += sp_play_card_knowledge[1]
-                for j in range(len(play_card_knowledge_names)):
-                    for process_id in range(config["NUM_GPUS"]):
-                        dict_to_log[f"{process_id}_eval/{play_card_knowledge_names[j]}"] = sp_play_card_knowledge[j][process_id]
-                for process_id in range(config["NUM_GPUS"]):
-                    dict_to_log[f"{process_id}_eval/FracConventionApplies"] = sp_convention_metrics[0][process_id]
-                    dict_to_log[f"{process_id}_eval/FracConventionPlayed"] = sp_convention_metrics[1][process_id]
-                    dict_to_log[f"{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
-                    dict_to_log[f"{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
-                print("Avg SP:", avg_sp_score)
-                print("Avg XP:", avg_xp_score)
-                print("Max SP:", max_sp_score)
-                print("Min SP:", min_sp_score)
-                now = time.time()
-                print("Time for XP:", now-before_xp)
+                for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
+                    rng, _rng = jax.random.split(rng)
+                    log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
 
-                for process_id in range(config["NUM_GPUS"]):
-                    fig = generate_action_plots(sp_action_matrices[process_id], process_id)
-                    wandb.log({f"ActionMatrix/SP_{process_id}": fig})
+                rng, _rng = jax.random.split(rng)
+                log_eval_policy_metrics(_rng, -1, "All")
 
-                fig = plot_xp_matrix(sp_scores, xp_scores)
-                wandb.log({f"XP_Matrix": fig})
-
+                
             if config["TRAIN_BELIEF_MODEL"]:
-                before_bm_eval = time.time()
-                if config["ACTOR_CRITIC_FOLDER"] is False and config["CONV_PI_INJECTION"] == "None":
-                    config["CONV_PI_INJECTION"] = "IFFI"
-                bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, config)
-                now = time.time()
-                print("Time for BM Evaluation:", now-before_bm_eval)
-                print("BM Accuracy:", bm_acc)
-                print("Conv Played Mean:", conv_played)
+                def log_eval_bm_metrics(rng, conv_idx, conv_str_repr):
+                    before_bm_eval = time.time()
+                    _config = copy.deepcopy(config)
+                    if config["ACTOR_CRITIC_FOLDER"] is False:
+                        _config["CONV_PI_INJECTION"] = "IFFI" # only do this for bm eval rollouts
+                    bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, conv_idx, _config)
+                    now = time.time()
+                    print(f"{conv_str_repr} Time for BM Evaluation:", now-before_bm_eval)
+                    
+                    for process_id in range(config["NUM_GPUS"]):
+                        print(f"{conv_str_repr} Seed {process_id} - BM Accuracy:", bm_acc[process_id])
+                        print(f"{conv_str_repr} Seed {process_id} - Conv Played Mean:", conv_played[process_id])
+                        wandb.log({f"{conv_str_repr}/{process_id}_eval/BM Accuracy": bm_acc[process_id], f"{conv_str_repr}/{process_id}_eval/Conv Played Mean": conv_played[process_id]})
+
+                for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
+                    rng, _rng = jax.random.split(rng)
+                    log_eval_bm_metrics(_rng, conv_idx, conv_str_repr)
+
+                # rng, _rng = jax.random.split(rng)
+                # log_eval_bm_metrics(_rng, -1, "All")
 
             # SAVE CHECKPOINT
             if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
@@ -1303,13 +1328,13 @@ def _get_run_name_and_tags(config):
             # Now build the OBL name with the level included
             run_name += f"OBL{level}_{num_agents}"
             tags += ["OBL", num_agents]
-            belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
-            level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
+            # belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
+            # level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
             run_name += "_L" + level
             tags += ["L" + level]
             if config["CONV_AWARE_BELIEF_MODEL"]:
-                run_name += "_CONV_AWARE_BM_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-                tags += ["CONV_AWARE_BM_" + config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
+                run_name += "_CONV_AWARE_BM" #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
+                tags += ["CONV_AWARE_BM_"] #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
             if config["CRITIC_CENTRALIZED"]:
                 run_name += "_CENTRAL"
                 tags += ["CENTRAL"]
@@ -1332,9 +1357,9 @@ def _get_run_name_and_tags(config):
             tags += ["IPPO"]
 
         if any(float(x) != 0.0 for x in config["R_MIX"]):
-            convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            run_name += "_" + convention_name
-            tags += [convention_name]
+            # convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
+            run_name += "R_MIX" + str(config["R_MIX"])
+            tags += ["R_MIX" + str(config["R_MIX"])]
 
     elif config["TRAIN_BELIEF_MODEL"]:
         run_name += "BM_" + num_agents
@@ -1391,7 +1416,6 @@ def single_run(config):
 def tune(default_config):
     default_config["CHECKPOINTS"] = False
     default_config["TOTAL_TIMESTEPS"] = 1e9
-    default_config["RNN"] = "LSTM"
     run_name, tags = _get_run_name_and_tags(default_config)
     wandb_run_name = run_name + default_config["SUFFIX"]
     print('Default Config:', default_config)
@@ -1402,7 +1426,7 @@ def tune(default_config):
         default_seed = np.random.randint(10000)
 
     def objective():
-        wandb.init(project=default_config["PROJECT"])
+        wandb.init(project="multi-sweeps")
         config = copy.deepcopy(default_config)
         for k, v in dict(wandb.config).items():
             config[k] = v
@@ -1414,24 +1438,28 @@ def tune(default_config):
         out = train_jit(rng)
     
     sweep_config = {
-        "name": f"r_shaping_sweep_lstm",
+        "name": f"conv_action_masking_coef_sweep",
         "method": "grid",
         "metric": {
             "name": "Avg SP",
             "goal": "maximize",
         },
         "parameters": {
-            "CONVENTION": {
+            "CONV_ACTION_MASKING_COEF": {
                 "values": [
-                    ["C", 0, "P", 4],
-                    # ["C", 0, "P", 0],
-                ]
-            },
-            "R_MIX": {
-                "values": [
-                    [0.0, 0.2, 0.0],
-                    [0.0, 0.1, 0.0],
-                    [0.0, 0.05, 0.0],
+                    0.000001,
+                    0.000005,
+                    0.00001,
+                    0.00005,
+                    0.0001,
+                    0.0005,
+                    0.001,
+                    0.005,
+                    0.01,
+                    0.05,
+                    0.1,
+                    0.2,
+                    0.5,
                 ]
             }
         }
@@ -1439,7 +1467,7 @@ def tune(default_config):
 
     wandb.login()
     sweep_id = wandb.sweep(
-        sweep_config, entity=default_config["ENTITY"], project=default_config["PROJECT"]
+        sweep_config, entity="shshnkreddy", project="multi-sweeps"
     )
     wandb.agent(sweep_id, objective)
 
