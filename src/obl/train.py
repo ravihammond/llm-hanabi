@@ -1324,10 +1324,11 @@ def make_train(config, run_name, wandb_run_name):
     return train
 
 # Set run name and tags
-def _get_run_name_and_tags(config):
+def get_run_name_and_tags(config):
     run_name = ""
     tags = []
     num_agents = str(config["ENV_KWARGS"]["num_agents"]) + "P"
+    convention_name = os.path.splitext(config["CONVENTION_FILE"])[0]
 
     if config["TRAIN_POLICY"]:
         if config["OBL"]:
@@ -1335,25 +1336,35 @@ def _get_run_name_and_tags(config):
             if config["BELIEF_MODEL_FOLDER"] is False:
                 level = "1"
                 tags += ["L1", "CountBM"]
-                
+
             else:
                 belief_model_filename = sorted(
-                    [f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")]
+                    [
+                        f
+                        for f in os.listdir(config["BELIEF_MODEL_FOLDER"])
+                        if f.endswith(".safetensors")
+                    ]
                 )[0]
                 # extract the number after 'L' and increment
-                level = str(int(re.search(r"L(\d+)", belief_model_filename).group(1)) + 1)
+                level = str(
+                    int(re.search(r"L(\d+)", belief_model_filename).group(1)) + 1
+                )
                 tags += [f"L{level}"]
 
             # Now build the OBL name with the level included
             run_name += f"OBL{level}_{num_agents}"
-            tags += ["OBL", num_agents]
-            # belief_model_filename = sorted([f for f in os.listdir(config["BELIEF_MODEL_FOLDER"]) if f.endswith(".safetensors")])[0]
-            # level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
-            run_name += "_L" + level
-            tags += ["L" + level]
-            if config["CONV_AWARE_BELIEF_MODEL"]:
-                run_name += "_CONV_AWARE_BM" #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-                tags += ["CONV_AWARE_BM_"] #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
+            tags += [f"OBL{level}"]
+            belief_model_filename = sorted(
+                [
+                    f
+                    for f in os.listdir(config["BELIEF_MODEL_FOLDER"])
+                    if f.endswith(".safetensors")
+                ]
+            )[0]
+            level = str(int(re.search(r"L\d+", belief_model_filename).group()[1]) + 1)
+            if config["CONV_AWARE_BELIEF_MODEL"] and convention_name:
+                run_name += f"_CONV_AWARE_BM_{convention_name}"
+                tags += [f"CONV_AWARE_BM_{convention_name}"]
             if config["CRITIC_CENTRALIZED"]:
                 run_name += "_CENTRAL"
                 tags += ["CENTRAL"]
@@ -1376,61 +1387,60 @@ def _get_run_name_and_tags(config):
             tags += ["IPPO"]
 
         if any(float(x) != 0.0 for x in config["R_MIX"]):
-            # convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            run_name += "R_MIX" + str(config["R_MIX"])
-            tags += ["R_MIX" + str(config["R_MIX"])]
+            if convention_name: # Only append if a convention name was found
+                run_name += "_" + convention_name
+                tags += [convention_name]
 
     elif config["TRAIN_BELIEF_MODEL"]:
-        run_name += "BM_" + num_agents
-        tags += ["BM", num_agents]
         if config["ACTOR_CRITIC_FOLDER"] is False:
-            run_name += "_L0"
-            tags += ["L0"]
+            level = 0
         else:
             actor_critic_filename = sorted(
-                [f for f in os.listdir(config["ACTOR_CRITIC_FOLDER"]) if f.endswith(".safetensors")]
+                [
+                    f
+                    for f in os.listdir(config["ACTOR_CRITIC_FOLDER"])
+                    if f.endswith(".safetensors")
+                ]
             )[0]
             level = str(int(re.search(r"L(\d+)", actor_critic_filename).group(1)))
-            run_name += "_L" + level
-            tags += ["L" + level]
+        run_name += f"BM{level}_" + num_agents
+        tags += [f"BM{level}", num_agents]
 
-        if config["CONV_PI_INJECTION"] == "IF":
-            run_name += "_IF_PI_INJECTION"
-            tags += ["IF_PI_INJECTION"]
-        elif config["CONV_PI_INJECTION"] == "FI":
-            run_name += "_FI_PI_INJECTION"
-            tags += ["FI_PI_INJECTION"]
-        elif config["CONV_PI_INJECTION"] == "IFFI":
-            run_name += "_IFFI_PI_INJECTION"
-            tags += ["IFFI_PI_INJECTION"]
+        if convention_name:
+            run_name += "_" + convention_name
+            tags += [convention_name]
 
     return run_name, tags
 
 
 def single_run(config):
-
     if config["SEED"] != False:
-        seed = config["SEED"]        
+        seed = config["SEED"]
     else:
         seed = np.random.randint(10000)
     rng = jax.random.PRNGKey(seed)
-    
-    run_name, tags = _get_run_name_and_tags(config)
-    wandb_run_name = run_name + config["SUFFIX"]
+
+    run_name, tags = get_run_name_and_tags(config)
+    default_wandb_run_name = run_name + config["SUFFIX"]
+    if config.get("RUN_NAME_OVERRIDE"):
+        wandb_run_name = config["RUN_NAME_OVERRIDE"]
+    else:
+        wandb_run_name = default_wandb_run_name
 
     run = wandb.init(
-        # project=config["PROJECT"],
-        # entity=config["ENTITY"],
         name=wandb_run_name,
         tags=tags,
         config=config,
         mode=config["WANDB_MODE"],
     )
+    wandb.define_metric("update_steps")                # axis variable
+    # wandb.define_metric("*", step_metric="update_steps")
     wandb.run.log_code(".")
     with jax.disable_jit(False):
         train_jit = make_train(config, run_name, wandb_run_name)
         out = train_jit(rng)
         run.finish()
+
 
 def tune(default_config):
     default_config["CHECKPOINTS"] = False
