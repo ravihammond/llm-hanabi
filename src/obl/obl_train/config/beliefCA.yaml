@@ -7,17 +7,17 @@ defaults:
 "CONV_AWARE_OBS": False
 
 # Network Hyperparameters
-"BM_TOTAL_TIMESTEPS": 1e8
+"BM_TOTAL_TIMESTEPS": 5e8
 # Logging Params
 "WANDB_MODE": "online"
 "LOG_INTERVAL": 500
-"CHECKPOINTS": False
+"CHECKPOINTS": True
 
 # Convention Parameters
 # "INCLUDE_DISCARD": False
 "CONV_WEIGHT": 1.0
 "VERIFIER_TYPE": "h-group"
-"CONVENTIONS": [["chop"]]
+"CONVENTIONS": [["play"]]
 # "CONVENTIONS": [
 #   ["C", 0, "P", 4], 
 #   ["C", 1, "P", 4],
