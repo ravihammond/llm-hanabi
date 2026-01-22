@@ -26,6 +26,7 @@ from omegaconf import OmegaConf
 from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
 from jaxmarl.wrappers.baselines import LogWrapper
+import json
 
 def batchify(x_E_: dict, agent_list, num_actors):
     x_PE_ = jnp.stack([x_E_[a] for a in agent_list])
@@ -655,3 +656,10 @@ def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id
         **metric["loss"],
     }
     wandb.log(dict_to_log)
+
+
+def load_json_list(path):
+    if path == "None":
+        return []
+    file = open(path)
+    return json.load(file)

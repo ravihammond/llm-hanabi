@@ -1,4 +1,5 @@
 import sys
+import json
 import argparse
 import jax
 import jax.numpy as jnp
@@ -19,7 +20,18 @@ import os
 import re
 import time
 from networks import LSTMEncoder, LSTMDecoder, BeliefModel, ActorCritic, sample_hand_from_belief_learned
-from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models, log_convention_metrics, log_global_metrics
+from utils import (
+    batchify,
+    unbatchify,
+    save_model_checkpoint,
+    get_cross_play_scores,
+    plot_xp_matrix,
+    generate_action_plots,
+    evaluate_belief_models,
+    log_convention_metrics,
+    log_global_metrics,
+    load_json_list,
+)
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
@@ -122,6 +134,12 @@ def make_train(config, run_name, wandb_run_name):
     that performs the full training loop (including OBL fictitious rollouts,
     PPO updates, cross-play evaluation and checkpointing).
     """
+    if config["CONVENTION_FILE"]:
+        config["CONVENTIONS"] = load_json_list(os.path.join(
+            "unit_conventions",
+            config["CONVENTION_FILE"]
+        ))
+
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, convention_strs = get_verifier(config)
@@ -172,6 +190,7 @@ def make_train(config, run_name, wandb_run_name):
     config["NUM_UPDATES_PER_INNER_LOOP"] = config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
     # Number of available devices (usually GPUs).
     config["NUM_GPUS"] = jax.device_count()
+
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:
@@ -1504,3 +1523,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

@@ -21,13 +21,14 @@ defaults:
 
 # Convention
 "CONV_AWARE_OBS": False
-"CONVENTIONS": [
-  ["C", 0, "P", 4], 
-  # ["C", 1, "P", 4],
-  # ["C", 2, "P", 4],
-  # ["C", 3, "P", 4],
-  # ["C", 4, "P", 4],
-]
+"CONVENTION_FILE": CRP4.json
+# "CONVENTIONS": [
+#   ["C", 0, "P", 4], 
+#   ["C", 1, "P", 4],
+#   ["C", 2, "P", 4],
+#   ["C", 3, "P", 4],
+#   ["C", 4, "P", 4],
+# ]
 # "CONVENTIONS": [
 #   # ["C", 0, "P", 3], ["C", 0, "P", 4],
 #   # ["C", 1, "P", 3], ["C", 1, "P", 4],

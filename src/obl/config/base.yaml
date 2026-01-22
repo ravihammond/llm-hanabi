@@ -64,6 +64,6 @@
 
 # Convention Parameters
 "R_MIX": [0.0, 0.0, 0.0]
-"CONVENTIONS": [["C", 0, "P", 4]]
+"CONVENTION_FILE": CRP4.json
 "CONV_AWARE_OBS": False
 "INCLUDE_DISCARD": False

@@ -9,4 +9,4 @@ defaults:
 "CONV_PI_INJECTION": "None"
 
 # Convention parameters
-"CONVENTIONS": [["C", 0, "P", 4]]
+"CONVENTION_FILE": CRP4.json

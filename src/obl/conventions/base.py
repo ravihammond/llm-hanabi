@@ -169,7 +169,7 @@ class BaseConventionVerifier(ABC):
         # size=1 ensures static shape.
         return jnp.nonzero(state.cur_player_idx, size=1)[0][0]
 
-    def convention_action_taken(
+    def _convention_action_taken(
         self,
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         actions: jnp.ndarray,
@@ -218,7 +218,7 @@ class BaseConventionVerifier(ABC):
               Optional dict for any additional metrics (usually left empty).
         """
         convention_applies = self.check_convention_applies(state, **kwargs)
-        convention_action_taken = self.convention_action_taken(state, actions, **kwargs)
+        convention_action_taken = self._convention_action_taken(state, actions, **kwargs)
 
         convention_played = jnp.logical_and(convention_applies, convention_action_taken)
 
@@ -340,75 +340,6 @@ class BaseConventionVerifier(ABC):
         return jax.lax.cond(conv_applies, lambda: conv_mask_A, lambda: zeros_A)
 
 
-# N_ACTIONS = 21
-#
-# class BaseConventionVerifier(ABC):
-#
-#     @abstractmethod
-#     def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
-#         raise NotImplementedError
-#
-#     @abstractmethod
-#     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-#         raise NotImplementedError
-#
-#     # @abstractmethod
-#     # def check_own_hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
-#     #     raise NotImplementedError
-#
-#     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
-#         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-#         conv_action_mask = self.get_conv_action_idxs(state, **kwargs)
-#         return conv_action_mask[actions[cur_player_idx]]
-#
-#     def verify(
-#         self,
-#         state: jaxmarl.environments.hanabi.hanabi_game.State,
-#         actions: jnp.ndarray,
-#         **kwargs
-#     ) -> Tuple[bool, bool, bool, bool]:
-#         # check if convention applies
-#         convention_applies = self.check_convention_applies(state, **kwargs)
-#
-#         # check if convention action is taken
-#         convention_action_taken = self.convention_action_taken(state, actions, **kwargs)
-#
-#         # calculate convention stats
-#         convention_broken = jnp.logical_and(jnp.logical_not(convention_applies), convention_action_taken)
-#         convention_played = jnp.logical_and(convention_applies, convention_action_taken)
-#
-#         return convention_applies, convention_played, convention_broken, convention_action_taken, {}
-#
-#     def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
-#         def _unset_conv_action(avail_actions):
-#             conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
-#             new_avail_actions = {}
-#             for agent in agents:
-#                 new_avail_actions[agent] = jnp.logical_and(avail_actions[agent], jnp.logical_not(conv_action_idxs)).astype(jnp.float32)
-#             return new_avail_actions
-#         def _set_hint_action_only_if_conv_applies(avail_actions):
-#             conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
-#             new_avail_actions = {}
-#             for agent in agents:
-#                 new_avail_actions[agent] = jnp.zeros_like(avail_actions[agent], dtype=jnp.float32) # set all actions to False
-#                 new_avail_actions[agent] = jnp.logical_or(new_avail_actions[agent], conv_action_idxs).astype(jnp.float32)
-#             return new_avail_actions
-#
-#         convention_applies = self.check_convention_applies(state, **kwargs)
-#         if "IF" in mask_type:
-#             avail_actions = jax.lax.cond(convention_applies, lambda: avail_actions, lambda: _unset_conv_action(avail_actions))
-#         if "FI" in mask_type:
-#             avail_actions = jax.lax.cond(convention_applies, lambda: _set_hint_action_only_if_conv_applies(avail_actions), lambda: avail_actions)
-#
-#         return avail_actions
-#
-#     def get_conv_action_idxs_for_loss(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-#         actions_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-#         convention_applies = self.check_convention_applies(state, **kwargs)
-#         conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
-#         actions_idxs = jax.lax.cond(convention_applies, lambda: conv_action_idxs, lambda: actions_idxs)
-#         return actions_idxs
-
 class UnionConventionVerifier:
     def __init__(self, verifiers: List[BaseConventionVerifier]):
         self.verifiers = tuple(verifiers)
@@ -473,11 +404,11 @@ class UnionConventionVerifier:
         return convention_action_taken_all
 
     def get_available_actions(self, agents, state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: jnp.ndarray, mask_type: str, **kwargs) -> jnp.ndarray:
-        
+
         if "IF" in mask_type:
             for verifier in self.verifiers:
                 avail_actions = verifier.get_available_actions(agents, state, avail_actions, mask_type="IF", **kwargs)
-        
+
         if "FI" in mask_type:
             # Preserve the incoming legal mask (possibly already IF-masked)
             base_avail = avail_actions
@@ -509,34 +440,10 @@ class UnionConventionVerifier:
                 )
                 out[agent] = out_bool.astype(jnp.float32)
 
-        
-
-            # agent0 = agents[0]
-            # jax.debug.print(
-            #     "FI any_applies={} union_count={} union_idxs={} out={}",
-            #     any_applies,
-            #     union_mask[agent0].sum(),
-            #     jnp.nonzero(union_mask[agent0], size=N_ACTIONS, fill_value=-1)[0],
-            #     out[agent0],
-            # )
-
             avail_actions = out
 
-        
-        return avail_actions # NOTE: if avail_actions is empty set, what to do??
 
-    # def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> jnp.ndarray:
-    #     hand_sampled_correctly_all = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
-    #     for i, verifier in enumerate(self.verifiers):
-    #         hand_sampled_correctly_i = verifier.hand_sampled_correctly(state, actions, **kwargs)
-    #         hand_sampled_correctly_all = hand_sampled_correctly_all.at[i].set(hand_sampled_correctly_i)
-    #     return hand_sampled_correctly_all
-    # def check_own_hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-    #     check_own_hand_sampled_correctly_all = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
-    #     for i, verifier in enumerate(self.verifiers):
-    #         check_own_hand_sampled_correctly_i = verifier.check_own_hand_sampled_correctly(state, **kwargs)
-    #         check_own_hand_sampled_correctly_all = check_own_hand_sampled_correctly_all.at[i].set(check_own_hand_sampled_correctly_i)
-    #     return check_own_hand_sampled_correctly_all
+        return avail_actions # NOTE: if avail_actions is empty set, what to do??
 
 @struct.dataclass
 class BaseConventionEnvState:
