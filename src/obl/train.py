@@ -1504,22 +1504,29 @@ def parse_args() -> argparse.Namespace:
 
 def main():
     args = parse_args()
-    config_name = args.experiment
+    raw_path = args.experiment
+
+    # We assume everything is of the form "config/<name>.yaml"
+    # Strip the fixed prefix and suffix to get the Hydra config name.
+    if not raw_path.startswith("config/") or not raw_path.endswith(".yaml"):
+        raise ValueError(
+            f"Expected experiment argument like 'config/name.yaml', got: {raw_path}"
+        )
+
+    config_name = raw_path[len("config/") : -len(".yaml")]
 
     # Tell Hydra where configs live and compose the chosen one
-    # This will create a Hydra output directory automatically
     with initialize(version_base=None, config_path="config"):
         cfg = compose(config_name=config_name)
-        
+
         print(OmegaConf.to_yaml(cfg))
-        
+
         cfg_dict = OmegaConf.to_container(cfg, resolve=True)
-        
+
         if cfg_dict.get("HYP_TUNE", False):
             tune(cfg_dict)
         else:
             single_run(cfg_dict)
-
 
 if __name__ == "__main__":
     main()
