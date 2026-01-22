@@ -37,12 +37,15 @@ LOCK_SESSION="${SESSION_BASE}-lock"
 
 # --- Ignore list from .gitignore ---------------------------------------------
 IGNORES_FILE="$LOCAL_ROOT/.gitignore"
-IGNORES=$(
-  grep -v '^\s*#' "$IGNORES_FILE" |
-    sed '/^\s*$/d' |
-    grep -v '^COMMIT_HASH$' |
-    paste -sd, -
-)
+IGNORES=""
+if [[ -f "$IGNORES_FILE" ]]; then
+  IGNORES=$(
+    grep -v '^\s*#' "$IGNORES_FILE" |
+      sed '/^\s*$/d' |
+      grep -v '^COMMIT_HASH$' |
+      paste -sd, -
+  )
+fi
 
 # --- Helpers -----------------------------------------------------------------
 terminate_session() {
@@ -51,11 +54,40 @@ terminate_session() {
 }
 
 remote_rm_path() {
-  # Safely rm a path *on the remote* under $REMOTE_ROOT
-  # We expand '~' on the remote by using \$HOME.
-  local rel_under_home="${REMOTE_ROOT#~/}"
-  local target_rel="$1" # path relative to repo root
-  ssh -n "$REMOTE_ALIAS" bash -lc "rm -rf \"\$HOME/${rel_under_home%/}/$target_rel\""
+  local target_rel="${1:-}"
+
+  # Basic safety checks
+  if [[ -z "$target_rel" ]]; then
+    echo "Error: remote_rm_path called with empty path" >&2
+    return 2
+  fi
+  if [[ "$target_rel" == /* ]]; then
+    echo "Error: refusing to delete absolute path: $target_rel" >&2
+    return 2
+  fi
+  if [[ "$target_rel" == ".." || "$target_rel" == "../"* || "$target_rel" == *"/../"* || "$target_rel" == *"/.." ]]; then
+    echo "Error: refusing to delete path containing '..': $target_rel" >&2
+    return 2
+  fi
+  if [[ "$target_rel" == "." || "$target_rel" == "./"* ]]; then
+    echo "Error: refusing to delete '.'-relative path: $target_rel" >&2
+    return 2
+  fi
+
+  # Send REMOTE_ROOT + target to remote bash; do '~/' expansion on the remote.
+  ssh -T "$REMOTE_ALIAS" /usr/bin/env bash -s -- "$REMOTE_ROOT" "$target_rel" <<'REMOTE_BASH'
+set -euo pipefail
+remote_root="$1"
+target_rel="$2"
+
+# Expand "~/" into "$HOME/..." on the remote side
+if [[ "$remote_root" == "~/"* ]]; then
+  remote_root="$HOME/${remote_root:2}"
+fi
+
+echo "Deleting: $remote_root/$target_rel" >&2
+rm -rf -- "$remote_root/$target_rel"
+REMOTE_BASH
 }
 
 # --- Session A – code (one-way, poetry.lock ignored) -------------------------
@@ -65,7 +97,7 @@ mutagen sync create \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,poetry.lock,!/.env,!/.aws" \
+  --ignore="${IGNORES}${IGNORES:+,}poetry.lock,!/.env,!/.aws" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \
@@ -93,7 +125,7 @@ conflicts=$(
     sort -u
 )
 
-if [ -n "${conflicts}" ]; then
+if [[ -n "${conflicts}" ]]; then
   echo "Conflicts detected:"
   echo "$conflicts"
   read -r -p "Delete these remote paths to resolve conflicts on '$REMOTE_ALIAS'? (y/N): " confirm
@@ -111,3 +143,5 @@ if [ -n "${conflicts}" ]; then
 
   mutagen sync flush "$CODE_SESSION"
 fi
+
+echo "Mutagen sync ready: $CODE_SESSION + $LOCK_SESSION"
