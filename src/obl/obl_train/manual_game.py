@@ -14,7 +14,7 @@ from conventions.utils import get_verifier
 
 env = make("hanabi")
 # conventions = [("C", 0, "P", 4), ("C", 1, "P", 4)] #, ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
-conventions = [("chop")]
+conventions = [("play")]
 verifier, _ = get_verifier({"VERIFIER_TYPE": "h-group", "CONVENTIONS": conventions})
 env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
 
@@ -129,6 +129,25 @@ def play_game(args):
             env.render(env_state.env_state)
 
             curr_player = np.where(env_state.env_state.cur_player_idx == 1)[0][0]
+
+            # Debug: valid actions for the acting player at decision time (same `legal_moves` passed into act()).
+            legal_moves_BA = batchify(legal_moves)
+            print(
+                "valid actions (legal, acting player):",
+                [(a, env.action_encoding[a]) for a in np.where(legal_moves_BA[curr_player] == 1)[0]],
+            )
+
+            # Debug: valid actions after applying IF masking (acting player).
+            avail_actions_pre = env.get_legal_moves(env_state.env_state)
+            avail_actions_pre_if = verifier.get_available_actions(
+                env.agents, env_state.env_state, avail_actions_pre, mask_type="IF"
+            )
+            avail_actions_pre_if_BA = batchify(avail_actions_pre_if)
+            print(
+                "valid actions (IF, acting player):",
+                [(a, env.action_encoding[a]) for a in np.where(avail_actions_pre_if_BA[curr_player] == 1)[0]],
+            )
+
             actions_all = [
                 agents[i].act(obs, legal_moves, curr_player)
                 for i in range(len(env.agents))
@@ -141,15 +160,17 @@ def play_game(args):
                 agent: jnp.array(actions[i]) for i, agent in enumerate(env.agents)
             }
 
+            # (Debug moved above, before action selection, to match the acting player's decision-time mask.)
+
             rng, env_state, obs, reward, dones, legal_moves, infos = _step_env(
                 rng, env_state, actions
             )
             
-
             print('Convention applies: ', infos['convention_applies'])
             print('Convention played: ', infos['convention_played'])
             print('Convention broken: ', infos['convention_broken'])
             print('All info: ', infos['all_info'])
+            
 
             done = dones["__all__"]
             cum_rew += reward["__all__"]
