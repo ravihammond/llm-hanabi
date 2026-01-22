@@ -459,7 +459,9 @@ class BMEvalTransition:
     info: jnp.ndarray
 
 def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    env_kwargs = dict(config["ENV_KWARGS"])
+    env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
+    env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
     verifier, _ = get_verifier(config)
     env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
     env = LogWrapper(env)

@@ -1,0 +1,19 @@
+defaults:
+  - belief
+  - _self_
+
+CONV_PI_INJECTION: IF # [None, IF, FI, IFAOIF]
+ACTOR_CRITIC_FOLDER: False
+
+# Network Hyperparameters
+BM_TOTAL_TIMESTEPS: 2e8
+# Logging Params
+WANDB_MODE: online
+# WANDB_MODE: disabled
+LOG_INTERVAL: 10
+CHECKPOINTS: False
+
+# Convention Parameters
+CONV_WEIGHT: 1.0
+VERIFIER_TYPE: unit
+CONVENTION_FILE: CRP4_CYP3.json

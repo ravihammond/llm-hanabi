@@ -7,7 +7,7 @@ from omegaconf import DictConfig
 
 def get_convention_str(type, convention) -> str:
     if type == "unit":
-        return f"{convention[0]}{convention[1]}{convention[2]}{convention[3]})"
+        return f"{convention[0]}{convention[1]}{convention[2]}{convention[3]}"
     else:
         raise ValueError(f"Invalid convention type: {type}")
 

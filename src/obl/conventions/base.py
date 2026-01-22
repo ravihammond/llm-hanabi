@@ -399,12 +399,11 @@ class UnionConventionVerifier:
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> jnp.ndarray:
         convention_action_taken_all = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
         for i, verifier in enumerate(self.verifiers):
-            convention_action_taken_i = verifier.convention_action_taken(state, actions, **kwargs)
+            convention_action_taken_i = verifier._convention_action_taken(state, actions, **kwargs)
             convention_action_taken_all = convention_action_taken_all.at[i].set(convention_action_taken_i)
         return convention_action_taken_all
 
     def get_available_actions(self, agents, state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: jnp.ndarray, mask_type: str, **kwargs) -> jnp.ndarray:
-
         if "IF" in mask_type:
             for verifier in self.verifiers:
                 avail_actions = verifier.get_available_actions(agents, state, avail_actions, mask_type="IF", **kwargs)

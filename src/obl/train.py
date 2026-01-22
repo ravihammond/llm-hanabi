@@ -114,9 +114,6 @@ def make_train(config, run_name, wandb_run_name):
     that performs the full training loop (including OBL fictitious rollouts,
     PPO updates, cross-play evaluation and checkpointing).
     """
-
-    # Create base Hanabi environment and apply convention-based reward wrapper.
-
     verifier, convention_strs = get_verifier(config)
     config["CONVENTIONS_STR"] = convention_strs
 
