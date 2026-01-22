@@ -2,6 +2,7 @@ from typing import Union
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
+from conventions.llmC0P4 import RedPromisesPlayableSlot4Verifier
 from omegaconf import DictConfig
 
 def get_convention_str(type, convention) -> str:
@@ -22,6 +23,17 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
             verifier = UnitConventionVerifier(convention)
             verifiers.append(verifier)
             convention_strs.append(get_convention_str(verifier_type, convention))
+        return UnionConventionVerifier(verifiers), convention_strs
+    elif verifier_type == "llm-C0P4-1":
+        conventions = config.get("CONVENTIONS", [])
+        assert isinstance(conventions, list), "conventions must be a list"
+        assert len(conventions) > 0, "conventions must be a non-empty list"
+        verifiers = []
+        convention_strs = []
+        for convention in conventions:
+            verifier = RedPromisesPlayableSlot4Verifier()
+            verifiers.append(verifier)
+            convention_strs.append("llm-C0P4-1")
         return UnionConventionVerifier(verifiers), convention_strs
     elif "h-group" in verifier_type:
         conventions = config.get("CONVENTIONS", [])

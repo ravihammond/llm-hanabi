@@ -37,7 +37,7 @@ ID := $(shell id -u)
 
 WANDB_FLAGS = -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
 USE_CUDA = $(if $(GPUS),true,false)
-WORKDIR = /home/$(USER)/src/obl/obl_train/
+WORKDIR = /home/$(USER)/src/obl/
 
 BASE_FLAGS = -v ${PWD}:/home/$(USER)  --shm-size 20G
 IT_RUN_FLAGS = $(GPUS) -it --rm $(BASE_FLAGS)

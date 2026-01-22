@@ -36,4 +36,4 @@ if __name__ == "__main__":
     import os
     os.environ["AWS_CONFIG_FILE"] = "../../.aws/configs"
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "../../.aws/credentials"
-    download_s3_dir("llm-hanabi-s3", "models", "../obl/obl_train/models")
+    download_s3_dir("llm-hanabi-s3", "models", "../obl/models")
