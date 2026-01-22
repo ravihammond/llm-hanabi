@@ -38,26 +38,6 @@ from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
 import copy
 from functools import partial
-# ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
-# T = NUM_STEPS
-# K = k
-# E = NUM_ENVS
-# P = NUM_PLAYERS
-# B = BATCH_SIZE = NUM_ACTORS = E * P
-# O = OBSERVATION_SPACE_SIZE
-# A = ACTION_SPACE_SIZE
-# H = HAND_SIZE
-# C = NUM_COLORS
-# R = NUM_RANKS
-# X = C * R
-# Y = H * C * R
-# Z = (P - 1) * H * C * R
-# D = DECK_SIZE
-# M = MINIBATCH_SIZE
-# W = LAYER_WIDTH
-# L = NUM_RNN_LAYERS
-# Q = T*E
-# J = NUM_VERIFIERS
 
 class Transition(NamedTuple):
     """
@@ -134,63 +114,13 @@ def make_train(config, run_name, wandb_run_name):
     that performs the full training loop (including OBL fictitious rollouts,
     PPO updates, cross-play evaluation and checkpointing).
     """
-    if config["CONVENTION_FILE"]:
-        config["CONVENTIONS"] = load_json_list(os.path.join(
-            "unit_conventions",
-            config["CONVENTION_FILE"]
-        ))
 
     # Create base Hanabi environment and apply convention-based reward wrapper.
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+
     verifier, convention_strs = get_verifier(config)
     config["CONVENTIONS_STR"] = convention_strs
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=config["R_MIX"])
-    # Wrap environment with a logging wrapper that records episode-level stats.
-    env = LogWrapper(env)
-    # Helper for belief marginalisation used in OBL fictitious rollouts.
-    # belief_marginalizer = UnitConventionBeliefMarginalizer
-    # verifier = UnitConventionVerifier
-    
-    # If we are training only the belief model, override a bunch of config flags.
-    if config["TRAIN_BELIEF_MODEL"]:
-        assert config["TRAIN_POLICY"] is False
-        config["OBL"] = True
-        config["ACTING_PLAYER_ONLY"] = False
-        config["BELIEF_MODEL_FOLDER"] = False 
-        config["NUM_STEPS"] = config["BM_NUM_STEPS"]
-        config["TOTAL_TIMESTEPS"] = config["BM_TOTAL_TIMESTEPS"]
 
-    # Configure OBL-specific behaviour.
-    if config["OBL"]:
-        # Public RNN is used so the recurrent state sees only public info.
-        config["PUBLIC_RNN"] = True
-        if config["ACTING_PLAYER_ONLY"]:
-            # For OBL_APO, discounting and GAE need to be 1.0.
-            assert config["k"] % env.num_agents == 0
-            config["GAMMA"] = 1
-            config["GAE_LAMBDA"] = 1
-    else:
-        # Without OBL, we always compute values for both acting and non-acting players.
-        config["ACTING_PLAYER_ONLY"] = False # Necessary since GAE always uses values from the perspective of both acting and non-acting player
-
-    # If we use a public RNN, we also add FF streams with private info.
-    if config["PUBLIC_RNN"]:
-        config["ACTOR_FF_STREAM"] = True
-        config["CRITIC_FF_STREAM"] = True
-
-    # Derived configuration quantities.
-    # NUM_ACTORS is number of per-player environments (one per player per env).
-    config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
-    # NUM_UPDATES is total PPO-like update steps.
-    config["NUM_UPDATES"] = int(config["TOTAL_TIMESTEPS"]) // config["NUM_STEPS"] // config["NUM_ENVS"]
-    # Per-update minibatch size.
-    config["MINIBATCH_SIZE"] = config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
-    # Split updates into outer loops for logging / XP evaluation.
-    config["NUM_OUTER_UPDATES"] = config["NUM_UPDATES"] // config["LOG_INTERVAL"]
-    config["NUM_UPDATES_PER_INNER_LOOP"] = config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
-    # Number of available devices (usually GPUs).
-    config["NUM_GPUS"] = jax.device_count()
-
+    env = make_hanabi_env(config, verifier)
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:
@@ -1287,9 +1217,6 @@ def make_train(config, run_name, wandb_run_name):
                     rng, _rng = jax.random.split(rng)
                     log_eval_bm_metrics(_rng, conv_idx, conv_str_repr)
 
-                # rng, _rng = jax.random.split(rng)
-                # log_eval_bm_metrics(_rng, -1, "All")
-
             # SAVE CHECKPOINT
             if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
                 pass
@@ -1322,6 +1249,16 @@ def make_train(config, run_name, wandb_run_name):
         return {"update_states": update_states}
     
     return train
+
+
+def make_hanabi_env(config, verifier):
+    env_kwargs = dict(config["ENV_KWARGS"])
+    env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
+    env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
+    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=config["R_MIX"])
+    env = LogWrapper(env)
+    return env
+
 
 # Set run name and tags
 def get_run_name_and_tags(config):
@@ -1363,25 +1300,20 @@ def get_run_name_and_tags(config):
             )[0]
             level = str(int(re.search(r"L\d+", belief_model_filename).group()[1]) + 1)
             if config["CONV_AWARE_BELIEF_MODEL"] and convention_name:
-                run_name += f"_CONV_AWARE_BM_{convention_name}"
-                tags += [f"CONV_AWARE_BM_{convention_name}"]
+                run_name += f"_BM_{convention_name}"
+                tags += [f"BM_{convention_name}"]
             if config["CRITIC_CENTRALIZED"]:
-                run_name += "_CENTRAL"
                 tags += ["CENTRAL"]
             else:
-                run_name += "_LOCAL"
                 tags += ["LOCAL"]
             if config["CONV_BELIEF_INJECTION"]:
-                run_name += "_BELIEF_INJECTION"
                 tags += ["_BELIEF_INJECTION"]
 
         elif config["CRITIC_CENTRALIZED"]:
-            run_name += "MAPPO"
             tags += ["MAPPO"]
             run_name += "_" + num_agents
             tags += [num_agents]
         else:
-            run_name += "IPPO"
             run_name += "_" + num_agents
             tags += [num_agents]
             tags += ["IPPO"]
@@ -1411,6 +1343,65 @@ def get_run_name_and_tags(config):
             tags += [convention_name]
 
     return run_name, tags
+
+
+def update_config(config):
+    num_agents = config["ENV_KWARGS"]["num_agents"]
+    # If we are training only the belief model, override a bunch of config flags.
+    if config["TRAIN_BELIEF_MODEL"]:
+        assert config["TRAIN_POLICY"] is False
+        config["OBL"] = True
+        config["ACTING_PLAYER_ONLY"] = False
+        config["BELIEF_MODEL_FOLDER"] = False
+        config["NUM_STEPS"] = config["BM_NUM_STEPS"]
+        config["TOTAL_TIMESTEPS"] = config["BM_TOTAL_TIMESTEPS"]
+
+    # Configure OBL-specific behaviour.
+    if config["OBL"]:
+        # Public RNN is used so the recurrent state sees only public info.
+        config["PUBLIC_RNN"] = True
+        if config["ACTING_PLAYER_ONLY"]:
+            # For OBL_APO, discounting and GAE need to be 1.0.
+            assert config["k"] % num_agents == 0
+            config["GAMMA"] = 1
+            config["GAE_LAMBDA"] = 1
+    else:
+        # Without OBL, we always compute values for both acting and non-acting players.
+        config["ACTING_PLAYER_ONLY"] = (
+            False  # Necessary since GAE always uses values from the perspective of both acting and non-acting player
+        )
+
+    # If we use a public RNN, we also add FF streams with private info.
+    if config["PUBLIC_RNN"]:
+        config["ACTOR_FF_STREAM"] = True
+        config["CRITIC_FF_STREAM"] = True
+
+    # Derived configuration quantities.
+    # NUM_ACTORS is number of per-player environments (one per player per env).
+    config["NUM_ACTORS"] = num_agents * config["NUM_ENVS"]
+    # NUM_UPDATES is total PPO-like update steps.
+    config["NUM_UPDATES"] = (
+        int(config["TOTAL_TIMESTEPS"]) // config["NUM_STEPS"] // config["NUM_ENVS"]
+    )
+    # Per-update minibatch size.
+    config["MINIBATCH_SIZE"] = (
+        config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
+    )
+    # Split updates into outer loops for logging / XP evaluation.
+    config["NUM_OUTER_UPDATES"] = config["NUM_UPDATES"] // config["LOG_INTERVAL"]
+    config["NUM_UPDATES_PER_INNER_LOOP"] = (
+        config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
+    )
+    # Number of available devices (usually GPUs).
+    config["NUM_GPUS"] = jax.device_count()
+
+    if config["CONVENTION_FILE"]:
+        config["CONVENTIONS"] = load_json_list(os.path.join(
+            "unit_conventions",
+            config["CONVENTION_FILE"]
+        ))
+
+    config["NUM_CONVENTIONS"] = len(config["CONVENTIONS"])
 
 
 def single_run(config):
@@ -1445,7 +1436,7 @@ def single_run(config):
 def tune(default_config):
     default_config["CHECKPOINTS"] = False
     default_config["TOTAL_TIMESTEPS"] = 1e9
-    run_name, tags = _get_run_name_and_tags(default_config)
+    run_name, tags = get_run_name_and_tags(default_config)
     wandb_run_name = run_name + default_config["SUFFIX"]
     print('Default Config:', default_config)
 
@@ -1516,8 +1507,6 @@ def main():
     args = parse_args()
     raw_path = args.experiment
 
-    # We assume everything is of the form "config/<name>.yaml"
-    # Strip the fixed prefix and suffix to get the Hydra config name.
     if not raw_path.startswith("config/") or not raw_path.endswith(".yaml"):
         raise ValueError(
             f"Expected experiment argument like 'config/name.yaml', got: {raw_path}"
@@ -1529,14 +1518,15 @@ def main():
     with initialize(version_base=None, config_path="config"):
         cfg = compose(config_name=config_name)
 
-        print(OmegaConf.to_yaml(cfg))
+        # print(OmegaConf.to_yaml(cfg))
 
-        cfg_dict = OmegaConf.to_container(cfg, resolve=True)
+        config = OmegaConf.to_container(cfg, resolve=True)
+        update_config(config)
 
-        if cfg_dict.get("HYP_TUNE", False):
-            tune(cfg_dict)
+        if config["HYP_TUNE"]:
+            tune(config)
         else:
-            single_run(cfg_dict)
+            single_run(config)
 
 if __name__ == "__main__":
     main()
