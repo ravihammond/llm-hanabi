@@ -711,11 +711,11 @@ def _get_init_update_state(
     # Previous action initialised to a special no-op index (20).
     prev_action_B = jnp.ones((config["NUM_ACTORS"],), dtype=int) * 20
 
-    # # Generate initial convention index
-    # rng, _rng = jax.random.split(rng)
-    # convention_idx = jax.random.randint(
-    #     _rng, (config["NUM_ENVS"],), 0, config["NUM_CONVENTIONS"]
-    # )
+    # Generate initial convention index
+    rng, _rng = jax.random.split(rng)
+    convention_idx = jax.random.randint(
+        _rng, (config["NUM_ENVS"],), 0, config["NUM_CONVENTIONS"]
+    )
 
     # Access path: env_state_E_.env_state (ConventionEnvState) -> .replace
     env_state_E_ = env_state_E_.replace(
@@ -1039,6 +1039,26 @@ def _env_step(
     next_obs_EO_, next_env_state_E_, reward_E_, next_done_E_, info_EP_ = jax.vmap(
         env.step, in_axes=(0, 0, 0)
     )(rng_E_, env_state_E_, env_act_E_)
+
+
+    # Check if any agent in the env is done
+    env_done_E = next_done_E_["__all__"]
+
+    rng, _rng = jax.random.split(rng)
+    new_convention_index = jax.random.randint(
+        _rng, (config["NUM_ENVS"],), 0, config["NUM_CONV"])
+    # If done, take new convention index, otherwise keep old inddex
+    next_convention_index = jnp.where(
+        env_done_E, new_convention_index, convention_index)
+
+    # Inject index into state
+    next_env_state_E_ = next_env_state_E_.replace(
+        env_state=next_env_state_E_.env_state.replace(
+            convention_index=next_convention_index
+        )
+    )
+
+
     # Batchify rewards and dones.
     reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
     next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
