@@ -282,85 +282,78 @@ def tune(default_config):
     wandb.agent(sweep_id, objective)
 
 
+def _infer_level_from_filename(fname: str) -> int:
+    """
+    Try to infer a level from a checkpoint filename.
+
+    Supports patterns like:
+      - ...L3...
+      - ..._L12.safetensors
+    If no level is found, returns 0 (so next level becomes 1).
+    """
+    m = re.search(r"(?:^|[_\-])L(\d+)(?:[_\-\.]|$)", fname)
+    return int(m.group(1)) if m else 0
+
+
 def get_run_name_and_tags(config):
     run_name = ""
     tags = []
-    num_agents = str(config["ENV_KWARGS"]["num_agents"]) + "P"
-    convention_name = os.path.splitext(config["CONVENTION_FILE"])[0]
+    num_agents = f'{config["ENV_KWARGS"]["num_agents"]}P'
+
+    convention_file = config.get("CONVENTION_FILE") or ""
+    convention_name = os.path.splitext(convention_file)[0] if convention_file else ""
 
     if config["TRAIN_POLICY"]:
         if config["OBL"]:
-            # Determine the level first
-            if config["BELIEF_MODEL_FOLDER"] is False:
-                level = "1"
-                tags += ["L1", "CountBM"]
-
+            # Determine next "level" based on prior BM checkpoints (if any).
+            if config.get("BELIEF_MODEL_FOLDER") is False:
+                prev_level = 0
+                tags += ["CountBM"]
             else:
-                belief_model_filename = sorted(
-                    [
-                        f
-                        for f in os.listdir(config["BELIEF_MODEL_FOLDER"])
-                        if f.endswith(".safetensors")
-                    ]
-                )[0]
-                # extract the number after 'L' and increment
-                level = str(
-                    int(re.search(r"L(\d+)", belief_model_filename).group(1)) + 1
-                )
-                tags += [f"L{level}"]
+                folder = config["BELIEF_MODEL_FOLDER"]
+                ckpts = sorted([f for f in os.listdir(folder) if f.endswith(".safetensors")])
+                prev_level = max((_infer_level_from_filename(f) for f in ckpts), default=0)
 
-            # Now build the OBL name with the level included
+            level = str(prev_level + 1)
+
             run_name += f"OBL{level}_{num_agents}"
-            tags += [f"OBL{level}"]
-            belief_model_filename = sorted(
-                [
-                    f
-                    for f in os.listdir(config["BELIEF_MODEL_FOLDER"])
-                    if f.endswith(".safetensors")
-                ]
-            )[0]
-            level = str(int(re.search(r"L\d+", belief_model_filename).group()[1]) + 1)
-            if config["CONV_AWARE_BELIEF_MODEL"] and convention_name:
+            tags += [f"OBL{level}", f"L{level}"]
+
+            if config.get("CONV_AWARE_BELIEF_MODEL") and convention_name:
                 run_name += f"_BM_{convention_name}"
                 tags += [f"BM_{convention_name}"]
-            if config["CRITIC_CENTRALIZED"]:
-                tags += ["CENTRAL"]
-            else:
-                tags += ["LOCAL"]
-            if config["CONV_BELIEF_INJECTION"]:
-                tags += ["_BELIEF_INJECTION"]
 
-        elif config["CRITIC_CENTRALIZED"]:
-            tags += ["MAPPO"]
-            run_name += "_" + num_agents
-            tags += [num_agents]
+            tags += ["CENTRAL" if config.get("CRITIC_CENTRALIZED") else "LOCAL"]
+
+            if config.get("CONV_BELIEF_INJECTION"):
+                tags += ["BELIEF_INJECTION"]
+
+        elif config.get("CRITIC_CENTRALIZED"):
+            run_name += f"MAPPO_{num_agents}"
+            tags += ["MAPPO", num_agents]
         else:
-            run_name += "_" + num_agents
-            tags += [num_agents]
-            tags += ["IPPO"]
+            run_name += f"IPPO_{num_agents}"
+            tags += ["IPPO", num_agents]
 
-        if any(float(x) != 0.0 for x in config["R_MIX"]):
-            if convention_name: # Only append if a convention name was found
-                run_name += "_" + convention_name
+        if any(float(x) != 0.0 for x in config.get("R_MIX", [])):
+            if convention_name:
+                run_name += f"_{convention_name}"
                 tags += [convention_name]
 
     elif config["TRAIN_BELIEF_MODEL"]:
-        if config["ACTOR_CRITIC_FOLDER"] is False:
-            level = 0
+        if config.get("ACTOR_CRITIC_FOLDER") is False:
+            level = "0"
         else:
-            actor_critic_filename = sorted(
-                [
-                    f
-                    for f in os.listdir(config["ACTOR_CRITIC_FOLDER"])
-                    if f.endswith(".safetensors")
-                ]
-            )[0]
-            level = str(int(re.search(r"L(\d+)", actor_critic_filename).group(1)))
-        run_name += f"BM{level}_" + num_agents
+            folder = config["ACTOR_CRITIC_FOLDER"]
+            ckpts = sorted([f for f in os.listdir(folder) if f.endswith(".safetensors")])
+            prev_level = max((_infer_level_from_filename(f) for f in ckpts), default=0)
+            level = str(prev_level)
+
+        run_name += f"BM{level}_{num_agents}"
         tags += [f"BM{level}", num_agents]
 
         if convention_name:
-            run_name += "_" + convention_name
+            run_name += f"_{convention_name}"
             tags += [convention_name]
 
     return run_name, tags
@@ -717,6 +710,18 @@ def _get_init_update_state(
     )
     # Previous action initialised to a special no-op index (20).
     prev_action_B = jnp.ones((config["NUM_ACTORS"],), dtype=int) * 20
+
+    # # Generate initial convention index
+    # rng, _rng = jax.random.split(rng)
+    # convention_idx = jax.random.randint(
+    #     _rng, (config["NUM_ENVS"],), 0, config["NUM_CONVENTIONS"]
+    # )
+
+    # Access path: env_state_E_.env_state (ConventionEnvState) -> .replace
+    env_state_E_ = env_state_E_.replace(
+        env_state=env_state_E_.env_state.replace(convention_index=convention_idx)
+    )
+
     # Runner state will be threaded through the scan over environment steps.
     runner_state = (
         train_state,
