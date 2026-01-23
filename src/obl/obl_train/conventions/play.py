@@ -48,6 +48,7 @@ class PlayConventionVerifier(BaseConventionVerifier):
 
         # get chop index
         chop_index = jnp.argmax(unhinted)
+        has_chop = jnp.any(unhinted)
 
         # jax.debug.print("unhinted={}", unhinted)
         # jax.debug.print("chop_index={}", chop_index)
@@ -71,7 +72,11 @@ class PlayConventionVerifier(BaseConventionVerifier):
 
             # has unhinted cards with this color
             unhinted_color_mask = jnp.logical_and(color_mask, unhinted)
-            unhinted_includes_chop = unhinted_color_mask.at[chop_index].get()
+            unhinted_includes_chop = jax.lax.cond(
+                has_chop,
+                lambda: unhinted_color_mask.at[chop_index].get(),
+                lambda: False,
+            )
             has_unhinted = jnp.any(unhinted_color_mask)
             
             last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_color_mask[::-1])
@@ -88,7 +93,11 @@ class PlayConventionVerifier(BaseConventionVerifier):
 
             # has unhinted cards with this rank
             unhinted_rank_mask = jnp.logical_and(rank_mask, unhinted)
-            unhinted_includes_chop = unhinted_rank_mask.at[chop_index].get()
+            unhinted_includes_chop = jax.lax.cond(
+                has_chop,
+                lambda: unhinted_rank_mask.at[chop_index].get(),
+                lambda: False,
+            )
             has_unhinted = jnp.any(unhinted_rank_mask)
             
             last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_rank_mask[::-1])
@@ -133,6 +142,7 @@ class PlayConventionVerifier(BaseConventionVerifier):
         ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
         unhinted = jnp.logical_not(hint_received)
+        has_chop = jnp.any(unhinted)
 
         # get chop index
         chop_index = jnp.argmax(unhinted)
@@ -152,7 +162,7 @@ class PlayConventionVerifier(BaseConventionVerifier):
 
             # has unhinted cards with this color
             unhinted_color_mask = jnp.logical_and(color_mask, unhinted)
-            unhinted_includes_chop = unhinted_color_mask.at[chop_index].get()
+            unhinted_includes_chop = jax.lax.cond(has_chop, lambda: unhinted_color_mask.at[chop_index].get(), lambda: False)
             has_unhinted = jnp.any(unhinted_color_mask)
             
             last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_color_mask[::-1])
@@ -169,7 +179,11 @@ class PlayConventionVerifier(BaseConventionVerifier):
 
             # has unhinted cards with this rank
             unhinted_rank_mask = jnp.logical_and(rank_mask, unhinted)
-            unhinted_includes_chop = unhinted_rank_mask.at[chop_index].get()
+            unhinted_includes_chop = jax.lax.cond(
+                has_chop,
+                lambda: unhinted_rank_mask.at[chop_index].get(),
+                lambda: False,
+            )
             has_unhinted = jnp.any(unhinted_rank_mask)
             
             last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_rank_mask[::-1])
