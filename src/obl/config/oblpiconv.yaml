@@ -3,7 +3,7 @@ defaults:
   - _self_
 
 # Logging Parameters
-LOG_INTERVAL: 1000
+LOG_INTERVAL: 10
 WANDB_MODE: online
 
 # Conv-Aware OBL Hyperparameters
@@ -22,3 +22,4 @@ NUM_FF_LAYERS: 0
 # Convention
 CONV_AWARE_OBS: False
 CONVENTION_FILE: CRP4.json
+RUN_NAME_SUFFIX: refactor

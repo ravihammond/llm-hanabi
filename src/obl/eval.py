@@ -1,4 +1,5 @@
 import argparse
+import numpy as np
 import jax
 import jax.numpy as jnp
 import optax
@@ -18,7 +19,9 @@ from conventions.utils import get_verifier
 import time
 
 def evaluate(config):
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    env_kwargs = dict(config["ENV_KWARGS"])
+    env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
+    env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
     verifier, convention_strs = get_verifier(config)
     config["CONVENTIONS_STR"] = convention_strs
     obs_shape = env.observation_space(env.agents[0]).shape

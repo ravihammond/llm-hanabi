@@ -33,6 +33,7 @@ from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
 import copy
 from functools import partial
+from pprint import pprint
 
 class Transition(NamedTuple):
     """
@@ -199,14 +200,13 @@ def single_run(config):
     rng = jax.random.PRNGKey(seed)
 
     run_name, tags = get_run_name_and_tags(config)
-    default_wandb_run_name = run_name + config["SUFFIX"]
-    if config.get("RUN_NAME_OVERRIDE"):
-        wandb_run_name = config["RUN_NAME_OVERRIDE"]
-    else:
-        wandb_run_name = default_wandb_run_name
+    wandb_run_name = run_name
 
     if config.get("RUN_NAME_SUFFIX"):
         wandb_run_name += "_" + config["RUN_NAME_SUFFIX"]
+
+    if config.get("RUN_NAME_OVERRIDE"):
+        wandb_run_name = config["RUN_NAME_OVERRIDE"]
 
     run = wandb.init(
         name=wandb_run_name,
@@ -281,19 +281,28 @@ def tune(default_config):
     )
     wandb.agent(sweep_id, objective)
 
-
 def _infer_level_from_filename(fname: str) -> int:
     """
-    Try to infer a level from a checkpoint filename.
+    Infer a training 'level' from a checkpoint filename.
 
     Supports patterns like:
-      - ...L3...
-      - ..._L12.safetensors
-    If no level is found, returns 0 (so next level becomes 1).
+      - ...OBL3...
+      - ...BM2...
+      - ..._L12...  (legacy)
+      - ...level-7...
+    If no level is found, returns 0.
     """
-    m = re.search(r"(?:^|[_\-])L(\d+)(?:[_\-\.]|$)", fname)
-    return int(m.group(1)) if m else 0
-
+    patterns = [
+        r"(?:^|[_\-\.])OBL(\d+)(?:[_\-\.]|$)",
+        r"(?:^|[_\-\.])BM(\d+)(?:[_\-\.]|$)",
+        r"(?:^|[_\-\.])L(\d+)(?:[_\-\.]|$)",          # legacy
+        r"(?:^|[_\-\.])level[_\-]?(\d+)(?:[_\-\.]|$)" # optional
+    ]
+    for pat in patterns:
+        m = re.search(pat, fname)
+        if m:
+            return int(m.group(1))
+    return 0
 
 def get_run_name_and_tags(config):
     run_name = ""
@@ -317,11 +326,11 @@ def get_run_name_and_tags(config):
             level = str(prev_level + 1)
 
             run_name += f"OBL{level}_{num_agents}"
-            tags += [f"OBL{level}", f"L{level}"]
+            tags += [f"OBL{level}"]
 
             if config.get("CONV_AWARE_BELIEF_MODEL") and convention_name:
-                run_name += f"_BM_{convention_name}"
-                tags += [f"BM_{convention_name}"]
+                run_name += f"_BM{prev_level}_{convention_name}"
+                tags += [f"BM{prev_level}_{convention_name}"]
 
             tags += ["CENTRAL" if config.get("CRITIC_CENTRALIZED") else "LOCAL"]
 
@@ -424,7 +433,12 @@ def make_hanabi_env(config, verifier):
     env_kwargs = dict(config["ENV_KWARGS"])
     env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
     env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=config["R_MIX"])
+    env = BaseConventionRewardWrapper(
+        env=env,
+        verifier=verifier,
+        r_mix=config["R_MIX"],
+        num_conventions=config["NUM_CONVENTIONS"],
+    )
     env = LogWrapper(env)
     return env
 
@@ -711,17 +725,6 @@ def _get_init_update_state(
     # Previous action initialised to a special no-op index (20).
     prev_action_B = jnp.ones((config["NUM_ACTORS"],), dtype=int) * 20
 
-    # Generate initial convention index
-    rng, _rng = jax.random.split(rng)
-    convention_idx = jax.random.randint(
-        _rng, (config["NUM_ENVS"],), 0, config["NUM_CONVENTIONS"]
-    )
-
-    # Access path: env_state_E_.env_state (ConventionEnvState) -> .replace
-    env_state_E_ = env_state_E_.replace(
-        env_state=env_state_E_.env_state.replace(convention_index=convention_idx)
-    )
-
     # Runner state will be threaded through the scan over environment steps.
     runner_state = (
         train_state,
@@ -821,7 +824,9 @@ def _update_step(
         rng,
     ) = runner_state
 
-    jax.experimental.io_callback(log_convention_metrics, None, traj_batch_TB_.info, process_id, jnp.arange(len(config["CONVENTIONS"])))
+    log_fn = partial(log_convention_metrics, convention_strs=config["CONVENTIONS_STR"])
+    jax.experimental.io_callback(log_fn, None, traj_batch_TB_.info, process_id)
+
     env_reward = traj_batch_TB_.info["env_reward"].mean()
     convention_reward = traj_batch_TB_.info["convention_reward"].mean()
 
@@ -963,17 +968,35 @@ def _env_step(
     - Steps the environment.
     - Packs everything into a Transition object.
     """
-    train_state, bm_train_state, env_state_E_, prev_action_B, obs_EO_, done_B, hidden_state_LBW_, bm_hidden_state_LBW_, rng = runner_state # Could make obs and done either both batches or both dicts
+
+    # Could make obs and done either both batches or both dicts
+    (
+        train_state,
+        bm_train_state,
+        env_state_E_,
+        prev_action_B,
+        obs_EO_,
+        done_B,
+        hidden_state_LBW_,
+        bm_hidden_state_LBW_,
+        rng
+    ) = runner_state
+
+    convention_index_E = env_state_E_.env_state.convention_index  # shape (E,)
+    hanabi_state_E = env_state_E_.env_state.env_state # (E,) Hanabi states
 
     # SELECT ACTION
-    avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-    get_available_actions_fn = partial(
-        verifier.get_available_actions,
-        env.agents,
-        mask_type=config["CONV_PI_INJECTION"],
-    )
-    avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
-        env_state_E_.env_state.env_state, avail_actions_EA_
+    avail_actions_EA_ = jax.vmap(env.get_legal_moves)(hanabi_state_E)
+    def mask_one_env(state_e, avail_e, conv_idx_e):
+        return verifier.get_available_actions(
+            env.agents,
+            state_e,
+            avail_e,
+            mask_type=(config.get("CONV_PI_INJECTION") or ""),
+            convention_index=conv_idx_e,
+        )
+    avail_actions_EA_ = jax.vmap(mask_one_env, in_axes=(0, 0, 0))(
+        hanabi_state_E, avail_actions_EA_, convention_index_E
     )
 
     avail_actions_BA = jax.lax.stop_gradient(
@@ -1040,25 +1063,6 @@ def _env_step(
         env.step, in_axes=(0, 0, 0)
     )(rng_E_, env_state_E_, env_act_E_)
 
-
-    # Check if any agent in the env is done
-    env_done_E = next_done_E_["__all__"]
-
-    rng, _rng = jax.random.split(rng)
-    new_convention_index = jax.random.randint(
-        _rng, (config["NUM_ENVS"],), 0, config["NUM_CONV"])
-    # If done, take new convention index, otherwise keep old inddex
-    next_convention_index = jnp.where(
-        env_done_E, new_convention_index, convention_index)
-
-    # Inject index into state
-    next_env_state_E_ = next_env_state_E_.replace(
-        env_state=next_env_state_E_.env_state.replace(
-            convention_index=next_convention_index
-        )
-    )
-
-
     # Batchify rewards and dones.
     reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
     next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
@@ -1079,7 +1083,10 @@ def _env_step(
         ),
     }
     # Get convention action indexes for each environment
-    _conv_action_idxs_E = jax.vmap(verifier.get_conv_action_idxs_for_loss)(env_state_E_.env_state.env_state)
+    _conv_action_idxs_E = jax.vmap(
+        lambda s, ci: verifier.get_conv_action_idxs_for_loss(s, convention_index=ci),
+        in_axes=(0, 0),
+    )(hanabi_state_E, convention_index_E)
     conv_action_idxs_E = {i: _conv_action_idxs_E for i in env.agents}
     conv_action_idxs_B = batchify(conv_action_idxs_E, env.agents, config["NUM_ACTORS"]).squeeze()
     # Package step data into Transition (still single time step).
@@ -1208,37 +1215,46 @@ def _compute_targets(
     train_state,
 ):
     """
-    Compute TD(λ) / GAE targets given the last value estimate and trajectory.
+    Compute TD(λ)/GAE targets given the last value estimate and the trajectory.
 
-    FIX: match the *exact* avail-actions construction used in `_env_step`,
-    including convention-based masking via `verifier.get_available_actions`.
+    Important: this must construct `avail_actions` *exactly the same way* as `_env_step`,
+    i.e. legal moves -> convention masking (using per-env convention_index) -> batchify.
     """
-    # Batchify last observation and construct critic input.
+    # Batchify last observation (E×P dict -> B×O array)
     last_obs_BO = batchify(last_obs_EO_, env.agents, config["NUM_ACTORS"])
 
-    # Underlying Hanabi state (E axis) inside wrappers
+    # Unwrap underlying Hanabi state (E axis)
     hanabi_state_E = last_env_state_E_.env_state.env_state
 
-    # Flatten hands into B×Y to match `_env_step` / actor-critic input.
+    # Convention index per environment (E,)
+    convention_index_E = last_env_state_E_.env_state.convention_index
+
+    # Flatten hands into B×Y to match actor-critic input (same as `_env_step`)
     last_hand_EPHCR = hanabi_state_E.player_hands
     last_hand_BY = last_hand_EPHCR.swapaxes(0, 1).reshape((config["NUM_ACTORS"], -1))
 
-    # Legal moves (E×P×A), then apply the same convention masking as in `_env_step`.
+    # Legal moves (E×P×A), then apply convention masking per env
     avail_actions_EA = jax.vmap(env.get_legal_moves)(hanabi_state_E)
-    get_available_actions_fn = partial(
-        verifier.get_available_actions,
-        env.agents,
-        mask_type=config["CONV_PI_INJECTION"],
-    )
-    avail_actions_EA = jax.vmap(get_available_actions_fn, (0, 0))(
-        hanabi_state_E, avail_actions_EA
+
+    def mask_one_env(state_e, avail_e, conv_idx_e):
+        return verifier.get_available_actions(
+            env.agents,
+            state_e,
+            avail_e,
+            mask_type=(config.get("CONV_PI_INJECTION") or ""),
+            convention_index=conv_idx_e,
+        )
+
+    avail_actions_EA = jax.vmap(mask_one_env, in_axes=(0, 0, 0))(
+        hanabi_state_E, avail_actions_EA, convention_index_E
     )
 
-    # Batchify to B×A and stop gradients, matching `_env_step`.
+    # Batchify to B×A and stop gradients (matching `_env_step`)
     avail_actions_BA = jax.lax.stop_gradient(
         batchify(avail_actions_EA, env.agents, config["NUM_ACTORS"])
     )
 
+    # Critic input uses a leading time dim of 1 (same shape convention as training)
     ac_in_1B_ = (
         last_obs_BO[None],
         last_hand_BY[None],
@@ -1246,13 +1262,13 @@ def _compute_targets(
         avail_actions_BA[None],
     )
 
-    # Compute last value estimate at time T.
+    # Compute last value estimate V(s_T)
     _, _, last_value_1B = train_state.apply_fn(
         train_state.params, last_hidden_state_LBW_, ac_in_1B_
     )
     last_value_B = last_value_1B.squeeze()
 
-    # GAE / TD(lambda) targets.
+    # Compute TD(λ)/GAE targets from the stored trajectory + last value
     targets_TB = _compute_targets_from_gae(
         traj_batch_TB_, last_value_B, last_done_B, config=config
     )

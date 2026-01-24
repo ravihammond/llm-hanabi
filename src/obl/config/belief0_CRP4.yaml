@@ -4,6 +4,7 @@ defaults:
 
 CONV_PI_INJECTION: IF # [None, IF, FI, IFAOIF]
 ACTOR_CRITIC_FOLDER: False
+CONV_AWARE_OBS: False
 
 # Network Hyperparameters
 BM_TOTAL_TIMESTEPS: 5e8
@@ -18,4 +19,4 @@ CONV_WEIGHT: 1.0
 VERIFIER_TYPE: unit
 CONVENTION_FILE: CRP4.json
 
-RUN_NAME_SUFFIX: refactor
+RUN_NAME_SUFFIX: testconventionindex

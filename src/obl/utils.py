@@ -95,9 +95,16 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
     print("Config saved to: ", config_path)
 
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    env_kwargs = dict(config["ENV_KWARGS"])
+    env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
+    env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
     verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
+    env = BaseConventionRewardWrapper(
+        env=env,
+        verifier=verifier,
+        r_mix=[0.0, 0.0, 0.0],
+        num_conventions=config["NUM_CONVENTIONS"],
+    )
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
 
     n = len(all_agents_params)
@@ -115,6 +122,9 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     def play_game(rng, agents_params):
         rng, _rng = jax.random.split(rng)
         obs_O_, env_state = env.reset(_rng)
+        # Force convention index for per-convention eval
+        if conv_idx >= 0:
+            env_state = env_state.replace(convention_index=jnp.int32(conv_idx))
         hidden_states_L1W_ = [agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], 1, config["LAYER_WIDTH"]) for _ in agents_params]
         cum_reward = 0.0
         done = False
@@ -138,7 +148,13 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         def body_fn(val):
             ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = val
             avail_actions_A_ = env.get_legal_moves(env_state.env_state)
-            avail_actions_A_ = verifier.get_available_actions(env.agents, env_state.env_state, avail_actions_A_, config["CONV_PI_INJECTION"])
+            avail_actions_A_ = verifier.get_available_actions(
+                env.agents,
+                env_state.env_state,              # underlying Hanabi state
+                avail_actions_A_,
+                mask_type=(config.get("CONV_PI_INJECTION") or ""),
+                convention_index=env_state.convention_index,
+            )
 
             actions = {}
             actions_array = jnp.zeros((env.num_agents,), dtype=jnp.int32)
@@ -350,7 +366,9 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     return sp_scores, xp_scores, (sp_percent_neither_known, sp_percent_color_known, sp_percent_rank_known, sp_percent_both_known, sp_percent_conv_slot_neither_known, sp_percent_conv_slot_color_known, sp_percent_conv_slot_rank_known, sp_percent_conv_slot_both_known), (xp_percent_neither_known, xp_percent_color_known, xp_percent_rank_known, xp_percent_both_known, xp_percent_conv_slot_rank_known, xp_percent_conv_slot_color_known, xp_percent_conv_slot_both_known, xp_percent_conv_slot_neither_known), sp_action_matrices, xp_action_matrices, (sp_percent_convention_applies, sp_percent_convention_played, sp_percent_convention_broken, sp_cum_convention_action_taken), (xp_percent_convention_applies, xp_percent_convention_played, xp_percent_convention_broken, xp_cum_convention_action_taken)
 
 def play_game_render(rng, agents_params, config):
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    env_kwargs = dict(config["ENV_KWARGS"])
+    env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
+    env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
     agent = Agent(config, env)
     rng, _rng = jax.random.split(rng)
     obs_O_, env_state = env.reset(_rng)
@@ -459,61 +477,124 @@ class BMEvalTransition:
     info: jnp.ndarray
 
 def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
+    """
+    Fix (recommended): use the verifier's *indexed* API (when available) instead of
+    computing (E, J) matrices then slicing `[:, conv_idx]`.
+
+    Indexed API assumed (typical names):
+      - verifier.convention_action_taken_indexed(state, actions_EP, convention_index) -> (J,)
+      - verifier.check_convention_applies_indexed(state, convention_index) -> (J,)
+
+    Fallback:
+      - if conv_idx == -1 ("any convention"), we still compute across all conventions
+        (either via indexed-vmap over convention indices, or via the older *_all API if present).
+    """
+    import numpy as np
+    import jax
+    import jax.numpy as jnp
+    import jaxmarl
+    from functools import partial
+
     env_kwargs = dict(config["ENV_KWARGS"])
     env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
     env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
+
     verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
+
+    env = BaseConventionRewardWrapper(
+        env=env,
+        verifier=verifier,
+        r_mix=[0.0, 0.0, 0.0],
+        num_conventions=config["NUM_CONVENTIONS"],
+    )
     env = LogWrapper(env)
     agent = Agent(config, env)
 
+    # Make conv_idx a plain Python int so the branch is static under jit/scan
+    try:
+        conv_idx_int = int(conv_idx)
+    except Exception:
+        conv_idx_int = int(jax.device_get(conv_idx))
+
+    # Number of verifier "slots" (J). Prefer verifier if it exposes it; else config.
+    num_verifiers = getattr(verifier, "num_verifiers", None)
+    if num_verifiers is None:
+        num_verifiers = config.get("NUM_VERIFIERS", None)
+    if num_verifiers is None:
+        # last resort: treat NUM_CONVENTIONS as verifier count if your verifier matches that
+        num_verifiers = int(config["NUM_CONVENTIONS"])
+    num_verifiers = int(num_verifiers)
+
     def rollout(belief_model_params, agent_params):
-        
         rng = jax.random.PRNGKey(42)
         rng, _rng = jax.random.split(rng)
         rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
         obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
-        hidden_state_LBW_ = agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"])
+
+        if conv_idx_int >= 0:
+            forced = jnp.full((config["NUM_ENVS"],), jnp.int32(conv_idx_int), dtype=jnp.int32)
+            env_state_E_ = env_state_E_.replace(
+                env_state=env_state_E_.env_state.replace(convention_index=forced)
+            )
+
+        hidden_state_LBW_ = agent.initialize_hidden_state(
+            config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
+        )
         bm_hidden_state_LBW_ = LSTMEncoder.initialize_hidden_state(
             config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
         )
 
         def _env_step(carry, unused):
             rng, done_B, env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_ = carry
+
+            # Legal moves from underlying Hanabi state
             avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-            # `get_available_actions(agents, state, avail_actions, mask_type, ...)` expects `agents`
-            # as the *first positional* arg. Since `vmap` will pass `(state, avail_actions)`
-            # positionally, we must bind `agents` positionally too (not as a keyword), otherwise
-            # `state` gets routed into the `agents` slot and Python raises:
-            # "got multiple values for argument 'agents'".
-            get_available_actions_fn = partial(
-                verifier.get_available_actions,
-                env.agents,
-                mask_type=config["CONV_PI_INJECTION"],
-            )
-            avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
-                env_state_E_.env_state.env_state, avail_actions_EA_
+
+            # Mask legal actions using verifier (already indexed per-env convention)
+            conv_idx_E = env_state_E_.env_state.convention_index
+
+            def mask_one_env(state_e, avail_e, conv_idx_e):
+                return verifier.get_available_actions(
+                    env.agents,
+                    state_e,
+                    avail_e,
+                    mask_type=(config.get("CONV_PI_INJECTION") or ""),
+                    convention_index=conv_idx_e,
+                )
+
+            avail_actions_EA_ = jax.vmap(mask_one_env, in_axes=(0, 0, 0))(
+                env_state_E_.env_state.env_state,
+                avail_actions_EA_,
+                conv_idx_E,
             )
 
             avail_actions_BA = jax.lax.stop_gradient(
                 batchify(avail_actions_EA_, env.agents, config["NUM_ACTORS"])
             )
-            # Batchify observations from E×P dict to B×O array.
             obs_BO = batchify(obs_EO_, env.agents, config["NUM_ACTORS"])
-            
-            # Reshape hidden states from (L, B, W) to (B, L, 1, W) for actor-critic input
-            # transpose(1, 0, 2) converts (L, B, W) -> (B, L, W), then add dimension to get (B, L, 1, W)
-            hidden_state_BL1W_ = jax.tree.map(lambda x: x.transpose(1, 0, 2)[:, :, None, :], hidden_state_LBW_)
+
+            # (L,B,W) -> (B,L,1,W)
+            hidden_state_BL1W_ = jax.tree.map(
+                lambda x: x.transpose(1, 0, 2)[:, :, None, :],
+                hidden_state_LBW_,
+            )
+
             _act = partial(agent.act, agent_params)
             rng, _rng = jax.random.split(rng)
             rng_B_ = jax.random.split(_rng, config["NUM_ACTORS"])
-        
-            next_hidden_state_BL1W_, actions_B = jax.vmap(_act, (0, 0, 0, 0, 0))(obs_BO, done_B, avail_actions_BA, hidden_state_BL1W_, rng_B_)
 
-            # Reshape back from (B, L, 1, W) to (L, B, W)
-            next_hidden_state_LBW_ = jax.tree.map(lambda x: x.squeeze(axis=2).transpose(1, 0, 2), next_hidden_state_BL1W_)
-            
-            next_bm_hidden_state_LBW_, encoded_state_BW = bm_train_state.apply_fn(
+            next_hidden_state_BL1W_, actions_B = jax.vmap(_act, (0, 0, 0, 0, 0))(
+                obs_BO, done_B, avail_actions_BA, hidden_state_BL1W_, rng_B_
+            )
+
+            # (B,L,1,W) -> (L,B,W)
+            next_hidden_state_LBW_ = jax.tree.map(
+                lambda x: x.squeeze(axis=2).transpose(1, 0, 2),
+                next_hidden_state_BL1W_,
+            )
+
+            # Belief encode
+            next_bm_hidden_state_LBW_, _ = bm_train_state.apply_fn(
                 belief_model_params,
                 bm_hidden_state_LBW_,
                 obs_BO,
@@ -521,21 +602,21 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
                 method=BeliefModel.encode,
             )
 
-            # STEP ENV
+            # Step envs
             rng, _rng = jax.random.split(rng)
             rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-            # Unbatch actions back into env dict form (E×P), then squeeze extra dimension
+
             env_act_E1_ = unbatchify(actions_B, env.agents, config["NUM_ENVS"], env.num_agents)
             env_act_E_ = jax.tree.map(lambda x: x.squeeze(), env_act_E1_)
-            # Step all environments in parallel.
+
             next_obs_EO_, next_env_state_E_, reward_E_, next_done_E_, info_EP_ = jax.vmap(
                 env.step, in_axes=(0, 0, 0)
             )(rng_E_, env_state_E_, env_act_E_)
-            # Batchify rewards and dones.
+
             reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
             next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
-            # Re-shape info dict to B dimension.
-            # Preserve verifier axis `J` inside `all_info` (shape (E,P,J) -> (B,J)).
+
+            # keep info shaping (unchanged)
             info_all_EPJ = info_EP_["all_info"]
             info_B_ = {
                 **jax.tree.map(
@@ -548,9 +629,9 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
                 ),
             }
 
-
             next_obs_BO = batchify(next_obs_EO_, env.agents, config["NUM_ACTORS"])
-            # sample hand of new state
+
+            # Encode next state for belief sampling
             _, next_encoded_state_BW = bm_train_state.apply_fn(
                 belief_model_params,
                 next_bm_hidden_state_LBW_,
@@ -559,17 +640,12 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
                 method=BeliefModel.encode,
             )
 
-            # Convert cur_player_idx (one-hot) to index array, same as in train.py
-            # acting_player_idx_E = jax.vmap(
-            #     lambda x: jnp.nonzero(x, size=1)[0][0]
-            # )(env_state_E_.env_state.env_state.cur_player_idx)
-            belief_player_idx_E = jax.vmap(
-                lambda x: jnp.nonzero(x, size=1)[0][0]
-            )(next_env_state_E_.env_state.env_state.cur_player_idx)
-            
-            # Create a TrainState with the correct params for this batch (belief_model_params from vmap)            
+            belief_player_idx_E = jax.vmap(lambda x: jnp.nonzero(x, size=1)[0][0])(
+                next_env_state_E_.env_state.env_state.cur_player_idx
+            )
+
             temp_bm_train_state = bm_train_state.replace(params=belief_model_params)
-            
+
             fict_env_state_E_, bm_metrics_E_ = sample_hand_from_belief_learned(
                 temp_bm_train_state,
                 rng,
@@ -579,42 +655,129 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
                 belief_player_idx_E,
             )
 
-            # J = num_verifiers
-            # `convention_action_taken` expects a *single* env state and an action array of
-            # shape (num_agents,). Here we have a batch of E states, so vmap it and reshape
-            # the actions from B (E * num_agents) back to (E, num_agents).
-            actions_EP = jnp.stack([env_act_E_[agent] for agent in env.agents], axis=1)
-            fict_player_hands_EPHCR = fict_env_state_E_.player_hands
-            # move all hands one step back, so that the receiving player is the belief player
-            player_hands_EPHCR = env_state_E_.env_state.env_state.player_hands
-            re_sampled_player_hands_EPHCR = player_hands_EPHCR.at[:, belief_player_idx_E].set(fict_player_hands_EPHCR.at[:, belief_player_idx_E].get())
-            resampled_env_state_E_ = env_state_E_.env_state.env_state.replace(player_hands=re_sampled_player_hands_EPHCR) # replace the receiving player's hand with the resampled hand
+            # Actions as (E, P)
+            actions_EP = jnp.stack([env_act_E_[agent_name] for agent_name in env.agents], axis=1)
 
-            p0_convention_action_taken_EJ = jax.vmap(verifier.convention_action_taken, in_axes=(0, 0))(
-                env_state_E_.env_state.env_state, actions_EP
+            # Resample only the belief player's hand into the *current* (pre-step) state
+            player_hands_EPHCR = env_state_E_.env_state.env_state.player_hands
+            fict_player_hands_EPHCR = fict_env_state_E_.player_hands
+            re_sampled_player_hands_EPHCR = player_hands_EPHCR.at[:, belief_player_idx_E].set(
+                fict_player_hands_EPHCR.at[:, belief_player_idx_E].get()
             )
-            # p1_hand_sampled_correctly_EJ = jax.vmap(verifier.check_own_hand_sampled_correctly)(fict_env_state_E_)
-            
-            p1_hand_sampled_correctly_EJ = jax.vmap(verifier.check_convention_applies_all)(resampled_env_state_E_)
-            
-            if conv_idx > -1:
-                p0_convention_action_taken_E = p0_convention_action_taken_EJ.at[:, conv_idx].get()
-                p1_hand_sampled_correctly_E = p1_hand_sampled_correctly_EJ.at[:, conv_idx].get()
+            resampled_env_state_E_ = env_state_E_.env_state.env_state.replace(
+                player_hands=re_sampled_player_hands_EPHCR
+            )
+
+            num_conventions = int(getattr(verifier, "num_conventions", config["NUM_CONVENTIONS"]))
+            conv_ids_J = jnp.arange(num_conventions, dtype=jnp.int32)
+
+            if conv_idx_int > -1:
+                ci = jnp.int32(conv_idx_int)
+
+                p0_convention_action_taken_E = jax.vmap(
+                    lambda s, a: verifier._convention_action_taken(s, a, convention_index=ci)
+                )(env_state_E_.env_state.env_state, actions_EP)
+
+                p1_hand_sampled_correctly_E = jax.vmap(
+                    lambda s: verifier.check_convention_applies(s, convention_index=ci)
+                )(resampled_env_state_E_)
+
             else:
-                p0_convention_action_taken_E = p0_convention_action_taken_EJ.any(axis=1)
-                p1_hand_sampled_correctly_E = p1_hand_sampled_correctly_EJ.any(axis=1)
+                # "All": any convention action taken / any convention applies
+                def taken_any(state_e, act_ep):
+                    taken_J = jax.vmap(
+                        lambda cid: verifier._convention_action_taken(state_e, act_ep, convention_index=cid)
+                    )(conv_ids_J)
+                    return jnp.any(taken_J)
+
+                def applies_any(state_e):
+                    applies_J = jax.vmap(
+                        lambda cid: verifier.check_convention_applies(state_e, convention_index=cid)
+                    )(conv_ids_J)
+                    return jnp.any(applies_J)
+
+                p0_convention_action_taken_E = jax.vmap(taken_any, in_axes=(0, 0))(
+                    env_state_E_.env_state.env_state, actions_EP
+                )
+                p1_hand_sampled_correctly_E = jax.vmap(applies_any, in_axes=(0,))(
+                    resampled_env_state_E_
+                )
+
+            # has_indexed_taken = hasattr(verifier, "convention_action_taken_indexed")
+            # has_indexed_applies = hasattr(verifier, "check_convention_applies_indexed")
+            #
+            # if conv_idx_int > -1:
+            #     # Evaluate just one convention index (fast path)
+            #     if not (has_indexed_taken and has_indexed_applies):
+            #         # Fallback to older EJ APIs if indexed not available
+            #         p0_EJ = jax.vmap(verifier.convention_action_taken, in_axes=(0, 0))(
+            #             env_state_E_.env_state.env_state, actions_EP
+            #         )
+            #         p1_EJ = jax.vmap(verifier.check_convention_applies_all)(resampled_env_state_E_)
+            #         p0_convention_action_taken_E = p0_EJ[:, conv_idx_int]
+            #         p1_hand_sampled_correctly_E = p1_EJ[:, conv_idx_int]
+            #     else:
+            #         p0_convention_action_taken_E = jax.vmap(
+            #             verifier.convention_action_taken_indexed, in_axes=(0, 0, None)
+            #         )(env_state_E_.env_state.env_state, actions_EP, conv_idx_int)
+            #         p1_hand_sampled_correctly_E = jax.vmap(
+            #             verifier.check_convention_applies_indexed, in_axes=(0, None)
+            #         )(resampled_env_state_E_, conv_idx_int)
+            #
+            # else:
+            #     # "Any convention": compute across all conventions and reduce with any(axis=-1)
+            #     if has_indexed_taken and has_indexed_applies:
+            #         conv_ids_J = jnp.arange(num_verifiers, dtype=jnp.int32)
+            #
+            #         def taken_all_j(state_e, act_ep):
+            #             return jax.vmap(
+            #                 verifier.convention_action_taken_indexed, in_axes=(None, None, 0)
+            #             )(state_e, act_ep, conv_ids_J)
+            #
+            #         def applies_all_j(state_e):
+            #             return jax.vmap(
+            #                 verifier.check_convention_applies_indexed, in_axes=(None, 0)
+            #             )(state_e, conv_ids_J)
+            #
+            #         p0_EJ = jax.vmap(taken_all_j, in_axes=(0, 0))(env_state_E_.env_state.env_state, actions_EP)
+            #         p1_EJ = jax.vmap(applies_all_j, in_axes=(0,))(resampled_env_state_E_)
+            #
+            #         p0_convention_action_taken_E = p0_EJ.any(axis=1)
+            #         p1_hand_sampled_correctly_E = p1_EJ.any(axis=1)
+            #     else:
+            #         # Older APIs
+            #         p0_EJ = jax.vmap(verifier.convention_action_taken, in_axes=(0, 0))(
+            #             env_state_E_.env_state.env_state, actions_EP
+            #         )
+            #         p1_EJ = jax.vmap(verifier.check_convention_applies_all)(resampled_env_state_E_)
+            #         p0_convention_action_taken_E = p0_EJ.any(axis=1)
+            #         p1_hand_sampled_correctly_E = p1_EJ.any(axis=1)
 
             # Compute mean only where convention action is taken, handle empty case
             num_action_taken = p0_convention_action_taken_E.sum()
             bm_acc = jnp.where(
                 num_action_taken > 0,
                 (p1_hand_sampled_correctly_E * p0_convention_action_taken_E).sum() / num_action_taken,
-                1.0, # if no convention played, assume 100% accuracy
+                1.0,
             )
 
-            return (rng, next_done_B, next_env_state_E_, next_obs_EO_, next_hidden_state_LBW_, next_bm_hidden_state_LBW_), (bm_acc, p0_convention_action_taken_E.mean())
+            return (
+                rng,
+                next_done_B,
+                next_env_state_E_,
+                next_obs_EO_,
+                next_hidden_state_LBW_,
+                next_bm_hidden_state_LBW_,
+            ), (bm_acc, p0_convention_action_taken_E.mean())
 
-        init_carry = (rng, jnp.zeros((config["NUM_ACTORS"],), dtype=jnp.bool_), env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_)
+        init_carry = (
+            rng,
+            jnp.zeros((config["NUM_ACTORS"],), dtype=jnp.bool_),
+            env_state_E_,
+            obs_EO_,
+            hidden_state_LBW_,
+            bm_hidden_state_LBW_,
+        )
         _, (bm_acc, conv_played) = jax.lax.scan(_env_step, init_carry, length=240)
 
         final_bm_acc = bm_acc.mean()
@@ -626,27 +789,53 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
         return jax.vmap(rollout, (0, 0))(belief_model_params, agent_params)
 
     bm_eval_results = evaluate_belief_models_batch(bm_train_state.params, agent_params)
-
     return bm_eval_results
 
-def log_convention_metrics(info_dict_TB, process_id, conventions):
-    def _log_convention_metrics(info_dict_TB, convention):
-        mask_B = info_dict_TB["convention_action_taken"]
-        denom = mask_B.sum() + 1e-8
 
-        break_rate = (info_dict_TB["convention_broken"] * mask_B).sum() / denom
-        play_rate = (info_dict_TB["convention_played"] * mask_B).sum() / denom
-        applies_rate = info_dict_TB["convention_applies"].mean()
-        action_taken_rate = info_dict_TB["convention_action_taken"].mean()
-        wandb.log({f"CONV_{convention}/{process_id}_Break Rate": break_rate, f"CONV_{convention}/{process_id}_Play Rate": play_rate, f"CONV_{convention}/{process_id}_Applies Rate": applies_rate, f"CONV_{convention}/{process_id}_Action Taken Rate": action_taken_rate})
+def log_convention_metrics(info_dict_TB, process_id, convention_strs):
+    """
+    Log per-convention metrics using the sampled `convention_index`.
+    Works with random-per-episode convention selection (one active convention).
+    """
 
-    # J = NUM_VERIFIERS
-    all_info_TBJ = info_dict_TB["all_info"]
-    for i, convention in enumerate(conventions): 
-        _all_info_TB = jax.tree_util.tree_map(lambda x: x.take(i, axis=-1), all_info_TBJ) # take the i-th verifier's info
-        _log_convention_metrics(_all_info_TB, convention)
+    # Shapes: (T,B) or (T,B,...) depending on your wrapper; these are (T,B).
+    conv_idx_TB = info_dict_TB["convention_index"].astype(jnp.int32)
 
-    _log_convention_metrics(info_dict_TB, "All")
+    applies_TB = info_dict_TB["convention_applies"].astype(jnp.float32)
+    played_TB  = info_dict_TB["convention_played"].astype(jnp.float32)
+    broken_TB  = info_dict_TB["convention_broken"].astype(jnp.float32)
+    taken_TB   = info_dict_TB["convention_action_taken"].astype(jnp.float32)
+
+    def _log_one(name, idx_mask_TB):
+        idx_mask = idx_mask_TB.astype(jnp.float32)
+
+        # For break/play rates, condition on "action taken" like your old code did
+        mask_taken = taken_TB * idx_mask
+        denom = mask_taken.sum() + 1e-8
+
+        break_rate = (broken_TB * mask_taken).sum() / denom
+        play_rate  = (played_TB  * mask_taken).sum() / denom
+
+        # Applies/action-taken rates over *all* steps where this convention index was active
+        denom_steps = idx_mask.sum() + 1e-8
+        applies_rate = (applies_TB * idx_mask).sum() / denom_steps
+        action_taken_rate = (taken_TB * idx_mask).sum() / denom_steps
+
+        wandb.log({
+            f"CONV_{name}/{process_id}_Break Rate": break_rate,
+            f"CONV_{name}/{process_id}_Play Rate": play_rate,
+            f"CONV_{name}/{process_id}_Applies Rate": applies_rate,
+            f"CONV_{name}/{process_id}_Action Taken Rate": action_taken_rate,
+        })
+
+    # Per convention index
+    for i, name in enumerate(convention_strs):
+        idx_mask_TB = (conv_idx_TB == i)
+        _log_one(name, idx_mask_TB)
+
+    # Overall
+    _log_one("All", jnp.ones_like(conv_idx_TB, dtype=jnp.bool_))
+
 
 def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id):
     metric['loss'] = {f"{process_id}/{key}": metric["loss"][key] for key in metric["loss"]}
