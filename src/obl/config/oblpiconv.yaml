@@ -22,4 +22,3 @@ NUM_FF_LAYERS: 0
 # Convention
 CONV_AWARE_OBS: False
 CONVENTION_FILE: CRP4.json
-RUN_NAME_SUFFIX: refactor

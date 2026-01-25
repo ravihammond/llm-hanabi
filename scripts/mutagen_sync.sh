@@ -143,5 +143,3 @@ if [[ -n "${conflicts}" ]]; then
 
   mutagen sync flush "$CODE_SESSION"
 fi
-
-echo "Mutagen sync ready: $CODE_SESSION + $LOCK_SESSION"

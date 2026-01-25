@@ -15,5 +15,6 @@ CHECKPOINTS: False
 
 # Convention Parameters
 CONV_WEIGHT: 1.0
-VERIFIER_TYPE: unit
 CONVENTION_FILE: CRP4_CYP3.json
+
+RUN_NAME_SUFFIX: conventions-refactor

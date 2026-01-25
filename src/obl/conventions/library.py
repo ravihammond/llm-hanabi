@@ -20,7 +20,12 @@ JAX-safe dispatch
 -----------------
 - Each atom carries an integer type_id (computed at Python init time).
 - We call jax.lax.switch(type_id, branches, operand) to pick the correct
-  implementation inside jit/vmap. See JAX docs. 
+  implementation inside jit/vmap.
+
+IMPORTANT:
+- lax.switch requires that *all branches return the same pytree structure,
+  shapes, and dtypes*. Therefore, we force every mask branch to return
+  bool[N_ACTIONS] even if an implementation mistakenly returns float/int.
 """
 
 from __future__ import annotations
@@ -52,7 +57,7 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
     set/union of atoms.
 
     This verifier is what you plug into your wrapper/training code.
-    Individual convention implementations (unit/chop/...) do NOT contain union logic.
+    Individual convention implementations (unit/convention_1/...) do NOT contain union logic.
     """
 
     def __init__(self, conventions: Sequence[Sequence[Any]], *, package_name: str = "conventions"):
@@ -79,7 +84,7 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
                 normalized.append(list(entry))
             else:
                 raise ValueError(
-                    "Each convention entry must be a list of atoms (e.g. [[...], 'chop'])."
+                    "Each convention entry must be a list of atoms (e.g. [[...], 'unit'])."
                 )
 
         self.num_conventions = int(len(normalized))
@@ -148,10 +153,10 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
         Supported forms
         ---------------
         - Unit atom: ["C","R","P",4] => ("unit", atom)
-        - Bare type: "chop"         => ("chop", None)
-        - Typed atom: ["chop", X]   => ("chop", X)   (optional extension)
+        - Bare type: "convention_1"  => ("convention_1", None)
+        - Typed atom: ["convention_2", X] => ("convention_2", X) (optional extension)
         """
-        # Bare string type: "chop"
+        # Bare string type: "convention_1"
         if isinstance(atom, str):
             return atom, None
 
@@ -159,11 +164,11 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
             if len(atom) == 0:
                 raise ValueError("Atom cannot be an empty list.")
 
-            # If first element is "C" or "R", treat as unit atom.
-            if isinstance(atom[0], str) and atom[0] in ("C", "R"):
+            # Unit atoms start with hint_kind: "C" (colour) or "N" (number).
+            if isinstance(atom[0], str) and atom[0] in ("C", "N"):
                 return "unit", list(atom)
 
-            # Typed atom: ["chop", payload...]
+            # Typed atom: ["type_name", payload...]
             if isinstance(atom[0], str):
                 type_name = atom[0]
                 payload = None
@@ -220,7 +225,8 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
         branches = []
 
         def null_branch(operand):
-            return jnp.array(False)
+            # Force scalar bool
+            return jnp.array(False, dtype=jnp.bool_)
 
         branches.append(null_branch)
 
@@ -232,7 +238,9 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
                 def branch(operand):
                     state, params_P = operand
                     params = params_P[:_psize] if _psize > 0 else params_P[:0]
-                    return _cls.atom_applies(state, params)
+                    out = _cls.atom_applies(state, params)
+                    # Force scalar bool (some impls might return int/bool arrays etc.)
+                    return jnp.asarray(out, dtype=jnp.bool_)
                 return branch
 
             branches.append(make_branch(cls, psize))
@@ -240,7 +248,13 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
         return tuple(branches)
 
     def _build_mask_branches(self):
-        """Builds branches for lax.switch that return an (N_ACTIONS,) bool mask."""
+        """
+        Builds branches for lax.switch that return an (N_ACTIONS,) bool mask.
+
+        Fix #1 (mandatory):
+        We force every branch to return dtype=bool and shape=(N_ACTIONS,).
+        This prevents lax.switch from erroring when one convention returns float32.
+        """
         branches = []
 
         def null_branch(operand):
@@ -256,7 +270,15 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
                 def branch(operand):
                     state, params_P = operand
                     params = params_P[:_psize] if _psize > 0 else params_P[:0]
-                    return _cls.atom_action_mask(state, params)
+
+                    mask = _cls.atom_action_mask(state, params)
+
+                    # ---- FIX #1: force bool[N_ACTIONS] no matter what the impl returns ----
+                    mask = jnp.asarray(mask, dtype=jnp.bool_)
+                    # Enforce shape at trace-time; if impl returns wrong length, this will throw early.
+                    mask = jnp.reshape(mask, (N_ACTIONS,))
+                    return mask
+
                 return branch
 
             branches.append(make_branch(cls, psize))
@@ -313,5 +335,7 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
         params_JP = self._atom_params[convention_index]      # (J, P)
 
         masks_JA = jax.vmap(lambda t, p: self._dispatch_mask(state, t, p))(type_ids_J, params_JP)
+        # masks_JA is guaranteed bool[J, N_ACTIONS] now.
         return jnp.any(masks_JA, axis=0)
+
 

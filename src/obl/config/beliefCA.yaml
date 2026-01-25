@@ -16,5 +16,4 @@ CHECKPOINTS: False
 
 # Convention Parameters
 CONV_WEIGHT: 1.0
-VERIFIER_TYPE: unit
 CONVENTION_FILE: CRP4.json

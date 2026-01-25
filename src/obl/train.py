@@ -11,6 +11,7 @@ from jaxmarl.wrappers.baselines import LogWrapper
 import wandb
 from hydra import initialize, compose
 import os
+import sys
 from omegaconf import OmegaConf
 import re
 import time
@@ -34,6 +35,7 @@ from conventions.utils import get_verifier
 import copy
 from functools import partial
 from pprint import pprint
+
 
 class Transition(NamedTuple):
     """
@@ -114,6 +116,7 @@ def main():
         cfg = compose(config_name=config_name)
 
         config = OmegaConf.to_container(cfg, resolve=True)
+        pprint(config)
         update_config(config)
 
         if not config["HYP_TUNE"]:
@@ -281,6 +284,7 @@ def tune(default_config):
     )
     wandb.agent(sweep_id, objective)
 
+
 def _infer_level_from_filename(fname: str) -> int:
     """
     Infer a training 'level' from a checkpoint filename.
@@ -303,6 +307,7 @@ def _infer_level_from_filename(fname: str) -> int:
         if m:
             return int(m.group(1))
     return 0
+
 
 def get_run_name_and_tags(config):
     run_name = ""
@@ -379,6 +384,10 @@ def make_train(config, run_name, wandb_run_name):
     config["CONVENTIONS_STR"] = convention_strs
 
     env = make_hanabi_env(config, verifier)
+
+    if config.get("DEBUG_MULTI_CONVENTION", False):
+        debug_multi_convention_indexing(env=env)
+        sys.exit()
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:
