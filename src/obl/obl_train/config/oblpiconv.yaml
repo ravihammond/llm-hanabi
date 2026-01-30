@@ -4,17 +4,17 @@ defaults:
 
 # Logging Parameters
 "LOG_INTERVAL": 1000
-"WANDB_MODE": "online"
+"WANDB_MODE": "disabled"
 
 # Conv-Aware OBL Hyperparameters
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0_V2/Play/5e8/" 
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0_V2/Play/2e8/" 
 "CONV_AWARE_BELIEF_MODEL": True
 "CONV_ACTION_MASKING_COEF": 0.0
 "CONV_PI_INJECTION": "None"
 "CONV_BELIEF_INJECTION": False
 
 # Training Parameters
-"TOTAL_TIMESTEPS": 1e10
+"TOTAL_TIMESTEPS": 1e9
 "RNN": "LSTM" # [False, "LSTM", "GRU"]
 "HYP_TUNE": False
 "NUM_FF_LAYERS": 0

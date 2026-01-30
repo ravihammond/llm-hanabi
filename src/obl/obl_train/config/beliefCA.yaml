@@ -2,29 +2,31 @@ defaults:
   - belief
   - _self_
 
-"CONV_PI_INJECTION": "IF" # ["None", "IF", "FI", "IFAOIF"]
-"ACTOR_CRITIC_FOLDER": False
+"CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFAOIF"]
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1/C0P4"
 "CONV_AWARE_OBS": False
 
 # Network Hyperparameters
-"BM_TOTAL_TIMESTEPS": 5e8
+"BM_TOTAL_TIMESTEPS": 2e8
 # Logging Params
-"WANDB_MODE": "online"
-"LOG_INTERVAL": 500
-"CHECKPOINTS": True
+"WANDB_MODE": "disabled"
+"LOG_INTERVAL": 1000
+"CHECKPOINTS": False
+
+# DEBUG
+"DEBUG": True
 
 # Convention Parameters
 # "INCLUDE_DISCARD": False
-"CONV_WEIGHT": 1.0
-"VERIFIER_TYPE": "h-group"
-"CONVENTIONS": [["play"]]
-# "CONVENTIONS": [
-#   ["C", 0, "P", 4], 
-#   ["C", 1, "P", 4],
-#   ["C", 2, "P", 4],
-#   ["C", 3, "P", 4],
-#   ["C", 4, "P", 4],
-# ]
+"VERIFIER_TYPE": "unit"
+# "CONVENTIONS": [["C", 0, "P", 4]]
+"CONVENTIONS": [
+  ["C", 0, "P", 4], 
+  ["C", 1, "P", 4],
+  ["C", 2, "P", 4],
+  ["C", 3, "P", 4],
+  ["C", 4, "P", 4],
+]
 # "CONVENTIONS": [
 #   ["C", 0, "P", 0], ["C", 0, "P", 1], ["C", 0, "P", 2], ["C", 0, "P", 3], ["C", 0, "P", 4],
 #   ["C", 1, "P", 0], ["C", 1, "P", 1], ["C", 1, "P", 2], ["C", 1, "P", 3], ["C", 1, "P", 4],

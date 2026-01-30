@@ -67,3 +67,7 @@
 "CONVENTIONS": [["C", 0, "P", 4]]
 "CONV_AWARE_OBS": False
 "INCLUDE_DISCARD": False
+"CONV_WEIGHT": 1.0
+
+# DEBUG
+"DEBUG": False

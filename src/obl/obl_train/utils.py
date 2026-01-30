@@ -105,9 +105,19 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     joint_policy_index_tuples = sp_joint_policy_index_tuples + xp_joint_policy_index_tuples
 
     num_rollouts = 5000
+    if config.get("DEBUG_EVAL", False):
+        # Small debug run to see progress quickly.
+        num_rollouts = int(config.get("DEBUG_EVAL_NUM_ROLLOUTS", 10))
+        print(f"[eval][debug] overriding num_rollouts={num_rollouts}", flush=True)
     rng, _rng = jax.random.split(rng)
     rngs = jax.random.split(_rng, len(joint_policy_index_tuples) * num_rollouts)
     rngs = rngs.reshape((len(joint_policy_index_tuples), num_rollouts, 2))
+
+    print(
+        f"[eval] get_cross_play_scores: n={n} joint_policies={len(joint_policy_index_tuples)} "
+        f"num_rollouts={num_rollouts} conv_idx={conv_idx} verifier={config.get('VERIFIER_TYPE')}",
+        flush=True,
+    )
 
     agent = Agent(config, env)
 
@@ -138,6 +148,16 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = val
             avail_actions_A_ = env.get_legal_moves(env_state.env_state)
             avail_actions_A_ = verifier.get_available_actions(env.agents, env_state.env_state, avail_actions_A_, config["CONV_PI_INJECTION"])
+
+            # Debug: very small, throttled prints (only first few steps of an episode).
+            if config.get("DEBUG_EVAL", False):
+                jax.debug.print(
+                    "[eval][debug] ep_step={} done={} cur_player={} avail_sum_acting={}",
+                    ep_step,
+                    done,
+                    jnp.nonzero(env_state.env_state.cur_player_idx, size=1)[0][0],
+                    avail_actions_A_[env.agents[0]].sum(),
+                )
 
             actions = {}
             actions_array = jnp.zeros((env.num_agents,), dtype=jnp.int32)
