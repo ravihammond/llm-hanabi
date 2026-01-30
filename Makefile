@@ -5,10 +5,11 @@
 # Usage:
 #   make run 1,2,5   -> exposes GPUs 1,2,5
 #   make run         -> exposes all GPUs if nvcc is present, else CPU-only
-EXTRA_GOALS := $(filter-out lock build run run-detached test play-game workflow-test clean,$(MAKECMDGOALS))
+EXTRA_GOALS := $(filter-out lock build run run-detached eval-detached test play-game workflow-test clean,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
-# Everything after the first extra goal is passed to train.py
+# Everything after the first extra goal is passed to train/eval.
 TRAIN_ARGS := $(wordlist 2,$(words $(EXTRA_GOALS)),$(EXTRA_GOALS))
+EVAL_ARGS := $(wordlist 2,$(words $(EXTRA_GOALS)),$(EXTRA_GOALS))
 
 # Detect nvcc to decide default GPU usage when no DEVICES provided
 NVCC_PATH := $(shell command -v nvcc 2>/dev/null)
@@ -49,7 +50,7 @@ DOCKER_RUN_DETACHED = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --env-file .env
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run test workflow-test clean
+.PHONY: lock build run run-detached eval-detached test play-game workflow-test clean
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -72,6 +73,9 @@ run:
 
 run-detached:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u train.py $(TRAIN_ARGS)
+
+eval-detached:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "python -u eval.py $(EVAL_ARGS) > eval.log 2>&1"
 
 test:
 	$(DOCKER_RUN) $(IMAGE) /bin/bash -c "pytest ./tests/"

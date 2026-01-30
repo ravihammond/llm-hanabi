@@ -1183,7 +1183,8 @@ def make_train(config, run_name, wandb_run_name):
             print("Outer Update Step:", i+1)
 
             before_update = time.time()
-            update_states = pmapped_update(update_states, jnp.arange(config["NUM_GPUS"])) 
+            if not config["DEBUG"]:
+                update_states = pmapped_update(update_states, jnp.arange(config["NUM_GPUS"])) 
             jax.block_until_ready(update_states)
             now = time.time()
             print("Time for Update:", now-before_update)

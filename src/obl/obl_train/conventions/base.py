@@ -145,57 +145,60 @@ class UnionConventionVerifier:
         return convention_action_taken_all
 
     def get_available_actions(self, agents, state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: jnp.ndarray, mask_type: str, **kwargs) -> jnp.ndarray:
-        
+        original_avail_actions = avail_actions
         if "IF" in mask_type:
             for verifier in self.verifiers:
                 avail_actions = verifier.get_available_actions(agents, state, avail_actions, mask_type="IF", **kwargs)
         
         if "FI" in mask_type:
-            # Preserve the incoming legal mask (possibly already IF-masked)
-            base_avail = avail_actions
+            conv_applies_all = self.check_convention_applies_all(state, **kwargs)
+            avail_actions_array_all = jnp.zeros((self.num_verifiers, N_ACTIONS), dtype=jnp.float32)
 
-            # Build union of FI masks for only the conventions that apply
-            union_mask = {agent: jnp.zeros_like(base_avail[agent], dtype=jnp.bool_) for agent in agents}
-            any_applies = jnp.array(False)
+            for i, verifier in enumerate(self.verifiers):
+                avail_actions_array_i = verifier.get_available_actions(
+                    agents, state, avail_actions, mask_type="FI", **kwargs
+                )[agents[0]]
 
-            for verifier in self.verifiers:
-                applies_i = verifier.check_convention_applies(state, **kwargs)
-                any_applies = jnp.logical_or(any_applies, applies_i)
-
-                # This returns either "conv-only" (if applies) or base_avail (if not applies),
-                # so we MUST gate it by applies_i to avoid accidentally OR-ing in base_avail.
-                fi_out = verifier.get_available_actions(agents, state, base_avail, mask_type="FI", **kwargs)
-
-                for agent in agents:
-                    fi_mask_i = fi_out[agent].astype(jnp.bool_)
-                    union_mask[agent] = jnp.logical_or(union_mask[agent], jnp.logical_and(applies_i, fi_mask_i))
-
-            # If none apply: return base_avail unchanged. If any apply: restrict to union_mask (and keep legality).
-            out = {}
-            for agent in agents:
-                base_bool = base_avail[agent].astype(jnp.bool_)
-                out_bool = jax.lax.cond(
-                    any_applies,
-                    lambda: jnp.logical_and(base_bool, union_mask[agent]),
-                    lambda: base_bool,
+                avail_actions_array_all = jax.lax.cond(
+                    conv_applies_all[i],
+                    lambda x: x.at[i].set(avail_actions_array_i),
+                    lambda x: x,
+                    avail_actions_array_all,
                 )
-                out[agent] = out_bool.astype(jnp.float32)
-
+            avail_actions_fi_array = jnp.any(avail_actions_array_all, axis=0).astype(jnp.float32)
+            avail_actions = {agent: avail_actions_fi_array for agent in agents}
         
+        return self.valid_avail_actions(agents, avail_actions, original_avail_actions)
 
-            # agent0 = agents[0]
-            # jax.debug.print(
-            #     "FI any_applies={} union_count={} union_idxs={} out={}",
-            #     any_applies,
-            #     union_mask[agent0].sum(),
-            #     jnp.nonzero(union_mask[agent0], size=N_ACTIONS, fill_value=-1)[0],
-            #     out[agent0],
-            # )
+    def valid_avail_actions(
+        self,
+        agents: List[str],
+        avail_actions: dict,
+        original_avail_actions: dict,
+        **kwargs,
+    ) -> dict:
+        """
+        Ensure masked available-actions remain legal and non-empty.
 
-            avail_actions = out
+        For each agent:
+        - intersect `avail_actions[agent]` with `original_avail_actions[agent]`
+        - if the intersection is empty, fall back to `original_avail_actions[agent]`
+        """
+        valid_actions = {}
+        for agent in agents:
+            masked = avail_actions[agent].astype(jnp.float32)
+            original = original_avail_actions[agent].astype(jnp.float32)
 
-        
-        return avail_actions # NOTE: if avail_actions is empty set, what to do??
+            masked_legal = jnp.logical_and(masked, original).astype(jnp.float32)
+            any_action = jnp.any(masked_legal).astype(jnp.bool_)
+
+            valid_actions[agent] = jax.lax.cond(
+                any_action,
+                lambda: masked_legal,
+                lambda: original,
+            )
+
+        return valid_actions
 
     # def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> jnp.ndarray:
     #     hand_sampled_correctly_all = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)

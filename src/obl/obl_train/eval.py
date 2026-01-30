@@ -101,7 +101,16 @@ def evaluate(config):
     if config["EVAL_POLICY"]:
         def log_eval_policy_metrics(rng, conv_idx, conv_str_repr):
             before_xp = time.time()
+            print(
+                f"[eval] starting get_cross_play_scores conv={conv_str_repr} conv_idx={conv_idx} "
+                f"CONV_PI_INJECTION={config.get('CONV_PI_INJECTION')} VERIFIER_TYPE={config.get('VERIFIER_TYPE')}",
+                flush=True,
+            )
             sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(rng, actor_critic_params_list, conv_idx, config)
+            print(
+                f"[eval] finished get_cross_play_scores conv={conv_str_repr} in {time.time()-before_xp:.2f}s",
+                flush=True,
+            )
             avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
             min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
 
@@ -156,6 +165,14 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 def main():
+    # Optional: enable compile logging to see if we're "stuck compiling".
+    # Run with: DEBUG_JAX_COMPILES=1 make eval-detached ...
+    if os.environ.get("DEBUG_JAX_COMPILES", ""):
+        try:
+            jax.config.update("jax_log_compiles", True)
+        except Exception:
+            pass
+
     args = parse_args()
     config_name = args.experiment
 
