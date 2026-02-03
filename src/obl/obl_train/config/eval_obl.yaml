@@ -4,5 +4,13 @@ defaults:
 
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/OBL_L2/"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/OBL_L1/"
 "BELIEF_MODEL_FOLDER": False
+
+# Convention Parameters
+"VERIFIER_TYPE": "h-group"
+"CONVENTIONS": ["play"]
+
+# Debug
+"DEBUG_EVAL": False
+"DEBUG_EVAL_NUM_ROLLOUTS": 10

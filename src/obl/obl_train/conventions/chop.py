@@ -100,7 +100,7 @@ class ChopConventionVerifier(BaseConventionVerifier):
 
         # convention played if discard action taken and chop action taken
         convention_actions_chop_mask, _ = self.get_chop_action_idxs(state, **kwargs)
-        convention_actions_chop_taken = convention_actions_chop_mask[a] # scalar: did acting player discard chop slot?
+        convention_actions_chop_taken = convention_actions_chop_mask[a] # di
         convention_played = jnp.logical_and(convention_actions_discard_taken, convention_actions_chop_taken).astype(jnp.bool_)  # scalar
 
         # convention broken if discard action taken but chop action not taken
@@ -139,7 +139,7 @@ class ChopConventionVerifier(BaseConventionVerifier):
 
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
-            avail_actions = _unset_discard_for_non_chop_idxs(avail_actions) # NOTE: restrict discard of non-chop cards, period.
+            avail_actions = _unset_discard_for_non_chop_idxs(avail_actions) # NOTE: restrict discard of non-chop cards. If all cards are hinted, then no discard is allowed.
         if "FI" in mask_type:
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_chop_action_only_if_conv_applies(avail_actions), lambda: avail_actions) # NOTE: set chop discard only if convention applies.
         

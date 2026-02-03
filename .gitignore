@@ -78,3 +78,6 @@ Thumbs.db
 data_output
 
 COMMIT_HASH
+
+share/
+share.zip

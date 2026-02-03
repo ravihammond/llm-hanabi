@@ -1359,8 +1359,8 @@ def _get_run_name_and_tags(config):
 
         if any(float(x) != 0.0 for x in config["R_MIX"]):
             # convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            run_name += "R_MIX" + str(config["R_MIX"])
-            tags += ["R_MIX" + str(config["R_MIX"])]
+            run_name += "R_MIX" # + str(config["R_MIX"])
+            tags += ["R_MIX"] #+ str(config["R_MIX"])]
 
     elif config["TRAIN_BELIEF_MODEL"]:
         run_name += "BM_" + num_agents
