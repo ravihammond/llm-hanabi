@@ -4,7 +4,7 @@ defaults:
 
 # OBL Hyperparameters
 "OBL": True
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/BM_L1/"
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/BM_L3/"
 
 # Training Parameters
 "TOTAL_TIMESTEPS": 1e10

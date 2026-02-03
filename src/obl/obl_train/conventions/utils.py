@@ -3,7 +3,7 @@ from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
 from conventions.play import PlayConventionVerifier
-from conventions.save import FiveSaveConventionVerifier
+from conventions.save import CriticalSaveConventionVerifier
 from omegaconf import DictConfig
 
 def get_convention_str(type, convention) -> str:
@@ -40,10 +40,14 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
                 verifier = PlayConventionVerifier()
                 verifiers.append(verifier)
                 convention_strs.append("Play")
-            elif "5save" in convention:
-                verifier = FiveSaveConventionVerifier()
+            elif "critical_save" in convention:
+                verifier = CriticalSaveConventionVerifier()
                 verifiers.append(verifier)
-                convention_strs.append("5Save")
+                convention_strs.append("CriticalSave")
+            # elif "5save" in convention:
+            #     verifier = FiveSaveConventionVerifier()
+            #     verifiers.append(verifier)
+            #     convention_strs.append("5Save")
         return UnionConventionVerifier(verifiers), convention_strs
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")
