@@ -103,14 +103,15 @@ BC2_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/bc2.yaml
 VAE1_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae1.yaml
 VAE2_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae2.yaml
 VAE3_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae3.yaml
+CONV_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/conv.yaml
 
 IPPO_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/ippo
 OBL_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl
 OBL_CONV_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl_conv
 
-PROXY_EVAL_ARGS_OBL := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --pol1_cfg $(OBL_DIR) #--pol2_cfg $(OBL_DIR)
-PROXY_EVAL_ARGS_IPPO := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --pol1_cfg $(IPPO_DIR) #--pol2_cfg $(IPPO_DIR)
-PROXY_EVAL_ARGS_OBL_CONV := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --pol1_cfg $(OBL_CONV_DIR) #--pol2_cfg $(OBL_CONV_DIR)
+PROXY_EVAL_ARGS_OBL := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(OBL_DIR) #--pol2_cfg $(OBL_DIR)
+PROXY_EVAL_ARGS_IPPO := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(IPPO_DIR) #--pol2_cfg $(IPPO_DIR)
+PROXY_EVAL_ARGS_OBL_CONV := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(OBL_CONV_DIR) #--pol2_cfg $(OBL_CONV_DIR)
 
 proxy-eval-ippo:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(IPPO_DIR) > $(IPPO_LOG_DIR)/sp.log 2>&1"

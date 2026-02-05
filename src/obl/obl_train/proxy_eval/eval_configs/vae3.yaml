@@ -28,3 +28,7 @@ network:
   postprocessing_features: [256]
   dropout: 0.0
   act_fn: gelu
+
+# Convention parameters
+VERIFIER_TYPE: "h-group"
+CONVENTIONS: ["play"]

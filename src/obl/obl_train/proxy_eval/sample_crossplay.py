@@ -21,36 +21,6 @@ from multi_layer_lstm import LstmCellWithHiddenStateReset
 """
 e.g.
 
-rl_bc vs rl_bc:
-python sample_crossplay.py \
-  --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
-  --pol1_type rl_bc --pol1_params path/to/pol1.safetensors \
-  --pol2_type rl_bc --pol2_params path/to/pol2.safetensors
-
-rl_vae vs rl_vae:
-python sample_crossplay.py \
-  --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
-  --pol1_type rl_vae --pol1_params path/to/p1.safetensors --pol1_z_npy path/to/z1.npy \
-  --pol2_type rl_vae --pol2_params path/to/p2.safetensors --pol2_z_npy path/to/z2.npy
-
-rl_conv vs rl_conv:
-python sample_crossplay.py \
-  --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
-  --pol1_type rl_conv --pol1_config_yaml path/to/config.yaml \
-  --pol2_type rl_conv --pol2_config_yaml path/to/config.yaml
-
-rl_conv (optional: override checkpoint path explicitly):
-python sample_crossplay.py \
-  --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
-  --pol1_type rl_conv --pol1_params path/to/p1.safetensors --pol1_config_yaml path/to/config.yaml \
-  --pol2_type rl_conv --pol2_params path/to/p2.safetensors --pol2_config_yaml path/to/config.yaml
-
-python sample_crossplay.py \
-  --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
-  --pol1_type rl_conv --pol1_config_yaml ../config/eval_oblconv.yaml \
-  --pol2_type rl_conv --pol2_config_yaml ../config/eval_oblconv.yaml
-
-New (preferred): pass one YAML per policy (bc/vae/conv):
 python sample_crossplay.py \
   --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
   --pol1_cfg eval_configs/bc.yaml \
@@ -203,6 +173,62 @@ def parse_policy_cfg(path: str) -> dict:
                 "train_config": cfg,
             }
     return cfg
+
+
+def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[dict]:
+    """
+    Infer convention settings (verifier + conventions + r_mix) from a policy cfg.
+
+    This supports:
+    - a policy cfg with `type: rl_conv` + `train_config[_yaml_path]`
+    - a full train/eval config passed directly as `--pol*_cfg` (wrapped into `train_config`)
+    """
+    if not cfg_path:
+        return None
+
+    pol_cfg = parse_policy_cfg(cfg_path)
+    ptype = normalize_policy_type(pol_cfg.get("type") or pol_cfg.get("policy_type"))
+    if ptype != "rl_conv":
+        return None
+
+    train_cfg = pol_cfg.get("train_config", None)
+    if train_cfg is None:
+        train_yaml = (
+            pol_cfg.get("train_config_yaml_path")
+            or pol_cfg.get("config_yaml_path")
+            or pol_cfg.get("config_yaml")
+        )
+        if train_yaml:
+            train_cfg = load_yaml_dict_resolved(train_yaml)
+
+    if not isinstance(train_cfg, dict):
+        return None
+
+    if "VERIFIER_TYPE" not in train_cfg or "CONVENTIONS" not in train_cfg:
+        return None
+
+    return {
+        "VERIFIER_TYPE": train_cfg.get("VERIFIER_TYPE"),
+        "CONVENTIONS": train_cfg.get("CONVENTIONS"),
+        "R_MIX": train_cfg.get("R_MIX", [0.0, 0.0, 0.0]),
+    }
+
+
+def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
+    """
+    Wrap env with `BaseConventionRewardWrapper` (like `obl_train/eval.py`) so that
+    `info` contains convention metrics: applies/played/broken/action_taken.
+    """
+    if not convention_cfg:
+        return base_env, False
+
+    ensure_train_code_on_path()
+    from conventions.base import BaseConventionRewardWrapper  # noqa: WPS433 (import inside for path hack)
+    from conventions.utils import get_verifier  # noqa: WPS433
+
+    verifier, _ = get_verifier(convention_cfg)
+    env = BaseConventionRewardWrapper(env=base_env, verifier=verifier, r_mix=convention_cfg.get("R_MIX", [0.0, 0.0, 0.0]))
+    return env, True
 
 
 def load_flax_safetensors(path: str):
@@ -891,14 +917,15 @@ def play_game(rng, args, env):
             rng, _rng = jax.random.split(rng)
             new_obs, new_env_state, reward, dones, infos = env.step(_rng, env_state, actions)
             new_legal_moves = env.get_legal_moves(unwrap_state(new_env_state))
-            return rng, new_env_state, new_obs, reward, dones, new_legal_moves
+            return rng, new_env_state, new_obs, reward, dones, new_legal_moves, infos
 
         def cond_fn(val):
-            _, done, *_ = val
+            # val = (cum_rew, conv_sums[4], steps, done, rng, env_state, obs, legal_moves, hidden_states)
+            done = val[3]
             return jnp.logical_not(done)
 
         def body_fn(val):
-            cum_rew, done, rng, env_state, obs, legal_moves, hidden_states = val
+            cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, hidden_states = val
 
             rng, _rng = jax.random.split(rng)
             curr_player = jnp.argmax(unwrap_state(env_state).cur_player_idx)  # 0..B-1
@@ -945,22 +972,69 @@ def play_game(rng, args, env):
                 operand=None,
             )
 
-            rng, env_state, obs, reward, dones, legal_moves = _step_env(rng, env_state, actions)
+            rng, env_state, obs, reward, dones, legal_moves, infos = _step_env(rng, env_state, actions)
             done = dones["__all__"]
-            cum_rew = cum_rew + reward["__all__"]
-            return (cum_rew, done, rng, env_state, obs, legal_moves, tuple(updated_hidden_states))
 
-        init_val = (jnp.array(0.0, dtype=jnp.float32), jnp.array(False), rng, env_state, obs, legal_moves, tuple(hidden_states))
-        cum_rew, *_ = jax.lax.while_loop(cond_fn, body_fn, init_val)
-        return cum_rew
+            if getattr(args, "collect_convention_metrics", False):
+                # If the convention wrapper is enabled, use the true env reward for the score.
+                # (The wrapper may shape rewards via R_MIX; metrics do not require shaping.)
+                cum_rew = cum_rew + infos["env_reward"][0].astype(jnp.float32)
+                # Convention wrapper repeats these per-agent; take the first entry.
+                conv_applies = infos["convention_applies"][0].astype(jnp.float32)
+                conv_played = infos["convention_played"][0].astype(jnp.float32)
+                conv_broken = infos["convention_broken"][0].astype(jnp.float32)
+                conv_taken = infos["convention_action_taken"][0].astype(jnp.float32)
+                conv_sums = conv_sums + jnp.array([conv_applies, conv_played, conv_broken, conv_taken], dtype=jnp.float32)
+                steps = steps + 1.0
+            else:
+                cum_rew = cum_rew + reward["__all__"]
+
+            return (cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, tuple(updated_hidden_states))
+
+        init_val = (
+            jnp.array(0.0, dtype=jnp.float32),          # cum_rew
+            jnp.zeros((4,), dtype=jnp.float32),         # conv_sums: applies, played, broken, taken
+            jnp.array(0.0, dtype=jnp.float32),          # steps
+            jnp.array(False),                           # done
+            rng,
+            env_state,
+            obs,
+            legal_moves,
+            tuple(hidden_states),
+        )
+        cum_rew, conv_sums, steps, *_ = jax.lax.while_loop(cond_fn, body_fn, init_val)
+
+        if getattr(args, "collect_convention_metrics", False):
+            # Match `utils.py` convention metric semantics:
+            # - applies_rate: fraction of steps where convention applies
+            # - action_taken_rate: fraction of steps where a convention action was taken
+            # - play_rate / broken_rate: conditional on a convention action being taken
+            denom_steps = jnp.maximum(steps, 1.0)
+            denom_taken = jnp.maximum(conv_sums[3], 1e-10)
+            applies_rate = conv_sums[0] / denom_steps
+            action_taken_rate = conv_sums[3] / denom_steps
+            play_rate = conv_sums[1] / denom_taken
+            broken_rate = conv_sums[2] / denom_taken
+            conv_rates = jnp.array([applies_rate, play_rate, broken_rate, action_taken_rate], dtype=jnp.float32)
+            return cum_rew, conv_rates
+        return cum_rew, jnp.zeros((4,), dtype=jnp.float32)
 
 
 def play_games(rng_keys, args, env):
     play_game_vec = jax.vmap(lambda r: play_game(r, args, env), in_axes=(0,))
     results = play_game_vec(rng_keys)
-    mean = jnp.mean(results)
-    sem = jnp.std(results) / jnp.sqrt(results.shape[0])
-    return mean, sem
+    returns = results[0]
+    conv_fracs = results[1]
+
+    mean = jnp.mean(returns)
+    sem = jnp.std(returns) / jnp.sqrt(returns.shape[0])
+
+    if getattr(args, "collect_convention_metrics", False):
+        conv_mean = jnp.mean(conv_fracs, axis=0)
+        conv_sem = jnp.std(conv_fracs, axis=0) / jnp.sqrt(conv_fracs.shape[0])
+        metrics = {"conv_mean": conv_mean, "conv_sem": conv_sem}
+        return mean, sem, metrics
+    return mean, sem, None
 
 
 # -------------------------
@@ -1034,6 +1108,25 @@ def main():
         help="greedy: argmax over masked logits; sample: draw from Categorical(logits)."
     )
 
+    # Convention metrics (optional, works for any policy types)
+    parser.add_argument(
+        "--convention_metrics",
+        action="store_true",
+        help=(
+            "If set, wrap the env with the convention wrapper and print convention rates "
+            "(play_rate, action_taken_rate, applies_rate, broken_rate)."
+        ),
+    )
+    parser.add_argument(
+        "--convention_cfg",
+        type=str,
+        default=None,
+        help=(
+            "Optional YAML providing VERIFIER_TYPE / CONVENTIONS / R_MIX for convention metrics. "
+            "If omitted but --convention_metrics is set, defaults to VERIFIER_TYPE='h-group', CONVENTIONS=['play']."
+        ),
+    )
+
     args = parser.parse_args()
 
     # Back-compat: if no cfg files, require explicit policy types.
@@ -1085,6 +1178,38 @@ def main():
     env_kwargs.setdefault("hand_size", 5 if args.num_players <= 3 else 4)
 
     base_env = make("hanabi", **env_kwargs)
+
+    # Convention wrapper for metrics (mirrors `obl_train/eval.py`).
+    # IMPORTANT: Only wrap the env when the user explicitly requests metrics; otherwise
+    # we avoid changing reward semantics / info keys for standard score evaluation.
+    args.collect_convention_metrics = False
+    if args.convention_metrics:
+        # Priority:
+        # - explicit --convention_cfg
+        # - inferred from conv policy cfg (if present)
+        # - default h-group/play
+        conv_cfg = None
+        if args.convention_cfg:
+            conv_raw = load_yaml_dict_resolved(args.convention_cfg)
+            conv_cfg = {
+                "VERIFIER_TYPE": conv_raw.get("VERIFIER_TYPE"),
+                "CONVENTIONS": conv_raw.get("CONVENTIONS"),
+                "R_MIX": conv_raw.get("R_MIX", [0.0, 0.0, 0.0]),
+            }
+            if conv_cfg["VERIFIER_TYPE"] is None or conv_cfg["CONVENTIONS"] is None:
+                raise ValueError("--convention_cfg must contain VERIFIER_TYPE and CONVENTIONS.")
+        else:
+            conv_cfg = infer_convention_cfg_from_policy_cfg(args.pol1_cfg) or infer_convention_cfg_from_policy_cfg(args.pol2_cfg)
+            if conv_cfg is None:
+                conv_cfg = {"VERIFIER_TYPE": "h-group", "CONVENTIONS": ["play"], "R_MIX": [0.0, 0.0, 0.0]}
+
+        # Metrics do not require reward shaping; force r_mix = 0 to preserve score semantics.
+        conv_cfg = dict(conv_cfg)
+        conv_cfg["R_MIX"] = [0.0, 0.0, 0.0]
+
+        base_env, has_conv_wrapper = maybe_wrap_env_with_conventions(base_env, conv_cfg)
+        args.collect_convention_metrics = bool(has_conv_wrapper)
+
     env = LogWrapper(base_env)
 
     rng0 = jax.random.PRNGKey(args.seed)
@@ -1096,8 +1221,20 @@ def main():
     # Rollouts
     rng = jax.random.PRNGKey(args.seed)
     rng_keys = jax.random.split(rng, args.num_rollouts)
-    mean, sem = play_games(rng_keys, args, env)
+    mean, sem, metrics = play_games(rng_keys, args, env)
     print(f"Cross-play result over {args.num_rollouts} rollouts: {float(mean):.3f} ± {float(sem):.3f}")
+    if metrics is not None:
+        conv_mean = metrics["conv_mean"]
+        conv_sem = metrics["conv_sem"]
+        # Convention rates:
+        # indices: [applies_rate, play_rate|taken, broken_rate|taken, action_taken_rate]
+        print(
+            "Convention rates (mean ± sem over steps): "
+            f"applies_rate={float(conv_mean[0]):.3f}±{float(conv_sem[0]):.3f}, "
+            f"action_taken_rate={float(conv_mean[3]):.3f}±{float(conv_sem[3]):.3f}, "
+            f"play_rate={float(conv_mean[1]):.3f}±{float(conv_sem[1]):.3f}, "
+            f"broken_rate={float(conv_mean[2]):.3f}±{float(conv_sem[2]):.3f}"
+        )
 
 
 if __name__ == "__main__":
