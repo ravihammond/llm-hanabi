@@ -1,0 +1,92 @@
+## Fully-expanded config for IPPO policy evaluation (non-OBL).
+##
+## Materialized version of:
+##   src/obl/obl_train/config/base.yaml
+##   + src/obl/obl_train/config/ippo.yaml
+##   + src/obl/obl_train/config/eval_ippo.yaml
+##
+## (i.e., it does NOT rely on Hydra `defaults:` composition.)
+##
+## IMPORTANT: Update `ACTOR_CRITIC_FOLDER` to your checkpoint directory,
+## or set `params_path` in the policy config to override it.
+
+# PPO Hyperparameters (from base.yaml)
+"LR": 5e-4
+"NUM_ENVS": 1024
+"NUM_STEPS": 128
+"TOTAL_TIMESTEPS": 1e10
+"UPDATE_EPOCHS": 4
+"NUM_MINIBATCHES": 4
+"GAMMA": 0.999
+"GAE_LAMBDA": 0.9
+"CLIP_EPS": 0.2
+"VF_COEF": 0.5
+"MAX_GRAD_NORM": 0.5
+"ANNEAL_LR": True
+"ENT_COEF": 0.01
+"CONV_ACTION_MASKING_COEF": 0.0
+
+# Actor Critic Network Hyperparameters (from base.yaml)
+"CRITIC_CENTRALIZED": False
+"RNN": "LSTM" # [False, "LSTM", "GRU"]
+"NUM_RNN_LAYERS": 2
+"NUM_FF_LAYERS": 0
+"LAYER_WIDTH": 512
+"PUBLIC_RNN": False
+"ACTOR_FF_STREAM": False
+"CRITIC_FF_STREAM": False
+"MULTIPLY_PUBLIC_PRIVATE": True # should be false? it's not used
+
+# Belief Model Hyperparameters (from base.yaml)
+"BM_LR": 1e-3
+"BM_NUM_STEPS": 128
+"BM_TOTAL_TIMESTEPS": 1.5e8
+"NUM_FF_LAYERS_ENCODER": 2
+"NUM_FF_LAYERS_DECODER": 0
+
+# OBL Hyperparameters (from base.yaml)
+"OBL": False
+"ACTING_PLAYER_ONLY": True
+"k": 2
+"CONV_BELIEF_INJECTION": False
+
+# Environment Parameters (from base.yaml)
+"ENV_NAME": "hanabi"
+"ENV_KWARGS": {'num_agents': 2}
+
+# WandB Params (from base.yaml, with ippo.yaml overrides)
+"WANDB_MODE": "online" # ["online", "offline", "disabled"]
+"LOG_INTERVAL": 10000
+"XP_LOGGING": True
+"GREEDY_EVAL": True
+"SUFFIX": ""
+"CHECKPOINTS": True
+
+# Saving and Loading Weights (from base.yaml)
+"SEED": 10
+"TRAIN_POLICY": True
+"CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFFI"]
+"TRAIN_BELIEF_MODEL": False
+"ACTOR_CRITIC_FOLDER": ""
+"BELIEF_MODEL_FOLDER": False
+"CONV_AWARE_BELIEF_MODEL": False # just for logging purposes
+
+# Hyperparameter Sweep (from base.yaml)
+"HYP_TUNE": False
+
+# Convention Parameters (from base.yaml, with ippo.yaml overrides)
+"R_MIX": [0.0, 0.0, 0.0]
+"CONVENTIONS": ["play"]
+"CONV_AWARE_OBS": False
+"INCLUDE_DISCARD": False
+"CONV_WEIGHT": 1.0
+"VERIFIER_TYPE": "h-group"
+
+# DEBUG (from base.yaml + ippo.yaml)
+"DEBUG": False
+
+# Eval overrides (from eval_ippo.yaml)
+"EVAL_POLICY": True
+"EVAL_BELIEF_MODEL": False
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/IPPO_MAXENT/R_MIX_[0.0,0.25,0.0]"
+"BELIEF_MODEL_FOLDER": False

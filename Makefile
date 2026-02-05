@@ -5,7 +5,13 @@
 # Usage:
 #   make run 1,2,5   -> exposes GPUs 1,2,5
 #   make run         -> exposes all GPUs if nvcc is present, else CPU-only
-EXTRA_GOALS := $(filter-out lock build run run-detached eval-detached test play-game workflow-test clean,$(MAKECMDGOALS))
+# NOTE: EXTRA_GOALS is used for GPU selection (e.g. `make run 0` or `make run 1,2,5`).
+# We must filter out *all* real targets; otherwise the target name gets misread as a GPU id
+# (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
+EXTRA_GOALS := $(filter-out \
+	lock build run run-detached eval-detached test play-game workflow-test clean \
+	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv \
+,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
 # Everything after the first extra goal is passed to train/eval.
 TRAIN_ARGS := $(wordlist 2,$(words $(EXTRA_GOALS)),$(EXTRA_GOALS))
@@ -36,16 +42,20 @@ endif
 # ---------- Docker flags & common vars ----------
 ID := $(shell id -u)
 
-WANDB_FLAGS = -e WANDB_API_KEY=$(WANDB_API_KEY) -e WANDB_ENTITY=$(WANDB_ENTITY)
+# Avoid echoing secrets into `make` output. Prefer putting WANDB_* in `.env`
+# and letting `--env-file .env` populate them.
+WANDB_FLAGS =
 USE_CUDA = $(if $(GPUS),true,false)
 WORKDIR = /home/$(USER)/src/obl/obl_train/
+PROXY_EVAL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval
 
 BASE_FLAGS = -v ${PWD}:/home/$(USER)  --shm-size 20G
 IT_RUN_FLAGS = $(GPUS) -it --rm $(BASE_FLAGS)
 DET_RUN_FLAGS=$(GPUS) -d $(BASE_FLAGS)
 
-DOCKER_RUN = docker run $(IT_RUN_FLAGS) $(WANDB_FLAGS) --env-file .env 
+DOCKER_RUN = docker run $(IT_RUN_FLAGS) $(WANDB_FLAGS) --env-file .env
 DOCKER_RUN_DETACHED = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --env-file .env -w $(WORKDIR)
+DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --env-file .env -w $(PROXY_EVAL_DIR)
 
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
@@ -83,6 +93,49 @@ test:
 MANUAL_GAME_ARGS := --player0 obl --player1 obl --weight0 ./pretrained/obl-r2d2-flax/icml_OBL5/OFF_BELIEF1_SHUFFLE_COLOR0_LOAD1_BZA0_BELIEF_a.safetensors --weight1 ./pretrained/obl-r2d2-flax/icml_OBL5/OFF_BELIEF1_SHUFFLE_COLOR0_LOAD1_BZA0_BELIEF_a.safetensors
 play-game:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "python -u manual_game.py $(MANUAL_GAME_ARGS) > debug.log 2>&1"
+
+
+IPPO_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/ippo_full.yaml
+OBL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/obl_full.yaml
+OBL_CONV_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/oblconv_full.yaml
+BC1_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/bc1.yaml
+BC2_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/bc2.yaml
+VAE1_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae1.yaml
+VAE2_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae2.yaml
+VAE3_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae3.yaml
+
+IPPO_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/ippo
+OBL_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl
+OBL_CONV_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl_conv
+
+PROXY_EVAL_ARGS_OBL := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --pol1_cfg $(OBL_DIR) #--pol2_cfg $(OBL_DIR)
+PROXY_EVAL_ARGS_IPPO := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --pol1_cfg $(IPPO_DIR) #--pol2_cfg $(IPPO_DIR)
+PROXY_EVAL_ARGS_OBL_CONV := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --pol1_cfg $(OBL_CONV_DIR) #--pol2_cfg $(OBL_CONV_DIR)
+
+proxy-eval-ippo:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(IPPO_DIR) > $(IPPO_LOG_DIR)/sp.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(BC1_DIR) > $(IPPO_LOG_DIR)/bc1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(BC2_DIR) > $(IPPO_LOG_DIR)/bc2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(VAE1_DIR) > $(IPPO_LOG_DIR)/vae1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(VAE2_DIR) > $(IPPO_LOG_DIR)/vae2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(VAE3_DIR) > $(IPPO_LOG_DIR)/vae3.log 2>&1"
+
+proxy-eval-obl:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(OBL_DIR) > $(OBL_LOG_DIR)/sp.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(BC1_DIR) > $(OBL_LOG_DIR)/bc1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(BC2_DIR) > $(OBL_LOG_DIR)/bc2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(VAE1_DIR) > $(OBL_LOG_DIR)/vae1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(VAE2_DIR) > $(OBL_LOG_DIR)/vae2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(VAE3_DIR) > $(OBL_LOG_DIR)/vae3.log 2>&1"
+
+proxy-eval-obl-conv:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(OBL_CONV_DIR) > $(OBL_CONV_LOG_DIR)/sp.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(BC1_DIR) > $(OBL_CONV_LOG_DIR)/bc1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(BC2_DIR) > $(OBL_CONV_LOG_DIR)/bc2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE1_DIR) > $(OBL_CONV_LOG_DIR)/vae1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE2_DIR) > $(OBL_CONV_LOG_DIR)/vae2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE3_DIR) > $(OBL_CONV_LOG_DIR)/vae3.log 2>&1"
+
 
 workflow-test:
 	# without -it flag

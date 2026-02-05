@@ -1,0 +1,48 @@
+anchor_bc_params_path: checkpoints/bc/human_bc/100k/epoch34_seed0_score19.918_2p.safetensors
+bc_policy_kl_weight: 0.0
+clip_eps: 0.15
+ent_coef: 0.0003
+gae_lambda: 0.95
+gamma: 0.99
+kl_alpha: 0.075
+kl_max: 10.0
+kl_target: 0.05
+lr: 0.0003
+lr_linear_schedule: true
+max_grad_norm: 0.5
+minibatch_size: 65536
+network:
+  act_fn: gelu
+  config_checkpoint_path: null
+  critic_features: 512
+  dropout: 0.05
+  lstm_features:
+  - 512
+  postprocessing_features:
+  - 256
+  preprocessing_features:
+  - 1024
+  weights_checkpoint_path: null
+num_actors: 2048
+num_envs: 1024
+num_minibatches: 4
+num_players: 2
+num_steps: 128
+num_test_actors: 1024
+num_test_envs: 512
+num_updates: 76293
+save_last_policy: true
+save_path: checkpoints/bc_test_proxies/bc_proxy_1/
+seed: 1
+theory_eval_burnin: 40
+theory_eval_envs: 64
+theory_eval_every: 10
+theory_eval_horizon: 32
+theory_eval_mode: streaming
+theory_gen_mode: sample
+total_timesteps: 10000000000
+update_epochs: 3
+vf_coef: 0.5
+wandb_mode: online
+wandb_name: human-proxy
+wandb_project: ad-hoc-human
