@@ -2,20 +2,16 @@ defaults:
   - belief
   - _self_
 
-CONV_PI_INJECTION: IF # [None, IF, FI, IFAOIF]
+CONV_PI_INJECTION: IF
 ACTOR_CRITIC_FOLDER: False
 
 # Network Hyperparameters
 BM_TOTAL_TIMESTEPS: 5e8
 # Logging Params
-# WANDB_MODE: online
-WANDB_MODE: disabled
-# LOG_INTERVAL: 10
-LOG_INTERVAL: 1
+WANDB_MODE: online
+LOG_INTERVAL: 10
 CHECKPOINTS: False
 
 # Convention Parameters
 CONV_WEIGHT: 1.0
 CONVENTION_FILE: CRP4_CYP3_CGP2.json
-
-RUN_NAME_SUFFIX: flaxbugfix
