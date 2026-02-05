@@ -18,6 +18,7 @@ import time
 from networks import LSTMEncoder, BeliefModel, ActorCritic, sample_hand_from_belief_learned
 from utils import (
     batchify,
+    make_environment,
     unbatchify,
     save_model_checkpoint,
     get_cross_play_scores,
@@ -30,7 +31,6 @@ from utils import (
 )
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
-from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
 import copy
 from functools import partial
@@ -383,7 +383,7 @@ def make_train(config, run_name, wandb_run_name):
     verifier, convention_strs = get_verifier(config)
     config["CONVENTIONS_STR"] = convention_strs
 
-    env = make_hanabi_env(config, verifier)
+    env = make_environment(config, verifier)
 
     if config.get("DEBUG_MULTI_CONVENTION", False):
         debug_multi_convention_indexing(env=env)
@@ -436,20 +436,6 @@ def _linear_schedule(count, *, config):
     """
     frac = 1.0 - (count // (config["NUM_MINIBATCHES"] * config["UPDATE_EPOCHS"])) / config["NUM_UPDATES"]
     return config["LR"] * frac
-
-
-def make_hanabi_env(config, verifier):
-    env_kwargs = dict(config["ENV_KWARGS"])
-    env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
-    env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
-    env = BaseConventionRewardWrapper(
-        env=env,
-        verifier=verifier,
-        r_mix=config["R_MIX"],
-        num_conventions=config["NUM_CONVENTIONS"],
-    )
-    env = LogWrapper(env)
-    return env
 
 
 def train_loop(
@@ -623,7 +609,6 @@ def _get_init_update_state(
     if not isinstance(obs_shape, tuple):
         # Ensure we always treat observation as tuple-shaped.
         obs_shape = (int(obs_shape),)
-    print('Obs shape:', obs_shape)
 
     if config["ACTOR_CRITIC_FOLDER"] == False:
         # Freshly initialise actor-critic parameters.
@@ -991,8 +976,8 @@ def _env_step(
         rng
     ) = runner_state
 
-    convention_index_E = env_state_E_.env_state.convention_index  # shape (E,)
-    hanabi_state_E = env_state_E_.env_state.env_state # (E,) Hanabi states
+    convention_index_E = env_state_E_.convention_index # shape (E,)
+    hanabi_state_E = env_state_E_.env_state # (E,) Hanabi states
 
     # SELECT ACTION
     avail_actions_EA_ = jax.vmap(env.get_legal_moves)(hanabi_state_E)
@@ -1080,17 +1065,30 @@ def _env_step(
     # But `info["all_info"][k]` is (E, P, J) where J=num_verifiers; we must
     # preserve the trailing J axis. Otherwise, when J==1 it gets flattened
     # into B and downstream `take(i, axis=-1)` slices the actor axis.
+    
+    P = env.num_agents
+    B = config["NUM_ACTORS"]
+
+    def _to_B(x):
+        x = jnp.asarray(x)
+        if x.ndim == 1:              # (E,)
+            x_PE = jnp.repeat(x[None, :], P, axis=0)  # (P,E)
+            return x_PE.reshape((B,))
+        elif x.ndim == 2:            # (E,P)
+            return x.swapaxes(0, 1).reshape((B,))
+        else:
+            # If you hit this, print shapes and decide how to handle that key.
+            raise ValueError(f"Unexpected info leaf shape: {x.shape}")
+
     info_all_EPJ = info_EP_["all_info"]
     info_B_ = {
-        **jax.tree.map(
-            lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])),
-            {k: v for k, v in info_EP_.items() if k != "all_info"},
-        ),
+        **jax.tree.map(_to_B, {k: v for k, v in info_EP_.items() if k != "all_info"}),
         "all_info": jax.tree.map(
-            lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"], x.shape[-1])),
+            lambda x: jnp.asarray(x).swapaxes(0, 1).reshape((B, x.shape[-1])),
             info_all_EPJ,
         ),
     }
+
     # Get convention action indexes for each environment
     _conv_action_idxs_E = jax.vmap(
         lambda s, ci: verifier.get_conv_action_idxs_for_loss(s, convention_index=ci),
@@ -1236,7 +1234,7 @@ def _compute_targets(
     hanabi_state_E = last_env_state_E_.env_state.env_state
 
     # Convention index per environment (E,)
-    convention_index_E = last_env_state_E_.env_state.convention_index
+    convention_index_E = last_env_state_E_.convention_index
 
     # Flatten hands into B×Y to match actor-critic input (same as `_env_step`)
     last_hand_EPHCR = hanabi_state_E.player_hands
@@ -1339,7 +1337,7 @@ def _sample_fict_state_and_obs(
     # Acting player index per environment (E).
     acting_player_idx_E = jax.vmap(
         lambda x: jnp.nonzero(x, size=1)[0][0]
-    )(traj_batch_B_.env_state.env_state.env_state.cur_player_idx)
+    )(traj_batch_B_.env_state.env_state.cur_player_idx)
 
     if config["CONV_BELIEF_INJECTION"]:
         # # For convention-aware belief marginalisation, we use previous actions.
@@ -1348,7 +1346,7 @@ def _sample_fict_state_and_obs(
         # card_knowledge_EPHX = jax.vmap(belief_marginalizer.marginalize, (0,0))(conv_env_state_E_, acting_player_idx_E)
         raise NotImplementedError("Convention-aware belief marginalisation not implemented yet")
 
-    card_knowledge_EPHX = traj_batch_B_.env_state.env_state.env_state.card_knowledge
+    card_knowledge_EPHX = traj_batch_B_.env_state.env_state.card_knowledge
 
     # Sample new hands / decks from the belief model.
     fict_env_state_E_, bm_metrics_E_ = sample_hand_from_belief_learned(

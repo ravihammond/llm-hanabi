@@ -162,7 +162,7 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
 
         if isinstance(atom, (list, tuple)):
             if len(atom) == 0:
-                raise ValueError("Atom cannot be an empty list.")
+                raise ValueError("Unrecognized atom format: atom cannot be an empty list.")
 
             # Unit atoms start with hint_kind: "C" (colour) or "N" (number).
             if isinstance(atom[0], str) and atom[0] in ("C", "N"):
@@ -238,9 +238,11 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
                 def branch(operand):
                     state, params_P = operand
                     params = params_P[:_psize] if _psize > 0 else params_P[:0]
+                    
                     out = _cls.atom_applies(state, params)
-                    # Force scalar bool (some impls might return int/bool arrays etc.)
-                    return jnp.asarray(out, dtype=jnp.bool_)
+                    out = jnp.asarray(out, dtype=jnp.bool_)
+                    # Enforce scalar shape; will error loudly if impl returns wrong shape.
+                    return jnp.reshape(out, ())
                 return branch
 
             branches.append(make_branch(cls, psize))
@@ -318,6 +320,7 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
         convention_index: jnp.ndarray,
         **kwargs: Any,
     ) -> jnp.bool_:
+        convention_index = jnp.asarray(convention_index, dtype=jnp.int32)
         type_ids_J = self._atom_type_ids[convention_index]   # (J,)
         params_JP = self._atom_params[convention_index]      # (J, P)
 
@@ -331,6 +334,7 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
         convention_index: jnp.ndarray,
         **kwargs: Any,
     ) -> jnp.ndarray:
+        convention_index = jnp.asarray(convention_index, dtype=jnp.int32)
         type_ids_J = self._atom_type_ids[convention_index]   # (J,)
         params_JP = self._atom_params[convention_index]      # (J, P)
 

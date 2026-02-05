@@ -2,19 +2,19 @@ defaults:
   - belief
   - _self_
 
-CONV_PI_INJECTION: IF # [None, IF, FI, IFAOIF]
+CONV_PI_INJECTION: IF
 ACTOR_CRITIC_FOLDER: False
 
 # Network Hyperparameters
-BM_TOTAL_TIMESTEPS: 2e8
+BM_TOTAL_TIMESTEPS: 5e8
 # Logging Params
 WANDB_MODE: online
-# WANDB_MODE: disabled
 LOG_INTERVAL: 10
 CHECKPOINTS: False
 
 # Convention Parameters
 CONV_WEIGHT: 1.0
 CONVENTION_FILE: CRP4_CYP3.json
+ONEHOT_ID_IN_OBS: False
 
-RUN_NAME_SUFFIX: conventions-refactor
+RUN_NAME_SUFFIX: flaxbugfix-noonehot

@@ -15,19 +15,14 @@ JAX/JIT note
 Avoid Python branching on traced values. Use JAX structured control flow
 (e.g., lax.cond / lax.switch) or data-driven selection. See JAX docs. 
 """
-
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from functools import partial
 from typing import Any, Dict, List, Tuple
 
-import chex
 import jax
 import jax.numpy as jnp
 import jaxmarl
-from flax import struct
-from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
 # Keep action-space size static for JIT stability.
 N_ACTIONS: int = 21
@@ -221,135 +216,3 @@ class BaseConventionVerifier(ABC):
         ).astype(jnp.bool_)
         return jax.lax.cond(applies, lambda _: mask_A, lambda _: zeros_A, operand=None)
 
-@struct.dataclass
-class BaseConventionEnvState:
-    """Env state + per-episode convention index."""
-    env_state: jaxmarl.environments.hanabi.hanabi_game.State
-    convention_index: jnp.ndarray  # scalar (), or batched if vmapped keys are batched
-
-
-class BaseConventionRewardWrapper(JaxMARLWrapper):
-    """
-    Samples a convention_index per episode and shapes rewards based on verifier signals.
-
-    Behaviour:
-      - reset(): always samples a fresh convention_index
-      - step(): keeps convention_index fixed within an episode
-               and resamples ONLY when done["__all__"] is True
-    """
-
-    def __init__(
-        self,
-        env: jaxmarl.environments.hanabi.hanabi.HanabiEnv,
-        r_mix: Tuple[float, float, float] = (0.0, 0.0, 0.0),
-        verifier: BaseConventionVerifier | None = None,
-        num_conventions: int = 1,
-        **kwargs: Any,
-    ):
-        super().__init__(env)
-        self.r_mix = tuple(float(x) for x in r_mix)
-        self.verifier = verifier
-        self.num_conventions = int(num_conventions)
-
-    def _sample_convention_index(self, key: chex.PRNGKey) -> jnp.ndarray:
-        # maxval is exclusive => samples {0, ..., num_conventions-1}
-        return jax.random.randint(
-            key,
-            shape=(),
-            minval=0,
-            maxval=self.num_conventions,
-            dtype=jnp.int32,
-        )
-
-    def _broadcast_to_agents(self, x: jnp.ndarray) -> jnp.ndarray:
-        """
-        Makes x have leading agent dimension.
-        - if x is scalar (), returns (num_agents,)
-        - if x is (B,), returns (num_agents, B)
-        - if x is (B, ...), returns (num_agents, B, ...)
-        """
-        x = jnp.asarray(x)
-        return jnp.broadcast_to(x, (self._env.num_agents,) + x.shape)
-
-    @partial(jax.jit, static_argnums=0)
-    def reset(self, key: chex.PRNGKey, **kwargs: Any):
-        key_env, key_conv = jax.random.split(key)
-        obs, env_state = self._env.reset(key_env, **kwargs)
-
-        conv_idx = self._sample_convention_index(key_conv)
-        return obs, BaseConventionEnvState(env_state=env_state, convention_index=conv_idx)
-
-    @partial(jax.jit, static_argnums=0)
-    def step(
-        self,
-        key: chex.PRNGKey,
-        state: BaseConventionEnvState,
-        action: Dict[str, jnp.ndarray],
-        **kwargs: Any,
-    ):
-        key_env, key_conv = jax.random.split(key)
-
-        # Stack actions in agent order for the verifier
-        actions_array = jnp.stack([action[agent] for agent in self._env.agents], axis=0)
-
-        if self.verifier is None:
-            applies = jnp.asarray(0.0, dtype=jnp.float32)
-            played = jnp.asarray(0.0, dtype=jnp.float32)
-            broken = jnp.asarray(0.0, dtype=jnp.float32)
-            taken  = jnp.asarray(0.0, dtype=jnp.float32)
-            all_info = {}
-        else:
-            applies, played, broken, taken, all_info = self.verifier.verify(
-                state.env_state,
-                actions_array,
-                convention_index=state.convention_index,
-                **kwargs,
-            )
-            # Ensure numeric for mixing
-            applies = jnp.asarray(applies, dtype=jnp.float32)
-            played  = jnp.asarray(played,  dtype=jnp.float32)
-            broken  = jnp.asarray(broken,  dtype=jnp.float32)
-            taken   = jnp.asarray(taken,   dtype=jnp.float32)
-
-        convention_reward = (
-            self.r_mix[0] * applies
-            + self.r_mix[1] * played
-            + self.r_mix[2] * broken
-        )
-
-        # Step underlying env (forward kwargs in case upstream wrappers use them)
-        obs, env_state, reward, done, info = self._env.step(key_env, state.env_state, action, **kwargs)
-
-        # --- resample convention index only on episode end ---
-        env_done = jnp.asarray(done["__all__"])
-        new_idx = self._sample_convention_index(key_conv)
-        next_idx = jnp.where(env_done, new_idx, state.convention_index)
-
-        next_state = state.replace(env_state=env_state, convention_index=next_idx)
-
-        # Build info safely without mutating in-place (works with FrozenDict-like too)
-        info = dict(info)
-
-        info.update(
-            {
-                "env_reward": self._batchify_floats(reward),
-                "convention_reward": self._broadcast_to_agents(convention_reward),
-                "convention_applies": self._broadcast_to_agents(applies),
-                "convention_played": self._broadcast_to_agents(played),
-                "convention_broken": self._broadcast_to_agents(broken),
-                "convention_action_taken": self._broadcast_to_agents(taken),
-                # Index used *for this step’s verifier/shaping*
-                "convention_index": self._broadcast_to_agents(state.convention_index),
-                # Useful debug signal: what index will be carried into next state
-                "next_convention_index": self._broadcast_to_agents(next_idx),
-                "convention_resampled": self._broadcast_to_agents(env_done),
-                "all_info": {
-                    k: self._broadcast_to_agents(v) for k, v in all_info.items()
-                },
-            }
-        )
-
-        shaped_reward = {agent: reward[agent] + convention_reward for agent in self._env.agents}
-        shaped_reward["__all__"] = reward["__all__"] + convention_reward
-
-        return obs, next_state, shaped_reward, done, info

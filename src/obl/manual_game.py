@@ -9,14 +9,14 @@ import argparse
 from jaxmarl.wrappers.baselines import load_params
 from jaxmarl.environments.hanabi.pretrained.obl_r2d2_agent import OBLAgentR2D2
 from conventions.unit import UnitConventionVerifier
-from conventions.base import BaseConventionRewardWrapper
+from conventions.base import ConventionWrapper
 from conventions.utils import get_verifier
 
 env = make("hanabi")
 # conventions = [("C", 0, "P", 4), ("C", 1, "P", 4)] #, ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
 conventions = [("chop")]
 verifier, _ = get_verifier({"VERIFIER_TYPE": "h-group", "CONVENTIONS": conventions})
-env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
+env = ConventionWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
 
 batchify = lambda x: jnp.stack([x[agent] for agent in env.agents])
 unbatchify = lambda x: {agent: x[i] for i, agent in enumerate(env.agents)}

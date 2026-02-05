@@ -36,15 +36,8 @@ COPY --from=lock /home/${MYUSER}/poetry.lock /poetry.lock
 FROM base AS runtime
 USER root
 
-# RUN apt-get update \
-#  && apt-get install -y --no-install-recommends tmux \
-#  && rm -rf /var/lib/apt/lists/*
-
- RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      tmux \
-      git \
-      ca-certificates \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tmux \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /home/${MYUSER}

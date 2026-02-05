@@ -1,14 +1,24 @@
-from functools import partial
-from flax import struct
-import chex
 import jax
 import jax.numpy as jnp
-from jaxmarl.wrappers.baselines import JaxMARLWrapper, LogEnvState
-from jaxmarl.environments.multi_agent_env import MultiAgentEnv, State
+import chex
+from flax import struct
+from functools import partial
 from typing import Tuple, Union
+from jaxmarl.environments.multi_agent_env import MultiAgentEnv, State
+from jaxmarl.wrappers.baselines import JaxMARLWrapper
+
+from .base_wrapper import DelegatingEnvStateMixin
+
+@struct.dataclass
+class LogEnvState(DelegatingEnvStateMixin):
+    env_state: State
+    episode_returns: float
+    episode_lengths: int
+    returned_episode_returns: float
+    returned_episode_lengths: int
 
 
-class ConvLogWrapper(JaxMARLWrapper):
+class LogEnvWrapper(JaxMARLWrapper):
     """Log the episode returns and lengths.
     NOTE for now for envs where agents terminate at the same time.
     """
@@ -18,8 +28,8 @@ class ConvLogWrapper(JaxMARLWrapper):
         self.replace_info = replace_info
 
     @partial(jax.jit, static_argnums=(0,))
-    def reset(self, key: chex.PRNGKey, convention: jnp.ndarray) -> Tuple[chex.Array, State]:
-        obs, env_state = self._env.reset(key, convention)
+    def reset(self, key: chex.PRNGKey) -> Tuple[chex.Array, State]:
+        obs, env_state = self._env.reset(key)
         state = LogEnvState(
             env_state,
             jnp.zeros((self._env.num_agents,)),
