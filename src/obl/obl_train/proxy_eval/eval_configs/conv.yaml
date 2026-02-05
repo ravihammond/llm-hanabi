@@ -1,20 +1,4 @@
-## Policy config for IPPO RL agent (ActorCritic checkpoint).
-##
-## Usage:
-##   python src/obl/obl_train/proxy_eval/sample_crossplay.py \
-##     --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
-##     --pol1_cfg eval_configs/conv.yaml \
-##     --pol2_cfg eval_configs/conv.yaml
-##
-## You can either:
-## - set `params_path` explicitly, OR
-## - set `train_config_yaml_path` where `ACTOR_CRITIC_FOLDER` points to a folder
-##   containing `.safetensors` checkpoints (the script loads the first sorted file).
+# Convention parameters
+VERIFIER_TYPE: "h-group"
+CONVENTIONS: ["play"]
 
-type: rl_conv
-
-# Optional if `ACTOR_CRITIC_FOLDER` is set in the train config yaml.
-params_path: null
-
-# Full, expanded training config (no Hydra defaults) lives here:
-train_config_yaml_path: eval_configs/ippo_full.yaml

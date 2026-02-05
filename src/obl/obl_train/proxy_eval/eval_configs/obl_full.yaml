@@ -83,10 +83,6 @@
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
 
-# Convention parameters (eval_obl.yaml)
-"VERIFIER_TYPE": "h-group"
-"CONVENTIONS": ["play"]
-
 # Debug
 "DEBUG_EVAL": False
 "DEBUG_EVAL_NUM_ROLLOUTS": 10
@@ -96,3 +92,7 @@
 "EVAL_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/OBL_L4/"
 "BELIEF_MODEL_FOLDER": False
+
+# Convention parameters
+VERIFIER_TYPE: "h-group"
+CONVENTIONS: ["play"]
