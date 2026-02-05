@@ -1,0 +1,98 @@
+## Fully-expanded config for OBL policy evaluation (non-conv variant).
+##
+## Materialized version of:
+##   src/obl/obl_train/config/base.yaml
+##   + src/obl/obl_train/config/ippo.yaml
+##   + src/obl/obl_train/config/obl.yaml
+##   + src/obl/obl_train/config/eval_obl.yaml
+##
+## Update `ACTOR_CRITIC_FOLDER` and/or pass `params_path` in a conv policy config.
+
+# PPO Hyperparameters
+"LR": 5e-4
+"NUM_ENVS": 1024
+"NUM_STEPS": 128
+"TOTAL_TIMESTEPS": 1e10
+"UPDATE_EPOCHS": 4
+"NUM_MINIBATCHES": 4
+"GAMMA": 0.999
+"GAE_LAMBDA": 0.9
+"CLIP_EPS": 0.2
+"VF_COEF": 0.5
+"MAX_GRAD_NORM": 0.5
+"ANNEAL_LR": True
+"ENT_COEF": 0.01
+"CONV_ACTION_MASKING_COEF": 0.0
+
+# Actor Critic Network Hyperparameters
+"CRITIC_CENTRALIZED": False
+"RNN": "LSTM" # [False, "LSTM", "GRU"]
+"NUM_RNN_LAYERS": 2
+"NUM_FF_LAYERS": 0
+"LAYER_WIDTH": 512
+"PUBLIC_RNN": False
+"ACTOR_FF_STREAM": False
+"CRITIC_FF_STREAM": False
+"MULTIPLY_PUBLIC_PRIVATE": True
+
+# Belief Model Hyperparameters
+"BM_LR": 1e-3
+"BM_NUM_STEPS": 128
+"BM_TOTAL_TIMESTEPS": 1.5e8
+"NUM_FF_LAYERS_ENCODER": 2
+"NUM_FF_LAYERS_DECODER": 0
+
+# OBL Hyperparameters
+"OBL": True
+"ACTING_PLAYER_ONLY": True
+"k": 2
+"CONV_BELIEF_INJECTION": False
+
+# Environment Parameters
+"ENV_NAME": "hanabi"
+"ENV_KWARGS": {'num_agents': 2}
+
+# WandB Params
+"WANDB_MODE": "online"
+"LOG_INTERVAL": 1000
+"XP_LOGGING": True
+"GREEDY_EVAL": True
+"SUFFIX": ""
+"CHECKPOINTS": False
+
+# Saving and Loading Weights
+"SEED": 10
+"TRAIN_POLICY": True
+"CONV_PI_INJECTION": "None"
+"TRAIN_BELIEF_MODEL": False
+"ACTOR_CRITIC_FOLDER": "/ABS/PATH/TO/your_actor_critic_folder"
+"BELIEF_MODEL_FOLDER": "/ABS/PATH/TO/your_belief_model_folder_or_False"
+"CONV_AWARE_BELIEF_MODEL": False
+
+# Hyperparameter Sweep
+"HYP_TUNE": False
+
+# Convention Parameters
+"R_MIX": [0.0, 0.0, 0.0]
+"CONVENTIONS": ["play"]
+"CONV_AWARE_OBS": False
+"INCLUDE_DISCARD": False
+"CONV_WEIGHT": 1.0
+
+# Eval overrides
+"EVAL_POLICY": True
+"EVAL_BELIEF_MODEL": False
+
+# Convention parameters (eval_obl.yaml)
+"VERIFIER_TYPE": "h-group"
+"CONVENTIONS": ["play"]
+
+# Debug
+"DEBUG_EVAL": False
+"DEBUG_EVAL_NUM_ROLLOUTS": 10
+
+# Eval overrides (from eval_obl.yaml)
+"EVAL_POLICY": True
+"EVAL_BELIEF_MODEL": False
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/OBL_L4/"
+"BELIEF_MODEL_FOLDER": False
