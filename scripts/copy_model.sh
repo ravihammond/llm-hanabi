@@ -4,93 +4,97 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage:
-  ./scripts/copy_model.sh <from_ssh> <to_ssh> <run_path>
+  ./scripts/copy_model.sh <target_ssh> <YYYY-MM-DD/RUN_ID>
 
 Example:
-  ./scripts/copy_model.sh f9 f1 2026-02-06/02-16-09
-
-What it does:
-  - Creates: ./src/obl/outputs/<YYYY-MM-DD>/<RUN_FOLDER> (if missing)
-  - Copies from: <from_ssh>:<repo>/src/obl/outputs/<run_path>  -> local path above
-  - Copies local -> <to_ssh>:<repo>/src/obl/outputs/<run_path>
+  ./scripts/copy_model.sh f1 2026-02-05/08-45-35
 EOF
 }
 
-if [[ $# -ne 3 ]]; then
+if [[ $# -ne 2 ]]; then
   usage
   exit 1
 fi
 
-FROM_SSH="$1"
-TO_SSH="$2"
-RUN_PATH="${3%/}" # strip trailing slash
+TO_SSH="$1"
+RUN_PATH="${2%/}" # strip trailing slash
 
 # Must be run from repo root (or at least have src/obl/outputs)
 if [[ ! -d "./src/obl/outputs" ]]; then
-  echo "ERROR: ./src/obl/outputs not found. Run this from your repo root."
+  echo "error: ./src/obl/outputs not found (run from repo root)" >&2
   exit 1
 fi
 
-RUN_FOLDER="$(basename "$RUN_PATH")"
+RUN_ID="$(basename "$RUN_PATH")"
 DAY_DATE="$(basename "$(dirname "$RUN_PATH")")"
-
 if [[ ! "$DAY_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-  echo "ERROR: Could not parse day-date (YYYY-MM-DD) from: $RUN_PATH"
-  echo "Parsed DAY_DATE='$DAY_DATE' RUN_FOLDER='$RUN_FOLDER'"
+  echo "error: expected YYYY-MM-DD/RUN_ID, got: $RUN_PATH" >&2
   exit 1
 fi
 
-LOCAL_DEST="./src/obl/outputs/${DAY_DATE}/${RUN_FOLDER}"
+# Local destination
+LOCAL_DEST="./src/obl/outputs/${DAY_DATE}/${RUN_ID}"
 mkdir -p "$LOCAL_DEST"
 
-# Resolve absolute repo root on each remote (handles nonstandard $HOME like /scratch/local/homes/...)
-remote_repo_root() {
-  local host="$1"
-  # Prefer the known cluster path relative to HOME
-  ssh "$host" "cd \$HOME/research/hanabi/llm-hanabi 2>/dev/null && pwd"
-}
+# Remote base path RELATIVE to remote $HOME (matches what you ls'd on f8)
+REMOTE_BASE_REL="research/hanabi/llm-hanabi/src/obl/outputs"
+REMOTE_REL="${REMOTE_BASE_REL}/${DAY_DATE}/${RUN_ID}"
 
-FROM_ROOT="$(remote_repo_root "$FROM_SSH" || true)"
-TO_ROOT="$(remote_repo_root "$TO_SSH" || true)"
+flair_servers=(
+  "f1" "f6" "f7" "f8" "f9"
+  "f10" "f11" "f12" "f13"
+  "fw1" "fw2" "fw3" "fw4"
+)
 
-if [[ -z "$FROM_ROOT" ]]; then
-  echo "ERROR: Could not find repo on $FROM_SSH at \$HOME/research/hanabi/llm-hanabi" >&2
+echo "Searching for: \$HOME/${REMOTE_REL}"
+found_hosts=()
+
+for host in "${flair_servers[@]}"; do
+  if ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" \
+    "bash -lc 'test -d \"\$HOME/${REMOTE_REL}\"'" 2>/dev/null; then
+    found_hosts+=("$host")
+  fi
+done
+
+# Turn the found_hosts array into a string like: "f1 f8"
+hosts="${found_hosts[*]}"
+
+# If hosts is a string like: "f1 f8"
+read -r -a host_arr <<<"${hosts}"
+
+if ((${#host_arr[@]} == 0)); then
+  echo "error: not found on any flair server: \$HOME/${REMOTE_REL}" >&2
   exit 1
-fi
-if [[ -z "$TO_ROOT" ]]; then
-  echo "ERROR: Could not find repo on $TO_SSH at \$HOME/research/hanabi/llm-hanabi" >&2
-  exit 1
-fi
-
-REMOTE_SRC="${FROM_ROOT}/src/obl/outputs/${DAY_DATE}/${RUN_FOLDER}"
-REMOTE_DST="${TO_ROOT}/src/obl/outputs/${DAY_DATE}/${RUN_FOLDER}"
-
-echo "FROM_SSH   : $FROM_SSH"
-echo "TO_SSH     : $TO_SSH"
-echo "RUN_PATH   : $RUN_PATH"
-echo "REMOTE_SRC : $REMOTE_SRC"
-echo "LOCAL_DEST : $LOCAL_DEST"
-echo "REMOTE_DST : $REMOTE_DST"
-echo
-
-# Existence check on FROM
-if ! ssh "$FROM_SSH" "test -d \"$REMOTE_SRC\""; then
-  echo "ERROR: Remote source directory does not exist on $FROM_SSH:" >&2
-  echo "  $REMOTE_SRC" >&2
-  echo "Tip: ssh $FROM_SSH 'ls -la \"$FROM_ROOT/src/obl/outputs/$DAY_DATE\"'" >&2
-  exit 1
+elif ((${#host_arr[@]} > 1)); then
+  echo "warning: found on multiple hosts (ambiguous): ${host_arr[*]}" >&2
+  echo "warning: using first found host: ${host_arr[0]}" >&2
 fi
 
-echo "==> 1) Copy FROM remote -> local"
-rsync -avP --delete-delay "${FROM_SSH}:${REMOTE_SRC}/" "${LOCAL_DEST}/"
+host="${host_arr[0]}"
+FROM_SSH="$host"
 
+echo "Found on: ${FROM_SSH}"
 echo
-echo "==> 2) Ensure destination directory exists on TO remote"
-ssh "$TO_SSH" "mkdir -p \"$REMOTE_DST\""
 
-echo
-echo "==> 3) Copy local -> TO remote"
-rsync -avP --delete-delay "${LOCAL_DEST}/" "${TO_SSH}:${REMOTE_DST}/"
+# Resolve absolute home dirs on each remote (avoid $HOME/~ in rsync args)
+FROM_HOME="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$FROM_SSH" 'bash -lc "printf %s \"$HOME\""')"
+TO_HOME="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$TO_SSH" 'bash -lc "printf %s \"$HOME\""')"
 
+REMOTE_SRC_ABS="${FROM_HOME}/${REMOTE_REL}"
+REMOTE_DST_ABS="${TO_HOME}/${REMOTE_REL}"
+
+echo "Copying run ${RUN_PATH}"
+echo "  ${FROM_SSH}:${REMOTE_SRC_ABS} -> local:${LOCAL_DEST} -> ${TO_SSH}:${REMOTE_DST_ABS}"
 echo
+
+echo "1/3  syncing from ${FROM_SSH} -> local..."
+rsync -avP --delete-delay "${FROM_SSH}:${REMOTE_SRC_ABS}/" "${LOCAL_DEST}/"
+
+echo "2/3  preparing destination on ${TO_SSH}..."
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$TO_SSH" \
+  "bash -lc 'mkdir -p \"${REMOTE_DST_ABS}\"'"
+
+echo "3/3  syncing local -> ${TO_SSH}..."
+rsync -avP --delete-delay "${LOCAL_DEST}/" "${TO_SSH}:${REMOTE_DST_ABS}/"
+
 echo "Done."
