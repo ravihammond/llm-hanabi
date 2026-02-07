@@ -22,7 +22,7 @@ import json
 
 from agent import Agent
 from networks import LSTMEncoder, BeliefModel, sample_hand_from_belief_learned
-from obl.conventions import get_verifier
+from conventions import get_verifier
 from wrappers import ConventionEnvWrapper, LogEnvWrapper
 
 def batchify(x_E_: dict, agent_list, num_actors):
@@ -36,60 +36,82 @@ def unbatchify(x_B_: jnp.ndarray, agent_list, num_envs, num_agents):
     return x_E_
 
 def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config):
+    from typing import Dict, Union
+    import os
+    import shutil
+    import json
+    import sys
+    from flax.traverse_util import flatten_dict
+    from safetensors.flax import save_file
+    from omegaconf import OmegaConf
+    import wandb
+
     def save_params(params: Dict, filename: Union[str, os.PathLike]) -> None:
-        flattened_dict = flatten_dict(params, sep=",")
-        save_file(flattened_dict, filename)
+        flattened = flatten_dict(params, sep=",")
+        save_file(flattened, filename)
 
-    params = train_state.params
-
-    # Try to get output directory from Hydra
-    save_dir = None
-    try:
-        # First try HydraConfig (when using @hydra.main)
-        save_dir = HydraConfig.get().runtime.output_dir
-    except (ValueError, AttributeError):
-        # Try GlobalHydra instance (when using initialize/compose)
-        try:
-            gh = GlobalHydra.instance()
-            if gh.is_initialized():
-                # Access the hydra config from the global instance
-                hydra_cfg = gh.hydra
-                if hasattr(hydra_cfg, 'runtime') and hasattr(hydra_cfg.runtime, 'output_dir'):
-                    save_dir = hydra_cfg.runtime.output_dir
-        except (AttributeError, RuntimeError, TypeError):
-            pass
-    
-    # If still no output dir, create Hydra-style output directory
-    if save_dir is None:
-        import datetime
-        # Get the current working directory to create absolute path
-        cwd = os.getcwd()
-        now = datetime.datetime.now()
-        date_str = now.strftime("%Y-%m-%d")
-        time_str = now.strftime("%H-%M-%S")
-        save_dir = os.path.join(cwd, "outputs", date_str, time_str)
-    
+    # --- Use stable run dir created once in train.py ---
+    save_dir = config.get("RUN_DIR")
+    if not save_dir:
+        raise ValueError("config['RUN_DIR'] not set; create a run dir once in train.py and store it.")
     os.makedirs(save_dir, exist_ok=True)
-    print("Save directory:", save_dir)
 
-    def _do_save(params):
-        file_path = f"{save_dir}/{run_name}_seed_{process_id}.safetensors"
-        save_params(params, file_path)
+    # --- Save weights ---
+    file_path = os.path.join(save_dir, f"{run_name}_seed_{process_id}.safetensors")
+    save_params(train_state.params, file_path)
 
-        script_path = os.path.abspath(inspect.stack()[0].filename)
-        shutil.copy(script_path, os.path.join(save_dir, os.path.basename(script_path)))
+    # --- Snapshot entrypoint script (best-effort) ---
+    # (Your old inspect.stack() copied utils.py; this usually copies train.py)
+    try:
+        entry = os.path.abspath(sys.argv[0])
+        if os.path.exists(entry):
+            dst = os.path.join(save_dir, os.path.basename(entry))
+            if not os.path.exists(dst):
+                shutil.copy(entry, dst)
+    except Exception:
+        pass
 
-        # Upload this to wandb as an artifact
-        artifact = wandb.Artifact(f"{wandb_run_name}-checkpoint", type="checkpoint")
-        artifact.add_file(file_path)
-        wandb.log_artifact(artifact, aliases = ["latest"])
+    # --- Snapshot convention JSON for reproducibility + inheritance ---
+    conv_src = config.get("CONVENTION_PATH")
+    if conv_src and os.path.exists(conv_src):
+        conv_base = os.path.basename(conv_src)          # e.g. "CRP4.json"
+        conv_dst = os.path.join(save_dir, conv_base)    # save as "CRP4.json"
+        if not os.path.exists(conv_dst):
+            shutil.copy(os.path.abspath(conv_src), conv_dst)
+        config["CONVENTION_SNAPSHOT"] = conv_base        # e.g. "CRP4.json"
 
-    _do_save(params)
-
-    # save config
+    # --- Save config (always) ---
     config_path = os.path.join(save_dir, "config.yaml")
-    OmegaConf.save(config, config_path)
-    print("Config saved to: ", config_path)
+    OmegaConf.save(OmegaConf.create(config), config_path)
+
+    # --- Save/update run metadata (always keep fresh) ---
+    meta_path = os.path.join(save_dir, "run_meta.json")
+    meta = {
+        "wandb_run_name": config.get("WANDB_RUN_NAME"),
+        "run_name": config.get("RUN_NAME"),
+        "run_dir": save_dir,
+        "convention_name": config.get("CONVENTION_NAME"),
+        "convention_snapshot": config.get("CONVENTION_SNAPSHOT"),
+        "convention_path": config.get("CONVENTION_PATH"),
+        "num_agents": (config.get("ENV_KWARGS") or {}).get("num_agents"),
+        "train_policy": bool(config.get("TRAIN_POLICY")),
+        "train_belief_model": bool(config.get("TRAIN_BELIEF_MODEL")),
+        "actor_critic_folder": config.get("ACTOR_CRITIC_FOLDER"),
+        "belief_model_folder": config.get("BELIEF_MODEL_FOLDER"),
+    }
+    with open(meta_path, "w") as f:
+        json.dump(meta, f, indent=2)
+
+    artifact = wandb.Artifact(f"{wandb_run_name}-checkpoint", type="checkpoint")
+    artifact.add_file(file_path)
+    wandb.log_artifact(artifact, aliases=["latest"])
+
+    print()
+    print(f"Saved directory:  {save_dir}")
+    print(f"Saved checkpoint: {file_path}")
+    print(f"Saved config:     {config_path}")
+    print(f"Saved meta:       {meta_path}")
+
 
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):
     verifier, _ = get_verifier(config)
@@ -466,260 +488,6 @@ class BMEvalTransition:
     bm_hidden_state: jnp.ndarray
     info: jnp.ndarray
 
-# def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
-#     """
-#     Fix (recommended): use the verifier's *indexed* API (when available) instead of
-#     computing (E, J) matrices then slicing `[:, conv_idx]`.
-#
-#     Indexed API assumed (typical names):
-#       - verifier.convention_action_taken_indexed(state, actions_EP, convention_index) -> (J,)
-#       - verifier.check_convention_applies_indexed(state, convention_index) -> (J,)
-#
-#     Fallback:
-#       - if conv_idx == -1 ("any convention"), we still compute across all conventions
-#         (either via indexed-vmap over convention indices, or via the older *_all API if present).
-#     """
-#     verifier, _ = get_verifier(config)
-#     env = make_environment(config, verifier)
-#     agent = Agent(config, env)
-#
-#     # Make conv_idx a plain Python int so the branch is static under jit/scan
-#     try:
-#         conv_idx_int = int(conv_idx)
-#     except Exception:
-#         conv_idx_int = int(jax.device_get(conv_idx))
-#
-#     # Number of verifier "slots" (J). Prefer verifier if it exposes it; else config.
-#     num_verifiers = getattr(verifier, "num_verifiers", None)
-#     if num_verifiers is None:
-#         num_verifiers = config.get("NUM_VERIFIERS", None)
-#     if num_verifiers is None:
-#         # last resort: treat NUM_CONVENTIONS as verifier count if your verifier matches that
-#         num_verifiers = int(config["NUM_CONVENTIONS"])
-#     num_verifiers = int(num_verifiers)
-#
-#     def rollout(belief_model_params, agent_params):
-#         rng = jax.random.PRNGKey(42)
-#         rng, _rng = jax.random.split(rng)
-#         rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-#         obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
-#
-#         if conv_idx_int >= 0:
-#             # Force at reset so the obs one-hot matches too
-#             obs_EO_, env_state_E_ = jax.vmap(
-#                 lambda k: env.reset(k, convention_index=jnp.int32(conv_idx_int))
-#             )(rng_E_)
-#         else:
-#             obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
-#
-#         hidden_state_LBW_ = agent.initialize_hidden_state(
-#             config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
-#         )
-#         bm_hidden_state_LBW_ = LSTMEncoder.initialize_hidden_state(
-#             config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
-#         )
-#
-#         def _env_step(carry, unused):
-#             rng, done_B, env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_ = carry
-#
-#             # Legal moves from underlying Hanabi state
-#             avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-#
-#             # Mask legal actions using verifier (already indexed per-env convention)
-#             conv_idx_E = env_state_E_.convention_index
-#
-#             def mask_one_env(state_e, avail_e, conv_idx_e):
-#                 return verifier.get_available_actions(
-#                     env.agents,
-#                     state_e,
-#                     avail_e,
-#                     mask_type=(config.get("CONV_PI_INJECTION") or ""),
-#                     convention_index=conv_idx_e,
-#                 )
-#
-#             avail_actions_EA_ = jax.vmap(mask_one_env, in_axes=(0, 0, 0))(
-#                 env_state_E_.env_state.env_state,
-#                 avail_actions_EA_,
-#                 conv_idx_E,
-#             )
-#
-#             avail_actions_BA = jax.lax.stop_gradient(
-#                 batchify(avail_actions_EA_, env.agents, config["NUM_ACTORS"])
-#             )
-#             obs_BO = batchify(obs_EO_, env.agents, config["NUM_ACTORS"])
-#
-#             # (L,B,W) -> (B,L,1,W)
-#             hidden_state_BL1W_ = jax.tree.map(
-#                 lambda x: x.transpose(1, 0, 2)[:, :, None, :],
-#                 hidden_state_LBW_,
-#             )
-#
-#             _act = partial(agent.act, agent_params)
-#             rng, _rng = jax.random.split(rng)
-#             rng_B_ = jax.random.split(_rng, config["NUM_ACTORS"])
-#
-#             next_hidden_state_BL1W_, actions_B = jax.vmap(_act, (0, 0, 0, 0, 0))(
-#                 obs_BO, done_B, avail_actions_BA, hidden_state_BL1W_, rng_B_
-#             )
-#
-#             # (B,L,1,W) -> (L,B,W)
-#             next_hidden_state_LBW_ = jax.tree.map(
-#                 lambda x: x.squeeze(axis=2).transpose(1, 0, 2),
-#                 next_hidden_state_BL1W_,
-#             )
-#
-#             # Belief encode
-#             next_bm_hidden_state_LBW_, _ = bm_train_state.apply_fn(
-#                 belief_model_params,
-#                 bm_hidden_state_LBW_,
-#                 obs_BO,
-#                 done_B,
-#                 method=BeliefModel.encode,
-#             )
-#
-#             # Step envs
-#             rng, _rng = jax.random.split(rng)
-#             rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-#
-#             env_act_E1_ = unbatchify(actions_B, env.agents, config["NUM_ENVS"], env.num_agents)
-#             env_act_E_ = jax.tree.map(lambda x: x.squeeze(), env_act_E1_)
-#
-#             next_obs_EO_, next_env_state_E_, reward_E_, next_done_E_, info_EP_ = jax.vmap(
-#                 env.step, in_axes=(0, 0, 0)
-#             )(rng_E_, env_state_E_, env_act_E_)
-#
-#             reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
-#             next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
-#
-#             # keep info shaping (unchanged)
-#             info_all_EPJ = info_EP_["all_info"]
-#             info_B_ = {
-#                 **jax.tree.map(
-#                     lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])),
-#                     {k: v for k, v in info_EP_.items() if k != "all_info"},
-#                 ),
-#                 "all_info": jax.tree.map(
-#                     lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"], x.shape[-1])),
-#                     info_all_EPJ,
-#                 ),
-#             }
-#
-#             next_obs_BO = batchify(next_obs_EO_, env.agents, config["NUM_ACTORS"])
-#
-#             # Encode next state for belief sampling
-#             _, next_encoded_state_BW = bm_train_state.apply_fn(
-#                 belief_model_params,
-#                 next_bm_hidden_state_LBW_,
-#                 next_obs_BO,
-#                 next_done_B,
-#                 method=BeliefModel.encode,
-#             )
-#
-#             cur = next_env_state_E_.env_state.env_state.cur_player_idx  # (E,P)
-#             belief_player_idx_E = jnp.argmax(cur, axis=-1).astype(jnp.int32)  # (E,)
-#
-#             temp_bm_train_state = bm_train_state.replace(params=belief_model_params)
-#
-#             fict_env_state_E_, bm_metrics_E_ = sample_hand_from_belief_learned(
-#                 temp_bm_train_state,
-#                 rng,
-#                 next_env_state_E_.env_state.env_state,
-#                 next_encoded_state_BW,
-#                 next_obs_BO,
-#                 belief_player_idx_E,
-#             )
-#
-#             # Actions as (E, P)
-#             actions_EP = jnp.stack([env_act_E_[agent_name] for agent_name in env.agents], axis=1)
-#
-#             # Resample only the belief player's hand into the *current* (pre-step) state
-#             player_hands_EPHCR = env_state_E_.env_state.env_state.player_hands
-#             fict_player_hands_EPHCR = fict_env_state_E_.player_hands
-#
-#             E = player_hands_EPHCR.shape[0]
-#             env_ids = jnp.arange(E, dtype=jnp.int32)
-#             belief_player_idx_E = belief_player_idx_E.astype(jnp.int32)
-#
-#             fict_selected_EHCR = fict_player_hands_EPHCR[env_ids, belief_player_idx_E]  # (E,H,C,R)
-#             re_sampled_player_hands_EPHCR = player_hands_EPHCR.at[env_ids, belief_player_idx_E].set(fict_selected_EHCR)
-#
-#             resampled_env_state_E_ = env_state_E_.env_state.env_state.replace(
-#                 player_hands=re_sampled_player_hands_EPHCR
-#             )
-#
-#             num_conventions = int(getattr(verifier, "num_conventions", config["NUM_CONVENTIONS"]))
-#             conv_ids_J = jnp.arange(num_conventions, dtype=jnp.int32)
-#
-#             if conv_idx_int > -1:
-#                 ci = jnp.int32(conv_idx_int)
-#
-#                 p0_convention_action_taken_E = jax.vmap(
-#                     lambda s, a: verifier._convention_action_taken(s, a, convention_index=ci)
-#                 )(env_state_E_.env_state.env_state, actions_EP)
-#
-#                 p1_hand_sampled_correctly_E = jax.vmap(
-#                     lambda s: verifier.check_convention_applies(s, convention_index=ci)
-#                 )(resampled_env_state_E_)
-#
-#             else:
-#                 # "All": any convention action taken / any convention applies
-#                 def taken_any(state_e, act_ep):
-#                     taken_J = jax.vmap(
-#                         lambda cid: verifier._convention_action_taken(state_e, act_ep, convention_index=cid)
-#                     )(conv_ids_J)
-#                     return jnp.any(taken_J)
-#
-#                 def applies_any(state_e):
-#                     applies_J = jax.vmap(
-#                         lambda cid: verifier.check_convention_applies(state_e, convention_index=cid)
-#                     )(conv_ids_J)
-#                     return jnp.any(applies_J)
-#
-#                 p0_convention_action_taken_E = jax.vmap(taken_any, in_axes=(0, 0))(
-#                     env_state_E_.env_state.env_state, actions_EP
-#                 )
-#                 p1_hand_sampled_correctly_E = jax.vmap(applies_any, in_axes=(0,))(
-#                     resampled_env_state_E_
-#                 )
-#
-#             # Compute mean only where convention action is taken, handle empty case
-#             num_action_taken = p0_convention_action_taken_E.sum()
-#             bm_acc = jnp.where(
-#                 num_action_taken > 0,
-#                 (p1_hand_sampled_correctly_E * p0_convention_action_taken_E).sum() / num_action_taken,
-#                 1.0,
-#             )
-#
-#             return (
-#                 rng,
-#                 next_done_B,
-#                 next_env_state_E_,
-#                 next_obs_EO_,
-#                 next_hidden_state_LBW_,
-#                 next_bm_hidden_state_LBW_,
-#             ), (bm_acc, p0_convention_action_taken_E.mean())
-#
-#         init_carry = (
-#             rng,
-#             jnp.zeros((config["NUM_ACTORS"],), dtype=jnp.bool_),
-#             env_state_E_,
-#             obs_EO_,
-#             hidden_state_LBW_,
-#             bm_hidden_state_LBW_,
-#         )
-#         _, (bm_acc, conv_played) = jax.lax.scan(_env_step, init_carry, length=240)
-#
-#         final_bm_acc = bm_acc.mean() 
-#         final_conv_played_mean = conv_played.mean()
-#         return final_bm_acc, final_conv_played_mean
-#
-#     @jax.jit
-#     def evaluate_belief_models_batch(belief_model_params, agent_params):
-#         return jax.vmap(rollout, (0, 0))(belief_model_params, agent_params)
-#
-#     bm_eval_results = evaluate_belief_models_batch(bm_train_state.params, agent_params)
-#     return bm_eval_results
-
 
 def _bm_eval_mask_one_env(state_e, avail_e, conv_idx_e, *, verifier, agents, mask_type):
     return verifier.get_available_actions(
@@ -774,7 +542,8 @@ def _bm_eval_belief_encode_hidden(
 
 def _bm_eval_unbatch_env_actions(actions_B, *, env, config):
     env_act_E1_ = unbatchify(actions_B, env.agents, config["NUM_ENVS"], env.num_agents)
-    env_act_E_ = jax.tree.map(lambda x: x.squeeze(), env_act_E1_)
+    # env_act_E_ = jax.tree.map(lambda x: x.squeeze(), env_act_E1_)
+    env_act_E_ = jax.tree.map(lambda x: jnp.squeeze(x, axis=-1), env_act_E1_)
     return env_act_E_
 
 
@@ -1180,8 +949,8 @@ def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id
 def load_json_list(path):
     if path == "None":
         return []
-    file = open(path)
-    return json.load(file)
+    with open(path, "r") as file:
+        return json.load(file)
 
 
 def make_environment(config, verifier):

@@ -13,6 +13,9 @@ from hydra import initialize, compose
 import os
 import sys
 from omegaconf import OmegaConf
+import json
+from datetime import datetime
+
 import re
 import time
 from networks import LSTMEncoder, BeliefModel, ActorCritic, sample_hand_from_belief_learned
@@ -31,7 +34,7 @@ from utils import (
 )
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
-from conventions.utils import get_verifier
+from conventions import get_verifier
 import copy
 from functools import partial
 from pprint import pprint
@@ -111,18 +114,19 @@ def main():
 
     config_name = raw_path[len("config/") : -len(".yaml")]
 
-    # Tell Hydra where configs live and compose the chosen one
     with initialize(version_base=None, config_path="config"):
         cfg = compose(config_name=config_name)
 
         config = OmegaConf.to_container(cfg, resolve=True)
+
         pprint(config)
-        update_config(config)
+
+        update_config(args, config)
 
         if not config["HYP_TUNE"]:
-            single_run(config)
+            single_run(config, args=args)
         else:
-            tune(config)
+            tune(config, args=args)  # if you support sweeps, pass args through too
 
 
 def parse_args() -> argparse.Namespace:
@@ -131,102 +135,265 @@ def parse_args() -> argparse.Namespace:
         "experiment",
         nargs="?",
         default="config/ippo.yaml",
-        help="Experiment config name (e.g. ippo, obl, oblpiconv, oblbeliefconv)",
+        help="Experiment config path (e.g. config/belief_conv.yaml, config/obl_conv.yaml)",
+    )
+    parser.add_argument(
+        "--convention",
+        type=str,
+        default=None,
+        help="Path to convention JSON (e.g. unit_conventions/CRP4.json). Overrides everything.",
+    )
+    parser.add_argument(
+        "--belief",
+        type=str,
+        default=None,
+        help="Path to a belief-model run folder (sets BELIEF_MODEL_FOLDER and inherits convention).",
+    )
+    parser.add_argument(
+        "--policy",
+        type=str,
+        default=None,
+        help="Path to a policy run folder (sets ACTOR_CRITIC_FOLDER and inherits convention).",
+    )
+    parser.add_argument(
+        "--output_root",
+        type=str,
+        default="outputs",
+        help="Root directory for outputs.",
+    )
+    parser.add_argument(
+        "--suffix",
+        type=str,
+        default=None,
+        help='Overrides RUN_NAME_SUFFIX (e.g. --suffix "string").',
     )
     return parser.parse_args()
 
 
-def update_config(config):
+
+def update_config(args, config: dict) -> None:
+    apply_cli_and_inheritance(config, args)
     num_agents = config["ENV_KWARGS"]["num_agents"]
-    # If we are training only the belief model, override a bunch of config flags.
-    if config["TRAIN_BELIEF_MODEL"]:
-        assert config["TRAIN_POLICY"] is False
+
+    # --- Belief-only training overrides ---
+    if config.get("TRAIN_BELIEF_MODEL"):
+        assert config.get("TRAIN_POLICY") is False
         config["OBL"] = True
         config["ACTING_PLAYER_ONLY"] = False
         config["BELIEF_MODEL_FOLDER"] = False
         config["NUM_STEPS"] = config["BM_NUM_STEPS"]
         config["TOTAL_TIMESTEPS"] = config["BM_TOTAL_TIMESTEPS"]
 
-    # Configure OBL-specific behaviour.
-    if config["OBL"]:
-        # Public RNN is used so the recurrent state sees only public info.
+    # --- OBL-specific behaviour ---
+    if config.get("OBL"):
         config["PUBLIC_RNN"] = True
-        if config["ACTING_PLAYER_ONLY"]:
-            # For OBL_APO, discounting and GAE need to be 1.0.
+        if config.get("ACTING_PLAYER_ONLY"):
             assert config["k"] % num_agents == 0
             config["GAMMA"] = 1
             config["GAE_LAMBDA"] = 1
     else:
-        # Without OBL, we always compute values for both acting and non-acting players.
-        config["ACTING_PLAYER_ONLY"] = (
-            False  # Necessary since GAE always uses values from the perspective of both acting and non-acting player
-        )
+        config["ACTING_PLAYER_ONLY"] = False
 
-    # If we use a public RNN, we also add FF streams with private info.
-    if config["PUBLIC_RNN"]:
+    # If we use a public RNN, also add FF streams with private info.
+    if config.get("PUBLIC_RNN"):
         config["ACTOR_FF_STREAM"] = True
         config["CRITIC_FF_STREAM"] = True
 
-    # Derived configuration quantities.
-    # NUM_ACTORS is number of per-player environments (one per player per env).
+    # --- Derived configuration quantities ---
     config["NUM_ACTORS"] = num_agents * config["NUM_ENVS"]
-    # NUM_UPDATES is total PPO-like update steps.
     config["NUM_UPDATES"] = (
         int(config["TOTAL_TIMESTEPS"]) // config["NUM_STEPS"] // config["NUM_ENVS"]
     )
-    # Per-update minibatch size.
     config["MINIBATCH_SIZE"] = (
         config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
     )
-    # Split updates into outer loops for logging / XP evaluation.
     config["NUM_OUTER_UPDATES"] = config["NUM_UPDATES"] // config["LOG_INTERVAL"]
     config["NUM_UPDATES_PER_INNER_LOOP"] = (
         config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
     )
-    # Number of available devices (usually GPUs).
     config["NUM_GPUS"] = jax.device_count()
 
-    if config["CONVENTION_FILE"]:
-        config["CONVENTIONS"] = load_json_list(os.path.join(
-            "unit_conventions",
-            config["CONVENTION_FILE"]
-        ))
+    # --- Convention resolution ---
+    # Priority:
+    #   1) CONVENTION_PATH (explicit or inherited)
+    #   2) CONVENTION_FILE (legacy, basename or path)
+    conv_path = config.get("CONVENTION_PATH") or None
+
+    if not conv_path:
+        conv_file = config.get("CONVENTION_FILE") or None
+        if conv_file and conv_file != "None":
+            # allow either "CRP4.json" or "unit_conventions/CRP4.json" or an absolute path
+            if os.path.exists(conv_file):
+                conv_path = conv_file
+            else:
+                conv_path = os.path.join("unit_conventions", conv_file)
+
+    # If you already injected CONVENTIONS directly (rare), accept it.
+    if not conv_path:
+        if not config.get("CONVENTIONS"):
+            raise ValueError(
+                "No valid convention provided. Use --convention <path>, "
+                "or pass --belief/--policy pointing at a prior run folder with config/meta."
+            )
+    else:
+        conv_path = os.path.abspath(conv_path)
+        if not os.path.exists(conv_path):
+            raise ValueError(
+                f"Convention file not found: {conv_path}. "
+                "Use --convention <path>, or ensure the inherited run folder contains a snapshot."
+            )
+
+        config["CONVENTION_PATH"] = conv_path
+        config["CONVENTION_FILE"] = os.path.basename(conv_path)  # keep legacy key
+        config["CONVENTION_NAME"] = os.path.splitext(os.path.basename(conv_path))[0]
+
+        # Load conventions list-of-list-of-atoms
+        config["CONVENTIONS"] = load_json_list(conv_path)
+
+    # Validate conventions shape
+    if not isinstance(config.get("CONVENTIONS"), list) or len(config["CONVENTIONS"]) == 0:
+        raise ValueError("CONVENTIONS must be a non-empty list (loaded from the convention JSON).")
 
     config["NUM_CONVENTIONS"] = len(config["CONVENTIONS"])
 
 
-def single_run(config):
-    if config["SEED"] != False:
+def apply_cli_and_inheritance(config: dict, args: argparse.Namespace) -> None:
+    # 1) attach parent folders
+    if args.belief:
+        config["BELIEF_MODEL_FOLDER"] = args.belief
+    if args.policy:
+        config["ACTOR_CRITIC_FOLDER"] = args.policy
+
+    # 2) inherit convention from parent (if any)
+    inherited = None
+    if args.belief:
+        inherited = infer_convention_path_from_run_dir(args.belief)
+    if inherited is None and args.policy:
+        inherited = infer_convention_path_from_run_dir(args.policy)
+
+    # 3) explicit --convention wins
+    conv_path = args.convention or inherited
+
+    if conv_path is not None:
+        conv_path = os.path.abspath(conv_path)
+        config["CONVENTION_PATH"] = conv_path
+
+    # 4) optional: inherit “identity” env settings to avoid mismatch
+    parent_dir = args.belief or args.policy
+    if parent_dir:
+        parent_cfg = load_run_config_dict(parent_dir)
+        for k in ["ENV_NAME", "ENV_KWARGS", "ONEHOT_ID_IN_OBS", "CONV_AWARE_OBS", "INCLUDE_DISCARD", "R_MIX"]:
+            if k in parent_cfg:
+                config[k] = parent_cfg[k]
+
+    if getattr(args, "suffix", None):
+        config["RUN_NAME_SUFFIX"] = args.suffix
+
+
+def infer_convention_path_from_run_dir(run_dir: str) -> str | None:
+    meta = load_run_meta(run_dir)
+    if meta.get("convention_snapshot"):
+        snap = os.path.join(run_dir, meta["convention_snapshot"])
+        if os.path.exists(snap):
+            return snap
+
+    cfg = load_run_config_dict(run_dir)
+    # Prefer a saved snapshot field if you add it; else fall back
+    if cfg.get("CONVENTION_SNAPSHOT"):
+        snap = os.path.join(run_dir, cfg["CONVENTION_SNAPSHOT"])
+        if os.path.exists(snap):
+            return snap
+
+    if cfg.get("CONVENTION_PATH") and os.path.exists(cfg["CONVENTION_PATH"]):
+        return cfg["CONVENTION_PATH"]
+
+    if cfg.get("CONVENTION_FILE"):
+        # legacy behaviour
+        p = cfg["CONVENTION_FILE"]
+        if os.path.exists(p):
+            return p
+        p2 = os.path.join("unit_conventions", p)
+        if os.path.exists(p2):
+            return p2
+    return None
+
+
+def load_run_config_dict(run_dir: str) -> dict:
+    cfg_path = os.path.join(run_dir, "config.yaml")
+    if not os.path.exists(cfg_path):
+        return {}
+    cfg = OmegaConf.load(cfg_path)
+    return OmegaConf.to_container(cfg, resolve=True)
+
+
+def load_run_meta(run_dir: str) -> dict:
+    meta_path = os.path.join(run_dir, "run_meta.json")
+    if not os.path.exists(meta_path):
+        return {}
+    with open(meta_path, "r") as f:
+        return json.load(f)
+
+
+def single_run(config: dict, *, args=None):
+    # Seed handling
+    if config.get("SEED") is not False:
         seed = config["SEED"]
     else:
         seed = np.random.randint(10000)
     rng = jax.random.PRNGKey(seed)
 
+    # Run name
     run_name, tags = get_run_name_and_tags(config)
     wandb_run_name = run_name
 
     if config.get("RUN_NAME_SUFFIX"):
-        wandb_run_name += "_" + config["RUN_NAME_SUFFIX"]
+        wandb_run_name += "_" + str(config["RUN_NAME_SUFFIX"])
 
     if config.get("RUN_NAME_OVERRIDE"):
-        wandb_run_name = config["RUN_NAME_OVERRIDE"]
+        wandb_run_name = str(config["RUN_NAME_OVERRIDE"])
 
+    # Create one stable run dir for the whole run (checkpoints + metadata + config)
+    output_root = "outputs"
+    if args is not None and getattr(args, "output_root", None):
+        output_root = args.output_root
+
+    run_dir = make_run_dir(output_root, wandb_run_name)
+    os.makedirs(run_dir, exist_ok=True)
+
+    config["RUN_DIR"] = run_dir
+    config["WANDB_RUN_NAME"] = wandb_run_name
+    config["RUN_NAME"] = run_name
+
+    print(f"RUN_DIR={run_dir}")
+
+    # Start wandb
     run = wandb.init(
         name=wandb_run_name,
         tags=tags,
         config=config,
         mode=config["WANDB_MODE"],
     )
-    wandb.define_metric("update_steps")                # axis variable
-    # wandb.define_metric("*", step_metric="update_steps")
+
+    wandb.define_metric("update_steps")
     wandb.run.log_code(".")
+
     with jax.disable_jit(False):
         train_jit = make_train(config, run_name, wandb_run_name)
         out = train_jit(rng)
-        run.finish()
+
+    run.finish()
+    return out
 
 
-def tune(default_config):
+def make_run_dir(output_root: str, wandb_run_name: str) -> str:
+    now = datetime.utcnow()
+    date_str = now.strftime("%Y-%m-%d")
+    time_str = now.strftime("%H-%M-%S")
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", wandb_run_name)
+    return os.path.join(output_root, date_str, f"{safe_name}_{time_str}")
+
+
+def tune(default_config: dict, *, args=None):
     default_config["CHECKPOINTS"] = False
     default_config["TOTAL_TIMESTEPS"] = 1e9
     run_name, tags = get_run_name_and_tags(default_config)
@@ -284,8 +451,77 @@ def tune(default_config):
     )
     wandb.agent(sweep_id, objective)
 
+def get_run_name_and_tags(config: dict):
+    run_name = ""
+    tags = []
 
-def _infer_level_from_filename(fname: str) -> int:
+    num_agents_tag = f'{config["ENV_KWARGS"]["num_agents"]}P'
+    convention_name = config.get("CONVENTION_NAME") or ""
+
+    if config.get("TRAIN_POLICY"):
+        if config.get("OBL"):
+            # OBL level is "previous BM level + 1"
+            if not config.get("BELIEF_MODEL_FOLDER"):
+                prev_level = 0
+            else:
+                folder = config["BELIEF_MODEL_FOLDER"]
+                ckpts = sorted([f for f in os.listdir(folder) if f.endswith(".safetensors")])
+                prev_level = max((infer_level_from_filename(f) for f in ckpts), default=0)
+
+            level = prev_level + 1
+
+            run_name = f"OBL{level}_{num_agents_tag}"
+            tags += [f"OBL{level}", num_agents_tag]
+
+            if convention_name:
+                run_name += f"_{convention_name}"
+                tags += [convention_name]
+
+            tags += ["CENTRAL" if config.get("CRITIC_CENTRALIZED") else "LOCAL"]
+
+            if config.get("CONV_BELIEF_INJECTION"):
+                tags += ["BELIEF_INJECTION"]
+
+        else:
+            # Non-OBL policy runs
+            if config.get("CRITIC_CENTRALIZED"):
+                run_name = f"MAPPO_{num_agents_tag}"
+                tags += ["MAPPO", num_agents_tag]
+            else:
+                run_name = f"IPPO_{num_agents_tag}"
+                tags += ["IPPO", num_agents_tag]
+
+            if convention_name:
+                run_name += f"_{convention_name}"
+                tags += [convention_name]
+
+    elif config.get("TRAIN_BELIEF_MODEL"):
+        # BM level is "policy level" (OBL1 -> BM1)
+        if not config.get("ACTOR_CRITIC_FOLDER"):
+            level = 0
+        else:
+            folder = config["ACTOR_CRITIC_FOLDER"]
+            ckpts = sorted([f for f in os.listdir(folder) if f.endswith(".safetensors")])
+            level = max((infer_level_from_filename(f) for f in ckpts), default=0)
+
+        run_name = f"BM{level}_{num_agents_tag}"
+        tags += [f"BM{level}", num_agents_tag]
+
+        if convention_name:
+            run_name += f"_{convention_name}"
+            tags += [convention_name]
+
+    else:
+        run_name = f"RUN_{num_agents_tag}"
+        tags += [num_agents_tag]
+        if convention_name:
+            run_name += f"_{convention_name}"
+            tags += [convention_name]
+
+    return run_name, tags
+
+
+def infer_level_from_filename(fname: str) -> int:
     """
     Infer a training 'level' from a checkpoint filename.
 
@@ -307,70 +543,6 @@ def _infer_level_from_filename(fname: str) -> int:
         if m:
             return int(m.group(1))
     return 0
-
-
-def get_run_name_and_tags(config):
-    run_name = ""
-    tags = []
-    num_agents = f'{config["ENV_KWARGS"]["num_agents"]}P'
-
-    convention_file = config.get("CONVENTION_FILE") or ""
-    convention_name = os.path.splitext(convention_file)[0] if convention_file else ""
-
-    if config["TRAIN_POLICY"]:
-        if config["OBL"]:
-            # Determine next "level" based on prior BM checkpoints (if any).
-            if config.get("BELIEF_MODEL_FOLDER") is False:
-                prev_level = 0
-                tags += ["CountBM"]
-            else:
-                folder = config["BELIEF_MODEL_FOLDER"]
-                ckpts = sorted([f for f in os.listdir(folder) if f.endswith(".safetensors")])
-                prev_level = max((_infer_level_from_filename(f) for f in ckpts), default=0)
-
-            level = str(prev_level + 1)
-
-            run_name += f"OBL{level}_{num_agents}"
-            tags += [f"OBL{level}"]
-
-            if config.get("CONV_AWARE_BELIEF_MODEL") and convention_name:
-                run_name += f"_BM{prev_level}_{convention_name}"
-                tags += [f"BM{prev_level}_{convention_name}"]
-
-            tags += ["CENTRAL" if config.get("CRITIC_CENTRALIZED") else "LOCAL"]
-
-            if config.get("CONV_BELIEF_INJECTION"):
-                tags += ["BELIEF_INJECTION"]
-
-        elif config.get("CRITIC_CENTRALIZED"):
-            run_name += f"MAPPO_{num_agents}"
-            tags += ["MAPPO", num_agents]
-        else:
-            run_name += f"IPPO_{num_agents}"
-            tags += ["IPPO", num_agents]
-
-        if any(float(x) != 0.0 for x in config.get("R_MIX", [])):
-            if convention_name:
-                run_name += f"_{convention_name}"
-                tags += [convention_name]
-
-    elif config["TRAIN_BELIEF_MODEL"]:
-        if config.get("ACTOR_CRITIC_FOLDER") is False:
-            level = "0"
-        else:
-            folder = config["ACTOR_CRITIC_FOLDER"]
-            ckpts = sorted([f for f in os.listdir(folder) if f.endswith(".safetensors")])
-            prev_level = max((_infer_level_from_filename(f) for f in ckpts), default=0)
-            level = str(prev_level)
-
-        run_name += f"BM{level}_{num_agents}"
-        tags += [f"BM{level}", num_agents]
-
-        if convention_name:
-            run_name += f"_{convention_name}"
-            tags += [convention_name]
-
-    return run_name, tags
 
 
 def make_train(config, run_name, wandb_run_name):
@@ -1038,7 +1210,7 @@ def _env_step(
     log_prob_B = pi_BA_.log_prob(action_B)
     # Unbatch actions back into env dict form (E×P).
     env_act_E1_ = unbatchify(action_B, env.agents, config["NUM_ENVS"], env.num_agents)
-    env_act_E_ = jax.tree.map(lambda x: x.squeeze(), env_act_E1_)
+    env_act_E_ = jax.tree_util.tree_map(lambda x: x[..., 0], env_act_E1_)
 
     # Encode history TODO DURING FICTITIOUS ROLLOUTS THIS DOESN'T NEED TO BE COMPUTED!!!
     next_bm_hidden_state_LBW_, encoded_state_BW = bm_train_state.apply_fn(
