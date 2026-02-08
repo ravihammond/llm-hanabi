@@ -18,7 +18,11 @@ import numpy as np
 from flax import struct
 from functools import partial
 from omegaconf import OmegaConf
+import sys
+import shutil
 import json
+import os
+
 
 from agent import Agent
 from networks import LSTMEncoder, BeliefModel, sample_hand_from_belief_learned
@@ -35,33 +39,26 @@ def unbatchify(x_B_: jnp.ndarray, agent_list, num_envs, num_agents):
     x_E_ = {a: x_PE_[i] for i, a in enumerate(agent_list)}
     return x_E_
 
-def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config):
-    from typing import Dict, Union
-    import os
-    import shutil
-    import json
-    import sys
-    from flax.traverse_util import flatten_dict
-    from safetensors.flax import save_file
-    from omegaconf import OmegaConf
-    import wandb
 
-    def save_params(params: Dict, filename: Union[str, os.PathLike]) -> None:
-        flattened = flatten_dict(params, sep=",")
-        save_file(flattened, filename)
+def init_run_dir_artifacts(config: dict, *, wandb_run_id: str | None = None) -> None:
+    """
+    Create RUN_DIR and save all non-.safetensors run artifacts ONCE.
 
-    # --- Use stable run dir created once in train.py ---
+    Artifacts:
+      - config.yaml
+      - run_meta.json
+      - entrypoint script snapshot (best-effort)
+      - convention JSON snapshot (ALWAYS written as RUN_DIR/CONVENTION_FILE)
+
+    Idempotent: if files exist, it won't rewrite them.
+    """
     save_dir = config.get("RUN_DIR")
     if not save_dir:
-        raise ValueError("config['RUN_DIR'] not set; create a run dir once in train.py and store it.")
+        return
+
     os.makedirs(save_dir, exist_ok=True)
 
-    # --- Save weights ---
-    file_path = os.path.join(save_dir, f"{run_name}_seed_{process_id}.safetensors")
-    save_params(train_state.params, file_path)
-
-    # --- Snapshot entrypoint script (best-effort) ---
-    # (Your old inspect.stack() copied utils.py; this usually copies train.py)
+    # Snapshot entrypoint script (best-effort)
     try:
         entry = os.path.abspath(sys.argv[0])
         if os.path.exists(entry):
@@ -71,46 +68,94 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
     except Exception:
         pass
 
-    # --- Snapshot convention JSON for reproducibility + inheritance ---
-    conv_src = config.get("CONVENTION_PATH")
-    if conv_src and os.path.exists(conv_src):
-        conv_base = os.path.basename(conv_src)          # e.g. "CRP4.json"
-        conv_dst = os.path.join(save_dir, conv_base)    # save as "CRP4.json"
-        if not os.path.exists(conv_dst):
-            shutil.copy(os.path.abspath(conv_src), conv_dst)
-        config["CONVENTION_SNAPSHOT"] = conv_base        # e.g. "CRP4.json"
+    # --- Convention snapshot (portable) ---
+    conv_file = config.get("CONVENTION_FILE")
+    conventions = config.get("CONVENTIONS")
 
-    # --- Save config (always) ---
+    if not conv_file or conv_file == "None":
+        raise ValueError("CONVENTION_FILE must be set before init_run_dir_artifacts().")
+    if not isinstance(conventions, list) or len(conventions) == 0:
+        raise ValueError("CONVENTIONS must be a non-empty list before init_run_dir_artifacts().")
+
+    conv_file = os.path.basename(str(conv_file))  # enforce filename-only
+    config["CONVENTION_FILE"] = conv_file         # ensure config.yaml stores portable name
+
+    conv_dst = os.path.join(save_dir, conv_file)
+    if not os.path.exists(conv_dst):
+        with open(conv_dst, "w") as f:
+            json.dump(conventions, f, indent=2)
+
+    # Save config once
     config_path = os.path.join(save_dir, "config.yaml")
-    OmegaConf.save(OmegaConf.create(config), config_path)
+    if not os.path.exists(config_path):
+        OmegaConf.save(OmegaConf.create(config), config_path)
 
-    # --- Save/update run metadata (always keep fresh) ---
+    # Save run metadata once
     meta_path = os.path.join(save_dir, "run_meta.json")
-    meta = {
-        "wandb_run_name": config.get("WANDB_RUN_NAME"),
-        "run_name": config.get("RUN_NAME"),
-        "run_dir": save_dir,
-        "convention_name": config.get("CONVENTION_NAME"),
-        "convention_snapshot": config.get("CONVENTION_SNAPSHOT"),
-        "convention_path": config.get("CONVENTION_PATH"),
-        "num_agents": (config.get("ENV_KWARGS") or {}).get("num_agents"),
-        "train_policy": bool(config.get("TRAIN_POLICY")),
-        "train_belief_model": bool(config.get("TRAIN_BELIEF_MODEL")),
-        "actor_critic_folder": config.get("ACTOR_CRITIC_FOLDER"),
-        "belief_model_folder": config.get("BELIEF_MODEL_FOLDER"),
-    }
-    with open(meta_path, "w") as f:
-        json.dump(meta, f, indent=2)
+    if not os.path.exists(meta_path):
+        meta = {
+            "wandb_run_id": wandb_run_id,
+            "wandb_run_name": config.get("WANDB_RUN_NAME"),
+            "run_name": config.get("RUN_NAME"),
+            "run_dir": save_dir,
+            "policy_level": int(config.get("POLICY_LEVEL", 0)),
+            "bm_level": int(config.get("BM_LEVEL", 0)),
+            "convention_name": config.get("CONVENTION_NAME"),
+            "convention_file": config.get("CONVENTION_FILE"),
+            "num_agents": (config.get("ENV_KWARGS") or {}).get("num_agents"),
+            "train_policy": bool(config.get("TRAIN_POLICY")),
+            "train_belief_model": bool(config.get("TRAIN_BELIEF_MODEL")),
+            "actor_critic_folder": config.get("ACTOR_CRITIC_FOLDER"),
+            "belief_model_folder": config.get("BELIEF_MODEL_FOLDER"),
+        }
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=2)
 
-    artifact = wandb.Artifact(f"{wandb_run_name}-checkpoint", type="checkpoint")
-    artifact.add_file(file_path)
-    wandb.log_artifact(artifact, aliases=["latest"])
+
+def save_model_checkpoint(
+    train_state,
+    *,
+    process_id: int,
+    config: dict,
+    step: int | None = None,
+    save_snapshot: bool = False,
+) -> None:
+    """
+    Save checkpoints:
+      - Always overwrite a 'last' checkpoint (industry-standard name).
+      - Optionally also write a historical snapshot keyed by global step.
+
+    Non-.safetensors artifacts (config/meta/script/convention) are handled once by
+    init_run_dir_artifacts(...) and are NOT written here.
+    """
+
+    def save_params(params: Dict, filename: Union[str, os.PathLike]) -> None:
+        flattened = flatten_dict(params, sep=",")
+        save_file(flattened, filename)
+
+    save_dir = config.get("RUN_DIR")
+    if not save_dir:
+        # In sweeps or special modes you may intentionally not set RUN_DIR.
+        return
+    os.makedirs(save_dir, exist_ok=True)
+
+    # --- Always save/overwrite LAST checkpoint ---
+    last_path = os.path.join(save_dir, f"last_seed_{process_id}.safetensors")
+    save_params(train_state.params, last_path)
+
+    # --- Optionally save a historical snapshot ---
+    snapshot_path = None
+    if save_snapshot:
+        if step is None:
+            raise ValueError("save_snapshot=True requires `step` to be provided.")
+        snapshot_path = os.path.join(save_dir, f"step_{step:08d}_seed_{process_id}.safetensors")
+        save_params(train_state.params, snapshot_path)
 
     print()
     print(f"Saved directory:  {save_dir}")
-    print(f"Saved checkpoint: {file_path}")
-    print(f"Saved config:     {config_path}")
-    print(f"Saved meta:       {meta_path}")
+    print(f"Saved last:       {last_path}")
+    if snapshot_path is not None:
+        print(f"Saved snapshot:   {snapshot_path}")
 
 
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):

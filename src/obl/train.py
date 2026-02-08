@@ -23,6 +23,7 @@ from utils import (
     batchify,
     make_environment,
     unbatchify,
+    init_run_dir_artifacts,
     save_model_checkpoint,
     get_cross_play_scores,
     plot_xp_matrix,
@@ -214,41 +215,35 @@ def update_config(args, config: dict) -> None:
     config["NUM_GPUS"] = jax.device_count()
 
     # --- Convention resolution ---
-    # Priority:
-    #   1) CONVENTION_PATH (explicit or inherited)
-    #   2) CONVENTION_FILE (legacy, basename or path)
-    conv_path = config.get("CONVENTION_PATH") or None
+    conv_spec = config.get("CONVENTION_FILE") or None
+    if not conv_spec or conv_spec == "None":
+        raise ValueError(
+            "No convention provided. Set CONVENTION_FILE in the config, or pass "
+            "--convention <path>, or pass --belief/--policy to inherit from a prior run."
+        )
 
-    if not conv_path:
-        conv_file = config.get("CONVENTION_FILE") or None
-        if conv_file and conv_file != "None":
-            # allow either "CRP4.json" or "unit_conventions/CRP4.json" or an absolute path
-            if os.path.exists(conv_file):
-                conv_path = conv_file
-            else:
-                conv_path = os.path.join("unit_conventions", conv_file)
-
-    # If you already injected CONVENTIONS directly (rare), accept it.
-    if not conv_path:
-        if not config.get("CONVENTIONS"):
-            raise ValueError(
-                "No valid convention provided. Use --convention <path>, "
-                "or pass --belief/--policy pointing at a prior run folder with config/meta."
-            )
+    # conv_spec may be:
+    #  - an existing path (absolute or relative)
+    #  - a basename like "CRP4.json" (assumed in unit_conventions/)
+    if os.path.exists(conv_spec):
+        conv_path = conv_spec
     else:
-        conv_path = os.path.abspath(conv_path)
-        if not os.path.exists(conv_path):
-            raise ValueError(
-                f"Convention file not found: {conv_path}. "
-                "Use --convention <path>, or ensure the inherited run folder contains a snapshot."
-            )
+        conv_path = os.path.join("unit_conventions", conv_spec)
 
-        config["CONVENTION_PATH"] = conv_path
-        config["CONVENTION_FILE"] = os.path.basename(conv_path)  # keep legacy key
-        config["CONVENTION_NAME"] = os.path.splitext(os.path.basename(conv_path))[0]
+    conv_path = os.path.abspath(conv_path)
+    if not os.path.exists(conv_path):
+        raise ValueError(
+            f"Convention file not found: {conv_spec} (resolved to {conv_path}). "
+            "If inheriting, ensure the parent run dir contains the convention file "
+            "and run_meta.json has convention_file set."
+        )
 
-        # Load conventions list-of-list-of-atoms
-        config["CONVENTIONS"] = load_json_list(conv_path)
+    # Canonicalize: store only the filename in config (portable)
+    config["CONVENTION_FILE"] = os.path.basename(conv_path)  # e.g. "CRP4.json"
+    config["CONVENTION_NAME"] = os.path.splitext(config["CONVENTION_FILE"])[0]  # e.g. "CRP4"
+
+    # Load conventions list-of-list-of-atoms
+    config["CONVENTIONS"] = load_json_list(conv_path)
 
     # Validate conventions shape
     if not isinstance(config.get("CONVENTIONS"), list) or len(config["CONVENTIONS"]) == 0:
@@ -267,16 +262,15 @@ def apply_cli_and_inheritance(config: dict, args: argparse.Namespace) -> None:
     # 2) inherit convention from parent (if any)
     inherited = None
     if args.belief:
-        inherited = infer_convention_path_from_run_dir(args.belief)
+        inherited = infer_convention_file_path_from_run_dir(args.belief)
     if inherited is None and args.policy:
-        inherited = infer_convention_path_from_run_dir(args.policy)
+        inherited = infer_convention_file_path_from_run_dir(args.policy)
 
     # 3) explicit --convention wins
-    conv_path = args.convention or inherited
-
-    if conv_path is not None:
-        conv_path = os.path.abspath(conv_path)
-        config["CONVENTION_PATH"] = conv_path
+    conv_spec = args.convention or inherited
+    if conv_spec is not None:
+        # Keep as provided (path or basename). update_config() resolves + canonicalizes.
+        config["CONVENTION_FILE"] = conv_spec
 
     # 4) optional: inherit “identity” env settings to avoid mismatch
     parent_dir = args.belief or args.policy
@@ -290,32 +284,60 @@ def apply_cli_and_inheritance(config: dict, args: argparse.Namespace) -> None:
         config["RUN_NAME_SUFFIX"] = args.suffix
 
 
-def infer_convention_path_from_run_dir(run_dir: str) -> str | None:
-    meta = load_run_meta(run_dir)
-    if meta.get("convention_snapshot"):
-        snap = os.path.join(run_dir, meta["convention_snapshot"])
-        if os.path.exists(snap):
-            return snap
+def infer_convention_file_path_from_run_dir(run_dir: str) -> str | None:
+    """
+    Infer the convention file strictly from run_meta.json.
+    Returns: <run_dir>/<convention_file> if it exists.
+    """
+    meta = load_run_meta(run_dir) or {}
+    conv_file = meta.get("convention_file")
+    if not conv_file:
+        return None
 
-    cfg = load_run_config_dict(run_dir)
-    # Prefer a saved snapshot field if you add it; else fall back
-    if cfg.get("CONVENTION_SNAPSHOT"):
-        snap = os.path.join(run_dir, cfg["CONVENTION_SNAPSHOT"])
-        if os.path.exists(snap):
-            return snap
-
-    if cfg.get("CONVENTION_PATH") and os.path.exists(cfg["CONVENTION_PATH"]):
-        return cfg["CONVENTION_PATH"]
-
-    if cfg.get("CONVENTION_FILE"):
-        # legacy behaviour
-        p = cfg["CONVENTION_FILE"]
-        if os.path.exists(p):
-            return p
-        p2 = os.path.join("unit_conventions", p)
-        if os.path.exists(p2):
-            return p2
+    conv_file = os.path.basename(str(conv_file))  # safety: enforce filename
+    snap = os.path.join(run_dir, conv_file)
+    if os.path.exists(snap):
+        return snap
     return None
+
+
+def infer_level_from_run_dir(run_dir: str, *, prefer_key: str) -> int:
+    """
+    Robustly infer a run's level from metadata first, then fall back.
+
+    prefer_key should be one of:
+      - "policy_level"
+      - "bm_level"
+    """
+    # 1) Preferred: run_meta.json
+    meta = load_run_meta(run_dir)
+    if meta and meta.get(prefer_key) is not None:
+        try:
+            return int(meta[prefer_key])
+        except Exception:
+            pass
+
+    # 2) Next best: run_name / wandb_run_name often contains OBLx/BMy
+    for k in ("run_name", "wandb_run_name"):
+        if meta.get(k):
+            lvl = infer_level_from_filename(str(meta[k]))
+            if lvl != 0:
+                return lvl
+
+    # 3) Next: config.yaml may contain RUN_NAME / WANDB_RUN_NAME
+    cfg = load_run_config_dict(run_dir)
+    for k in ("RUN_NAME", "WANDB_RUN_NAME", "RUN_NAME_OVERRIDE"):
+        if cfg.get(k):
+            lvl = infer_level_from_filename(str(cfg[k]))
+            if lvl != 0:
+                return lvl
+
+    # 4) Last resort: legacy checkpoint filenames in the folder
+    try:
+        ckpts = [f for f in os.listdir(run_dir) if f.endswith(".safetensors")]
+        return max((infer_level_from_filename(f) for f in ckpts), default=0)
+    except Exception:
+        return 0
 
 
 def load_run_config_dict(run_dir: str) -> dict:
@@ -374,8 +396,10 @@ def single_run(config: dict, *, args=None):
         mode=config["WANDB_MODE"],
     )
 
+    # Save non-.safetensors run artifacts ONCE (config/meta/script/convention snapshot)
+    init_run_dir_artifacts(config, wandb_run_id=getattr(run, "id", None))
+
     wandb.define_metric("update_steps")
-    wandb.run.log_code(".")
 
     with jax.disable_jit(False):
         train_jit = make_train(config, run_name, wandb_run_name)
@@ -451,6 +475,7 @@ def tune(default_config: dict, *, args=None):
     )
     wandb.agent(sweep_id, objective)
 
+
 def get_run_name_and_tags(config: dict):
     run_name = ""
     tags = []
@@ -458,17 +483,25 @@ def get_run_name_and_tags(config: dict):
     num_agents_tag = f'{config["ENV_KWARGS"]["num_agents"]}P'
     convention_name = config.get("CONVENTION_NAME") or ""
 
+    # Default levels (stored into meta; 0 means "base" / "no level")
+    config["POLICY_LEVEL"] = int(config.get("POLICY_LEVEL", 0))
+    config["BM_LEVEL"] = int(config.get("BM_LEVEL", 0))
+
     if config.get("TRAIN_POLICY"):
         if config.get("OBL"):
-            # OBL level is "previous BM level + 1"
-            if not config.get("BELIEF_MODEL_FOLDER"):
-                prev_level = 0
-            else:
-                folder = config["BELIEF_MODEL_FOLDER"]
-                ckpts = sorted([f for f in os.listdir(folder) if f.endswith(".safetensors")])
-                prev_level = max((infer_level_from_filename(f) for f in ckpts), default=0)
+            # OBL level = (previous BM level) + 1
+            prev_level = 0
+            if config.get("BELIEF_MODEL_FOLDER"):
+                prev_level = infer_level_from_run_dir(
+                    config["BELIEF_MODEL_FOLDER"],
+                    prefer_key="bm_level",
+                )
+
+            prev_level = int(prev_level)
+            config["BM_LEVEL"] = prev_level
 
             level = prev_level + 1
+            config["POLICY_LEVEL"] = level
 
             run_name = f"OBL{level}_{num_agents_tag}"
             tags += [f"OBL{level}", num_agents_tag]
@@ -478,12 +511,14 @@ def get_run_name_and_tags(config: dict):
                 tags += [convention_name]
 
             tags += ["CENTRAL" if config.get("CRITIC_CENTRALIZED") else "LOCAL"]
-
             if config.get("CONV_BELIEF_INJECTION"):
                 tags += ["BELIEF_INJECTION"]
 
         else:
-            # Non-OBL policy runs
+            # Non-OBL policy runs (level stays 0)
+            config["POLICY_LEVEL"] = 0
+            config["BM_LEVEL"] = 0
+
             if config.get("CRITIC_CENTRALIZED"):
                 run_name = f"MAPPO_{num_agents_tag}"
                 tags += ["MAPPO", num_agents_tag]
@@ -496,13 +531,18 @@ def get_run_name_and_tags(config: dict):
                 tags += [convention_name]
 
     elif config.get("TRAIN_BELIEF_MODEL"):
-        # BM level is "policy level" (OBL1 -> BM1)
-        if not config.get("ACTOR_CRITIC_FOLDER"):
-            level = 0
-        else:
-            folder = config["ACTOR_CRITIC_FOLDER"]
-            ckpts = sorted([f for f in os.listdir(folder) if f.endswith(".safetensors")])
-            level = max((infer_level_from_filename(f) for f in ckpts), default=0)
+        # BM level = policy level of the parent actor-critic run (OBL1 -> BM1)
+        level = 0
+        if config.get("ACTOR_CRITIC_FOLDER"):
+            level = infer_level_from_run_dir(
+                config["ACTOR_CRITIC_FOLDER"],
+                prefer_key="policy_level",
+            )
+        level = int(level)
+
+        config["POLICY_LEVEL"] = level
+
+        config["BM_LEVEL"] = level
 
         run_name = f"BM{level}_{num_agents_tag}"
         tags += [f"BM{level}", num_agents_tag]
@@ -709,22 +749,43 @@ def train_loop(
                     config=config,
                 )
 
-        # SAVE CHECKPOINT
-        if config["CHECKPOINTS"] == False and i != config["NUM_OUTER_UPDATES"]-1:
-            pass
-
+        # SAVE CHECKPOINTS
+        # Always overwrite a "last" checkpoint after each outer update.
+        # If CHECKPOINTS=True, also write a historical snapshot keyed by global update_steps.
+        save_dir = config.get("RUN_DIR")
+        if not save_dir:
+            if i == 0:
+                print("WARNING: config['RUN_DIR'] not set; skipping checkpoint saving.")
         else:
+            # update_steps is a device array; convert to a Python int for filenames
+            update_steps_int = int(jax.device_get(update_steps))
+
+            save_snapshot = bool(config.get("CHECKPOINTS", False))
+
             if config["TRAIN_POLICY"]:
-                print("Save ActorCritic Weights")
+                print("Save ActorCritic Weights (last" + (", +snapshot" if save_snapshot else "") + ")")
                 list_train_states = [jax.tree.map(lambda x: x[j], train_states) for j in range(config["NUM_GPUS"])]
                 for process_id, train_state in enumerate(list_train_states):
-                    save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config)
+                    save_model_checkpoint(
+                        train_state,
+                        process_id=process_id,
+                        config=config,
+                        step=update_steps_int,
+                        save_snapshot=save_snapshot,
+                    )
 
             if config["TRAIN_BELIEF_MODEL"]:
-                print("Save BeliefModel Weights")
+                print("Save BeliefModel Weights (last" + (", +snapshot" if save_snapshot else "") + ")")
                 list_bm_train_states = [jax.tree.map(lambda x: x[j], bm_train_states) for j in range(config["NUM_GPUS"])]
                 for process_id, bm_train_state in enumerate(list_bm_train_states):
-                    save_model_checkpoint(bm_train_state, run_name, wandb_run_name, process_id, config)
+                    save_model_checkpoint(
+                        bm_train_state,
+                        process_id=process_id,
+                        config=config,
+                        step=update_steps_int,
+                        save_snapshot=save_snapshot,
+                    )
+
 
         # COMPUTE REMAINING TIME
         elapsed = now - last_call_time
