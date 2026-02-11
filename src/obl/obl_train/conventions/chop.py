@@ -28,18 +28,70 @@ from typing import List
 
 N_ACTIONS = 21
 HAND_SIZE = 5
+NUM_CARDS_OF_RANK=jnp.array([3, 2, 2, 2, 1])
+NUM_COLORS = 5
+NUM_RANKS = 5
 
 class ChopConventionVerifier(BaseConventionVerifier):
     def __init__(self):
         super().__init__()
 
     def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+        # check if chop exists
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+        
         colors_hint_received = state.colors_revealed.at[cur_player_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
         ranks_hint_received = state.ranks_revealed.at[cur_player_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
-        has_unhinted = jnp.any(jnp.logical_not(hint_received))
-        return has_unhinted
+        chop_exists = jnp.any(jnp.logical_not(hint_received))
+        cur_player_card_knowledge = state.card_knowledge.at[cur_player_idx].get() # (HAND_SIZE, NUM_COLORS, NUM_RANKS)
+
+        def discardable_cards_in_hand() -> bool:
+            
+            # check if there is a discardable card
+            def is_card_discardable(color, rank) -> bool:
+                color_fireworks = state.fireworks.at[color].get()
+
+                # card has already been played
+                is_already_played = rank < jnp.sum(color_fireworks)
+
+                # there is a card of lesser rank for which all cards have been discarded
+                def is_card_unplayable(color, rank) -> bool:
+                    def get_discard_sums(color, rank) -> int:
+                        discard_sums = jnp.sum(state.discard_pile.at[:, color, rank].get())
+                        return discard_sums
+
+                    # get sums for all ranks
+                    discard_sums = jax.vmap(get_discard_sums, in_axes=[None, 0])(color, jnp.arange(5)) # for all ranks (0-4)
+                    
+                    # check if cards of ranks have been discarded
+                    ranks_discarded = jnp.equal(discard_sums, NUM_CARDS_OF_RANK)
+                    
+                    rank_unplayable = jnp.cumsum(ranks_discarded).at[rank].get() > 0   # rank-1? both work imo
+                    return rank_unplayable
+
+                is_card_discardable = jnp.logical_or(is_card_unplayable(color, rank), is_already_played)
+                return is_card_discardable
+
+            # check if every possible card is discardable
+            cc, rr = jnp.meshgrid(jnp.arange(NUM_COLORS), jnp.arange(NUM_RANKS), indexing='ij') # shape (NUM_COLORS, NUM_RANKS)
+            discardable_cardtype_mask = (
+                jax.vmap(is_card_discardable, in_axes=[0, 0])(cc.reshape(-1), rr.reshape(-1))
+                .reshape(1, NUM_COLORS, NUM_RANKS)
+                .repeat(HAND_SIZE, axis=0)
+            )  # shape (HAND_SIZE, NUM_COLORS, NUM_RANKS)
+
+            def is_card_known_to_be_discardable(card_knowledge, discard_knowledge_mask) -> bool:
+                # Check that all *possible* card-types under `card_knowledge` are discardable.
+                # Formally: (possible -> discardable) for every (color, rank).
+                possible = card_knowledge.astype(jnp.bool_)
+                discardable = discard_knowledge_mask.astype(jnp.bool_)
+                return jnp.all(jnp.logical_or(jnp.logical_not(possible), discardable))
+
+            return jax.vmap(is_card_known_to_be_discardable, in_axes=[0, 0])(cur_player_card_knowledge, discardable_cardtype_mask)
+        
+
+        return jnp.logical_or(chop_exists, discardable_cards_in_hand()).astype(jnp.bool_)
 
     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
         return jnp.zeros(N_ACTIONS, dtype=jnp.bool_) # NOTE: Not applicable here since we have two separate actions
@@ -59,14 +111,8 @@ class ChopConventionVerifier(BaseConventionVerifier):
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
 
         unhinted = jnp.logical_not(hint_received)
-        # jax.debug.print("unhinted={}", unhinted)
-        # jax.debug.print("colors_hint_received={}", colors_hint_received)
-        # jax.debug.print("ranks_hint_received={}", ranks_hint_received)
         has_unhinted = jnp.any(unhinted)
-        # Want the oldest unhinted slot
-        # - `argmax(unhinted)` returns the first True (what we want)
         chop_idx = jnp.argmax(unhinted)
-        # jax.debug.print("chop_idx={}", chop_idx)
 
         conv_action_idxs_chop = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         conv_action_idxs_chop = conv_action_idxs_chop.at[chop_idx].set(True)

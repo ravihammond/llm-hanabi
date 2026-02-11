@@ -1,0 +1,1970 @@
+============================================================
+
+Action encoding:
+{0: 'D0', 1: 'D1', 2: 'D2', 3: 'D3', 4: 'D4', 5: 'P0', 6: 'P1', 7: 'P2', 8: 'P3', 9: 'P4', 10: 'HR to P1 relative', 11: 'HY to P1 relative', 12: 'HG to P1 relative', 13: 'HW to P1 relative', 14: 'HB to P1 relative', 15: 'H1 to P1 relative', 16: 'H2 to P1 relative', 17: 'H3 to P1 relative', 18: 'H4 to P1 relative', 19: 'H5 to P1 relative', 20: 'N'}
+
+============================================================
+
+Turn: 0
+
+Score: 0
+Information: 8
+Lives: 3
+Deck: 40
+Discards:                                                  
+Fireworks:     
+Actor 0 Hand:<-- current player
+0 G3 || XX|RYGWB12345
+1 R4 || XX|RYGWB12345
+2 G4 || XX|RYGWB12345
+3 B3 || XX|RYGWB12345
+4 B4 || XX|RYGWB12345
+Actor 1 Hand:
+0 B1 || XX|RYGWB12345
+1 R1 || XX|RYGWB12345
+2 G3 || XX|RYGWB12345
+3 Y1 || XX|RYGWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 0 | curr_player=0
+
+valid actions: [(5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): h1
+Action played: H1 to P1 relative
+
+============================================================
+
+Turn: 1
+
+Score: 0
+Information: 7
+Lives: 3
+Deck: 40
+Discards:                                                  
+Fireworks:     
+Actor 0 Hand:
+0 G3 || XX|RYGWB12345
+1 R4 || XX|RYGWB12345
+2 G4 || XX|RYGWB12345
+3 B3 || XX|RYGWB12345
+4 B4 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 B1 || X1|RYGWB1
+1 R1 || X1|RYGWB1
+2 G3 || XX|RYGWB2345
+3 Y1 || X1|RYGWB1
+4 W3 || XX|RYGWB2345
+
+Turn 1 | curr_player=1
+
+Action played: P3
+
+============================================================
+
+Turn: 2
+
+Score: 1
+Information: 7
+Lives: 3
+Deck: 39
+Discards:                                                  
+Fireworks:  Y1   
+Actor 0 Hand:<-- current player
+0 G3 || XX|RYGWB12345
+1 R4 || XX|RYGWB12345
+2 G4 || XX|RYGWB12345
+3 B3 || XX|RYGWB12345
+4 B4 || XX|RYGWB12345
+Actor 1 Hand:
+0 B1 || X1|RYGWB1
+1 R1 || X1|RYGWB1
+2 G3 || XX|RYGWB2345
+3 W3 || XX|RYGWB2345
+4 W4 || XX|RYGWB12345
+
+Turn 2 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d0
+Action played: D0
+
+============================================================
+
+Turn: 3
+
+Score: 1
+Information: 8
+Lives: 3
+Deck: 38
+Discards: G3                                                 
+Fireworks:  Y1   
+Actor 0 Hand:
+0 R4 || XX|RYGWB12345
+1 G4 || XX|RYGWB12345
+2 B3 || XX|RYGWB12345
+3 B4 || XX|RYGWB12345
+4 R2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 B1 || X1|RYGWB1
+1 R1 || X1|RYGWB1
+2 G3 || XX|RYGWB2345
+3 W3 || XX|RYGWB2345
+4 W4 || XX|RYGWB12345
+
+Turn 3 | curr_player=1
+
+Action played: P1
+
+============================================================
+
+Turn: 4
+
+Score: 2
+Information: 8
+Lives: 3
+Deck: 37
+Discards: G3                                                 
+Fireworks: R1 Y1   
+Actor 0 Hand:<-- current player
+0 R4 || XX|RYGWB12345
+1 G4 || XX|RYGWB12345
+2 B3 || XX|RYGWB12345
+3 B4 || XX|RYGWB12345
+4 R2 || XX|RYGWB12345
+Actor 1 Hand:
+0 B1 || X1|RYGWB1
+1 G3 || XX|RYGWB2345
+2 W3 || XX|RYGWB2345
+3 W4 || XX|RYGWB12345
+4 W2 || XX|RYGWB12345
+
+Turn 4 | curr_player=0
+
+valid actions: [(5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d0
+Invalid action (not legal).
+Insert manual action (idx or code like D0/P4/HR/H3/N): hb
+Action played: HB to P1 relative
+
+============================================================
+
+Turn: 5
+
+Score: 2
+Information: 7
+Lives: 3
+Deck: 37
+Discards: G3                                                 
+Fireworks: R1 Y1   
+Actor 0 Hand:
+0 R4 || XX|RYGWB12345
+1 G4 || XX|RYGWB12345
+2 B3 || XX|RYGWB12345
+3 B4 || XX|RYGWB12345
+4 R2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 B1 || B1|B1
+1 G3 || XX|RYGW2345
+2 W3 || XX|RYGW2345
+3 W4 || XX|RYGW12345
+4 W2 || XX|RYGW12345
+
+Turn 5 | curr_player=1
+
+Action played: H2 to P1 relative
+
+============================================================
+
+Turn: 6
+
+Score: 2
+Information: 6
+Lives: 3
+Deck: 37
+Discards: G3                                                 
+Fireworks: R1 Y1   
+Actor 0 Hand:<-- current player
+0 R4 || XX|RYGWB1345
+1 G4 || XX|RYGWB1345
+2 B3 || XX|RYGWB1345
+3 B4 || XX|RYGWB1345
+4 R2 || X2|RYGWB2
+Actor 1 Hand:
+0 B1 || B1|B1
+1 G3 || XX|RYGW2345
+2 W3 || XX|RYGW2345
+3 W4 || XX|RYGW12345
+4 W2 || XX|RYGW12345
+
+Turn 6 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p4
+Action played: P4
+
+============================================================
+
+Turn: 7
+
+Score: 3
+Information: 6
+Lives: 3
+Deck: 36
+Discards: G3                                                 
+Fireworks: R2 Y1   
+Actor 0 Hand:
+0 R4 || XX|RYGWB1345
+1 G4 || XX|RYGWB1345
+2 B3 || XX|RYGWB1345
+3 B4 || XX|RYGWB1345
+4 W1 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 B1 || B1|B1
+1 G3 || XX|RYGW2345
+2 W3 || XX|RYGW2345
+3 W4 || XX|RYGW12345
+4 W2 || XX|RYGW12345
+
+Turn 7 | curr_player=1
+
+Action played: HW to P1 relative
+
+============================================================
+
+Turn: 8
+
+Score: 3
+Information: 5
+Lives: 3
+Deck: 36
+Discards: G3                                                 
+Fireworks: R2 Y1   
+Actor 0 Hand:<-- current player
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 W1 || WX|W12345
+Actor 1 Hand:
+0 B1 || B1|B1
+1 G3 || XX|RYGW2345
+2 W3 || XX|RYGW2345
+3 W4 || XX|RYGW12345
+4 W2 || XX|RYGW12345
+
+Turn 8 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p4
+Action played: P4
+
+============================================================
+
+Turn: 9
+
+Score: 4
+Information: 5
+Lives: 3
+Deck: 35
+Discards: G3                                                 
+Fireworks: R2 Y1  W1 
+Actor 0 Hand:
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 B1 || B1|B1
+1 G3 || XX|RYGW2345
+2 W3 || XX|RYGW2345
+3 W4 || XX|RYGW12345
+4 W2 || XX|RYGW12345
+
+Turn 9 | curr_player=1
+
+Action played: P0
+
+============================================================
+
+Turn: 10
+
+Score: 5
+Information: 5
+Lives: 3
+Deck: 34
+Discards: G3                                                 
+Fireworks: R2 Y1  W1 B1
+Actor 0 Hand:<-- current player
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || XX|RYGW2345
+1 W3 || XX|RYGW2345
+2 W4 || XX|RYGW12345
+3 W2 || XX|RYGW12345
+4 R3 || XX|RYGWB12345
+
+Turn 10 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): hw
+Action played: HW to P1 relative
+
+============================================================
+
+Turn: 11
+
+Score: 5
+Information: 4
+Lives: 3
+Deck: 34
+Discards: G3                                                 
+Fireworks: R2 Y1  W1 B1
+Actor 0 Hand:
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || XX|RYG2345
+1 W3 || WX|W2345
+2 W4 || WX|W12345
+3 W2 || WX|W12345
+4 R3 || XX|RYGB12345
+
+Turn 11 | curr_player=1
+
+Action played: P3
+
+============================================================
+
+Turn: 12
+
+Score: 6
+Information: 4
+Lives: 3
+Deck: 33
+Discards: G3                                                 
+Fireworks: R2 Y1  W2 B1
+Actor 0 Hand:<-- current player
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || XX|RYG2345
+1 W3 || WX|W2345
+2 W4 || WX|W12345
+3 R3 || XX|RYGB12345
+4 G1 || XX|RYGWB12345
+
+Turn 12 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): h1
+Action played: H1 to P1 relative
+
+============================================================
+
+Turn: 13
+
+Score: 6
+Information: 3
+Lives: 3
+Deck: 33
+Discards: G3                                                 
+Fireworks: R2 Y1  W2 B1
+Actor 0 Hand:
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || XX|RYG2345
+1 W3 || WX|W2345
+2 W4 || WX|W2345
+3 R3 || XX|RYGB2345
+4 G1 || X1|RYGWB1
+
+Turn 13 | curr_player=1
+
+Action played: P4
+
+============================================================
+
+Turn: 14
+
+Score: 7
+Information: 3
+Lives: 3
+Deck: 32
+Discards: G3                                                 
+Fireworks: R2 Y1 G1 W2 B1
+Actor 0 Hand:<-- current player
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || XX|RYG2345
+1 W3 || WX|W2345
+2 W4 || WX|W2345
+3 R3 || XX|RYGB2345
+4 W1 || XX|RYGWB12345
+
+Turn 14 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): hr
+Action played: HR to P1 relative
+
+============================================================
+
+Turn: 15
+
+Score: 7
+Information: 2
+Lives: 3
+Deck: 32
+Discards: G3                                                 
+Fireworks: R2 Y1 G1 W2 B1
+Actor 0 Hand:
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || XX|YG2345
+1 W3 || WX|W2345
+2 W4 || WX|W2345
+3 R3 || RX|R2345
+4 W1 || XX|YGWB12345
+
+Turn 15 | curr_player=1
+
+Action played: P3
+
+============================================================
+
+Turn: 16
+
+Score: 8
+Information: 2
+Lives: 3
+Deck: 31
+Discards: G3                                                 
+Fireworks: R3 Y1 G1 W2 B1
+Actor 0 Hand:<-- current player
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || XX|YG2345
+1 W3 || WX|W2345
+2 W4 || WX|W2345
+3 W1 || XX|YGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 16 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): h3
+Action played: H3 to P1 relative
+
+============================================================
+
+Turn: 17
+
+Score: 8
+Information: 1
+Lives: 3
+Deck: 31
+Discards: G3                                                 
+Fireworks: R3 Y1 G1 W2 B1
+Actor 0 Hand:
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || X3|YG3
+1 W3 || W3|W3
+2 W4 || WX|W245
+3 W1 || XX|YGWB1245
+4 Y4 || XX|RYGWB1245
+
+Turn 17 | curr_player=1
+
+Action played: P1
+
+============================================================
+
+Turn: 18
+
+Score: 9
+Information: 1
+Lives: 3
+Deck: 30
+Discards: G3                                                 
+Fireworks: R3 Y1 G1 W3 B1
+Actor 0 Hand:<-- current player
+0 R4 || XX|RYGB1345
+1 G4 || XX|RYGB1345
+2 B3 || XX|RYGB1345
+3 B4 || XX|RYGB1345
+4 R4 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || X3|YG3
+1 W4 || WX|W245
+2 W1 || XX|YGWB1245
+3 Y4 || XX|RYGWB1245
+4 R1 || XX|RYGWB12345
+
+Turn 18 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d0
+Action played: D0
+
+============================================================
+
+Turn: 19
+
+Score: 9
+Information: 2
+Lives: 3
+Deck: 29
+Discards: G3 R4                                                
+Fireworks: R3 Y1 G1 W3 B1
+Actor 0 Hand:
+0 G4 || XX|RYGB1345
+1 B3 || XX|RYGB1345
+2 B4 || XX|RYGB1345
+3 R4 || XX|RYGWB12345
+4 B4 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || X3|YG3
+1 W4 || WX|W245
+2 W1 || XX|YGWB1245
+3 Y4 || XX|RYGWB1245
+4 R1 || XX|RYGWB12345
+
+Turn 19 | curr_player=1
+
+Action played: HR to P1 relative
+
+============================================================
+
+Turn: 20
+
+Score: 9
+Information: 1
+Lives: 3
+Deck: 29
+Discards: G3 R4                                                
+Fireworks: R3 Y1 G1 W3 B1
+Actor 0 Hand:<-- current player
+0 G4 || XX|YGB1345
+1 B3 || XX|YGB1345
+2 B4 || XX|YGB1345
+3 R4 || RX|R12345
+4 B4 || XX|YGWB12345
+Actor 1 Hand:
+0 G3 || X3|YG3
+1 W4 || WX|W245
+2 W1 || XX|YGWB1245
+3 Y4 || XX|RYGWB1245
+4 R1 || XX|RYGWB12345
+
+Turn 20 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p3
+Action played: P3
+
+============================================================
+
+Turn: 21
+
+Score: 10
+Information: 1
+Lives: 3
+Deck: 28
+Discards: G3 R4                                                
+Fireworks: R4 Y1 G1 W3 B1
+Actor 0 Hand:
+0 G4 || XX|YGB1345
+1 B3 || XX|YGB1345
+2 B4 || XX|YGB1345
+3 B4 || XX|YGWB12345
+4 B5 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || X3|YG3
+1 W4 || WX|W245
+2 W1 || XX|YGWB1245
+3 Y4 || XX|RYGWB1245
+4 R1 || XX|RYGWB12345
+
+Turn 21 | curr_player=1
+
+Action played: D1
+
+============================================================
+
+Turn: 22
+
+Score: 10
+Information: 2
+Lives: 3
+Deck: 27
+Discards: G3 R4 W4                                               
+Fireworks: R4 Y1 G1 W3 B1
+Actor 0 Hand:<-- current player
+0 G4 || XX|YGB1345
+1 B3 || XX|YGB1345
+2 B4 || XX|YGB1345
+3 B4 || XX|YGWB12345
+4 B5 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || X3|YG3
+1 W1 || XX|YGWB1245
+2 Y4 || XX|RYGWB1245
+3 R1 || XX|RYGWB12345
+4 G4 || XX|RYGWB12345
+
+Turn 22 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d0
+Action played: D0
+
+============================================================
+
+Turn: 23
+
+Score: 10
+Information: 3
+Lives: 3
+Deck: 26
+Discards: G3 R4 W4 G4                                              
+Fireworks: R4 Y1 G1 W3 B1
+Actor 0 Hand:
+0 B3 || XX|YGB1345
+1 B4 || XX|YGB1345
+2 B4 || XX|YGWB12345
+3 B5 || XX|RYGWB12345
+4 B2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || X3|YG3
+1 W1 || XX|YGWB1245
+2 Y4 || XX|RYGWB1245
+3 R1 || XX|RYGWB12345
+4 G4 || XX|RYGWB12345
+
+Turn 23 | curr_player=1
+
+Action played: H2 to P1 relative
+
+============================================================
+
+Turn: 24
+
+Score: 10
+Information: 2
+Lives: 3
+Deck: 26
+Discards: G3 R4 W4 G4                                              
+Fireworks: R4 Y1 G1 W3 B1
+Actor 0 Hand:<-- current player
+0 B3 || XX|YGB1345
+1 B4 || XX|YGB1345
+2 B4 || XX|YGWB1345
+3 B5 || XX|RYGWB1345
+4 B2 || X2|RYGWB2
+Actor 1 Hand:
+0 G3 || X3|YG3
+1 W1 || XX|YGWB1245
+2 Y4 || XX|RYGWB1245
+3 R1 || XX|RYGWB12345
+4 G4 || XX|RYGWB12345
+
+Turn 24 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p4
+Action played: P4
+
+============================================================
+
+Turn: 25
+
+Score: 11
+Information: 2
+Lives: 3
+Deck: 25
+Discards: G3 R4 W4 G4                                              
+Fireworks: R4 Y1 G1 W3 B2
+Actor 0 Hand:
+0 B3 || XX|YGB1345
+1 B4 || XX|YGB1345
+2 B4 || XX|YGWB1345
+3 B5 || XX|RYGWB1345
+4 W2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || X3|YG3
+1 W1 || XX|YGWB1245
+2 Y4 || XX|RYGWB1245
+3 R1 || XX|RYGWB12345
+4 G4 || XX|RYGWB12345
+
+Turn 25 | curr_player=1
+
+Action played: D4
+
+============================================================
+
+Turn: 26
+
+Score: 11
+Information: 3
+Lives: 3
+Deck: 24
+Discards: G3 R4 W4 G4 G4                                             
+Fireworks: R4 Y1 G1 W3 B2
+Actor 0 Hand:<-- current player
+0 B3 || XX|YGB1345
+1 B4 || XX|YGB1345
+2 B4 || XX|YGWB1345
+3 B5 || XX|RYGWB1345
+4 W2 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || X3|YG3
+1 W1 || XX|YGWB1245
+2 Y4 || XX|RYGWB1245
+3 R1 || XX|RYGWB12345
+4 B1 || XX|RYGWB12345
+
+Turn 26 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): hg
+Action played: HG to P1 relative
+
+============================================================
+
+Turn: 27
+
+Score: 11
+Information: 2
+Lives: 3
+Deck: 24
+Discards: G3 R4 W4 G4 G4                                             
+Fireworks: R4 Y1 G1 W3 B2
+Actor 0 Hand:
+0 B3 || XX|YGB1345
+1 B4 || XX|YGB1345
+2 B4 || XX|YGWB1345
+3 B5 || XX|RYGWB1345
+4 W2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 R1 || XX|RYWB12345
+4 B1 || XX|RYWB12345
+
+Turn 27 | curr_player=1
+
+Action played: H3 to P1 relative
+
+============================================================
+
+Turn: 28
+
+Score: 11
+Information: 1
+Lives: 3
+Deck: 24
+Discards: G3 R4 W4 G4 G4                                             
+Fireworks: R4 Y1 G1 W3 B2
+Actor 0 Hand:<-- current player
+0 B3 || X3|YGB3
+1 B4 || XX|YGB145
+2 B4 || XX|YGWB145
+3 B5 || XX|RYGWB145
+4 W2 || XX|RYGWB1245
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 R1 || XX|RYWB12345
+4 B1 || XX|RYWB12345
+
+Turn 28 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p0
+Action played: P0
+
+============================================================
+
+Turn: 29
+
+Score: 12
+Information: 1
+Lives: 3
+Deck: 23
+Discards: G3 R4 W4 G4 G4                                             
+Fireworks: R4 Y1 G1 W3 B3
+Actor 0 Hand:
+0 B4 || XX|YGB145
+1 B4 || XX|YGWB145
+2 B5 || XX|RYGWB145
+3 W2 || XX|RYGWB1245
+4 Y3 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 R1 || XX|RYWB12345
+4 B1 || XX|RYWB12345
+
+Turn 29 | curr_player=1
+
+Action played: H4 to P1 relative
+
+============================================================
+
+Turn: 30
+
+Score: 12
+Information: 0
+Lives: 3
+Deck: 23
+Discards: G3 R4 W4 G4 G4                                             
+Fireworks: R4 Y1 G1 W3 B3
+Actor 0 Hand:<-- current player
+0 B4 || X4|YGB4
+1 B4 || X4|YGWB4
+2 B5 || XX|RYGWB15
+3 W2 || XX|RYGWB125
+4 Y3 || XX|RYGWB1235
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 R1 || XX|RYWB12345
+4 B1 || XX|RYWB12345
+
+Turn 30 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p0
+Action played: P0
+
+============================================================
+
+Turn: 31
+
+Score: 13
+Information: 0
+Lives: 3
+Deck: 22
+Discards: G3 R4 W4 G4 G4                                             
+Fireworks: R4 Y1 G1 W3 B4
+Actor 0 Hand:
+0 B4 || X4|YGWB4
+1 B5 || XX|RYGWB15
+2 W2 || XX|RYGWB125
+3 Y3 || XX|RYGWB1235
+4 B2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 R1 || XX|RYWB12345
+4 B1 || XX|RYWB12345
+
+Turn 31 | curr_player=1
+
+Action played: D3
+
+============================================================
+
+Turn: 32
+
+Score: 13
+Information: 1
+Lives: 3
+Deck: 21
+Discards: G3 R4 W4 G4 G4 R1                                            
+Fireworks: R4 Y1 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 B4 || X4|YGWB4
+1 B5 || XX|RYGWB15
+2 W2 || XX|RYGWB125
+3 Y3 || XX|RYGWB1235
+4 B2 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 B3 || XX|RYGWB12345
+
+Turn 32 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d1
+Action played: D1
+
+============================================================
+
+Turn: 33
+
+Score: 13
+Information: 2
+Lives: 3
+Deck: 20
+Discards: G3 R4 W4 G4 G4 R1 B5                                           
+Fireworks: R4 Y1 G1 W3 B4
+Actor 0 Hand:
+0 B4 || X4|YGWB4
+1 W2 || XX|RYGWB125
+2 Y3 || XX|RYGWB1235
+3 B2 || XX|RYGWB12345
+4 G5 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 B3 || XX|RYGWB12345
+
+Turn 33 | curr_player=1
+
+Action played: D4
+
+============================================================
+
+Turn: 34
+
+Score: 13
+Information: 3
+Lives: 3
+Deck: 19
+Discards: G3 R4 W4 G4 G4 R1 B5 B3                                          
+Fireworks: R4 Y1 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 B4 || X4|YGWB4
+1 W2 || XX|RYGWB125
+2 Y3 || XX|RYGWB1235
+3 B2 || XX|RYGWB12345
+4 G5 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 34 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d1
+Action played: D1
+
+============================================================
+
+Turn: 35
+
+Score: 13
+Information: 4
+Lives: 3
+Deck: 18
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2                                         
+Fireworks: R4 Y1 G1 W3 B4
+Actor 0 Hand:
+0 B4 || X4|YGWB4
+1 Y3 || XX|RYGWB1235
+2 B2 || XX|RYGWB12345
+3 G5 || XX|RYGWB12345
+4 W5 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 35 | curr_player=1
+
+Action played: HB to P1 relative
+
+============================================================
+
+Turn: 36
+
+Score: 13
+Information: 3
+Lives: 3
+Deck: 18
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2                                         
+Fireworks: R4 Y1 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 B4 || B4|B4
+1 Y3 || XX|RYGW1235
+2 B2 || BX|B12345
+3 G5 || XX|RYGW12345
+4 W5 || XX|RYGW12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 36 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d2
+Action played: D2
+
+============================================================
+
+Turn: 37
+
+Score: 13
+Information: 4
+Lives: 3
+Deck: 17
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2                                        
+Fireworks: R4 Y1 G1 W3 B4
+Actor 0 Hand:
+0 B4 || B4|B4
+1 Y3 || XX|RYGW1235
+2 G5 || XX|RYGW12345
+3 W5 || XX|RYGW12345
+4 Y2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 37 | curr_player=1
+
+Action played: H2 to P1 relative
+
+============================================================
+
+Turn: 38
+
+Score: 13
+Information: 3
+Lives: 3
+Deck: 17
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2                                        
+Fireworks: R4 Y1 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 B4 || B4|B4
+1 Y3 || XX|RYGW135
+2 G5 || XX|RYGW1345
+3 W5 || XX|RYGW1345
+4 Y2 || X2|RYGWB2
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 38 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p4
+Action played: P4
+
+============================================================
+
+Turn: 39
+
+Score: 14
+Information: 3
+Lives: 3
+Deck: 16
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2                                        
+Fireworks: R4 Y2 G1 W3 B4
+Actor 0 Hand:
+0 B4 || B4|B4
+1 Y3 || XX|RYGW135
+2 G5 || XX|RYGW1345
+3 W5 || XX|RYGW1345
+4 Y3 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 39 | curr_player=1
+
+Action played: HY to P1 relative
+
+============================================================
+
+Turn: 40
+
+Score: 14
+Information: 2
+Lives: 3
+Deck: 16
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2                                        
+Fireworks: R4 Y2 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 B4 || B4|B4
+1 Y3 || YX|Y135
+2 G5 || XX|RGW1345
+3 W5 || XX|RGW1345
+4 Y3 || YX|Y12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 40 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p1
+Action played: P1
+
+============================================================
+
+Turn: 41
+
+Score: 15
+Information: 2
+Lives: 3
+Deck: 15
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2                                        
+Fireworks: R4 Y3 G1 W3 B4
+Actor 0 Hand:
+0 B4 || B4|B4
+1 G5 || XX|RGW1345
+2 W5 || XX|RGW1345
+3 Y3 || YX|Y12345
+4 R2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 41 | curr_player=1
+
+Action played: HB to P1 relative
+
+============================================================
+
+Turn: 42
+
+Score: 15
+Information: 1
+Lives: 3
+Deck: 15
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2                                        
+Fireworks: R4 Y3 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 B4 || B4|B4
+1 G5 || XX|RGW1345
+2 W5 || XX|RGW1345
+3 Y3 || YX|Y12345
+4 R2 || XX|RYGW12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|YWB1245
+2 Y4 || XX|RYWB1245
+3 B1 || XX|RYWB12345
+4 W3 || XX|RYGWB12345
+
+Turn 42 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): hy
+Action played: HY to P1 relative
+
+============================================================
+
+Turn: 43
+
+Score: 15
+Information: 0
+Lives: 3
+Deck: 15
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2                                        
+Fireworks: R4 Y3 G1 W3 B4
+Actor 0 Hand:
+0 B4 || B4|B4
+1 G5 || XX|RGW1345
+2 W5 || XX|RGW1345
+3 Y3 || YX|Y12345
+4 R2 || XX|RYGW12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 Y4 || YX|Y1245
+3 B1 || XX|RWB12345
+4 W3 || XX|RGWB12345
+
+Turn 43 | curr_player=1
+
+Action played: P2
+
+============================================================
+
+Turn: 44
+
+Score: 16
+Information: 0
+Lives: 3
+Deck: 14
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2                                        
+Fireworks: R4 Y4 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 B4 || B4|B4
+1 G5 || XX|RGW1345
+2 W5 || XX|RGW1345
+3 Y3 || YX|Y12345
+4 R2 || XX|RYGW12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 R3 || XX|RYGWB12345
+
+Turn 44 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d0
+Action played: D0
+
+============================================================
+
+Turn: 45
+
+Score: 16
+Information: 1
+Lives: 3
+Deck: 13
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4                                       
+Fireworks: R4 Y4 G1 W3 B4
+Actor 0 Hand:
+0 G5 || XX|RGW1345
+1 W5 || XX|RGW1345
+2 Y3 || YX|Y12345
+3 R2 || XX|RYGW12345
+4 W1 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 R3 || XX|RYGWB12345
+
+Turn 45 | curr_player=1
+
+Action played: D4
+
+============================================================
+
+Turn: 46
+
+Score: 16
+Information: 2
+Lives: 3
+Deck: 12
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3                                      
+Fireworks: R4 Y4 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 G5 || XX|RGW1345
+1 W5 || XX|RGW1345
+2 Y3 || YX|Y12345
+3 R2 || XX|RYGW12345
+4 W1 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 46 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d0
+Action played: D0
+
+============================================================
+
+Turn: 47
+
+Score: 16
+Information: 3
+Lives: 3
+Deck: 11
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5                                     
+Fireworks: R4 Y4 G1 W3 B4
+Actor 0 Hand:
+0 W5 || XX|RGW1345
+1 Y3 || YX|Y12345
+2 R2 || XX|RYGW12345
+3 W1 || XX|RYGWB12345
+4 W4 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 47 | curr_player=1
+
+Action played: H4 to P1 relative
+
+============================================================
+
+Turn: 48
+
+Score: 16
+Information: 2
+Lives: 3
+Deck: 11
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5                                     
+Fireworks: R4 Y4 G1 W3 B4
+Actor 0 Hand:<-- current player
+0 W5 || XX|RGW135
+1 Y3 || YX|Y1235
+2 R2 || XX|RYGW1235
+3 W1 || XX|RYGWB1235
+4 W4 || X4|RYGWB4
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 48 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p4
+Action played: P4
+
+============================================================
+
+Turn: 49
+
+Score: 17
+Information: 2
+Lives: 3
+Deck: 10
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5                                     
+Fireworks: R4 Y4 G1 W4 B4
+Actor 0 Hand:
+0 W5 || XX|RGW135
+1 Y3 || YX|Y1235
+2 R2 || XX|RYGW1235
+3 W1 || XX|RYGWB1235
+4 G1 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 49 | curr_player=1
+
+Action played: H5 to P1 relative
+
+============================================================
+
+Turn: 50
+
+Score: 17
+Information: 1
+Lives: 3
+Deck: 10
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5                                     
+Fireworks: R4 Y4 G1 W4 B4
+Actor 0 Hand:<-- current player
+0 W5 || X5|RGW5
+1 Y3 || YX|Y123
+2 R2 || XX|RYGW123
+3 W1 || XX|RYGWB123
+4 G1 || XX|RYGWB1234
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 50 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p0
+Action played: P0
+
+============================================================
+
+Turn: 51
+
+Score: 18
+Information: 2
+Lives: 3
+Deck: 9
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5                                     
+Fireworks: R4 Y4 G1 W5 B4
+Actor 0 Hand:
+0 Y3 || YX|Y123
+1 R2 || XX|RYGW123
+2 W1 || XX|RYGWB123
+3 G1 || XX|RYGWB1234
+4 G2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 51 | curr_player=1
+
+Action played: HG to P1 relative
+
+============================================================
+
+Turn: 52
+
+Score: 18
+Information: 1
+Lives: 3
+Deck: 9
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5                                     
+Fireworks: R4 Y4 G1 W5 B4
+Actor 0 Hand:<-- current player
+0 Y3 || YX|Y123
+1 R2 || XX|RYW123
+2 W1 || XX|RYWB123
+3 G1 || GX|G1234
+4 G2 || GX|G12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 52 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (18, 'H4 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): p4
+Action played: P4
+
+============================================================
+
+Turn: 53
+
+Score: 19
+Information: 1
+Lives: 3
+Deck: 8
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5                                     
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:
+0 Y3 || YX|Y123
+1 R2 || XX|RYW123
+2 W1 || XX|RYWB123
+3 G1 || GX|G1234
+4 Y2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y4 || XX|RYGWB12345
+
+Turn 53 | curr_player=1
+
+Action played: D4
+
+============================================================
+
+Turn: 54
+
+Score: 19
+Information: 2
+Lives: 3
+Deck: 7
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4                                    
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:<-- current player
+0 Y3 || YX|Y123
+1 R2 || XX|RYW123
+2 W1 || XX|RYWB123
+3 G1 || GX|G1234
+4 Y2 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 W1 || XX|WB1245
+2 B1 || XX|RWB12345
+3 W3 || XX|RGWB12345
+4 Y5 || XX|RYGWB12345
+
+Turn 54 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (19, 'H5 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): h5
+Action played: H5 to P1 relative
+
+============================================================
+
+Turn: 55
+
+Score: 19
+Information: 1
+Lives: 3
+Deck: 7
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4                                    
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:
+0 Y3 || YX|Y123
+1 R2 || XX|RYW123
+2 W1 || XX|RYWB123
+3 G1 || GX|G1234
+4 Y2 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 W1 || XX|WB124
+2 B1 || XX|RWB1234
+3 W3 || XX|RGWB1234
+4 Y5 || X5|RYGWB5
+
+Turn 55 | curr_player=1
+
+Action played: D1
+
+============================================================
+
+Turn: 56
+
+Score: 19
+Information: 2
+Lives: 3
+Deck: 6
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1                                   
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:<-- current player
+0 Y3 || YX|Y123
+1 R2 || XX|RYW123
+2 W1 || XX|RYWB123
+3 G1 || GX|G1234
+4 Y2 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 B1 || XX|RWB1234
+2 W3 || XX|RGWB1234
+3 Y5 || X5|RYGWB5
+4 G1 || XX|RYGWB12345
+
+Turn 56 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (17, 'H3 to P1 relative'), (19, 'H5 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d0
+Action played: D0
+
+============================================================
+
+Turn: 57
+
+Score: 19
+Information: 3
+Lives: 3
+Deck: 5
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3                                  
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:
+0 R2 || XX|RYW123
+1 W1 || XX|RYWB123
+2 G1 || GX|G1234
+3 Y2 || XX|RYGWB12345
+4 Y1 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 B1 || XX|RWB1234
+2 W3 || XX|RGWB1234
+3 Y5 || X5|RYGWB5
+4 G1 || XX|RYGWB12345
+
+Turn 57 | curr_player=1
+
+Action played: D4
+
+============================================================
+
+Turn: 58
+
+Score: 19
+Information: 4
+Lives: 3
+Deck: 4
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1                                 
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:<-- current player
+0 R2 || XX|RYW123
+1 W1 || XX|RYWB123
+2 G1 || GX|G1234
+3 Y2 || XX|RYGWB12345
+4 Y1 || XX|RYGWB12345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 B1 || XX|RWB1234
+2 W3 || XX|RGWB1234
+3 Y5 || X5|RYGWB5
+4 G2 || XX|RYGWB12345
+
+Turn 58 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (19, 'H5 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): hy
+Action played: HY to P1 relative
+
+============================================================
+
+Turn: 59
+
+Score: 19
+Information: 3
+Lives: 3
+Deck: 4
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1                                 
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:
+0 R2 || XX|RYW123
+1 W1 || XX|RYWB123
+2 G1 || GX|G1234
+3 Y2 || XX|RYGWB12345
+4 Y1 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 B1 || XX|RWB1234
+2 W3 || XX|RGWB1234
+3 Y5 || Y5|Y5
+4 G2 || XX|RGWB12345
+
+Turn 59 | curr_player=1
+
+Action played: H2 to P1 relative
+
+============================================================
+
+Turn: 60
+
+Score: 19
+Information: 2
+Lives: 3
+Deck: 4
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1                                 
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:<-- current player
+0 R2 || X2|RYW2
+1 W1 || XX|RYWB13
+2 G1 || GX|G134
+3 Y2 || X2|RYGWB2
+4 Y1 || XX|RYGWB1345
+Actor 1 Hand:
+0 G3 || G3|G3
+1 B1 || XX|RWB1234
+2 W3 || XX|RGWB1234
+3 Y5 || Y5|Y5
+4 G2 || XX|RGWB12345
+
+Turn 60 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (19, 'H5 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): d0
+Action played: D0
+
+============================================================
+
+Turn: 61
+
+Score: 19
+Information: 3
+Lives: 3
+Deck: 3
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2                                
+Fireworks: R4 Y4 G2 W5 B4
+Actor 0 Hand:
+0 W1 || XX|RYWB13
+1 G1 || GX|G134
+2 Y2 || X2|RYGWB2
+3 Y1 || XX|RYGWB1345
+4 R1 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 G3 || G3|G3
+1 B1 || XX|RWB1234
+2 W3 || XX|RGWB1234
+3 Y5 || Y5|Y5
+4 G2 || XX|RGWB12345
+
+Turn 61 | curr_player=1
+
+Action played: P0
+
+============================================================
+
+Turn: 62
+
+Score: 20
+Information: 3
+Lives: 3
+Deck: 2
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2                                
+Fireworks: R4 Y4 G3 W5 B4
+Actor 0 Hand:<-- current player
+0 W1 || XX|RYWB13
+1 G1 || GX|G134
+2 Y2 || X2|RYGWB2
+3 Y1 || XX|RYGWB1345
+4 R1 || XX|RYGWB12345
+Actor 1 Hand:
+0 B1 || XX|RWB1234
+1 W3 || XX|RGWB1234
+2 Y5 || Y5|Y5
+3 G2 || XX|RGWB12345
+4 R5 || XX|RYGWB12345
+
+Turn 62 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (19, 'H5 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): h5
+Action played: H5 to P1 relative
+
+============================================================
+
+Turn: 63
+
+Score: 20
+Information: 2
+Lives: 3
+Deck: 2
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2                                
+Fireworks: R4 Y4 G3 W5 B4
+Actor 0 Hand:
+0 W1 || XX|RYWB13
+1 G1 || GX|G134
+2 Y2 || X2|RYGWB2
+3 Y1 || XX|RYGWB1345
+4 R1 || XX|RYGWB12345
+Actor 1 Hand:<-- current player
+0 B1 || XX|RWB1234
+1 W3 || XX|RGWB1234
+2 Y5 || Y5|Y5
+3 G2 || XX|RGWB1234
+4 R5 || X5|RYGWB5
+
+Turn 63 | curr_player=1
+
+Action played: H1 to P1 relative
+
+============================================================
+
+Turn: 64
+
+Score: 20
+Information: 1
+Lives: 3
+Deck: 2
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2                                
+Fireworks: R4 Y4 G3 W5 B4
+Actor 0 Hand:<-- current player
+0 W1 || X1|RYWB1
+1 G1 || G1|G1
+2 Y2 || X2|RYGWB2
+3 Y1 || X1|RYGWB1
+4 R1 || X1|RYGWB1
+Actor 1 Hand:
+0 B1 || XX|RWB1234
+1 W3 || XX|RGWB1234
+2 Y5 || Y5|Y5
+3 G2 || XX|RGWB1234
+4 R5 || X5|RYGWB5
+
+Turn 64 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (19, 'H5 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): hr
+Action played: HR to P1 relative
+
+============================================================
+
+Turn: 65
+
+Score: 20
+Information: 0
+Lives: 3
+Deck: 2
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2                                
+Fireworks: R4 Y4 G3 W5 B4
+Actor 0 Hand:
+0 W1 || X1|RYWB1
+1 G1 || G1|G1
+2 Y2 || X2|RYGWB2
+3 Y1 || X1|RYGWB1
+4 R1 || X1|RYGWB1
+Actor 1 Hand:<-- current player
+0 B1 || XX|WB1234
+1 W3 || XX|GWB1234
+2 Y5 || Y5|Y5
+3 G2 || XX|GWB1234
+4 R5 || R5|R5
+
+Turn 65 | curr_player=1
+
+Action played: D0
+
+============================================================
+
+Turn: 66
+
+Score: 20
+Information: 1
+Lives: 3
+Deck: 1
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2 B1                               
+Fireworks: R4 Y4 G3 W5 B4
+Actor 0 Hand:<-- current player
+0 W1 || X1|RYWB1
+1 G1 || G1|G1
+2 Y2 || X2|RYGWB2
+3 Y1 || X1|RYGWB1
+4 R1 || X1|RYGWB1
+Actor 1 Hand:
+0 W3 || XX|GWB1234
+1 Y5 || Y5|Y5
+2 G2 || XX|GWB1234
+3 R5 || R5|R5
+4 Y1 || XX|RYGWB12345
+
+Turn 66 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (19, 'H5 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): h5
+Action played: H5 to P1 relative
+
+============================================================
+
+Turn: 67
+
+Score: 20
+Information: 0
+Lives: 3
+Deck: 1
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2 B1                               
+Fireworks: R4 Y4 G3 W5 B4
+Actor 0 Hand:
+0 W1 || X1|RYWB1
+1 G1 || G1|G1
+2 Y2 || X2|RYGWB2
+3 Y1 || X1|RYGWB1
+4 R1 || X1|RYGWB1
+Actor 1 Hand:<-- current player
+0 W3 || XX|GWB1234
+1 Y5 || Y5|Y5
+2 G2 || XX|GWB1234
+3 R5 || R5|R5
+4 Y1 || XX|RYGWB1234
+
+Turn 67 | curr_player=1
+
+Action played: P1
+
+============================================================
+
+Turn: 68
+
+Score: 21
+Information: 1
+Lives: 3
+Deck: 0
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2 B1                               
+Fireworks: R4 Y5 G3 W5 B4
+Actor 0 Hand:<-- current player
+0 W1 || X1|RYWB1
+1 G1 || G1|G1
+2 Y2 || X2|RYGWB2
+3 Y1 || X1|RYGWB1
+4 R1 || X1|RYGWB1
+Actor 1 Hand:
+0 W3 || XX|GWB1234
+1 G2 || XX|GWB1234
+2 R5 || R5|R5
+3 Y1 || XX|RYGWB1234
+4 B1 || XX|RYGWB12345
+
+Turn 68 | curr_player=0
+
+valid actions: [(0, 'D0'), (1, 'D1'), (2, 'D2'), (3, 'D3'), (4, 'D4'), (5, 'P0'), (6, 'P1'), (7, 'P2'), (8, 'P3'), (9, 'P4'), (10, 'HR to P1 relative'), (11, 'HY to P1 relative'), (12, 'HG to P1 relative'), (13, 'HW to P1 relative'), (14, 'HB to P1 relative'), (15, 'H1 to P1 relative'), (16, 'H2 to P1 relative'), (17, 'H3 to P1 relative'), (19, 'H5 to P1 relative')]
+Insert manual action (idx or code like D0/P4/HR/H3/N): h5
+Action played: H5 to P1 relative
+
+============================================================
+
+Turn: 69
+
+Score: 21
+Information: 0
+Lives: 3
+Deck: 0
+Discards: G3 R4 W4 G4 G4 R1 B5 B3 W2 B2 B4 R3 G5 Y4 W1 Y3 G1 R2 B1                               
+Fireworks: R4 Y5 G3 W5 B4
+Actor 0 Hand:
+0 W1 || X1|RYWB1
+1 G1 || G1|G1
+2 Y2 || X2|RYGWB2
+3 Y1 || X1|RYGWB1
+4 R1 || X1|RYGWB1
+Actor 1 Hand:<-- current player
+0 W3 || XX|GWB1234
+1 G2 || XX|GWB1234
+2 R5 || R5|R5
+3 Y1 || XX|RYGWB1234
+4 B1 || XX|RYGWB1234
+
+Turn 69 | curr_player=1
+
+Action played: P2
+
+============================================================
+
+Game Ended. Score: 22.0
