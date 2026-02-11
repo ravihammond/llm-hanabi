@@ -7,7 +7,7 @@ defaults:
 
 # Logging Parameters
 "LOG_INTERVAL": 10000
-"WANDB_MODE": "online"
+"WANDB_MODE": "disabled"
 "CHECKPOINTS": True
 
 # Convention Parameters

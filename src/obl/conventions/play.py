@@ -82,6 +82,85 @@ class PlayConventionVerifier(BaseConventionVerifier):
         verifier = cls()
         return verifier.get_play_hint_action_idxs(state).astype(jnp.bool_)
 
+    @classmethod
+    def atom_verify(
+        cls,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        params: jnp.ndarray,
+        actions: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """
+        Legacy-compatible play metrics:
+        - action_taken: any hint action
+        - played: hint AND play-hint
+        - broken: hint AND NOT play-hint
+        """
+        verifier = cls()
+        convention_applies = verifier.check_convention_applies(state)
+        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+        action = actions[cur_player_idx]
+
+        hint_action_mask = verifier.get_hint_action_idxs(state)
+        play_hint_action_mask = verifier.get_play_hint_action_idxs(state)
+
+        convention_action_taken = hint_action_mask[action]
+        play_hint_action_taken = play_hint_action_mask[action]
+        convention_played = jnp.logical_and(convention_action_taken, play_hint_action_taken).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(convention_action_taken, jnp.logical_not(play_hint_action_taken)).astype(jnp.bool_)
+        return jnp.stack(
+            [
+                jnp.asarray(convention_applies, dtype=jnp.bool_),
+                jnp.asarray(convention_played, dtype=jnp.bool_),
+                jnp.asarray(convention_broken, dtype=jnp.bool_),
+                jnp.asarray(convention_action_taken, dtype=jnp.bool_),
+            ],
+            axis=0,
+        )
+
+    @classmethod
+    def atom_apply_mask_if(
+        cls,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        params: jnp.ndarray,
+        legal_actions_AN: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """
+        Legacy IF behavior for play:
+        zero out hint actions that are not play-hints (applies regardless of convention_applies).
+        """
+        verifier = cls()
+        legal_actions_AN = jnp.asarray(legal_actions_AN, dtype=jnp.bool_)
+        hint_action_idxs = verifier.get_hint_action_idxs(state).astype(jnp.bool_)
+        play_hint_action_idxs = verifier.get_play_hint_action_idxs(state).astype(jnp.bool_)
+        allowed_A = jnp.logical_or(
+            jnp.logical_not(hint_action_idxs),
+            play_hint_action_idxs,
+        )
+        return jnp.logical_and(legal_actions_AN, allowed_A[None, :])
+
+    @classmethod
+    def atom_apply_mask_fi(
+        cls,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        params: jnp.ndarray,
+        legal_actions_AN: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """
+        Legacy FI behavior for play:
+        if convention applies, allow only play-hints; otherwise keep actions unchanged.
+        """
+        verifier = cls()
+        legal_actions_AN = jnp.asarray(legal_actions_AN, dtype=jnp.bool_)
+        convention_applies = verifier.check_convention_applies(state)
+        play_hint_action_idxs = verifier.get_play_hint_action_idxs(state).astype(jnp.bool_)
+        only_play_hints_AN = jnp.broadcast_to(play_hint_action_idxs[None, :], legal_actions_AN.shape)
+        return jax.lax.cond(
+            convention_applies,
+            lambda _: only_play_hints_AN,
+            lambda _: legal_actions_AN,
+            operand=None,
+        )
+
     def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         coplayer_idx = (cur_player_idx + 1) % 2

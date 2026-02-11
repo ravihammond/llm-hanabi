@@ -141,6 +141,9 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
         # Build switch branches (static Python tuples of callables).
         self._applies_branches = self._build_applies_branches()
         self._mask_branches = self._build_mask_branches()
+        self._verify_branches = self._build_verify_branches()
+        self._if_mask_branches = self._build_if_mask_branches()
+        self._fi_mask_branches = self._build_fi_mask_branches()
 
     # ------------------------------------------------------------------
     # Parsing + type-table construction
@@ -287,6 +290,161 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
 
         return tuple(branches)
 
+    def _build_verify_branches(self):
+        """
+        Builds branches for lax.switch that return bool[4]:
+          [applies, played, broken, action_taken]
+        """
+        branches = []
+
+        def null_branch(operand):
+            return jnp.zeros((4,), dtype=jnp.bool_)
+
+        branches.append(null_branch)
+
+        for type_id in range(1, len(self._type_table.id_to_name)):
+            cls = self._type_table.id_to_class[type_id]
+            psize = self._type_table.id_to_param_size[type_id]
+
+            def make_branch(_cls, _psize: int):
+                has_custom_verify = hasattr(_cls, "atom_verify")
+                has_custom_taken = hasattr(_cls, "atom_action_taken")
+
+                def branch(operand):
+                    state, params_P, actions = operand
+                    params = params_P[:_psize] if _psize > 0 else params_P[:0]
+
+                    if has_custom_verify:
+                        out = _cls.atom_verify(state, params, actions)  # type: ignore[attr-defined]
+                        out = jnp.asarray(out, dtype=jnp.bool_)
+                        return jnp.reshape(out, (4,))
+
+                    applies = _cls.atom_applies(state, params)
+                    applies = jnp.asarray(applies, dtype=jnp.bool_)
+                    applies = jnp.reshape(applies, ())
+
+                    if has_custom_taken:
+                        taken = _cls.atom_action_taken(state, params, actions)  # type: ignore[attr-defined]
+                    else:
+                        cur_player = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+                        action = actions[cur_player]
+                        mask = _cls.atom_action_mask(state, params)
+                        mask = jnp.asarray(mask, dtype=jnp.bool_)
+                        mask = jnp.reshape(mask, (N_ACTIONS,))
+                        taken = mask[action]
+
+                    taken = jnp.asarray(taken, dtype=jnp.bool_)
+                    taken = jnp.reshape(taken, ())
+                    played = jnp.logical_and(applies, taken)
+                    broken = jnp.logical_and(jnp.logical_not(applies), taken)
+                    return jnp.stack([applies, played, broken, taken], axis=0)
+
+                return branch
+
+            branches.append(make_branch(cls, psize))
+
+        return tuple(branches)
+
+    def _build_if_mask_branches(self):
+        """
+        Builds branches for lax.switch used by legacy IF semantics.
+        Input/Output: bool[agents, N_ACTIONS].
+        """
+        branches = []
+
+        def null_branch(operand):
+            _, _, legal_actions_AN = operand
+            return legal_actions_AN
+
+        branches.append(null_branch)
+
+        for type_id in range(1, len(self._type_table.id_to_name)):
+            cls = self._type_table.id_to_class[type_id]
+            psize = self._type_table.id_to_param_size[type_id]
+
+            def make_branch(_cls, _psize: int):
+                has_custom_if = hasattr(_cls, "atom_apply_mask_if")
+
+                def branch(operand):
+                    state, params_P, legal_actions_AN = operand
+                    params = params_P[:_psize] if _psize > 0 else params_P[:0]
+                    legal_actions_AN = jnp.asarray(legal_actions_AN, dtype=jnp.bool_)
+
+                    if has_custom_if:
+                        out = _cls.atom_apply_mask_if(state, params, legal_actions_AN)  # type: ignore[attr-defined]
+                        out = jnp.asarray(out, dtype=jnp.bool_)
+                        return jnp.reshape(out, legal_actions_AN.shape)
+
+                    applies = _cls.atom_applies(state, params)
+                    applies = jnp.asarray(applies, dtype=jnp.bool_)
+                    applies = jnp.reshape(applies, ())
+                    conv_mask_A = _cls.atom_action_mask(state, params)
+                    conv_mask_A = jnp.asarray(conv_mask_A, dtype=jnp.bool_)
+                    conv_mask_A = jnp.reshape(conv_mask_A, (N_ACTIONS,))
+                    allowed_A = jax.lax.cond(
+                        applies,
+                        lambda _: jnp.ones((N_ACTIONS,), dtype=jnp.bool_),
+                        lambda _: jnp.logical_not(conv_mask_A),
+                        operand=None,
+                    )
+                    return jnp.logical_and(legal_actions_AN, allowed_A[None, :])
+
+                return branch
+
+            branches.append(make_branch(cls, psize))
+
+        return tuple(branches)
+
+    def _build_fi_mask_branches(self):
+        """
+        Builds branches for lax.switch used by legacy FI semantics.
+        Input/Output: bool[agents, N_ACTIONS].
+        """
+        branches = []
+
+        def null_branch(operand):
+            _, _, legal_actions_AN = operand
+            return legal_actions_AN
+
+        branches.append(null_branch)
+
+        for type_id in range(1, len(self._type_table.id_to_name)):
+            cls = self._type_table.id_to_class[type_id]
+            psize = self._type_table.id_to_param_size[type_id]
+
+            def make_branch(_cls, _psize: int):
+                has_custom_fi = hasattr(_cls, "atom_apply_mask_fi")
+
+                def branch(operand):
+                    state, params_P, legal_actions_AN = operand
+                    params = params_P[:_psize] if _psize > 0 else params_P[:0]
+                    legal_actions_AN = jnp.asarray(legal_actions_AN, dtype=jnp.bool_)
+
+                    if has_custom_fi:
+                        out = _cls.atom_apply_mask_fi(state, params, legal_actions_AN)  # type: ignore[attr-defined]
+                        out = jnp.asarray(out, dtype=jnp.bool_)
+                        return jnp.reshape(out, legal_actions_AN.shape)
+
+                    applies = _cls.atom_applies(state, params)
+                    applies = jnp.asarray(applies, dtype=jnp.bool_)
+                    applies = jnp.reshape(applies, ())
+                    conv_mask_A = _cls.atom_action_mask(state, params)
+                    conv_mask_A = jnp.asarray(conv_mask_A, dtype=jnp.bool_)
+                    conv_mask_A = jnp.reshape(conv_mask_A, (N_ACTIONS,))
+
+                    def only_conv() -> jnp.ndarray:
+                        legal_conv_AN = jnp.logical_and(legal_actions_AN, conv_mask_A[None, :])
+                        any_action = jnp.any(legal_conv_AN, axis=-1, keepdims=True)
+                        return jnp.where(any_action, legal_conv_AN, legal_actions_AN)
+
+                    return jax.lax.cond(applies, lambda _: only_conv(), lambda _: legal_actions_AN, operand=None)
+
+                return branch
+
+            branches.append(make_branch(cls, psize))
+
+        return tuple(branches)
+
     # ------------------------------------------------------------------
     # Dispatch helpers (JAX-safe)
     # ------------------------------------------------------------------
@@ -308,6 +466,36 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
     ) -> jnp.ndarray:
         """Calls the correct atom_action_mask using lax.switch."""
         return jax.lax.switch(type_id, self._mask_branches, (state, params_P))
+
+    def _dispatch_verify(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        type_id: jnp.ndarray,
+        params_P: jnp.ndarray,
+        actions: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """Calls atom verify logic; returns bool[4]."""
+        return jax.lax.switch(type_id, self._verify_branches, (state, params_P, actions))
+
+    def _dispatch_apply_if_mask(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        type_id: jnp.ndarray,
+        params_P: jnp.ndarray,
+        legal_actions_AN: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """Per-atom IF transform over legal-actions matrix."""
+        return jax.lax.switch(type_id, self._if_mask_branches, (state, params_P, legal_actions_AN))
+
+    def _dispatch_apply_fi_mask(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        type_id: jnp.ndarray,
+        params_P: jnp.ndarray,
+        legal_actions_AN: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """Per-atom FI transform over legal-actions matrix."""
+        return jax.lax.switch(type_id, self._fi_mask_branches, (state, params_P, legal_actions_AN))
 
     # ------------------------------------------------------------------
     # BaseConventionVerifier API
@@ -341,5 +529,107 @@ class ConventionLibraryVerifier(BaseConventionVerifier):
         masks_JA = jax.vmap(lambda t, p: self._dispatch_mask(state, t, p))(type_ids_J, params_JP)
         # masks_JA is guaranteed bool[J, N_ACTIONS] now.
         return jnp.any(masks_JA, axis=0)
+
+    def verify(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        actions: jnp.ndarray,
+        *,
+        convention_index: jnp.ndarray,
+        **kwargs: Any,
+    ) -> Tuple[jnp.bool_, jnp.bool_, jnp.bool_, jnp.bool_, Dict[str, Any]]:
+        """
+        Legacy-compatible union verify semantics over all atoms in convention_index.
+        """
+        convention_index = jnp.asarray(convention_index, dtype=jnp.int32)
+        type_ids_J = self._atom_type_ids[convention_index]   # (J,)
+        params_JP = self._atom_params[convention_index]      # (J, P)
+
+        stats_J4 = jax.vmap(
+            lambda t, p: self._dispatch_verify(state, t, p, actions)
+        )(type_ids_J, params_JP).astype(jnp.bool_)
+
+        applies_J = stats_J4[:, 0]
+        played_J = stats_J4[:, 1]
+        broken_J = stats_J4[:, 2]
+        taken_J = stats_J4[:, 3]
+
+        applies_any = jnp.any(applies_J)
+        played_any = jnp.any(played_J)
+        broken_any = jnp.any(broken_J)
+        taken_any = jnp.any(taken_J)
+
+        all_info = {
+            "convention_applies": applies_J,
+            "convention_played": played_J,
+            "convention_broken": broken_J,
+            "convention_action_taken": taken_J,
+        }
+        return applies_any, played_any, broken_any, taken_any, all_info
+
+    def _valid_avail_actions_matrix(
+        self,
+        masked_AN: jnp.ndarray,
+        original_AN: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """Legacy valid-action repair: keep legal; fallback if empty."""
+        masked_AN = jnp.asarray(masked_AN, dtype=jnp.bool_)
+        original_AN = jnp.asarray(original_AN, dtype=jnp.bool_)
+        masked_legal_AN = jnp.logical_and(masked_AN, original_AN)
+        any_action_A1 = jnp.any(masked_legal_AN, axis=-1, keepdims=True)
+        return jnp.where(any_action_A1, masked_legal_AN, original_AN)
+
+    def get_available_actions(
+        self,
+        agents: List[str],
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        avail_actions: Dict[str, jnp.ndarray],
+        mask_type: str,
+        *,
+        convention_index: jnp.ndarray,
+        **kwargs: Any,
+    ) -> Dict[str, jnp.ndarray]:
+        """
+        Legacy-compatible union IF/FI behavior for a selected convention index.
+        """
+        mask_type = mask_type or ""
+        if mask_type == "":
+            return avail_actions
+
+        convention_index = jnp.asarray(convention_index, dtype=jnp.int32)
+        type_ids_J = self._atom_type_ids[convention_index]   # (J,)
+        params_JP = self._atom_params[convention_index]      # (J, P)
+        J = int(self._max_atoms)
+
+        original_AN = jnp.stack([jnp.asarray(avail_actions[a], dtype=jnp.bool_) for a in agents], axis=0)
+        legal_AN = original_AN
+
+        if "IF" in mask_type:
+            for j in range(J):
+                legal_AN = self._dispatch_apply_if_mask(
+                    state, type_ids_J[j], params_JP[j], legal_AN
+                )
+                legal_AN = jnp.asarray(legal_AN, dtype=jnp.bool_)
+
+        if "FI" in mask_type:
+            applies_J = jax.vmap(lambda t, p: self._dispatch_applies(state, t, p))(type_ids_J, params_JP)
+            applies_J = jnp.asarray(applies_J, dtype=jnp.bool_)
+
+            fi_candidates_JAN = jax.vmap(
+                lambda t, p: self._dispatch_apply_fi_mask(state, t, p, legal_AN)
+            )(type_ids_J, params_JP)
+            fi_candidates_JAN = jnp.asarray(fi_candidates_JAN, dtype=jnp.bool_)
+
+            keep_J11 = applies_J[:, None, None]
+            fi_selected_JAN = jnp.where(keep_J11, fi_candidates_JAN, jnp.zeros_like(fi_candidates_JAN))
+
+            fi_union_A = jnp.any(fi_selected_JAN[:, 0, :], axis=0)
+            legal_AN = jnp.broadcast_to(fi_union_A[None, :], legal_AN.shape)
+
+        legal_AN = self._valid_avail_actions_matrix(legal_AN, original_AN)
+        return {
+            agent: legal_AN[i].astype(jnp.float32)
+            for i, agent in enumerate(agents)
+        }
 
 
