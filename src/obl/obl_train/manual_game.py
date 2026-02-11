@@ -8,7 +8,6 @@ import numpy as np
 import argparse
 from jaxmarl.wrappers.baselines import load_params
 from jaxmarl.environments.hanabi.pretrained.obl_r2d2_agent import OBLAgentR2D2
-from conventions.unit import UnitConventionVerifier
 from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
 

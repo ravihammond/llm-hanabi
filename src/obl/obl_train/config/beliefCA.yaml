@@ -2,8 +2,8 @@ defaults:
   - belief
   - _self_
 
-"CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFFI"]
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L2_V2/Play"
+"CONV_PI_INJECTION": "IF" # ["None", "IF", "FI", "IFFI"]
+"ACTOR_CRITIC_FOLDER": False
 "CONV_AWARE_OBS": False
 
 # Network Hyperparameters
@@ -18,8 +18,8 @@ defaults:
 
 # Convention Parameters
 # "INCLUDE_DISCARD": False
-"VERIFIER_TYPE": "h-group"
-"CONVENTIONS": ["play"]
+"VERIFIER_TYPE": "unit"
+"CONVENTIONS": [["C", 0, "D", 4]]
 
 # Debug
 # "DEBUG_EVAL": False
