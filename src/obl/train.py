@@ -224,11 +224,32 @@ def update_config(args, config: dict) -> None:
 
     # conv_spec may be:
     #  - an existing path (absolute or relative)
-    #  - a basename like "CRP4.json" (assumed in unit_conventions/)
+    #  - a basename like "CRP4.json" (resolved from conventions/config/**)
     if os.path.exists(conv_spec):
         conv_path = conv_spec
     else:
-        conv_path = os.path.join("unit_conventions", conv_spec)
+        here = os.path.dirname(os.path.abspath(__file__))
+        basename = os.path.basename(str(conv_spec))
+        candidate_paths = [
+            # Preferred: under conventions/config (repo-relative to this file).
+            os.path.join(here, "conventions", "config", "unit_conventions", basename),
+            os.path.join(here, "conventions", "config", "h_group_conventions", basename),
+            # Back-compat: older location(s).
+            os.path.join(here, "unit_conventions", basename),
+            os.path.join(here, "h_group_conventions", basename),
+            # Back-compat: relative to CWD if someone is running from src/obl/.
+            os.path.join("unit_conventions", basename),
+            os.path.join("h_group_conventions", basename),
+        ]
+
+        conv_path = None
+        for p in candidate_paths:
+            if os.path.exists(p):
+                conv_path = p
+                break
+        if conv_path is None:
+            # Default to the historical location for error messaging.
+            conv_path = candidate_paths[-2]
 
     conv_path = os.path.abspath(conv_path)
     if not os.path.exists(conv_path):
@@ -597,9 +618,9 @@ def make_train(config, run_name, wandb_run_name):
 
     env = make_environment(config, verifier)
 
-    if config.get("DEBUG_MULTI_CONVENTION", False):
-        debug_multi_convention_indexing(env=env)
-        sys.exit()
+    # if config.get("DEBUG_MULTI_CONVENTION", False):
+    #     debug_multi_convention_indexing(env=env)
+    #     sys.exit()
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:

@@ -1,8 +1,9 @@
 from conventions.base import BaseConventionVerifier
+from conventions.registry import register_convention
 import jax
 import jaxmarl
 import jax.numpy as jnp
-from typing import List
+from typing import Any, List
 
 # action_encoding = {0: 'D0',
 #  1: 'D1',
@@ -31,9 +32,55 @@ HAND_SIZE = 5
 NUM_COLORS = 5
 NUM_RANKS = 5
 
+@register_convention("play")
 class PlayConventionVerifier(BaseConventionVerifier):
+    # "play" atom has no payload params.
+    PARAM_SIZE: int = 0
+
     def __init__(self):
         super().__init__()
+
+    @classmethod
+    def encode_params(cls, atom_spec: Any) -> jnp.ndarray:
+        """
+        Encode params for a single play atom.
+
+        Supported forms:
+          - "play"
+          - ["play"]
+          - ["play", ...] (extra payload ignored for compatibility)
+        """
+        if isinstance(atom_spec, str):
+            if atom_spec != "play":
+                raise ValueError(f"Expected 'play' atom, got: {atom_spec!r}")
+            return jnp.zeros((0,), dtype=jnp.int32)
+
+        if isinstance(atom_spec, (list, tuple)) and len(atom_spec) >= 1:
+            if atom_spec[0] != "play":
+                raise ValueError(f"Expected ['play', ...] atom, got: {atom_spec!r}")
+            return jnp.zeros((0,), dtype=jnp.int32)
+
+        raise ValueError(f"Unrecognized play atom format: {atom_spec!r}")
+
+    @classmethod
+    def atom_applies(
+        cls,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        params: jnp.ndarray,
+    ) -> jnp.bool_:
+        # "play" carries no params; ignore `params`.
+        verifier = cls()
+        return verifier.check_convention_applies(state)
+
+    @classmethod
+    def atom_action_mask(
+        cls,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        params: jnp.ndarray,
+    ) -> jnp.ndarray:
+        # "play" carries no params; ignore `params`.
+        verifier = cls()
+        return verifier.get_play_hint_action_idxs(state).astype(jnp.bool_)
 
     def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]

@@ -9,16 +9,84 @@ from hydra import initialize, compose
 from omegaconf import OmegaConf
 import os
 from networks import BeliefModel
-from utils import get_cross_play_scores, plot_xp_matrix, generate_action_plots, evaluate_belief_models
+from utils import get_cross_play_scores, generate_action_plots, evaluate_belief_models
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from agent import Agent
 from networks import ActorCritic
-from conventions.unit import encode_convention
 from conventions.utils import get_verifier
 import time
 
+def _resolve_conventions_from_file(config: dict) -> None:
+    """
+    Backward-compatible convention resolution for eval.
+
+    New convention system expects:
+      - CONVENTIONS: list[list[atom]]
+    but many configs still provide:
+      - CONVENTION_FILE: e.g. "CRP4.json"
+
+    Training resolves CONVENTIONS from CONVENTION_FILE (see train.py). Eval should do the same.
+    Mutates config in-place.
+    """
+    if isinstance(config.get("CONVENTIONS"), list) and len(config["CONVENTIONS"]) > 0:
+        config["NUM_CONVENTIONS"] = int(config.get("NUM_CONVENTIONS") or len(config["CONVENTIONS"]))
+        return
+
+    conv_spec = config.get("CONVENTION_FILE") or None
+    if not conv_spec or conv_spec == "None":
+        raise ValueError(
+            "No conventions provided. Set CONVENTIONS (preferred) or set CONVENTION_FILE "
+            "(e.g. CRP4.json in unit_conventions/)."
+        )
+
+    # Resolve path:
+    # - if conv_spec exists as provided, use it
+    # - otherwise treat it as a basename in this package's convention dirs
+    if os.path.exists(conv_spec):
+        conv_path = conv_spec
+    else:
+        here = os.path.dirname(os.path.abspath(__file__))
+        basename = os.path.basename(str(conv_spec))
+        candidate_paths = [
+            # Preferred: under conventions/config (repo-relative to this file).
+            os.path.join(here, "conventions", "config", "unit_conventions", basename),
+            os.path.join(here, "conventions", "config", "h_group_conventions", basename),
+            # Back-compat: older locations.
+            os.path.join(here, "unit_conventions", basename),
+            os.path.join(here, "h_group_conventions", basename),
+        ]
+
+        conv_path = None
+        for p in candidate_paths:
+            if os.path.exists(p):
+                conv_path = p
+                break
+        if conv_path is None:
+            # Default to the historical location for error messaging.
+            conv_path = candidate_paths[0]
+
+    conv_path = os.path.abspath(conv_path)
+    if not os.path.exists(conv_path):
+        raise ValueError(
+            f"Convention file not found: {conv_spec} (resolved to {conv_path}). "
+            "Place it under conventions/config/ (recommended) or pass a full/relative path via CONVENTION_FILE."
+        )
+
+    # Load into CONVENTIONS (shape: list[list[atom]])
+    # NOTE: utils.load_json_list lives in src/obl/utils.py (already in PYTHONPATH when running eval.py here).
+    from utils import load_json_list
+
+    config["CONVENTION_FILE"] = os.path.basename(conv_path)
+    config["CONVENTION_NAME"] = os.path.splitext(config["CONVENTION_FILE"])[0]
+    config["CONVENTIONS"] = load_json_list(conv_path)
+    if not isinstance(config["CONVENTIONS"], list) or len(config["CONVENTIONS"]) == 0:
+        raise ValueError("CONVENTIONS must be a non-empty list (loaded from the convention JSON).")
+    config["NUM_CONVENTIONS"] = len(config["CONVENTIONS"])
+
+
 def evaluate(config):
+    _resolve_conventions_from_file(config)
     env_kwargs = dict(config["ENV_KWARGS"])
     env_kwargs["num_cards_of_rank"] = np.array(env_kwargs["num_cards_of_rank"])
     env = jaxmarl.make(config["ENV_NAME"], **env_kwargs)
@@ -123,10 +191,10 @@ def evaluate(config):
             for process_id in range(config["NUM_GPUS"]):
 
                 if conv_idx == -1:
-                    print(f"Avg SP:", avg_sp_score)
-                    print(f"Avg XP:", avg_xp_score)
-                    print(f"Max SP:", max_sp_score)
-                    print(f"Min SP:", min_sp_score)
+                    print("Avg SP:", avg_sp_score)
+                    print("Avg XP:", avg_xp_score)
+                    print("Max SP:", max_sp_score)
+                    print("Min SP:", min_sp_score)
 
                     print(f"Seed {process_id} - FracNeitherKnown: {sp_play_card_knowledge[0][process_id]}")
                     print(f"Seed {process_id} - FracColorKnown: {sp_play_card_knowledge[1][process_id]}")

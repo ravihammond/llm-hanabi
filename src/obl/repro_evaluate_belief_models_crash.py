@@ -172,10 +172,25 @@ def update_config(config):
     config["NUM_GPUS"] = jax.device_count()
 
     if config["CONVENTION_FILE"]:
-        config["CONVENTIONS"] = load_json_list(os.path.join(
-            "unit_conventions",
-            config["CONVENTION_FILE"]
-        ))
+        conv_spec = config["CONVENTION_FILE"]
+        if os.path.exists(conv_spec):
+            conv_path = conv_spec
+        else:
+            here = os.path.dirname(os.path.abspath(__file__))
+            basename = os.path.basename(str(conv_spec))
+            candidate_paths = [
+                # Preferred: under conventions/config (repo-relative to this file).
+                os.path.join(here, "conventions", "config", "unit_conventions", basename),
+                os.path.join(here, "conventions", "config", "h_group_conventions", basename),
+                # Back-compat:
+                os.path.join(here, "unit_conventions", basename),
+                os.path.join(here, "h_group_conventions", basename),
+                os.path.join("unit_conventions", basename),
+                os.path.join("h_group_conventions", basename),
+            ]
+            conv_path = next((p for p in candidate_paths if os.path.exists(p)), candidate_paths[-2])
+
+        config["CONVENTIONS"] = load_json_list(os.path.abspath(conv_path))
 
     config["NUM_CONVENTIONS"] = len(config["CONVENTIONS"])
 
