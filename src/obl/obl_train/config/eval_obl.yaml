@@ -9,7 +9,7 @@ defaults:
 
 # Convention Parameters
 "VERIFIER_TYPE": "h-group"
-"CONVENTIONS": ["play"]
+"CONVENTIONS": ["chop"]
 
 # Debug
 "DEBUG_EVAL": False
