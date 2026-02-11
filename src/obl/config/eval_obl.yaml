@@ -1,0 +1,8 @@
+defaults:
+  - obl
+  - _self_
+
+EVAL_POLICY: True
+EVAL_BELIEF_MODEL: False
+ACTOR_CRITIC_FOLDER: "path to actor critic folder"
+BELIEF_MODEL_FOLDER: False

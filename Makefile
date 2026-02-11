@@ -46,8 +46,8 @@ ID := $(shell id -u)
 # and letting `--env-file .env` populate them.
 WANDB_FLAGS =
 USE_CUDA = $(if $(GPUS),true,false)
-WORKDIR = /home/$(USER)/src/obl/obl_train/
-PROXY_EVAL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval
+WORKDIR = /home/$(USER)/src/obl/
+PROXY_EVAL_DIR = /home/$(USER)/src/obl/proxy_eval
 
 BASE_FLAGS = -v ${PWD}:/home/$(USER)  --shm-size 20G
 IT_RUN_FLAGS = $(GPUS) -it --rm $(BASE_FLAGS)

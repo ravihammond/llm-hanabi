@@ -1,0 +1,19 @@
+defaults:
+  - ippo
+  - _self_
+
+# Training Parameters
+"TOTAL_TIMESTEPS": 1e10
+"ENT_COEF": 0.05
+
+# Convention Parameters
+"CONVENTIONS": [["play"]]
+"VERIFIER_TYPE": "h-group"
+"R_MIX": [0.0, 0.00, -0.25]
+
+# Logging Parameters
+"LOG_INTERVAL": 1000
+"WANDB_MODE": "online"
+
+# DEBUG
+"DEBUG": False

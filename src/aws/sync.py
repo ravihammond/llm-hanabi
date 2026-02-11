@@ -44,4 +44,4 @@ if __name__ == "__main__":
     import os
     os.environ["AWS_CONFIG_FILE"] = "../../.aws/configs"
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "../../.aws/credentials"
-    sync_to_s3("../obl/obl_train/models", "llm-hanabi-s3", "models")
+    sync_to_s3("../obl/models", "llm-hanabi-s3", "models")
