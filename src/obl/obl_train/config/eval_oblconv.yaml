@@ -6,7 +6,7 @@ defaults:
 "EVAL_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1_v2/Play"
 "BELIEF_MODEL_FOLDER": False
-"CONV_PI_INJECTION": ["None", "IF"]
+"CONV_PI_INJECTION": ["None", "None"]
 
 # Convention parameters
 "VERIFIER_TYPE": "h-group"

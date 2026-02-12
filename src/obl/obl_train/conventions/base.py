@@ -268,28 +268,20 @@ class UnionConventionVerifier:
 
         return valid_actions
 
-    # def hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> jnp.ndarray:
-    #     hand_sampled_correctly_all = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
-    #     for i, verifier in enumerate(self.verifiers):
-    #         hand_sampled_correctly_i = verifier.hand_sampled_correctly(state, actions, **kwargs)
-    #         hand_sampled_correctly_all = hand_sampled_correctly_all.at[i].set(hand_sampled_correctly_i)
-    #     return hand_sampled_correctly_all
-    # def check_own_hand_sampled_correctly(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-    #     check_own_hand_sampled_correctly_all = jnp.zeros(self.num_verifiers, dtype=jnp.bool_)
-    #     for i, verifier in enumerate(self.verifiers):
-    #         check_own_hand_sampled_correctly_i = verifier.check_own_hand_sampled_correctly(state, **kwargs)
-    #         check_own_hand_sampled_correctly_all = check_own_hand_sampled_correctly_all.at[i].set(check_own_hand_sampled_correctly_i)
-    #     return check_own_hand_sampled_correctly_all
-
 @struct.dataclass
 class BaseConventionEnvState:
     env_state: jaxmarl.environments.hanabi.hanabi_game.State
 
 class BaseConventionRewardWrapper(JaxMARLWrapper):
-    def __init__(self, env: jaxmarl.environments.hanabi.hanabi.HanabiEnv, r_mix: Tuple[float, float, float] = [0.0, 0.0, 0.0], verifier: Union[BaseConventionVerifier, UnionConventionVerifier] = None, **kwargs):
+    def __init__(self, env: jaxmarl.environments.hanabi.hanabi.HanabiEnv, r_mix: Tuple[Tuple[float, float, float]] = None, verifier: UnionConventionVerifier = None, **kwargs):
         super().__init__(env)
         self.r_mix = r_mix
         self.verifier = verifier
+        self.n_verifiers = len(verifier.verifiers)
+        if r_mix is None:
+            self.r_mix = [(0.0, 0.0, 0.0)] * self.n_verifiers
+        else:
+            self.r_mix = r_mix
 
     @partial(jax.jit, static_argnums=0)
     def reset(self, key: chex.PRNGKey, **kwargs) -> Tuple[chex.Array, BaseConventionEnvState]:
@@ -301,21 +293,34 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
     def step(self, key: chex.PRNGKey, state: BaseConventionEnvState, action: jnp.ndarray, **kwargs) -> Tuple[chex.Array, BaseConventionEnvState, float, bool, dict]:
         actions_array = jnp.array([action[agent] for agent in self._env.agents])
 
-        convention_applies, convention_played, convention_broken, convention_action_taken, all_info = self.verifier.verify(state.env_state, actions_array, **kwargs)
-        convention_reward = (self.r_mix[0] * convention_applies + self.r_mix[1] * convention_played + self.r_mix[2] * convention_broken).squeeze()
+        convention_applies_all, convention_played_all, convention_broken_all, convention_action_taken_all, all_info = self.verifier.verify(state.env_state, actions_array, **kwargs)
+        
+        # Reward Calculation
+        convention_reward_all = jnp.zeros(self.n_verifiers, dtype=jnp.float32)
+        for i in range(self.n_verifiers):
+            applies_i = all_info["convention_applies"][i]
+            played_i = all_info["convention_played"][i]
+            broken_i = all_info["convention_broken"][i]
+            convention_reward_all = convention_reward_all.at[i].set(
+                self.r_mix[i][0] * applies_i
+                + self.r_mix[i][1] * played_i
+                + self.r_mix[i][2] * broken_i
+            )
+
         obs, env_state, reward, done, info = self._env.step(key, state.env_state, action)
         
         info["env_reward"] = self._batchify_floats(reward)
-        info["convention_reward"] = convention_reward.repeat(self._env.num_agents)
-        info["convention_applies"] = convention_applies.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
-        info["convention_played"] = convention_played.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
-        info["convention_broken"] = convention_broken.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
-        info["convention_action_taken"] = convention_action_taken.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
+        info["convention_reward"] = convention_reward_all.sum(axis=0).repeat(self._env.num_agents)
+        info["convention_applies"] = convention_applies_all.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
+        info["convention_played"] = convention_played_all.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
+        info["convention_broken"] = convention_broken_all.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
+        info["convention_action_taken"] = convention_action_taken_all.repeat(self._env.num_agents)  # NOTE: playing agent's convention info is repeated for all agents
         # Expose per-verifier (unreduced) convention stats without overwriting the reduced scalars above.
         # Shape note: if `value` is (num_verifiers,), repeating for `num_agents` yields (num_verifiers * num_agents,).
         info["all_info"] = {k: v[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0) for k, v in all_info.items()}
-        shaped_reward = {agent: reward[agent] + convention_reward for agent in self._env.agents}
-        shaped_reward["__all__"] = convention_reward + reward["__all__"]
+        info["all_info"]["convention_reward"] = convention_reward_all[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0)
+        shaped_reward = {agent: reward[agent] + convention_reward_all.sum(axis=0) for agent in self._env.agents}
+        shaped_reward["__all__"] = convention_reward_all.sum(axis=0) + reward["__all__"]
 
         state = state.replace(env_state=env_state)
         

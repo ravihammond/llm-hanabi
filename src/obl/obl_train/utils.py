@@ -96,7 +96,7 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
+    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
 
     n = len(all_agents_params)
@@ -481,7 +481,7 @@ class BMEvalTransition:
 def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
+    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
     env = LogWrapper(env)
     agent = Agent(config, env)
 
@@ -663,6 +663,7 @@ def log_convention_metrics(info_dict_TB, process_id, conventions):
     for i, convention in enumerate(conventions): 
         _all_info_TB = jax.tree_util.tree_map(lambda x: x.take(i, axis=-1), all_info_TBJ) # take the i-th verifier's info
         _log_convention_metrics(_all_info_TB, convention)
+        wandb.log({f"CONV_{convention}/{process_id}_Reward": _all_info_TB["convention_reward"].mean()})
 
     _log_convention_metrics(info_dict_TB, "All")
 
