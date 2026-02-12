@@ -63,7 +63,7 @@
 "HYP_TUNE": False
 
 # Convention Parameters
-"R_MIX": [0.0, 0.0, 0.0]
+"R_MIX": False
 "CONVENTIONS": [["C", 0, "P", 4]]
 "CONV_AWARE_OBS": False
 "INCLUDE_DISCARD": False
