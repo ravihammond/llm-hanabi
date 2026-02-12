@@ -415,7 +415,7 @@ def make_train(config, run_name, wandb_run_name):
                 get_available_actions_fn = partial(
                     verifier.get_available_actions,
                     env.agents,
-                    mask_type=config["CONV_PI_INJECTION"],
+                    masks=config["CONV_PI_INJECTION"],
                 )
                 avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
                     env_state_E_.env_state.env_state, avail_actions_EA_

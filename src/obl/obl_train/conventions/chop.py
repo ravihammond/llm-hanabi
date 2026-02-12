@@ -92,10 +92,10 @@ class ChopConventionVerifier(BaseConventionVerifier):
             return jax.vmap(is_card_known_to_be_discardable, in_axes=[0, 0])(cur_player_card_knowledge, discardable_cardtype_mask)
         
         _discardable_cards_in_hand = discardable_cards_in_hand()
-        jax.debug.print("discardable_cards_in_hand={}", _discardable_cards_in_hand)
-        jax.debug.print("hint_received={}", hint_received)
-        jax.debug.print("chop_exists={}", chop_exists)
-        jax.debug.print("chop_idx={}", chop_idx)
+        # jax.debug.print("discardable_cards_in_hand={}", _discardable_cards_in_hand)
+        # jax.debug.print("hint_received={}", hint_received)
+        # jax.debug.print("chop_exists={}", chop_exists)
+        # jax.debug.print("chop_idx={}", chop_idx)
         return jnp.logical_or(chop_exists, jnp.any(_discardable_cards_in_hand)).astype(jnp.bool_)
 
     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
