@@ -122,6 +122,10 @@ def make_train(config, run_name, wandb_run_name):
     that performs the full training loop (including OBL fictitious rollouts,
     PPO updates, cross-play evaluation and checkpointing).
     """
+    # Configure R_MIX: list of (applies, played, broken) per convention for BaseConventionRewardWrapper
+    if config["R_MIX"] is False:
+        config["R_MIX"] = [(0.0, 0.0, 0.0)] * len(config["CONVENTIONS"])
+    print(f"R_MIX: {config['R_MIX']}")
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, convention_strs = get_verifier(config)
@@ -503,10 +507,20 @@ def make_train(config, run_name, wandb_run_name):
                         info_all_EPJ,
                     ),
                 }
-                # Get convention action indexes for each environment
-                _conv_action_idxs_E = jax.vmap(verifier.get_conv_action_idxs_for_loss)(env_state_E_.env_state.env_state)
-                conv_action_idxs_E = {i: _conv_action_idxs_E for i in env.agents}
-                conv_action_idxs_B = batchify(conv_action_idxs_E, env.agents, config["NUM_ACTORS"]).squeeze()
+                # Get action loss masking for each environment
+                avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
+                get_available_actions_fn = partial(
+                    verifier.get_available_actions,
+                    env.agents,
+                    masks=config["_TYPES_FOR_ACTOR_LOSS"],
+                )
+                conv_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
+                    env_state_E_.env_state.env_state, avail_actions_EA_
+                )
+                # _conv_action_idxs_E = jax.vmap(verifier.get_conv_action_idxs_for_loss)(env_state_E_.env_state.env_state)
+                conv_actions_E = {i: conv_actions_EA_ for i in env.agents}
+                conv_actions_B = batchify(conv_actions_E, env.agents, config["NUM_ACTORS"]).squeeze()
+                
                 # Package step data into Transition (still single time step).
                 transition_B_ = Transition(
                     done_B,
@@ -525,7 +539,7 @@ def make_train(config, run_name, wandb_run_name):
                     hand_plus_deck_BX,
                     card_knowledge_BHX,
                     # convention_B,
-                    conv_action_idxs_B,
+                    conv_actions_B,
                 )
                 # Update runner state with next env and network states.
                 runner_state = (
@@ -927,20 +941,18 @@ def make_train(config, run_name, wandb_run_name):
                             actor_mask_TM * actor_losses_TM
                         ).sum() / actor_mask_TM.sum()
 
-                        # conv action masking loss
-                        conv_applies_TM = traj_batch_TM_.info["convention_applies"]
-                        conv_not_applies_TM = 1.0 - jnp.asarray(conv_applies_TM).astype(jnp.float32)
-                
+                        # Convention action masking loss: minimize policy mass on non-convention
+                        # actions (when convention applies, conv_action_idxs = 1 on convention
+                        # actions; we penalize prob on the rest). Normalize by acting steps
+                        # so CONV_ACTION_MASKING_COEF is scale-invariant.
                         conv_action_idxs_TMA = traj_batch_TM_.conv_action_idxs
-
-                        # get probs for all actions
+                        not_conv_action_idxs_TMA = 1.0 - conv_action_idxs_TMA
                         prob_TMA = jax.nn.softmax(action_logits_TMA, axis=-1)
-                        
-                        # Probability of taking the convention action at each step
-                        prob_conv_action_TM = (prob_TMA * conv_action_idxs_TMA).sum(axis=-1)
-
-                        # Loss: minimize prob of convention action when convention does NOT apply
-                        conv_action_masking_loss = (prob_conv_action_TM * conv_not_applies_TM).sum() / (conv_not_applies_TM.sum() + 1e-10)
+                        prob_not_conv_action_TM = (prob_TMA * not_conv_action_idxs_TMA).sum(axis=-1)
+                        conv_action_masking_loss = (
+                            (actor_mask_TM * prob_not_conv_action_TM).sum()
+                            / (actor_mask_TM.sum() + 1e-8)
+                        ) 
 
                         # Entropy bonus encourages exploration.
                         entropy = (
@@ -1357,7 +1369,7 @@ def _get_run_name_and_tags(config):
             tags += [num_agents]
             tags += ["IPPO"]
 
-        if any(float(x) != 0.0 for x in config["R_MIX"]):
+        if any(any(float(v) != 0.0 for v in t) for t in config["R_MIX"]):
             # convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
             run_name += "R_MIX" # + str(config["R_MIX"])
             tags += ["R_MIX"] #+ str(config["R_MIX"])]
@@ -1376,15 +1388,19 @@ def _get_run_name_and_tags(config):
             run_name += "_L" + level
             tags += ["L" + level]
 
-        if config["CONV_PI_INJECTION"] == "IF":
-            run_name += "_IF_PI_INJECTION"
-            tags += ["IF_PI_INJECTION"]
-        elif config["CONV_PI_INJECTION"] == "FI":
-            run_name += "_FI_PI_INJECTION"
-            tags += ["FI_PI_INJECTION"]
-        elif config["CONV_PI_INJECTION"] == "IFFI":
-            run_name += "_IFFI_PI_INJECTION"
-            tags += ["IFFI_PI_INJECTION"]
+        # CONV_PI_INJECTION is a list (one entry per verifier); tag by unique non-None values
+        pi_injection = config["CONV_PI_INJECTION"]
+        if isinstance(pi_injection, str):
+            pi_injection = [pi_injection]
+        active = {m for m in pi_injection if m and str(m).strip().upper() != "None"}
+        if active:
+            if len(active) == 1:
+                (mask_type,) = active
+                run_name += f"_{mask_type}_PI_INJECTION"
+                tags += [f"{mask_type}_PI_INJECTION"]
+            else:
+                run_name += "_MIXED_PI_INJECTION"
+                tags += ["MIXED_PI_INJECTION"]
 
     return run_name, tags
 
