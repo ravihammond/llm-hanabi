@@ -152,11 +152,12 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             # Debug: very small, throttled prints (only first few steps of an episode).
             if config.get("DEBUG_EVAL", False):
                 jax.debug.print(
-                    "[eval][debug] ep_step={} done={} cur_player={} avail_sum_acting={}",
+                    "[eval][debug] ep_step={} done={} cur_player={} avail_sum_acting={} conv_idx={}",
                     ep_step,
                     done,
                     jnp.nonzero(env_state.env_state.cur_player_idx, size=1)[0][0],
                     avail_actions_A_[env.agents[0]].sum(),
+                    conv_idx,
                 )
 
             actions = {}
@@ -231,8 +232,8 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             obs_O_, env_state, reward, dones, info = env.step(_rng, env_state, actions)
 
             cum_reward += reward["__all__"]
-            if i > -1:
-                info = jax.tree_util.tree_map(lambda x: x[i], info['all_info'])
+            if conv_idx > -1:
+                info = jax.tree_util.tree_map(lambda x: x[:,conv_idx], info['all_info'])
             cum_convention_applies += info["convention_applies"].mean()
             cum_convention_played += info["convention_played"].mean()
             cum_convention_broken += info["convention_broken"].mean()
@@ -506,7 +507,7 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
             get_available_actions_fn = partial(
                 verifier.get_available_actions,
                 env.agents,
-                mask_type=config["CONV_PI_INJECTION"],
+                masks=config["CONV_PI_INJECTION"],
             )
             avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
                 env_state_E_.env_state.env_state, avail_actions_EA_

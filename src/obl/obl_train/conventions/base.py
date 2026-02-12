@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 from functools import partial
 import chex
-from typing import List, Union
+from typing import List, Union, Optional, Sequence
 from flax import struct
 
 N_ACTIONS = 21
@@ -144,30 +144,98 @@ class UnionConventionVerifier:
             convention_action_taken_all = convention_action_taken_all.at[i].set(convention_action_taken_i)
         return convention_action_taken_all
 
-    def get_available_actions(self, agents, state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: jnp.ndarray, mask_type: str, **kwargs) -> jnp.ndarray:
-        original_avail_actions = avail_actions
-        if "IF" in mask_type:
-            for verifier in self.verifiers:
-                avail_actions = verifier.get_available_actions(agents, state, avail_actions, mask_type="IF", **kwargs)
-        
-        if "FI" in mask_type:
-            conv_applies_all = self.check_convention_applies_all(state, **kwargs)
-            avail_actions_array_all = jnp.zeros((self.num_verifiers, N_ACTIONS), dtype=jnp.float32)
+    def get_available_actions(
+        self,
+        agents: List[str],
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        avail_actions: dict,
+        masks: Optional[Union[str, Sequence[str]]] = None,
+        **kwargs,
+    ) -> dict:
+        """
+        Legacy union masking semantics.
 
-            for i, verifier in enumerate(self.verifiers):
-                avail_actions_array_i = verifier.get_available_actions(
-                    agents, state, avail_actions, mask_type="FI", **kwargs
-                )[agents[0]]
+        Parameters
+        ----------
+        masks:
+            - None / ""  : no masking
+            - "IF"/"FI"/"IFFI" : same mask string applied to every verifier
+            - list/tuple[str]  : per-verifier mask strings (len == num_verifiers)
 
-                avail_actions_array_all = jax.lax.cond(
-                    conv_applies_all[i],
-                    lambda x: x.at[i].set(avail_actions_array_i),
-                    lambda x: x,
-                    avail_actions_array_all,
+        Semantics
+        ---------
+        - IF: sequentially apply each verifier's IF masking (if enabled for that verifier)
+        - FI: union the FI-masked action sets for only those verifiers that apply (and have FI enabled)
+        - Finally: ensure legality and non-empty support via valid_avail_actions
+        """
+        if masks is None or masks == "":
+            return avail_actions
+
+        if isinstance(masks, str):
+            mask_types = [masks] * self.num_verifiers
+        elif isinstance(masks, (list, tuple)):
+            if len(masks) != self.num_verifiers:
+                raise ValueError(
+                    f"Expected masks length {self.num_verifiers}, got {len(masks)}: {masks!r}"
                 )
-            avail_actions_fi_array = jnp.any(avail_actions_array_all, axis=0).astype(jnp.float32)
-            avail_actions = {agent: avail_actions_fi_array for agent in agents}
-        
+            mask_types = list(masks)
+        else:
+            raise TypeError(f"Unsupported masks type: {type(masks)} (value={masks!r})")
+
+        original_avail_actions = avail_actions
+
+        # -----------------------------
+        # IF pass: sequential per verifier
+        # -----------------------------
+        for verifier, m in zip(self.verifiers, mask_types):
+            if "IF" in (m or ""):
+                avail_actions = verifier.get_available_actions(
+                    agents, state, avail_actions, mask_type="IF", **kwargs
+                )
+
+        # -----------------------------
+        # FI pass: union across applying verifiers (legacy UnionConventionVerifier)
+        # -----------------------------
+        if any("FI" in (m or "") for m in mask_types):
+            conv_applies_all = self.check_convention_applies_all(state, **kwargs)  # (num_verifiers,)
+            base_avail = avail_actions  # already IF-masked (if any)
+
+            # union_mask[agent] is bool[N_ACTIONS]
+            union_mask = {agent: jnp.zeros((N_ACTIONS,), dtype=jnp.bool_) for agent in agents}
+            any_applies = jnp.array(False, dtype=jnp.bool_)
+
+            for i, (verifier, m) in enumerate(zip(self.verifiers, mask_types)):
+                fi_enabled = jnp.array(("FI" in (m or "")), dtype=jnp.bool_)
+                applies_i = conv_applies_all[i]
+                do_i = jnp.logical_and(fi_enabled, applies_i)
+                any_applies = jnp.logical_or(any_applies, do_i)
+
+                fi_out = verifier.get_available_actions(
+                    agents, state, base_avail, mask_type="FI", **kwargs
+                )
+
+                for agent in agents:
+                    fi_mask_i = fi_out[agent].astype(jnp.bool_)
+                    union_mask[agent] = jax.lax.cond(
+                        do_i,
+                        lambda um: jnp.logical_or(um, fi_mask_i),
+                        lambda um: um,
+                        union_mask[agent],
+                    )
+
+            out = {}
+            for agent in agents:
+                base_bool = base_avail[agent].astype(jnp.bool_)
+                masked_bool = jnp.logical_and(base_bool, union_mask[agent])
+                out_bool = jax.lax.cond(
+                    any_applies,
+                    lambda _: masked_bool,
+                    lambda _: base_bool,
+                    operand=None,
+                )
+                out[agent] = out_bool.astype(jnp.float32)
+            avail_actions = out
+
         return self.valid_avail_actions(agents, avail_actions, original_avail_actions)
 
     def valid_avail_actions(

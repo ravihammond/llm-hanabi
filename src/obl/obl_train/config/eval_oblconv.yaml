@@ -4,13 +4,13 @@ defaults:
 
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1_v2/Chop"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1_v2/Play"
 "BELIEF_MODEL_FOLDER": False
-"CONV_PI_INJECTION": "None"
+"CONV_PI_INJECTION": ["None", "IF"]
 
 # Convention parameters
 "VERIFIER_TYPE": "h-group"
-"CONVENTIONS": ["chop"]
+"CONVENTIONS": ["play", "chop"]
 
 # Debug
 "DEBUG_EVAL": False

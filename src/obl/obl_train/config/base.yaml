@@ -53,7 +53,7 @@
 # Saving and Loading Weights
 "SEED": 10
 "TRAIN_POLICY": True
-"CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFFI"]
+"CONV_PI_INJECTION": ["None"] # ["None", "IF", "FI", "IFFI"]
 "TRAIN_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": False
 "BELIEF_MODEL_FOLDER": False

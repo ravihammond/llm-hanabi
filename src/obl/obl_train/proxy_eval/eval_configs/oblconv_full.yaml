@@ -97,7 +97,7 @@
 # Eval overrides (from eval_oblconv.yaml)
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L4_V2/Play"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L5_V2_INJECTION/Play"
 "BELIEF_MODEL_FOLDER": False
 
 # Convention parameters

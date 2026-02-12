@@ -100,6 +100,7 @@ def evaluate(config):
 
     if config["EVAL_POLICY"]:
         def log_eval_policy_metrics(rng, conv_idx, conv_str_repr):
+            print()
             before_xp = time.time()
             print(
                 f"[eval] starting get_cross_play_scores conv={conv_str_repr} conv_idx={conv_idx} "
