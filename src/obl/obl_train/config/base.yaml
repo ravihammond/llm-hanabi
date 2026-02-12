@@ -12,7 +12,7 @@
 "MAX_GRAD_NORM": 0.5
 "ANNEAL_LR": True
 "ENT_COEF": 0.01
-"CONV_ACTION_MASKING_COEF": 0.0
+
 
 # Actor Critic Network Hyperparameters
 "CRITIC_CENTRALIZED": False
@@ -68,6 +68,9 @@
 "CONV_AWARE_OBS": False
 "INCLUDE_DISCARD": False
 "CONV_WEIGHT": 1.0
+"CONV_ACTION_MASKING_COEF": 0.0
+"CONV_ACTION_LOSS_MASKS": False
+
 
 # DEBUG
 "DEBUG": False

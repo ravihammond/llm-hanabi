@@ -125,7 +125,10 @@ def make_train(config, run_name, wandb_run_name):
     # Configure R_MIX: list of (applies, played, broken) per convention for BaseConventionRewardWrapper
     if config["R_MIX"] is False:
         config["R_MIX"] = [(0.0, 0.0, 0.0)] * len(config["CONVENTIONS"])
-    print(f"R_MIX: {config['R_MIX']}")
+    
+    if config["CONV_ACTION_LOSS_MASKS"] is False:
+        config["CONV_ACTION_LOSS_MASKS"] = ["None"] * len(config["CONVENTIONS"])
+    
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, convention_strs = get_verifier(config)
@@ -512,14 +515,13 @@ def make_train(config, run_name, wandb_run_name):
                 get_available_actions_fn = partial(
                     verifier.get_available_actions,
                     env.agents,
-                    masks=config["_TYPES_FOR_ACTOR_LOSS"],
+                    masks=config["CONV_ACTION_LOSS_MASKS"],
                 )
                 conv_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
                     env_state_E_.env_state.env_state, avail_actions_EA_
                 )
-                # _conv_action_idxs_E = jax.vmap(verifier.get_conv_action_idxs_for_loss)(env_state_E_.env_state.env_state)
-                conv_actions_E = {i: conv_actions_EA_ for i in env.agents}
-                conv_actions_B = batchify(conv_actions_E, env.agents, config["NUM_ACTORS"]).squeeze()
+                # conv_actions_EA_ is dict {agent: (E, A)}; batchify expects that and returns (B, A)
+                conv_actions_B = batchify(conv_actions_EA_, env.agents, config["NUM_ACTORS"]).squeeze()
                 
                 # Package step data into Transition (still single time step).
                 transition_B_ = Transition(
