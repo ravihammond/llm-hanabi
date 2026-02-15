@@ -1371,9 +1371,11 @@ def _get_run_name_and_tags(config):
             tags += [num_agents]
             tags += ["IPPO"]
 
-        if any(any(float(v) != 0.0 for v in t) for t in config["R_MIX"]):
+        if config["R_MIX"] is not False and any(
+            any(float(v) != 0.0 for v in t) for t in config["R_MIX"]
+        ):
             # convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
-            run_name += "R_MIX" # + str(config["R_MIX"])
+            run_name += "_R_MIX" # + str(config["R_MIX"])
             tags += ["R_MIX"] #+ str(config["R_MIX"])]
 
     elif config["TRAIN_BELIEF_MODEL"]:

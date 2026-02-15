@@ -84,7 +84,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             unhinted_includes_chop = jax.lax.cond(
                 has_chop,
                 lambda: unhinted_color_mask.at[chop_index].get(),
-                lambda: False,
+                lambda: jnp.array(False, dtype=jnp.bool_),
             )
             has_unhinted = jnp.any(unhinted_color_mask)
             
@@ -105,7 +105,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             unhinted_includes_chop = jax.lax.cond(
                 has_chop,
                 lambda: unhinted_rank_mask.at[chop_index].get(),
-                lambda: False,
+                lambda: jnp.array(False, dtype=jnp.bool_),
             )
             has_unhinted = jnp.any(unhinted_rank_mask)
             
@@ -121,7 +121,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             # check if chop is the focus
             is_chop_focus = focus == chop_index
             # check if the card at the focus is critical
-            is_critical = jnp.logical_and(is_critical_card(player_hand.at[focus].get()))
+            is_critical = is_critical_card(player_hand.at[focus].get())
             
             return jnp.logical_and(has_any, jnp.logical_and(is_chop_focus, is_critical))
             
@@ -168,7 +168,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             unhinted_includes_chop = jax.lax.cond(
                 has_chop,
                 lambda: unhinted_color_mask.at[chop_index].get(),
-                lambda: False,
+                lambda: jnp.array(False, dtype=jnp.bool_),
             )
             has_unhinted = jnp.any(unhinted_color_mask)
             
@@ -189,7 +189,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             unhinted_includes_chop = jax.lax.cond(
                 has_chop,
                 lambda: unhinted_rank_mask.at[chop_index].get(),
-                lambda: False,
+                lambda: jnp.array(False, dtype=jnp.bool_),
             )
 
             has_unhinted = jnp.any(unhinted_rank_mask)
@@ -223,7 +223,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        conv_action_mask = self.get_chop_focus_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action is taken
+        conv_action_mask = self.get_chop_focus_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action taken that has a chop focus
         return conv_action_mask[a]
 
     def get_critical_save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
@@ -244,10 +244,12 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             color, rank = jnp.nonzero(card, size=1)
             color = color[0]
             rank = rank[0]
+            # Rank 5 is not part of critical save (use 5-Save convention instead)
+            is_rank_5 = rank == 4
             n_discarded = jnp.sum(state.discard_pile.at[:, color, rank].get())
             n_remaining = NUM_CARDS_OF_RANK.at[rank].get() - n_discarded
             is_critical = n_remaining == 1
-            return is_critical
+            return jnp.logical_and(is_critical, jnp.logical_not(is_rank_5))
 
         def get_color_hint_focus(color: int) -> tuple[bool, int]:
             # has any cards with this color
@@ -259,7 +261,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             unhinted_includes_chop = jax.lax.cond(
                 has_chop,
                 lambda: unhinted_color_mask.at[chop_index].get(),
-                lambda: False,
+                lambda: jnp.array(False, dtype=jnp.bool_),
             )
             has_unhinted = jnp.any(unhinted_color_mask)
             
@@ -280,7 +282,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             unhinted_includes_chop = jax.lax.cond(
                 has_chop,
                 lambda: unhinted_rank_mask.at[chop_index].get(),
-                lambda: False,
+                lambda: jnp.array(False, dtype=jnp.bool_),
             )
 
             has_unhinted = jnp.any(unhinted_rank_mask)
@@ -348,8 +350,11 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(state, **kwargs)
             new_avail_actions = {}
             for agent in agents:
-                new_avail_actions[agent] = jnp.zeros_like(avail_actions[agent], dtype=jnp.float32) # set all actions to False
-                new_avail_actions[agent] = jnp.logical_or(new_avail_actions[agent], critical_save_hint_action_idxs).astype(jnp.float32)
+                # Restrict to critical-save hints that are also legal (e.g. hint tokens available)
+                new_avail_actions[agent] = jnp.logical_and(
+                    avail_actions[agent].astype(jnp.bool_),
+                    critical_save_hint_action_idxs,
+                ).astype(jnp.float32)
             return new_avail_actions
 
         convention_applies = self.check_convention_applies(state, **kwargs)

@@ -7,7 +7,7 @@ defaults:
 "CONV_AWARE_OBS": False
 
 # Network Hyperparameters
-"BM_TOTAL_TIMESTEPS": 2e8
+"BM_TOTAL_TIMESTEPS": 5e8
 # Logging Params
 "WANDB_MODE": "online"
 "LOG_INTERVAL": 1000
@@ -19,7 +19,7 @@ defaults:
 # Convention Parameters
 # "INCLUDE_DISCARD": False
 "VERIFIER_TYPE": "unit"
-"CONVENTIONS": [["C", 0, "D", 1]]
+"CONVENTIONS": [["C", 0, "D", 4]]
 
 # Debug
 # "DEBUG_EVAL": False
