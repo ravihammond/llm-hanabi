@@ -13,9 +13,10 @@ from conventions.utils import get_verifier
 
 env = make("hanabi")
 # conventions = [("C", 0, "P", 4), ("C", 1, "P", 4)] #, ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
-conventions = [("chop")]
+conventions = ["critical_save", "play"]
 verifier, _ = get_verifier({"VERIFIER_TYPE": "h-group", "CONVENTIONS": conventions})
-env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=[0.0, 0.0, 0.0])
+env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
+masks = ["IF", "IF"]
 
 batchify = lambda x: jnp.stack([x[agent] for agent in env.agents])
 unbatchify = lambda x: {agent: x[i] for i, agent in enumerate(env.agents)}
@@ -139,7 +140,7 @@ def play_game(args):
             # Debug: valid actions after applying IF masking (acting player).
             avail_actions_pre = env.get_legal_moves(env_state.env_state)
             avail_actions_pre_if = verifier.get_available_actions(
-                env.agents, env_state.env_state, avail_actions_pre, mask_type="IF"
+                env.agents, env_state.env_state, avail_actions_pre, masks=masks
             )
             avail_actions_pre_if_BA = batchify(avail_actions_pre_if)
             print(
