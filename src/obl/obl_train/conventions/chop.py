@@ -231,11 +231,21 @@ class ChopConventionVerifier(BaseConventionVerifier):
                 new_avail_actions[agent] = _avail_actions
             return new_avail_actions
 
+        def _set_chop_actions(avail_actions):
+            chop_action_idxs = self.get_convention_action_idxs(state, **kwargs)[:HAND_SIZE].astype(jnp.float32)
+            new_avail_actions = {}
+            for agent in agents:
+                new_avail_actions[agent] = avail_actions[agent].at[:HAND_SIZE].set(jnp.logical_or(avail_actions[agent][:HAND_SIZE].astype(jnp.bool_), chop_action_idxs[:HAND_SIZE])).astype(jnp.float32)
+            return avail_actions
+
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
+            # avail_actions = _set_chop_actions(avail_actions)
             avail_actions = _unset_discard_for_non_chop_idxs(avail_actions) # NOTE: restrict discard of non-chop cards. If all cards are hinted, then no discard is allowed.
         if "FI" in mask_type:
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_chop_action_only_if_conv_applies(avail_actions), lambda: avail_actions) # NOTE: set chop discard only if convention applies.
+        if mask_type == "IN":
+            avail_actions = jax.lax.cond(convention_applies, lambda: _set_chop_actions(avail_actions), lambda: avail_actions)
         
         return avail_actions
 
