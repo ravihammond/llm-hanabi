@@ -23,6 +23,6 @@ network:
   act_fn: gelu   # relu | gelu
 
 # Convention parameters
-VERIFIER_TYPE: "h-group"
-CONVENTIONS: ["play"]
+# VERIFIER_TYPE: "h-group"
+# CONVENTIONS: ["play"]
 
