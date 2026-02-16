@@ -258,11 +258,23 @@ class PlayConventionVerifier(BaseConventionVerifier):
                 new_avail_actions[agent] = jnp.logical_or(new_avail_actions[agent], play_hint_action_idxs).astype(jnp.float32)
             return new_avail_actions
 
+        def _set_play_hint_actions(avail_actions):
+            play_hint_action_idxs = self.get_play_hint_action_idxs(state, **kwargs)
+            new_avail_actions = {}
+            for agent in agents:
+                new_avail_actions[agent] = jnp.logical_or(
+                    avail_actions[agent].astype(jnp.bool_),
+                    play_hint_action_idxs,
+                ).astype(jnp.float32)
+            return new_avail_actions
+
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
             avail_actions = _unset_hint_for_non_playable_idxs(avail_actions) # NOTE: unset hint actions when focus is not playable
         if "FI" in mask_type:
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_hint_action_only_if_conv_applies(avail_actions), lambda: avail_actions)
+        if mask_type == "IN":
+            avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_hint_actions(avail_actions), lambda: avail_actions)
         return avail_actions
 
         

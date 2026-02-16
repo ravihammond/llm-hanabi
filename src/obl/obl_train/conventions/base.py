@@ -62,12 +62,24 @@ class BaseConventionVerifier(ABC):
                 new_avail_actions[agent] = jnp.zeros_like(avail_actions[agent], dtype=jnp.float32) # set all actions to False
                 new_avail_actions[agent] = jnp.logical_or(new_avail_actions[agent], conv_action_idxs).astype(jnp.float32)
             return new_avail_actions
+        def _set_hint_action_if_conv_applies(avail_actions):
+            conv_action_idxs = self.get_conv_action_idxs(state, **kwargs)
+            new_avail_actions = {}
+            for agent in agents:
+                new_avail_actions[agent] = jnp.logical_or(
+                    avail_actions[agent].astype(jnp.bool_),
+                    conv_action_idxs,
+                ).astype(jnp.float32)
+            return new_avail_actions
 
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
+            # avail_actions = _set_hint_action_if_conv_applies(avail_actions)
             avail_actions = jax.lax.cond(convention_applies, lambda: avail_actions, lambda: _unset_conv_action(avail_actions))
         if "FI" in mask_type:
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_hint_action_only_if_conv_applies(avail_actions), lambda: avail_actions)
+        if mask_type == "IN":
+            avail_actions = jax.lax.cond(convention_applies, lambda: _set_hint_action_if_conv_applies(avail_actions), lambda: avail_actions)
         
         return avail_actions
 
@@ -191,6 +203,11 @@ class UnionConventionVerifier:
             if "IF" in (m or ""):
                 avail_actions = verifier.get_available_actions(
                     agents, state, avail_actions, mask_type="IF", **kwargs
+                )
+        for verifier, m in zip(self.verifiers, mask_types):
+            if "IF" in (m or ""):
+                avail_actions = verifier.get_available_actions(
+                    agents, state, avail_actions, mask_type="IN", **kwargs # re-add masked out action by other verifiers if convention applies
                 )
 
         # -----------------------------
