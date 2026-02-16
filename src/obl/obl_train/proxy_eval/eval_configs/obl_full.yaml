@@ -73,8 +73,6 @@
 "HYP_TUNE": False
 
 # Convention Parameters
-"R_MIX": [0.0, 0.0, 0.0]
-"CONVENTIONS": ["play"]
 "CONV_AWARE_OBS": False
 "INCLUDE_DISCARD": False
 "CONV_WEIGHT": 1.0
@@ -93,6 +91,3 @@
 "ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/OBL_L6/"
 "BELIEF_MODEL_FOLDER": False
 
-# Convention parameters
-VERIFIER_TYPE: "h-group"
-CONVENTIONS: ["play"]

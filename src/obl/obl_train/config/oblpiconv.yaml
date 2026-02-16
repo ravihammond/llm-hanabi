@@ -7,7 +7,8 @@ defaults:
 "WANDB_MODE": "online"
 
 # Conv-Aware OBL Hyperparameters
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0_V2/C0P3" 
+"ACTOR_CRITIC_FOLDER": False
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0_V2/C0P0" 
 "CONV_AWARE_BELIEF_MODEL": True
 "CONV_BELIEF_INJECTION": False
 
@@ -23,11 +24,11 @@ defaults:
 "VERIFIER_TYPE": "unit"
 "CONVENTIONS": [["C", 0, "P", 0]]
 "R_MIX": False
-"CONV_PI_INJECTION": ["None"]
+"CONV_PI_INJECTION": "None"
 
 # Action Loss Masking
 "CONV_ACTION_MASKING_COEF": 0.0
-"CONV_ACTION_LOSS_MASKS": ["None"]
+"CONV_ACTION_LOSS_MASKS": "None"
 
 # "CONVENTIONS": [
 #   ["C", 0, "P", 4], 

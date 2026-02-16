@@ -2,12 +2,12 @@ defaults:
   - belief
   - _self_
 
-"CONV_PI_INJECTION": ["IF"] # ["None", "IF", "FI", "IFFI"]
-"ACTOR_CRITIC_FOLDER": False
+"CONV_PI_INJECTION": ["IF", "None"] # ["None", "IF", "FI", "IFFI"]
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1_V2/Play_Chop_R_MIX_None_Pos"
 "CONV_AWARE_OBS": False
 
 # Network Hyperparameters
-"BM_TOTAL_TIMESTEPS": 5e8
+"BM_TOTAL_TIMESTEPS": 2e8
 # Logging Params
 "WANDB_MODE": "online"
 "LOG_INTERVAL": 1000
@@ -18,8 +18,8 @@ defaults:
 
 # Convention Parameters
 # "INCLUDE_DISCARD": False
-"VERIFIER_TYPE": "unit"
-"CONVENTIONS": [["C", 0, "D", 4]]
+"VERIFIER_TYPE": "h-group"
+"CONVENTIONS": ["play", "chop"]
 
 # Debug
 # "DEBUG_EVAL": False

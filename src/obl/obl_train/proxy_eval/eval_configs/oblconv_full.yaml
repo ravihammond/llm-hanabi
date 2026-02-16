@@ -86,9 +86,6 @@
 "EVAL_BELIEF_MODEL": False
 "CONV_PI_INJECTION": "None"
 
-# Convention parameters (eval_oblconv.yaml)
-"VERIFIER_TYPE": "h-group"
-"CONVENTIONS": ["play"]
 
 # Debug (eval_oblconv.yaml)
 "DEBUG_EVAL": False
@@ -97,9 +94,11 @@
 # Eval overrides (from eval_oblconv.yaml)
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L5_V2_INJECTION/Play"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1_V2/Play_Chop_R_MIX_None_Pos"
 "BELIEF_MODEL_FOLDER": False
 
-# Convention parameters
+# Pi Injection (per convention: play=None, chop=IF)
+CONV_PI_INJECTION: ["None", "None"]
+# Must match policy training and env convention_cfg so masking has 2 verifiers
+CONVENTIONS: ["play", "chop"]
 VERIFIER_TYPE: "h-group"
-CONVENTIONS: ["play"]

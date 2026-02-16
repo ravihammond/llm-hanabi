@@ -75,12 +75,13 @@
 "HYP_TUNE": False
 
 # Convention Parameters (from base.yaml, with ippo.yaml overrides)
-"R_MIX": [0.0, 0.0, 0.0]
-"CONVENTIONS": ["play"]
-"CONV_AWARE_OBS": False
-"INCLUDE_DISCARD": False
-"CONV_WEIGHT": 1.0
-"VERIFIER_TYPE": "h-group"
+# "R_MIX": [0.0, 0.0, 0.0]
+CONVENTIONS: ["play"]
+VERIFIER_TYPE: "h-group"
+# "CONV_AWARE_OBS": False
+# "INCLUDE_DISCARD": False
+# "CONV_WEIGHT": 1.0
+# "VERIFIER_TYPE": "h-group"
 
 # DEBUG (from base.yaml + ippo.yaml)
 "DEBUG": False
@@ -88,5 +89,5 @@
 # Eval overrides (from eval_ippo.yaml)
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/IPPO_MAXENT/R_MIX_[0.0,0.25,0.0]"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/IPPO_MAXENT/R_MIX_[0.0,0.25,-0.25]"
 "BELIEF_MODEL_FOLDER": False
