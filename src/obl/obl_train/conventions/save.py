@@ -512,7 +512,7 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
 
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: avail_actions, lambda: _unset_color_hint_for_5save(avail_actions))
+            avail_actions = jax.lax.cond(convention_applies, lambda: _unset_color_hint_for_5save(avail_actions), lambda: avail_actions)
         if "FI" in mask_type:
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_5save_hint_only_if_conv_applies(avail_actions), lambda: avail_actions)
         if mask_type == "IN":
