@@ -89,5 +89,5 @@ VERIFIER_TYPE: "h-group"
 # Eval overrides (from eval_ippo.yaml)
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/IPPO_MAXENT/R_MIX_[0.0,0.25,-0.25]"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/IPPO_MAXENT/Play_Chop/R_MIX_Pos_Neg"
 "BELIEF_MODEL_FOLDER": False

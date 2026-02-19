@@ -30,6 +30,7 @@ N_ACTIONS = 21
 HAND_SIZE = 5
 NUM_COLORS = 5
 NUM_RANKS = 5
+HINT_2_ACTION_IDX = 16
 HINT_5_ACTION_IDX = 19
 NUM_CARDS_OF_RANK=jnp.array([3, 2, 2, 2, 1])
 
@@ -378,8 +379,6 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_critical_save_hint_actions(avail_actions), lambda: avail_actions)
         return avail_actions
 
-    # def mask_out
-
 class FiveSaveConventionVerifier(BaseConventionVerifier):
     def __init__(self):
         super().__init__()
@@ -410,7 +409,7 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
             is_playable = rank == jnp.sum(color_fireworks)
             return is_playable
 
-        is_playable_on_chop = jnp.logical_not(is_playable(player_hand.at[chop_index].get()))
+        _is_playable = is_playable(player_hand.at[chop_index].get())
 
         return {
             "has_chop": has_chop,
@@ -418,7 +417,7 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
             "chop_color": chop_color,
             "chop_rank": chop_rank,
             "is_5_on_chop": is_5_on_chop,
-            "is_playable_on_chop": is_playable_on_chop,
+            "is_playable": _is_playable,
             
         }
 
@@ -426,28 +425,19 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
         chop_metrics = self.get_chop_metrics(state, **kwargs)
         has_chop = chop_metrics["has_chop"]
         is_5_on_chop = chop_metrics["is_5_on_chop"]
-        is_playable_on_chop = chop_metrics["is_playable_on_chop"]
+        is_playable = chop_metrics["is_playable"]
 
         def hint_tokens_available_check() -> bool:  
             return jnp.sum(state.info_tokens) > 0
 
-        # convention applies if chop exits, there's a 5 on the chop, it's NOT playable, and hint tokens are available
+        # convention applies if chop exists, there's a 5 on the chop, it's playable on chop, and hint tokens are available
         convention_applies = jnp.logical_and(
-            has_chop,
-            is_5_on_chop,
-            is_playable_on_chop,
-            hint_tokens_available_check(),
+            jnp.logical_and(has_chop, is_5_on_chop),
+            jnp.logical_and(jnp.logical_not(is_playable), hint_tokens_available_check()),
         )
         return convention_applies
 
     def get_5save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-        # chop_metrics = self.get_chop_metrics(state, **kwargs)
-        # has_chop = chop_metrics["has_chop"]
-        # chop_index = chop_metrics["chop_index"]
-        # chop_color = chop_metrics["chop_color"]
-        # chop_rank = chop_metrics["chop_rank"]
-        # is_5_on_chop = chop_metrics["is_5_on_chop"]
-        # is_playable_on_chop = chop_metrics["is_playable_on_chop"]
 
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         conv_action_idxs = conv_action_idxs.at[HINT_5_ACTION_IDX].set(True)
@@ -460,17 +450,25 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
         conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
         conv_action_idxs = conv_action_idxs.at[HINT_5_ACTION_IDX].set(True)
         return conv_action_idxs
+
+    def color_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        chop_color = chop_metrics["chop_color"]
+        conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
+        return conv_action_idxs
    
     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
         conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         return conv_action_idxs
 
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
-        # check if hint 5 rank action is taken
+        # check convention applies
+        convention_applies = self.check_convention_applies(state, **kwargs)
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
         conv_action_mask = self.get_color_or_5save_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action is taken
-        return conv_action_mask[a]
+        return jax.lax.cond(convention_applies, lambda: conv_action_mask[a], lambda: False)
 
     def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         convention_applies = self.check_convention_applies(state, **kwargs)
@@ -480,11 +478,14 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
         color_or_5save_hint_action_idxs = self.get_color_or_5save_hint_action_idxs(state, **kwargs)
         convention_action_taken = color_or_5save_hint_action_idxs[a]
 
+        color_hint_action_idxs = self.color_hint_action_idxs(state, **kwargs)
+        color_hint_action_taken = color_hint_action_idxs[a]
+
         _5save_hint_action_idxs = self.get_5save_hint_action_idxs(state, **kwargs)
         _5save_hint_action_taken = _5save_hint_action_idxs[a]
 
-        convention_played = jnp.logical_and(convention_action_taken, _5save_hint_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(convention_action_taken, jnp.logical_not(_5save_hint_action_taken)).astype(jnp.bool_)
+        convention_played = jnp.logical_and(convention_applies, _5save_hint_action_taken).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(convention_applies, color_hint_action_taken).astype(jnp.bool_)
         return convention_applies, convention_played, convention_broken, convention_action_taken, {}
 
     def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
@@ -517,4 +518,169 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_5save_hint_only_if_conv_applies(avail_actions), lambda: avail_actions)
         if mask_type == "IN":
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_5save_hint_actions(avail_actions), lambda: avail_actions)
+        return avail_actions
+
+class TwoSaveConventionVerifier(BaseConventionVerifier):
+    def __init__(self):
+        super().__init__()
+
+    def get_chop_metrics(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> dict:
+        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+        coplayer_idx = (cur_player_idx + 1) % 2
+        player_hand = state.player_hands.at[coplayer_idx].get()
+
+        colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
+        ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
+        hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
+        unhinted = jnp.logical_not(hint_received)
+        chop_index = jnp.argmax(unhinted)
+        has_chop = jnp.any(unhinted)
+
+        chop_color, chop_rank = jnp.nonzero(player_hand.at[chop_index].get(), size=1)
+        chop_color = chop_color[0]
+        chop_rank = chop_rank[0]
+
+        is_2_on_chop = jnp.logical_and(has_chop, chop_rank == 1)
+
+        def is_playable(card: jnp.ndarray) -> bool:
+            color, rank = jnp.nonzero(card, size=1)
+            color = color[0]
+            rank = rank[0]
+            color_fireworks = state.fireworks.at[color].get()
+            is_playable = rank == jnp.sum(color_fireworks)
+            return is_playable
+
+        _is_playable = is_playable(player_hand.at[chop_index].get())
+
+        def is_only_visible_copy(card: jnp.ndarray) -> bool:
+            color, rank = jnp.nonzero(card, size=1)
+            color = color[0]
+            rank = rank[0]
+
+            # Check 1: another unhinted identical copy in coplayer's hand (excluding chop itself)
+            color_rank_mask = player_hand[:, color, rank].astype(jnp.bool_)
+            unclued_copy_mask = jnp.logical_and(color_rank_mask, unhinted).at[chop_index].set(False)
+            has_other_unclued_copy_in_coplayer_hand = unclued_copy_mask.any()
+
+            # Check 2: fully hinted (color AND rank known) identical copy in current player's own hand
+            cur_player_hand = state.player_hands.at[cur_player_idx].get()
+            cur_colors_hinted = state.colors_revealed.at[cur_player_idx].get().sum(axis=-1).astype(jnp.bool_)
+            cur_ranks_hinted = state.ranks_revealed.at[cur_player_idx].get().sum(axis=-1).astype(jnp.bool_)
+            cur_fully_hinted = jnp.logical_and(cur_colors_hinted, cur_ranks_hinted)
+            cur_color_rank_mask = cur_player_hand[:, color, rank].astype(jnp.bool_)
+            has_fully_hinted_copy_in_own_hand = jnp.logical_and(cur_color_rank_mask, cur_fully_hinted).any()
+
+            return jnp.logical_and(
+                jnp.logical_not(has_other_unclued_copy_in_coplayer_hand),
+                jnp.logical_not(has_fully_hinted_copy_in_own_hand),
+            )
+
+        _is_only_visible_copy = is_only_visible_copy(player_hand.at[chop_index].get())
+
+        return {
+            "has_chop": has_chop,
+            "chop_index": chop_index,
+            "chop_color": chop_color,
+            "chop_rank": chop_rank,
+            "is_2_on_chop": is_2_on_chop,
+            "is_playable": _is_playable,
+            "is_only_visible_copy": _is_only_visible_copy,
+        }
+
+    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        has_chop = chop_metrics["has_chop"]
+        is_2_on_chop = chop_metrics["is_2_on_chop"]
+        is_playable = chop_metrics["is_playable"]
+        is_only_visible_copy = chop_metrics["is_only_visible_copy"]
+        
+        def hint_tokens_available_check() -> bool:
+            return jnp.sum(state.info_tokens) > 0
+        
+        convention_applies = jnp.logical_and(
+            jnp.logical_and(has_chop, is_2_on_chop),
+            jnp.logical_and(jnp.logical_not(is_playable), 
+            jnp.logical_and(is_only_visible_copy, hint_tokens_available_check())),
+        )
+        return convention_applies
+
+    def get_2save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        conv_action_idxs = conv_action_idxs.at[HINT_2_ACTION_IDX].set(True)
+        return conv_action_idxs
+
+    def get_color_or_2save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        chop_color = chop_metrics["chop_color"]
+        conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
+        conv_action_idxs = conv_action_idxs.at[HINT_2_ACTION_IDX].set(True)
+        return conv_action_idxs
+
+    def color_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        chop_color = chop_metrics["chop_color"]
+        conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
+        return conv_action_idxs
+
+    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        return conv_action_idxs
+
+    def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+        convention_applies = self.check_convention_applies(state, **kwargs)
+        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+        a = actions[cur_player_idx]
+        color_or_2save_hint_action_idxs = self.get_color_or_2save_hint_action_idxs(state, **kwargs)
+        return jax.lax.cond(convention_applies, lambda: color_or_2save_hint_action_idxs[a], lambda: False)
+    
+    def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+        convention_applies = self.check_convention_applies(state, **kwargs)
+        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+        a = actions[cur_player_idx]
+        
+        color_or_2save_hint_action_idxs = self.get_color_or_2save_hint_action_idxs(state, **kwargs)
+        convention_action_taken = color_or_2save_hint_action_idxs[a]
+        
+        color_hint_action_idxs = self.color_hint_action_idxs(state, **kwargs)
+        color_hint_action_taken = color_hint_action_idxs[a]
+        
+        _2save_hint_action_idxs = self.get_2save_hint_action_idxs(state, **kwargs)
+        _2save_hint_action_taken = _2save_hint_action_idxs[a]
+        
+        convention_played = jnp.logical_and(convention_applies, _2save_hint_action_taken).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(convention_applies, color_hint_action_taken).astype(jnp.bool_)
+        return convention_applies, convention_played, convention_broken, convention_action_taken, {}
+
+    def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
+        def _unset_color_hint_for_2save(avail_actions):
+            chop_metrics = self.get_chop_metrics(state, **kwargs)
+            chop_color = chop_metrics["chop_color"]
+            new_avail_actions = {}
+            for agent in agents:
+                new_avail_actions[agent] = avail_actions[agent].at[2*HAND_SIZE + chop_color].set(False).astype(jnp.float32)
+            return new_avail_actions
+
+        def _set_2save_hint_only_if_conv_applies(avail_actions):
+            new_avail_actions = {}
+            for agent in agents:
+                new_avail_actions[agent] = jnp.zeros_like(avail_actions[agent], dtype=jnp.float32) # set all actions to False
+                new_avail_actions[agent] = new_avail_actions[agent].at[HINT_2_ACTION_IDX].set(True).astype(jnp.float32)
+            return new_avail_actions
+
+        def _set_2save_hint_actions(avail_actions):
+            _2save_hint_action_idxs = self.get_2save_hint_action_idxs(state, **kwargs)
+            new_avail_actions = {}
+            for agent in agents:
+                new_avail_actions[agent] = avail_actions[agent].at[HINT_2_ACTION_IDX].set(True).astype(jnp.float32)
+            return new_avail_actions
+        
+        convention_applies = self.check_convention_applies(state, **kwargs)
+        if "IF" in mask_type:
+            avail_actions = jax.lax.cond(convention_applies, lambda: _unset_color_hint_for_2save(avail_actions), lambda: avail_actions)
+        if "FI" in mask_type:
+            avail_actions = jax.lax.cond(convention_applies, lambda: _set_2save_hint_only_if_conv_applies(avail_actions), lambda: avail_actions)
+        if mask_type == "IN":
+            avail_actions = jax.lax.cond(convention_applies, lambda: _set_2save_hint_actions(avail_actions), lambda: avail_actions)
         return avail_actions

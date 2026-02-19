@@ -94,7 +94,7 @@
 # Eval overrides (from eval_oblconv.yaml)
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1_V2/Play_Chop_R_MIX_None_Pos"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L2_V2_INJECTION/Play_Chop_R_MIX_Pos"
 "BELIEF_MODEL_FOLDER": False
 
 # Pi Injection (per convention: play=None, chop=IF)
