@@ -13,10 +13,10 @@ from conventions.utils import get_verifier
 
 env = make("hanabi")
 # conventions = [("C", 0, "P", 4), ("C", 1, "P", 4)] #, ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
-conventions = ["5save"]
+conventions = ["2save", "5save", "critical_save"]
 verifier, _ = get_verifier({"VERIFIER_TYPE": "h-group", "CONVENTIONS": conventions})
 env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
-masks = ["IF"]
+masks = "IF"
 
 batchify = lambda x: jnp.stack([x[agent] for agent in env.agents])
 unbatchify = lambda x: {agent: x[i] for i, agent in enumerate(env.agents)}

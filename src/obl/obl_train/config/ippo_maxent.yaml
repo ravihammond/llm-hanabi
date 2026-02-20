@@ -10,8 +10,8 @@ defaults:
 "VERIFIER_TYPE": "h-group"
 "CONVENTIONS": ["play", "chop"]
 "R_MIX": [
-  [0.0, 0.25, -0.25],
-  [0.0, 0.25, -0.25],
+  [0.0, 0.05, 0.0],
+  [0.0, 0.05, 0.0],
 ]
 "CONV_PI_INJECTION": ["None", "None"]
 "ACTION_LOSS_MASKS": ["None", "None"]

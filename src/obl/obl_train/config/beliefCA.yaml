@@ -2,8 +2,8 @@ defaults:
   - belief
   - _self_
 
-"CONV_PI_INJECTION": ["IF", "IF"] # ["None", "IF", "FI", "IFFI"]
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L3_V2_INJECTION/Play_Chop_IF_IF"
+"CONV_PI_INJECTION": ["IF", "None"] # ["None", "IF", "FI", "IFFI"]
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L3_V2_INJECTION/Play_Chop_R_MIX_Pos"
 "CONV_AWARE_OBS": False
 
 # Network Hyperparameters

@@ -38,327 +38,98 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
     def __init__(self):
         super().__init__()
 
-    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+    def get_chop_metrics(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> dict:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         coplayer_idx = (cur_player_idx + 1) % 2
-        player_hand = state.player_hands.at[coplayer_idx].get() # (HAND_SIZE, NUM_COLORS, NUM_RANKS)
+        player_hand = state.player_hands.at[coplayer_idx].get()
 
-        # get hint information
         colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
         ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
         hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
         unhinted = jnp.logical_not(hint_received)
-
-        # get chop index
         chop_index = jnp.argmax(unhinted)
         has_chop = jnp.any(unhinted)
 
-        def hint_tokens_available_check() -> bool:
-            hint_tokens_available = jnp.sum(state.info_tokens) > 0
-            return hint_tokens_available
+        chop_color, chop_rank = jnp.nonzero(player_hand.at[chop_index].get(), size=1)
+        chop_color = chop_color[0]
+        chop_rank = chop_rank[0]
 
-        def is_critical_card(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
+        is_rank_5 = chop_rank == 4
+        n_discarded = jnp.sum(state.discard_pile.at[:, chop_color, chop_rank].get())
+        n_remaining = NUM_CARDS_OF_RANK.at[chop_rank].get() - n_discarded
+        is_critical = jnp.logical_and(n_remaining == 1, jnp.logical_not(is_rank_5))
 
-            # is rank 5
-            is_rank_5 = rank == 4
-            
-            # check if other versions have been discarded
-            def get_discard_sums(color, rank) -> int:
-                discard_sums = jnp.sum(state.discard_pile.at[:, color, rank].get())
-                return discard_sums
+        color_fireworks = state.fireworks.at[chop_color].get()
+        is_playable = chop_rank == jnp.sum(color_fireworks)
 
-            n_discarded = get_discard_sums(color, rank)
-            n_remaining = NUM_CARDS_OF_RANK.at[rank].get() - n_discarded
-            is_critical = n_remaining == 1
-            return jnp.logical_and(is_critical, jnp.logical_not(is_rank_5)) # rank 5 is not part of critical save, have to use 5Save instead
+        return {
+            "has_chop": has_chop,
+            "chop_index": chop_index,
+            "chop_color": chop_color,
+            "chop_rank": chop_rank,
+            "is_critical": is_critical,
+            "is_playable": is_playable,
+        }
 
-        def get_color_hint_focus(color: int) -> tuple[bool, int]:
-            # has any cards with this color
-            color_mask = player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(color_mask)
-
-            # has unhinted cards with this color
-            unhinted_color_mask = jnp.logical_and(color_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_color_mask.at[chop_index].get(),
-                lambda: jnp.array(False, dtype=jnp.bool_),
-            )
-            has_unhinted = jnp.any(unhinted_color_mask)
-            
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_color_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(color_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def get_rank_hint_focus(rank: int) -> tuple[bool, int]:
-            # has any cards with this rank
-            rank_mask = player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(rank_mask)
-
-            # has unhinted cards with this rank
-            unhinted_rank_mask = jnp.logical_and(rank_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_rank_mask.at[chop_index].get(),
-                lambda: jnp.array(False, dtype=jnp.bool_),
-            )
-            has_unhinted = jnp.any(unhinted_rank_mask)
-            
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_rank_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(rank_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def can_give_color_hint(color: int) -> bool:
-            has_any, focus = get_color_hint_focus(color)
-            # check if chop is the focus
-            is_chop_focus = focus == chop_index
-            # check if the card at the focus is critical
-            is_critical = is_critical_card(player_hand.at[focus].get())
-            
-            return jnp.logical_and(has_any, jnp.logical_and(is_chop_focus, is_critical))
-            
-
-        def can_give_rank_hint(rank: int) -> bool:
-            has_any, focus = get_rank_hint_focus(rank)
-            # check if has any cards with this rank
-            # check if chop is the focus
-            is_chop_focus = focus == chop_index
-            # check if the card at the focus is critical
-            is_critical = is_critical_card(player_hand.at[focus].get())
-            return jnp.logical_and(has_any, jnp.logical_and(is_chop_focus, is_critical))
-
-        can_give_color_hints = jax.vmap(can_give_color_hint, in_axes=[0])(jnp.arange(NUM_COLORS))
-        can_give_rank_hints = jax.vmap(can_give_rank_hint, in_axes=[0])(jnp.arange(NUM_RANKS))
-        conv_applies = jnp.logical_or(can_give_color_hints.any(), can_give_rank_hints.any()).astype(jnp.bool_)
-        return jnp.logical_and(has_chop, jnp.logical_and(conv_applies, hint_tokens_available_check())) # Hint tokens need to be available
+    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        has_chop = chop_metrics["has_chop"]
+        is_critical = chop_metrics["is_critical"]
+        is_playable = chop_metrics["is_playable"]
+        hint_tokens_available = jnp.sum(state.info_tokens) > 0
+        return jnp.logical_and(
+            has_chop,
+            jnp.logical_and(is_critical, jnp.logical_and(jnp.logical_not(is_playable), hint_tokens_available)),
+        )
 
     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
         return jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
 
-    def get_chop_focus_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-        
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        coplayer_idx = (cur_player_idx + 1) % 2
-        player_hand = state.player_hands.at[coplayer_idx].get()
-
-        colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
-        unhinted = jnp.logical_not(hint_received)
-        has_chop = jnp.any(unhinted)
-
-        # get chop index
-        chop_index = jnp.argmax(unhinted)
-
-        def get_color_hint_focus(color: int) -> tuple[bool, int]:
-            # has any cards with this color
-            color_mask = player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(color_mask)
-
-            # has unhinted cards with this color
-            unhinted_color_mask = jnp.logical_and(color_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_color_mask.at[chop_index].get(),
-                lambda: jnp.array(False, dtype=jnp.bool_),
-            )
-            has_unhinted = jnp.any(unhinted_color_mask)
-            
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_color_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(color_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def get_rank_hint_focus(rank: int) -> tuple[bool, int]:
-            # has any cards with this rank
-            rank_mask = player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(rank_mask)
-
-            # has unhinted cards with this rank
-            unhinted_rank_mask = jnp.logical_and(rank_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_rank_mask.at[chop_index].get(),
-                lambda: jnp.array(False, dtype=jnp.bool_),
-            )
-
-            has_unhinted = jnp.any(unhinted_rank_mask)
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_rank_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(rank_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def can_give_color_hint(color: int) -> bool:
-            has_any, focus = get_color_hint_focus(color)
-            # check if chop is the focus
-            is_chop_focus = focus == chop_index
-            return jnp.logical_and(has_any, is_chop_focus)
-
-        def can_give_rank_hint(rank: int) -> bool:
-            has_any, focus = get_rank_hint_focus(rank)
-            # check if chop is the focus
-            is_chop_focus = focus == chop_index
-            return jnp.logical_and(has_any, is_chop_focus)
-
-        can_give_color_hints = jax.vmap(can_give_color_hint, in_axes=[0])(jnp.arange(NUM_COLORS))
-        can_give_rank_hints = jax.vmap(can_give_rank_hint, in_axes=[0])(jnp.arange(NUM_RANKS))
-
-        valid_critical_save_hint_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        valid_critical_save_hint_action_idxs = valid_critical_save_hint_action_idxs.at[2*HAND_SIZE + jnp.arange(NUM_COLORS)].set(can_give_color_hints)
-        valid_critical_save_hint_action_idxs = valid_critical_save_hint_action_idxs.at[2*HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)].set(can_give_rank_hints)
-        return valid_critical_save_hint_action_idxs
+    def get_critical_save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        chop_color = chop_metrics["chop_color"]
+        chop_rank = chop_metrics["chop_rank"]
+        conv_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
+        conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + NUM_COLORS + chop_rank].set(True)
+        return conv_action_idxs
 
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        conv_action_mask = self.get_chop_focus_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action taken that has a chop focus
-        return conv_action_mask[a]
-
-    def get_critical_save_hint_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        coplayer_idx = (cur_player_idx + 1) % 2
-        player_hand = state.player_hands.at[coplayer_idx].get()
-
-        colors_hint_received = state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        ranks_hint_received = state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE, )
-        hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
-        unhinted = jnp.logical_not(hint_received)
-        has_chop = jnp.any(unhinted)
-
-        # get chop index
-        chop_index = jnp.argmax(unhinted)
-
-        def is_critical_card(card: jnp.ndarray) -> bool:
-            color, rank = jnp.nonzero(card, size=1)
-            color = color[0]
-            rank = rank[0]
-            # Rank 5 is not part of critical save (use 5-Save convention instead)
-            is_rank_5 = rank == 4
-            n_discarded = jnp.sum(state.discard_pile.at[:, color, rank].get())
-            n_remaining = NUM_CARDS_OF_RANK.at[rank].get() - n_discarded
-            is_critical = n_remaining == 1
-            return jnp.logical_and(is_critical, jnp.logical_not(is_rank_5))
-
-        def get_color_hint_focus(color: int) -> tuple[bool, int]:
-            # has any cards with this color
-            color_mask = player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(color_mask)
-
-            # has unhinted cards with this color
-            unhinted_color_mask = jnp.logical_and(color_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_color_mask.at[chop_index].get(),
-                lambda: jnp.array(False, dtype=jnp.bool_),
-            )
-            has_unhinted = jnp.any(unhinted_color_mask)
-            
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_color_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(color_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def get_rank_hint_focus(rank: int) -> tuple[bool, int]:
-            # has any cards with this rank
-            rank_mask = player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_) # (HAND_SIZE,)
-            has_any = jnp.any(rank_mask)
-
-            # has unhinted cards with this rank
-            unhinted_rank_mask = jnp.logical_and(rank_mask, unhinted)
-            unhinted_includes_chop = jax.lax.cond(
-                has_chop,
-                lambda: unhinted_rank_mask.at[chop_index].get(),
-                lambda: jnp.array(False, dtype=jnp.bool_),
-            )
-
-            has_unhinted = jnp.any(unhinted_rank_mask)
-            last_true_unhinted = (HAND_SIZE - 1) - jnp.argmax(unhinted_rank_mask[::-1])
-            unhinted_focus = jax.lax.select(unhinted_includes_chop, chop_index, last_true_unhinted)
-            hinted_focus = (HAND_SIZE - 1) - jnp.argmax(rank_mask[::-1])
-            focus = jax.lax.select(has_unhinted, unhinted_focus, hinted_focus)
-
-            return has_any, focus
-
-        def can_give_color_hint(color: int) -> bool:
-            has_any, focus = get_color_hint_focus(color)
-            # check if chop is the focus
-            is_chop_focus = focus == chop_index
-            # check if the card at the focus is critical
-            is_critical = is_critical_card(player_hand.at[focus].get())
-            return jnp.logical_and(has_any, jnp.logical_and(is_chop_focus, is_critical))
-
-        def can_give_rank_hint(rank: int) -> bool:
-            has_any, focus = get_rank_hint_focus(rank)
-            # if has_any is False, then no cards with this rank, so can't clue
-            # check if chop is the focus
-            is_chop_focus = focus == chop_index
-            # check if the card at the focus is critical
-            is_critical = is_critical_card(player_hand.at[focus].get())
-            return jnp.logical_and(has_any, jnp.logical_and(is_chop_focus, is_critical))
-
-        can_give_color_hints = jax.vmap(can_give_color_hint, in_axes=[0])(jnp.arange(NUM_COLORS))
-        can_give_rank_hints = jax.vmap(can_give_rank_hint, in_axes=[0])(jnp.arange(NUM_RANKS))
-
-        valid_critical_save_hint_action_idxs = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
-        valid_critical_save_hint_action_idxs = valid_critical_save_hint_action_idxs.at[2*HAND_SIZE + jnp.arange(NUM_COLORS)].set(can_give_color_hints)
-        valid_critical_save_hint_action_idxs = valid_critical_save_hint_action_idxs.at[2*HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)].set(can_give_rank_hints)
-        return valid_critical_save_hint_action_idxs
+        return self.get_critical_save_hint_action_idxs(state, **kwargs)[a]
 
     def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         convention_applies = self.check_convention_applies(state, **kwargs)
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
-        conv_action_mask = self.get_chop_focus_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action is taken
-        convention_action_taken = conv_action_mask[a]
-
-        critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(state, **kwargs)
-        critical_save_hint_action_taken = critical_save_hint_action_idxs[a]
-
-        convention_played = jnp.logical_and(convention_action_taken, critical_save_hint_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(convention_action_taken, jnp.logical_not(critical_save_hint_action_taken)).astype(jnp.bool_)
-
+        convention_action_taken = self.get_critical_save_hint_action_idxs(state, **kwargs)[a]
+        convention_played = jnp.logical_and(convention_applies, convention_action_taken).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(jnp.logical_not(convention_applies), convention_action_taken).astype(jnp.bool_)
         return convention_applies, convention_played, convention_broken, convention_action_taken, {}
 
     def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
-        def _unset_hint_for_non_critical_save_idxs(avail_actions):
-            chop_focus_hint_action_idxs = self.get_chop_focus_hint_action_idxs(state, **kwargs)
+        def _unset_critical_save_hint_idxs(avail_actions):
             critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(state, **kwargs)
-            allowed = jnp.logical_or(
-                jnp.logical_not(chop_focus_hint_action_idxs),   # keep all non-hint actions
-                critical_save_hint_action_idxs,     # among hints, allow only critical save hints
-            )
             new_avail_actions = {}
             for agent in agents:
-                new_avail_actions[agent] = jnp.logical_and(avail_actions[agent], allowed).astype(jnp.float32) # zero out hint actions for non-critical save cards
+                new_avail_actions[agent] = jnp.logical_and(
+                    avail_actions[agent].astype(jnp.bool_),
+                    jnp.logical_not(critical_save_hint_action_idxs),
+                ).astype(jnp.float32)
             return new_avail_actions
 
-        def _set_critical_save_hint_action_only_if_conv_applies(avail_actions): # Add critical save hint actions to zeroed out actions
+        def _set_critical_save_hint_action_only_if_conv_applies(avail_actions):
             critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(state, **kwargs)
             new_avail_actions = {}
             for agent in agents:
-                # Restrict to critical-save hints that are also legal (e.g. hint tokens available)
                 new_avail_actions[agent] = jnp.logical_or(
                     jnp.zeros_like(avail_actions[agent], dtype=jnp.bool_),
                     critical_save_hint_action_idxs,
                 ).astype(jnp.float32)
             return new_avail_actions
 
-        def _set_critical_save_hint_actions(avail_actions): # Add chop focus hint actions to avail actions
+        def _set_critical_save_hint_actions(avail_actions):
             critical_save_hint_action_idxs = self.get_critical_save_hint_action_idxs(state, **kwargs)
             new_avail_actions = {}
             for agent in agents:
@@ -370,9 +141,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
 
         convention_applies = self.check_convention_applies(state, **kwargs)
         if "IF" in mask_type:
-            # avail_actions = _set_critical_save_hint_actions(avail_actions)
-            # Only restrict hints when the convention doesn't apply.
-            avail_actions = jax.lax.cond(convention_applies, lambda: avail_actions, lambda: _unset_hint_for_non_critical_save_idxs(avail_actions))
+            avail_actions = jax.lax.cond(convention_applies, lambda: avail_actions, lambda: _unset_critical_save_hint_idxs(avail_actions))
         if "FI" in mask_type:
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_critical_save_hint_action_only_if_conv_applies(avail_actions), lambda: avail_actions)
         if mask_type == "IN":
@@ -551,6 +320,25 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
 
         _is_playable = is_playable(player_hand.at[chop_index].get())
 
+        def is_already_played(card: jnp.ndarray) -> bool:
+            color, rank = jnp.nonzero(card, size=1)
+            color = color[0]
+            rank = rank[0]
+            color_fireworks = state.fireworks.at[color].get()
+            return jnp.sum(color_fireworks) > rank
+
+        _is_already_played = is_already_played(player_hand.at[chop_index].get())
+
+        def is_critical(card: jnp.ndarray) -> bool:
+            color, rank = jnp.nonzero(card, size=1)
+            color = color[0]
+            rank = rank[0]
+            n_discarded = jnp.sum(state.discard_pile.at[:, color, rank].get())
+            n_remaining = NUM_CARDS_OF_RANK.at[rank].get() - n_discarded
+            return n_remaining == 1
+
+        _is_critical = is_critical(player_hand.at[chop_index].get())
+
         def is_only_visible_copy(card: jnp.ndarray) -> bool:
             color, rank = jnp.nonzero(card, size=1)
             color = color[0]
@@ -582,6 +370,8 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
             "chop_rank": chop_rank,
             "is_2_on_chop": is_2_on_chop,
             "is_playable": _is_playable,
+            "is_already_played": _is_already_played,
+            "is_critical": _is_critical,
             "is_only_visible_copy": _is_only_visible_copy,
         }
 
@@ -590,15 +380,19 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
         has_chop = chop_metrics["has_chop"]
         is_2_on_chop = chop_metrics["is_2_on_chop"]
         is_playable = chop_metrics["is_playable"]
+        is_already_played = chop_metrics["is_already_played"]
+        is_critical = chop_metrics["is_critical"]
         is_only_visible_copy = chop_metrics["is_only_visible_copy"]
-        
+
         def hint_tokens_available_check() -> bool:
             return jnp.sum(state.info_tokens) > 0
-        
+
         convention_applies = jnp.logical_and(
             jnp.logical_and(has_chop, is_2_on_chop),
-            jnp.logical_and(jnp.logical_not(is_playable), 
-            jnp.logical_and(is_only_visible_copy, hint_tokens_available_check())),
+            jnp.logical_and(jnp.logical_not(is_playable),
+            jnp.logical_and(jnp.logical_not(is_already_played),
+            jnp.logical_and(jnp.logical_not(is_critical),
+            jnp.logical_and(is_only_visible_copy, hint_tokens_available_check())))),
         )
         return convention_applies
 
