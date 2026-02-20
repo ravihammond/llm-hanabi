@@ -94,11 +94,11 @@
 # Eval overrides (from eval_oblconv.yaml)
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L2_V2_INJECTION/Play_Chop_R_MIX_Pos"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L3_V2_INJECTION/Play_Chop_IF_IF"
 "BELIEF_MODEL_FOLDER": False
 
 # Pi Injection (per convention: play=None, chop=IF)
-CONV_PI_INJECTION: ["None", "None"]
+CONV_PI_INJECTION: ["None", "IF"]
 # Must match policy training and env convention_cfg so masking has 2 verifiers
 CONVENTIONS: ["play", "chop"]
 VERIFIER_TYPE: "h-group"

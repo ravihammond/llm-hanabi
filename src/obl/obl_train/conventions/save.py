@@ -139,7 +139,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
         can_give_color_hints = jax.vmap(can_give_color_hint, in_axes=[0])(jnp.arange(NUM_COLORS))
         can_give_rank_hints = jax.vmap(can_give_rank_hint, in_axes=[0])(jnp.arange(NUM_RANKS))
         conv_applies = jnp.logical_or(can_give_color_hints.any(), can_give_rank_hints.any()).astype(jnp.bool_)
-        return jnp.logical_and(conv_applies, hint_tokens_available_check()) # Hint tokens need to be available
+        return jnp.logical_and(has_chop, jnp.logical_and(conv_applies, hint_tokens_available_check())) # Hint tokens need to be available
 
     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
         return jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
@@ -468,7 +468,7 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
         conv_action_mask = self.get_color_or_5save_hint_action_idxs(state, **kwargs) # NOTE: just check if a hint action is taken
-        return jax.lax.cond(convention_applies, lambda: conv_action_mask[a], lambda: False)
+        return jax.lax.cond(convention_applies, lambda: conv_action_mask[a], lambda: jnp.array(False, dtype=jnp.bool_))
 
     def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         convention_applies = self.check_convention_applies(state, **kwargs)
@@ -505,7 +505,6 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
             return new_avail_actions
 
         def _set_5save_hint_actions(avail_actions):
-            _5save_hint_action_idxs = self.get_5save_hint_action_idxs(state, **kwargs)
             new_avail_actions = {}
             for agent in agents:
                 new_avail_actions[agent] = avail_actions[agent].at[HINT_5_ACTION_IDX].set(True).astype(jnp.float32)
@@ -557,10 +556,9 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
             color = color[0]
             rank = rank[0]
 
-            # Check 1: another unhinted identical copy in coplayer's hand (excluding chop itself)
+            # Check 1: another copy of the chop card exists anywhere in coplayer's hand (excluding chop itself)
             color_rank_mask = player_hand[:, color, rank].astype(jnp.bool_)
-            unclued_copy_mask = jnp.logical_and(color_rank_mask, unhinted).at[chop_index].set(False)
-            has_other_unclued_copy_in_coplayer_hand = unclued_copy_mask.any()
+            has_other_copy_in_coplayer_hand = color_rank_mask.at[chop_index].set(False).any()
 
             # Check 2: fully hinted (color AND rank known) identical copy in current player's own hand
             cur_player_hand = state.player_hands.at[cur_player_idx].get()
@@ -571,7 +569,7 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
             has_fully_hinted_copy_in_own_hand = jnp.logical_and(cur_color_rank_mask, cur_fully_hinted).any()
 
             return jnp.logical_and(
-                jnp.logical_not(has_other_unclued_copy_in_coplayer_hand),
+                jnp.logical_not(has_other_copy_in_coplayer_hand),
                 jnp.logical_not(has_fully_hinted_copy_in_own_hand),
             )
 
@@ -633,7 +631,7 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
         a = actions[cur_player_idx]
         color_or_2save_hint_action_idxs = self.get_color_or_2save_hint_action_idxs(state, **kwargs)
-        return jax.lax.cond(convention_applies, lambda: color_or_2save_hint_action_idxs[a], lambda: False)
+        return jax.lax.cond(convention_applies, lambda: color_or_2save_hint_action_idxs[a], lambda: jnp.array(False, dtype=jnp.bool_))
     
     def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         convention_applies = self.check_convention_applies(state, **kwargs)
@@ -670,7 +668,6 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
             return new_avail_actions
 
         def _set_2save_hint_actions(avail_actions):
-            _2save_hint_action_idxs = self.get_2save_hint_action_idxs(state, **kwargs)
             new_avail_actions = {}
             for agent in agents:
                 new_avail_actions[agent] = avail_actions[agent].at[HINT_2_ACTION_IDX].set(True).astype(jnp.float32)
