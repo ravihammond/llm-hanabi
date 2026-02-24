@@ -4,7 +4,7 @@ import os
 
 
 def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
-               conv_aware=None, reveal_reward=-5):
+               conv_aware=None, reveal_reward=-5, signal_penalty=0.0):
     # Count-based belief initialised to 1 to avoid zeros.
     belief = np.zeros([7, 3]) + 1
     for i in range(10000):
@@ -13,7 +13,7 @@ def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
         q2 = q_hierarchy[this_level][1]
         _, _, _, obs_state = play_game(
             q1, q2, T, 0.0, 0, bail_p1, bail_p2, bias, [0, 0],
-            reveal_reward=reveal_reward,
+            reveal_reward=reveal_reward, signal_penalty=signal_penalty,
         )
         belief[obs_state[0], obs_state[1]] += 1
     belief = belief / np.sum(belief, axis=1, keepdims=True)
@@ -24,7 +24,7 @@ def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
 
 def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
                    bias=0.01, bail_p1=1.0, bail_p2=0.5, reveal_reward=-5,
-                   conv_aware=None):
+                   conv_aware=None, signal_penalty=0.0):
     opt_init = 10
     sample   = False
 
@@ -39,6 +39,7 @@ def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
         belief = get_belief(
             q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
             conv_aware=conv_aware, reveal_reward=reveal_reward,
+            signal_penalty=signal_penalty,
         )
         res      = np.zeros(n_episode)
         res_test = np.zeros(n_episode)
@@ -46,12 +47,12 @@ def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
             q1_l, q2_l, r1, _ = play_game(
                 q1_l, q2_l, T, epsilon * (1 - i / n_episode),
                 step_size, bail_p1, bail_p2, bias, [1, 1], belief,
-                reveal_reward=reveal_reward,
+                reveal_reward=reveal_reward, signal_penalty=signal_penalty,
             )
             res[i] = r1
             _, _, r_test, _ = play_game(
                 q1_l, q2_l, 10, 0, 0, bail_p1, bail_p2, bias, [0, 0],
-                reveal_reward=reveal_reward,
+                reveal_reward=reveal_reward, signal_penalty=signal_penalty,
             )
             res_test[i] = r_test
         q_hierarchy.append([q1_l, q2_l])
@@ -61,25 +62,27 @@ def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
 
 
 if __name__ == "__main__":
-    n_levels  = 5
-    n_seeds   = 10
+    n_levels  = 1
+    n_seeds   = 1
     n_trials  = 100
     T         = 0.5
     epsilon   = 1.0
     step_size = 0.01
     n_episode = 100000
     bias      = 0.0
-    conv_aware = 'dog-signal2'  # or 'dog-signal2'
+    conv_aware = 'dog-signal2'  # None or 'dog-signal2'
 
     game_configs = [
-        # (bail_p1, bail_p2, reveal_reward)
-        (1.0, 0.5, -5),
-        (1.0, 1.0, -3),
-        (1.0, 1.0, -8),
+        # (bail_p1, bail_p2, reveal_reward, signal_penalty)
+        (1.0, 0.5, -5, -6.0),
+        # (1.0, 1.0, -3, 0.0),
+        # (1.0, 1.0, -8, 0.0),
     ]
 
-    for bail_p1, bail_p2, reveal_reward in game_configs:
-                game_tag    = f"rev{reveal_reward}_abail{bail_p1}_bbail{bail_p2}"
+    for bail_p1, bail_p2, reveal_reward, signal_penalty in game_configs:
+                sp_str      = f"_sp{signal_penalty:.0f}" if signal_penalty != 0.0 else ""
+                ca_str      = f"_ca{conv_aware}" if conv_aware is not None else ""
+                game_tag    = f"rev{reveal_reward}_abail{bail_p1}_bbail{bail_p2}{sp_str}{ca_str}"
                 results_dir = os.path.join("./results/obl", game_tag)
                 os.makedirs(results_dir, exist_ok=True)
                 print(f"\n=== {game_tag} ===")
@@ -94,6 +97,7 @@ if __name__ == "__main__":
                         n_episode=n_episode, bias=bias,
                         bail_p1=bail_p1, bail_p2=bail_p2,
                         reveal_reward=reveal_reward, conv_aware=conv_aware,
+                        signal_penalty=signal_penalty,
                     )
                     all_hierarchies.append(q_hierarchy)
                     all_res_s.append(res_s)
@@ -118,6 +122,7 @@ if __name__ == "__main__":
                                     agents[i][0], agents[j][1],
                                     10, 0, 0, bail_p1, bail_p2, bias, [0, 0],
                                     reveal_reward=reveal_reward,
+                                    signal_penalty=signal_penalty,
                                 )
                                 XPs[i, j] += r_xp
                     XPs /= n_trials

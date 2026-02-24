@@ -32,7 +32,8 @@ def entropy(pi):
   return -np.sum(pi * np.log(pi + 1e-8))
 
 def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
-              belief=None, alpha_ent=0.0, r_mix=0.0, conv=None, reveal_reward=-5):
+              belief=None, alpha_ent=0.0, r_mix=0.0, conv=None, reveal_reward=-5,
+              signal_penalty=0.0):
   state = np.random.randint(NUM_ANIMALS)  # 0=cat, 1=dog, 2=rabbit
   q1_val = q1[state]
   a1 = get_action(q1_val, T, epsilon * train[0])
@@ -52,6 +53,9 @@ def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
       # biased channel: with prob `bias`, if state==1 (dog) the signal becomes signal 0
       if (np.random.rand() < bias) and (state == 1):
         o2 = SIGNAL_OFFSET  # signal 0
+
+      if state == 1:  # dog: apply signal penalty
+        r_conv += signal_penalty
 
       if conv == "dog_light_on":
         # positive reward for correctly signalling dog (a1==1 when state==1)
@@ -113,7 +117,7 @@ def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
 # Q1: [NUM_ANIMALS, NUM_ANIMALS+2] = [3, 5]
 # Q2: [2*NUM_ANIMALS, NUM_ANIMALS+1] = [6, 4]
 
-def get_SP_agent(alpha_ent=0.0, conv=None, r_mix=0.0):
+def get_SP_agent(alpha_ent=0.0, conv=None, r_mix=0.0, signal_penalty=0.0):
   q1 = np.zeros([NUM_ANIMALS, NUM_ANIMALS + 2]) + 10  # [3, 5]
   q2 = np.zeros([2 * NUM_ANIMALS, NUM_ANIMALS + 1]) + 10  # [6, 4]
   T = 1
@@ -128,8 +132,10 @@ def get_SP_agent(alpha_ent=0.0, conv=None, r_mix=0.0):
   for i in range(n_episode):
     q1, q2, r, _ = play_game(q1, q2, T, epsilon * (1 - i * 1.0 / n_episode),
                               step_size, bail_p1, bail_p2, bias, [1, 1],
-                              alpha_ent=alpha_ent, r_mix=r_mix, conv=conv)
-    _, _, r_test, _ = play_game(q1, q2, 10, 0, step_size, bail_p1, bail_p2, bias, [0, 0])
+                              alpha_ent=alpha_ent, r_mix=r_mix, conv=conv,
+                              signal_penalty=signal_penalty)
+    _, _, r_test, _ = play_game(q1, q2, 10, 0, step_size, bail_p1, bail_p2, bias, [0, 0],
+                                signal_penalty=signal_penalty)
     res[i]      = r
     res_test[i] = r_test
   return q1, q2, res, res_test
@@ -233,40 +239,46 @@ if __name__ == "__main__":
   results_dir = "./results/q_learning"
   os.makedirs(results_dir, exist_ok=True)
 
-  alpha_ent_values = [0.0, 0.1, 0.5, 0.75, 1.0, 1.25, 1.5, 2.5, 5.0, 10.0]
-  conv_values      = [None, "dog_light_on"]
-  r_mix_values     = [-10.0, -7.5, -5.0, -2.5, 0.0, 2.5, 5.0, 7.5, 10.0]
-#   alpha_ent_values = [1.5]
-#   conv_values      = ["dog_light_on"]
-#   r_mix_values     = [-10.0, 10.0]
-  n_seeds  = 10
+  # alpha_ent_values   = [0.0, 0.1, 0.5, 0.75, 1.0, 1.25, 1.5, 2.5, 5.0, 10.0]
+  # conv_values        = [None, "dog_light_on"]
+  # r_mix_values       = [-10.0, -7.5, -5.0, -2.5, 0.0, 2.5, 5.0, 7.5, 10.0]
+  # signal_pen_values  = [0.0, -5.0, -10.0]
+  alpha_ent_values = [0.0]
+  conv_values      = [None]
+  r_mix_values     = [0.0]
+  signal_pen_values = [-6.0]
+  n_seeds  = 1
   n_trials = 100
 
-  for conv in conv_values:
-    r_mix_sweep = r_mix_values if conv is not None else [0.0]
-    for r_mix in r_mix_sweep:
-      for alpha_ent in alpha_ent_values:
-        conv_str = conv if conv is not None else "none"
-        save_dir = os.path.join(results_dir, f"alpha{alpha_ent}", f"conv_{conv_str}")
-        filename = f"rmix{r_mix:.2f}.png"
-        title    = f"alpha_ent={alpha_ent}  conv={conv_str}  r_mix={r_mix:.2f}"
-        print(f"Training: {title}")
+  for signal_penalty in signal_pen_values:
+    for conv in conv_values:
+      r_mix_sweep = r_mix_values if conv is not None else [0.0]
+      for r_mix in r_mix_sweep:
+        for alpha_ent in alpha_ent_values:
+          conv_str = conv if conv is not None else "none"
+          sp_str   = f"_sp{signal_penalty:.0f}" if signal_penalty != 0.0 else ""
+          save_dir = os.path.join(results_dir, f"alpha{alpha_ent}", f"conv_{conv_str}{sp_str}")
+          filename = f"rmix{r_mix:.2f}.png"
+          title    = f"alpha_ent={alpha_ent}  conv={conv_str}  r_mix={r_mix:.2f}  sp={signal_penalty:.0f}"
+          print(f"Training: {title}")
 
-        # Train n_seeds agents
-        agents = []
-        for _ in range(n_seeds):
-          q1, q2, res, res_test = get_SP_agent(alpha_ent=alpha_ent, conv=conv, r_mix=r_mix)
-          agents.append((q1, q2, res, res_test))
+          # Train n_seeds agents
+          agents = []
+          for _ in range(n_seeds):
+            q1, q2, res, res_test = get_SP_agent(alpha_ent=alpha_ent, conv=conv, r_mix=r_mix,
+                                                  signal_penalty=signal_penalty)
+            agents.append((q1, q2, res, res_test))
 
-        # Compute XP matrix
-        XPs = np.zeros([n_seeds, n_seeds])
-        for i in range(n_seeds):
-          for j in range(n_seeds):
-            for _ in range(n_trials):
-              _, _, r_xp, _ = play_game(agents[i][0], agents[j][1], 10, 0, 0, 1.0, 0.5, 0.01, [0, 0])
-              XPs[i, j] += r_xp
-        XPs /= n_trials
+          # Compute XP matrix
+          XPs = np.zeros([n_seeds, n_seeds])
+          for i in range(n_seeds):
+            for j in range(n_seeds):
+              for _ in range(n_trials):
+                _, _, r_xp, _ = play_game(agents[i][0], agents[j][1], 10, 0, 0, 1.0, 0.5, 0.01, [0, 0],
+                                          signal_penalty=signal_penalty)
+                XPs[i, j] += r_xp
+          XPs /= n_trials
 
-        stem = filename.replace('.png', '')
-        plot_q_values(agents, save_dir=save_dir, filename=f"{stem}_q.png",  title=title)
-        plot_xp_matrix(XPs,   save_dir=save_dir, filename=f"{stem}_xp.png", title=title)
+          stem = filename.replace('.png', '')
+          plot_q_values(agents, save_dir=save_dir, filename=f"{stem}_q.png",  title=title)
+          plot_xp_matrix(XPs,   save_dir=save_dir, filename=f"{stem}_xp.png", title=title)
