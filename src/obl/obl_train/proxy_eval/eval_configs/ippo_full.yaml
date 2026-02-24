@@ -76,7 +76,7 @@
 
 # Convention Parameters (from base.yaml, with ippo.yaml overrides)
 # "R_MIX": [0.0, 0.0, 0.0]
-CONVENTIONS: ["play"]
+CONVENTIONS: ["play", "chop"]
 VERIFIER_TYPE: "h-group"
 # "CONV_AWARE_OBS": False
 # "INCLUDE_DISCARD": False
@@ -89,5 +89,5 @@ VERIFIER_TYPE: "h-group"
 # Eval overrides (from eval_ippo.yaml)
 "EVAL_POLICY": True
 "EVAL_BELIEF_MODEL": False
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/IPPO_MAXENT/Play_Chop/R_MIX_Pos_Neg"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/IPPO_MAXENT/Play/R_MIX_[0.0,0.05,0.0]"
 "BELIEF_MODEL_FOLDER": False

@@ -1,0 +1,266 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import os
+from scipy.ndimage import gaussian_filter1d
+
+# Policy gradient (REINFORCE) version of the cat/dog game.
+# Instead of Q-tables, each agent maintains logit tables θ1, θ2.
+# Policy:  π(a|s) = softmax(θ[s])
+# Update:  θ[s] += α * r * (e_a - π(·|s))   [REINFORCE log-prob gradient]
+# Entropy: θ[s] += α_ent * (-π * (log π + H)) [same closed-form as Q-learning version]
+
+# θ1: [Obs] x [Actions] = [Cat | Dog] x [Sig0 | Sig1 | Show | Bail]
+# θ2: [Obs] x [Actions] = [Cat(show) | Dog(show) | Sig0 | Sig1] x [Guess Cat | Guess Dog | Bail]
+
+
+def softmax(logits):
+  logits = logits - np.max(logits)
+  e = np.exp(logits)
+  return e / np.sum(e)
+
+
+def get_action(logits, greedy=False):
+  """Sample an action from the softmax policy, or take the greedy argmax."""
+  pi = softmax(logits)
+  if greedy:
+    return int(np.argmax(pi))
+  return int(np.argmax(np.random.multinomial(1, pvals=pi)))
+
+
+def _simulate(theta1, theta2, bail_p1, bail_p2, bias, conv, r_mix, greedy=False):
+  """Run one episode, return (state, a1, pi1, r, r_conv, o2, a2, pi2, r_fic)."""
+  cat_dog = np.random.randint(2)
+  pi1 = softmax(theta1[cat_dog])
+  a1  = get_action(theta1[cat_dog], greedy=greedy)
+  r = 0; r_conv = 0
+
+  if a1 == 3:  # P1 bails
+    return cat_dog, a1, pi1, bail_p1, 0, 4, -1, None, bail_p1
+
+  if a1 < 2:  # cheap talk
+    o2 = a1 + 2
+    if np.random.rand() < bias and cat_dog == 1:
+      o2 = 2
+    if conv == "dog_light_on":
+      if cat_dog == 1 and a1 == 1 and r_mix > 0: r_conv = r_mix
+      elif cat_dog == 0 and a1 == 1 and r_mix < 0: r_conv = r_mix
+    elif conv == "dog_light_off":
+      if cat_dog == 1 and a1 == 0 and r_mix > 0: r_conv = r_mix
+      elif cat_dog == 0 and a1 == 0 and r_mix < 0: r_conv = r_mix
+    elif conv is not None:
+      raise ValueError(f"Invalid conv: {conv}")
+  else:  # a1 == 2, barrier removed
+    o2 = cat_dog
+    r  = -5
+
+  pi2 = softmax(theta2[o2])
+  a2  = get_action(theta2[o2], greedy=greedy)
+  if a2 == 2:  # P2 bails
+    r += bail_p2
+  else:
+    r += 10 if a2 == cat_dog else -10
+
+  return cat_dog, a1, pi1, r, r_conv, o2, a2, pi2, r  # r_fic = r (no OBL)
+
+
+def _batch_update(theta1, theta2, traj, step_size, alpha_ent):
+  """REINFORCE with per-state/obs advantages, averaged over a batch."""
+  states = np.array([t[0] for t in traj])
+  a1s    = np.array([t[1] for t in traj])
+  r1s    = np.array([t[3] + t[4] for t in traj], dtype=float)  # r + r_conv
+  o2s    = np.array([t[5] for t in traj])
+  a2s    = np.array([t[6] for t in traj])
+  r2s    = np.array([t[8] for t in traj], dtype=float)          # r_fic
+  N = len(traj)
+
+  for s in range(theta1.shape[0]):
+    mask_s = states == s
+    if not np.any(mask_s): continue
+    V1  = np.mean(r1s[mask_s])
+    pi1 = softmax(theta1[s])
+    for a in range(theta1.shape[1]):
+      mask_sa = mask_s & (a1s == a)
+      if not np.any(mask_sa): continue
+      A    = np.mean(r1s[mask_sa]) - V1
+      grad = -pi1.copy(); grad[a] += 1
+      theta1[s] += step_size * (np.sum(mask_sa) / N) * A * grad
+    if alpha_ent > 0.0:
+      H = -np.sum(pi1 * np.log(pi1 + 1e-8))
+      theta1[s] += alpha_ent * step_size * (-pi1 * (np.log(pi1 + 1e-8) + H))
+
+  for o in range(theta2.shape[0]):
+    mask_o = o2s == o
+    if not np.any(mask_o): continue
+    V2  = np.mean(r2s[mask_o])
+    pi2 = softmax(theta2[o])
+    for a in range(theta2.shape[1]):
+      mask_oa = mask_o & (a2s == a)
+      if not np.any(mask_oa): continue
+      A    = np.mean(r2s[mask_oa]) - V2
+      grad = -pi2.copy(); grad[a] += 1
+      theta2[o] += step_size * (np.sum(mask_oa) / N) * A * grad
+    if alpha_ent > 0.0:
+      H = -np.sum(pi2 * np.log(pi2 + 1e-8))
+      theta2[o] += alpha_ent * step_size * (-pi2 * (np.log(pi2 + 1e-8) + H))
+
+
+def play_game(theta1, theta2, step_size, bail_p1, bail_p2, bias, train,
+              belief=None, alpha_ent=0.0, r_mix=0.0, conv=None, greedy=False):
+  """Simulate one episode for evaluation (train is ignored)."""
+  cat_dog, a1, pi1, r, r_conv, o2, a2, pi2, r_fic = _simulate(
+    theta1, theta2, bail_p1, bail_p2, bias, conv, r_mix, greedy=greedy)
+  return theta1, theta2, r, [o2, cat_dog]
+
+
+def get_SP_agent(alpha_ent=0.0, conv=None, r_mix=0.0, batch_size=64):
+  theta1 = np.zeros([2, 4])  # uniform init
+  theta2 = np.zeros([4, 3])
+  step_size = 0.01
+  bail_p1   = 1.0
+  bail_p2   = 0.5
+  bias      = 0.01
+  n_updates = 2000
+  res      = np.zeros(n_updates)
+  res_test = np.zeros(n_updates)
+  for i in range(n_updates):
+    traj = [_simulate(theta1, theta2, bail_p1, bail_p2, bias, conv, r_mix)
+            for _ in range(batch_size)]
+    _batch_update(theta1, theta2, traj, step_size, alpha_ent)
+    res[i]      = np.mean([t[3] for t in traj])
+    _, _, r_test, _ = play_game(theta1, theta2, 0, bail_p1, bail_p2, bias, [0, 0], greedy=True)
+    res_test[i] = r_test
+  return theta1, theta2, res, res_test
+
+
+# ── Plotting ──────────────────────────────────────────────────────────────────
+
+def _mark_policy(ax, theta):
+  """Draw a white rectangle around argmax action for each state row."""
+  from matplotlib.patches import Rectangle
+  for row in range(theta.shape[0]):
+    col = int(np.argmax(theta[row]))
+    ax.add_patch(Rectangle((col - 0.5, row - 0.5), 1, 1,
+                            linewidth=2, edgecolor='white', facecolor='none'))
+
+
+def plot_logits(agents, save_dir, filename="logits.png", title=""):
+  """Plot θ1 and θ2 logit heatmaps for all seeds."""
+  import matplotlib.gridspec as gridspec
+
+  t1_obs     = ['Cat', 'Dog']
+  t1_actions = ['Sig0', 'Sig1', 'Show', 'Bail']
+  t2_obs     = ['Cat(show)', 'Dog(show)', 'Sig0', 'Sig1']
+  t2_actions = ['Guess Cat', 'Guess Dog', 'Bail']
+
+  n_seeds = len(agents)
+  fig = plt.figure(figsize=(4 * n_seeds, 8))
+  if title:
+    fig.suptitle(title, fontsize=12)
+  gs = gridspec.GridSpec(2, n_seeds, figure=fig, hspace=0.5, wspace=0.4)
+
+  for s, (t1, t2, _, _) in enumerate(agents):
+    ax = fig.add_subplot(gs[0, s])
+    im = ax.imshow(t1, vmin=-10, vmax=10)
+    fig.colorbar(im, ax=ax, fraction=0.046)
+    _mark_policy(ax, t1)
+    ax.set_title(f'θ1 (P1) seed {s}')
+    ax.set_xticks(range(len(t1_actions))); ax.set_xticklabels(t1_actions, rotation=30, ha='right', fontsize=7)
+    ax.set_yticks(range(len(t1_obs)));     ax.set_yticklabels(t1_obs, fontsize=7)
+    if s == 0: ax.set_ylabel('Obs')
+
+    ax = fig.add_subplot(gs[1, s])
+    im = ax.imshow(t2, vmin=-10, vmax=10)
+    fig.colorbar(im, ax=ax, fraction=0.046)
+    _mark_policy(ax, t2)
+    ax.set_title(f'θ2 (P2) seed {s}')
+    ax.set_xticks(range(len(t2_actions))); ax.set_xticklabels(t2_actions, rotation=30, ha='right', fontsize=7)
+    ax.set_yticks(range(len(t2_obs)));     ax.set_yticklabels(t2_obs, fontsize=7)
+    if s == 0: ax.set_ylabel('Obs')
+
+  os.makedirs(save_dir, exist_ok=True)
+  plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight')
+  plt.close()
+
+
+def plot_training_curves(agents, save_dir, filename="curves.png", title=""):
+  """Plot smoothed train and test reward curves for all seeds."""
+  fig, ax = plt.subplots(figsize=(8, 4))
+  if title:
+    fig.suptitle(title, fontsize=10)
+  for s, (_, _, res, res_test) in enumerate(agents):
+    ax.plot(gaussian_filter1d(res,      sigma=40), color='blue', alpha=0.4,                label='train' if s == 0 else None)
+    ax.plot(gaussian_filter1d(res_test, sigma=40), color='red',  alpha=0.4, linestyle='--', label='test'  if s == 0 else None)
+  ax.set_xlabel('Episode')
+  ax.set_ylabel('Reward')
+  ax.legend(fontsize=6, ncol=2)
+  os.makedirs(save_dir, exist_ok=True)
+  plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight')
+  plt.close()
+
+
+def plot_xp_matrix(XPs, save_dir, filename="xp.png", title=""):
+  """Plot XP matrix with SP/XP mean±SEM annotations."""
+  n_seeds = len(XPs)
+  fig, ax = plt.subplots(figsize=(6, 5))
+  if title:
+    fig.suptitle(title, fontsize=10)
+  im = ax.imshow(XPs, vmin=-10, vmax=10)
+  fig.colorbar(im, ax=ax, fraction=0.046)
+  ax.set_xlabel('P2 seed')
+  ax.set_ylabel('P1 seed')
+  ax.set_xticks(range(n_seeds))
+  ax.set_yticks(range(n_seeds))
+
+  sp_vals = np.diag(XPs)
+  xp_mask = ~np.eye(n_seeds, dtype=bool)
+  xp_vals = XPs[xp_mask]
+  sp_mean, sp_sem = sp_vals.mean(), sp_vals.std() / np.sqrt(len(sp_vals))
+  xp_mean, xp_sem = xp_vals.mean(), xp_vals.std() / np.sqrt(len(xp_vals))
+  ax.set_title(f'SP: {sp_mean:.1f}±{sp_sem:.1f}   XP: {xp_mean:.1f}±{xp_sem:.1f}')
+
+  os.makedirs(save_dir, exist_ok=True)
+  plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight')
+  plt.close()
+
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+  results_dir = "./results/pg"
+  os.makedirs(results_dir, exist_ok=True)
+
+  # alpha_ent_values = [0.0, 0.1, 0.5, 0.75, 1.0, 2.5, 5.0, 10.0]
+  # conv_values      = [None, "dog_light_on"]
+  # r_mix_values     = [-10.0, 0.0, 10.0]
+  alpha_ent_values = [0.0, 0.5, 1.0, 1.5]
+  conv_values      = [None]
+  r_mix_values     = [0.0]
+  n_seeds  = 10
+  n_trials = 100
+
+  for conv in conv_values:
+    r_mix_sweep = r_mix_values if conv is not None else [0.0]
+    for r_mix in r_mix_sweep:
+      for alpha_ent in alpha_ent_values:
+        conv_str = conv if conv is not None else "none"
+        save_dir = os.path.join(results_dir, f"alpha{alpha_ent}", f"conv_{conv_str}")
+        stem     = f"rmix{r_mix:.2f}"
+        title    = f"alpha_ent={alpha_ent}  conv={conv_str}  r_mix={r_mix:.2f}"
+        print(f"Training: {title}")
+
+        agents = []
+        for _ in range(n_seeds):
+          t1, t2, res, res_test = get_SP_agent(alpha_ent=alpha_ent, conv=conv, r_mix=r_mix)
+          agents.append((t1, t2, res, res_test))
+
+        XPs = np.zeros([n_seeds, n_seeds])
+        for i in range(n_seeds):
+          for j in range(n_seeds):
+            for _ in range(n_trials):
+              _, _, r_xp, _ = play_game(agents[i][0], agents[j][1], 0, 1.0, 0.5, 0.01, [0, 0], greedy=True)
+              XPs[i, j] += r_xp
+        XPs /= n_trials
+
+        plot_logits(agents,          save_dir=save_dir, filename=f"{stem}_logits.png", title=title)
+        plot_xp_matrix(XPs,          save_dir=save_dir, filename=f"{stem}_xp.png",     title=title)
+        plot_training_curves(agents, save_dir=save_dir, filename=f"{stem}_curves.png", title=title)
