@@ -7,8 +7,8 @@ defaults:
 "WANDB_MODE": "online"
 
 # Conv-Aware OBL Hyperparameters
-"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L3_V2_INJECTION/Play_Chop_IF_IF"
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L3_V2_INJECTION/Play_Chop_IF_IF"
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L3_V2_INJECTION/Play_Chop_R_MIX_Pos"
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L3_V2_INJECTION/Play_Chop_IF_None_RS_Pos"
 "CONV_AWARE_BELIEF_MODEL": True
 "CONV_BELIEF_INJECTION": False
 
@@ -21,15 +21,15 @@ defaults:
 
 # Convention
 "CONV_AWARE_OBS": False
-"VERIFIER_TYPE": "h-group"
-"CONVENTIONS": ["play", "chop"]
+"VERIFIER_TYPE": "unit"
+"CONVENTIONS": [["C", 0, "P", 4]]
 # "VERIFIER_TYPE": "unit"
 # "CONVENTIONS": [["C", 0, "D", 4]]
 "R_MIX": [
   [0.0, 0.0, 0.0],
-  [0.0, 0.0, 0.0],
+  [0.0, 0.25, 0.0],
 ]
-"CONV_PI_INJECTION": ["None", "IF"]
+"CONV_PI_INJECTION": ["None", "None"]
 # "CONV_PI_INJECTION": ["None"]
 
 # Action Loss Masking
