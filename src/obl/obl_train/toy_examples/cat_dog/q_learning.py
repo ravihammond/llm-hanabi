@@ -25,7 +25,7 @@ def entropy(pi):
 # This is called 'play_game', but really also trains one step.
 # It takes both an epsilon (for the agent being trained) and a temperature (for all agents) as input.
 # Train is a list with [X ,Y] where 1 indicates the respective agent should be trained
-def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train, belief=None, alpha_ent=0.0, r_mix=0.0, conv=None):
+def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train, belief=None, alpha_ent=0.0, r_mix=0.0, conv=None, reveal_reward=-5):
   cat_dog = np.random.randint(2) #produce random state (cat or dog)
   q1_val = q1[cat_dog] # get p1 q-value
   a1 = get_action(q1_val, T, epsilon* train[0]) # get action - logic is that only the agents that are being trained do epsilon greedy exploration
@@ -61,7 +61,7 @@ def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train, beli
     elif a1 == 2:
       # Barrier was removed:
       o2 = cat_dog # o2 observes state
-      r = -5
+      r = reveal_reward
     q2_val = q2[o2] #
     a2 = get_action(q2_val, T, epsilon * train[1])
     if a2 == 2: # p2 bails

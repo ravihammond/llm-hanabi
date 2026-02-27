@@ -2,8 +2,9 @@ from typing import Union
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
-from conventions.play import PlayConventionVerifier
+from conventions.play import PlayConventionVerifier, PlayPlusGTPVerifier
 from conventions.save import CriticalSaveConventionVerifier, FiveSaveConventionVerifier, TwoSaveConventionVerifier
+from conventions.gtp import GTPConventionVerifier
 from omegaconf import DictConfig
 
 def get_convention_str(type, convention) -> str:
@@ -32,26 +33,37 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
         verifiers = []
         convention_strs = []
         for convention in conventions:
-            if "chop" in convention:
+            if convention == "chop":
                 verifier = ChopConventionVerifier()
                 verifiers.append(verifier)
                 convention_strs.append("Chop")
-            elif "play" in convention:
+            elif convention == "play":
                 verifier = PlayConventionVerifier()
                 verifiers.append(verifier)
                 convention_strs.append("Play")
-            elif "critical_save" in convention:
+            elif convention == "play_gtp":
+                verifier = PlayPlusGTPVerifier()
+                verifiers.append(verifier)
+                convention_strs.append("PlayGTP")
+            elif convention == "critical_save":
                 verifier = CriticalSaveConventionVerifier()
                 verifiers.append(verifier)
                 convention_strs.append("CriticalSave")
-            elif "5save" in convention:
+            elif convention == "5save":
                 verifier = FiveSaveConventionVerifier()
                 verifiers.append(verifier)
                 convention_strs.append("5Save")
-            elif "2save" in convention:
+            elif convention == "2save":
                 verifier = TwoSaveConventionVerifier()
                 verifiers.append(verifier)
                 convention_strs.append("2Save")
+            elif convention == "gtp":
+                verifier = GTPConventionVerifier()
+                verifiers.append(verifier)
+                convention_strs.append("GTP")
+            else:
+                raise ValueError(f"Invalid convention: {convention}")
+
         return UnionConventionVerifier(verifiers), convention_strs
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

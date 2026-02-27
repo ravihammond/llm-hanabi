@@ -4,7 +4,8 @@ import os
 
 
 def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
-               conv_aware=None, reveal_reward=-5, signal_penalty=0.0):
+               conv_aware=None, reveal_reward=-5, signal_penalty=0.0,
+               conv=None, r_mix=0.0):
     # Count-based belief initialised to 1 to avoid zeros.
     belief = np.zeros([7, 3]) + 1
     for i in range(10000):
@@ -14,17 +15,18 @@ def get_belief(q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
         _, _, _, obs_state = play_game(
             q1, q2, T, 0.0, 0, bail_p1, bail_p2, bias, [0, 0],
             reveal_reward=reveal_reward, signal_penalty=signal_penalty,
+            r_mix=r_mix, conv=conv,
         )
         belief[obs_state[0], obs_state[1]] += 1
     belief = belief / np.sum(belief, axis=1, keepdims=True)
-    if conv_aware == 'dog-signal2':
+    if conv_aware == 'dog-signal-2':
         belief[4] = np.array([0., 1., 0.])
     return belief
 
 
 def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
                    bias=0.01, bail_p1=1.0, bail_p2=0.5, reveal_reward=-5,
-                   conv_aware=None, signal_penalty=0.0):
+                   conv_aware=None, signal_penalty=0.0, conv=None, r_mix=0.0):
     opt_init = 10
     sample   = False
 
@@ -39,7 +41,7 @@ def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
         belief = get_belief(
             q_hierarchy, T, bail_p1, bail_p2, bias, sample, level,
             conv_aware=conv_aware, reveal_reward=reveal_reward,
-            signal_penalty=signal_penalty,
+            signal_penalty=signal_penalty, conv=conv, r_mix=r_mix,
         )
         res      = np.zeros(n_episode)
         res_test = np.zeros(n_episode)
@@ -48,6 +50,7 @@ def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
                 q1_l, q2_l, T, epsilon * (1 - i / n_episode),
                 step_size, bail_p1, bail_p2, bias, [1, 1], belief,
                 reveal_reward=reveal_reward, signal_penalty=signal_penalty,
+                r_mix=r_mix, conv=conv,
             )
             res[i] = r1
             _, _, r_test, _ = play_game(
@@ -62,72 +65,77 @@ def get_OBL_policy(n_levels, T=1, epsilon=0.3, step_size=0.1, n_episode=40000,
 
 
 if __name__ == "__main__":
-    n_levels  = 1
-    n_seeds   = 1
+    n_levels  = 5
+    n_seeds   = 10
     n_trials  = 100
     T         = 0.5
     epsilon   = 1.0
     step_size = 0.01
     n_episode = 100000
     bias      = 0.0
-    conv_aware = 'dog-signal2'  # None or 'dog-signal2'
+    conv_aware   = None          # None or 'dog-signal-2'  (belief manipulation)
+    conv         = 'dog-signal-2'  # None or 'dog-signal-2'  (reward shaping)
+    r_mix_values = np.arange(15, 20.5, 5.0)  
 
     game_configs = [
         # (bail_p1, bail_p2, reveal_reward, signal_penalty)
-        (1.0, 0.5, -5, -6.0),
-        # (1.0, 1.0, -3, 0.0),
-        # (1.0, 1.0, -8, 0.0),
+        # (1.0, 0.5, -5, 0.0),
+        (1.0, 1.0, -3, 0.0),
+        (1.0, 1.0, -8, 0.0),
     ]
 
     for bail_p1, bail_p2, reveal_reward, signal_penalty in game_configs:
-                sp_str      = f"_sp{signal_penalty:.0f}" if signal_penalty != 0.0 else ""
-                ca_str      = f"_ca{conv_aware}" if conv_aware is not None else ""
-                game_tag    = f"rev{reveal_reward}_abail{bail_p1}_bbail{bail_p2}{sp_str}{ca_str}"
-                results_dir = os.path.join("./results/obl", game_tag)
-                os.makedirs(results_dir, exist_ok=True)
-                print(f"\n=== {game_tag} ===")
+        for r_mix in r_mix_values:
+            sp_str      = f"_sp{signal_penalty:.0f}" if signal_penalty != 0.0 else ""
+            ca_str      = f"_ca{conv_aware}" if conv_aware is not None else ""
+            cv_str      = f"_cv{conv}" if conv is not None else ""
+            rm_str      = f"_rm{r_mix:.1f}"
+            game_tag    = f"rev{reveal_reward}_abail{bail_p1}_bbail{bail_p2}{sp_str}{ca_str}{cv_str}{rm_str}"
+            results_dir = os.path.join("./results/obl", game_tag)
+            os.makedirs(results_dir, exist_ok=True)
+            print(f"\n=== {game_tag} ===")
 
-                # ── Train n_seeds OBL hierarchies ────────────────────────────
-                all_hierarchies = []
-                all_res_s       = []
-                for seed in range(n_seeds):
-                    print(f"  Training seed {seed + 1}/{n_seeds} ...")
-                    q_hierarchy, res_s = get_OBL_policy(
-                        n_levels, T=T, epsilon=epsilon, step_size=step_size,
-                        n_episode=n_episode, bias=bias,
-                        bail_p1=bail_p1, bail_p2=bail_p2,
-                        reveal_reward=reveal_reward, conv_aware=conv_aware,
-                        signal_penalty=signal_penalty,
-                    )
-                    all_hierarchies.append(q_hierarchy)
-                    all_res_s.append(res_s)
+            # ── Train n_seeds OBL hierarchies ────────────────────────────
+            all_hierarchies = []
+            all_res_s       = []
+            for seed in range(n_seeds):
+                print(f"  Training seed {seed + 1}/{n_seeds} ...")
+                q_hierarchy, res_s = get_OBL_policy(
+                    n_levels, T=T, epsilon=epsilon, step_size=step_size,
+                    n_episode=n_episode, bias=bias,
+                    bail_p1=bail_p1, bail_p2=bail_p2,
+                    reveal_reward=reveal_reward, conv_aware=conv_aware,
+                    signal_penalty=signal_penalty, conv=conv, r_mix=r_mix,
+                )
+                all_hierarchies.append(q_hierarchy)
+                all_res_s.append(res_s)
 
-                # ── Per-level: Q-value plots + XP matrix ─────────────────────
-                for level in range(n_levels + 1):
-                    level_dir = os.path.join(results_dir, f"level_{level}")
+            # ── Per-level: Q-value plots + XP matrix ─────────────────────
+            for level in range(n_levels + 1):
+                level_dir = os.path.join(results_dir, f"level_{level}")
 
-                    agents = [
-                        (all_hierarchies[s][level][0],
-                         all_hierarchies[s][level][1],
-                         all_res_s[s][level][0],
-                         all_res_s[s][level][1])
-                        for s in range(n_seeds)
-                    ]
+                agents = [
+                    (all_hierarchies[s][level][0],
+                     all_hierarchies[s][level][1],
+                     all_res_s[s][level][0],
+                     all_res_s[s][level][1])
+                    for s in range(n_seeds)
+                ]
 
-                    XPs = np.zeros([n_seeds, n_seeds])
-                    for i in range(n_seeds):
-                        for j in range(n_seeds):
-                            for _ in range(n_trials):
-                                _, _, r_xp, _ = play_game(
-                                    agents[i][0], agents[j][1],
-                                    10, 0, 0, bail_p1, bail_p2, bias, [0, 0],
-                                    reveal_reward=reveal_reward,
-                                    signal_penalty=signal_penalty,
-                                )
-                                XPs[i, j] += r_xp
-                    XPs /= n_trials
+                XPs = np.zeros([n_seeds, n_seeds])
+                for i in range(n_seeds):
+                    for j in range(n_seeds):
+                        for _ in range(n_trials):
+                            _, _, r_xp, _ = play_game(
+                                agents[i][0], agents[j][1],
+                                10, 0, 0, bail_p1, bail_p2, bias, [0, 0],
+                                reveal_reward=reveal_reward,
+                                signal_penalty=signal_penalty,
+                            )
+                            XPs[i, j] += r_xp
+                XPs /= n_trials
 
-                    title = f"OBL  level={level}  {game_tag}"
-                    plot_q_values(agents, save_dir=level_dir, filename="q_values.png",  title=title)
-                    plot_xp_matrix(XPs,   save_dir=level_dir, filename="xp_matrix.png", title=title)
-                    print(f"  Level {level} saved to {level_dir}/")
+                title = f"OBL  level={level}  {game_tag}"
+                plot_q_values(agents, save_dir=level_dir, filename="q_values.png",  title=title)
+                plot_xp_matrix(XPs,   save_dir=level_dir, filename="xp_matrix.png", title=title)
+                print(f"  Level {level} saved to {level_dir}/")

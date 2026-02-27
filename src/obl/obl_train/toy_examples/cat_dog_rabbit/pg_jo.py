@@ -12,7 +12,7 @@ from matplotlib.colors import LinearSegmentedColormap
 # Bob actions per obs: guess_cat, guess_dog, guess_rab, bail  (4 each → 24 total)
 # Total: 39 action dimensions
 #
-# Convention "dog_light_on": dog → sig1
+# Convention "dog-signal-2": dog → sig1
 #   r_mix > 0: Alice gets +r_mix when state=dog and she sends sig1
 #   r_mix < 0: Alice gets  r_mix when state≠dog and she sends sig1
 
@@ -81,7 +81,7 @@ def pi_from_logits(logits):
 def J(logits, reveal_reward, alice_bail_reward, bob_bail_reward, r_mix=0.0):
     """Expected return under uniform prior over states {cat, dog, rabbit}.
 
-    Convention "dog_light_on" shaping (r_mix != 0):
+    Convention "dog-signal-2" shaping (r_mix != 0):
       r_mix > 0 → +r_mix added to Alice's reward for (state=dog, sig1)
       r_mix < 0 →  r_mix added to Alice's reward for (state≠dog, sig1)
     """
@@ -197,7 +197,7 @@ def sample_trajectory(rng, logits, reveal_reward, alice_bail_reward, bob_bail_re
     rng, _rng = jax.random.split(rng)
     action_alice = jax.random.categorical(_rng, logits_alice)
 
-    # Convention "dog_light_on" shaping
+    # Convention "dog-signal-2" shaping
     is_sig1 = (action_alice == 1)
     is_dog  = (obs_alice == 1)
     r_conv = (

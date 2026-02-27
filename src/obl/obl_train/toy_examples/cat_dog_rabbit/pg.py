@@ -37,7 +37,7 @@ def get_action(logits, greedy=False):
 
 def _simulate(theta1, theta2, bail_p1, bail_p2, bias, conv, r_mix, greedy=False):
   """Run one episode, return (state, a1, pi1, r, r_conv, o2, a2, pi2, r_fic)."""
-  if conv not in (None, "dog_light_on"):
+  if conv not in (None, "dog-signal-2"):
     raise ValueError(f"Invalid conv: {conv}")
   state = np.random.randint(NUM_ANIMALS)
   pi1   = softmax(theta1[state])
@@ -51,7 +51,7 @@ def _simulate(theta1, theta2, bail_p1, bail_p2, bias, conv, r_mix, greedy=False)
     o2 = a1 + SIGNAL_OFFSET
     if np.random.rand() < bias and state == 1:
       o2 = SIGNAL_OFFSET
-    if conv == "dog_light_on":
+    if conv == "dog-signal-2":
       if state == 1 and a1 == 1 and r_mix > 0: r_conv = r_mix
       elif state == 0 and a1 == 1 and r_mix < 0: r_conv = r_mix
   elif a1 == P1_BARRIER_ACTION:  # barrier removed
@@ -235,7 +235,7 @@ if __name__ == "__main__":
   os.makedirs(results_dir, exist_ok=True)
 
   # alpha_ent_values = [0.0, 0.1, 0.5, 0.75, 1.0, 1.25, 1.5, 2.5, 5.0, 10.0]
-  # conv_values      = [None, "dog_light_on"]
+  # conv_values      = [None, "dog-signal-2"]
   # r_mix_values     = [-10.0, -7.5, -5.0, -2.5, 0.0, 2.5, 5.0, 7.5, 10.0]
   alpha_ent_values = [0.0, 0.01, 0.05, 0.1]
   conv_values      = [None]
