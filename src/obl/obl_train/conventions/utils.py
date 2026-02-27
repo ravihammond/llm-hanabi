@@ -2,7 +2,7 @@ from typing import Union
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
-from conventions.play import PlayConventionVerifier, PlayPlusGTPVerifier
+from conventions.play import PlayConventionVerifier# , PlayANDGTPVerifier
 from conventions.save import CriticalSaveConventionVerifier, FiveSaveConventionVerifier, TwoSaveConventionVerifier
 from conventions.gtp import GTPConventionVerifier
 from omegaconf import DictConfig
@@ -41,10 +41,10 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
                 verifier = PlayConventionVerifier()
                 verifiers.append(verifier)
                 convention_strs.append("Play")
-            elif convention == "play_gtp":
-                verifier = PlayPlusGTPVerifier()
-                verifiers.append(verifier)
-                convention_strs.append("PlayGTP")
+            # elif convention == "play_gtp":
+            #     verifier = PlayANDGTPVerifier()
+            #     verifiers.append(verifier)
+            #     convention_strs.append("PlayGTP")
             elif convention == "critical_save":
                 verifier = CriticalSaveConventionVerifier()
                 verifiers.append(verifier)
