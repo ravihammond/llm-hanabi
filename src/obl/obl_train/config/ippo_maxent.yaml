@@ -8,13 +8,24 @@ defaults:
 
 # Convention Parameters
 "VERIFIER_TYPE": "h-group"
-"CONVENTIONS": ["play", "chop"]
-"R_MIX": [
-  [0.0, 0.05, 0.0],
-  [0.0, 0.05, 0.0],
+"CONVENTIONS": [
+  "play",
+  "critical_save",
+  "gtp",
+  "chop",
+  "2save",
+  "5save"
 ]
-"CONV_PI_INJECTION": ["None", "None"]
-"ACTION_LOSS_MASKS": ["None", "None"]
+"R_MIX": [
+  [0.0, 0.20, 0.0],
+  [0.0, 0.20, 0.0],
+  [0.0, 0.20, 0.0],
+  [0.0, 0.20, 0.0],
+  [0.0, 0.20, 0.0],
+  [0.0, 0.20, 0.0],
+]
+"CONV_PI_INJECTION": ["None", "None", "None", "None", "None", "None"]
+"ACTION_LOSS_MASKS": ["None", "None", "None", "None", "None", "None"]
 "CONV_ACTION_MASKING_COEF": 0.0
 
 # Logging Parameters
