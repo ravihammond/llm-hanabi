@@ -199,15 +199,24 @@ class UnionConventionVerifier:
         # -----------------------------
         # IF pass: sequential per verifier
         # -----------------------------
+        # mask out actions
         for verifier, m in zip(self.verifiers, mask_types):
-            if "IF" in (m or ""):
+            if m == "IF":
                 avail_actions = verifier.get_available_actions(
                     agents, state, avail_actions, mask_type="IF", **kwargs
                 )
+        # re-add actions that some other verifier masked out if convention applies
         for verifier, m in zip(self.verifiers, mask_types):
-            if "IF" in (m or ""):
+            if m == "IF":
                 avail_actions = verifier.get_available_actions(
                     agents, state, avail_actions, mask_type="IN", **kwargs # re-add masked out action by other verifiers if convention applies
+                )
+
+        # if some convention can't be broken then ensure it's mask applies
+        for verifier, m in zip(self.verifiers, mask_types):
+            if m == "IFF":
+                avail_actions = verifier.get_available_actions(
+                    agents, state, avail_actions, mask_type="IF", **kwargs
                 )
 
         # -----------------------------

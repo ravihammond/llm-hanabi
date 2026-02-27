@@ -278,81 +278,81 @@ class PlayConventionVerifier(BaseConventionVerifier):
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_hint_actions(avail_actions), lambda: avail_actions)
         return avail_actions
 
-class PlayPlusGTPVerifier(BaseConventionVerifier):
-    def __init__(self):
-        super().__init__()
+# class PlayANDGTPVerifier(BaseConventionVerifier):
+#     def __init__(self):
+#         super().__init__()
         
-        self.play_verifier = PlayConventionVerifier()
-        self.gtp_verifier = GTPConventionVerifier()
+#         self.play_verifier = PlayConventionVerifier()
+#         self.gtp_verifier = GTPConventionVerifier()
 
-    def get_play_gtp_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-        play_hint_idxs = self.play_verifier.get_play_hint_action_idxs(state, **kwargs)       # (N_ACTIONS,)
-        good_touch_idxs = self.gtp_verifier.get_good_touch_clue_action_idxs(state, **kwargs) # (N_ACTIONS,)
-        return jnp.logical_and(play_hint_idxs, good_touch_idxs)                              # (N_ACTIONS,)
+#     def get_play_gtp_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+#         play_hint_idxs = self.play_verifier.get_play_hint_action_idxs(state, **kwargs)       # (N_ACTIONS,)
+#         good_touch_idxs = self.gtp_verifier.get_good_touch_clue_action_idxs(state, **kwargs) # (N_ACTIONS,)
+#         return jnp.logical_and(play_hint_idxs, good_touch_idxs)                              # (N_ACTIONS,)
 
-    def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
-        hint_tokens_available = jnp.sum(state.info_tokens) > 0
-        return jnp.logical_and(jnp.any(self.get_play_gtp_action_idxs(state, **kwargs)), hint_tokens_available)
+#     def check_convention_applies(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> bool:
+#         hint_tokens_available = jnp.sum(state.info_tokens) > 0
+#         return jnp.logical_and(jnp.any(self.get_play_gtp_action_idxs(state, **kwargs)), hint_tokens_available)
 
-    def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
-        return jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+#     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
+#         return jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
 
-    def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        a = actions[cur_player_idx]
-        hint_action_idxs = self.play_verifier.get_hint_action_idxs(state, **kwargs)
-        return hint_action_idxs[a]
+#     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+#         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+#         a = actions[cur_player_idx]
+#         hint_action_idxs = self.play_verifier.get_hint_action_idxs(state, **kwargs)
+#         return hint_action_idxs[a]
 
-    def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
-        convention_applies = self.check_convention_applies(state, **kwargs)
+#     def verify(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
+#         convention_applies = self.check_convention_applies(state, **kwargs)
 
-        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
-        a = actions[cur_player_idx]
+#         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+#         a = actions[cur_player_idx]
 
-        hint_action_idxs = self.play_verifier.get_hint_action_idxs(state, **kwargs)
-        convention_action_taken = hint_action_idxs[a]
+#         hint_action_idxs = self.play_verifier.get_hint_action_idxs(state, **kwargs)
+#         convention_action_taken = hint_action_idxs[a]
 
-        play_gtp_action_idxs = self.get_play_gtp_action_idxs(state, **kwargs)
-        play_gtp_action_taken = play_gtp_action_idxs[a]
+#         play_gtp_action_idxs = self.get_play_gtp_action_idxs(state, **kwargs)
+#         play_gtp_action_taken = play_gtp_action_idxs[a]
 
-        convention_played = jnp.logical_and(convention_action_taken, play_gtp_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(convention_action_taken, jnp.logical_not(play_gtp_action_taken)).astype(jnp.bool_)
-        return convention_applies, convention_played, convention_broken, convention_action_taken, {}
+#         convention_played = jnp.logical_and(convention_action_taken, play_gtp_action_taken).astype(jnp.bool_)
+#         convention_broken = jnp.logical_and(convention_action_taken, jnp.logical_not(play_gtp_action_taken)).astype(jnp.bool_)
+#         return convention_applies, convention_played, convention_broken, convention_action_taken, {}
 
-    def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
-        play_gtp_idxs = self.get_play_gtp_action_idxs(state, **kwargs)           # (N_ACTIONS,)
-        all_hint_idxs = self.play_verifier.get_hint_action_idxs(state, **kwargs)  # (N_ACTIONS,)
-        non_play_gtp_hint_idxs = jnp.logical_and(all_hint_idxs, jnp.logical_not(play_gtp_idxs))
+#     def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
+#         play_gtp_idxs = self.get_play_gtp_action_idxs(state, **kwargs)           # (N_ACTIONS,)
+#         all_hint_idxs = self.play_verifier.get_hint_action_idxs(state, **kwargs)  # (N_ACTIONS,)
+#         non_play_gtp_hint_idxs = jnp.logical_and(all_hint_idxs, jnp.logical_not(play_gtp_idxs))
 
-        def _unset_hint_for_non_play_gtp_actions(avail_actions):
-            new_avail = {}
-            for agent in agents:
-                new_avail[agent] = jnp.logical_and(
-                    avail_actions[agent].astype(jnp.bool_),
-                    jnp.logical_not(non_play_gtp_hint_idxs),
-                ).astype(jnp.float32)
-            return new_avail
+#         def _unset_hint_for_non_play_gtp_actions(avail_actions):
+#             new_avail = {}
+#             for agent in agents:
+#                 new_avail[agent] = jnp.logical_and(
+#                     avail_actions[agent].astype(jnp.bool_),
+#                     jnp.logical_not(non_play_gtp_hint_idxs),
+#                 ).astype(jnp.float32)
+#             return new_avail
 
-        def _set_play_gtp_actions_only(avail_actions):
-            new_avail = {}
-            for agent in agents:
-                new_avail[agent] = play_gtp_idxs.astype(jnp.float32)
-            return new_avail
+#         def _set_play_gtp_actions_only(avail_actions):
+#             new_avail = {}
+#             for agent in agents:
+#                 new_avail[agent] = play_gtp_idxs.astype(jnp.float32)
+#             return new_avail
 
-        def _set_play_gtp_actions(avail_actions):
-            new_avail = {}
-            for agent in agents:
-                new_avail[agent] = jnp.logical_or(
-                    avail_actions[agent].astype(jnp.bool_),
-                    play_gtp_idxs,
-                ).astype(jnp.float32)
-            return new_avail
+#         def _set_play_gtp_actions(avail_actions):
+#             new_avail = {}
+#             for agent in agents:
+#                 new_avail[agent] = jnp.logical_or(
+#                     avail_actions[agent].astype(jnp.bool_),
+#                     play_gtp_idxs,
+#                 ).astype(jnp.float32)
+#             return new_avail
 
-        convention_applies = self.check_convention_applies(state, **kwargs)
-        if "IF" in mask_type:
-            avail_actions = _unset_hint_for_non_play_gtp_actions(avail_actions) # always remove hints for non-play clues
-        if "FI" in mask_type:
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_gtp_actions_only(avail_actions), lambda: avail_actions)
-        if mask_type == "IN":
-            avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_gtp_actions(avail_actions), lambda: avail_actions)
-        return avail_actions
+#         convention_applies = self.check_convention_applies(state, **kwargs)
+#         if "IF" in mask_type:
+#             avail_actions = _unset_hint_for_non_play_gtp_actions(avail_actions) # always remove hints for non-play clues
+#         if "FI" in mask_type:
+#             avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_gtp_actions_only(avail_actions), lambda: avail_actions)
+#         if mask_type == "IN":
+#             avail_actions = jax.lax.cond(convention_applies, lambda: _set_play_gtp_actions(avail_actions), lambda: avail_actions)
+#         return avail_actions

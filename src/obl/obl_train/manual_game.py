@@ -13,10 +13,10 @@ from conventions.utils import get_verifier
 
 env = make("hanabi")
 # conventions = [("C", 0, "P", 4), ("C", 1, "P", 4)] #, ("C", 2, "P", 4), ("C", 3, "P", 4), ("C", 4, "P", 4)]
-conventions = []
-verifier, _ = get_verifier({"VERIFIER_TYPE": "h-group", "CONVENTIONS": conventions})
+conventions = ["play", "gtp", "2save", "5save", "critical_save", "chop"]
+verifier, convention_strs = get_verifier({"VERIFIER_TYPE": "h-group", "CONVENTIONS": conventions})
 env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
-masks = "IF"
+masks = ["IF", "IFF", "IF", "IF", "IF", "IF"]  # per-verifier: play=IF, gtp=IFF
 
 batchify = lambda x: jnp.stack([x[agent] for agent in env.agents])
 unbatchify = lambda x: {agent: x[i] for i, agent in enumerate(env.agents)}
@@ -166,10 +166,13 @@ def play_game(args):
                 rng, env_state, actions
             )
             
-            print('Convention applies: ', infos['convention_applies'])
-            print('Convention played: ', infos['convention_played'])
-            print('Convention broken: ', infos['convention_broken'])
-            print('All info: ', infos['all_info'])
+            all_info = infos['all_info']
+            for i, conv_str in enumerate(convention_strs):
+                print(f"  [{conv_str}] applies={bool(all_info['convention_applies'][0][i])}"
+                      f"  played={bool(all_info['convention_played'][0][i])}"
+                      f"  broken={bool(all_info['convention_broken'][0][i])}"
+                      f"  action_taken={bool(all_info['convention_action_taken'][0][i])}"
+                      f"  reward={float(all_info['convention_reward'][0][i]):.2f}")
             
 
             done = dones["__all__"]
