@@ -57,7 +57,7 @@ def play_game(q1, q2, T, epsilon, step_size, bail_p1, bail_p2, bias, train,
       if state == 1:  # dog: apply signal penalty
         r_conv += signal_penalty
 
-      if conv == "dog_light_on":
+      if conv == "dog-signal-2":
         # positive reward for correctly signalling dog (a1==1 when state==1)
         # negative reward for wrongly signalling dog when it's cat or rabbit (a1==1, state==0,2)
         if a1 == 1 and state == 1 and r_mix > 0:
@@ -240,7 +240,7 @@ if __name__ == "__main__":
   os.makedirs(results_dir, exist_ok=True)
 
   # alpha_ent_values   = [0.0, 0.1, 0.5, 0.75, 1.0, 1.25, 1.5, 2.5, 5.0, 10.0]
-  # conv_values        = [None, "dog_light_on"]
+  # conv_values        = [None, "dog-signal-2"]
   # r_mix_values       = [-10.0, -7.5, -5.0, -2.5, 0.0, 2.5, 5.0, 7.5, 10.0]
   # signal_pen_values  = [0.0, -5.0, -10.0]
   alpha_ent_values = [0.0]
