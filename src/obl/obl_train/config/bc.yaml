@@ -1,0 +1,26 @@
+defaults:
+  - base
+  - _self_
+
+# Dataset
+"DATASET_PATH_TRAIN": "/home/shashank/hf/data/2_player_games_train_1k.safetensors"
+"DATASET_PATH_VAL": "/home/shashank/hf/data/2_player_games_val.safetensors"
+
+# BC Training Hyperparameters
+"NUM_RNN_LAYERS": 1
+"LR": 5e-3
+"LR_FINAL": 1e-4
+"ANNEAL_LR": true
+"BATCH_SIZE": 128
+"NUM_EPOCHS": 50
+
+# Self-play evaluation
+"EVAL_SELF_PLAY_INTERVAL": 10  # evaluate every N epochs; set to 0 to disable
+
+# HP Sweep
+"HP_TUNE": True
+
+# Logging / Saving
+"WANDB_MODE": "online"
+"SAVE_PATH": null
+"CHECKPOINTS": false

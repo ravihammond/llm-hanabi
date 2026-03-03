@@ -16,16 +16,9 @@ defaults:
   "2save",
   "5save"
 ]
-"R_MIX": [
-  [0.0, 0.20, 0.0],
-  [0.0, 0.20, 0.0],
-  [0.0, 0.20, 0.0],
-  [0.0, 0.20, 0.0],
-  [0.0, 0.20, 0.0],
-  [0.0, 0.20, 0.0],
-]
-"CONV_PI_INJECTION": ["None", "None", "None", "None", "None", "None"]
-"ACTION_LOSS_MASKS": ["None", "None", "None", "None", "None", "None"]
+"R_MIX": false  # auto-expands to [(0.0, 0.0, 0.0)] * len(CONVENTIONS); override in pipeline config
+"CONV_PI_INJECTION": false  # auto-expands to ["None"] * len(CONVENTIONS)
+"ACTION_LOSS_MASKS": false  # auto-expands to ["None"] * len(CONVENTIONS)
 "CONV_ACTION_MASKING_COEF": 0.0
 
 # Logging Parameters

@@ -8,7 +8,7 @@ defaults:
 # Logging Parameters
 "LOG_INTERVAL": 10000
 "WANDB_MODE": "online"
-"CHECKPOINTS": True
+"CHECKPOINTS": False
 
 # Convention Parameters
 "CONVENTIONS": ["play"]

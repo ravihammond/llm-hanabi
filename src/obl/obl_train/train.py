@@ -1,5 +1,6 @@
 import sys
 import argparse
+import yaml
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -123,11 +124,21 @@ def make_train(config, run_name, wandb_run_name):
     PPO updates, cross-play evaluation and checkpointing).
     """
     # Configure R_MIX: list of (applies, played, broken) per convention for BaseConventionRewardWrapper
+    num_convs = len(config["CONVENTIONS"])
     if config["R_MIX"] is False:
-        config["R_MIX"] = [(0.0, 0.0, 0.0)] * len(config["CONVENTIONS"])
-    
+        config["R_MIX"] = [(0.0, 0.0, 0.0)] * num_convs
+    elif isinstance(config["R_MIX"], list) and len(config["R_MIX"]) == 1 and num_convs > 1:
+        config["R_MIX"] = config["R_MIX"] * num_convs
+
     if config["CONV_ACTION_LOSS_MASKS"] is False:
-        config["CONV_ACTION_LOSS_MASKS"] = ["None"] * len(config["CONVENTIONS"])
+        config["CONV_ACTION_LOSS_MASKS"] = ["None"] * num_convs
+    elif isinstance(config["CONV_ACTION_LOSS_MASKS"], list) and len(config["CONV_ACTION_LOSS_MASKS"]) == 1 and num_convs > 1:
+        config["CONV_ACTION_LOSS_MASKS"] = config["CONV_ACTION_LOSS_MASKS"] * num_convs
+
+    if config["CONV_PI_INJECTION"] is False:
+        config["CONV_PI_INJECTION"] = ["None"] * num_convs
+    elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
+        config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
     
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
@@ -1421,8 +1432,7 @@ def single_run(config):
     wandb_run_name = run_name + config["SUFFIX"]
 
     run = wandb.init(
-        # project=config["PROJECT"],
-        # entity=config["ENTITY"],
+        project=config.get("WANDB_PROJECT") or None,
         name=wandb_run_name,
         tags=tags,
         config=config,
@@ -1501,26 +1511,33 @@ def parse_args() -> argparse.Namespace:
         default="ippo",
         help="Experiment config name (e.g. ippo, obl, oblpiconv, oblbeliefconv)",
     )
+    parser.add_argument(
+        "--config-file",
+        default=None,
+        help="Path to a pre-built config YAML (bypasses hydra composition). "
+             "Used by pipeline_train.py to run frozen configs.",
+    )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
-    config_name = args.experiment
 
-    # Tell Hydra where configs live and compose the chosen one
-    # This will create a Hydra output directory automatically
-    with initialize(version_base=None, config_path="config"):
-        cfg = compose(config_name=config_name)
-        
-        print(OmegaConf.to_yaml(cfg))
-        
-        cfg_dict = OmegaConf.to_container(cfg, resolve=True)
-        
-        if cfg_dict.get("HYP_TUNE", False):
-            tune(cfg_dict)
-        else:
-            single_run(cfg_dict)
+    if args.config_file is not None:
+        # Load a frozen config generated at pipeline launch time
+        with open(args.config_file) as f:
+            cfg_dict = yaml.safe_load(f)
+    else:
+        # Normal hydra composition path
+        with initialize(version_base=None, config_path="config"):
+            cfg = compose(config_name=args.experiment)
+            print(OmegaConf.to_yaml(cfg))
+            cfg_dict = OmegaConf.to_container(cfg, resolve=True)
+
+    if cfg_dict.get("HYP_TUNE", False):
+        tune(cfg_dict)
+    else:
+        single_run(cfg_dict)
 
 
 if __name__ == "__main__":

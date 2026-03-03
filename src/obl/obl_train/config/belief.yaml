@@ -5,7 +5,7 @@ defaults:
 "TRAIN_BELIEF_MODEL": True
 "TRAIN_POLICY": False
 "CONV_PI_INJECTION": "None" # ["None", "IF", "FI", "IFFI"]
-"ACTOR_CRITIC_FOLDER": '/home/shashank/src/obl/obl_train/models/OBL_L5/'
+"ACTOR_CRITIC_FOLDER": '/home/shashank/src/obl/obl_train/models/OBL_L1/Play_Chop/R_MIX_0.2'
 
 # Belief Model Hyperparameters
 "BM_LR": 1e-3
@@ -23,4 +23,4 @@ defaults:
 
 # Convention Parameters
 "VERIFIER_TYPE": "h-group"
-"CONVENTIONS": ["play"]
+"CONVENTIONS": ["play", "chop"]

@@ -9,8 +9,9 @@
 # We must filter out *all* real targets; otherwise the target name gets misread as a GPU id
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
-	lock build run run-detached eval-detached test play-game workflow-test clean \
+	lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv \
+	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs \
 ,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
 # Everything after the first extra goal is passed to train/eval.
@@ -60,7 +61,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached test play-game workflow-test clean
+.PHONY: lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -86,6 +87,9 @@ run-detached:
 
 eval-detached:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "python -u eval.py $(EVAL_ARGS) > eval.log 2>&1"
+
+bc-detached:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u bc.py $(TRAIN_ARGS)
 
 test:
 	$(DOCKER_RUN) $(IMAGE) /bin/bash -c "pytest ./tests/"
@@ -145,6 +149,41 @@ workflow-test:
 		--shm-size 20G \
 		$(IMAGE) \
 		/bin/bash -c "pytest ./tests/"
+
+fetch:
+	python3 scripts/fetch_checkpoint.py $(src) $(out) $(if $(pipeline),--pipeline,) $(if $(dry),--dry-run,)
+
+# Pipeline training
+# Usage:
+#   make pipeline cfg=pipeline_configs/obl.yaml
+#   make pipeline cfg=pipeline_configs/obl.yaml gpu=0
+#   make pipeline cfg=pipeline_configs/obl.yaml dry=1
+#   make pipeline-obl gpu=0
+#   make pipeline-conv-obl gpu=1
+pipeline:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py $(cfg) \
+		$(if $(gpu),--gpu $(gpu),) \
+		$(if $(dry),--dry-run,)
+
+pipeline-obl:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/obl.yaml \
+		$(if $(gpu),--gpu $(gpu),) \
+		$(if $(dry),--dry-run,)
+
+pipeline-conv-obl:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/conv_obl.yaml \
+		$(if $(gpu),--gpu $(gpu),) \
+		$(if $(dry),--dry-run,)
+
+pipeline-ippo-maxent:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/ippo_maxent.yaml \
+		$(if $(gpu),--gpu $(gpu),) \
+		$(if $(dry),--dry-run,)
+
+pipeline-obl-rs:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/obl_rs.yaml \
+		$(if $(gpu),--gpu $(gpu),) \
+		$(if $(dry),--dry-run,)
 
 clean:
 	-docker rmi $(IMAGE)
