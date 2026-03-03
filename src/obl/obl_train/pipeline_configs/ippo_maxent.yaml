@@ -1,0 +1,31 @@
+num_levels: 0
+models_root: pipeline_models
+run_name: ippo_maxent_play
+resume: false
+
+start_level: 0
+start_type: bm
+conventions: ["play"]
+verifier_type: "h-group"
+
+bm:
+  experiment: ippo_maxent
+  label: IPPO_MAXENT
+  subdir: Play_Chop
+  overrides:
+    WANDB_PROJECT: hanabi-pipeline
+    RNN: GRU
+    NUM_RNN_LAYERS: 1
+  r_mix_grid_search:
+    # - [[0.0, 0.01, 0.0], [0.0, 0.01, 0.0]]
+    # - [[0.0, 0.025, 0.0], [0.0, 0.025, 0.0]]
+    # - [[0.0, 0.05, 0.0], [0.0, 0.05, 0.0]]
+    # - [[0.0, 0.1, 0.0], [0.0, 0.1, 0.0]]
+    # - [[0.0, 0.2, 0.0], [0.0, 0.2, 0.0]]
+    - [[0.0, 0.025, 0.0]]
+
+# unused when num_levels: 0, required by pipeline internals
+obl:
+  experiment: ippo_maxent
+  label: IPPO_MAXENT_OBL
+  subdir: Play

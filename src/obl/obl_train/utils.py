@@ -44,23 +44,25 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
 
     params = train_state.params
 
-    # Try to get output directory from Hydra
-    save_dir = None
-    try:
-        # First try HydraConfig (when using @hydra.main)
-        save_dir = HydraConfig.get().runtime.output_dir
-    except (ValueError, AttributeError):
-        # Try GlobalHydra instance (when using initialize/compose)
+    # Use SAVE_PATH from config if set (e.g. when launched via pipeline_train.py)
+    save_dir = config.get("SAVE_PATH") or None
+
+    if save_dir is None:
+        # Try to get output directory from Hydra
         try:
-            gh = GlobalHydra.instance()
-            if gh.is_initialized():
-                # Access the hydra config from the global instance
-                hydra_cfg = gh.hydra
-                if hasattr(hydra_cfg, 'runtime') and hasattr(hydra_cfg.runtime, 'output_dir'):
-                    save_dir = hydra_cfg.runtime.output_dir
-        except (AttributeError, RuntimeError, TypeError):
-            pass
-    
+            # First try HydraConfig (when using @hydra.main)
+            save_dir = HydraConfig.get().runtime.output_dir
+        except (ValueError, AttributeError):
+            # Try GlobalHydra instance (when using initialize/compose)
+            try:
+                gh = GlobalHydra.instance()
+                if gh.is_initialized():
+                    hydra_cfg = gh.hydra
+                    if hasattr(hydra_cfg, 'runtime') and hasattr(hydra_cfg.runtime, 'output_dir'):
+                        save_dir = hydra_cfg.runtime.output_dir
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+
     # If still no output dir, create Hydra-style output directory
     if save_dir is None:
         import datetime
@@ -622,20 +624,17 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
                 p0_convention_action_taken_E = p0_convention_action_taken_EJ.any(axis=1)
                 p1_hand_sampled_correctly_E = p1_hand_sampled_correctly_EJ.any(axis=1)
 
-            # Compute mean only where convention action is taken, handle empty case
-            num_action_taken = p0_convention_action_taken_E.sum()
-            bm_acc = jnp.where(
-                num_action_taken > 0,
-                (p1_hand_sampled_correctly_E * p0_convention_action_taken_E).sum() / num_action_taken,
-                1.0, # if no convention played, assume 100% accuracy
-            )
+            correct = (p1_hand_sampled_correctly_E * p0_convention_action_taken_E).sum()
+            taken = p0_convention_action_taken_E.sum()
 
-            return (rng, next_done_B, next_env_state_E_, next_obs_EO_, next_hidden_state_LBW_, next_bm_hidden_state_LBW_), (bm_acc, p0_convention_action_taken_E.mean())
+            return (rng, next_done_B, next_env_state_E_, next_obs_EO_, next_hidden_state_LBW_, next_bm_hidden_state_LBW_), (correct, taken, p0_convention_action_taken_E.mean())
 
         init_carry = (rng, jnp.zeros((config["NUM_ACTORS"],), dtype=jnp.bool_), env_state_E_, obs_EO_, hidden_state_LBW_, bm_hidden_state_LBW_)
-        _, (bm_acc, conv_played) = jax.lax.scan(_env_step, init_carry, length=240)
+        _, (correct, taken, conv_played) = jax.lax.scan(_env_step, init_carry, length=240)
 
-        final_bm_acc = bm_acc.mean()
+        total_correct = correct.sum()
+        total_taken = taken.sum()
+        final_bm_acc = jnp.where(total_taken > 0, total_correct / total_taken, 0.0)
         final_conv_played_mean = conv_played.mean()
         return final_bm_acc, final_conv_played_mean
 

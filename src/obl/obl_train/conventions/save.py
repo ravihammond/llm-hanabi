@@ -245,7 +245,7 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
         a = actions[cur_player_idx]
 
         color_or_5save_hint_action_idxs = self.get_color_or_5save_hint_action_idxs(state, **kwargs)
-        convention_action_taken = color_or_5save_hint_action_idxs[a]
+        convention_action_taken = jnp.logical_and(convention_applies, color_or_5save_hint_action_idxs[a])
 
         color_hint_action_idxs = self.color_hint_action_idxs(state, **kwargs)
         color_hint_action_taken = color_hint_action_idxs[a]
@@ -253,8 +253,8 @@ class FiveSaveConventionVerifier(BaseConventionVerifier):
         _5save_hint_action_idxs = self.get_5save_hint_action_idxs(state, **kwargs)
         _5save_hint_action_taken = _5save_hint_action_idxs[a]
 
-        convention_played = jnp.logical_and(convention_applies, _5save_hint_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(convention_applies, color_hint_action_taken).astype(jnp.bool_)
+        convention_played = jnp.logical_and(convention_action_taken, _5save_hint_action_taken).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(convention_action_taken, color_hint_action_taken).astype(jnp.bool_)
         return convention_applies, convention_played, convention_broken, convention_action_taken, {}
 
     def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:
@@ -433,7 +433,7 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
         a = actions[cur_player_idx]
         
         color_or_2save_hint_action_idxs = self.get_color_or_2save_hint_action_idxs(state, **kwargs)
-        convention_action_taken = color_or_2save_hint_action_idxs[a]
+        convention_action_taken = jnp.logical_and(convention_applies, color_or_2save_hint_action_idxs[a])
         
         color_hint_action_idxs = self.color_hint_action_idxs(state, **kwargs)
         color_hint_action_taken = color_hint_action_idxs[a]
@@ -441,8 +441,8 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
         _2save_hint_action_idxs = self.get_2save_hint_action_idxs(state, **kwargs)
         _2save_hint_action_taken = _2save_hint_action_idxs[a]
         
-        convention_played = jnp.logical_and(convention_applies, _2save_hint_action_taken).astype(jnp.bool_)
-        convention_broken = jnp.logical_and(convention_applies, color_hint_action_taken).astype(jnp.bool_)
+        convention_played = jnp.logical_and(convention_action_taken, _2save_hint_action_taken).astype(jnp.bool_)
+        convention_broken = jnp.logical_and(convention_action_taken, color_hint_action_taken).astype(jnp.bool_)
         return convention_applies, convention_played, convention_broken, convention_action_taken, {}
 
     def get_available_actions(self, agents: List[str], state: jaxmarl.environments.hanabi.hanabi_game.State, avail_actions: dict, mask_type: str, **kwargs) -> dict:

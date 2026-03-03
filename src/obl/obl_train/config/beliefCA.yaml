@@ -2,15 +2,19 @@ defaults:
   - belief
   - _self_
 
+# "CONV_PI_INJECTION": [
+#   "IF",
+#   "IF",
+#   "IFF",
+#   "None",
+#   "None",
+#   "None"
+#   ] # ["None", "IF", "FI", "IFFI"]
 "CONV_PI_INJECTION": [
   "IF",
-  "IF",
-  "IFF",
-  "None",
-  "None",
-  "None"
-  ] # ["None", "IF", "FI", "IFFI"]
-"ACTOR_CRITIC_FOLDER": False
+  # "None",
+] # ["None", "IF", "FI", "IFFI"]
+"ACTOR_CRITIC_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_OBL_L1_V2/Play_Chop_R_MIX_0.05_BM_IF/"
 "CONV_AWARE_OBS": False
 
 # Network Hyperparameters
@@ -26,37 +30,20 @@ defaults:
 # Convention Parameters
 # "INCLUDE_DISCARD": False
 "VERIFIER_TYPE": "h-group"
+# "CONVENTIONS": [
+#   "play",
+#   "critical_save",
+#   "gtp",
+#   "chop",
+#   "2save",
+#   "5save"
+# ]
 "CONVENTIONS": [
   "play",
-  "critical_save",
-  "gtp",
-  "chop",
-  "2save",
-  "5save"
+  # "chop",
+  # "critical_save",
+  # "gtp",
+  # "chop",
+  # "2save",
+  # "5save"
 ]
-
-# Debug
-# "DEBUG_EVAL": False
-# "DEBUG_EVAL_NUM_ROLLOUTS": 10
-# "CONVENTIONS": [
-#   ["C", 0, "P", 0], ["C", 0, "P", 1], ["C", 0, "P", 2], ["C", 0, "P", 3], ["C", 0, "P", 4],
-#   ["C", 1, "P", 0], ["C", 1, "P", 1], ["C", 1, "P", 2], ["C", 1, "P", 3], ["C", 1, "P", 4],
-#   ["C", 2, "P", 0], ["C", 2, "P", 1], ["C", 2, "P", 2], ["C", 2, "P", 3], ["C", 2, "P", 4],
-#   ["C", 3, "P", 0], ["C", 3, "P", 1], ["C", 3, "P", 2], ["C", 3, "P", 3], ["C", 3, "P", 4],
-#   ["C", 4, "P", 0], ["C", 4, "P", 1], ["C", 4, "P", 2], ["C", 4, "P", 3], ["C", 4, "P", 4],
-#   ["R", 0, "P", 0], ["R", 0, "P", 1], ["R", 0, "P", 2], ["R", 0, "P", 3], ["R", 0, "P", 4],
-#   ["R", 1, "P", 0], ["R", 1, "P", 1], ["R", 1, "P", 2], ["R", 1, "P", 3], ["R", 1, "P", 4],
-#   ["R", 2, "P", 0], ["R", 2, "P", 1], ["R", 2, "P", 2], ["R", 2, "P", 3], ["R", 2, "P", 4],
-#   ["R", 3, "P", 0], ["R", 3, "P", 1], ["R", 3, "P", 2], ["R", 3, "P", 3], ["R", 3, "P", 4],
-#   ["R", 4, "P", 0], ["R", 4, "P", 1], ["R", 4, "P", 2], ["R", 4, "P", 3], ["R", 4, "P", 4],
-#   ["C", 0, "D", 0], ["C", 0, "D", 1], ["C", 0, "D", 2], ["C", 0, "D", 3], ["C", 0, "D", 4],
-#   ["C", 1, "D", 0], ["C", 1, "D", 1], ["C", 1, "D", 2], ["C", 1, "D", 3], ["C", 1, "D", 4],
-#   ["C", 2, "D", 0], ["C", 2, "D", 1], ["C", 2, "D", 2], ["C", 2, "D", 3], ["C", 2, "D", 4],
-#   ["C", 3, "D", 0], ["C", 3, "D", 1], ["C", 3, "D", 2], ["C", 3, "D", 3], ["C", 3, "D", 4],
-#   ["C", 4, "D", 0], ["C", 4, "D", 1], ["C", 4, "D", 2], ["C", 4, "D", 3], ["C", 4, "D", 4],
-#   ["R", 0, "D", 0], ["R", 0, "D", 1], ["R", 0, "D", 2], ["R", 0, "D", 3], ["R", 0, "D", 4],
-#   ["R", 1, "D", 0], ["R", 1, "D", 1], ["R", 1, "D", 2], ["R", 1, "D", 3], ["R", 1, "D", 4],
-#   ["R", 2, "D", 0], ["R", 2, "D", 1], ["R", 2, "D", 2], ["R", 2, "D", 3], ["R", 2, "D", 4],
-#   ["R", 3, "D", 0], ["R", 3, "D", 1], ["R", 3, "D", 2], ["R", 3, "D", 3], ["R", 3, "D", 4],
-#   ["R", 4, "D", 0], ["R", 4, "D", 1], ["R", 4, "D", 2], ["R", 4, "D", 3], ["R", 4, "D", 4],
-# ]

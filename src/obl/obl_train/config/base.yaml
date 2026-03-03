@@ -44,6 +44,7 @@
 
 # WandB Params
 "WANDB_MODE": "online" # ["online", "offline", "disabled"]
+"WANDB_PROJECT": ""    # leave empty to use wandb default project
 "LOG_INTERVAL": 1000
 "XP_LOGGING": True
 "GREEDY_EVAL": True
@@ -53,7 +54,7 @@
 # Saving and Loading Weights
 "SEED": 10
 "TRAIN_POLICY": True
-"CONV_PI_INJECTION": ["None"] # ["None", "IF", "FI", "IFFI"]
+"CONV_PI_INJECTION": false  # false → ["None"] * len(CONVENTIONS); or set explicitly e.g. ["None", "IF"]
 "TRAIN_BELIEF_MODEL": False
 "ACTOR_CRITIC_FOLDER": False
 "BELIEF_MODEL_FOLDER": False
