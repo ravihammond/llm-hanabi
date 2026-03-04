@@ -81,7 +81,13 @@ def compose_config(experiment, overrides, config_dir):
             if v is False:
                 hydra_overrides.append(f"++{k}=false")
             elif isinstance(v, list):
-                inner = ",".join(str(x) for x in v)
+                def _ser(item):
+                    if isinstance(item, str):
+                        return f"'{item}'"
+                    elif isinstance(item, list):
+                        return "[" + ",".join(_ser(i) for i in item) + "]"
+                    return str(item)
+                inner = ",".join(_ser(item) for item in v)
                 hydra_overrides.append(f"++{k}=[{inner}]")
             elif isinstance(v, str):
                 hydra_overrides.append(f"++{k}='{v}'")
@@ -108,6 +114,12 @@ def build_steps(cfg, config_dir):
         full_overrides = dict(overrides)
         full_overrides["SAVE_PATH"] = save_path
         frozen_cfg = compose_config(experiment, full_overrides, config_dir)
+        # Force-apply scalar overrides as a safety net: Hydra occasionally fails to
+        # override keys that have defaults in the experiment YAML (e.g. ACTOR_CRITIC_FOLDER
+        # in beliefCA.yaml). Patching the dict directly guarantees correctness.
+        for k, v in full_overrides.items():
+            if not isinstance(v, (dict, list)):
+                frozen_cfg[k] = v
         return {"name": name, "save_path": save_path, "frozen_cfg": frozen_cfg}
 
     # R_MIX grid search: one independent step per R_MIX, no OBL loop
@@ -119,7 +131,7 @@ def build_steps(cfg, config_dir):
             step_overrides.update(cfg["bm"].get("level_overrides", {}).get(0, {}))
             step_overrides["R_MIX"] = r_mix
             step_overrides["ACTOR_CRITIC_FOLDER"] = False
-            save_path = os.path.join(cfg["models_root"], f"{cfg['bm']['label']}_L0_{label}", cfg["bm"]["subdir"])
+            save_path = os.path.join(cfg["models_root"], f"{cfg['bm']['label']}_L0_{label}", cfg["bm"].get("subdir", cfg.get("subdir")))
             steps.append(_make_step(
                 name=f"{cfg['bm']['label']}_L0_{label}",
                 experiment=cfg["bm"]["experiment"],
@@ -128,10 +140,10 @@ def build_steps(cfg, config_dir):
             ))
         return steps
 
-    # BM_L0: fresh, no ACTOR_CRITIC_FOLDER
+    # BM_L0: no ACTOR_CRITIC_FOLDER unless level_overrides[0] specifies one (e.g. a BC model)
     bm0_overrides = dict(cfg["bm"].get("overrides", {}))
     bm0_overrides.update(cfg["bm"].get("level_overrides", {}).get(0, {}))
-    bm0_overrides["ACTOR_CRITIC_FOLDER"] = False
+    bm0_overrides.setdefault("ACTOR_CRITIC_FOLDER", False)
     steps.append(_make_step(
         name=f"{cfg['bm']['label']}_L0",
         experiment=cfg["bm"]["experiment"],

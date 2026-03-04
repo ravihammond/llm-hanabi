@@ -154,9 +154,13 @@ def make_train(config, run_name, wandb_run_name):
     # If we are training only the belief model, override a bunch of config flags.
     if config["TRAIN_BELIEF_MODEL"]:
         assert config["TRAIN_POLICY"] is False
-        config["OBL"] = True
+        # When no AC folder is given, use standard OBL (public RNN).
+        # When loading an external AC (e.g. BC model), respect the config's OBL
+        # setting so the architecture matches the loaded checkpoint.
+        if config["ACTOR_CRITIC_FOLDER"] is False:
+            config["OBL"] = True
         config["ACTING_PLAYER_ONLY"] = False
-        config["BELIEF_MODEL_FOLDER"] = False 
+        config["BELIEF_MODEL_FOLDER"] = False
         config["NUM_STEPS"] = config["BM_NUM_STEPS"]
         config["TOTAL_TIMESTEPS"] = config["BM_TOTAL_TIMESTEPS"]
 
@@ -182,7 +186,7 @@ def make_train(config, run_name, wandb_run_name):
     # NUM_ACTORS is number of per-player environments (one per player per env).
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
     # NUM_UPDATES is total PPO-like update steps.
-    config["NUM_UPDATES"] = int(config["TOTAL_TIMESTEPS"]) // config["NUM_STEPS"] // config["NUM_ENVS"]
+    config["NUM_UPDATES"] = int(float(config["TOTAL_TIMESTEPS"])) // config["NUM_STEPS"] // config["NUM_ENVS"]
     # Per-update minibatch size.
     config["MINIBATCH_SIZE"] = config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
     # Split updates into outer loops for logging / XP evaluation.
@@ -211,7 +215,15 @@ def make_train(config, run_name, wandb_run_name):
         actor_critic_params_stacked = jnp.zeros(config["NUM_GPUS"])
     else:
         actor_critic_filenames = sorted([f for f in os.listdir(config["ACTOR_CRITIC_FOLDER"]) if f.endswith(".safetensors")])
-        actor_critic_params_list = [unflatten_dict(load_file(os.path.join(config["ACTOR_CRITIC_FOLDER"], f)), sep=",") for f in actor_critic_filenames]
+        def _load_ac_params(path):
+            raw = unflatten_dict(load_file(path), sep=",")
+            # bc.py saves train_state.params directly (inner dict, no "params" wrapper).
+            # train.py saves params from ac_network.init() which has the wrapper.
+            # Flax apply() needs the {"params": ...} wrapper, so add it if missing.
+            if "params" not in raw:
+                return {"params": raw}
+            return raw
+        actor_critic_params_list = [_load_ac_params(os.path.join(config["ACTOR_CRITIC_FOLDER"], f)) for f in actor_critic_filenames]
         actor_critic_params_stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *actor_critic_params_list[:config["NUM_GPUS"]])
         print("Loaded ActorCritic Weights from: ")
         for f in actor_critic_filenames:
@@ -1407,7 +1419,7 @@ def _get_run_name_and_tags(config):
         pi_injection = config["CONV_PI_INJECTION"]
         if isinstance(pi_injection, str):
             pi_injection = [pi_injection]
-        active = {m for m in pi_injection if m and str(m).strip().upper() != "None"}
+        active = {m for m in pi_injection if m and str(m).strip().upper() != "NONE"}
         if active:
             if len(active) == 1:
                 (mask_type,) = active

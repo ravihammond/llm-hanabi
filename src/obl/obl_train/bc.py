@@ -190,6 +190,7 @@ def train(config):
     dummy_obs, _, _, _ = transform_trajectory_batch(dummy_traj, dummy_batch.game_len_masks)
     # dummy_obs: (B*P, T, obs_dim) — use shape to get obs_dim and B
     B_total, T, obs_dim = dummy_obs.shape
+    print(f"BC obs_dim: {obs_dim}, PUBLIC_RNN: {config.get('PUBLIC_RNN')}")
     config["ACTION_DIM"] = 21  # Hanabi always has 21 actions
 
     num_batches_per_epoch = len(train_dataset) // config["BATCH_SIZE"]
@@ -273,9 +274,8 @@ def train(config):
             rng, _rng = jax.random.split(rng)
             sp_metrics = eval_self_play(_rng, train_state, config)
             log["self_play"] = sp_metrics
-            print(f"Self-play @ epoch {epoch+1}: {sp_metrics}")
 
-        pprint.pprint(log)
+        print(f"Epoch {epoch+1}: val_acc={val_metrics['accuracy']:.4f} best={best_val_acc:.4f}")
         if config["WANDB_MODE"] != "disabled":
             wandb.log(log)
 
@@ -284,6 +284,9 @@ def train(config):
                 train_state.params,
                 os.path.join(save_dir, f"epoch_{epoch}.safetensors"),
             )
+
+    if save_dir is not None:
+        print(f"Checkpoints saved at: {save_dir}")
 
 
 # ---------------------------------------------------------------------------
