@@ -1,17 +1,24 @@
 num_levels: 0
 models_root: pipeline_models
-run_name: ippo_maxent_play
+run_name: ippo_maxent_gtp
 resume: false
 
 start_level: 0
 start_type: bm
-conventions: ["play"]
+conventions: [
+  # "play", 
+  # "critical_save", 
+  "gtp", 
+  # "chop", 
+  # "2save", 
+  # "5save"
+  ]
 verifier_type: "h-group"
+subdir: GTP
 
 bm:
   experiment: ippo_maxent
   label: IPPO_MAXENT
-  subdir: Play_Chop
   overrides:
     WANDB_PROJECT: hanabi-pipeline
     RNN: GRU
@@ -22,10 +29,16 @@ bm:
     # - [[0.0, 0.05, 0.0], [0.0, 0.05, 0.0]]
     # - [[0.0, 0.1, 0.0], [0.0, 0.1, 0.0]]
     # - [[0.0, 0.2, 0.0], [0.0, 0.2, 0.0]]
-    - [[0.0, 0.025, 0.0]]
+    - [
+        # [0.0, 0.1, 0.0],  # play
+        # [0.0, 0.2, 0.0],  # critical_save
+        [0.0, 0.2, 0.0],  # gtp
+        # [0.0, 0.1, 0.0],  # chop
+        # [0.0, 0.1, 0.0],  # 2save
+        # [0.0, 0.1, 0.0],  # 5save
+      ]
 
 # unused when num_levels: 0, required by pipeline internals
 obl:
   experiment: ippo_maxent
   label: IPPO_MAXENT_OBL
-  subdir: Play

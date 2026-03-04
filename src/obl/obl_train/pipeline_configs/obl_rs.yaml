@@ -10,11 +10,11 @@ start_level: 0
 start_type: bm   # "bm" at level 0 = BM_L0 (the beginning)
 conventions: ["play"]
 verifier_type: "h-group"
+subdir: Play
 
 bm:
   experiment: belief
   label: BM
-  subdir: Play
   overrides:
     BM_TOTAL_TIMESTEPS: 2e8
     RNN: GRU
@@ -24,7 +24,6 @@ bm:
 obl:
   experiment: obl
   label: OBL
-  subdir: Play
   total_timesteps: 5e9
   level_overrides:
     1:

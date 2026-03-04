@@ -1,0 +1,60 @@
+num_levels: 4
+models_root: pipeline_models
+run_name: conv_obl_bc_gru_bc
+resume: true
+
+# Start from an arbitrary point in the pipeline.
+# Sequence: BM_L0 -> OBL_L1 -> BM_L1 -> OBL_L2 -> BM_L2 -> ...
+# start_type: "bm" or "obl"
+start_level: 0
+start_type: bm   # "bm" at level 0 = BM_L0 (the beginning)
+conventions: ["play", "chop", "gtp", "2save", "5save", "critical_save"]
+verifier_type: "h-group"
+subdir: BC
+
+bm:
+  experiment: beliefCA
+  label: CONV_BM
+  level_overrides:
+    0:
+      ACTOR_CRITIC_FOLDER: "/home/shashank/src/obl/obl_train/outputs/bc_models/2026-03-04_14-32-39_seed10"
+      # Match bc.yaml architecture so BC weights load correctly
+      OBL: false
+      RNN: LSTM
+      NUM_RNN_LAYERS: 1
+      LAYER_WIDTH: 512
+      NUM_FF_LAYERS: 0
+  overrides:
+    CONV_PI_INJECTION: [
+      "None", # play
+      "None", # chop
+      "None", # gtp
+      "None", # 2save
+      "None", # 5save
+      "None", # critical_save
+    ]
+    BM_TOTAL_TIMESTEPS: 1e9
+    RNN: GRU
+    NUM_RNN_LAYERS: 1
+    WANDB_PROJECT: hanabi-pipeline
+
+obl:
+  experiment: oblpiconv
+  label: CONV_OBL
+  total_timesteps: 5e9
+  level_overrides:
+    1:
+      TOTAL_TIMESTEPS: 1e10
+  overrides:
+    R_MIX: [
+      [0.0, 0.0, 0.0], # play
+      [0.0, 0.0, 0.0], # chop
+      [0.0, 0.0, 0.0], # gtp
+      [0.0, 0.0, 0.0], # 2save
+      [0.0, 0.0, 0.0], # 5save
+      [0.0, 0.0, 0.0], # critical_save
+    ]
+    CONV_PI_INJECTION: false
+    RNN: GRU
+    NUM_RNN_LAYERS: 1
+    WANDB_PROJECT: hanabi-pipeline

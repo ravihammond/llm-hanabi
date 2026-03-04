@@ -10,8 +10,8 @@
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch \
-	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv \
-	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs \
+	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp \
+	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
 ,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
 # Everything after the first extra goal is passed to train/eval.
@@ -61,7 +61,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs
+.PHONY: lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -112,6 +112,7 @@ CONV_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/conv.yaml
 IPPO_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/ippo
 OBL_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl
 OBL_CONV_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl_conv
+BOT_SP_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/bot_sp
 
 PROXY_EVAL_ARGS_OBL := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(OBL_DIR) #--pol2_cfg $(OBL_DIR)
 PROXY_EVAL_ARGS_IPPO := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR) --pol1_cfg $(IPPO_DIR) #--pol2_cfg $(IPPO_DIR)
@@ -140,6 +141,16 @@ proxy-eval-obl-conv:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE1_DIR) > $(OBL_CONV_LOG_DIR)/vae1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE2_DIR) > $(OBL_CONV_LOG_DIR)/vae2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE3_DIR) > $(OBL_CONV_LOG_DIR)/vae3.log 2>&1"
+
+
+PROXY_EVAL_ARGS_BOT_SP := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR)
+
+proxy-eval-bot-sp:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC1_DIR) --pol2_cfg $(BC1_DIR) > $(BOT_SP_LOG_DIR)/bc1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC2_DIR) --pol2_cfg $(BC2_DIR) > $(BOT_SP_LOG_DIR)/bc2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE1_DIR) --pol2_cfg $(VAE1_DIR) > $(BOT_SP_LOG_DIR)/vae1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(VAE2_DIR) > $(BOT_SP_LOG_DIR)/vae2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/vae3.log 2>&1"
 
 
 workflow-test:
@@ -182,6 +193,11 @@ pipeline-ippo-maxent:
 
 pipeline-obl-rs:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/obl_rs.yaml \
+		$(if $(gpu),--gpu $(gpu),) \
+		$(if $(dry),--dry-run,)
+
+pipeline-conv-obl-bc:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/conv_obl_bc.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
 		$(if $(dry),--dry-run,)
 
