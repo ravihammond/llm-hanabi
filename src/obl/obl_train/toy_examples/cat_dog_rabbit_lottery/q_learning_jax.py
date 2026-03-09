@@ -176,7 +176,7 @@ if __name__ == "__main__":
     os.makedirs(results_dir, exist_ok=True)
 
     configs = [
-        dict(p_lottery=0.25, r_lottery=100.0,  p_ticket=0.2,
+        dict(p_lottery=1.0, r_lottery=100.0,  p_ticket=0.01,
              bail_p1=1.0, bail_p2=1.0, bias=0.01, reveal_reward=-8.0),
         # dict(p_lottery=0.5, r_lottery=15.0, p_ticket=0.5,
         #      bail_p1=1.0, bail_p2=0.5, bias=0.01, reveal_reward=-5.0),

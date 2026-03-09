@@ -10,7 +10,7 @@
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch \
-	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp \
+	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp proxy-eval-pipeline \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
 ,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
@@ -61,7 +61,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp
+.PHONY: lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp proxy-eval-pipeline
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -109,6 +109,9 @@ VAE2_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae2.yaml
 VAE3_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae3.yaml
 CONV_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/conv.yaml
 
+GRU_RESULTS_DIR = p
+PIPELINE_EVAL_DIR = /home/$(USER)/src/obl/obl_train/pipeline_models
+
 IPPO_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/ippo
 OBL_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl
 OBL_CONV_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl_conv
@@ -152,6 +155,16 @@ proxy-eval-bot-sp:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(VAE2_DIR) > $(BOT_SP_LOG_DIR)/vae2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/vae3.log 2>&1"
 
+
+# Pipeline proxy eval — configure via proxy_eval/pipeline_eval_config.yaml
+# Usage:
+#   make proxy-eval-pipeline
+#   make proxy-eval-pipeline gpu=0
+proxy-eval-pipeline:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c \
+		"mkdir -p $(GRU_RESULTS_DIR) && python -u run_pipeline_eval.py \
+		$(if $(gpu),--gpu $(gpu),) \
+		> $(GRU_RESULTS_DIR)/pipeline_eval.log 2>&1"
 
 workflow-test:
 	# without -it flag

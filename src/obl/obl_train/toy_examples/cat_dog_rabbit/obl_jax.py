@@ -6,35 +6,44 @@ import functools
 
 from q_learning_jax import (play_game, train_loop, eval_xp_matrix,
                              Q1_SHAPE, Q2_SHAPE, NUM_ANIMALS)
+from q_learning_jax_exact import compute_exact_belief
 from q_learning import plot_q_values, plot_xp_matrix  # reuse numpy plotting
 
 
 def get_belief(key, q1, q2, T, bail_p1, bail_p2, bias,
                reveal_reward, signal_penalty,
-               n_rollout=10000, conv_aware_dog_signal_2=False):
+               n_rollout=10000, conv_aware_dog_signal_2=False, exact=False):
     """
     Estimate belief[o2, state] via n_rollout greedy rollouts.
     Returns [7, 3] float (Laplace-smoothed counts, normalised per o2 row).
     """
     keys = jax.random.split(key, n_rollout)
 
-    def one_rollout(k):
-        _, _, _, o2, state = play_game(
-            k, q1, q2, T=T, epsilon=0.0, step_size=0.0,
-            bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
-            train1=False, train2=False,
-            belief=None, r_mix=0.0, use_conv=False,
-            reveal_reward=reveal_reward, signal_penalty=signal_penalty)
-        return o2, state
+    if not exact:
 
-    o2s, states = jax.vmap(one_rollout)(keys)   # each [n_rollout]
+        # T=100.0   # deterministic for belief estimation (matches numpy obl.py)
+        def one_rollout(k):
+            _, _, _, o2, state = play_game(
+                k, q1, q2, T=T, epsilon=0.0, step_size=0.0,
+                bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
+                train1=False, train2=False,
+                belief=None, r_mix=0.0, use_conv=False,
+                reveal_reward=reveal_reward, signal_penalty=signal_penalty)
+            return o2, state
 
-    # Scatter-count via one-hot einsum: belief[o2, state]
-    o2_oh    = jax.nn.one_hot(o2s,    7, dtype=jnp.float32)   # [n_rollout, 7]
-    state_oh = jax.nn.one_hot(states, NUM_ANIMALS, dtype=jnp.float32)  # [n_rollout, 3]
-    counts   = jnp.einsum('ni,nj->ij', o2_oh, state_oh)       # [7, 3]
-    counts   = counts + 1.0   # Laplace smoothing (matches numpy version)
-    belief   = counts / counts.sum(axis=1, keepdims=True)
+        o2s, states = jax.vmap(one_rollout)(keys)   # each [n_rollout]
+
+        # Scatter-count via one-hot einsum: belief[o2, state]
+        o2_oh    = jax.nn.one_hot(o2s,    7, dtype=jnp.float32)   # [n_rollout, 7]
+        state_oh = jax.nn.one_hot(states, NUM_ANIMALS, dtype=jnp.float32)  # [n_rollout, 3]
+        counts   = jnp.einsum('ni,nj->ij', o2_oh, state_oh)       # [7, 3]
+        counts   = counts + 1.0   # Laplace smoothing (matches numpy version)
+        belief   = counts / counts.sum(axis=1, keepdims=True)
+
+    else:
+        belief = compute_exact_belief(q1, T, bias=bias)
+
+
 
     # conv_aware override: sig1 obs (index 4) → always dog
     belief = jnp.where(
@@ -95,6 +104,7 @@ if __name__ == "__main__":
     n_seeds   = 10
     n_trials  = 100
     T         = 0.5
+    # T         = 10.0
     epsilon   = 1.0
     step_size = 0.01
     n_episode = 100000
@@ -102,8 +112,8 @@ if __name__ == "__main__":
     bias      = 0.0
     conv_aware_dog_signal_2 = False   # belief manipulation
     use_conv  = True                  # reward shaping
-    r_mix_values = np.arange(2.5, 20.5, 5.0)
-    # r_mix_values = [0.0]
+    # r_mix_values = np.arange(0.0, 10.5, 1.0)
+    r_mix_values = [5.0]
 
     game_configs = [
         # (bail_p1, bail_p2, reveal_reward, signal_penalty)

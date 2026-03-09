@@ -614,21 +614,12 @@ class RLConvPolicy:
         self._private_size = int((env.num_agents - 1) * env.hand_size * env.num_colors * env.num_ranks)
 
         dense0_in = self._find_dense_kernel_in_dim(self.params, dense_name="Dense_0")
-        dense6_in = self._find_dense_kernel_in_dim(self.params, dense_name="Dense_6")
 
         # Decide expected full obs dim from checkpoint (fall back to heuristic if missing).
         expected_full_obs_dim = dense0_in or self._infer_obs_input_dim_from_params(self.params, self._layer_width)
 
-        # Decide whether checkpoint uses PUBLIC_RNN based on Dense_6 vs Dense_0.
-        # If Dense_6 input dim is smaller than Dense_0 input dim by OBS_PRIVATE_SIZE,
-        # it indicates PUBLIC_RNN slicing was enabled during training.
-        if dense0_in is not None and dense6_in is not None:
-            ckpt_public_rnn = bool(dense6_in < dense0_in)
-            # Override config to match checkpoint (this is the most common source of 533 vs 658).
-            config["PUBLIC_RNN"] = ckpt_public_rnn
-            # In `train.py` / `eval.py`, FF streams are enabled iff PUBLIC_RNN is enabled.
-            config["ACTOR_FF_STREAM"] = bool(config["PUBLIC_RNN"])
-            config["CRITIC_FF_STREAM"] = bool(config["PUBLIC_RNN"])
+        # PUBLIC_RNN is read directly from the config (already correctly set by the caller,
+        # e.g. make_model_cfg applies the same OBL→PUBLIC_RNN transform as train.py).
 
         # Determine whether we need to adapt other-hands features to match expected_full_obs_dim.
         self._expected_full_obs_dim = expected_full_obs_dim
