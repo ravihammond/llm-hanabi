@@ -33,7 +33,7 @@ bm:
       "None", # 5save
       "None", # critical_save
     ]
-    BM_TOTAL_TIMESTEPS: 1e9
+    BM_TOTAL_TIMESTEPS: 2e8
     RNN: GRU
     NUM_RNN_LAYERS: 1
     WANDB_PROJECT: hanabi-pipeline

@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""
+Run proxy eval (all bots) for every OBL/IPPO model in a pipeline run directory.
+
+Skips BM (belief-model) directories. For each OBL/IPPO checkpoint directory,
+runs sample_crossplay.py against every bot config and writes results under:
+
+    <results_root>/<pipeline_folder_name>/<MODEL_NAME>/<bot_name>.txt
+    <results_root>/<pipeline_folder_name>/<MODEL_NAME>/summary.json
+
+Usage (from proxy_eval/):
+    python run_pipeline_eval.py /path/to/pipeline_models/my_run \
+        [--results-root results/gru] [--num-rollouts 4096] [--gpu 0] [--dry-run]
+"""
+
+import os
+import re
+import sys
+import json
+import argparse
+import subprocess
+import tempfile
+import yaml
+import matplotlib.pyplot as plt
+import numpy as np
+from pathlib import Path
+
+PROXY_EVAL_DIR = Path(__file__).parent.resolve()
+
+BOT_CONFIGS = {
+    "bc1":  "eval_configs/bc1.yaml",
+    "bc2":  "eval_configs/bc2.yaml",
+    "vae1": "eval_configs/vae1.yaml",
+    "vae2": "eval_configs/vae2.yaml",
+    "vae3": "eval_configs/vae3.yaml",
+}
+
+
+def find_policy_dirs(pipeline_dir):
+    """
+    Walk pipeline_dir and return [(model_name, checkpoint_dir)] for
+    OBL and IPPO policy models (BM belief-model dirs are excluded).
+
+    Expected structure:
+        pipeline_dir / LABEL_LN / subdir / *.safetensors + pipeline_config.yaml
+    """
+    found = []
+    pipeline_dir = Path(pipeline_dir).resolve()
+
+    for dirpath in sorted(pipeline_dir.rglob("*")):
+        if not dirpath.is_dir():
+            continue
+        if not list(dirpath.glob("*.safetensors")):
+            continue
+        if not (dirpath / "pipeline_config.yaml").exists():
+            continue
+
+        rel = dirpath.relative_to(pipeline_dir)
+        parts = rel.parts
+        if not parts:
+            continue
+
+        label = parts[0]  # e.g. CONV_OBL_L1, CONV_BM_L0, IPPO_MAXENT_L0
+
+        # Skip belief-model directories
+        if "BM" in label:
+            continue
+        # Only OBL or IPPO policy directories
+        if not ("OBL" in label or "IPPO" in label):
+            continue
+
+        # Use relative path as unique model name (e.g. CONV_OBL_L1_BC)
+        model_name = "_".join(parts)
+        found.append((model_name, dirpath))
+
+    return found
+
+
+def make_model_cfg(checkpoint_dir, tmp_path):
+    """
+    Write a temp eval config:
+    - Architecture and weights from the frozen pipeline_config.yaml
+    - Convention settings (VERIFIER_TYPE, CONVENTIONS) from eval_configs/conv.yaml
+    - ACTOR_CRITIC_FOLDER overridden to the current model directory
+    """
+    with open(checkpoint_dir / "pipeline_config.yaml") as f:
+        cfg = yaml.safe_load(f)
+
+    # Override convention params from conv.yaml
+    with open(PROXY_EVAL_DIR / "eval_configs/conv.yaml") as f:
+        conv_cfg = yaml.safe_load(f)
+    cfg.update(conv_cfg)
+
+    cfg["ACTOR_CRITIC_FOLDER"] = str(checkpoint_dir)
+    cfg["EVAL_POLICY"] = True
+    cfg["EVAL_BELIEF_MODEL"] = False
+    # Mirror train.py runtime logic: OBL=True always implies PUBLIC_RNN=True + FF streams.
+    # The frozen pipeline_config.yaml may have OBL=True but PUBLIC_RNN=False (because
+    # pipeline_train.py freezes configs before train.py applies this transform at runtime).
+    if cfg.get("OBL"):
+        cfg["PUBLIC_RNN"] = True
+        cfg["ACTOR_FF_STREAM"] = True
+        cfg["CRITIC_FF_STREAM"] = True
+
+    with open(tmp_path, "w") as f:
+        yaml.dump(cfg, f)
+    return tmp_path
+
+
+def _run_crossplay(pol1_cfg, pol2_cfg, num_rollouts, gpu, dry_run):
+    """Run sample_crossplay.py; return captured output string."""
+    conv_cfg = str(PROXY_EVAL_DIR / "eval_configs/conv.yaml")
+    cmd = [
+        sys.executable, str(PROXY_EVAL_DIR / "sample_crossplay.py"),
+        "--num_players",  "2",
+        "--num_rollouts", str(num_rollouts),
+        "--seed",         "0",
+        "--use_jit",      "1",
+        "--eval_mode",    "greedy",
+        "--convention_metrics",
+        "--convention_cfg", conv_cfg,
+        "--pol1_cfg",     pol1_cfg,
+        "--pol2_cfg",     pol2_cfg,
+    ]
+    env = dict(os.environ)
+    if gpu is not None:
+        env["CUDA_VISIBLE_DEVICES"] = gpu
+
+    if dry_run:
+        print(f"    [dry-run] {' '.join(cmd)}")
+        return "DRY_RUN"
+
+    result = subprocess.run(
+        cmd, capture_output=True, text=True, env=env, cwd=PROXY_EVAL_DIR
+    )
+    return result.stdout + (("\n--- stderr ---\n" + result.stderr) if result.stderr.strip() else "")
+
+
+def run_eval(model_cfg, bot_cfg_rel, num_rollouts, gpu, dry_run):
+    return _run_crossplay(model_cfg, str(PROXY_EVAL_DIR / bot_cfg_rel), num_rollouts, gpu, dry_run)
+
+
+def run_sp_eval(model_cfg, num_rollouts, gpu, dry_run):
+    return _run_crossplay(model_cfg, model_cfg, num_rollouts, gpu, dry_run)
+
+
+def parse_score(output):
+    m = re.search(r"Cross-play result[^:]*:\s*([\d.]+)", output)
+    return float(m.group(1)) if m else None
+
+
+def plot_results(results_dir, policy_dirs):
+    """Plot cross-play and self-play scores across pipeline levels."""
+    model_names = [name for name, _ in policy_dirs]
+    summaries = []
+    for name, _ in policy_dirs:
+        summary_path = results_dir / name / "summary.json"
+        if summary_path.exists():
+            with open(summary_path) as f:
+                summaries.append(json.load(f))
+        else:
+            summaries.append({})
+
+    all_keys = ["sp"] + list(BOT_CONFIGS.keys())
+    x = np.arange(len(model_names))
+
+    fig, ax = plt.subplots(figsize=(max(8, len(model_names) * 1.5), 5))
+    for key in all_keys:
+        scores = [s.get(key) for s in summaries]
+        valid = [(i, v) for i, v in enumerate(scores) if v is not None]
+        if not valid:
+            continue
+        xi, yi = zip(*valid)
+        linestyle = "-" if key == "sp" else "--"
+        marker = "o" if key == "sp" else "s"
+        ax.plot(list(xi), list(yi), marker=marker, linestyle=linestyle, label=key)
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(model_names, rotation=15, ha="right")
+    ax.set_ylabel("Score")
+    ax.set_title(f"Pipeline eval: {results_dir.name}")
+    ax.legend(loc="lower right")
+    ax.grid(True, alpha=0.3)
+    ax.set_ylim(0, 25)
+
+    plot_path = results_dir / "scores.png"
+    fig.tight_layout()
+    fig.savefig(plot_path, dpi=150)
+    plt.close(fig)
+    print(f"  Plot saved to: {plot_path}")
+
+
+
+DEFAULT_CFG = PROXY_EVAL_DIR / "eval_configs/pipeline_eval_config.yaml"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", default=str(DEFAULT_CFG),
+                        help=f"Path to pipeline eval config YAML (default: {DEFAULT_CFG})")
+    # CLI overrides (all optional — take precedence over config file)
+    parser.add_argument("--pipeline-dir", default=None)
+    parser.add_argument("--results-root", default=None)
+    parser.add_argument("--num-rollouts", type=int, default=None)
+    parser.add_argument("--gpu", default=None)
+    parser.add_argument("--dry-run", action="store_true", default=None)
+    parser.add_argument("--resume", action="store_true", default=None)
+    args = parser.parse_args()
+
+    with open(args.config) as f:
+        cfg = yaml.safe_load(f)
+
+    # CLI args override config file values
+    pipeline_dir  = Path(args.pipeline_dir  or cfg["pipeline_dir"]).resolve()
+    results_root  = args.results_root        or cfg.get("results_root", "results/gru")
+    num_rollouts  = args.num_rollouts        or cfg.get("num_rollouts", 4096)
+    gpu           = args.gpu                 or cfg.get("gpu") or None
+    dry_run       = args.dry_run             or cfg.get("dry_run", False)
+    resume        = args.resume              or cfg.get("resume", False)
+
+    pipeline_name = pipeline_dir.name
+    results_dir   = Path(results_root) / pipeline_name
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"Pipeline:     {pipeline_dir}")
+    print(f"Results root: {results_dir}")
+
+    policy_dirs = find_policy_dirs(pipeline_dir)
+    if not policy_dirs:
+        print("No OBL/IPPO models found. Check the pipeline directory.")
+        sys.exit(1)
+
+    print(f"\nFound {len(policy_dirs)} model(s):")
+    for name, path in policy_dirs:
+        print(f"  {name:40s}  {path}")
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        for model_name, checkpoint_dir in policy_dirs:
+            print(f"\n{'='*60}")
+            print(f"Model: {model_name}")
+
+            model_results = results_dir / model_name
+            model_results.mkdir(parents=True, exist_ok=True)
+
+            model_cfg = make_model_cfg(checkpoint_dir, os.path.join(tmp_dir, "model_cfg.yaml"))
+            summary = {}
+
+            # Self-play
+            sp_file = model_results / "sp.txt"
+            if resume and sp_file.exists():
+                sp_output = sp_file.read_text()
+                sp_score = parse_score(sp_output)
+                print(f"  vs self ... SKIP (score = {sp_score:.3f})" if sp_score is not None else "  vs self ... SKIP")
+            else:
+                print(f"  vs self ...", end=" ", flush=True)
+                sp_output = run_sp_eval(model_cfg, num_rollouts, gpu, dry_run)
+                sp_file.write_text(sp_output)
+                sp_score = parse_score(sp_output)
+                print(f"score = {sp_score:.3f}" if sp_score is not None else "done")
+            summary["sp"] = sp_score
+
+            for bot_name, bot_cfg in BOT_CONFIGS.items():
+                out_file = model_results / f"{bot_name}.txt"
+                if resume and out_file.exists():
+                    output = out_file.read_text()
+                    score = parse_score(output)
+                    print(f"  vs {bot_name} ... SKIP (score = {score:.3f})" if score is not None else f"  vs {bot_name} ... SKIP")
+                else:
+                    print(f"  vs {bot_name} ...", end=" ", flush=True)
+                    output = run_eval(model_cfg, bot_cfg, num_rollouts, gpu, dry_run)
+                    out_file.write_text(output)
+                    score = parse_score(output)
+                    print(f"score = {score:.3f}" if score is not None else "done")
+                summary[bot_name] = score
+
+            with open(model_results / "summary.json", "w") as f:
+                json.dump(summary, f, indent=2)
+            print(f"  Summary: {summary}")
+
+    plot_results(results_dir, policy_dirs)
+    print(f"\nDone. Results at: {results_dir}")
+
+
+if __name__ == "__main__":
+    main()

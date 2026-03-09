@@ -5,74 +5,54 @@ import os
 import functools
 
 from q_learning_jax import (play_game, train_loop, eval_xp_matrix,
-                             Q1_SHAPE, Q2_SHAPE, NUM_ANIMALS, NUM_P1_OBS,
-                             O2_DUMMY)
+                             Q1_SHAPE, Q2_SHAPE, NUM_ANIMALS, O2_DUMMY)
 from q_learning import plot_q_values, plot_policy, plot_xp_matrix  # reuse numpy plotting
-
-# ── Convention Q-tables ───────────────────────────────────────────────────────
-# Dog-Signal-1: Cat→Sig0, Dog→Sig1 (lottery trigger), Rabbit→Sig2
-_BIG = 20.0
-# Q1: [6, 5]  rows = (cat_no, dog_no, rab_no, cat_yes, dog_yes, rab_yes)
-#             cols = (Sig0, Sig1, Sig2, Show, Bail)
-Q1_DOG_SIG1 = jnp.array([
-    [_BIG, 0,    0,    0, 0],  # Cat(no)     → Sig0
-    [0,    _BIG, 0,    0, 0],  # Dog(no)     → Sig1
-    [0,    0,    _BIG, 0, 0],  # Rabbit(no)  → Sig2
-    [_BIG, 0,    0,    0, 0],  # Cat(yes)    → Sig0
-    [0,    _BIG, 0,    0, 0],  # Dog(yes)    → Sig1 (fires lottery!)
-    [0,    0,    _BIG, 0, 0],  # Rabbit(yes) → Sig2
-])
-# Q2: [7, 4]  rows = (Cat(show), Dog(show), Rab(show), Sig0, Sig1, Sig2, Dummy)
-#             cols = (GuessCat, GuessDog, GuessRabbit, Bail)
-Q2_DOG_SIG1 = jnp.array([
-    [_BIG, 0,    0,    0   ],  # Cat(show)    → GuessCat
-    [0,    _BIG, 0,    0   ],  # Dog(show)    → GuessDog
-    [0,    0,    _BIG, 0   ],  # Rabbit(show) → GuessRabbit
-    [_BIG, 0,    0,    0   ],  # Sig0         → GuessCat
-    [0,    _BIG, 0,    0   ],  # Sig1         → GuessDog
-    [0,    0,    _BIG, 0   ],  # Sig2         → GuessRabbit
-    [0,    0,    0,    _BIG],  # Dummy        → Bail
-])
 
 
 def get_belief(key, q1, q2, T, bail_p1, bail_p2, bias,
                p_lottery, r_lottery, p_ticket, reveal_reward,
-               n_rollout=10000):
+               n_rollout=10000, conv_aware_dog_signal_2=False):
     """
     Estimate belief[o2, hidden] via n_rollout greedy rollouts.
 
-    hidden = has_lottery * NUM_ANIMALS + state  (values 0..5).
-    Only episodes where P2 actually acts (o2 != O2_DUMMY) contribute;
-    bail episodes are excluded. Lottery-fire episodes are included since
-    P2 still observes the signal and guesses under the new mechanic.
+    P2 guesses the animal (Cat/Dog/Rabbit), not the lottery status.
+    Only episodes where P2 actually acts (o2 != O2_DUMMY) contribute.
 
-    Returns [7, 6] float (Laplace-smoothed counts, normalised per o2 row).
+    Returns [7, 3] float (Laplace-smoothed counts, normalised per o2 row).
     """
     keys = jax.random.split(key, n_rollout)
 
     def one_rollout(k):
-        _, _, _, o2, state, has_lottery = play_game(
+        _, _, _, o2, state, _ = play_game(
             k, q1, q2, T=T, epsilon=0.0, step_size=0.0,
             bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
             train1=0.0, train2=0.0, belief=None,
             p_lottery=p_lottery, r_lottery=r_lottery,
             p_ticket=p_ticket, reveal_reward=reveal_reward)
-        return o2, state, has_lottery
+        return o2, state
 
-    o2s, states, has_lotteries = jax.vmap(one_rollout)(keys)
+    o2s, states = jax.vmap(one_rollout)(keys)
     # o2s: [n_rollout], states: [n_rollout], has_lotteries: [n_rollout]
 
     # Mask: only count episodes where P2 acted
     p2_acted = (o2s != O2_DUMMY).astype(jnp.float32)   # [n_rollout]
 
-    hidden = has_lotteries * NUM_ANIMALS + states   # [n_rollout], values 0..5
-
-    # Scatter-count: belief[o2, hidden]
+    # Scatter-count: belief[o2, state] — P2 guesses the animal, not the lottery status
     o2_oh     = jax.nn.one_hot(o2s,    2 * NUM_ANIMALS + 1, dtype=jnp.float32)  # [n_rollout, 7]
-    hidden_oh = jax.nn.one_hot(hidden, NUM_P1_OBS,           dtype=jnp.float32)  # [n_rollout, 6]
-    counts    = jnp.einsum('ni,nj->ij', o2_oh * p2_acted[:, None], hidden_oh)   # [7, 6]
-    counts    = counts + 1.0   # Laplace smoothing (matches numpy version)
+    state_oh  = jax.nn.one_hot(states, NUM_ANIMALS,          dtype=jnp.float32)  # [n_rollout, 3]
+    counts    = jnp.einsum('ni,nj->ij', o2_oh * p2_acted[:, None], state_oh)    # [7, 3]
+    counts    = counts + 1.0   # Laplace smoothing
     belief    = counts / counts.sum(axis=1, keepdims=True)
+
+    # conv_aware override: Sig1 obs (index 4)
+    # no ticket → convention holds: all prob on dog
+    # has ticket → lottery could be held by any animal: uniform
+    sig1_belief = (1 - p_ticket) * jnp.array([0., 1., 0.]) \
+                + p_ticket       * jnp.array([1/3, 1/3, 1/3])
+    belief = jnp.where(
+        conv_aware_dog_signal_2,
+        belief.at[4].set(sig1_belief),
+        belief)
     return belief
 
 
@@ -80,7 +60,7 @@ def get_OBL_policy(key, n_levels, T=1.0, epsilon=1.0, step_size=0.01,
                    n_episode=100000, n_rollout=10000,
                    bail_p1=1.0, bail_p2=0.5, bias=0.0, reveal_reward=-5.0,
                    p_lottery=0.5, r_lottery=5.0, p_ticket=0.5,
-                   q1_init=None, q2_init=None):
+                   conv_aware_dog_signal_2=False):
     """
     Build OBL hierarchy of depth n_levels for cat_dog_rabbit_lottery.
 
@@ -96,8 +76,8 @@ def get_OBL_policy(key, n_levels, T=1.0, epsilon=1.0, step_size=0.01,
     q1_fresh = jnp.full(Q1_SHAPE, 10.0)
     q2_fresh = jnp.full(Q2_SHAPE, 10.0)
 
-    q1s = [q1_init if q1_init is not None else q1_fresh]
-    q2s = [q2_init if q2_init is not None else q2_fresh]
+    q1s = [q1_fresh]
+    q2s = [q2_fresh]
 
     game_kw = dict(bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
                    p_lottery=p_lottery, r_lottery=r_lottery,
@@ -107,7 +87,9 @@ def get_OBL_policy(key, n_levels, T=1.0, epsilon=1.0, step_size=0.01,
         key, k_b, k_t = jax.random.split(key, 3)
 
         belief = get_belief(k_b, q1s[level], q2s[level], T,
-                            n_rollout=n_rollout, **game_kw)
+                            n_rollout=n_rollout,
+                            conv_aware_dog_signal_2=conv_aware_dog_signal_2,
+                            **game_kw)
 
         q1_l, q2_l, _ = train_loop(
             k_t, q1_fresh, q2_fresh, n_episode, T, epsilon, step_size,
@@ -133,13 +115,13 @@ if __name__ == "__main__":
     n_episode = 100000
     n_rollout = 10000
     bias      = 0.0
+    conv_aware_dog_signal_2 = True
 
     configs = [
         # dict(p_lottery=0.01, r_lottery=100000.0, p_ticket=0.1,
         #      bail_p1=1.0, bail_p2=1.0, bias=0.01, reveal_reward=-8.0),
-        dict(p_lottery=1.0, r_lottery=10.0, p_ticket=0.0,
-             bail_p1=1.0, bail_p2=1.0, bias=0.01, reveal_reward=-8.0,
-             convention='dog_sig1'),
+        dict(p_lottery=1.0, r_lottery=100.0, p_ticket=0.30,
+             bail_p1=1.0, bail_p2=1.0, bias=0.01, reveal_reward=-8.0),
     ]
 
     for cfg in configs:
@@ -150,18 +132,13 @@ if __name__ == "__main__":
         bail_p2       = cfg['bail_p2']
         bias          = cfg['bias']
         reveal_reward = cfg['reveal_reward']
-        convention    = cfg.get('convention', None)
 
+        ca_str = "_ca" if conv_aware_dog_signal_2 else ""
         tag = (f"rev{reveal_reward}_abail{bail_p1}_bbail{bail_p2}"
-               f"_plot{p_lottery}_rlot{r_lottery}_ptick{p_ticket}")
-        if convention:
-            tag += f"_{convention}"
+               f"_plot{p_lottery}_rlot{r_lottery}_ptick{p_ticket}{ca_str}")
         results_dir = os.path.join("./results/obl_jax", tag)
         os.makedirs(results_dir, exist_ok=True)
         print(f"\n=== {tag} ===")
-
-        q1_init = Q1_DOG_SIG1 if convention == 'dog_sig1' else None
-        q2_init = Q2_DOG_SIG1 if convention == 'dog_sig1' else None
 
         rng, k = jax.random.split(rng)
         seed_keys = jax.random.split(k, n_seeds)
@@ -173,7 +150,7 @@ if __name__ == "__main__":
             bail_p1=bail_p1, bail_p2=bail_p2, bias=bias,
             reveal_reward=reveal_reward,
             p_lottery=p_lottery, r_lottery=r_lottery, p_ticket=p_ticket,
-            q1_init=q1_init, q2_init=q2_init)
+            conv_aware_dog_signal_2=conv_aware_dog_signal_2)
 
         print("  Compiling and training all seeds...")
         q1_all, q2_all = jax.jit(jax.vmap(_train))(seed_keys)

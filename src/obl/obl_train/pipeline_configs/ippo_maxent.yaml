@@ -1,12 +1,12 @@
 num_levels: 0
 models_root: pipeline_models
-run_name: ippo_maxent_gtp
+run_name: ippo_maxent_play_gtp
 resume: false
 
 start_level: 0
 start_type: bm
 conventions: [
-  # "play", 
+  "play", 
   # "critical_save", 
   "gtp", 
   # "chop", 
@@ -14,7 +14,7 @@ conventions: [
   # "5save"
   ]
 verifier_type: "h-group"
-subdir: GTP
+subdir: IPPO_MaxEnt
 
 bm:
   experiment: ippo_maxent
@@ -30,12 +30,12 @@ bm:
     # - [[0.0, 0.1, 0.0], [0.0, 0.1, 0.0]]
     # - [[0.0, 0.2, 0.0], [0.0, 0.2, 0.0]]
     - [
-        # [0.0, 0.1, 0.0],  # play
-        # [0.0, 0.2, 0.0],  # critical_save
+        [0.0, 0.2, 0.0],  # play
+        # [0.0, 0.0, 0.0],  # critical_save
         [0.0, 0.2, 0.0],  # gtp
-        # [0.0, 0.1, 0.0],  # chop
-        # [0.0, 0.1, 0.0],  # 2save
-        # [0.0, 0.1, 0.0],  # 5save
+        # [0.0, 0.0, 0.0],  # chop
+        # [0.0, 0.0, 0.0],  # 2save
+        # [0.0, 0.0, 0.0],  # 5save
       ]
 
 # unused when num_levels: 0, required by pipeline internals

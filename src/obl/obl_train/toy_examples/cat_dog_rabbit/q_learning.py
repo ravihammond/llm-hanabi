@@ -227,8 +227,11 @@ def plot_xp_matrix(XPs, save_dir, filename="xp.png", title=""):
   xp_mask = ~np.eye(n_seeds, dtype=bool)
   xp_vals = XPs[xp_mask]
   sp_mean, sp_sem = sp_vals.mean(), sp_vals.std() / np.sqrt(len(sp_vals))
-  xp_mean, xp_sem = xp_vals.mean(), xp_vals.std() / np.sqrt(len(xp_vals))
-  ax.set_title(f'SP: {sp_mean:.1f}±{sp_sem:.1f}   XP: {xp_mean:.1f}±{xp_sem:.1f}')
+  if len(xp_vals) > 0:
+    xp_mean, xp_sem = xp_vals.mean(), xp_vals.std() / np.sqrt(len(xp_vals))
+    ax.set_title(f'SP: {sp_mean:.1f}±{sp_sem:.1f}   XP: {xp_mean:.1f}±{xp_sem:.1f}')
+  else:
+    ax.set_title(f'SP: {sp_mean:.1f}')
 
   os.makedirs(save_dir, exist_ok=True)
   plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight')
