@@ -31,18 +31,22 @@ from omegaconf import OmegaConf
 # ---------------------------------------------------------------------------
 
 def obl_save_dir(cfg, level):
-    subdir = cfg["obl"].get("subdir", cfg.get("subdir"))
-    return os.path.join(cfg["models_root"], f"{cfg['obl']['label']}_L{level}", subdir)
+    return os.path.join(cfg["models_root"], f"{cfg['obl']['label']}_L{level}")
 
 def bm_save_dir(cfg, level):
-    subdir = cfg["bm"].get("subdir", cfg.get("subdir"))
-    return os.path.join(cfg["models_root"], f"{cfg['bm']['label']}_L{level}", subdir)
+    return os.path.join(cfg["models_root"], f"{cfg['bm']['label']}_L{level}")
 
 def has_checkpoint(path):
     return bool(glob.glob(os.path.join(path, "*.safetensors")))
 
 def r_mix_label(r_mix):
-    """Compact label from an R_MIX (list of triplets), e.g. [[0,0.01,0]] → 'R_MIX_0.01'."""
+    """Compact label from an R_MIX (list of triplets), e.g. [[0,0.01,0]] → 'R_MIX_0.01'.
+    If r_mix is False/None/empty/[False], returns 'no_r_mix'."""
+    if not r_mix:
+        return "no_r_mix"
+    # Handle [false] in YAML which parses as [False]
+    if len(r_mix) == 1 and r_mix[0] is False:
+        return "no_r_mix"
     played = [f"{triplet[1]:g}" for triplet in r_mix]
     return "R_MIX_" + "_".join(played)
 
@@ -126,12 +130,15 @@ def build_steps(cfg, config_dir):
     r_mix_grid = cfg["bm"].get("r_mix_grid_search")
     if r_mix_grid:
         for r_mix in r_mix_grid:
+            # Normalize [False] (from YAML `- [false]`) to False
+            if r_mix is False or (isinstance(r_mix, list) and (not r_mix or r_mix == [False])):
+                r_mix = False
             label = r_mix_label(r_mix)
             step_overrides = dict(cfg["bm"].get("overrides", {}))
             step_overrides.update(cfg["bm"].get("level_overrides", {}).get(0, {}))
             step_overrides["R_MIX"] = r_mix
             step_overrides["ACTOR_CRITIC_FOLDER"] = False
-            save_path = os.path.join(cfg["models_root"], f"{cfg['bm']['label']}_L0_{label}", cfg["bm"].get("subdir", cfg.get("subdir")))
+            save_path = os.path.join(cfg["models_root"], f"{cfg['bm']['label']}_L0_{label}")
             steps.append(_make_step(
                 name=f"{cfg['bm']['label']}_L0_{label}",
                 experiment=cfg["bm"]["experiment"],
@@ -154,11 +161,12 @@ def build_steps(cfg, config_dir):
     for level in range(1, num_levels + 1):
         # OBL_L{level}
         obl_overrides = dict(cfg["obl"].get("overrides", {}))
+        # Apply all level-specific overrides (e.g. TOTAL_TIMESTEPS, R_MIX, ...)
+        obl_overrides.update(cfg["obl"].get("level_overrides", {}).get(level, {}))
+        # total_timesteps top-level key is a convenience alias for TOTAL_TIMESTEPS
         default_ts = cfg["obl"].get("total_timesteps")
-        level_ts = cfg["obl"].get("level_overrides", {}).get(level, {}).get("TOTAL_TIMESTEPS")
-        ts = level_ts or default_ts
-        if ts is not None:
-            obl_overrides["TOTAL_TIMESTEPS"] = ts
+        if default_ts is not None:
+            obl_overrides.setdefault("TOTAL_TIMESTEPS", default_ts)
         obl_overrides["BELIEF_MODEL_FOLDER"] = bm_save_dir(cfg, level - 1)
         obl_overrides["ACTOR_CRITIC_FOLDER"] = obl_save_dir(cfg, level - 1) if level > 1 else False
         steps.append(_make_step(
@@ -232,6 +240,11 @@ def validate_prerequisites(steps, start_idx):
 # Execution
 # ---------------------------------------------------------------------------
 
+def _is_policy_step(name):
+    """True for OBL/IPPO steps that should receive proxy eval (not BM belief-model steps)."""
+    return "OBL" in name or "IPPO" in name
+
+
 def run_step(step, gpu, dry_run):
     cmd = [sys.executable, "train.py", "--config-file", step["config_file"]]
     env = dict(os.environ)
@@ -257,6 +270,27 @@ def run_step(step, gpu, dry_run):
         sys.exit(result.returncode)
 
 
+def run_proxy_eval(step, gpu, dry_run, num_rollouts):
+    """Run proxy eval for a completed OBL/IPPO step; results saved to <save_path>/proxy_eval/."""
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    proxy_eval_script = os.path.join(script_dir, "proxy_eval", "run_pipeline_eval.py")
+    cmd = [sys.executable, proxy_eval_script, "--single-model-dir", step["save_path"]]
+    if num_rollouts is not None:
+        cmd += ["--num-rollouts", str(num_rollouts)]
+    if gpu is not None:
+        cmd += ["--gpu", gpu]
+
+    print(f"\n--- Proxy eval: {step['name']} ---")
+
+    if dry_run:
+        print(f"  [dry-run] {' '.join(cmd)}")
+        return
+
+    result = subprocess.run(cmd)
+    if result.returncode != 0:
+        print(f"WARNING: proxy eval failed for '{step['name']}' (exit {result.returncode}), continuing.")
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -266,6 +300,8 @@ def parse_args():
     parser.add_argument("config", help="Path to pipeline YAML config")
     parser.add_argument("--gpu", default=None, help="CUDA_VISIBLE_DEVICES to pass to each step")
     parser.add_argument("--dry-run", action="store_true", help="Print steps without running")
+    parser.add_argument("--proxy-eval", action="store_true", help="Run proxy eval after each OBL/IPPO step")
+    parser.add_argument("--proxy-eval-rollouts", type=int, default=None, help="Number of rollouts for proxy eval (default: 4096)")
     return parser.parse_args()
 
 
@@ -292,8 +328,15 @@ def main():
     for section in ("bm", "obl"):
         cfg[section].setdefault("overrides", {})["PIPELINE_RUN"] = run_name
 
-    # Inject top-level conventions/verifier_type as defaults for both sections (section-level overrides take precedence)
-    for top_key, override_key in [("conventions", "CONVENTIONS"), ("verifier_type", "VERIFIER_TYPE")]:
+    # Inject top-level keys as defaults for both sections (section-level overrides take precedence)
+    for top_key, override_key in [
+        ("conventions",    "CONVENTIONS"),
+        ("verifier_type",  "VERIFIER_TYPE"),
+        ("wandb_project",  "WANDB_PROJECT"),
+        ("rnn",            "RNN"),
+        ("num_rnn_layers", "NUM_RNN_LAYERS"),
+        ("debug",          "DEBUG"),
+    ]:
         if top_key in cfg:
             for section in ("bm", "obl"):
                 cfg[section]["overrides"].setdefault(override_key, cfg[top_key])
@@ -316,18 +359,23 @@ def main():
 
     steps_to_run = steps[start_idx:]
     resume = cfg.get("resume", False)
+    proxy_eval = args.proxy_eval or cfg.get("proxy_eval", False)
+    proxy_eval_rollouts = args.proxy_eval_rollouts or cfg.get("proxy_eval_num_rollouts")
 
     print(f"\nPipeline: {args.config}")
     print(f"Steps ({len(steps_to_run)} remaining):")
     for step in steps_to_run:
         skip = resume and has_checkpoint(step["save_path"])
-        print(f"  {'SKIP' if skip else 'RUN ':4s}  {step['name']:30s}  {step['save_path']}")
+        suffix = "  [+proxy_eval]" if proxy_eval and _is_policy_step(step["name"]) else ""
+        print(f"  {'SKIP' if skip else 'RUN ':4s}  {step['name']:30s}  {step['save_path']}{suffix}")
 
     for step in steps_to_run:
         if resume and has_checkpoint(step["save_path"]):
             print(f"\nSkipping {step['name']} (checkpoint exists).")
             continue
         run_step(step, args.gpu, args.dry_run)
+        if proxy_eval and _is_policy_step(step["name"]):
+            run_proxy_eval(step, args.gpu, args.dry_run, proxy_eval_rollouts)
 
     print("\nPipeline complete.")
 

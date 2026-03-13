@@ -11,6 +11,46 @@ O2_LABELS     = ['Cat(show)', 'Dog(show)', 'Rab(show)', 'Sig0', 'Sig1', 'Sig2', 
 ANIMAL_LABELS = ['Cat', 'Dog', 'Rabbit']
 
 
+def plot_policies(q1, q2, save_dir, filename="policies.png", title="", T=1.0):
+    """Plot softmax policies pi1[obs, action] and pi2[obs, action] as heatmaps."""
+    from scipy.special import softmax
+
+    q1_obs     = ['Cat', 'Dog', 'Rabbit']
+    q1_actions = ['Sig0', 'Sig1', 'Sig2', 'Show', 'Bail']
+    q2_obs     = ['Cat(show)', 'Dog(show)', 'Rab(show)', 'Sig0', 'Sig1', 'Sig2']
+    q2_actions = ['Guess Cat', 'Guess Dog', 'Guess Rabbit', 'Bail']
+
+    q1_arr = np.array(q1)
+    q2_arr = np.array(q2[:6])
+    pi1 = softmax(q1_arr / T, axis=-1)          # [3, 5]
+    pi2 = softmax(q2_arr / T, axis=-1)          # [6, 4]
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4), gridspec_kw={"wspace": 0.15})
+
+    for ax, pi, q, row_labels, col_labels, player, fs in [
+        (axes[0], pi1, q1_arr, q1_obs,  q1_actions, "Alice (P1)", 11),
+        (axes[1], pi2, q2_arr, q2_obs,  q2_actions, "Bob (P2)",    8),
+    ]:
+        im = ax.imshow(pi, vmin=0, vmax=1, cmap="Greens")
+        fig.colorbar(im, ax=ax, fraction=0.046)
+        ax.set_xticks(range(len(col_labels)))
+        ax.set_xticklabels(col_labels, rotation=30, ha='right', fontsize=8)
+        ax.set_yticks(range(len(row_labels)))
+        ax.set_yticklabels(row_labels, fontsize=8)
+        ax.set_ylabel('Obs')
+        ax.set_xlabel('Action')
+        for r in range(pi.shape[0]):
+            for c in range(pi.shape[1]):
+                color = "white" if pi[r, c] > 0.6 else "black"
+                ax.text(c, r, f"{pi[r, c]:.2f}\n({q[r, c]:.1f})",
+                        ha="center", va="center", fontsize=fs, color=color)
+
+    os.makedirs(save_dir, exist_ok=True)
+    fig.tight_layout(pad=0.5)
+    fig.savefig(os.path.join(save_dir, filename), bbox_inches="tight", pad_inches=0.1, dpi=120)
+    plt.close(fig)
+
+
 def plot_belief(belief, save_dir, filename="belief.png", title=""):
     """Plot belief[o2, animal] = P(animal | o2) as a heatmap.
     Excludes the dummy row (o2=6) since P2 never observes it.
@@ -18,9 +58,7 @@ def plot_belief(belief, save_dir, filename="belief.png", title=""):
     belief = np.array(belief[:6])   # drop dummy row
     o2_labels = O2_LABELS[:6]
     fig, ax = plt.subplots(figsize=(4, 4))
-    if title:
-        fig.suptitle(title, fontsize=10)
-    im = ax.imshow(belief, vmin=0, vmax=1, cmap="Blues")
+    im = ax.imshow(belief, vmin=0, vmax=1, cmap="YlOrRd")
     fig.colorbar(im, ax=ax, fraction=0.046)
     ax.set_xticks(range(len(ANIMAL_LABELS)))
     ax.set_xticklabels(ANIMAL_LABELS)
@@ -47,6 +85,9 @@ def exact_obl(n_levels, T, bail_p1, bail_p2, bias, reveal_reward,
     Level 0: uniform (zero) Q-values.
     Level k: one exact OBL update on the previous level's Q-values.
 
+    r_mix: float applied to all levels, or dict {level: value} for per-level
+           scheduling (1-indexed; missing levels default to 0.0).
+
     Returns Q1s [n_levels+1, 3, 5], Q2s [n_levels+1, 7, 4].
     """
     Q1 = jnp.zeros(Q1_SHAPE)
@@ -55,12 +96,13 @@ def exact_obl(n_levels, T, bail_p1, bail_p2, bias, reveal_reward,
     Q1s = [Q1]
     Q2s = [Q2]
 
-    for _ in range(n_levels):
+    for level in range(1, n_levels + 1):
+        r = r_mix.get(level, 0.0) if isinstance(r_mix, dict) else r_mix
         Q1, Q2 = compute_exact_q(
             Q1, T, bias=bias,
             bail_p1=bail_p1, bail_p2=bail_p2,
             reveal_reward=reveal_reward,
-            r_mix=r_mix, use_conv=use_conv,
+            r_mix=r, use_conv=use_conv,
             signal_penalty=signal_penalty,
             conv_aware=conv_aware)
         Q1s.append(Q1)
@@ -74,13 +116,21 @@ if __name__ == "__main__":
 
     rng      = jr.PRNGKey(0)
     n_levels = 5
-    n_seeds  = 10
+    n_seeds  = 1
     n_trials = 200
     T        = 0.5
+    bias    = 0.00
 
     conv_aware_dog_signal_2 = False
     use_conv                = True
-    r_mix_values            = [2.0, 2.5, 5.0]
+    # r_mix entries: float = uniform across all levels, dict = per-level schedule
+    r_mix_configs = [
+        # (0.0,        "rm0.0"),
+        (0.5,        "rm0.5"),
+        # (1.0,        "rm1.0"),
+        # ({1: 0.5},   "rm0.5_l1only"),
+        # ({1: 1.0},   "rm1.0_l1only"),
+    ]
 
     game_configs = [
         # (bail_p1, bail_p2, reveal_reward, signal_penalty)
@@ -88,11 +138,11 @@ if __name__ == "__main__":
     ]
 
     for bail_p1, bail_p2, reveal_reward, signal_penalty in game_configs:
-        for r_mix in r_mix_values:
+        for r_mix, r_mix_tag in r_mix_configs:
             sp_str   = f"_sp{signal_penalty:.0f}" if signal_penalty != 0.0 else ""
             game_dir = f"rev{int(reveal_reward)}_bail{bail_p1}-{bail_p2}{sp_str}"
 
-            alg_dir  = f"rm{r_mix:.1f}"
+            alg_dir  = r_mix_tag
             if conv_aware_dog_signal_2: alg_dir += "_ca"
             if use_conv:                alg_dir += "_cv"
 
@@ -103,8 +153,8 @@ if __name__ == "__main__":
             Q1s, Q2s = exact_obl(
                 n_levels=n_levels, T=T,
                 bail_p1=bail_p1, bail_p2=bail_p2,
-                bias=0.01, reveal_reward=float(reveal_reward),
-                r_mix=float(r_mix), use_conv=use_conv,
+                bias=bias, reveal_reward=float(reveal_reward),
+                r_mix=r_mix, use_conv=use_conv,
                 signal_penalty=signal_penalty,
                 conv_aware=conv_aware_dog_signal_2)
 
@@ -126,7 +176,7 @@ if __name__ == "__main__":
                     float(reveal_reward), signal_penalty))
 
                 belief = compute_exact_belief(
-                    jnp.array(q1_l), T, bias=0.01,
+                    jnp.array(q1_l), T, bias=bias,
                     conv_aware=conv_aware_dog_signal_2)
 
                 title = f"OBL-Exact  {game_dir}/{alg_dir}  level={level}"
@@ -136,4 +186,6 @@ if __name__ == "__main__":
                                filename="xp_matrix.png", title=title)
                 plot_belief(belief,   save_dir=level_dir,
                             filename="belief.png",       title=title)
+                plot_policies(q1_l, q2_l, save_dir=level_dir,
+                              filename="policies.png",   title=title, T=T)
                 print(f"  Level {level} saved to {level_dir}/")

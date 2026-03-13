@@ -55,7 +55,7 @@ remote_rm_path() {
   # We expand '~' on the remote by using \$HOME.
   local rel_under_home="${REMOTE_ROOT#~/}"
   local target_rel="$1" # path relative to repo root
-  ssh -n "$REMOTE_ALIAS" bash -lc "rm -rf \"\$HOME/${rel_under_home%/}/$target_rel\""
+  ssh -n "$REMOTE_ALIAS" "rm -rf \"\$HOME/${rel_under_home%/}/$target_rel\""
 }
 
 # --- Session A – code (one-way, poetry.lock ignored) -------------------------
@@ -65,7 +65,7 @@ mutagen sync create \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,poetry.lock,*.safetensors,!/.env,!/.aws" \
+  --ignore="$IGNORES,poetry.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,src/obl/obl_train/proxy_eval/p" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \

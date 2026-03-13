@@ -1,8 +1,8 @@
 # Config for run_pipeline_eval.py
 # All paths are on the remote machine (inside Docker).
 
-pipeline_dir: /home/shashank/src/obl/obl_train/pipeline_models/obl_gru_play_r_mix_l1
-results_root: /home/shashank/src/obl/obl_train/proxy_eval/results/gru
+pipeline_dir: /home/shashank/src/obl/obl_train/models/pipeline_v2/IPPO_MAXENT
+results_root: /home/shashank/src/obl/obl_train/models/pipeline_v2/
 num_rollouts: 4096
 gpu: null        # e.g. "0" or "0,1" — null means use all available
 dry_run: false

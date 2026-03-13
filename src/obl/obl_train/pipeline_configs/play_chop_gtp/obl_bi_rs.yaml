@@ -1,0 +1,34 @@
+num_levels: 4
+models_root: models/pipeline_v2
+run_name: obl_bi_rs_play_chop_gtp
+resume: false
+
+start_level: 0
+start_type: bm
+conventions: ["play", "chop", "gtp"]
+verifier_type: "h-group"
+wandb_project: pipeline-v2
+rnn: GRU
+num_rnn_layers: 1
+debug: false
+
+# TODO: configure obl_bi_rs-specific settings
+
+bm:
+  experiment: belief
+  label: BM
+  overrides:
+    BM_TOTAL_TIMESTEPS: 2e8
+
+obl:
+  experiment: obl
+  label: OBL
+  total_timesteps: 5e9
+  level_overrides:
+    1:
+      TOTAL_TIMESTEPS: 1e10
+  overrides:
+    R_MIX:
+      - [0.0, 0.2, 0.0]  # play
+      - [0.0, 0.2, 0.0]  # chop
+      - [0.0, 0.2, 0.0]  # gtp

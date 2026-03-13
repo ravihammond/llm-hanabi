@@ -61,7 +61,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp proxy-eval-pipeline
+.PHONY: lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp proxy-eval-pipeline setup-completions aws-sync aws-sync-dry
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -110,7 +110,9 @@ VAE3_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae3.yaml
 CONV_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/conv.yaml
 
 GRU_RESULTS_DIR = p
-PIPELINE_EVAL_DIR = /home/$(USER)/src/obl/obl_train/pipeline_models
+PIPELINE_MODELS_DIR = ./src/obl/obl_train/pipeline_models_final
+PIPELINE_EVAL_DIR = $(PIPELINE_MODELS_DIR)
+S3_BUCKET ?= s3://hanabi-pipeline-models
 
 IPPO_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/ippo
 OBL_LOG_DIR = /home/$(USER)/src/obl/obl_train/results/obl
@@ -187,32 +189,71 @@ fetch:
 pipeline:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py $(cfg) \
 		$(if $(gpu),--gpu $(gpu),) \
-		$(if $(dry),--dry-run,)
+		$(if $(dry),--dry-run,) \
+		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-obl:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/obl.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
-		$(if $(dry),--dry-run,)
+		$(if $(dry),--dry-run,) \
+		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-conv-obl:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/conv_obl.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
-		$(if $(dry),--dry-run,)
+		$(if $(dry),--dry-run,) \
+		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-ippo-maxent:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/ippo_maxent.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
-		$(if $(dry),--dry-run,)
+		$(if $(dry),--dry-run,) \
+		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-obl-rs:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/obl_rs.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
-		$(if $(dry),--dry-run,)
+		$(if $(dry),--dry-run,) \
+		--proxy-eval --proxy-eval-rollouts 4096
 
 pipeline-conv-obl-bc:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u pipeline_train.py pipeline_configs/conv_obl_bc.yaml \
 		$(if $(gpu),--gpu $(gpu),) \
-		$(if $(dry),--dry-run,)
+		$(if $(dry),--dry-run,) \
+		--proxy-eval --proxy-eval-rollouts 4096
+
+# AWS S3 sync — upload pipeline_models_final to S3.
+# Usage:
+#   make aws-sync                          (sync all runs)
+#   make aws-sync run=obl_rs_play          (sync a specific run)
+#   make aws-sync-dry                      (dry run, no upload)
+#   S3_BUCKET=s3://my-bucket make aws-sync (override bucket)
+aws-sync:
+	aws s3 sync $(PIPELINE_MODELS_DIR)/$(if $(run),$(run),) \
+		$(S3_BUCKET)/$(if $(run),$(run),) \
+		--exclude "*.tmp" \
+		--no-progress
+
+aws-sync-dry:
+	aws s3 sync $(PIPELINE_MODELS_DIR)/$(if $(run),$(run),) \
+		$(S3_BUCKET)/$(if $(run),$(run),) \
+		--exclude "*.tmp" \
+		--no-progress \
+		--dryrun
+
+# Pipeline setup (one-time per machine):
+#   1. make setup-completions   — adds `source completions.bash` to your shell RC
+#   2. source ~/.zshrc           — (or ~/.bashrc) activate without restarting shell
+#   After that: `pipeline <TAB>` works from any directory.
+setup-completions:
+	@case "$$SHELL" in \
+	  */zsh)  RC=~/.zshrc ;; \
+	  */bash) RC=~/.bashrc ;; \
+	  *)      RC=~/.bashrc ;; \
+	esac; \
+	LINE="source $(CURDIR)/completions.bash"; \
+	grep -qxF "$$LINE" "$$RC" 2>/dev/null || echo "$$LINE" >> "$$RC"; \
+	echo "Added to $$RC — run: source $$RC"
 
 clean:
 	-docker rmi $(IMAGE)
