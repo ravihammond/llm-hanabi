@@ -409,7 +409,7 @@ if __name__ == "__main__":
     game_configs = [
         # (reveal_reward, alice_bail_reward, bob_bail_reward)
         # (-5, 1, 0.5),
-        (-3, 1, 1.0),
+        # (-3, 1, 1.0),
         (-8, 1, 1.0),
     ]
 

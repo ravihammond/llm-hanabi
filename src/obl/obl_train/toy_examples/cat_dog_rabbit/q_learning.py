@@ -163,12 +163,20 @@ def train_and_evaluate_SP(n_seeds, n_trials, kwargs):
 
 
 def _mark_policy(ax, q):
-  """Draw a white rectangle around argmax action for each state row."""
+  """Draw a white rectangle around argmax action and annotate Q values in each cell."""
   from matplotlib.patches import Rectangle
   for row in range(q.shape[0]):
     col = int(np.argmax(q[row]))
     ax.add_patch(Rectangle((col - 0.5, row - 0.5), 1, 1,
                             linewidth=2, edgecolor='white', facecolor='none'))
+  vmin, vmax = q.min(), q.max()
+  span = (vmax - vmin) if vmax != vmin else 1.0
+  for row in range(q.shape[0]):
+    for col in range(q.shape[1]):
+      norm = (q[row, col] - vmin) / span
+      color = "white" if norm > 0.6 else "black"
+      ax.text(col, row, f"{q[row, col]:.1f}",
+              ha="center", va="center", fontsize=9, color=color)
 
 
 def plot_q_values(agents, save_dir, filename="qvalues.png", title=""):
@@ -181,32 +189,30 @@ def plot_q_values(agents, save_dir, filename="qvalues.png", title=""):
   q2_actions = ['Guess Cat', 'Guess Dog', 'Guess Rabbit', 'Bail']
 
   n_seeds = len(agents)
-  fig = plt.figure(figsize=(4 * n_seeds, 8))
-  if title:
-    fig.suptitle(title, fontsize=12)
-  gs = gridspec.GridSpec(2, n_seeds, figure=fig, hspace=0.5, wspace=0.4)
+  fig = plt.figure(figsize=(4 * n_seeds, 7))
+  gs = gridspec.GridSpec(2, n_seeds, figure=fig, hspace=0.35, wspace=0.3)
 
   for s, (q1, q2, _, _) in enumerate(agents):
     ax = fig.add_subplot(gs[0, s])
     im = ax.imshow(q1, vmin=-10, vmax=10)
     fig.colorbar(im, ax=ax, fraction=0.046)
     _mark_policy(ax, q1)
-    ax.set_title(f'Q1 seed {s}')
-    ax.set_xticks(range(len(q1_actions))); ax.set_xticklabels(q1_actions, rotation=30, ha='right', fontsize=7)
-    ax.set_yticks(range(len(q1_obs)));     ax.set_yticklabels(q1_obs, fontsize=7)
+    if n_seeds > 1: ax.set_title(f'Q1 seed {s}', fontsize=9)
+    ax.set_xticks(range(len(q1_actions))); ax.set_xticklabels(q1_actions, rotation=30, ha='right', fontsize=8)
+    ax.set_yticks(range(len(q1_obs)));     ax.set_yticklabels(q1_obs, fontsize=8)
     if s == 0: ax.set_ylabel('Obs')
 
     ax = fig.add_subplot(gs[1, s])
     im = ax.imshow(q2, vmin=-10, vmax=10)
     fig.colorbar(im, ax=ax, fraction=0.046)
     _mark_policy(ax, q2)
-    ax.set_title(f'Q2 seed {s}')
-    ax.set_xticks(range(len(q2_actions))); ax.set_xticklabels(q2_actions, rotation=30, ha='right', fontsize=7)
-    ax.set_yticks(range(len(q2_obs)));     ax.set_yticklabels(q2_obs, fontsize=7)
+    if n_seeds > 1: ax.set_title(f'Q2 seed {s}', fontsize=9)
+    ax.set_xticks(range(len(q2_actions))); ax.set_xticklabels(q2_actions, rotation=30, ha='right', fontsize=8)
+    ax.set_yticks(range(len(q2_obs)));     ax.set_yticklabels(q2_obs, fontsize=8)
     if s == 0: ax.set_ylabel('Obs')
 
   os.makedirs(save_dir, exist_ok=True)
-  plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight')
+  plt.savefig(os.path.join(save_dir, filename), bbox_inches='tight', pad_inches=0.1)
   plt.close()
 
 

@@ -132,7 +132,7 @@ if __name__ == "__main__":
     T              = 1.0
     bail_p1        = 1.0
     bail_p2        = 1.0
-    bias           = 0.01
+    bias           = 0.0
     reveal_reward  = -8.0
     signal_penalty = 0.0
     results_dir    = "./results/sp_exact"

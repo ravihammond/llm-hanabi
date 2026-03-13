@@ -16,6 +16,10 @@ tmp/
 wandb/
 outputs/
 models/
+pipeline_models/
+pipeline_models_final/
+.config/
+src/obl/obl_train/proxy_eval/p/
 
 # These are some examples of commonly ignored file patterns.
 # You should customize this list as applicable to your project.

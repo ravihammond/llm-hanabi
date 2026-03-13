@@ -1,0 +1,28 @@
+num_levels: 0
+models_root: models/pipeline_v2
+run_name: ippo_maxent_combined
+resume: false
+
+start_level: 0
+start_type: bm
+conventions: ["play", "chop", "gtp", "2save", "5save", "critical_save"]
+verifier_type: "h-group"
+wandb_project: pipeline-v2
+rnn: GRU
+num_rnn_layers: 1
+
+bm:
+  experiment: ippo_maxent
+  label: IPPO_MAXENT
+  overrides:
+    ENT_COEF: 0.08
+  r_mix_grid_search:
+    - [[0.0, 0.1,  0.0], [0.0, 0.1,  0.0], [0.0, 0.1,  0.0], [0.0, 0.1,  0.0], [0.0, 0.1,  0.0], [0.0, 0.1,  0.0]]  # play, chop, gtp, 2save, 5save, critical_save
+    - [[0.0, 0.15, 0.0], [0.0, 0.15, 0.0], [0.0, 0.15, 0.0], [0.0, 0.15, 0.0], [0.0, 0.15, 0.0], [0.0, 0.15, 0.0]]
+    - [[0.0, 0.2,  0.0], [0.0, 0.2,  0.0], [0.0, 0.2,  0.0], [0.0, 0.2,  0.0], [0.0, 0.2,  0.0], [0.0, 0.2,  0.0]]
+    - [[0.0, 0.25, 0.0], [0.0, 0.25, 0.0], [0.0, 0.25, 0.0], [0.0, 0.25, 0.0], [0.0, 0.25, 0.0], [0.0, 0.25, 0.0]]
+
+# unused when num_levels: 0, required by pipeline internals
+obl:
+  experiment: ippo_maxent
+  label: IPPO_MAXENT_OBL

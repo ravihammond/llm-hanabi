@@ -1,16 +1,15 @@
 num_levels: 4
-models_root: pipeline_models
+models_root: models/pipeline_v2
 run_name: conv_obl_bc_gru_bc
 resume: true
 
-# Start from an arbitrary point in the pipeline.
-# Sequence: BM_L0 -> OBL_L1 -> BM_L1 -> OBL_L2 -> BM_L2 -> ...
-# start_type: "bm" or "obl"
 start_level: 0
-start_type: bm   # "bm" at level 0 = BM_L0 (the beginning)
+start_type: bm
 conventions: ["play", "chop", "gtp", "2save", "5save", "critical_save"]
 verifier_type: "h-group"
-subdir: BC
+wandb_project: pipeline-v2
+rnn: GRU
+num_rnn_layers: 1
 
 bm:
   experiment: beliefCA
@@ -34,9 +33,6 @@ bm:
       "None", # critical_save
     ]
     BM_TOTAL_TIMESTEPS: 2e8
-    RNN: GRU
-    NUM_RNN_LAYERS: 1
-    WANDB_PROJECT: hanabi-pipeline
 
 obl:
   experiment: oblpiconv
@@ -55,6 +51,3 @@ obl:
       [0.0, 0.0, 0.0], # critical_save
     ]
     CONV_PI_INJECTION: false
-    RNN: GRU
-    NUM_RNN_LAYERS: 1
-    WANDB_PROJECT: hanabi-pipeline

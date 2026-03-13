@@ -76,12 +76,13 @@ def find_policy_dirs(pipeline_dir):
     return found
 
 
-def make_model_cfg(checkpoint_dir, tmp_path):
+def make_model_cfg(checkpoint_dir, tmp_path, params_path=None):
     """
     Write a temp eval config:
     - Architecture and weights from the frozen pipeline_config.yaml
     - Convention settings (VERIFIER_TYPE, CONVENTIONS) from eval_configs/conv.yaml
     - ACTOR_CRITIC_FOLDER overridden to the current model directory
+    - Optionally, params_path set to a specific seed checkpoint file
     """
     with open(checkpoint_dir / "pipeline_config.yaml") as f:
         cfg = yaml.safe_load(f)
@@ -91,7 +92,7 @@ def make_model_cfg(checkpoint_dir, tmp_path):
         conv_cfg = yaml.safe_load(f)
     cfg.update(conv_cfg)
 
-    cfg["ACTOR_CRITIC_FOLDER"] = str(checkpoint_dir)
+    cfg["type"] = "rl_conv"
     cfg["EVAL_POLICY"] = True
     cfg["EVAL_BELIEF_MODEL"] = False
     # Mirror train.py runtime logic: OBL=True always implies PUBLIC_RNN=True + FF streams.
@@ -101,6 +102,14 @@ def make_model_cfg(checkpoint_dir, tmp_path):
         cfg["PUBLIC_RNN"] = True
         cfg["ACTOR_FF_STREAM"] = True
         cfg["CRITIC_FF_STREAM"] = True
+
+    if params_path is not None:
+        # Use the specific seed file; clear ACTOR_CRITIC_FOLDER so sample_crossplay.py
+        # doesn't ignore params_path and fall back to loading from the folder.
+        cfg["params_path"] = str(params_path)
+        cfg["ACTOR_CRITIC_FOLDER"] = False
+    else:
+        cfg["ACTOR_CRITIC_FOLDER"] = str(checkpoint_dir)
 
     with open(tmp_path, "w") as f:
         yaml.dump(cfg, f)
@@ -149,6 +158,56 @@ def parse_score(output):
     return float(m.group(1)) if m else None
 
 
+def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label=""):
+    """Run sp + all bot evals for one model config. Returns summary dict."""
+    results_dir = Path(results_dir)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    summary = {}
+
+    sp_file = results_dir / "sp.txt"
+    if resume and sp_file.exists():
+        sp_output = sp_file.read_text()
+        sp_score = parse_score(sp_output)
+        print(f"  {label} vs self ... SKIP (score = {sp_score:.3f})" if sp_score is not None else f"  {label} vs self ... SKIP")
+    else:
+        print(f"  {label} vs self ...", end=" ", flush=True)
+        sp_output = run_sp_eval(model_cfg, num_rollouts, gpu, dry_run)
+        sp_file.write_text(sp_output)
+        sp_score = parse_score(sp_output)
+        print(f"score = {sp_score:.3f}" if sp_score is not None else "done")
+    summary["sp"] = sp_score
+
+    for bot_name, bot_cfg in BOT_CONFIGS.items():
+        out_file = results_dir / f"{bot_name}.txt"
+        if resume and out_file.exists():
+            output = out_file.read_text()
+            score = parse_score(output)
+            print(f"  {label} vs {bot_name} ... SKIP (score = {score:.3f})" if score is not None else f"  {label} vs {bot_name} ... SKIP")
+        else:
+            print(f"  {label} vs {bot_name} ...", end=" ", flush=True)
+            output = run_eval(model_cfg, bot_cfg, num_rollouts, gpu, dry_run)
+            out_file.write_text(output)
+            score = parse_score(output)
+            print(f"score = {score:.3f}" if score is not None else "done")
+        summary[bot_name] = score
+
+    with open(results_dir / "summary.json", "w") as f:
+        json.dump(summary, f, indent=2)
+    return summary
+
+
+def _aggregate_summaries(summaries):
+    """Compute mean and SEM across a list of per-seed summary dicts."""
+    keys = list(summaries[0].keys())
+    mean, sem = {}, {}
+    for key in keys:
+        vals = [s[key] for s in summaries if s.get(key) is not None]
+        if vals:
+            mean[key] = float(np.mean(vals))
+            sem[key] = float(np.std(vals, ddof=1) / np.sqrt(len(vals))) if len(vals) > 1 else 0.0
+    return {"mean": mean, "sem": sem}
+
+
 def plot_results(results_dir, policy_dirs):
     """Plot cross-play and self-play scores across pipeline levels."""
     model_names = [name for name, _ in policy_dirs]
@@ -157,7 +216,9 @@ def plot_results(results_dir, policy_dirs):
         summary_path = results_dir / name / "summary.json"
         if summary_path.exists():
             with open(summary_path) as f:
-                summaries.append(json.load(f))
+                data = json.load(f)
+            # Support both flat summary and {mean, sem, seeds} format
+            summaries.append(data.get("mean", data))
         else:
             summaries.append({})
 
@@ -194,11 +255,61 @@ def plot_results(results_dir, policy_dirs):
 DEFAULT_CFG = PROXY_EVAL_DIR / "eval_configs/pipeline_eval_config.yaml"
 
 
+def eval_single_model(checkpoint_dir, num_rollouts, gpu, dry_run, resume=False):
+    """
+    Evaluate a single checkpoint directory, one eval per seed checkpoint.
+    Results are saved to:
+      <checkpoint_dir>/proxy_eval/seed_N/  (per-seed)
+      <checkpoint_dir>/proxy_eval/summary.json  (per-seed + mean + SEM)
+    """
+    checkpoint_dir = Path(checkpoint_dir).resolve()
+    results_dir = checkpoint_dir / "proxy_eval"
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    seed_files = sorted(checkpoint_dir.glob("*.safetensors"))
+    if not seed_files:
+        print(f"  No .safetensors files found in {checkpoint_dir}, skipping.")
+        return {}
+
+    seed_summaries = []
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        for i, seed_file in enumerate(seed_files):
+            seed_label = f"seed_{i}"
+            print(f"\n  [{seed_label}] {seed_file.name}")
+            model_cfg = make_model_cfg(
+                checkpoint_dir,
+                os.path.join(tmp_dir, f"model_cfg_{i}.yaml"),
+                params_path=seed_file,
+            )
+            seed_summary = _run_evals(
+                model_cfg, results_dir / seed_label,
+                num_rollouts, gpu, dry_run, resume, label=seed_label,
+            )
+            seed_summaries.append(seed_summary)
+
+    aggregate = _aggregate_summaries(seed_summaries)
+    full_summary = {
+        "seeds": seed_summaries,
+        "mean": aggregate["mean"],
+        "sem": aggregate["sem"],
+    }
+    with open(results_dir / "summary.json", "w") as f:
+        json.dump(full_summary, f, indent=2)
+
+    n = len(seed_summaries)
+    print(f"\n  {n} seed(s) — mean: {aggregate['mean']}  sem: {aggregate['sem']}")
+    print(f"  Results at: {results_dir}")
+    return full_summary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", default=str(DEFAULT_CFG),
                         help=f"Path to pipeline eval config YAML (default: {DEFAULT_CFG})")
+    # Single-model mode: evaluate one checkpoint dir directly
+    parser.add_argument("--single-model-dir", default=None,
+                        help="Evaluate a single checkpoint directory; results saved to <dir>/proxy_eval/")
     # CLI overrides (all optional — take precedence over config file)
     parser.add_argument("--pipeline-dir", default=None)
     parser.add_argument("--results-root", default=None)
@@ -207,6 +318,17 @@ def main():
     parser.add_argument("--dry-run", action="store_true", default=None)
     parser.add_argument("--resume", action="store_true", default=None)
     args = parser.parse_args()
+
+    # Single-model shortcut
+    if args.single_model_dir:
+        num_rollouts = args.num_rollouts or 4096
+        gpu          = args.gpu or None
+        dry_run      = args.dry_run or False
+        resume       = args.resume or False
+        print(f"\n{'='*60}")
+        print(f"Proxy eval: {args.single_model_dir}")
+        eval_single_model(args.single_model_dir, num_rollouts, gpu, dry_run, resume)
+        return
 
     with open(args.config) as f:
         cfg = yaml.safe_load(f)
@@ -235,48 +357,38 @@ def main():
     for name, path in policy_dirs:
         print(f"  {name:40s}  {path}")
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        for model_name, checkpoint_dir in policy_dirs:
-            print(f"\n{'='*60}")
-            print(f"Model: {model_name}")
+    for model_name, checkpoint_dir in policy_dirs:
+        print(f"\n{'='*60}")
+        print(f"Model: {model_name}")
+        model_results = results_dir / model_name
 
-            model_results = results_dir / model_name
-            model_results.mkdir(parents=True, exist_ok=True)
+        seed_files = sorted(checkpoint_dir.glob("*.safetensors"))
+        seed_summaries = []
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for i, seed_file in enumerate(seed_files):
+                seed_label = f"seed_{i}"
+                print(f"\n  [{seed_label}] {seed_file.name}")
+                model_cfg = make_model_cfg(
+                    checkpoint_dir,
+                    os.path.join(tmp_dir, f"model_cfg_{i}.yaml"),
+                    params_path=seed_file,
+                )
+                seed_summary = _run_evals(
+                    model_cfg, model_results / seed_label,
+                    num_rollouts, gpu, dry_run, resume, label=seed_label,
+                )
+                seed_summaries.append(seed_summary)
 
-            model_cfg = make_model_cfg(checkpoint_dir, os.path.join(tmp_dir, "model_cfg.yaml"))
-            summary = {}
-
-            # Self-play
-            sp_file = model_results / "sp.txt"
-            if resume and sp_file.exists():
-                sp_output = sp_file.read_text()
-                sp_score = parse_score(sp_output)
-                print(f"  vs self ... SKIP (score = {sp_score:.3f})" if sp_score is not None else "  vs self ... SKIP")
-            else:
-                print(f"  vs self ...", end=" ", flush=True)
-                sp_output = run_sp_eval(model_cfg, num_rollouts, gpu, dry_run)
-                sp_file.write_text(sp_output)
-                sp_score = parse_score(sp_output)
-                print(f"score = {sp_score:.3f}" if sp_score is not None else "done")
-            summary["sp"] = sp_score
-
-            for bot_name, bot_cfg in BOT_CONFIGS.items():
-                out_file = model_results / f"{bot_name}.txt"
-                if resume and out_file.exists():
-                    output = out_file.read_text()
-                    score = parse_score(output)
-                    print(f"  vs {bot_name} ... SKIP (score = {score:.3f})" if score is not None else f"  vs {bot_name} ... SKIP")
-                else:
-                    print(f"  vs {bot_name} ...", end=" ", flush=True)
-                    output = run_eval(model_cfg, bot_cfg, num_rollouts, gpu, dry_run)
-                    out_file.write_text(output)
-                    score = parse_score(output)
-                    print(f"score = {score:.3f}" if score is not None else "done")
-                summary[bot_name] = score
-
-            with open(model_results / "summary.json", "w") as f:
-                json.dump(summary, f, indent=2)
-            print(f"  Summary: {summary}")
+        aggregate = _aggregate_summaries(seed_summaries)
+        full_summary = {
+            "seeds": seed_summaries,
+            "mean": aggregate["mean"],
+            "sem": aggregate["sem"],
+        }
+        with open(model_results / "summary.json", "w") as f:
+            json.dump(full_summary, f, indent=2)
+        n = len(seed_summaries)
+        print(f"\n  {n} seed(s) — mean: {aggregate['mean']}  sem: {aggregate['sem']}")
 
     plot_results(results_dir, policy_dirs)
     print(f"\nDone. Results at: {results_dir}")

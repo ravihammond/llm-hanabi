@@ -1,26 +1,22 @@
 num_levels: 4
-models_root: pipeline_models
-run_name: obl_gru
+models_root: models/pipeline_v2
+run_name: OBL
 resume: false
 
-# Start from an arbitrary point in the pipeline.
-# Sequence: BM_L0 -> OBL_L1 -> BM_L1 -> OBL_L2 -> BM_L2 -> ...
-# start_type: "bm" or "obl"
 start_level: 0
-start_type: bm   # "bm" at level 0 = BM_L0 (the beginning)
-conventions: ["play"]
+start_type: bm
+conventions: ["play", "gtp", "chop", "2save", "5save", "critical_save"]
 verifier_type: "h-group"
-subdir: Play
+wandb_project: pipeline-v2
+rnn: GRU
+num_rnn_layers: 1
+debug: false
 
 bm:
   experiment: belief
   label: BM
   overrides:
     BM_TOTAL_TIMESTEPS: 2e8
-    RNN: GRU
-    NUM_RNN_LAYERS: 1
-    WANDB_PROJECT: hanabi-pipeline
-    DEBUG: false
 
 obl:
   experiment: obl
@@ -30,7 +26,4 @@ obl:
     1:
       TOTAL_TIMESTEPS: 1e10
   overrides:
-    RNN: GRU
-    NUM_RNN_LAYERS: 1
-    WANDB_PROJECT: hanabi-pipeline
-    DEBUG: false
+    R_MIX: false

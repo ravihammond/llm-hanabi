@@ -841,6 +841,9 @@ def get_agents(args, env, action_dim: int):
                     or pol_cfg.get("config_yaml")
                 )
                 cfg_dict = pol_cfg.get("train_config", None)
+                # If no explicit config yaml/dict sub-key, the pol_cfg itself is the training config.
+                if cfg_dict is None and cfg_yaml is None:
+                    cfg_dict = pol_cfg
                 agents.append(
                     RLConvPolicy(
                         cfg_yaml,
