@@ -1,0 +1,18 @@
+defaults:
+  - ippo
+  - _self_
+
+# HDR-specific loss coefficient
+"KL_COEF": 0.25
+
+# Model weights (ACTOR_CRITIC_FOLDER: false = train from scratch)
+"ACTOR_CRITIC_FOLDER": false
+"BEHAVIORAL_CLONING_FOLDER": "/path/to/bc/checkpoints"  # must be set
+
+# Logging
+"WANDB_PROJECT": "hanabi-ippo-hdr"
+"WANDB_MODE": "online"
+"LOG_INTERVAL": 1000
+
+# DEBUG
+"DEBUG": False

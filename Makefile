@@ -9,7 +9,7 @@
 # We must filter out *all* real targets; otherwise the target name gets misread as a GPU id
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
-	lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch \
+	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game workflow-test clean fetch \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp proxy-eval-pipeline \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
 ,$(MAKECMDGOALS))
@@ -18,15 +18,15 @@ DEVICES := $(firstword $(EXTRA_GOALS))
 TRAIN_ARGS := $(wordlist 2,$(words $(EXTRA_GOALS)),$(EXTRA_GOALS))
 EVAL_ARGS := $(wordlist 2,$(words $(EXTRA_GOALS)),$(EXTRA_GOALS))
 
-# Detect nvcc to decide default GPU usage when no DEVICES provided
-NVCC_PATH := $(shell command -v nvcc 2>/dev/null)
-HAVE_NVCC := $(if $(NVCC_PATH),1,0)
+# Detect nvidia-smi to decide default GPU usage when no DEVICES provided
+NVIDIA_SMI_PATH := $(shell command -v nvidia-smi 2>/dev/null)
+HAVE_GPU := $(if $(NVIDIA_SMI_PATH),1,0)
 
 # Compute the --gpus flag (note the required quoting for multiple IDs)
 ifdef DEVICES
 GPUS = --gpus '"device=$(DEVICES)"'
 else
-ifeq ($(HAVE_NVCC),1)
+ifeq ($(HAVE_GPU),1)
 GPUS = --gpus all
 else
 GPUS =
@@ -61,7 +61,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp proxy-eval-pipeline setup-completions aws-sync aws-sync-dry
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp proxy-eval-pipeline setup-completions aws-sync aws-sync-dry
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -90,6 +90,43 @@ eval-detached:
 
 bc-detached:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u bc.py $(TRAIN_ARGS)
+
+bc-ah2ac2-detached:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u bc_ah2ac2.py $(TRAIN_ARGS)
+
+ippo-hdr-detached:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u ippo_hdr.py $(TRAIN_ARGS)
+
+ippo-hdr-ah2ac2-detached:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u ippo_hdr_ah2ac2.py $(TRAIN_ARGS)
+
+WILFLAME_BOT_DIR  = /home/$(USER)/src/obl/obl_train/hanabi-bot
+WILFLAME_OUTPUT   = /home/$(USER)/src/obl/obl_train/wilflame/data/bot_games.safetensors
+WILFLAME_JSON_DIR = /home/$(USER)/src/obl/obl_train/wilflame/data/json
+WILFLAME_GEN_LOG  = /home/$(USER)/src/obl/obl_train/wilflame/data/generate.log
+WILFLAME_CONV_LOG = /home/$(USER)/src/obl/obl_train/wilflame/data/convert.log
+WILFLAME_IMAGE    = hanabi-bot:latest
+
+# Step 1: generate JSON replays using the node-only hanabi-bot image
+wilflame-generate:
+	docker run -d \
+		-v ${PWD}:/home/$(USER) \
+		--user $(ID) \
+		-w /home/$(USER) \
+		$(WILFLAME_IMAGE) \
+		/bin/bash -c "mkdir -p src/obl/obl_train/wilflame/data && bash src/obl/obl_train/wilflame/generate_parallel.sh \
+			--bot-dir $(WILFLAME_BOT_DIR) \
+			--no-convert \
+			> $(WILFLAME_GEN_LOG) 2>&1"
+
+# Step 2: convert JSON replays to safetensors using the main Python image
+wilflame-convert:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) \
+		/bin/bash -c "python src/obl/obl_train/wilflame/convert_bot_games.py \
+			--input-dir $(WILFLAME_JSON_DIR) \
+			--output    $(WILFLAME_OUTPUT) \
+			--recursive \
+			> $(WILFLAME_CONV_LOG) 2>&1"
 
 test:
 	$(DOCKER_RUN) $(IMAGE) /bin/bash -c "pytest ./tests/"
@@ -243,7 +280,7 @@ aws-sync-dry:
 
 # Pipeline setup (one-time per machine):
 #   1. make setup-completions   — adds `source completions.bash` to your shell RC
-#   2. source ~/.zshrc           — (or ~/.bashrc) activate without restarting shell
+#   2. source ~/.bashrc or ~/.zshrc           — (or ) activate without restarting shell
 #   After that: `pipeline <TAB>` works from any directory.
 setup-completions:
 	@case "$$SHELL" in \

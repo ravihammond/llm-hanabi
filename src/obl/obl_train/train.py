@@ -379,7 +379,7 @@ def make_train(config, run_name, wandb_run_name):
             config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
         )
         # Previous action initialised to a special no-op index (20).
-        prev_action_B = jnp.zeros((config["NUM_ACTORS"],), dtype=int) * 20  # 20 is no-op action
+        prev_action_B = jnp.full((config["NUM_ACTORS"],), 20, dtype=int)  # 20 is no-op action
         # Runner state will be threaded through the scan over environment steps.
         runner_state = (
             train_state,
@@ -1213,6 +1213,7 @@ def make_train(config, run_name, wandb_run_name):
         last_call_time = time.time()
 
         print("Number of GPUs: ", config["NUM_GPUS"])
+        print("Visible CUDA devices:", jax.devices())
         print("Number of outer updates: ", config["NUM_OUTER_UPDATES"])
         for i in range(config["NUM_OUTER_UPDATES"]):
 
@@ -1241,7 +1242,7 @@ def make_train(config, run_name, wandb_run_name):
 
                 def log_eval_policy_metrics(rng, conv_idx, conv_str_repr):
                     before_xp = time.time()
-                    sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(rng, actor_critic_params, conv_idx, config)
+                    sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics, _ = get_cross_play_scores(rng, actor_critic_params, conv_idx, config)
                     avg_sp_score, avg_xp_score = sp_scores.mean(), xp_scores.mean()
                     min_sp_score, max_sp_score = sp_scores.min(), sp_scores.max()
 
@@ -1450,7 +1451,7 @@ def single_run(config):
         config=config,
         mode=config["WANDB_MODE"],
     )
-    wandb.run.log_code(".")
+    # wandb.run.log_code(".")  # disabled: do not upload code artifacts
     with jax.disable_jit(False):
         train_jit = make_train(config, run_name, wandb_run_name)
         out = train_jit(rng)

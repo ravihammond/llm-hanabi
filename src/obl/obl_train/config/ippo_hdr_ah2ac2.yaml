@@ -1,0 +1,32 @@
+network:
+  weights_checkpoint_path: '/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/epoch54_seed0_score19.035_2p.safetensors'
+  config_checkpoint_path: '/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/epoch54_seed0_score19.035_2p.yaml'
+  critic_features: 512
+
+# Testing
+num_test_envs: 512
+
+# IPPO Config
+num_players: 2
+lr_linear_schedule: True
+lr: 0.0005
+num_envs: 1024
+num_steps: 128
+total_timesteps: 1e10
+update_epochs: 4
+num_minibatches: 4
+gamma: 0.99
+gae_lambda: 0.95
+clip_eps: 0.2
+ent_coef: 0.001
+vf_coef: 0.5
+max_grad_norm: 0.5
+bc_policy_kl_weight: 0.25
+
+wandb_mode: online
+wandb_name: ippo_hdr_ah2ac2
+wandb_project: hanabi-ippo-hdr
+
+# Checkpointing
+save_last_policy: false
+save_path: null

@@ -1,5 +1,6 @@
 import jax
 import jax.numpy as jnp
+import numpy as np
 import chex
 
 from os import PathLike
@@ -41,6 +42,8 @@ class HanabiLiveGamesDataset:
         limited_data_regime_ratio: Optional[float] = None,
         limited_data_regime_key: Optional[chex.PRNGKey] = None,
         limited_data_regime_games: Optional[int] = None,
+        min_score: Optional[int] = None,
+        game_indices: Optional[np.ndarray] = None,
     ):
         """
         Initialize the HanabiLiveGamesDataset.
@@ -55,6 +58,12 @@ class HanabiLiveGamesDataset:
             limited_data_regime_games (Optional[int]): Number of games to use for the limited data regime.
                 If None, use all data.
                 Has to be None if limited_data_regime_ratio is specified.
+            min_score (Optional[int]): Minimum score threshold. Games with scores below this value
+                are excluded before any limited-data-regime subsampling. If None, all games are kept.
+            game_indices (Optional[np.ndarray]): Explicit integer indices into the raw file to use
+                as the starting candidate pool (e.g. a pre-computed train or val split). Score
+                filtering and limited-data-regime subsampling are applied on top of this. If None,
+                all games in the file are candidates.
 
         Raises:
             ValueError: If limited_data_regime_ratio is set without limited_data_regime_key or vice versa.
@@ -88,8 +97,19 @@ class HanabiLiveGamesDataset:
             2 * self.hand_size + (self.num_players - 1) * self.num_colors,
         )
 
+        # Build initial candidate pool from explicit indices or full dataset.
+        if game_indices is not None:
+            candidate_idx = np.array(game_indices)
+        else:
+            candidate_idx = np.arange(len(dataset_dict["game_ids"]))
+
+        # Score filtering (applied on top of candidate pool, before limited-data-regime subsampling).
+        if min_score is not None:
+            all_scores = np.array(dataset_dict["scores"])
+            candidate_idx = candidate_idx[all_scores[candidate_idx] >= min_score]
+        num_games = len(candidate_idx)
+
         # Handling limited data regime.
-        num_games = len(dataset_dict["game_ids"])
         if using_limited_data_regime and limited_data_regime_key is not None:
             if limited_data_regime_games is not None:
                 num_games_to_use = limited_data_regime_games
@@ -99,9 +119,10 @@ class HanabiLiveGamesDataset:
                 raise ValueError("Invalid limited data regime configuration.")
 
             limited_data_regime_key, limited_data_rng = jax.random.split(limited_data_regime_key)
-            idx_to_use = jax.random.permutation(limited_data_rng, num_games)[:num_games_to_use]
+            perm = jax.random.permutation(limited_data_rng, num_games)[:num_games_to_use]
+            idx_to_use = candidate_idx[np.array(perm)]
         else:
-            idx_to_use = jnp.arange(num_games)
+            idx_to_use = candidate_idx
 
         # Build the dataset structure.
         game_len_masks = jax.vmap(

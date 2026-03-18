@@ -4,6 +4,7 @@ import hydra
 import jax
 import chex
 import ml_collections
+import numpy as np
 import optax
 import wandb
 import glob
@@ -363,14 +364,54 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
         if config.limited_data_ratio or config.limited_data_regime_games
         else None
     )
-    train_dataset = HanabiLiveGamesDataset(
-        file=config.train_data_path,
-        color_shuffle_key=data_aug_key,
-        limited_data_regime_ratio=config.limited_data_ratio,
-        limited_data_regime_key=limited_data_regime_key,
-        limited_data_regime_games=config.limited_data_regime_games,
-    )
-    val_dataset = HanabiLiveGamesDataset(config.val_data_path)
+    min_score = int(config.min_score) if config.get("min_score", None) is not None else None
+
+    if config.get("data_path", None) is not None:
+        # Single-file mode: split into train/val by index.
+        from safetensors.numpy import load_file as _load_file
+        n_total = len(_load_file(config.data_path)["game_ids"])
+        split_frac = config.get("train_val_split_frac", 0.9)
+        split_rng = jax.random.fold_in(key, config.seed + 1)
+        perm = np.array(jax.random.permutation(split_rng, n_total))
+        n_train = int(n_total * split_frac)
+        train_indices, val_indices = perm[:n_train], perm[n_train:]
+        train_dataset = HanabiLiveGamesDataset(
+            file=config.data_path,
+            color_shuffle_key=data_aug_key,
+            limited_data_regime_ratio=config.limited_data_ratio,
+            limited_data_regime_key=limited_data_regime_key,
+            limited_data_regime_games=config.limited_data_regime_games,
+            min_score=min_score,
+            game_indices=train_indices,
+        )
+        val_dataset = HanabiLiveGamesDataset(
+            file=config.data_path,
+            min_score=min_score,
+            game_indices=val_indices,
+        )
+    else:
+        # Two-file mode (original behaviour).
+        train_dataset = HanabiLiveGamesDataset(
+            file=config.train_data_path,
+            color_shuffle_key=data_aug_key,
+            limited_data_regime_ratio=config.limited_data_ratio,
+            limited_data_regime_key=limited_data_regime_key,
+            limited_data_regime_games=config.limited_data_regime_games,
+            min_score=min_score,
+        )
+        val_dataset = HanabiLiveGamesDataset(config.val_data_path, min_score=min_score)
+
+    def _print_dataset_stats(name, dataset):
+        scores = np.array(dataset.games.scores)
+        print(
+            f"  {name}: {len(dataset)} games | "
+            f"score mean={scores.mean():.2f}, median={float(np.median(scores)):.1f}, "
+            f"min={scores.min()}, max={scores.max()}"
+        )
+
+    print("Dataset stats (after filtering):")
+    _print_dataset_stats("train", train_dataset)
+    _print_dataset_stats("val  ", val_dataset)
     rng, _rng = jax.random.split(rng)
     train_loader = HanabiLiveGamesDataloader(train_dataset, config.batch_size, _rng)
     val_loader = HanabiLiveGamesDataloader(val_dataset)

@@ -3,6 +3,7 @@ import copy
 import argparse
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 import wandb
 import flax.training.train_state
@@ -39,6 +40,7 @@ class TrainState(flax.training.train_state.TrainState):
 class Metrics(TypedDict):
     loss: float
     accuracy: float
+    non_noop_accuracy: float
 
 
 # ---------------------------------------------------------------------------
@@ -51,11 +53,16 @@ def masked_cross_entropy_loss(logits_TBA, actions_TB, mask_TB):
 
 
 def compute_metrics(logits_TBA, actions_TB, mask_TB) -> Metrics:
-    correct = (jnp.argmax(logits_TBA, -1) == actions_TB) * mask_TB
+    preds = jnp.argmax(logits_TBA, -1)
+    correct = (preds == actions_TB) * mask_TB
     accuracy = correct.sum() / (mask_TB.sum() + 1e-8)
+    noop_action = logits_TBA.shape[-1] - 1
+    non_noop_mask = (actions_TB != noop_action) * mask_TB
+    non_noop_accuracy = (correct * non_noop_mask).sum() / (non_noop_mask.sum() + 1e-8)
     return Metrics(
         loss=masked_cross_entropy_loss(logits_TBA, actions_TB, mask_TB),
         accuracy=accuracy,
+        non_noop_accuracy=non_noop_accuracy,
     )
 
 
@@ -106,12 +113,14 @@ def get_train_state(rng, obs_shape, config, num_steps):
 # ---------------------------------------------------------------------------
 
 @jax.jit
-def train_step(state, obs_TBO, actions_TB, legal_moves_TBA, mask_TB, init_hidden):
+def train_step(state, obs_TBO, actions_TB, legal_moves_TBA, mask_TB, init_hidden, dropout_key):
     def _loss_fn(params):
         _, logits_TBA, _ = state.apply_fn(
             {"params": params},
             init_hidden,
             (obs_TBO, jnp.zeros_like(obs_TBO[..., :1]), jnp.zeros_like(mask_TB), legal_moves_TBA),
+            training=True,
+            rngs={"dropout": dropout_key},
         )
         logits_TBA = logits_TBA - (1 - legal_moves_TBA) * 1e10
         return masked_cross_entropy_loss(logits_TBA, actions_TB, mask_TB), logits_TBA
@@ -128,6 +137,7 @@ def eval_step(state, obs_TBO, actions_TB, legal_moves_TBA, mask_TB, init_hidden)
         {"params": jax.lax.stop_gradient(state.params)},
         init_hidden,
         (obs_TBO, jnp.zeros_like(obs_TBO[..., :1]), jnp.zeros_like(mask_TB), legal_moves_TBA),
+        training=False,
     )
     logits_TBA = logits_TBA - (1 - legal_moves_TBA) * 1e10
     return compute_metrics(logits_TBA, actions_TB, mask_TB)
@@ -148,14 +158,17 @@ def eval_self_play(rng, train_state, config):
         "CONV_PI_INJECTION": ["None"],
         "GREEDY_EVAL": True,
     }
-    sp_scores, _, _, _, _, _, _, _ = get_cross_play_scores(
+    _, _, _, _, _, _, _, _, sp_scores_raw = get_cross_play_scores(
         rng, [{"params": train_state.params}], conv_idx=0, config=eval_config
     )
+    # sp_scores_raw: (1, num_rollouts) — flatten to per-rollout scores
+    rollout_scores = sp_scores_raw[0]
     return {
-        "self_play/mean": float(sp_scores.mean()),
-        "self_play/max": float(sp_scores.max()),
-        "self_play/min": float(sp_scores.min()),
-        "self_play/perfect": int((sp_scores == 25).sum()),
+        "mean": float(rollout_scores.mean()),
+        "median": float(jnp.median(rollout_scores)),
+        "max": float(rollout_scores.max()),
+        "min": float(rollout_scores.min()),
+        "perfect": int((rollout_scores == 25).sum()),
     }
 
 
@@ -168,10 +181,52 @@ def train(config):
 
     # Datasets
     rng, shuffle_rng = jax.random.split(rng)
-    train_dataset = HanabiLiveGamesDataset(file=config["DATASET_PATH_TRAIN"])
-    val_dataset = HanabiLiveGamesDataset(file=config["DATASET_PATH_VAL"])
+    min_score = int(config["MIN_SCORE"]) if config.get("MIN_SCORE") is not None else None
+
+    aug_key = None
+    if config.get("COLOR_AUGMENT", False):
+        rng, aug_key = jax.random.split(rng)
+
+    if config.get("DATASET_PATH") is not None:
+        # Single-file mode: split into train/val by index.
+        from safetensors.numpy import load_file as _load_file
+        n_total = len(_load_file(config["DATASET_PATH"])["game_ids"])
+        split_frac = config.get("TRAIN_SPLIT_FRAC", 0.9)
+        rng, split_rng = jax.random.split(rng)
+        perm = np.array(jax.random.permutation(split_rng, n_total))
+        n_train = int(n_total * split_frac)
+        train_indices, val_indices = perm[:n_train], perm[n_train:]
+        train_dataset = HanabiLiveGamesDataset(
+            file=config["DATASET_PATH"], game_indices=train_indices, min_score=min_score,
+            color_shuffle_key=aug_key,
+        )
+        val_dataset = HanabiLiveGamesDataset(
+            file=config["DATASET_PATH"], game_indices=val_indices, min_score=min_score
+        )
+    else:
+        # Two-file mode (original behaviour).
+        train_dataset = HanabiLiveGamesDataset(
+            file=config["DATASET_PATH_TRAIN"], min_score=min_score,
+            color_shuffle_key=aug_key,
+        )
+        val_dataset = HanabiLiveGamesDataset(
+            file=config["DATASET_PATH_VAL"], min_score=min_score
+        )
+
+    def _print_dataset_stats(name, dataset):
+        scores = np.array(dataset.games.scores)
+        print(
+            f"  {name}: {len(dataset)} games | "
+            f"score mean={scores.mean():.2f}, median={float(np.median(scores)):.1f}, "
+            f"min={scores.min()}, max={scores.max()}"
+        )
+
+    print("Dataset stats (after filtering):")
+    _print_dataset_stats("train", train_dataset)
+    _print_dataset_stats("val  ", val_dataset)
+
     train_loader = HanabiLiveGamesDataloader(train_dataset, config["BATCH_SIZE"], shuffle_rng)
-    val_loader = HanabiLiveGamesDataloader(val_dataset)
+    val_loader = HanabiLiveGamesDataloader(val_dataset, config["BATCH_SIZE"])
 
     num_players = train_dataset.num_players
     config["HAND_SIZE"] = 5 if num_players <= 3 else 4
@@ -199,14 +254,6 @@ def train(config):
     rng, _rng = jax.random.split(rng)
     train_state = get_train_state(_rng, (B_total, obs_dim), config, num_steps)
 
-    # Cache full val trajectories
-    val_batch = next(iter(val_loader))
-    rng, _rng = jax.random.split(rng)
-    val_traj = get_trajectory_batch(
-        jax.random.split(_rng, len(val_dataset)), val_batch.decks, val_batch.actions
-    )
-    val_obs, val_act, val_legal, val_mask = transform_trajectory_batch(val_traj, val_batch.game_len_masks)
-
     # Set up checkpoint directory: SAVE_PATH/<datetime>_seed<SEED>/
     save_dir = None
     if config.get("SAVE_PATH") is not None:
@@ -216,14 +263,15 @@ def train(config):
         os.makedirs(save_dir, exist_ok=True)
 
     best_val_acc = -float("inf")
+    best_sp_mean = -float("inf")
 
     # Training loop
     for epoch in range(config["NUM_EPOCHS"]):
-        epoch_metrics = Metrics(loss=0.0, accuracy=0.0)
+        epoch_metrics = Metrics(loss=0.0, accuracy=0.0, non_noop_accuracy=0.0)
         n_batches = 0
 
         for batch in tqdm(train_loader, desc=f"Epoch {epoch+1}"):
-            rng, _rng = jax.random.split(rng)
+            rng, _rng, dropout_key = jax.random.split(rng, 3)
             traj = get_trajectory_batch(
                 jax.random.split(_rng, batch.actions.shape[0]), batch.decks, batch.actions
             )
@@ -238,7 +286,7 @@ def train(config):
             init_hidden = ActorCritic.initialize_hidden_state(
                 config["RNN"], config["NUM_RNN_LAYERS"], B, config["LAYER_WIDTH"]
             )
-            train_state, metrics = train_step(train_state, obs_T, act_T, legal_T, mask_T, init_hidden)
+            train_state, metrics = train_step(train_state, obs_T, act_T, legal_T, mask_T, init_hidden, dropout_key)
 
             for k in epoch_metrics:
                 epoch_metrics[k] += metrics[k]
@@ -248,17 +296,31 @@ def train(config):
             epoch_metrics[k] /= n_batches
 
         # Validation
-        val_obs_T = _transpose(val_obs)
-        val_act_T = _transpose(val_act.squeeze(-1))
-        val_legal_T = _transpose(val_legal)
-        val_mask_T = _transpose(val_mask)
-        val_B = val_obs_T.shape[1]
-        val_hidden = ActorCritic.initialize_hidden_state(
-            config["RNN"], config["NUM_RNN_LAYERS"], val_B, config["LAYER_WIDTH"]
-        )
-        val_metrics = eval_step(train_state, val_obs_T, val_act_T, val_legal_T, val_mask_T, val_hidden)
+        val_epoch_metrics = Metrics(loss=0.0, accuracy=0.0, non_noop_accuracy=0.0)
+        n_val_batches = 0
+        for val_batch in val_loader:
+            rng, _rng = jax.random.split(rng)
+            val_traj = get_trajectory_batch(
+                jax.random.split(_rng, val_batch.actions.shape[0]), val_batch.decks, val_batch.actions
+            )
+            val_obs, val_act, val_legal, val_mask = transform_trajectory_batch(val_traj, val_batch.game_len_masks)
+            val_obs_T = _transpose(val_obs)
+            val_act_T = _transpose(val_act.squeeze(-1))
+            val_legal_T = _transpose(val_legal)
+            val_mask_T = _transpose(val_mask)
+            val_B = val_obs_T.shape[1]
+            val_hidden = ActorCritic.initialize_hidden_state(
+                config["RNN"], config["NUM_RNN_LAYERS"], val_B, config["LAYER_WIDTH"]
+            )
+            batch_val_metrics = eval_step(train_state, val_obs_T, val_act_T, val_legal_T, val_mask_T, val_hidden)
+            for k in val_epoch_metrics:
+                val_epoch_metrics[k] += batch_val_metrics[k]
+            n_val_batches += 1
+        for k in val_epoch_metrics:
+            val_epoch_metrics[k] /= n_val_batches
+        val_metrics = val_epoch_metrics
 
-        val_acc = float(val_metrics["accuracy"])
+        val_acc = float(val_metrics["non_noop_accuracy"])
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             if save_dir is not None:
@@ -267,7 +329,7 @@ def train(config):
                     os.path.join(save_dir, "best_val_acc.safetensors"),
                 )
 
-        log = {"train": epoch_metrics, "val": val_metrics, "best_val_acc": best_val_acc}
+        log = {"train": epoch_metrics, "val": val_metrics, "best_val_acc": best_val_acc, "best_sp_mean": best_sp_mean}
 
         interval = config.get("EVAL_SELF_PLAY_INTERVAL", 0)
         if interval > 0 and (epoch + 1) % interval == 0:
@@ -275,7 +337,17 @@ def train(config):
             sp_metrics = eval_self_play(_rng, train_state, config)
             log["self_play"] = sp_metrics
 
-        print(f"Epoch {epoch+1}: val_acc={val_metrics['accuracy']:.4f} best={best_val_acc:.4f}")
+            sp_mean = sp_metrics["mean"]
+            if sp_mean > best_sp_mean:
+                best_sp_mean = sp_mean
+                if save_dir is not None:
+                    save_params(
+                        train_state.params,
+                        os.path.join(save_dir, "best_sp_mean.safetensors"),
+                    )
+            log["best_sp_mean"] = best_sp_mean
+
+        print(f"Epoch {epoch+1}: val_acc={val_metrics['accuracy']:.4f} non_noop={val_metrics['non_noop_accuracy']:.4f} best_val={best_val_acc:.4f} best_sp={best_sp_mean:.2f}")
         if config["WANDB_MODE"] != "disabled":
             wandb.log(log)
 
@@ -294,26 +366,32 @@ def train(config):
 # ---------------------------------------------------------------------------
 
 def tune(default_config):
-    def objective():
-        wandb.init(project="llm-hanabi-bc")
-        config = copy.deepcopy(default_config)
-        config.update(dict(wandb.config))
-        config["WANDB_MODE"] = "online"
-        config["CHECKPOINTS"] = False
-        train(config)
-
     sweep_config = {
-        "method": "grid",
-        "metric": {"name": "best_val_acc", "goal": "maximize"},
+        "name": "ActorCritic-LSTM-BC-Sweep-v1",
+        "method": "random",
+        "metric": {"name": "best_sp_mean", "goal": "maximize"},
         "parameters": {
-            "LR": {"values": [1e-3, 3e-3, 5e-3, 1e-2]},
-            "LR_FINAL": {"values": [1e-5, 1e-4, 1e-3]},
-            "BATCH_SIZE": {"values": [64, 128, 256]},
-            "LAYER_WIDTH": {"values": [256, 512]},
+            "LR":           {"values": [5e-4, 1e-3, 3e-3, 5e-3]},
+            "LR_FINAL":     {"values": [1e-5, 5e-5, 1e-4]},
+            "DROPOUT_RATE": {"values": [0.2, 0.3, 0.5]},
+            "MIN_SCORE":    {"values": [0, 15, 20, 23]},
+            "LAYER_WIDTH":  {"values": [256, 512, 1024]},
             "NUM_RNN_LAYERS": {"values": [1, 2]},
-            "NUM_EPOCHS": {"values": [50, 100, 200]},
+            "NUM_FF_LAYERS":  {"values": [0, 1, 2]},
+            "BATCH_SIZE":   {"values": [128, 256]},
         },
     }
+
+    def objective():
+        jax.clear_caches()
+        wandb.init()
+        config = copy.deepcopy(default_config)
+        for k, v in dict(wandb.config).items():
+            config[k] = v
+        config["WANDB_MODE"] = "online"
+        config["CHECKPOINTS"] = False
+        config["SAVE_PATH"] = None
+        train(config)
 
     sweep_id = wandb.sweep(sweep_config, project="llm-hanabi-bc")
     wandb.agent(sweep_id, objective, count=100)

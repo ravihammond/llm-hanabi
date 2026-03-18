@@ -1,6 +1,6 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: obl_bi_play_chop_gtp
+run_name: OBL_BI_PLAY_CHOP_GTP
 resume: false
 
 start_level: 0
