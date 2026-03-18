@@ -107,7 +107,7 @@ def evaluate(config):
                 f"CONV_PI_INJECTION={config.get('CONV_PI_INJECTION')} VERIFIER_TYPE={config.get('VERIFIER_TYPE')}",
                 flush=True,
             )
-            sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics = get_cross_play_scores(rng, actor_critic_params_list, conv_idx, config)
+            sp_scores, xp_scores, sp_play_card_knowledge, xp_play_card_knowledge, sp_action_matrices, xp_action_matrices, sp_convention_metrics, xp_convention_metrics, _ = get_cross_play_scores(rng, actor_critic_params_list, conv_idx, config)
             print(
                 f"[eval] finished get_cross_play_scores conv={conv_str_repr} in {time.time()-before_xp:.2f}s",
                 flush=True,

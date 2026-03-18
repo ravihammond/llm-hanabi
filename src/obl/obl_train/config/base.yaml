@@ -24,6 +24,8 @@
 "ACTOR_FF_STREAM": False
 "CRITIC_FF_STREAM": False
 "MULTIPLY_PUBLIC_PRIVATE": True # should be false? it's not used
+"LAYER_NORM": False
+"DROPOUT_RATE": 0.0
 
 # Belief Model Hyperparameters
 "BM_LR": 1e-3

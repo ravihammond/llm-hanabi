@@ -411,9 +411,10 @@ class ActorCritic(nn.Module):
         self.OBS_PRIVATE_SIZE = (NUM_PLAYERS - 1) * HAND_SIZE * NUM_COLORS * NUM_RANKS
 
     @nn.compact
-    def __call__(self, hidden_state_LBW_, x_TB_):
+    def __call__(self, hidden_state_LBW_, x_TB_, training: bool = False):
 
         obs_TBO, hand_TBY, dones_TB, avail_actions_TBA = x_TB_
+        dropout_rate = self.config.get("DROPOUT_RATE", 0.0)
 
         # UNIFORMLY RANDOM POLICY
         if self.config["TRAIN_BELIEF_MODEL"] and not self.config["ACTOR_CRITIC_FOLDER"]:
@@ -433,11 +434,35 @@ class ActorCritic(nn.Module):
         else:
             obs_critic_TB_ = obs_TBO
 
-        embedding_obs_actor_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(obs_actor_TBO))
-        embedding_obs_critic_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(obs_critic_TB_))
-        for _ in range(self.config["NUM_RNN_LAYERS"]):
-            embedding_obs_actor_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(embedding_obs_actor_TBW))
-            embedding_obs_critic_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(embedding_obs_critic_TBW))
+        use_layer_norm = self.config.get("LAYER_NORM", False)
+        use_dropout = dropout_rate > 0.0
+        act_fn_name = self.config.get("ACT_FN", "relu")
+        act_fn = nn.gelu if act_fn_name == "gelu" else nn.relu
+
+        pre_lstm_dropout = self.config.get("PRE_LSTM_DROPOUT", True)
+        post_lstm_layer_norm = self.config.get("POST_LSTM_LAYER_NORM", True)
+
+        def _dense_block(x, width, apply_dropout=True, apply_layer_norm=True):
+            x = nn.Dense(width, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(x)
+            if use_layer_norm and apply_layer_norm:
+                x = nn.LayerNorm()(x)
+            x = act_fn(x)
+            if use_dropout and apply_dropout:
+                x = nn.Dropout(rate=dropout_rate)(x, deterministic=not training)
+            return x
+
+        use_actor_stream = self.config["RNN"] not in ["LSTM", "GRU"] or self.config["ACTOR_FF_STREAM"]
+        use_critic_stream = self.config["RNN"] not in ["LSTM", "GRU"] or self.config["CRITIC_FF_STREAM"]
+
+        if use_actor_stream:
+            embedding_obs_actor_TBW = _dense_block(obs_actor_TBO, self.config["LAYER_WIDTH"])
+            for _ in range(self.config["NUM_RNN_LAYERS"]):
+                embedding_obs_actor_TBW = _dense_block(embedding_obs_actor_TBW, self.config["LAYER_WIDTH"])
+
+        if use_critic_stream:
+            embedding_obs_critic_TBW = _dense_block(obs_critic_TB_, self.config["LAYER_WIDTH"])
+            for _ in range(self.config["NUM_RNN_LAYERS"]):
+                embedding_obs_critic_TBW = _dense_block(embedding_obs_critic_TBW, self.config["LAYER_WIDTH"])
 
         # FF case
         if self.config["RNN"] not in ["LSTM", "GRU"]:
@@ -445,10 +470,10 @@ class ActorCritic(nn.Module):
             critic_mean_TBW = embedding_obs_critic_TBW
         # RNN case
         else:
-            embedding_obs_rnn_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(obs_rnn_TB_))
+            embedding_obs_rnn_TBW = _dense_block(obs_rnn_TB_, self.config["LAYER_WIDTH"], apply_dropout=pre_lstm_dropout)
 
             for _ in range(max(0,self.config["NUM_FF_LAYERS"]-1)):
-                embedding_obs_rnn_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(embedding_obs_rnn_TBW))
+                embedding_obs_rnn_TBW = _dense_block(embedding_obs_rnn_TBW, self.config["LAYER_WIDTH"], apply_dropout=pre_lstm_dropout)
 
             rnn_in_TB_ = (embedding_obs_rnn_TBW, dones_TB)
             if self.config["RNN"] == "LSTM":
@@ -470,8 +495,8 @@ class ActorCritic(nn.Module):
                     critic_mean_TBW = jnp.concatenate([embedding_obs_critic_TBW, critic_mean_TBW], axis=-1) # Strictly speaking the last dimension is 2 * B
 
         for _ in range(self.config["NUM_FF_LAYERS"]):
-            actor_mean_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(actor_mean_TBW))
-            critic_mean_TBW = nn.relu(nn.Dense(self.config["LAYER_WIDTH"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0))(critic_mean_TBW))
+            actor_mean_TBW = _dense_block(actor_mean_TBW, self.config["LAYER_WIDTH"], apply_layer_norm=post_lstm_layer_norm)
+            critic_mean_TBW = _dense_block(critic_mean_TBW, self.config["LAYER_WIDTH"], apply_layer_norm=post_lstm_layer_norm)
 
         action_logits_TBA = nn.Dense(self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0))(actor_mean_TBW)
         action_logits_TBA = action_logits_TBA - 1e10 * (1 - avail_actions_TBA)

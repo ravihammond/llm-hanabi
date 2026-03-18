@@ -1,7 +1,7 @@
 num_levels: 4
 models_root: models/pipeline_v2
 # Shares run_name with obl_play_chop so BM_L0 is reused; start from OBL_L1.
-run_name: obl_play_chop
+run_name: OBL_PLAY_CHOP
 resume: false
 
 start_level: 1

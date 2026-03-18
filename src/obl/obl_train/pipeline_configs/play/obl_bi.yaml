@@ -1,6 +1,6 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: obl_bi_play
+run_name: OBL_BI_PLAY
 resume: false
 
 start_level: 0
@@ -19,6 +19,9 @@ bm:
   label: BM
   overrides:
     BM_TOTAL_TIMESTEPS: 2e8
+  level_overrides:
+    0:
+      CONV_PI_INJECTION: ["IF"]
 
 obl:
   experiment: obl

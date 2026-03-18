@@ -18,10 +18,12 @@ bm:
     ENT_COEF: 0.08
 
   r_mix_grid_search:
-    - [[0.0, 0.1,  0.0]]  
-    - [[0.0, 0.15, 0.0]]
-    - [[0.0, 0.2,  0.0]]
-    - [[0.0, 0.25, 0.0]]
+    # - [[0.0, 0.1,  0.0]]  # completed
+    # - [[0.0, 0.15, 0.0]]  # completed
+    # - [[0.0, 0.2,  0.0]]  # completed
+    # - [[0.0, 0.25, 0.0]]  # completed
+    # - [[0.0, 0.3,  0.0]]
+    # - [[0.0, 0.35, 0.0]]
 
 # unused when num_levels: 0, required by pipeline internals
 obl:

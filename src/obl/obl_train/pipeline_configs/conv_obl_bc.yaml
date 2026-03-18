@@ -1,6 +1,6 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: conv_obl_bc_gru_bc
+run_name: CONV_OBL_BC_GRU_BC
 resume: true
 
 start_level: 0

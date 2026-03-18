@@ -5,7 +5,7 @@ set -euo pipefail
 # --- Usage & args -------------------------------------------------------------
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <ssh-alias>"
-  echo "  ssh-alias: one of 'arrakis', 'f1'..'f13', or 'fw1'..'fw4'"
+  echo "  ssh-alias: one of 'arrakis', 'f1'..'f13', 'fw1'..'fw4', or flair nodes (cetus/crux/sauron/saruman/draco/leo/antlia/tucana/libra/gemini/auriga)"
   exit 1
 fi
 
@@ -23,9 +23,12 @@ arrakis)
 f[1-9] | f1[0-3] | fw[1-4])
   REMOTE_ROOT="~/research/hanabi/llm-hanabi"
   ;;
+cetus | crux | sauron | saruman | draco | leo | antlia | tucana | libra | gemini | auriga)
+  REMOTE_ROOT="~/research/hanabi/llm-hanabi"
+  ;;
 *)
   echo "Error: unsupported alias '$REMOTE_ALIAS'."
-  echo "Supported: arrakis, f1..f13, fw1..fw4"
+  echo "Supported: arrakis, f1..f13, fw1..fw4, cetus/crux/sauron/saruman/draco/leo/antlia/tucana/libra/gemini/auriga"
   exit 1
   ;;
 esac
@@ -65,7 +68,7 @@ mutagen sync create \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,poetry.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,src/obl/obl_train/proxy_eval/p" \
+  --ignore="$IGNORES,poetry.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/wilflame/data,!/src/obl/obl_train/hanabi-bot/.env" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \

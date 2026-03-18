@@ -1,6 +1,6 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: obl_rs_play_gtp
+run_name: OBL_RS_PLAY_GTP
 resume: false
 
 start_level: 0

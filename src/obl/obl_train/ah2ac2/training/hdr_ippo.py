@@ -348,7 +348,7 @@ def make_train(config):
                         transition.value,
                         transition.reward,
                     )
-                    delta = reward + config.gamma + next_value * (1 - done) - value
+                    delta = reward + config.gamma * next_value * (1 - done) - value
                     gae = delta + config.gamma * config.gae_lambda * (1 - done) * gae
                     return (gae, value), gae
 

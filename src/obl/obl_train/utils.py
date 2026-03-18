@@ -83,10 +83,7 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
         script_path = os.path.abspath(inspect.stack()[0].filename)
         shutil.copy(script_path, os.path.join(save_dir, os.path.basename(script_path)))
 
-        # Upload this to wandb as an artifact
-        artifact = wandb.Artifact(f"{wandb_run_name}-checkpoint", type="checkpoint")
-        artifact.add_file(file_path)
-        wandb.log_artifact(artifact, aliases = ["latest"])
+        pass  # artifact upload disabled
 
     _do_save(params)
 
@@ -330,7 +327,8 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
 
     # Split back into SP / XP and average over rollouts
     sp_len = len(sp_joint_policy_index_tuples)
-    sp_scores = scores[:sp_len].mean(axis=-1)
+    sp_scores_raw = scores[:sp_len]  # shape (sp_len, num_rollouts) — per-rollout scores
+    sp_scores = sp_scores_raw.mean(axis=-1)
     xp_scores = scores[sp_len:].mean(axis=-1)
     
     sp_percent_neither_known = percent_neither_known[:sp_len].mean(axis=-1)
@@ -369,7 +367,7 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     sp_cum_convention_action_taken = cum_convention_action_taken[:sp_len].mean(axis=1)
     xp_cum_convention_action_taken = cum_convention_action_taken[sp_len:].mean(axis=1)
 
-    return sp_scores, xp_scores, (sp_percent_neither_known, sp_percent_color_known, sp_percent_rank_known, sp_percent_both_known, sp_percent_conv_slot_neither_known, sp_percent_conv_slot_color_known, sp_percent_conv_slot_rank_known, sp_percent_conv_slot_both_known), (xp_percent_neither_known, xp_percent_color_known, xp_percent_rank_known, xp_percent_both_known, xp_percent_conv_slot_rank_known, xp_percent_conv_slot_color_known, xp_percent_conv_slot_both_known, xp_percent_conv_slot_neither_known), sp_action_matrices, xp_action_matrices, (sp_percent_convention_applies, sp_percent_convention_played, sp_percent_convention_broken, sp_cum_convention_action_taken), (xp_percent_convention_applies, xp_percent_convention_played, xp_percent_convention_broken, xp_cum_convention_action_taken)
+    return sp_scores, xp_scores, (sp_percent_neither_known, sp_percent_color_known, sp_percent_rank_known, sp_percent_both_known, sp_percent_conv_slot_neither_known, sp_percent_conv_slot_color_known, sp_percent_conv_slot_rank_known, sp_percent_conv_slot_both_known), (xp_percent_neither_known, xp_percent_color_known, xp_percent_rank_known, xp_percent_both_known, xp_percent_conv_slot_rank_known, xp_percent_conv_slot_color_known, xp_percent_conv_slot_both_known, xp_percent_conv_slot_neither_known), sp_action_matrices, xp_action_matrices, (sp_percent_convention_applies, sp_percent_convention_played, sp_percent_convention_broken, sp_cum_convention_action_taken), (xp_percent_convention_applies, xp_percent_convention_played, xp_percent_convention_broken, xp_cum_convention_action_taken), sp_scores_raw
 
 def play_game_render(rng, agents_params, config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
