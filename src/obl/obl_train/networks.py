@@ -451,18 +451,11 @@ class ActorCritic(nn.Module):
                 x = nn.Dropout(rate=dropout_rate)(x, deterministic=not training)
             return x
 
-        use_actor_stream = self.config["RNN"] not in ["LSTM", "GRU"] or self.config["ACTOR_FF_STREAM"]
-        use_critic_stream = self.config["RNN"] not in ["LSTM", "GRU"] or self.config["CRITIC_FF_STREAM"]
-
-        if use_actor_stream:
-            embedding_obs_actor_TBW = _dense_block(obs_actor_TBO, self.config["LAYER_WIDTH"])
-            for _ in range(self.config["NUM_RNN_LAYERS"]):
-                embedding_obs_actor_TBW = _dense_block(embedding_obs_actor_TBW, self.config["LAYER_WIDTH"])
-
-        if use_critic_stream:
-            embedding_obs_critic_TBW = _dense_block(obs_critic_TB_, self.config["LAYER_WIDTH"])
-            for _ in range(self.config["NUM_RNN_LAYERS"]):
-                embedding_obs_critic_TBW = _dense_block(embedding_obs_critic_TBW, self.config["LAYER_WIDTH"])
+        embedding_obs_actor_TBW = _dense_block(obs_actor_TBO, self.config["LAYER_WIDTH"])
+        embedding_obs_critic_TBW = _dense_block(obs_critic_TB_, self.config["LAYER_WIDTH"])
+        for _ in range(self.config["NUM_RNN_LAYERS"]):
+            embedding_obs_actor_TBW = _dense_block(embedding_obs_actor_TBW, self.config["LAYER_WIDTH"])
+            embedding_obs_critic_TBW = _dense_block(embedding_obs_critic_TBW, self.config["LAYER_WIDTH"])
 
         # FF case
         if self.config["RNN"] not in ["LSTM", "GRU"]:

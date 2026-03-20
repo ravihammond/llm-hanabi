@@ -17,8 +17,12 @@ debug: false
 bm:
   experiment: belief
   label: BM
+  level_overrides:
+    0:
+      CONV_PI_INJECTION: ["IF", "None"]
   overrides:
     BM_TOTAL_TIMESTEPS: 2e8
+
 
 obl:
   experiment: obl
@@ -28,4 +32,4 @@ obl:
     1:
       TOTAL_TIMESTEPS: 1e10
   overrides:
-    R_MIX: false
+    R_MIX: [[0.0, 0.0, 0.0], [0.0, 0.2, 0.0]]

@@ -748,12 +748,13 @@ class RLConvPolicy:
         raw_state = unwrap_state(env_state)
         masks = self.mask_type
         # Normalize mask list length to match this policy's verifier (eval may use different convention_cfg).
+        # If trained with fewer conventions than the eval verifier has, pad with False (no masking).
         num_v = getattr(self.verifier, "num_verifiers", None)
         if num_v is not None and isinstance(masks, (list, tuple)):
             if len(masks) > num_v:
-                raise ValueError(f"Too many masks ({len(masks)}) for verifier with {num_v} verifiers")
+                masks = list(masks)[:num_v]
             elif len(masks) < num_v:
-                raise ValueError(f"Not enough masks ({len(masks)}) for verifier with {num_v} verifiers")
+                masks = list(masks) + [False] * (num_v - len(masks))
         return self.verifier.get_available_actions(env.agents, raw_state, legal_moves_dict, masks)
 
     def act(self, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, env_state=None, eval_mode: str = "greedy"):

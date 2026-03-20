@@ -24,8 +24,8 @@ defaults:
 "GREEDY_EVAL": true
 "DROPOUT_RATE": 0.5
 "PRE_LSTM_DROPOUT": false
-"POST_LSTM_LAYER_NORM": false
 "LAYER_NORM": true
+"POST_LSTM_LAYER_NORM": false
 
 # DATA CONFIGS
 "MIN_SCORE": 20 # filter dataset to only include games with score >= MIN_SCORE; set to None to disable
@@ -36,6 +36,7 @@ defaults:
 
 # HP Sweep
 "HP_TUNE": False
+"SWEEP_FITNESS": "best_val_acc"  # "best_sp_mean" or "best_val_acc"
 
 # Logging / Saving
 "WANDB_MODE": "online"
