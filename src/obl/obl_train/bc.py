@@ -367,9 +367,9 @@ def train(config):
 
 def tune(default_config):
     sweep_config = {
-        "name": "ActorCritic-LSTM-BC-Sweep-v1",
+        "name": f"ActorCritic-LSTM-BC-Sweep-{default_config.get('SWEEP_FITNESS', 'best_sp_mean')}",
         "method": "random",
-        "metric": {"name": "best_sp_mean", "goal": "maximize"},
+        "metric": {"name": default_config.get("SWEEP_FITNESS", "best_sp_mean"), "goal": "maximize"},
         "parameters": {
             "LR":           {"values": [5e-4, 1e-3, 3e-3, 5e-3]},
             "LR_FINAL":     {"values": [1e-5, 5e-5, 1e-4]},

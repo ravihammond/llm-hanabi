@@ -1,18 +1,17 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: OBL_BI_RS_PLAY
+# Shares run_name with obl_c0p0 so BM_L0 is reused; start from OBL_L1.
+run_name: OBL_C0P0
 resume: false
 
-start_level: 0
-start_type: bm
-conventions: ["play"]
-verifier_type: "h-group"
+start_level: 1
+start_type: obl
+conventions: [["C", 0, "P", 0]]
+verifier_type: "unit"
 wandb_project: pipeline-v2
 rnn: GRU
 num_rnn_layers: 1
 debug: false
-
-# TODO: configure obl_bi_rs-specific settings
 
 bm:
   experiment: belief
@@ -29,4 +28,4 @@ obl:
       TOTAL_TIMESTEPS: 1e10
   overrides:
     R_MIX:
-      - [0.0, 0.2, 0.0]  # play
+      - [0.0, 0.2, 0.0]  # C0P0

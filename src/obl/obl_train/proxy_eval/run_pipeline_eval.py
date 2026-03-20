@@ -79,12 +79,17 @@ def find_policy_dirs(pipeline_dir):
 def make_model_cfg(checkpoint_dir, tmp_path, params_path=None):
     """
     Write a temp eval config:
-    - Architecture and weights from the frozen pipeline_config.yaml
+    - Architecture from config.yaml (runtime config saved by save_model_checkpoint),
+      falling back to pipeline_config.yaml if not present.
     - Convention settings (VERIFIER_TYPE, CONVENTIONS) from eval_configs/conv.yaml
     - ACTOR_CRITIC_FOLDER overridden to the current model directory
     - Optionally, params_path set to a specific seed checkpoint file
     """
-    with open(checkpoint_dir / "pipeline_config.yaml") as f:
+    # Prefer config.yaml (post-runtime-transform) over pipeline_config.yaml (pre-transform).
+    runtime_cfg_path = checkpoint_dir / "config.yaml"
+    pipeline_cfg_path = checkpoint_dir / "pipeline_config.yaml"
+    cfg_path = runtime_cfg_path if runtime_cfg_path.exists() else pipeline_cfg_path
+    with open(cfg_path) as f:
         cfg = yaml.safe_load(f)
 
     # Override convention params from conv.yaml
@@ -96,8 +101,8 @@ def make_model_cfg(checkpoint_dir, tmp_path, params_path=None):
     cfg["EVAL_POLICY"] = True
     cfg["EVAL_BELIEF_MODEL"] = False
     # Mirror train.py runtime logic: OBL=True always implies PUBLIC_RNN=True + FF streams.
-    # The frozen pipeline_config.yaml may have OBL=True but PUBLIC_RNN=False (because
-    # pipeline_train.py freezes configs before train.py applies this transform at runtime).
+    # pipeline_config.yaml may have OBL=True but PUBLIC_RNN=False (frozen before runtime).
+    # config.yaml will already have these set correctly, but apply anyway as a safety net.
     if cfg.get("OBL"):
         cfg["PUBLIC_RNN"] = True
         cfg["ACTOR_FF_STREAM"] = True
@@ -162,6 +167,11 @@ def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label
     """Run sp + all bot evals for one model config. Returns summary dict."""
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
+
+    # Copy the eval config for debugging.
+    import shutil
+    shutil.copy(model_cfg, results_dir / "eval_config.yaml")
+
     summary = {}
 
     sp_file = results_dir / "sp.txt"
@@ -250,6 +260,56 @@ def plot_results(results_dir, policy_dirs):
     plt.close(fig)
     print(f"  Plot saved to: {plot_path}")
 
+
+
+def _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, resume):
+    """Eval all OBL/IPPO models in a single pipeline run directory."""
+    results_dir = Path(results_dir)
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    policy_dirs = find_policy_dirs(pipeline_dir)
+    if not policy_dirs:
+        print(f"  No OBL/IPPO models found in {pipeline_dir}, skipping.")
+        return
+
+    print(f"\nFound {len(policy_dirs)} model(s) in {pipeline_dir.name}:")
+    for name, path in policy_dirs:
+        print(f"  {name:40s}  {path}")
+
+    for model_name, checkpoint_dir in policy_dirs:
+        print(f"\n{'='*60}")
+        print(f"Model: {model_name}")
+        model_results = results_dir / model_name
+
+        seed_files = sorted(checkpoint_dir.glob("*.safetensors"))
+        seed_summaries = []
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for i, seed_file in enumerate(seed_files):
+                seed_label = f"seed_{i}"
+                print(f"\n  [{seed_label}] {seed_file.name}")
+                model_cfg = make_model_cfg(
+                    checkpoint_dir,
+                    os.path.join(tmp_dir, f"model_cfg_{i}.yaml"),
+                    params_path=seed_file,
+                )
+                seed_summary = _run_evals(
+                    model_cfg, model_results / seed_label,
+                    num_rollouts, gpu, dry_run, resume, label=seed_label,
+                )
+                seed_summaries.append(seed_summary)
+
+        aggregate = _aggregate_summaries(seed_summaries)
+        full_summary = {
+            "seeds": seed_summaries,
+            "mean": aggregate["mean"],
+            "sem": aggregate["sem"],
+        }
+        with open(model_results / "summary.json", "w") as f:
+            json.dump(full_summary, f, indent=2)
+        n = len(seed_summaries)
+        print(f"\n  {n} seed(s) — mean: {aggregate['mean']}  sem: {aggregate['sem']}")
+
+    plot_results(results_dir, policy_dirs)
 
 
 DEFAULT_CFG = PROXY_EVAL_DIR / "eval_configs/pipeline_eval_config.yaml"
@@ -341,56 +401,29 @@ def main():
     dry_run       = args.dry_run             or cfg.get("dry_run", False)
     resume        = args.resume              or cfg.get("resume", False)
 
-    pipeline_name = pipeline_dir.name
-    results_dir   = Path(results_root) / pipeline_name
-    results_dir.mkdir(parents=True, exist_ok=True)
-
     print(f"Pipeline:     {pipeline_dir}")
-    print(f"Results root: {results_dir}")
 
+    # Auto-detect: if no models found at this level, treat each subdir as a pipeline run.
     policy_dirs = find_policy_dirs(pipeline_dir)
     if not policy_dirs:
-        print("No OBL/IPPO models found. Check the pipeline directory.")
-        sys.exit(1)
+        # Collection mode: results_root / <run_name>
+        results_dir = Path(results_root)
+        run_dirs = sorted(d for d in pipeline_dir.iterdir() if d.is_dir())
+        if not run_dirs:
+            print("No OBL/IPPO models found. Check the pipeline directory.")
+            sys.exit(1)
+        print(f"No models found directly — treating {len(run_dirs)} subdirectory/ies as pipeline runs.")
+        print(f"Results root: {results_dir}")
+        for run_dir in run_dirs:
+            _eval_pipeline_run(run_dir, results_dir / run_dir.name, num_rollouts, gpu, dry_run, resume)
+        print(f"\nDone. Results at: {results_dir}")
+        return
 
-    print(f"\nFound {len(policy_dirs)} model(s):")
-    for name, path in policy_dirs:
-        print(f"  {name:40s}  {path}")
-
-    for model_name, checkpoint_dir in policy_dirs:
-        print(f"\n{'='*60}")
-        print(f"Model: {model_name}")
-        model_results = results_dir / model_name
-
-        seed_files = sorted(checkpoint_dir.glob("*.safetensors"))
-        seed_summaries = []
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            for i, seed_file in enumerate(seed_files):
-                seed_label = f"seed_{i}"
-                print(f"\n  [{seed_label}] {seed_file.name}")
-                model_cfg = make_model_cfg(
-                    checkpoint_dir,
-                    os.path.join(tmp_dir, f"model_cfg_{i}.yaml"),
-                    params_path=seed_file,
-                )
-                seed_summary = _run_evals(
-                    model_cfg, model_results / seed_label,
-                    num_rollouts, gpu, dry_run, resume, label=seed_label,
-                )
-                seed_summaries.append(seed_summary)
-
-        aggregate = _aggregate_summaries(seed_summaries)
-        full_summary = {
-            "seeds": seed_summaries,
-            "mean": aggregate["mean"],
-            "sem": aggregate["sem"],
-        }
-        with open(model_results / "summary.json", "w") as f:
-            json.dump(full_summary, f, indent=2)
-        n = len(seed_summaries)
-        print(f"\n  {n} seed(s) — mean: {aggregate['mean']}  sem: {aggregate['sem']}")
-
-    plot_results(results_dir, policy_dirs)
+    # Single-run mode: results_root / <pipeline_dir.name>
+    results_dir = Path(results_root) / pipeline_dir.name
+    results_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Results root: {results_dir}")
+    _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, resume)
     print(f"\nDone. Results at: {results_dir}")
 
 

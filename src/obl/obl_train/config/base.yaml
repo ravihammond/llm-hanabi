@@ -26,6 +26,8 @@
 "MULTIPLY_PUBLIC_PRIVATE": True # should be false? it's not used
 "LAYER_NORM": False
 "DROPOUT_RATE": 0.0
+"PRE_LSTM_DROPOUT": False
+"POST_LSTM_LAYER_NORM": False
 
 # Belief Model Hyperparameters
 "BM_LR": 1e-3

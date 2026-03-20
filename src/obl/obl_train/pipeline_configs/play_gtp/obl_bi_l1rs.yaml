@@ -1,11 +1,11 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: OBL_BI_RS_PLAY_CHOP_GTP
+run_name: OBL_BI_L1RS_PLAY_GTP
 resume: false
 
 start_level: 0
 start_type: bm
-conventions: ["play", "chop", "gtp"]
+conventions: ["play", "gtp"]
 verifier_type: "h-group"
 wandb_project: pipeline-v2
 rnn: GRU
@@ -27,8 +27,9 @@ obl:
   level_overrides:
     1:
       TOTAL_TIMESTEPS: 1e10
-  overrides:
-    R_MIX:
-      - [0.0, 0.2, 0.0]  # play
-      - [0.0, 0.2, 0.0]  # chop
-      - [0.0, 0.2, 0.0]  # gtp
+      R_MIX: [
+        [0.0, 0.2, 0.0], # play
+        [0.0, 0.2, 0.0], # gtp
+      ]  
+  
+    

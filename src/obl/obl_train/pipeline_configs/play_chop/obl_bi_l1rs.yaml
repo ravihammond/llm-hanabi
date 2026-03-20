@@ -1,18 +1,16 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: OBL_BI_RS_COMBINED
+run_name: OBL_BI_L1RS_PLAY_CHOP
 resume: false
 
 start_level: 0
 start_type: bm
-conventions: ["play", "chop", "gtp", "2save", "5save", "critical_save"]
+conventions: ["play", "chop"]
 verifier_type: "h-group"
 wandb_project: pipeline-v2
 rnn: GRU
 num_rnn_layers: 1
 debug: false
-
-# TODO: configure obl_bi_rs-specific settings
 
 bm:
   experiment: belief
@@ -27,11 +25,4 @@ obl:
   level_overrides:
     1:
       TOTAL_TIMESTEPS: 1e10
-  overrides:
-    R_MIX:
-      - [0.0, 0.2, 0.0]  # play
-      - [0.0, 0.2, 0.0]  # chop
-      - [0.0, 0.2, 0.0]  # gtp
-      - [0.0, 0.2, 0.0]  # 2save
-      - [0.0, 0.2, 0.0]  # 5save
-      - [0.0, 0.2, 0.0]  # critical_save
+      R_MIX: [[0.0, 0.2, 0.0], [0.0, 0.2, 0.0]]  # play, chop
