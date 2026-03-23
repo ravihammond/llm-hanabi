@@ -21,14 +21,14 @@ act_fn: 'gelu'
 data_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/data/bot_games.safetensors" # Use this if you want to specify a glob pattern instead of individual paths.
 should_augment_data: True  # Color permutations
 batch_size: 128
-min_score: 20 # min score of games to be included in the dataset. Set to 0 to include all games.
+min_score: 23 # min score of games to be included in the dataset. Set to 0 to include all games.
 
 # Testing Config
 self_play_eval_num_games: 5000
 
 # Wandb Params
 run_name: ah2ac2-bc  # NOTE: Seed will be added to the beginning, always.
-project_name: llm-hanabi-bc
+project_name: hanabi-ippo-hdr
 use_wandb: True
 
 # Limited Data Regime Config - Subset of dataset in 'train_data_path' will be used.
@@ -36,5 +36,5 @@ limited_data_ratio: null # null for NO limited data regime.
 limited_data_regime_games: null # null for NO limited data regime.
 
 # Checkpointing
-save_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/"
-save_best_val_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/"
+save_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/ah2ac2/bc/min23"
+save_best_val_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/ah2ac2/bc/min23"

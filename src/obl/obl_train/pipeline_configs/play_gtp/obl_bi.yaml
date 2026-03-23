@@ -1,7 +1,7 @@
 num_levels: 4
 models_root: models/pipeline_v2
 run_name: OBL_BI_PLAY_GTP
-resume: false
+resume: true
 
 start_level: 0
 start_type: bm

@@ -9,6 +9,7 @@ import wandb
 import numpy as np
 import os
 import glob
+import time
 
 from jaxmarl.wrappers.baselines import save_params
 from typing import List, NamedTuple
@@ -161,6 +162,8 @@ def make_train(config):
         return config.lr * frac
 
     def train(rng):
+        train_start_time = [None]
+
         # INIT NETWORK
         actor_params = load_params(config.network.weights_checkpoint_path)
         actor_module = ActorLstm(
@@ -388,6 +391,7 @@ def make_train(config):
 
                 # Save new best score files.
                 score = current_score
+                os.makedirs(config.save_path, exist_ok=True)
                 save_path_params = os.path.join(
                     config.save_path,
                     f"seed{config.seed}_score{score:.3f}_hrkl{config.bc_policy_kl_weight}_{config.num_players}p.safetensors",
@@ -428,6 +432,7 @@ def make_train(config):
 
                 # Save new best score files.
                 score = current_score
+                os.makedirs(config.save_path, exist_ok=True)
                 save_path_params = os.path.join(
                     config.save_path,
                     f"recent_seed{config.seed}_score{score:.3f}_hrkl{config.bc_policy_kl_weight}_{config.num_players}p.safetensors",
@@ -564,12 +569,20 @@ def make_train(config):
             rng = update_state[-1]
 
             def callback(metric):
+                if train_start_time[0] is None:
+                    train_start_time[0] = time.time()
+                elapsed = time.time() - train_start_time[0]
+                current_update = int(metric["update_steps"])
+                time_per_update = elapsed / max(current_update, 1)
+                time_remaining = (config.num_updates - current_update) * time_per_update
                 wandb.log(
                     {
                         "returns": metric["returned_episode_returns"][-1, :].mean(),
-                        "env_step": metric["update_steps"] * config.num_envs * config.num_steps,
+                        "env_step": current_update * config.num_envs * config.num_steps,
                         **metric["loss"],
                         "greedy_metrics": metric["greedy_metrics"],
+                        "time_elapsed_hours": elapsed / 3600,
+                        "time_remaining_hours": time_remaining / 3600,
                     }
                 )
 

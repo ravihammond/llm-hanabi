@@ -5,6 +5,7 @@ from conventions.chop import ChopConventionVerifier
 from conventions.play import PlayConventionVerifier# , PlayANDGTPVerifier
 from conventions.save import CriticalSaveConventionVerifier, FiveSaveConventionVerifier, TwoSaveConventionVerifier
 from conventions.gtp import GTPConventionVerifier
+from conventions.prompt import PromptConventionVerifier
 from omegaconf import DictConfig
 
 def get_convention_str(type, convention) -> str:
@@ -61,6 +62,10 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
                 verifier = GTPConventionVerifier()
                 verifiers.append(verifier)
                 convention_strs.append("GTP")
+            elif convention == "prompt":
+                verifier = PromptConventionVerifier()
+                verifiers.append(verifier)
+                convention_strs.append("Prompt")
             else:
                 raise ValueError(f"Invalid convention: {convention}")
 

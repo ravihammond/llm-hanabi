@@ -28,11 +28,12 @@ from pathlib import Path
 PROXY_EVAL_DIR = Path(__file__).parent.resolve()
 
 BOT_CONFIGS = {
-    "bc1":  "eval_configs/bc1.yaml",
-    "bc2":  "eval_configs/bc2.yaml",
-    "vae1": "eval_configs/vae1.yaml",
-    "vae2": "eval_configs/vae2.yaml",
-    "vae3": "eval_configs/vae3.yaml",
+    "bc1":         "eval_configs/bc1.yaml",
+    "bc2":         "eval_configs/bc2.yaml",
+    "vae1":        "eval_configs/vae1.yaml",
+    "vae2":        "eval_configs/vae2.yaml",
+    "vae3":        "eval_configs/vae3.yaml",
+    "wilflame_l1": "eval_configs/wilflame_l1.yaml",
 }
 
 
@@ -163,8 +164,12 @@ def parse_score(output):
     return float(m.group(1)) if m else None
 
 
-def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label=""):
-    """Run sp + all bot evals for one model config. Returns summary dict."""
+def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label="", only_bots=None):
+    """Run sp + all bot evals for one model config. Returns summary dict.
+
+    If only_bots is set (list of bot names), only those bots are run;
+    all others are skipped unconditionally (existing results are preserved in summary).
+    """
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
@@ -175,7 +180,12 @@ def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label
     summary = {}
 
     sp_file = results_dir / "sp.txt"
-    if resume and sp_file.exists():
+    skip_sp = only_bots is not None  # sp is not a bot — skip if --only-bots is set
+    if skip_sp and sp_file.exists():
+        sp_output = sp_file.read_text()
+        sp_score = parse_score(sp_output)
+        print(f"  {label} vs self ... SKIP (score = {sp_score:.3f})" if sp_score is not None else f"  {label} vs self ... SKIP")
+    elif resume and sp_file.exists():
         sp_output = sp_file.read_text()
         sp_score = parse_score(sp_output)
         print(f"  {label} vs self ... SKIP (score = {sp_score:.3f})" if sp_score is not None else f"  {label} vs self ... SKIP")
@@ -189,6 +199,16 @@ def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label
 
     for bot_name, bot_cfg in BOT_CONFIGS.items():
         out_file = results_dir / f"{bot_name}.txt"
+        if only_bots is not None and bot_name not in only_bots:
+            # Load existing result for summary, but don't re-run.
+            if out_file.exists():
+                score = parse_score(out_file.read_text())
+                print(f"  {label} vs {bot_name} ... SKIP (score = {score:.3f})" if score is not None else f"  {label} vs {bot_name} ... SKIP")
+            else:
+                score = None
+                print(f"  {label} vs {bot_name} ... SKIP (no result)")
+            summary[bot_name] = score
+            continue
         if resume and out_file.exists():
             output = out_file.read_text()
             score = parse_score(output)
@@ -262,7 +282,7 @@ def plot_results(results_dir, policy_dirs):
 
 
 
-def _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, resume):
+def _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, resume, only_bots=None):
     """Eval all OBL/IPPO models in a single pipeline run directory."""
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -295,6 +315,7 @@ def _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, re
                 seed_summary = _run_evals(
                     model_cfg, model_results / seed_label,
                     num_rollouts, gpu, dry_run, resume, label=seed_label,
+                    only_bots=only_bots,
                 )
                 seed_summaries.append(seed_summary)
 
@@ -315,7 +336,7 @@ def _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, re
 DEFAULT_CFG = PROXY_EVAL_DIR / "eval_configs/pipeline_eval_config.yaml"
 
 
-def eval_single_model(checkpoint_dir, num_rollouts, gpu, dry_run, resume=False):
+def eval_single_model(checkpoint_dir, num_rollouts, gpu, dry_run, resume=False, only_bots=None):
     """
     Evaluate a single checkpoint directory, one eval per seed checkpoint.
     Results are saved to:
@@ -344,6 +365,7 @@ def eval_single_model(checkpoint_dir, num_rollouts, gpu, dry_run, resume=False):
             seed_summary = _run_evals(
                 model_cfg, results_dir / seed_label,
                 num_rollouts, gpu, dry_run, resume, label=seed_label,
+                only_bots=only_bots,
             )
             seed_summaries.append(seed_summary)
 
@@ -377,6 +399,9 @@ def main():
     parser.add_argument("--gpu", default=None)
     parser.add_argument("--dry-run", action="store_true", default=None)
     parser.add_argument("--resume", action="store_true", default=None)
+    parser.add_argument("--only-bots", nargs="+", default=None, metavar="BOT",
+                        help="Only run evals against these bots (e.g. --only-bots wilflame_l1). "
+                             "All others are skipped unconditionally (existing results preserved).")
     args = parser.parse_args()
 
     # Single-model shortcut
@@ -387,7 +412,8 @@ def main():
         resume       = args.resume or False
         print(f"\n{'='*60}")
         print(f"Proxy eval: {args.single_model_dir}")
-        eval_single_model(args.single_model_dir, num_rollouts, gpu, dry_run, resume)
+        eval_single_model(args.single_model_dir, num_rollouts, gpu, dry_run, resume,
+                          only_bots=args.only_bots)
         return
 
     with open(args.config) as f:
@@ -400,6 +426,7 @@ def main():
     gpu           = args.gpu                 or cfg.get("gpu") or None
     dry_run       = args.dry_run             or cfg.get("dry_run", False)
     resume        = args.resume              or cfg.get("resume", False)
+    only_bots     = args.only_bots  # None means run all
 
     print(f"Pipeline:     {pipeline_dir}")
 
@@ -415,7 +442,8 @@ def main():
         print(f"No models found directly — treating {len(run_dirs)} subdirectory/ies as pipeline runs.")
         print(f"Results root: {results_dir}")
         for run_dir in run_dirs:
-            _eval_pipeline_run(run_dir, results_dir / run_dir.name, num_rollouts, gpu, dry_run, resume)
+            _eval_pipeline_run(run_dir, results_dir / run_dir.name, num_rollouts, gpu, dry_run, resume,
+                               only_bots=only_bots)
         print(f"\nDone. Results at: {results_dir}")
         return
 
@@ -423,7 +451,8 @@ def main():
     results_dir = Path(results_root) / pipeline_dir.name
     results_dir.mkdir(parents=True, exist_ok=True)
     print(f"Results root: {results_dir}")
-    _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, resume)
+    _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, resume,
+                       only_bots=only_bots)
     print(f"\nDone. Results at: {results_dir}")
 
 

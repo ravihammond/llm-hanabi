@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hanabi</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: #16213e;
+  color: #e0e0e0;
+  font-family: 'Courier New', monospace;
+  min-height: 100vh;
+  padding: 12px;
+}
+
+/* ---- Header ---- */
+#header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  background: #0f3460;
+  border-radius: 8px;
+  padding: 10px 18px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+#header h1 { font-size: 1.3rem; letter-spacing: 4px; color: #f5a623; }
+.stat { font-size: 0.85rem; }
+.stat span { color: #f5a623; font-weight: bold; }
+#seed-control { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+#seed-control label { font-size: 0.8rem; color: #aaa; }
+#seed-input {
+  width: 70px; padding: 3px 6px; border-radius: 4px;
+  background: #1a2a4a; border: 1px solid #3d5066; color: #e0e0e0;
+  font-size: 0.85rem; font-family: inherit;
+}
+#seed-input:focus { outline: none; border-color: #f5a623; }
+#btn-new-game {
+  padding: 3px 10px; border-radius: 4px; font-size: 0.8rem;
+  background: #0f3460; border: 1px solid #f5a623; color: #f5a623;
+  cursor: pointer; font-family: inherit; letter-spacing: 1px;
+}
+#btn-new-game:hover { background: #1a5276; }
+#status-banner {
+  margin-left: auto;
+  padding: 4px 12px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  background: #2c3e50;
+}
+#status-banner.your-turn  { background: #1e8449; }
+#status-banner.bot-turn   { background: #7d3c98; }
+#status-banner.game-over  { background: #922b21; }
+
+/* ---- Main grid ---- */
+#main {
+  display: grid;
+  grid-template-columns: 180px 1fr 240px;
+  gap: 12px;
+}
+
+/* ---- Panel boxes ---- */
+.panel {
+  background: #1a2a4a;
+  border-radius: 8px;
+  padding: 12px;
+}
+.panel h3 {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  color: #888;
+  margin-bottom: 10px;
+}
+
+/* ---- Fireworks ---- */
+#fireworks-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fw-label {
+  width: 16px;
+  font-weight: bold;
+  font-size: 0.9rem;
+}
+.fw-pips {
+  display: flex;
+  gap: 3px;
+}
+.fw-pip {
+  width: 14px;
+  height: 18px;
+  border-radius: 2px;
+  background: #2c3e50;
+  border: 1px solid #3d5066;
+  transition: background 0.3s;
+}
+.fw-pip.lit {
+  border-color: rgba(255,255,255,0.4);
+}
+.fw-count { font-size: 0.75rem; color: #aaa; }
+
+/* ---- Tokens ---- */
+.tokens-row { display: flex; gap: 5px; margin-bottom: 6px; flex-wrap: wrap; }
+.token {
+  width: 18px; height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(255,255,255,0.2);
+}
+.token.info  { background: #2471a3; }
+.token.life  { background: #c0392b; }
+.token.empty { background: #2c3e50; }
+
+/* ---- Hands ---- */
+#hands-area { display: flex; flex-direction: column; gap: 14px; }
+.hand-section { }
+.hand-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: #888;
+  margin-bottom: 6px;
+}
+.hand-label.current { color: #f5a623; }
+.cards-row { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ---- Cards ---- */
+.card {
+  width: 52px; height: 78px;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-weight: bold;
+  font-size: 1.1rem;
+  border: 2px solid rgba(255,255,255,0.25);
+  position: relative;
+  cursor: default;
+  transition: transform 0.1s, box-shadow 0.1s;
+  user-select: none;
+}
+.card:not(.hidden-card):hover { transform: translateY(-3px); box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
+.card.color-R { background: #c0392b; color: #fff; }
+.card.color-Y { background: #d4ac0d; color: #111; }
+.card.color-G { background: #1e8449; color: #fff; }
+.card.color-W { background: #ccd1d1; color: #111; }
+.card.color-B { background: #1a5276; color: #fff; }
+.card.card-empty { background: #1a1a2e; border: 2px dashed #3d5066; cursor: default; }
+.card.highlighted { box-shadow: 0 0 0 3px #f5a623; transform: translateY(-3px); }
+/* Hint borders */
+.card.hinted-color { border: 3px solid var(--hint-color, #eee); box-shadow: 0 0 8px var(--hint-color, #eee); }
+.card.hinted-rank  { border: 3px solid #f5a623; box-shadow: 0 0 8px rgba(245,166,35,0.6); }
+.card.hinted-color.hinted-rank { border: 3px solid var(--hint-color, #eee); box-shadow: 0 0 8px var(--hint-color, #eee), inset 0 0 0 2px #f5a623; }
+/* Hint tags (shown on bot cards) */
+.hint-tags { display: flex; justify-content: center; gap: 3px; margin-top: 4px; }
+.hint-tag  { font-size: 0.55rem; padding: 1px 4px; border-radius: 3px; font-weight: bold; line-height: 1.3; }
+.hint-tag-c { background: var(--hint-color, #888); color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,0.5); }
+.hint-tag-r { background: rgba(245,166,35,0.85); color: #111; }
+
+/* Hidden card (own hand) */
+.card.hidden-card {
+  background: #2c3e50;
+  cursor: pointer;
+  border: 2px solid #5d6d7e;
+}
+.card.hidden-card:hover { transform: translateY(-3px); box-shadow: 0 0 0 2px #5d86aa; }
+.card.hidden-card.selected { border-color: #f5a623; box-shadow: 0 0 0 2px #f5a623; }
+.card-hint-dot {
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,0.4);
+  margin-bottom: 2px;
+}
+.card-rank-hint { font-size: 1rem; font-weight: bold; }
+.card-possible  { font-size: 0.55rem; color: #aaa; margin-top: 2px; }
+
+/* Card action overlay */
+.card-overlay {
+  position: absolute;
+  top: -2px; left: -2px; right: -2px;
+  background: rgba(22,33,62,0.97);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 4px;
+  z-index: 10;
+  border: 2px solid #f5a623;
+}
+.card-overlay button {
+  font-size: 0.6rem;
+  padding: 3px 4px;
+  border-radius: 3px;
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: bold;
+}
+.btn-play    { background: #1e8449; color: #fff; }
+.btn-discard { background: #922b21; color: #fff; }
+.btn-cancel  { background: #555; color: #eee; font-size: 0.55rem; }
+.btn-play:disabled, .btn-discard:disabled { opacity: 0.35; cursor: not-allowed; }
+
+/* ---- Hint panel ---- */
+#hint-panel {
+  background: #1a2a4a;
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 12px;
+}
+#hint-panel h3 {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  color: #888;
+  margin-bottom: 10px;
+}
+.hint-row { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+.hint-btn {
+  min-width: 34px; height: 34px;
+  border-radius: 5px;
+  border: 2px solid rgba(255,255,255,0.2);
+  font-weight: bold;
+  font-size: 0.85rem;
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 0.1s, opacity 0.1s;
+}
+.hint-btn:disabled { opacity: 0.3; cursor: not-allowed; transform: none !important; }
+.hint-btn:not(:disabled):hover { transform: translateY(-2px); }
+.hint-btn.color-R { background: #c0392b; color: #fff; }
+.hint-btn.color-Y { background: #d4ac0d; color: #111; }
+.hint-btn.color-G { background: #1e8449; color: #fff; }
+.hint-btn.color-W { background: #ccd1d1; color: #111; }
+.hint-btn.color-B { background: #1a5276; color: #fff; }
+.hint-btn.rank-btn { background: #2c3e50; color: #eee; border-color: #5d6d7e; }
+
+/* ---- Discard pile ---- */
+#discard-pile { display: flex; flex-wrap: wrap; gap: 4px; }
+.discard-card {
+  width: 32px; height: 44px;
+  border-radius: 4px;
+  font-size: 0.65rem;
+  font-weight: bold;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid rgba(255,255,255,0.15);
+}
+
+/* ---- Game log ---- */
+#game-log {
+  max-height: 180px;
+  overflow-y: auto;
+  font-size: 0.72rem;
+  color: #aaa;
+}
+#game-log .log-entry { padding: 2px 0; border-bottom: 1px solid #1f2f4f; }
+#game-log .log-entry:last-child { color: #e0e0e0; }
+
+/* ---- Game over modal ---- */
+#modal-backdrop {
+  display: none;
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,0.75);
+  z-index: 100;
+  align-items: center;
+  justify-content: center;
+}
+#modal-backdrop.visible { display: flex; }
+#modal {
+  background: #1a2a4a;
+  border-radius: 12px;
+  padding: 32px 40px;
+  text-align: center;
+  border: 2px solid #f5a623;
+  min-width: 280px;
+}
+#modal h2 { font-size: 1.4rem; color: #f5a623; margin-bottom: 12px; }
+#modal .score-big { font-size: 2.5rem; font-weight: bold; margin: 12px 0; }
+#modal .reason { font-size: 0.8rem; color: #aaa; margin-bottom: 20px; }
+#modal button {
+  background: #0f3460;
+  color: #e0e0e0;
+  border: 2px solid #f5a623;
+  border-radius: 6px;
+  padding: 10px 28px;
+  font-size: 1rem;
+  font-family: inherit;
+  cursor: pointer;
+  letter-spacing: 1px;
+}
+#modal button:hover { background: #1a5276; }
+
+/* ---- Spinner ---- */
+#spinner {
+  display: none;
+  font-size: 0.8rem;
+  color: #888;
+  margin-top: 8px;
+  animation: blink 1s step-start infinite;
+}
+#spinner.visible { display: block; }
+@keyframes blink { 50% { opacity: 0; } }
+
+#error-banner {
+  display: none;
+  background: #922b21;
+  color: #fff;
+  padding: 6px 14px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  margin-top: 8px;
+}
+#error-banner.visible { display: block; }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<div id="header">
+  <h1>HANABI</h1>
+  <div class="stat">Turn: <span id="h-turn">—</span></div>
+  <div class="stat">Score: <span id="h-score">—</span></div>
+  <div class="stat">Deck: <span id="h-deck">—</span></div>
+  <div id="status-banner">Connecting…</div>
+  <div id="seed-control">
+    <label for="seed-input">Seed:</label>
+    <input id="seed-input" type="number" value="0" min="0" step="1">
+    <button id="btn-new-game" onclick="newGame()">New Game</button>
+  </div>
+</div>
+
+<!-- Main 3-column grid -->
+<div id="main">
+
+  <!-- Left: Fireworks + Tokens -->
+  <div>
+    <div class="panel">
+      <h3>Fireworks</h3>
+      <div id="fireworks-grid"></div>
+    </div>
+    <div class="panel" style="margin-top:12px">
+      <h3>Tokens</h3>
+      <div class="stat" style="margin-bottom:4px;font-size:0.75rem">Info <span id="info-count">—</span></div>
+      <div class="tokens-row" id="info-tokens"></div>
+      <div class="stat" style="margin-bottom:4px;font-size:0.75rem">Lives <span id="life-count">—</span></div>
+      <div class="tokens-row" id="life-tokens"></div>
+    </div>
+    <div id="spinner">⏳ Bot thinking…</div>
+    <div id="error-banner"></div>
+  </div>
+
+  <!-- Centre: Hands -->
+  <div>
+    <div class="panel">
+      <h3>Hands</h3>
+      <div id="hands-area"></div>
+    </div>
+    <!-- Hint panel -->
+    <div id="hint-panel">
+      <h3>Give a hint to opponent</h3>
+      <div class="hint-row" id="hint-colors"></div>
+      <div class="hint-row" id="hint-ranks"></div>
+    </div>
+  </div>
+
+  <!-- Right: Discard + Log -->
+  <div>
+    <div class="panel">
+      <h3>Discard Pile</h3>
+      <div id="discard-pile"></div>
+    </div>
+    <div class="panel" style="margin-top:12px">
+      <h3>Game Log</h3>
+      <div id="game-log"></div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Game over modal -->
+<div id="modal-backdrop">
+  <div id="modal">
+    <h2>GAME OVER</h2>
+    <div class="score-big" id="modal-score">—</div>
+    <div class="reason" id="modal-reason"></div>
+    <button onclick="newGame()">Play Again</button>
+  </div>
+</div>
+
+<script>
+// ── Constants ──────────────────────────────────────────────────────────────
+const COLOR_CSS = { R: 'color-R', Y: 'color-Y', G: 'color-G', W: 'color-W', B: 'color-B' };
+const COLOR_HEX = { R: '#c0392b', Y: '#d4ac0d', G: '#1e8449', W: '#ccd1d1', B: '#1a5276' };
+
+// ── State ──────────────────────────────────────────────────────────────────
+let ws = null;
+let gameState = null;        // last 'state' message
+let selectedCard = null;     // currently selected own-hand card pos
+let humanPlayer = null;
+
+// ── WebSocket ──────────────────────────────────────────────────────────────
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen    = () => setStatus('Connected', '');
+  ws.onclose   = () => { setStatus('Disconnected — reload to reconnect', ''); setTimeout(connect, 3000); };
+  ws.onerror   = () => setStatus('Connection error', '');
+  ws.onmessage = (ev) => handleMessage(JSON.parse(ev.data));
+}
+
+function sendAction(action) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: 'action', action }));
+  selectedCard = null;
+}
+
+function newGame() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  hideModal();
+  selectedCard = null;
+  const seedVal = parseInt(document.getElementById('seed-input').value, 10);
+  const seed = isNaN(seedVal) ? 0 : seedVal;
+  ws.send(JSON.stringify({ type: 'new_game', seed }));
+}
+
+// ── Message dispatcher ─────────────────────────────────────────────────────
+function handleMessage(msg) {
+  switch (msg.type) {
+    case 'state':
+      gameState = msg;
+      humanPlayer = msg.human_player;
+      hideSpinner();
+      hideError();
+      renderAll(msg);
+      break;
+    case 'bot_thinking':
+      showSpinner();
+      break;
+    case 'action_result':
+      hideSpinner();
+      // State message will follow immediately — rendering handled there
+      break;
+    case 'error':
+      hideSpinner();
+      showError(msg.message);
+      break;
+    case 'game_over':
+      hideSpinner();
+      showModal(msg);
+      break;
+  }
+}
+
+// ── Master render ──────────────────────────────────────────────────────────
+function renderAll(s) {
+  document.getElementById('h-turn').textContent  = s.turn;
+  document.getElementById('h-score').textContent = `${s.score} / ${s.num_colors * s.num_ranks}`;
+  document.getElementById('h-deck').textContent  = s.deck_size;
+
+  const isHuman = s.is_human_turn;
+  const banner  = document.getElementById('status-banner');
+  banner.className = '';
+  if (s.terminal) {
+    banner.textContent = 'Game over';
+    banner.classList.add('game-over');
+  } else if (isHuman) {
+    banner.textContent = '▶ Your turn';
+    banner.classList.add('your-turn');
+  } else {
+    banner.textContent = `P${s.cur_player} (bot) thinking…`;
+    banner.classList.add('bot-turn');
+  }
+
+  renderFireworks(s);
+  renderTokens(s);
+  renderHands(s);
+  renderHintPanel(s);
+  renderDiscard(s);
+  renderLog(s);
+}
+
+// ── Fireworks ─────────────────────────────────────────────────────────────
+function renderFireworks(s) {
+  const el = document.getElementById('fireworks-grid');
+  el.innerHTML = '';
+  for (const color of s.color_map) {
+    const height = s.fireworks[color] || 0;
+    const row = document.createElement('div');
+    row.className = 'fw-row';
+    const lbl = document.createElement('span');
+    lbl.className = `fw-label ${COLOR_CSS[color]}`;
+    lbl.style.color = COLOR_HEX[color] || '#eee';
+    lbl.textContent = color;
+    row.appendChild(lbl);
+
+    const pips = document.createElement('div');
+    pips.className = 'fw-pips';
+    for (let r = 1; r <= s.num_ranks; r++) {
+      const pip = document.createElement('div');
+      pip.className = 'fw-pip' + (r <= height ? ' lit' : '');
+      if (r <= height) pip.style.background = COLOR_HEX[color] || '#888';
+      pips.appendChild(pip);
+    }
+    row.appendChild(pips);
+
+    const cnt = document.createElement('span');
+    cnt.className = 'fw-count';
+    cnt.textContent = height;
+    row.appendChild(cnt);
+
+    el.appendChild(row);
+  }
+}
+
+// ── Tokens ────────────────────────────────────────────────────────────────
+function renderTokens(s) {
+  document.getElementById('info-count').textContent = `${s.info_tokens}/${s.max_info_tokens}`;
+  document.getElementById('life-count').textContent = `${s.life_tokens}/${s.max_life_tokens}`;
+
+  const infoEl = document.getElementById('info-tokens');
+  infoEl.innerHTML = '';
+  for (let i = 0; i < s.max_info_tokens; i++) {
+    const t = document.createElement('div');
+    t.className = 'token ' + (i < s.info_tokens ? 'info' : 'empty');
+    infoEl.appendChild(t);
+  }
+  const lifeEl = document.getElementById('life-tokens');
+  lifeEl.innerHTML = '';
+  for (let i = 0; i < s.max_life_tokens; i++) {
+    const t = document.createElement('div');
+    t.className = 'token ' + (i < s.life_tokens ? 'life' : 'empty');
+    lifeEl.appendChild(t);
+  }
+}
+
+// ── Hands ─────────────────────────────────────────────────────────────────
+function renderHands(s) {
+  const area = document.getElementById('hands-area');
+  area.innerHTML = '';
+
+  for (const handData of s.hands) {
+    const p = handData.player;
+    const section = document.createElement('div');
+    section.className = 'hand-section';
+
+    const lbl = document.createElement('div');
+    lbl.className = 'hand-label' + (p === s.cur_player ? ' current' : '');
+    const isYou = handData.is_self;
+    const isCur = p === s.cur_player;
+    lbl.textContent = `P${p}` + (isYou ? ' (You)' : ' (Bot)') + (isCur ? ' ← current' : '');
+    section.appendChild(lbl);
+
+    const row = document.createElement('div');
+    row.className = 'cards-row';
+
+    // JaxMARL hand order is P0=rightmost ... P4=leftmost; reverse so leftmost is first in the row
+    for (const card of [...handData.cards].reverse()) {
+      const el = buildCard(card, handData.is_self, s);
+      row.appendChild(el);
+    }
+    section.appendChild(row);
+    area.appendChild(section);
+  }
+}
+
+function applyHintBorder(el, card) {
+  if (card.color_hint) {
+    el.classList.add('hinted-color');
+    el.style.setProperty('--hint-color', COLOR_HEX[card.color_hint]);
+  }
+  if (card.rank_hint !== null) el.classList.add('hinted-rank');
+}
+
+function buildHintTags(card) {
+  if (!card.color_hint && card.rank_hint === null) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'hint-tags';
+  if (card.color_hint) {
+    const t = document.createElement('span');
+    t.className = 'hint-tag hint-tag-c';
+    t.style.setProperty('--hint-color', COLOR_HEX[card.color_hint]);
+    t.textContent = card.color_hint;
+    wrap.appendChild(t);
+  }
+  if (card.rank_hint !== null) {
+    const t = document.createElement('span');
+    t.className = 'hint-tag hint-tag-r';
+    t.textContent = card.rank_hint;
+    wrap.appendChild(t);
+  }
+  return wrap;
+}
+
+function buildCard(card, isSelf, s) {
+  const el = document.createElement('div');
+
+  if (card.empty) {
+    el.className = 'card card-empty';
+    el.textContent = '–';
+    return el;
+  }
+
+  if (isSelf) {
+    // Own card: show back + hint info
+    el.className = 'card hidden-card' + (selectedCard === card.pos ? ' selected' : '');
+    applyHintBorder(el, card);
+    el.title = `Possible: ${card.possible_colors.join('')} ${card.possible_ranks.join('')}`;
+
+    if (card.color_hint) {
+      const dot = document.createElement('div');
+      dot.className = 'card-hint-dot';
+      dot.style.background = COLOR_HEX[card.color_hint] || '#888';
+      el.appendChild(dot);
+    }
+    if (card.rank_hint !== null) {
+      const rh = document.createElement('div');
+      rh.className = 'card-rank-hint';
+      rh.textContent = card.rank_hint;
+      el.appendChild(rh);
+    }
+    if (!card.color_hint && card.rank_hint === null) {
+      el.textContent = '?';
+    }
+
+    const poss = document.createElement('div');
+    poss.className = 'card-possible';
+    poss.textContent = `${card.possible_colors.join('')}${card.possible_ranks.join('')}`;
+    el.appendChild(poss);
+
+    // Click handler: show play/discard overlay
+    if (s.is_human_turn) {
+      el.onclick = (e) => { e.stopPropagation(); toggleCardOverlay(el, card, s); };
+    }
+
+    // If overlay already open for this card, rebuild it
+    if (selectedCard === card.pos && s.is_human_turn) {
+      appendCardOverlay(el, card, s);
+    }
+
+  } else {
+    // Other player's card: show identity + hint tags if hinted
+    el.className = `card ${COLOR_CSS[card.color] || ''}`;
+    applyHintBorder(el, card);
+    el.textContent = (card.color || '') + (card.rank || '');
+    const tags = buildHintTags(card);
+    if (tags) el.appendChild(tags);
+  }
+
+  return el;
+}
+
+function toggleCardOverlay(cardEl, card, s) {
+  if (selectedCard === card.pos) {
+    selectedCard = null;
+    renderHands(s);
+    return;
+  }
+  selectedCard = card.pos;
+  renderHands(s);
+}
+
+function appendCardOverlay(cardEl, card, s) {
+  const ov = document.createElement('div');
+  ov.className = 'card-overlay';
+  ov.style.width = '64px';
+  ov.style.minHeight = '88px';
+
+  const playAction    = card.pos + s.hand_size;  // play  = hand_size + pos
+  const discardAction = card.pos;                // discard = pos
+
+  const btnPlay = document.createElement('button');
+  btnPlay.className = 'btn-play';
+  btnPlay.textContent = 'PLAY';
+  btnPlay.disabled = !s.legal_moves.includes(playAction);
+  btnPlay.onclick = (e) => { e.stopPropagation(); sendAction(playAction); renderHands(s); };
+
+  const btnDiscard = document.createElement('button');
+  btnDiscard.className = 'btn-discard';
+  btnDiscard.textContent = 'DISC';
+  btnDiscard.disabled = !s.legal_moves.includes(discardAction);
+  btnDiscard.onclick = (e) => { e.stopPropagation(); sendAction(discardAction); renderHands(s); };
+
+  const btnCancel = document.createElement('button');
+  btnCancel.className = 'btn-cancel';
+  btnCancel.textContent = '✕';
+  btnCancel.onclick = (e) => { e.stopPropagation(); selectedCard = null; renderHands(s); };
+
+  ov.appendChild(btnPlay);
+  ov.appendChild(btnDiscard);
+  ov.appendChild(btnCancel);
+  cardEl.appendChild(ov);
+}
+
+// ── Hint panel ────────────────────────────────────────────────────────────
+function renderHintPanel(s) {
+  const colorEl = document.getElementById('hint-colors');
+  const rankEl  = document.getElementById('hint-ranks');
+  colorEl.innerHTML = '';
+  rankEl.innerHTML  = '';
+
+  const legalSet = new Set(s.legal_moves);
+  const isHuman  = s.is_human_turn;
+
+  // Color buttons
+  for (const color of s.color_map) {
+    const action = s.color_hint_actions[color];
+    const btn = document.createElement('button');
+    btn.className = `hint-btn ${COLOR_CSS[color]}`;
+    btn.textContent = color;
+    btn.disabled = !isHuman || !legalSet.has(action);
+    btn.title = s.action_encoding[action] || `Hint ${color}`;
+    btn.onmouseenter = () => highlightCards(color, null);
+    btn.onmouseleave = () => clearHighlights();
+    btn.onclick = () => sendAction(action);
+    colorEl.appendChild(btn);
+  }
+
+  // Rank buttons
+  for (let r = 1; r <= s.num_ranks; r++) {
+    const action = s.rank_hint_actions[String(r)];
+    const btn = document.createElement('button');
+    btn.className = 'hint-btn rank-btn';
+    btn.textContent = r;
+    btn.disabled = !isHuman || !legalSet.has(action);
+    btn.title = s.action_encoding[action] || `Hint ${r}`;
+    btn.onmouseenter = () => highlightCards(null, r);
+    btn.onmouseleave = () => clearHighlights();
+    btn.onclick = () => sendAction(action);
+    rankEl.appendChild(btn);
+  }
+}
+
+function highlightCards(color, rank) {
+  if (!gameState) return;
+  const cardEls = document.querySelectorAll('.cards-row .card:not(.hidden-card):not(.card-empty)');
+  // We need to match cards by their visible text (e.g. "R3")
+  for (const el of cardEls) {
+    const text = el.textContent.trim();
+    const c = text[0];
+    const r = parseInt(text[1]);
+    const match = (color && c === color) || (rank && r === rank);
+    if (match) el.classList.add('highlighted');
+  }
+}
+
+function clearHighlights() {
+  document.querySelectorAll('.highlighted').forEach(el => el.classList.remove('highlighted'));
+}
+
+// ── Discard pile ──────────────────────────────────────────────────────────
+function renderDiscard(s) {
+  const el = document.getElementById('discard-pile');
+  el.innerHTML = '';
+  if (!s.discard_pile.length) {
+    el.innerHTML = '<span style="font-size:0.75rem;color:#555">Empty</span>';
+    return;
+  }
+  for (const card of s.discard_pile) {
+    const dc = document.createElement('div');
+    dc.className = `discard-card ${COLOR_CSS[card.color] || ''}`;
+    dc.textContent = (card.color || '') + (card.rank || '');
+    el.appendChild(dc);
+  }
+}
+
+// ── Game log ──────────────────────────────────────────────────────────────
+function renderLog(s) {
+  const el = document.getElementById('game-log');
+  el.innerHTML = '';
+  if (!s.game_log || !s.game_log.length) {
+    el.innerHTML = '<span style="color:#555;font-size:0.75rem">No actions yet</span>';
+    return;
+  }
+  for (const entry of s.game_log) {
+    const div = document.createElement('div');
+    div.className = 'log-entry';
+    div.textContent = entry;
+    el.appendChild(div);
+  }
+  el.scrollTop = el.scrollHeight;
+}
+
+// ── Modal ─────────────────────────────────────────────────────────────────
+function showModal(msg) {
+  const score   = msg.score ?? 0;
+  const maxScore = msg.max_score || 25;
+  const reason  = { deck_empty: 'Deck exhausted', out_of_lives: 'Out of lives!', bombed: 'Bombed!' }[msg.reason] || '';
+
+  document.getElementById('modal-score').textContent = `${score} / ${maxScore}`;
+  document.getElementById('modal-reason').textContent = reason;
+
+  const badge = score === maxScore ? '🎆 Perfect!' : score >= 20 ? '✨ Great!' : score >= 15 ? '👍 Good' : '😐 Try again';
+  document.getElementById('modal-score').title = badge;
+
+  document.getElementById('modal-backdrop').classList.add('visible');
+}
+
+function hideModal() {
+  document.getElementById('modal-backdrop').classList.remove('visible');
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────
+function showSpinner() { document.getElementById('spinner').classList.add('visible'); }
+function hideSpinner() { document.getElementById('spinner').classList.remove('visible'); }
+
+function showError(msg) {
+  const el = document.getElementById('error-banner');
+  el.textContent = '⚠ ' + msg;
+  el.classList.add('visible');
+  setTimeout(() => el.classList.remove('visible'), 3000);
+}
+function hideError() { document.getElementById('error-banner').classList.remove('visible'); }
+
+function setStatus(text, cls) {
+  const el = document.getElementById('status-banner');
+  el.textContent = text;
+  el.className = cls || '';
+}
+
+// Close overlay when clicking outside cards
+document.addEventListener('click', () => {
+  if (selectedCard !== null && gameState) {
+    selectedCard = null;
+    renderHands(gameState);
+  }
+});
+
+// ── Init ──────────────────────────────────────────────────────────────────
+connect();
+</script>
+</body>
+</html>
