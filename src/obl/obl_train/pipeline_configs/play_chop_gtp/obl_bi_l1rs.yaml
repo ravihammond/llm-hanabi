@@ -1,7 +1,7 @@
 num_levels: 4
 models_root: models/pipeline_v2
 run_name: OBL_BI_L1RS_PLAY_CHOP_GTP
-resume: false
+resume: true
 
 start_level: 0
 start_type: bm
@@ -28,3 +28,5 @@ obl:
     1:
       TOTAL_TIMESTEPS: 1e10
       R_MIX: [[0.0, 0.2, 0.0], [0.0, 0.2, 0.0], [0.0, 0.2, 0.0]]  # play, chop, gtp
+  overrides:
+    R_MIX: [[0.0, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.0]]  # play, chop, gtp

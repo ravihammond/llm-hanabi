@@ -1,6 +1,6 @@
 network:
-  weights_checkpoint_path: '/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/epoch54_seed0_score19.035_2p.safetensors'
-  config_checkpoint_path: '/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/epoch54_seed0_score19.035_2p.yaml'
+  weights_checkpoint_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/ah2ac2/bc/min15/epoch71_seed0_valacc0.922_2p.safetensors" # Path to the checkpoint containing the pretrained BC weights. This will be loaded into the policy at the start of IPPO training.
+  config_checkpoint_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/ah2ac2/bc/min15/epoch71_seed0_valacc0.922_2p.yaml" # NOTE: This should be the same as weights_checkpoint_path, since we save both weights and config together in the same file.
   critic_features: 512
 
 # Testing
@@ -28,5 +28,5 @@ wandb_name: ippo_hdr_ah2ac2
 wandb_project: hanabi-ippo-hdr
 
 # Checkpointing
-save_last_policy: false
-save_path: null
+save_last_policy: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/ah2ac2/ippo_hdr/min15/"
+save_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/ah2ac2/ippo_hdr/min15/"

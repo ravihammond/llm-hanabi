@@ -68,7 +68,7 @@ mutagen sync create \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,poetry.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/wilflame/data,!/src/obl/obl_train/hanabi-bot/.env" \
+  --ignore="$IGNORES,poetry.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/wilflame/data,src/obl/obl_train/pretrained,!/src/obl/obl_train/hanabi-bot/.env" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \
