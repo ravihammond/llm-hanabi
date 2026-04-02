@@ -15,7 +15,7 @@ bm:
   experiment: ippo_maxent
   label: IPPO_MAXENT
   overrides:
-    ENT_COEF: 0.08
+    ENT_COEF: 0.10
   r_mix_grid_search:
     - [[0.0, 0.2, 0.0], [0.0, 0.2, 0.0], [0.0, 0.2, 0.0], [0.0, 0.2, 0.0], [0.0, 0.2, 0.0], [0.0, 0.2, 0.0], [0.0, 0.2, 0.0]] # play, chop, gtp, 2save, 5save, critical_save, prompt
 

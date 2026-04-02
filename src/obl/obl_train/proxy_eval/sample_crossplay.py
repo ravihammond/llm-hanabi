@@ -465,7 +465,7 @@ class Agent:
     def initialize_hidden_state(self):
         return self.actor.initialize_carry(self.num_agents)
 
-    def act(self, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, eval_mode: str = "greedy"):
+    def _act_impl(self, vars, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, eval_mode: str = "greedy"):
         agents = list(obs_dict.keys())
         B = len(agents)
 
@@ -480,7 +480,7 @@ class Agent:
             z_arg = jnp.repeat(self.z[None, :], B, axis=0)                       # (B,L)
 
         hidden_state, logits, _ = self.actor.apply(
-            self.vars, hidden_state, (obs_batch, resets), z=z_arg, training=False
+            vars, hidden_state, (obs_batch, resets), z=z_arg, training=False
         )
 
         # Mask illegal actions and pick action
@@ -493,6 +493,13 @@ class Agent:
 
         action = action.squeeze(0)  # (B,)
         return action.astype(jnp.int32), hidden_state
+
+    def act(self, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, eval_mode: str = "greedy"):
+        return self._act_impl(self.vars, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, eval_mode)
+
+    def act_with_params(self, vars, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, eval_mode: str = "greedy"):
+        """Same as act() but with explicit params (for vmap over params)."""
+        return self._act_impl(vars, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, eval_mode)
 
 
 # -------------------------
@@ -757,7 +764,7 @@ class RLConvPolicy:
                 masks = list(masks) + [False] * (num_v - len(masks))
         return self.verifier.get_available_actions(env.agents, raw_state, legal_moves_dict, masks)
 
-    def act(self, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, env_state=None, eval_mode: str = "greedy"):
+    def _act_impl(self, params, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, env_state=None, eval_mode: str = "greedy"):
         agents = list(obs_dict.keys())
         B = len(agents)
 
@@ -770,8 +777,6 @@ class RLConvPolicy:
 
         if self._prepend_other_hands:
             # Reconstruct (P-1)*H*C*R other-hands vector per player and prepend.
-            # NOTE: This relies on the canonical obs layout used by `obl_train/train.py`,
-            # where the first segment corresponds to other players' hands.
             if env_state is None:
                 raise ValueError(
                     "This checkpoint expects observations with other-hands features prepended, "
@@ -787,7 +792,6 @@ class RLConvPolicy:
             P = hands_PHCR.shape[0]
             other_list = []
             for i in range(P):
-                # concatenate all hands except i
                 vecs = []
                 for j in range(P):
                     if j == i:
@@ -799,9 +803,16 @@ class RLConvPolicy:
             obs_batch = jnp.concatenate([other_PZ, obs_batch], axis=-1)
 
         hidden_state, action_B = self.agent.act(
-            self.params, obs_batch, done_batch, avail_batch, hidden_state, rng
+            params, obs_batch, done_batch, avail_batch, hidden_state, rng
         )
         return action_B.astype(jnp.int32), hidden_state
+
+    def act(self, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, env_state=None, eval_mode: str = "greedy"):
+        return self._act_impl(self.params, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, env_state, eval_mode)
+
+    def act_with_params(self, params, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, env_state=None, eval_mode: str = "greedy"):
+        """Same as act() but with explicit params (for vmap over params)."""
+        return self._act_impl(params, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, env_state, eval_mode)
 
 
 # -------------------------
@@ -1047,6 +1058,7 @@ def play_games(rng_keys, args, env):
 
     mean = jnp.mean(returns)
     sem = jnp.std(returns) / jnp.sqrt(returns.shape[0])
+    bomb_out_rate = jnp.mean((returns == 0).astype(jnp.float32))
 
     if getattr(args, "collect_convention_metrics", False):
         # conv_fracs: (num_rollouts, num_verifiers, 4) — applies_rate, play_rate, broken_rate, action_taken_rate
@@ -1057,8 +1069,235 @@ def play_games(rng_keys, args, env):
             "conv_sem": conv_sem,
             "convention_strs": getattr(args, "convention_strs", []),
         }
-        return mean, sem, metrics
-    return mean, sem, None
+        return mean, sem, bomb_out_rate, metrics
+    return mean, sem, bomb_out_rate, None
+
+
+# -------------------------
+# Vmapped evaluation (for run_pipeline_eval.py)
+# -------------------------
+
+def play_game_parameterized(rng, pol1_params, pol2_params, pol1_skeleton, pol2_skeleton, env, eval_mode, num_verifiers):
+    """
+    Pure-functional game loop where params are explicit arguments (vmap-friendly).
+
+    pol1_skeleton / pol2_skeleton: pre-built agent objects (RLConvPolicy or Agent).
+        Architecture, verifier, masking config come from these; params are overridden.
+    pol1_params / pol2_params: JAX pytrees of params to use instead of skeleton.params.
+    """
+    agents = [pol1_skeleton, pol2_skeleton]
+    agent_params = [pol1_params, pol2_params]
+
+    hidden_states = []
+    for agent in agents:
+        if hasattr(agent, "initialize_hidden_state"):
+            try:
+                hidden_states.append(agent.initialize_hidden_state())
+            except TypeError:
+                hidden_states.append(agent.initialize_hidden_state(len(env.agents)))
+        else:
+            hidden_states.append(agent.initialize_hidden_state(len(env.agents)))
+
+    rng, _rng = jax.random.split(rng)
+    obs, env_state = env.reset(_rng)
+    legal_moves = env.get_legal_moves(unwrap_state(env_state))
+
+    @jax.jit
+    def _step_env(rng, env_state, actions):
+        rng, _rng = jax.random.split(rng)
+        new_obs, new_env_state, reward, dones, infos = env.step(_rng, env_state, actions)
+        new_legal_moves = env.get_legal_moves(unwrap_state(new_env_state))
+        return rng, new_env_state, new_obs, reward, dones, new_legal_moves, infos
+
+    def cond_fn(val):
+        done = val[3]
+        return jnp.logical_not(done)
+
+    def body_fn(val):
+        cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, hidden_states = val
+
+        rng, _rng = jax.random.split(rng)
+        curr_player = jnp.argmax(unwrap_state(env_state).cur_player_idx)
+        agent_rngs = jax.random.split(_rng, len(env.agents))
+
+        actions_all = []
+        updated_hidden_states = list(hidden_states)
+
+        for i in range(len(env.agents)):
+            agent = agents[i]
+            params = agent_params[i]
+            old_carry = hidden_states[i]
+
+            if hasattr(agent, "mask_legal_moves"):
+                legal_moves_for_agent = agent.mask_legal_moves(env, env_state, legal_moves)
+            else:
+                legal_moves_for_agent = legal_moves
+
+            if isinstance(agent, RLConvPolicy):
+                action_vec, new_carry = agent.act_with_params(
+                    params, obs, done, legal_moves_for_agent,
+                    agent_rngs[i], old_carry, env_state=env_state, eval_mode=eval_mode,
+                )
+            else:
+                action_vec, new_carry = agent.act_with_params(
+                    params, obs, done, legal_moves_for_agent,
+                    agent_rngs[i], old_carry, eval_mode=eval_mode,
+                )
+            actions_all.append(action_vec)
+            updated_hidden_states[i] = new_carry
+
+        def take_from_pol(pidx):
+            return {agent_name: jnp.array(actions_all[pidx][k]) for k, agent_name in enumerate(env.agents)}
+
+        pidx = (curr_player % 2).astype(jnp.int32)
+        actions = jax.lax.cond(
+            pidx == 1,
+            lambda _: take_from_pol(1),
+            lambda _: take_from_pol(0),
+            operand=None,
+        )
+
+        rng, env_state, obs, reward, dones, legal_moves, infos = _step_env(rng, env_state, actions)
+        done = dones["__all__"]
+
+        if num_verifiers > 0:
+            cum_rew = cum_rew + infos["env_reward"][0].astype(jnp.float32)
+            all_info = infos["all_info"]
+            conv_applies_v = all_info["convention_applies"][0].astype(jnp.float32)
+            conv_played_v = all_info["convention_played"][0].astype(jnp.float32)
+            conv_broken_v = all_info["convention_broken"][0].astype(jnp.float32)
+            conv_taken_v = all_info["convention_action_taken"][0].astype(jnp.float32)
+            conv_sums = conv_sums + jnp.stack(
+                [conv_applies_v, conv_played_v, conv_broken_v, conv_taken_v], axis=-1
+            )
+            steps = steps + 1.0
+        else:
+            cum_rew = cum_rew + reward["__all__"]
+
+        return (cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, tuple(updated_hidden_states))
+
+    init_val = (
+        jnp.array(0.0, dtype=jnp.float32),
+        jnp.zeros((num_verifiers, 4), dtype=jnp.float32),
+        jnp.array(0.0, dtype=jnp.float32),
+        jnp.array(False),
+        rng,
+        env_state,
+        obs,
+        legal_moves,
+        tuple(hidden_states),
+    )
+    cum_rew, conv_sums, steps, *_ = jax.lax.while_loop(cond_fn, body_fn, init_val)
+    return cum_rew
+
+
+def evaluate_joint_policies_batched(
+    rng,
+    joint_params_list,
+    pol1_skeleton,
+    pol2_skeleton,
+    env,
+    eval_mode,
+    num_verifiers,
+    num_rollouts,
+):
+    """
+    Evaluate a list of (pol1_params, pol2_params) joint policies.
+    Each joint policy is evaluated over num_rollouts games.
+
+    Args:
+        rng: base PRNG key
+        joint_params_list: list of (pol1_params, pol2_params) tuples
+        pol1_skeleton, pol2_skeleton: pre-built agent skeletons
+        env: Hanabi env (with convention wrapper if needed)
+        eval_mode: "greedy" or "sample"
+        num_verifiers: number of convention verifiers (0 if no convention wrapper)
+        num_rollouts: number of rollouts per joint policy
+
+    Returns:
+        scores: array of shape (num_joint_policies,) — mean score per policy
+        bomb_out_rates: array of shape (num_joint_policies,) — fraction of 0-reward games
+    """
+    n_jp = len(joint_params_list)
+    rng_keys = jax.random.split(rng, n_jp * num_rollouts).reshape(n_jp, num_rollouts, 2)
+
+    def _play_one(rng_key, p1_params, p2_params):
+        return play_game_parameterized(
+            rng_key, p1_params, p2_params,
+            pol1_skeleton, pol2_skeleton, env, eval_mode, num_verifiers,
+        )
+
+    def _eval_one_jp(rngs_rollouts, p1_params, p2_params):
+        returns = jax.vmap(lambda r: _play_one(r, p1_params, p2_params))(rngs_rollouts)
+        mean_score = jnp.mean(returns)
+        bor = jnp.mean((returns == 0).astype(jnp.float32))
+        return mean_score, bor
+
+    # Stack params for all joint policies so we can vmap over them
+    p1_stack = jax.tree.map(lambda *xs: jnp.stack(xs), *[jp[0] for jp in joint_params_list])
+    p2_stack = jax.tree.map(lambda *xs: jnp.stack(xs), *[jp[1] for jp in joint_params_list])
+
+    @jax.jit
+    def _eval_all(rngs, p1s, p2s):
+        return jax.vmap(_eval_one_jp)(rngs, p1s, p2s)
+
+    scores, bors = _eval_all(rng_keys, p1_stack, p2_stack)
+    return scores, bors
+
+
+def evaluate_seeds_vs_bot(
+    rng,
+    seed_params_list,
+    bot_agent,
+    pol1_skeleton,
+    env,
+    eval_mode,
+    num_verifiers,
+    num_rollouts,
+):
+    """
+    Evaluate multiple model seeds against a single bot, vmapped over seeds.
+
+    Args:
+        seed_params_list: list of param pytrees, one per seed
+        bot_agent: pre-built bot Agent (its .vars are the bot's fixed params)
+        pol1_skeleton: RLConvPolicy skeleton (architecture only, params swapped via vmap)
+
+    Returns:
+        scores: (num_seeds,) mean score per seed
+        bomb_out_rates: (num_seeds,) bomb-out rate per seed
+    """
+    # Build joint params: each seed paired with the fixed bot
+    joint_params_list = [(sp, bot_agent.vars) for sp in seed_params_list]
+    return evaluate_joint_policies_batched(
+        rng, joint_params_list, pol1_skeleton, bot_agent, env, eval_mode, num_verifiers, num_rollouts,
+    )
+
+
+def evaluate_inter_seed_xp(
+    rng,
+    seed_params_list,
+    pol_skeleton,
+    env,
+    eval_mode,
+    num_verifiers,
+    num_rollouts,
+):
+    """
+    Evaluate all off-diagonal (seed_i, seed_j) pairs, vmapped.
+
+    Returns:
+        scores: (n_pairs,) mean score per pair
+        bomb_out_rates: (n_pairs,) bomb-out rate per pair
+        pairs: list of (i, j) index tuples
+    """
+    n = len(seed_params_list)
+    pairs = [(i, j) for i in range(n) for j in range(n) if i != j]
+    joint_params_list = [(seed_params_list[i], seed_params_list[j]) for i, j in pairs]
+    scores, bors = evaluate_joint_policies_batched(
+        rng, joint_params_list, pol_skeleton, pol_skeleton, env, eval_mode, num_verifiers, num_rollouts,
+    )
+    return scores, bors, pairs
 
 
 # -------------------------
@@ -1253,8 +1492,9 @@ def main():
     # Rollouts
     rng = jax.random.PRNGKey(args.seed)
     rng_keys = jax.random.split(rng, args.num_rollouts)
-    mean, sem, metrics = play_games(rng_keys, args, env)
+    mean, sem, bomb_out_rate, metrics = play_games(rng_keys, args, env)
     print(f"Cross-play result over {args.num_rollouts} rollouts: {float(mean):.3f} ± {float(sem):.3f}")
+    print(f"Bomb-out rate: {float(bomb_out_rate):.4f}")
     if metrics is not None:
         conv_mean = metrics["conv_mean"]   # (num_verifiers, 4)
         conv_sem = metrics["conv_sem"]

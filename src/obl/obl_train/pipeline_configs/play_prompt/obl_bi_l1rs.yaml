@@ -1,13 +1,13 @@
 num_levels: 4
 models_root: models/pipeline_v2
 run_name: OBL_BI_L1RS_PLAY_PROMPT
-resume: false
+resume: true
 
 start_level: 0
 start_type: bm
 conventions: ["play", "prompt"]
 verifier_type: "h-group"
-wandb_project: hanabi-pipeline
+wandb_project: pipeline-v2
 rnn: GRU
 num_rnn_layers: 1
 debug: false
@@ -26,5 +26,5 @@ obl:
     1:
       TOTAL_TIMESTEPS: 1e10
       R_MIX: [[0.0, 0.2, 0.0], [0.0, 0.2, 0.0]]  # play, prompt
-  overrides:
-    R_MIX: [[0.0, 0.0, 0.0], [0.0, 0.2, 0.0]]  # play, prompt
+  # overrides:
+  #   R_MIX: [[0.0, 0.0, 0.0], [0.0, 0.2, 0.0]]  # play, prompt
