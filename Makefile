@@ -10,7 +10,7 @@
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch \
-	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline \
+	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
 ,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
@@ -61,7 +61,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline setup-completions aws-sync aws-sync-dry
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -261,10 +261,57 @@ plot-bot-xp-matrix:
 proxy-eval-pipeline:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c \
 		"mkdir -p $(GRU_RESULTS_DIR) && python -u run_pipeline_eval.py \
-		--resume \
 		$(if $(only_bots),--only-bots $(only_bots),) \
+		$(if $(ignore_algos),--ignore-algos $(ignore_algos),) \
 		$(if $(gpu),--gpu $(gpu),) \
+		$(if $(no_vmap),--no-vmap,) \
 		> $(GRU_RESULTS_DIR)/pipeline_eval.log 2>&1"
+
+PIPELINE_RESULTS_DIR  = /home/$(USER)/src/obl/obl_train/models/pipeline_v2/results/pipeline_v2
+PLOT_PIPELINE_XP_OUT ?= $(PIPELINE_RESULTS_DIR)/pipeline_xp.png
+
+# Plot heatmap of pipeline XP results across algos.
+# All results live flat under PIPELINE_RESULTS_DIR; model-filters select the right entries.
+# Usage:
+#   make plot-pipeline-xp
+#   make plot-pipeline-xp out=/path/to/output.png
+plot-pipeline-xp:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c \
+		"python -u plot_pipeline_xp.py \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		--labels \
+		  'OBL L4' IPPO \
+		  IPPO+RS OBL+BI+AM OBL+BI+RS \
+		  IPPO+RS OBL+BI+AM OBL+BI+RS \
+		  IPPO+RS OBL+BI+AM OBL+BI+RS \
+		  IPPO+RS OBL+BI+AM OBL+BI+RS \
+		  IPPO+RS OBL+BI+AM OBL+BI+RS \
+		--model-filters \
+		  OBL_OBL_L4 \
+		  IPPO_MAXENT_IPPO_MAXENT_L0 \
+		  IPPO_MAXENT_PLAY_IPPO_MAXENT_L0    OBL_BI_PLAY_OBL_L4          OBL_BI_L1RS_PLAY_OBL_L4 \
+		  IPPO_MAXENT_PLAY_GTP_IPPO_MAXENT_L0 OBL_BI_PLAY_GTP_OBL_L4     OBL_BI_L1RS_PLAY_GTP_OBL_L4 \
+		  IPPO_MAXENT_PLAY_CHOP_IPPO_MAXENT_L0 OBL_BI_PLAY_CHOP_OBL_L4   OBL_BI_L1RS_PLAY_CHOP_OBL_L4 \
+		  IPPO_MAXENT_PLAY_CHOP_GTP_IPPO_MAXENT_L0 OBL_BI_PLAY_CHOP_GTP_OBL_L4 OBL_BI_L1RS_PLAY_CHOP_GTP_OBL_L4 \
+		  IPPO_MAXENT_COMBINED_PROMPT_IPPO_MAXENT_L0 OBL_BI_COMBINED_PROMPT_OBL_L4 OBL_BI_L1RS_COMBINED_PROMPT_OBL_L4 \
+		--r-mix \
+		  _ _ \
+		  0.2 _ _ \
+		  0.2 _ _ \
+		  0.2 _ _ \
+		  0.2 _ _ \
+		  0.2 _ _ \
+		--groups \
+		  PLAY:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		  PLAY+GTP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		  PLAY+CHOP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		  PLAY+CHOP+GTP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		  COMBINED:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		--out $(if $(out),$(out),$(PLOT_PIPELINE_XP_OUT)) \
+		> $(PIPELINE_RESULTS_DIR)/plot_pipeline_xp.log 2>&1"
 
 workflow-test:
 	# without -it flag

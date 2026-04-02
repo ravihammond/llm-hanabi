@@ -1,13 +1,13 @@
 num_levels: 4
 models_root: models/pipeline_v2
 run_name: OBL_BI_PLAY_PROMPT
-resume: false
+resume: true
 
 start_level: 0
 start_type: bm
 conventions: ["play", "prompt"]
 verifier_type: "h-group"
-wandb_project: hanabi-pipeline
+wandb_project: pipeline-v2
 rnn: GRU
 num_rnn_layers: 1
 debug: false

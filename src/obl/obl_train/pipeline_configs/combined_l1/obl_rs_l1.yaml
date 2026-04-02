@@ -2,7 +2,7 @@ num_levels: 4
 models_root: models/pipeline_v2
 # Shares run_name with obl_rs_combined_prompt so BM_L0 is reused; start from OBL_L1.
 run_name: OBL_COMBINED_PROMPT
-resume: false
+resume: true
 
 start_level: 1
 start_type: obl

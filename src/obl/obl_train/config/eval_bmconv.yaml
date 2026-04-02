@@ -6,15 +6,13 @@ defaults:
 "EVAL_BELIEF_MODEL": True
 "CONV_PI_INJECTION": "IFFI" # ["None", "IF", "FI", "IFFI"]
 "ACTOR_CRITIC_FOLDER": False
-"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/CONV_BM_L0_V2/C0_4P4/"
+"BELIEF_MODEL_FOLDER": "/home/shashank/src/obl/obl_train/models/pipeline_v2/OBL_BI_PLAY_PROMPT/BM_L0"
 "CONV_AWARE_BELIEF_MODEL": True
+"NUM_RNN_LAYERS": 1
 
 # Convention Parameters
 "CONVENTIONS": [
-  ["C", 0, "P", 4],
-  ["C", 1, "P", 4],
-  ["C", 2, "P", 4],
-  ["C", 3, "P", 4],
-  ["C", 4, "P", 4],
+  "play",
+  "prompt"
 ]
 "SEED": 42

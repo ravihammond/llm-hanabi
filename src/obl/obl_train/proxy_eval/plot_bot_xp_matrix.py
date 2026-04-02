@@ -43,15 +43,22 @@ def build_matrix(log_dir: Path):
     return matrix
 
 
+def row_means(matrix: np.ndarray) -> np.ndarray:
+    """Mean of each row, ignoring NaNs."""
+    return np.nanmean(matrix, axis=1)
+
+
 def save_matrix(matrix: np.ndarray, out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
+    means = row_means(matrix)
 
     # JSON
     data = {
         "bots": BOTS,
         "matrix": [
-            {BOTS[j]: (None if np.isnan(matrix[i, j]) else round(float(matrix[i, j]), 3))
-             for j in range(len(BOTS))}
+            {**{BOTS[j]: (None if np.isnan(matrix[i, j]) else round(float(matrix[i, j]), 3))
+                 for j in range(len(BOTS))},
+             "avg": None if np.isnan(means[i]) else round(float(means[i]), 3)}
             for i in range(len(BOTS))
         ],
     }
@@ -63,33 +70,40 @@ def save_matrix(matrix: np.ndarray, out_dir: Path):
     # CSV
     csv_path = out_dir / "bot_xp_matrix.csv"
     with open(csv_path, "w") as f:
-        f.write("," + ",".join(BOTS) + "\n")
+        f.write("," + ",".join(BOTS) + ",avg\n")
         for i, b in enumerate(BOTS):
             row = [f"{matrix[i, j]:.3f}" if not np.isnan(matrix[i, j]) else "" for j in range(len(BOTS))]
-            f.write(b + "," + ",".join(row) + "\n")
+            avg = f"{means[i]:.3f}" if not np.isnan(means[i]) else ""
+            f.write(b + "," + ",".join(row) + "," + avg + "\n")
     print(f"Saved {csv_path}")
 
 
 def plot_matrix(matrix: np.ndarray, out_dir: Path):
     n = len(BOTS)
-    fig, ax = plt.subplots(figsize=(8, 6))
+    means = row_means(matrix)
+
+    # Append avg column to the matrix for plotting
+    plot_data = np.column_stack([matrix, means])
+    labels_x = BOTS + ["avg"]
+
+    fig, ax = plt.subplots(figsize=(9, 6))
 
     # Mask NaNs for coloring
-    masked = np.ma.array(matrix, mask=np.isnan(matrix))
+    masked = np.ma.array(plot_data, mask=np.isnan(plot_data))
     im = ax.imshow(masked, vmin=0, vmax=25, cmap="RdYlGn")
-    plt.colorbar(im, ax=ax, label="Score (/ 25)")
+    plt.colorbar(im, ax=ax, label="Score (/ 25)").ax.tick_params(labelsize=13)
 
-    ax.set_xticks(range(n))
+    ax.set_xticks(range(n + 1))
     ax.set_yticks(range(n))
-    ax.set_xticklabels(BOTS, rotation=45, ha="right")
-    ax.set_yticklabels(BOTS)
-    ax.set_title("Bot cross-play matrix")
+    ax.set_xticklabels(labels_x, rotation=45, ha="right", fontsize=14)
+    ax.set_yticklabels(BOTS, fontsize=14)
+    ax.set_title("Bot cross-play matrix", fontsize=16)
 
     for i in range(n):
-        for j in range(n):
-            if not np.isnan(matrix[i, j]):
-                ax.text(j, i, f"{matrix[i, j]:.2f}", ha="center", va="center",
-                        fontsize=9, color="black")
+        for j in range(n + 1):
+            if not np.isnan(plot_data[i, j]):
+                ax.text(j, i, f"{plot_data[i, j]:.2f}", ha="center", va="center",
+                        fontsize=13, color="black")
 
     plt.tight_layout()
     plot_path = out_dir / "bot_xp_matrix.png"
@@ -114,14 +128,17 @@ def main():
     plot_matrix(matrix, out_dir)
 
     # Print table to stdout
+    means = row_means(matrix)
     print("\nBot XP matrix:")
-    header = f"{'':>12s}" + "".join(f"{b:>14s}" for b in BOTS)
+    header = f"{'':>12s}" + "".join(f"{b:>14s}" for b in BOTS) + f"{'avg':>14s}"
     print(header)
     for i, b in enumerate(BOTS):
         row = f"{b:>12s}" + "".join(
             f"{matrix[i, j]:>14.2f}" if not np.isnan(matrix[i, j]) else f"{'—':>14s}"
             for j in range(len(BOTS))
         )
+        avg = f"{means[i]:>14.2f}" if not np.isnan(means[i]) else f"{'—':>14s}"
+        row += avg
         print(row)
 
 
