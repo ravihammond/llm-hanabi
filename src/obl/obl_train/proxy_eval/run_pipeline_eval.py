@@ -185,9 +185,37 @@ def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
+    # --- Resume from summary.json if it exists ---
+    summary_file = results_dir / "summary.json"
+    if resume and summary_file.exists():
+        with open(summary_file) as f:
+            existing = json.load(f)
+        cached_scores = existing.get("scores", existing)
+        cached_bor = existing.get("bomb_out", {})
+        # Check if we need to re-run any forced bots
+        need_rerun = False
+        if force_bots:
+            for bot_name in force_bots:
+                if bot_name in BOT_CONFIGS:
+                    need_rerun = True
+                    break
+        if not need_rerun:
+            fmt_parts = [f"{k}={v:.3f}" for k, v in cached_scores.items() if v is not None]
+            print(f"  {label} ... SKIP (resume) — {', '.join(fmt_parts) if fmt_parts else 'summary exists'}")
+            return cached_scores, cached_bor
+
     # Copy the eval config for debugging.
     import shutil
     shutil.copy(model_cfg, results_dir / "eval_config.yaml")
+
+    # Load cached results if resuming with force_bots
+    cached_scores = {}
+    cached_bor = {}
+    if resume and summary_file.exists():
+        with open(summary_file) as f:
+            existing = json.load(f)
+        cached_scores = existing.get("scores", existing)
+        cached_bor = existing.get("bomb_out", {})
 
     summary = {}
     bomb_out = {}
@@ -205,7 +233,13 @@ def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label
 
     sp_file = results_dir / "sp.txt"
     skip_sp = only_bots is not None  # sp is not a bot — skip if --only-bots is set
-    if skip_sp and sp_file.exists():
+    if skip_sp and "sp" in cached_scores:
+        sp_score, sp_bor = cached_scores.get("sp"), cached_bor.get("sp")
+        print(f"  {label} vs self ... SKIP ({_fmt_score(sp_score, sp_bor)})" if sp_score is not None else f"  {label} vs self ... SKIP")
+    elif resume and "sp" in cached_scores:
+        sp_score, sp_bor = cached_scores.get("sp"), cached_bor.get("sp")
+        print(f"  {label} vs self ... SKIP ({_fmt_score(sp_score, sp_bor)})" if sp_score is not None else f"  {label} vs self ... SKIP")
+    elif skip_sp and sp_file.exists():
         sp_output = sp_file.read_text()
         sp_score, sp_bor = _parse_both(sp_output)
         print(f"  {label} vs self ... SKIP ({_fmt_score(sp_score, sp_bor)})" if sp_score is not None else f"  {label} vs self ... SKIP")
@@ -226,7 +260,10 @@ def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label
         out_file = results_dir / f"{bot_name}.txt"
         if only_bots is not None and bot_name not in only_bots:
             # Load existing result for summary, but don't re-run.
-            if out_file.exists():
+            if bot_name in cached_scores:
+                score, bor = cached_scores.get(bot_name), cached_bor.get(bot_name)
+                print(f"  {label} vs {bot_name} ... SKIP ({_fmt_score(score, bor)})" if score is not None else f"  {label} vs {bot_name} ... SKIP")
+            elif out_file.exists():
                 txt = out_file.read_text()
                 score, bor = _parse_both(txt)
                 print(f"  {label} vs {bot_name} ... SKIP ({_fmt_score(score, bor)})" if score is not None else f"  {label} vs {bot_name} ... SKIP")
@@ -236,16 +273,25 @@ def _run_evals(model_cfg, results_dir, num_rollouts, gpu, dry_run, resume, label
             summary[bot_name] = score
             bomb_out[bot_name] = bor
             continue
-        if resume and out_file.exists() and (force_bots is None or bot_name not in force_bots):
-            output = out_file.read_text()
-            score, bor = _parse_both(output)
-            print(f"  {label} vs {bot_name} ... SKIP ({_fmt_score(score, bor)})" if score is not None else f"  {label} vs {bot_name} ... SKIP")
-        else:
-            print(f"  {label} vs {bot_name} ...", end=" ", flush=True)
-            output = run_eval(model_cfg, bot_cfg, num_rollouts, gpu, dry_run)
-            out_file.write_text(output)
-            score, bor = _parse_both(output)
-            print(_fmt_score(score, bor))
+        if resume and (force_bots is None or bot_name not in force_bots):
+            if bot_name in cached_scores:
+                score, bor = cached_scores.get(bot_name), cached_bor.get(bot_name)
+                print(f"  {label} vs {bot_name} ... SKIP ({_fmt_score(score, bor)})" if score is not None else f"  {label} vs {bot_name} ... SKIP")
+                summary[bot_name] = score
+                bomb_out[bot_name] = bor
+                continue
+            if out_file.exists():
+                output = out_file.read_text()
+                score, bor = _parse_both(output)
+                print(f"  {label} vs {bot_name} ... SKIP ({_fmt_score(score, bor)})" if score is not None else f"  {label} vs {bot_name} ... SKIP")
+                summary[bot_name] = score
+                bomb_out[bot_name] = bor
+                continue
+        print(f"  {label} vs {bot_name} ...", end=" ", flush=True)
+        output = run_eval(model_cfg, bot_cfg, num_rollouts, gpu, dry_run)
+        out_file.write_text(output)
+        score, bor = _parse_both(output)
+        print(_fmt_score(score, bor))
         summary[bot_name] = score
         bomb_out[bot_name] = bor
 
@@ -393,7 +439,8 @@ def _run_batched_evals(checkpoint_dir, model_results, seed_files, num_rollouts, 
     env_kwargs = model_cfg.get("ENV_KWARGS", {})
     base_env = jaxmarl.make(model_cfg.get("ENV_NAME", "hanabi"), **env_kwargs)
 
-    # Wrap with conventions
+    # Wrap with conventions (null out R_MIX — we only need metrics, not reward shaping)
+    model_cfg["R_MIX"] = None
     base_env, has_conv_wrapper, convention_strs = maybe_wrap_env_with_conventions(base_env, model_cfg)
     num_verifiers = len(convention_strs) if convention_strs else 0
     env = LogWrapper(base_env)
@@ -575,7 +622,21 @@ def _eval_pipeline_run(pipeline_dir, results_dir, num_rollouts, gpu, dry_run, re
         print(f"Model: {model_name}")
         model_results = results_dir / model_name
 
+        # --- Resume: skip if summary.json already exists ---
+        summary_file = model_results / "summary.json"
+        if resume and summary_file.exists():
+            with open(summary_file) as f:
+                existing = json.load(f)
+            mean_scores = existing.get("mean", {})
+            fmt_parts = [f"{k}={v:.3f}" for k, v in mean_scores.items() if v is not None]
+            isxp = existing.get("inter_seed_xp_mean")
+            if isxp is not None:
+                fmt_parts.append(f"inter_seed_xp={isxp:.3f}")
+            print(f"  SKIP (resume) — {', '.join(fmt_parts) if fmt_parts else 'summary exists'}")
+            continue
+
         seed_files = sorted(checkpoint_dir.glob("*.safetensors"))
+        model_results.mkdir(parents=True, exist_ok=True)
 
         # --- Vmapped path: all seeds + bots + inter-seed XP in one pass ---
         if use_vmap and not dry_run:
@@ -675,6 +736,19 @@ def eval_single_model(checkpoint_dir, num_rollouts, gpu, dry_run, resume=False, 
     checkpoint_dir = Path(checkpoint_dir).resolve()
     results_dir = checkpoint_dir / "proxy_eval"
     results_dir.mkdir(parents=True, exist_ok=True)
+
+    # --- Resume: skip if summary.json already exists ---
+    summary_file = results_dir / "summary.json"
+    if resume and summary_file.exists():
+        with open(summary_file) as f:
+            existing = json.load(f)
+        mean_scores = existing.get("mean", {})
+        fmt_parts = [f"{k}={v:.3f}" for k, v in mean_scores.items() if v is not None]
+        isxp = existing.get("inter_seed_xp_mean")
+        if isxp is not None:
+            fmt_parts.append(f"inter_seed_xp={isxp:.3f}")
+        print(f"  SKIP (resume) — {', '.join(fmt_parts) if fmt_parts else 'summary exists'}")
+        return existing.get("mean", {})
 
     seed_files = sorted(checkpoint_dir.glob("*.safetensors"))
     if not seed_files:

@@ -6,4 +6,4 @@ results_root: /home/shashank/src/obl/obl_train/models/pipeline_v2/results2/
 num_rollouts: 4096
 gpu: null        # e.g. "0" or "0,1" — null means use all available
 dry_run: false
-resume: false   # if true, skip evals where result file already exists
+resume: true   # if true, skip evals where result file already exists

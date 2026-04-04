@@ -1,7 +1,7 @@
 num_levels: 4
 models_root: models/pipeline_v2
 run_name: OBL_BI_L1RS_COMBINED
-resume: false
+resume: true
 
 start_level: 0
 start_type: bm
@@ -34,3 +34,11 @@ obl:
         - [0.0, 0.2, 0.0]  # 2save
         - [0.0, 0.2, 0.0]  # 5save
         - [0.0, 0.2, 0.0]  # critical_save
+  overrides:
+    R_MIX:
+      - [0.0, 0.0, 0.0]  # play
+      - [0.0, 0.2, 0.0]  # chop
+      - [0.0, 0.0, 0.0]  # gtp
+      - [0.0, 0.2, 0.0]  # 2save
+      - [0.0, 0.2, 0.0]  # 5save
+      - [0.0, 0.2, 0.0]  # critical_save
