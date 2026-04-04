@@ -136,16 +136,25 @@ play-game:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "python -u manual_game.py $(MANUAL_GAME_ARGS) > debug.log 2>&1"
 
 # ssh -L 8765:localhost:8765 shashank@flair-node-08
-PLAY_WEB_POLICY ?= $(BC1_DIR)
+EVAL_CFG_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs
+OBL_BI_CFG              = $(EVAL_CFG_DIR)/obl_bi_combined_prompt_l4.yaml
+OBL_BI_L1RS_CFG         = $(EVAL_CFG_DIR)/obl_bi_l1rs_play_l4.yaml
+IPPO_MAXENT_CFG         = $(EVAL_CFG_DIR)/ippo_maxent_combined_prompt_l4.yaml
+# Uncomment one of these to switch the play-web policy:
+PLAY_WEB_POLICY ?= $(OBL_BI_CFG)
+#PLAY_WEB_POLICY ?= $(OBL_BI_L1RS_CFG)
+# PLAY_WEB_POLICY ?= $(IPPO_MAXENT_CFG)
+#PLAY_WEB_POLICY ?= $(BC1_DIR)
+PLAY_WEB_PORT ?= 8765
 play-web:
 	docker run $(IT_RUN_FLAGS) $(WANDB_FLAGS) --env-file .env \
-		-p 8765:8765 \
+		-p $(PLAY_WEB_PORT):$(PLAY_WEB_PORT) \
 		-w $(PROXY_EVAL_DIR) \
 		$(IMAGE) /bin/bash -c \
 		"pip install -q fastapi 'uvicorn[standard]' && python web_game.py \
 		--human-player 1 \
 		--player0-cfg $(PLAY_WEB_POLICY) \
-		--port 8765 --host 0.0.0.0"
+		--port $(PLAY_WEB_PORT) --host 0.0.0.0 --seed 42"
 
 
 IPPO_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/ippo_full.yaml
@@ -267,7 +276,7 @@ proxy-eval-pipeline:
 		$(if $(no_vmap),--no-vmap,) \
 		> $(GRU_RESULTS_DIR)/pipeline_eval.log 2>&1"
 
-PIPELINE_RESULTS_DIR  = /home/$(USER)/src/obl/obl_train/models/pipeline_v2/results/pipeline_v2
+PIPELINE_RESULTS_DIR  = /home/$(USER)/src/obl/obl_train/models/pipeline_v2/results2/pipeline_v2
 PLOT_PIPELINE_XP_OUT ?= $(PIPELINE_RESULTS_DIR)/pipeline_xp.png
 
 # Plot heatmap of pipeline XP results across algos.
@@ -281,9 +290,10 @@ plot-pipeline-xp:
 		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
 		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
 		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
-		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
 		--labels \
 		  'OBL L4' IPPO \
+		  IPPO+RS OBL+BI+AM OBL+BI+RS \
 		  IPPO+RS OBL+BI+AM OBL+BI+RS \
 		  IPPO+RS OBL+BI+AM OBL+BI+RS \
 		  IPPO+RS OBL+BI+AM OBL+BI+RS \
@@ -293,6 +303,7 @@ plot-pipeline-xp:
 		  OBL_OBL_L4 \
 		  IPPO_MAXENT_IPPO_MAXENT_L0 \
 		  IPPO_MAXENT_PLAY_IPPO_MAXENT_L0    OBL_BI_PLAY_OBL_L4          OBL_BI_L1RS_PLAY_OBL_L4 \
+		  IPPO_MAXENT_PLAY_PROMPT_IPPO_MAXENT_L0 OBL_BI_PLAY_PROMPT_OBL_L4 OBL_BI_L1RS_PLAY_PROMPT_OBL_L4 \
 		  IPPO_MAXENT_PLAY_GTP_IPPO_MAXENT_L0 OBL_BI_PLAY_GTP_OBL_L4     OBL_BI_L1RS_PLAY_GTP_OBL_L4 \
 		  IPPO_MAXENT_PLAY_CHOP_IPPO_MAXENT_L0 OBL_BI_PLAY_CHOP_OBL_L4   OBL_BI_L1RS_PLAY_CHOP_OBL_L4 \
 		  IPPO_MAXENT_PLAY_CHOP_GTP_IPPO_MAXENT_L0 OBL_BI_PLAY_CHOP_GTP_OBL_L4 OBL_BI_L1RS_PLAY_CHOP_GTP_OBL_L4 \
@@ -304,8 +315,10 @@ plot-pipeline-xp:
 		  0.2 _ _ \
 		  0.2 _ _ \
 		  0.2 _ _ \
+		  0.2 _ _ \
 		--groups \
 		  PLAY:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		  PLAY_PROMPT:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
 		  PLAY+GTP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
 		  PLAY+CHOP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
 		  PLAY+CHOP+GTP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \

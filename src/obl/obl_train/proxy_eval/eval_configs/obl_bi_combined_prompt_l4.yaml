@@ -1,0 +1,11 @@
+## Policy config for OBL_BI COMBINED_PROMPT level 4 (convention-based RL agent)
+##
+## Used by: make play-web
+
+type: rl_conv
+
+# Path to the training config.yaml inside the checkpoint directory
+config_yaml_path: /home/shashank/src/obl/obl_train/models/pipeline_v2/OBL_BI_COMBINED_PROMPT/OBL_L4/config.yaml
+
+# Path to the checkpoint (first seed)
+params_path: /home/shashank/src/obl/obl_train/models/pipeline_v2/OBL_BI_COMBINED_PROMPT/OBL_L4/OBL4_2P_L4_LOCAL_R_MIX_seed_0.safetensors

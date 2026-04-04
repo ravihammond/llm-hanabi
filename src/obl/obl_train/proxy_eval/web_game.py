@@ -66,6 +66,7 @@ def state_to_dict(
     legal_moves_dict: dict,
     game_log: List[str],
     is_human_turn: bool,
+    card_id_map: dict = None,
 ) -> dict:
     """Convert raw JAX State arrays → JSON-serialisable dict for the browser."""
     color_map  = base_env.color_map
@@ -99,6 +100,12 @@ def state_to_dict(
         num_agents, hand_size, num_colors, num_ranks
     )  # (N, H, C, R)
 
+    # v0 belief: remaining card counts for normalization
+    full_deck_np = np.asarray(base_env.get_full_deck()).sum(axis=0)  # (C, R)
+    discards_np  = np.asarray(s.discard_pile).sum(axis=0)            # (C, R)
+    fireworks_np = np.asarray(s.fireworks)                           # (C, R)
+    remaining    = full_deck_np - discards_np - fireworks_np         # (C, R)
+
     hands = []
     for p in range(num_agents):
         cards = []
@@ -106,7 +113,7 @@ def state_to_dict(
             mat = hands_np[p, i]           # (C, R)
             if not mat.any():
                 cards.append({
-                    "pos": i, "empty": True,
+                    "pos": i, "empty": True, "card_id": None,
                     "color": None, "rank": None,
                     "color_hint": None, "rank_hint": None,
                     "possible_colors": [], "possible_ranks": [],
@@ -115,6 +122,9 @@ def state_to_dict(
 
             c_idx = int(np.argmax(mat.sum(axis=1)))
             r_idx = int(np.argmax(mat.sum(axis=0)))
+
+            # Unique card_id from session tracker (each physical card instance gets its own ID)
+            card_id = card_id_map.get((p, i)) if card_id_map else f"{color_map[c_idx]}{r_idx + 1}"
             is_self = (p == human_player)
 
             cr = colors_rev_np[p, i]  # (C,)
@@ -126,14 +136,28 @@ def state_to_dict(
             possible_colors = [color_map[c] for c in range(num_colors) if kn[c].any()]
             possible_ranks  = [int(r) + 1   for r in range(num_ranks)  if kn[:, r].any()]
 
+            # Compute v0 belief for this card (normalized probability over C×R)
+            belief = []
+            if not is_self:
+                raw_belief = kn * remaining  # (C, R)
+                total = raw_belief.sum()
+                if total > 0:
+                    norm_belief = raw_belief / total
+                    for c in range(num_colors):
+                        for r in range(num_ranks):
+                            prob = float(norm_belief[c, r])
+                            if prob > 0.01:
+                                belief.append({"color": color_map[c], "rank": r + 1, "prob": round(prob, 3)})
+
             cards.append({
-                "pos": i, "empty": False,
+                "pos": i, "empty": False, "card_id": card_id,
                 "color": None if is_self else color_map[c_idx],
                 "rank":  None if is_self else r_idx + 1,
                 "color_hint":     color_hint,
                 "rank_hint":      rank_hint,
                 "possible_colors": possible_colors,
                 "possible_ranks":  possible_ranks,
+                "belief":         belief,
             })
         hands.append({"player": p, "is_self": p == human_player, "cards": cards})
 
@@ -209,6 +233,45 @@ class GameSession:
     done:         bool               = False
     t:            int                = 0
     game_log:     List[str]          = field(default_factory=list)
+    state_history: List[dict]        = field(default_factory=list)
+    _card_id_counter: int            = 0
+    _card_id_map: dict               = field(default_factory=dict)   # (player, pos) -> card_id str
+    _prev_hands_sig: dict            = field(default_factory=dict)   # (player, pos) -> (c_idx, r_idx)
+
+    def _assign_card_ids(self):
+        """Compare current hands to previous snapshot, assign stable IDs to each card."""
+        raw = unwrap_state(self.env_state)
+        hands_np = np.asarray(raw.player_hands)
+        num_agents = self.base_env.num_agents
+        hand_size = self.base_env.hand_size
+        color_map = self.base_env.color_map
+
+        new_sig = {}
+        new_id_map = {}
+
+        for p in range(num_agents):
+            for i in range(hand_size):
+                mat = hands_np[p, i]
+                if not mat.any():
+                    continue
+                c_idx = int(np.argmax(mat.sum(axis=1)))
+                r_idx = int(np.argmax(mat.sum(axis=0)))
+                sig = (c_idx, r_idx)
+                new_sig[(p, i)] = sig
+
+                # Check if same card was here before
+                if self._prev_hands_sig.get((p, i)) == sig and (p, i) in self._card_id_map:
+                    new_id_map[(p, i)] = self._card_id_map[(p, i)]
+                else:
+                    # New card in this slot — assign fresh ID
+                    self._card_id_counter += 1
+                    new_id_map[(p, i)] = f"c{self._card_id_counter}"
+
+        self._prev_hands_sig = new_sig
+        self._card_id_map = new_id_map
+
+    def get_card_id(self, player, pos):
+        return self._card_id_map.get((player, pos))
 
     def reset(self, seed: Optional[int] = None):
         if seed is not None:
@@ -220,6 +283,11 @@ class GameSession:
         self.done = False
         self.t = 0
         self.game_log = []
+        self.state_history = []
+        self._card_id_counter = 0
+        self._card_id_map = {}
+        self._prev_hands_sig = {}
+        self._assign_card_ids()
         for c in self.controllers:
             if c.kind == "ai":
                 c.hidden_state = init_hidden(c.policy, num_agents=len(self.env.agents))
@@ -266,15 +334,21 @@ class GameSession:
         self.legal_moves = self.env.get_legal_moves(unwrap_state(self.env_state))
         self.done = bool(dones["__all__"])
         self.t += 1
+        self._assign_card_ids()
 
     def state_dict(self) -> dict:
         raw = unwrap_state(self.env_state)
         cur_p = self.cur_player()
-        return state_to_dict(
+        sd = state_to_dict(
             raw, self.base_env, self.human_player,
             self.legal_moves, self.game_log,
             is_human_turn=(cur_p == self.human_player),
+            card_id_map=self._card_id_map,
         )
+        self.state_history.append(sd)
+        sd["history_index"] = len(self.state_history) - 1
+        sd["history_length"] = len(self.state_history)
+        return sd
 
     def is_legal(self, action: int) -> bool:
         cur_p  = self.cur_player()
@@ -298,6 +372,7 @@ if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _args: Optional[argparse.Namespace] = None  # set in main()
+_game_count: int = 0  # auto-incremented for each new game
 
 
 @app.get("/")
@@ -366,8 +441,16 @@ async def ws_endpoint(websocket: WebSocket):
                 msg = await websocket.receive_json()
 
                 if msg.get("type") == "new_game":
-                    session.reset(seed=msg.get("seed"))
+                    session.reset()
                     await websocket.send_json(session.state_dict())
+                    continue
+
+                if msg.get("type") == "get_history":
+                    idx = int(msg.get("index", 0))
+                    if 0 <= idx < len(session.state_history):
+                        hist = dict(session.state_history[idx])
+                        hist["type"] = "history_state"
+                        await websocket.send_json(hist)
                     continue
 
                 action = int(msg.get("action", -1))
@@ -396,8 +479,16 @@ async def ws_endpoint(websocket: WebSocket):
                 await websocket.send_json({"type": "bot_thinking", "player": cur_p})
 
                 ai_actions = session.run_ai_agents()
-                actions_np = ai_actions[cur_p].astype(np.int32)
-                bot_action = int(actions_np[cur_p])
+                bot_action_vec = ai_actions[cur_p]  # (num_agents,) — only cur_p's action matters
+                bot_action = int(bot_action_vec[cur_p])
+
+                # Build actions array: bot's action for acting seat, legal default elsewhere
+                actions_np = np.array(
+                    [_first_legal_action(np.asarray(session.legal_moves[a]))
+                     for a in session.env.agents],
+                    dtype=np.int32,
+                )
+                actions_np[cur_p] = bot_action
 
                 ae = get_action_encoding(session.base_env)
                 action_str = ae.get(bot_action, str(bot_action)) if ae else str(bot_action)
@@ -430,10 +521,19 @@ async def ws_endpoint(websocket: WebSocket):
                     "max_score": session.base_env.num_colors * session.base_env.num_ranks,
                     "reason":    reason,
                 })
-                # Wait for "new_game" before resuming loop
-                msg = await websocket.receive_json()
-                if msg.get("type") == "new_game":
-                    session.reset(seed=msg.get("seed"))
+                # Wait for "new_game" before resuming loop (allow history requests)
+                while True:
+                    msg = await websocket.receive_json()
+                    if msg.get("type") == "get_history":
+                        idx = int(msg.get("index", 0))
+                        if 0 <= idx < len(session.state_history):
+                            hist = dict(session.state_history[idx])
+                            hist["type"] = "history_state"
+                            await websocket.send_json(hist)
+                        continue
+                    if msg.get("type") == "new_game":
+                        session.reset()
+                        break
                     await websocket.send_json(session.state_dict())
 
     except WebSocketDisconnect:

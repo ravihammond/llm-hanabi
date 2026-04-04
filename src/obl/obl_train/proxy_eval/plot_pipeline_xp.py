@@ -34,13 +34,22 @@ DEFAULT_COLUMNS = ["sp", "bc1", "bc2", "vae1", "vae2", "vae3", "wilflame_l1"]
 
 
 def _read_r_mix(model_dir: Path):
-    """Read R_MIX from seed_0/eval_config.yaml if it exists, else return None."""
+    """Read R_MIX from seed_0/eval_config.yaml if it exists, else parse from dir name."""
+    import re
     cfg_path = model_dir / "seed_0" / "eval_config.yaml"
-    if not cfg_path.exists():
-        return None
-    with open(cfg_path) as f:
-        cfg = yaml.safe_load(f)
-    return cfg.get("R_MIX")
+    if cfg_path.exists():
+        with open(cfg_path) as f:
+            cfg = yaml.safe_load(f)
+        r_mix = cfg.get("R_MIX")
+        if r_mix is not None:
+            return r_mix
+    # Fallback: parse R_MIX values from the directory name
+    # e.g. "..._R_MIX_0.2_0.2" -> [[0, 0.2, 0], [0, 0.2, 0]]
+    m = re.search(r"R_MIX_([\d._]+)$", model_dir.name)
+    if m:
+        vals = [float(v) for v in m.group(1).split("_") if v]
+        return [[0.0, v, 0.0] for v in vals]
+    return None
 
 
 def _r_mix_matches(r_mix, target: float, tol: float = 1e-6) -> bool:
@@ -83,6 +92,7 @@ def load_algo_results(algo_path: Path, r_mix_filter=None, model_filter=None):
             "inter_seed_xp_mean": data.get("inter_seed_xp_mean"),
             "inter_seed_xp_sem": data.get("inter_seed_xp_sem"),
             "bomb_out_mean": data.get("bomb_out_mean"),
+            "bomb_out_sem": data.get("bomb_out_sem"),
         }
         results.append((model_name, mean_scores, sem_scores, extra))
     return results
@@ -95,17 +105,21 @@ def shorten(name: str, max_len: int = 30) -> str:
 def build_heatmap_data(algo_labels, algo_results, columns):
     """
     Returns:
-        mean_matrix : (n_rows, n_cols) float array, nan where missing
-        sem_matrix  : (n_rows, n_cols) float array, nan where missing
-        row_labels  : list of row label strings (algo label when group has 1 model,
-                      else model name)
-        group_sizes : list of row counts per algo (for drawing dividers)
-        extras      : list of extra dicts per row (inter_seed_xp_mean, bomb_out_mean, etc.)
+        mean_matrix    : (n_rows, n_cols) float array, nan where missing
+        sem_matrix     : (n_rows, n_cols) float array, nan where missing
+        bor_matrix     : (n_rows, n_cols) float array, nan where missing — bomb-out rates
+        bor_sem_matrix : (n_rows, n_cols) float array, nan where missing — bomb-out SEM
+        row_labels     : list of row label strings (algo label when group has 1 model,
+                         else model name)
+        group_sizes    : list of row counts per algo (for drawing dividers)
+        extras         : list of extra dicts per row (inter_seed_xp_mean, bomb_out_mean, etc.)
     """
     row_labels = []
     group_sizes = []
     mean_rows = []
     sem_rows  = []
+    bor_rows  = []
+    bor_sem_rows = []
     extras = []
 
     for label, results in zip(algo_labels, algo_results):
@@ -114,6 +128,10 @@ def build_heatmap_data(algo_labels, algo_results, columns):
             row_labels.append(label if len(results) == 1 else shorten(model_name))
             mean_rows.append([mean_scores.get(col) for col in columns])
             sem_rows.append([sem_scores.get(col)  for col in columns])
+            bor_dict = extra.get("bomb_out_mean", {}) if extra else {}
+            bor_rows.append([bor_dict.get(col) if isinstance(bor_dict, dict) else None for col in columns])
+            bor_sem_dict = extra.get("bomb_out_sem", {}) if extra else {}
+            bor_sem_rows.append([bor_sem_dict.get(col) if isinstance(bor_sem_dict, dict) else None for col in columns])
             extras.append(extra)
 
     def _to_matrix(rows):
@@ -122,7 +140,7 @@ def build_heatmap_data(algo_labels, algo_results, columns):
             dtype=float,
         )
 
-    return _to_matrix(mean_rows), _to_matrix(sem_rows), row_labels, group_sizes, extras
+    return _to_matrix(mean_rows), _to_matrix(sem_rows), _to_matrix(bor_rows), _to_matrix(bor_sem_rows), row_labels, group_sizes, extras
 
 
 def plot_heatmap(mean_matrix, sem_matrix, row_labels, col_labels, group_sizes, algo_labels,
@@ -145,7 +163,7 @@ def plot_heatmap(mean_matrix, sem_matrix, row_labels, col_labels, group_sizes, a
 
     # Axis ticks
     ax.set_xticks(range(n_cols))
-    ax.set_xticklabels([c.upper() for c in col_labels], rotation=40, ha="right", fontsize=14)
+    ax.set_xticklabels([c.upper() for c in col_labels], rotation=40, ha="center", fontsize=14)
     ax.set_yticks(range(n_rows))
     ax.set_yticklabels(row_labels, fontsize=13)
 
@@ -235,6 +253,107 @@ def plot_heatmap(mean_matrix, sem_matrix, row_labels, col_labels, group_sizes, a
     plt.close(fig)
 
 
+def plot_bor_heatmap(bor_matrix, bor_sem_matrix, row_labels, col_labels, group_sizes, algo_labels,
+                     out_path, groups=None):
+    """Plot a bomb-out rate heatmap (same layout as score heatmap)."""
+    n_rows, n_cols = bor_matrix.shape
+    if np.all(np.isnan(bor_matrix)):
+        print(f"  No bomb-out data available, skipping {out_path}")
+        return
+
+    fig_h = max(4, n_rows * 0.75 + 1.5)
+    fig_w = max(6, n_cols * 1.2 + 3.0)
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
+
+    masked = np.ma.array(bor_matrix, mask=np.isnan(bor_matrix))
+    im = ax.imshow(masked, vmin=0, vmax=1, cmap="RdYlGn_r", aspect="auto")
+    cbar = plt.colorbar(im, ax=ax, label="Bomb-out rate", fraction=0.03, pad=0.02)
+    cbar.ax.tick_params(labelsize=13)
+    cbar.set_label("Bomb-out rate", fontsize=14)
+
+    ax.set_xticks(range(n_cols))
+    ax.set_xticklabels([c.upper() for c in col_labels], rotation=40, ha="center", fontsize=14)
+    ax.set_yticks(range(n_rows))
+    ax.set_yticklabels(row_labels, fontsize=13)
+
+    for i in range(n_rows):
+        for j in range(n_cols):
+            if not np.isnan(bor_matrix[i, j]):
+                val = bor_matrix[i, j]
+                txt_color = "black" if 0.2 < val < 0.8 else "white"
+                has_sem = not np.isnan(bor_sem_matrix[i, j]) and bor_sem_matrix[i, j] != 0.0
+                mean_y = i - (0.15 if has_sem else 0.0)
+                ax.text(j, mean_y, f"{val:.2f}", ha="center", va="center",
+                        fontsize=15, color=txt_color)
+                if has_sem:
+                    ax.text(j, i + 0.22, f"({bor_sem_matrix[i, j]:.2f})", ha="center", va="center",
+                            fontsize=12, color=txt_color)
+
+    # Draw group dividers (same logic as score heatmap)
+    from collections import defaultdict
+    algo_spans = []
+    r = 0
+    for size in group_sizes:
+        algo_spans.append((r, r + size))
+        r += size
+
+    label_occurrences = defaultdict(list)
+    for i, label in enumerate(algo_labels):
+        label_occurrences[label].append(i)
+
+    label_cursor = defaultdict(int)
+    explicit_spans = []
+    grouped_indices = set()
+    for conv_name, glabels in (groups or []):
+        indices = []
+        for l in glabels:
+            occs = label_occurrences[l]
+            cur = label_cursor[l]
+            if cur < len(occs):
+                indices.append(occs[cur])
+                label_cursor[l] += 1
+        if not indices:
+            continue
+        starts = [algo_spans[i][0] for i in indices]
+        ends = [algo_spans[i][1] for i in indices]
+        explicit_spans.append((conv_name, min(starts), max(ends)))
+        grouped_indices.update(indices)
+
+    conv_boundaries = (
+        {s for _, s, _ in explicit_spans if s > 0}
+        | {algo_spans[i][0] for i in range(len(algo_labels))
+           if i not in grouped_indices and algo_spans[i][0] > 0}
+    )
+
+    r = 0
+    for i, size in enumerate(group_sizes):
+        if i > 0:
+            if r in conv_boundaries:
+                ax.axhline(r - 0.5, color="black", linewidth=2.0)
+            else:
+                ax.axhline(r - 0.5, color="#555555", linewidth=0.8, linestyle="--")
+        r += size
+
+    for conv_name, start, end in explicit_spans:
+        mid = (start + end) / 2 - 0.5
+        ax.annotate(
+            conv_name,
+            xy=(-0.22, 1 - (mid + 0.5) / n_rows),
+            xycoords="axes fraction",
+            fontsize=12,
+            fontweight="bold",
+            va="center",
+            ha="right",
+            clip_on=False,
+        )
+
+    plt.tight_layout()
+    plt.subplots_adjust(left=0.25)
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    print(f"Saved {out_path}")
+    plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -302,37 +421,61 @@ def main():
         if not results:
             print(f"WARNING: no results found for {label}", file=sys.stderr)
 
-    mean_matrix, sem_matrix, row_labels, group_sizes, extras = build_heatmap_data(labels, algo_results, args.columns)
+    mean_matrix, sem_matrix, bor_matrix, bor_sem_matrix, row_labels, group_sizes, extras = build_heatmap_data(labels, algo_results, args.columns)
 
     if mean_matrix.size == 0:
         print("ERROR: no data found.", file=sys.stderr)
         sys.exit(1)
 
-    # Append an "avg" column: mean across bot columns (all columns except "sp")
-    bot_col_indices = [i for i, c in enumerate(args.columns) if c != "sp"]
+    # Insert inter-seed XP as second column (after sp) — scores only, not bor
+    has_isxp = any(e.get("inter_seed_xp_mean") is not None for e in extras)
+    if has_isxp:
+        isxp_mean_col = np.array([e.get("inter_seed_xp_mean") if e.get("inter_seed_xp_mean") is not None else np.nan for e in extras], dtype=float).reshape(-1, 1)
+        isxp_sem_col = np.array([e.get("inter_seed_xp_sem") if e.get("inter_seed_xp_sem") is not None else np.nan for e in extras], dtype=float).reshape(-1, 1)
+        # Insert after sp (index 0) if sp is the first column, else prepend
+        sp_idx = args.columns.index("sp") + 1 if "sp" in args.columns else 0
+        mean_matrix = np.column_stack([mean_matrix[:, :sp_idx], isxp_mean_col, mean_matrix[:, sp_idx:]])
+        sem_matrix = np.column_stack([sem_matrix[:, :sp_idx], isxp_sem_col, sem_matrix[:, sp_idx:]])
+        display_columns = list(args.columns[:sp_idx]) + ["isxp"] + list(args.columns[sp_idx:])
+    else:
+        display_columns = list(args.columns)
+
+    # Bor columns: same as base columns (no isxp)
+    bor_display_columns = list(args.columns)
+
+    # Append "bot-avg" column: mean across bot columns only (exclude sp and isxp)
+    bot_col_indices = [i for i, c in enumerate(display_columns) if c not in ("sp", "isxp")]
     if bot_col_indices:
         avg_mean = np.nanmean(mean_matrix[:, bot_col_indices], axis=1, keepdims=True)
-        # SEM of the average: sqrt(sum(sem_i^2)) / n_bots (propagate independent SEMs)
         bot_sems = sem_matrix[:, bot_col_indices]
         n_valid = np.sum(~np.isnan(bot_sems), axis=1, keepdims=True).clip(min=1)
         avg_sem = np.sqrt(np.nansum(bot_sems**2, axis=1, keepdims=True)) / n_valid
         mean_matrix = np.column_stack([mean_matrix, avg_mean])
         sem_matrix = np.column_stack([sem_matrix, avg_sem])
-        display_columns = args.columns + ["avg"]
-    else:
-        display_columns = args.columns
+        display_columns = display_columns + ["bot-avg"]
+
+    bor_bot_col_indices = [i for i, c in enumerate(bor_display_columns) if c != "sp"]
+    if bor_bot_col_indices:
+        avg_bor = np.nanmean(bor_matrix[:, bor_bot_col_indices], axis=1, keepdims=True)
+        bot_bor_sems = bor_sem_matrix[:, bor_bot_col_indices]
+        n_valid_bor = np.sum(~np.isnan(bot_bor_sems), axis=1, keepdims=True).clip(min=1)
+        avg_bor_sem = np.sqrt(np.nansum(bot_bor_sems**2, axis=1, keepdims=True)) / n_valid_bor
+        bor_matrix = np.column_stack([bor_matrix, avg_bor])
+        bor_sem_matrix = np.column_stack([bor_sem_matrix, avg_bor_sem])
+        bor_display_columns = bor_display_columns + ["bot-avg"]
 
     plot_heatmap(mean_matrix, sem_matrix, row_labels, display_columns, group_sizes, labels,
                  args.out, groups=groups or None)
 
-    # Check if any row has inter-seed XP or bomb-out data
-    has_isxp = any(e.get("inter_seed_xp_mean") is not None for e in extras)
-    has_bor = any(e.get("bomb_out_mean") is not None for e in extras)
+    # Plot bomb-out rate heatmap alongside the score heatmap
+    out_path = Path(args.out)
+    bor_out_path = out_path.parent / (out_path.stem + "_bor" + out_path.suffix)
+    plot_bor_heatmap(bor_matrix, bor_sem_matrix, row_labels, bor_display_columns, group_sizes, labels,
+                     bor_out_path, groups=groups or None)
 
     # Also print a text table
+    has_bor = any(e.get("bomb_out_mean") is not None for e in extras)
     extra_cols = []
-    if has_isxp:
-        extra_cols.append("isxp")
     if has_bor:
         extra_cols.append("bor_sp")
     header = f"{'Model':<32s}" + "".join(f"{c:>10s}" for c in display_columns + extra_cols)
@@ -345,9 +488,6 @@ def main():
                 f"{mean_matrix[row_idx, j]:>10.3f}" if not np.isnan(mean_matrix[row_idx, j]) else f"{'—':>10s}"
                 for j in range(len(display_columns))
             )
-            if has_isxp:
-                v = extra.get("inter_seed_xp_mean")
-                row += f"{v:>10.3f}" if v is not None else f"{'—':>10s}"
             if has_bor:
                 bor_mean = extra.get("bomb_out_mean", {})
                 v = bor_mean.get("sp") if isinstance(bor_mean, dict) else None
