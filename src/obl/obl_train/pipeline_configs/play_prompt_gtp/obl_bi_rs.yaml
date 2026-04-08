@@ -1,0 +1,28 @@
+num_levels: 4
+models_root: models/pipeline_v2
+run_name: OBL_BI_RS_PLAY_PROMPT_GTP
+resume: false
+
+start_level: 0
+start_type: bm
+conventions: ["play", "prompt", "gtp"]
+verifier_type: "h-group"
+wandb_project: hanabi-pipeline
+rnn: GRU
+num_rnn_layers: 1
+debug: false
+
+# TODO: configure obl_bi_rs-specific settings
+
+bm:
+  experiment: belief
+  label: BM
+  overrides:
+    BM_TOTAL_TIMESTEPS: 2e8
+
+obl:
+  experiment: obl
+  label: OBL
+  total_timesteps: 5e9
+  overrides:
+    R_MIX: [[0.0, 0.2, 0.0], [0.0, 0.2, 0.0], [0.0, 0.2, 0.0]]  # play, prompt, gtp

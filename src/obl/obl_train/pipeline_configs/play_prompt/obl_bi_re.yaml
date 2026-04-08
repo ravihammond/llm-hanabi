@@ -1,11 +1,11 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: OBL_RS_COMBINED_PROMPT
+run_name: OBL_BI_RE_PLAY_PROMPT
 resume: false
 
 start_level: 0
 start_type: bm
-conventions: ["play", "chop", "gtp", "2save", "5save", "critical_save", "prompt"]
+conventions: ["play", "prompt"]
 verifier_type: "h-group"
 wandb_project: pipeline-v2
 rnn: GRU
@@ -17,6 +17,7 @@ bm:
   label: BM
   overrides:
     BM_TOTAL_TIMESTEPS: 2e8
+    CONV_PI_INJECTION: ["IF", "IF"]
 
 obl:
   experiment: obl
@@ -25,12 +26,5 @@ obl:
   level_overrides:
     1:
       TOTAL_TIMESTEPS: 1e10
-  overrides:
-    R_MIX:
-      - [0.0, 0.2, 0.0]  # play
-      - [0.0, 0.2, 0.0]  # chop
-      - [0.0, 0.2, 0.0]  # gtp
-      - [0.0, 0.2, 0.0]  # 2save
-      - [0.0, 0.2, 0.0]  # 5save
-      - [0.0, 0.2, 0.0]  # critical_save
-      - [0.0, 0.2, 0.0]  # prompt
+  # overrides:
+  #   R_MIX: [[0.0, 0.0, 0.0], [0.0, 0.2, 0.0]]

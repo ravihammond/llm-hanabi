@@ -16,3 +16,6 @@ RUN npm ci
 COPY --chown=${MYUSER} src/obl/obl_train/hanabi-bot/ .
 
 USER ${MYUSER}
+
+EXPOSE 8765
+CMD ["node", "--experimental-strip-types", "src/server.js"]

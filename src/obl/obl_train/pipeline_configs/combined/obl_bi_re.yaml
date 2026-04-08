@@ -1,11 +1,10 @@
 num_levels: 4
 models_root: models/pipeline_v2
-# Shares run_name with obl_combined so BM_L0 is reused; start from OBL_L1.
-run_name: OBL_COMBINED
-resume: false
+run_name: OBL_BI_RE_COMBINED
+resume: true
 
-start_level: 1
-start_type: obl
+start_level: 0
+start_type: bm
 conventions: ["play", "chop", "gtp", "2save", "5save", "critical_save"]
 verifier_type: "h-group"
 wandb_project: pipeline-v2
@@ -18,6 +17,7 @@ bm:
   label: BM
   overrides:
     BM_TOTAL_TIMESTEPS: 2e8
+    CONV_PI_INJECTION: ["IF", "None", "IFF", "None", "None", "None"]
 
 obl:
   experiment: obl
@@ -27,10 +27,11 @@ obl:
     1:
       TOTAL_TIMESTEPS: 1e10
   overrides:
-    R_MIX:
-      - [0.0, 0.2, 0.0]  # play
-      - [0.0, 0.2, 0.0]  # chop
-      - [0.0, 0.2, 0.0]  # gtp
-      - [0.0, 0.2, 0.0]  # 2save
-      - [0.0, 0.2, 0.0]  # 5save
-      - [0.0, 0.2, 0.0]  # critical_save
+    R_MIX: [
+      [0.0, 0.0, 0.0],  # play
+      [0.0, 0.2, 0.0],  # chop
+      [0.0, 0.0, 0.0],  # gtp
+      [0.0, 0.2, 0.0],  # 2save
+      [0.0, 0.2, 0.0],  # 5save
+      [0.0, 0.2, 0.0],  # critical_save
+    ]

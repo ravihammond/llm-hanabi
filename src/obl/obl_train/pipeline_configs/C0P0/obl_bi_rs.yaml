@@ -1,7 +1,7 @@
 num_levels: 4
 models_root: models/pipeline_v2
-run_name: OBL_RS_C0P0
-resume: false
+run_name: OBL_BI_RS_C0P0
+resume: true
 
 start_level: 0
 start_type: bm
@@ -22,9 +22,5 @@ obl:
   experiment: obl
   label: OBL
   total_timesteps: 5e9
-  level_overrides:
-    1:
-      TOTAL_TIMESTEPS: 1e10
   overrides:
-    R_MIX:
-      - [0.0, 0.2, 0.0]  # C0P0
+    R_MIX: [[0.0, 0.2, 0.0]]  # C0P0

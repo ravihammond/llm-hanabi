@@ -12,6 +12,8 @@ EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
+	wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame \
+	ippo-hdr-kl-sweep \
 ,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
 # Everything after the first extra goal is passed to train/eval.
@@ -61,7 +63,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame setup-completions aws-sync aws-sync-dry ippo-hdr-kl-sweep
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -99,6 +101,11 @@ ippo-hdr-detached:
 
 ippo-hdr-ah2ac2-detached:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u ippo_hdr_ah2ac2.py $(TRAIN_ARGS)
+
+
+ippo-hdr-kl-sweep:
+	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u ippo_hdr_kl_sweep.py \
+		$(if $(gpu),--gpu $(gpu),)
 
 WILFLAME_BOT_DIR  = /home/$(USER)/src/obl/obl_train/hanabi-bot
 WILFLAME_OUTPUT   = /home/$(USER)/src/obl/obl_train/wilflame/data/bot_games.safetensors
@@ -156,6 +163,50 @@ play-web:
 		--player0-cfg $(PLAY_WEB_POLICY) \
 		--port $(PLAY_WEB_PORT) --host 0.0.0.0 --seed 42"
 
+# ---- Wilflame bot direct crossplay ----
+WILFLAME_BOT_PORT ?= 8765
+WILFLAME_BOT_SRC = src/obl/obl_train/hanabi-bot
+WILFLAME_LOG_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/wilflame_logs
+WILFLAME_SERVER_LOG = $(WILFLAME_BOT_SRC)/server.log
+
+wilflame-bot-server:
+	docker run -it --rm \
+		-p $(WILFLAME_BOT_PORT):$(WILFLAME_BOT_PORT) \
+		-v ${PWD}/$(WILFLAME_BOT_SRC):/app \
+		-w /app \
+		node:22-slim \
+		sh -c "npm install --silent && node --experimental-strip-types src/server.js port=$(WILFLAME_BOT_PORT) verbose=true 2>&1 | tee /app/server.log"
+
+WILFLAME_JAX_CFG = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/wilflame_l1.yaml
+
+DOCKER_RUN_DETACHED_HOSTNET = docker run --network host -d $(BASE_FLAGS) --env-file .env -w $(PROXY_EVAL_DIR)
+
+eval-vs-wilflame:
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && mkdir -p $(WILFLAME_LOG_DIR) && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame.py \
+		--policy-cfg $(PLAY_WEB_POLICY) \
+		--bot-url ws://localhost:$(WILFLAME_BOT_PORT) \
+		--num-games $(if $(num_games),$(num_games),100) \
+		--bot-seat $(if $(bot_seat),$(bot_seat),0) \
+		--convention $(if $(convention),$(convention),HGroup) \
+		--level $(if $(level),$(level),1) \
+		$(if $(verbose),--verbose,) \
+		> $(WILFLAME_LOG_DIR)/eval_vs_wilflame.log 2>&1"
+
+# Evaluate wilflame JAX proxy bot vs wilflame JS bot
+eval-wilflame-vs-wilflame:
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && mkdir -p $(WILFLAME_LOG_DIR) && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame.py \
+		--policy-cfg $(WILFLAME_JAX_CFG) \
+		--bot-url ws://localhost:$(WILFLAME_BOT_PORT) \
+		--num-games $(if $(num_games),$(num_games),100) \
+		--bot-seat $(if $(bot_seat),$(bot_seat),0) \
+		--convention $(if $(convention),$(convention),HGroup) \
+		--level $(if $(level),$(level),1) \
+		$(if $(verbose),--verbose,) \
+		> $(WILFLAME_LOG_DIR)/eval_wilflame_vs_wilflamemin0.log 2>&1"
 
 IPPO_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/ippo_full.yaml
 OBL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/obl_full.yaml

@@ -1,12 +1,11 @@
 num_levels: 4
 models_root: models/pipeline_v2
-# Shares run_name with obl_play so BM_L0 is reused; start from OBL_L1.
-run_name: OBL_PLAY
+run_name: OBL_BI_RE_PLAY_CHOP_GTP
 resume: false
 
-start_level: 1
-start_type: obl
-conventions: ["play"]
+start_level: 0
+start_type: bm
+conventions: ["play", "chop", "gtp"]
 verifier_type: "h-group"
 wandb_project: pipeline-v2
 rnn: GRU
@@ -18,6 +17,7 @@ bm:
   label: BM
   overrides:
     BM_TOTAL_TIMESTEPS: 2e8
+    CONV_PI_INJECTION: ["IF", "IFF", "None"]
 
 obl:
   experiment: obl
@@ -27,5 +27,4 @@ obl:
     1:
       TOTAL_TIMESTEPS: 1e10
   overrides:
-    R_MIX:
-      - [0.0, 0.2, 0.0]  # play
+    R_MIX: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.2, 0.0]]
