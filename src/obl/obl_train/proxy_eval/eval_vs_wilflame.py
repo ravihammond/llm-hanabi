@@ -469,9 +469,12 @@ async def run_eval(args):
     print(f"Connecting to {args.bot_url}...")
 
     scores = []
+    base_rng = jax.random.PRNGKey(args.seed)
     async with websockets.connect(args.bot_url) as ws:
         for i in range(args.num_games):
-            rng = jax.random.PRNGKey(args.seed + i)
+            if i > 0 and i % 50 == 0:
+                jax.clear_caches()
+            rng = jax.random.fold_in(base_rng, i)
             score = await play_one_game(
                 ws, base_env, env, policy, args.bot_seat, rng, args.eval_mode,
                 verbose=args.verbose,

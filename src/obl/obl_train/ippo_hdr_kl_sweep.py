@@ -27,17 +27,17 @@ from pathlib import Path
 BC_BASE = "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/ah2ac2/bc"
 
 BC_DIRS = [
-    # f"{BC_BASE}/min0",
+    f"{BC_BASE}/min0",
     # f"{BC_BASE}/min15",
     # f"{BC_BASE}/min20",
     # f"{BC_BASE}/min23",
-    f"{BC_BASE}/min25",
+    # f"{BC_BASE}/min25",
 ]
 
 KL_WEIGHTS = [
-    0.5,
-    0.75,
-    1.0,
+    0.025,
+    # 0.75,
+    # 1.0,
 ]
 
 # ---------------------------------------------------------------------------

@@ -143,61 +143,15 @@ def build_heatmap_data(algo_labels, algo_results, columns):
     return _to_matrix(mean_rows), _to_matrix(sem_rows), _to_matrix(bor_rows), _to_matrix(bor_sem_rows), row_labels, group_sizes, extras
 
 
-def plot_heatmap(mean_matrix, sem_matrix, row_labels, col_labels, group_sizes, algo_labels,
-                 out_path, groups=None):
-    """
-    groups: list of (convention_name, [algo_label, ...]) for left-side bracketing.
-            Algos not in any group get their own label.
-    """
-    n_rows, n_cols = mean_matrix.shape
-
-    fig_h = max(4, n_rows * 0.75 + 1.5)
-    fig_w = max(6, n_cols * 1.2 + 3.0)
-    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
-
-    masked = np.ma.array(mean_matrix, mask=np.isnan(mean_matrix))
-    im = ax.imshow(masked, vmin=0, vmax=25, cmap="RdYlGn", aspect="auto")
-    cbar = plt.colorbar(im, ax=ax, label="Score (/ 25)", fraction=0.03, pad=0.02)
-    cbar.ax.tick_params(labelsize=13)
-    cbar.set_label("Score (/ 25)", fontsize=14)
-
-    # Axis ticks
-    ax.set_xticks(range(n_cols))
-    ax.set_xticklabels([c.upper() for c in col_labels], rotation=40, ha="center", fontsize=14)
-    ax.set_yticks(range(n_rows))
-    ax.set_yticklabels(row_labels, fontsize=13)
-
-    # Annotate cells: mean (larger) + sem in brackets (smaller) below
-    for i in range(n_rows):
-        for j in range(n_cols):
-            if not np.isnan(mean_matrix[i, j]):
-                val = mean_matrix[i, j]
-                txt_color = "black" if 8 < val < 20 else "white"
-                has_sem = not np.isnan(sem_matrix[i, j]) and sem_matrix[i, j] != 0.0
-                mean_y = i - (0.15 if has_sem else 0.0)
-                ax.text(j, mean_y, f"{val:.2f}", ha="center", va="center",
-                        fontsize=15, color=txt_color)
-                if has_sem:
-                    ax.text(j, i + 0.22, f"({sem_matrix[i, j]:.2f})", ha="center", va="center",
-                            fontsize=12, color=txt_color)
-
-    # Build per-algo row spans as a list (supports duplicate labels)
-    algo_spans = []  # list of (start, end), indexed by algo position
-    r = 0
-    for size in group_sizes:
-        algo_spans.append((r, r + size))
-        r += size
-
-    # Build label -> [indices] mapping (ordered, for nth-occurrence matching)
+def _build_group_spans(algo_labels, algo_spans, group_sizes, groups):
+    """Shared logic: resolve explicit group spans and convention boundaries."""
     from collections import defaultdict
     label_occurrences = defaultdict(list)
     for i, label in enumerate(algo_labels):
         label_occurrences[label].append(i)
 
-    # Resolve explicit convention groups using nth-occurrence matching:
-    # each group consumes the next unused occurrence of each label it references.
     label_cursor = defaultdict(int)
-    explicit_spans = []   # (name, start, end)
+    explicit_spans = []
     grouped_indices = set()
     for conv_name, glabels in (groups or []):
         indices = []
@@ -214,67 +168,118 @@ def plot_heatmap(mean_matrix, sem_matrix, row_labels, col_labels, group_sizes, a
         explicit_spans.append((conv_name, min(starts), max(ends)))
         grouped_indices.update(indices)
 
-    # Convention boundaries = start of each explicit group + each ungrouped algo
     conv_boundaries = (
         {s for _, s, _ in explicit_spans if s > 0}
         | {algo_spans[i][0] for i in range(len(algo_labels))
            if i not in grouped_indices and algo_spans[i][0] > 0}
     )
+    return explicit_spans, conv_boundaries
 
-    # Draw horizontal dividers between every algo group
+
+def plot_heatmap(mean_matrix, sem_matrix, row_labels, col_labels, group_sizes, algo_labels,
+                 out_path, groups=None, font_scale=1.0):
+    """
+    Horizontal layout: algo groups along x-axis, eval partners along y-axis.
+    Group brackets appear above the plot.
+    """
+    n_rows, n_cols = mean_matrix.shape
+
+    fig_h = max(4, n_cols * 1.0 + 1.5)
+    fig_w = max(8, n_rows * 1.5 + 2.0)
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
+
+    # Transpose: algos on x-axis, eval partners on y-axis
+    data_T = mean_matrix.T
+    masked = np.ma.array(data_T, mask=np.isnan(data_T))
+    im = ax.imshow(masked, vmin=0, vmax=25, cmap="RdYlGn", aspect="auto")
+    cbar = plt.colorbar(im, ax=ax, label="Score (/ 25)", fraction=0.03, pad=0.02)
+    cbar.ax.tick_params(labelsize=int(20 * font_scale))
+    cbar.set_label("Score (/ 25)", fontsize=int(22 * font_scale))
+
+    # x-axis: algo labels, y-axis: eval partner labels
+    ax.set_xticks(range(n_rows))
+    ax.set_xticklabels(row_labels, rotation=40, ha="right", fontsize=int(20 * font_scale))
+    ax.set_yticks(range(n_cols))
+    ax.set_yticklabels([c.upper() for c in col_labels], fontsize=int(22 * font_scale))
+
+    # Annotate cells: mean (larger) + sem (smaller, below)
+    for i in range(n_rows):
+        for j in range(n_cols):
+            if not np.isnan(mean_matrix[i, j]):
+                val = mean_matrix[i, j]
+                txt_color = "black" if 8 < val < 20 else "white"
+                has_sem = not np.isnan(sem_matrix[i, j]) and sem_matrix[i, j] != 0.0
+                mean_y = j - (0.15 if has_sem else 0.0)
+                ax.text(i, mean_y, f"{val:.2f}", ha="center", va="center",
+                        fontsize=int(22 * font_scale), color=txt_color)
+                if has_sem:
+                    ax.text(i, j + 0.22, f"({sem_matrix[i, j]:.2f})", ha="center", va="center",
+                            fontsize=int(19 * font_scale), color=txt_color)
+
+    # Build per-algo column spans
+    algo_spans = []
+    r = 0
+    for size in group_sizes:
+        algo_spans.append((r, r + size))
+        r += size
+
+    explicit_spans, conv_boundaries = _build_group_spans(
+        algo_labels, algo_spans, group_sizes, groups)
+
+    # Draw vertical dividers between algo groups
     r = 0
     for i, size in enumerate(group_sizes):
         if i > 0:
             if r in conv_boundaries:
-                ax.axhline(r - 0.5, color="black", linewidth=2.0)
+                ax.axvline(r - 0.5, color="black", linewidth=2.0)
             else:
-                ax.axhline(r - 0.5, color="#555555", linewidth=0.8, linestyle="--")
+                ax.axvline(r - 0.5, color="#555555", linewidth=0.8, linestyle="--")
         r += size
 
-    # Draw bold labels only for explicit convention groups, pushed left of y-ticks
+    # Draw bold group labels above the x-axis
     for conv_name, start, end in explicit_spans:
         mid = (start + end) / 2 - 0.5
         ax.annotate(
             conv_name,
-            xy=(-0.22, 1 - (mid + 0.5) / n_rows),
+            xy=((mid + 0.5) / n_rows, 1.01),
             xycoords="axes fraction",
-            fontsize=12,
+            fontsize=int(20 * font_scale),
             fontweight="bold",
-            va="center",
-            ha="right",
+            va="bottom",
+            ha="center",
             clip_on=False,
         )
 
-
     plt.tight_layout()
-    plt.subplots_adjust(left=0.25)
+    plt.subplots_adjust(top=0.82)
     fig.savefig(out_path, dpi=150, bbox_inches="tight")
     print(f"Saved {out_path}")
     plt.close(fig)
 
 
 def plot_bor_heatmap(bor_matrix, bor_sem_matrix, row_labels, col_labels, group_sizes, algo_labels,
-                     out_path, groups=None):
-    """Plot a bomb-out rate heatmap (same layout as score heatmap)."""
+                     out_path, groups=None, font_scale=1.0):
+    """Plot a bomb-out rate heatmap (horizontal layout, matching score heatmap)."""
     n_rows, n_cols = bor_matrix.shape
     if np.all(np.isnan(bor_matrix)):
         print(f"  No bomb-out data available, skipping {out_path}")
         return
 
-    fig_h = max(4, n_rows * 0.75 + 1.5)
-    fig_w = max(6, n_cols * 1.2 + 3.0)
+    fig_h = max(4, n_cols * 1.0 + 1.5)
+    fig_w = max(8, n_rows * 1.5 + 2.0)
     fig, ax = plt.subplots(figsize=(fig_w, fig_h))
 
-    masked = np.ma.array(bor_matrix, mask=np.isnan(bor_matrix))
+    data_T = bor_matrix.T
+    masked = np.ma.array(data_T, mask=np.isnan(data_T))
     im = ax.imshow(masked, vmin=0, vmax=1, cmap="RdYlGn_r", aspect="auto")
     cbar = plt.colorbar(im, ax=ax, label="Bomb-out rate", fraction=0.03, pad=0.02)
-    cbar.ax.tick_params(labelsize=13)
-    cbar.set_label("Bomb-out rate", fontsize=14)
+    cbar.ax.tick_params(labelsize=int(20 * font_scale))
+    cbar.set_label("Bomb-out rate", fontsize=int(22 * font_scale))
 
-    ax.set_xticks(range(n_cols))
-    ax.set_xticklabels([c.upper() for c in col_labels], rotation=40, ha="center", fontsize=14)
-    ax.set_yticks(range(n_rows))
-    ax.set_yticklabels(row_labels, fontsize=13)
+    ax.set_xticks(range(n_rows))
+    ax.set_xticklabels(row_labels, rotation=40, ha="right", fontsize=int(20 * font_scale))
+    ax.set_yticks(range(n_cols))
+    ax.set_yticklabels([c.upper() for c in col_labels], fontsize=int(22 * font_scale))
 
     for i in range(n_rows):
         for j in range(n_cols):
@@ -282,73 +287,46 @@ def plot_bor_heatmap(bor_matrix, bor_sem_matrix, row_labels, col_labels, group_s
                 val = bor_matrix[i, j]
                 txt_color = "black" if 0.2 < val < 0.8 else "white"
                 has_sem = not np.isnan(bor_sem_matrix[i, j]) and bor_sem_matrix[i, j] != 0.0
-                mean_y = i - (0.15 if has_sem else 0.0)
-                ax.text(j, mean_y, f"{val:.2f}", ha="center", va="center",
-                        fontsize=15, color=txt_color)
+                mean_y = j - (0.15 if has_sem else 0.0)
+                ax.text(i, mean_y, f"{val:.2f}", ha="center", va="center",
+                        fontsize=int(22 * font_scale), color=txt_color)
                 if has_sem:
-                    ax.text(j, i + 0.22, f"({bor_sem_matrix[i, j]:.2f})", ha="center", va="center",
-                            fontsize=12, color=txt_color)
+                    ax.text(i, j + 0.22, f"({bor_sem_matrix[i, j]:.2f})", ha="center", va="center",
+                            fontsize=int(19 * font_scale), color=txt_color)
 
-    # Draw group dividers (same logic as score heatmap)
-    from collections import defaultdict
     algo_spans = []
     r = 0
     for size in group_sizes:
         algo_spans.append((r, r + size))
         r += size
 
-    label_occurrences = defaultdict(list)
-    for i, label in enumerate(algo_labels):
-        label_occurrences[label].append(i)
-
-    label_cursor = defaultdict(int)
-    explicit_spans = []
-    grouped_indices = set()
-    for conv_name, glabels in (groups or []):
-        indices = []
-        for l in glabels:
-            occs = label_occurrences[l]
-            cur = label_cursor[l]
-            if cur < len(occs):
-                indices.append(occs[cur])
-                label_cursor[l] += 1
-        if not indices:
-            continue
-        starts = [algo_spans[i][0] for i in indices]
-        ends = [algo_spans[i][1] for i in indices]
-        explicit_spans.append((conv_name, min(starts), max(ends)))
-        grouped_indices.update(indices)
-
-    conv_boundaries = (
-        {s for _, s, _ in explicit_spans if s > 0}
-        | {algo_spans[i][0] for i in range(len(algo_labels))
-           if i not in grouped_indices and algo_spans[i][0] > 0}
-    )
+    explicit_spans, conv_boundaries = _build_group_spans(
+        algo_labels, algo_spans, group_sizes, groups)
 
     r = 0
     for i, size in enumerate(group_sizes):
         if i > 0:
             if r in conv_boundaries:
-                ax.axhline(r - 0.5, color="black", linewidth=2.0)
+                ax.axvline(r - 0.5, color="black", linewidth=2.0)
             else:
-                ax.axhline(r - 0.5, color="#555555", linewidth=0.8, linestyle="--")
+                ax.axvline(r - 0.5, color="#555555", linewidth=0.8, linestyle="--")
         r += size
 
     for conv_name, start, end in explicit_spans:
         mid = (start + end) / 2 - 0.5
         ax.annotate(
             conv_name,
-            xy=(-0.22, 1 - (mid + 0.5) / n_rows),
+            xy=((mid + 0.5) / n_rows, 1.01),
             xycoords="axes fraction",
-            fontsize=12,
+            fontsize=int(20 * font_scale),
             fontweight="bold",
-            va="center",
-            ha="right",
+            va="bottom",
+            ha="center",
             clip_on=False,
         )
 
     plt.tight_layout()
-    plt.subplots_adjust(left=0.25)
+    plt.subplots_adjust(top=0.82)
     fig.savefig(out_path, dpi=150, bbox_inches="tight")
     print(f"Saved {out_path}")
     plt.close(fig)
@@ -378,6 +356,8 @@ def main():
                              "Format: NAME:LABEL1,LABEL2,... "
                              "(e.g. --groups play:IPPO_MAXENT,PLAY,PLAY_L1RS). "
                              "Algos not in any group get their own label.")
+    parser.add_argument("--font-scale", type=float, default=1.0,
+                        help="Scale factor applied to all font sizes (default: 1.0).")
     args = parser.parse_args()
 
     algo_paths = [Path(p) for p in args.algo_paths]
@@ -465,13 +445,13 @@ def main():
         bor_display_columns = bor_display_columns + ["bot-avg"]
 
     plot_heatmap(mean_matrix, sem_matrix, row_labels, display_columns, group_sizes, labels,
-                 args.out, groups=groups or None)
+                 args.out, groups=groups or None, font_scale=args.font_scale)
 
     # Plot bomb-out rate heatmap alongside the score heatmap
     out_path = Path(args.out)
     bor_out_path = out_path.parent / (out_path.stem + "_bor" + out_path.suffix)
     plot_bor_heatmap(bor_matrix, bor_sem_matrix, row_labels, bor_display_columns, group_sizes, labels,
-                     bor_out_path, groups=groups or None)
+                     bor_out_path, groups=groups or None, font_scale=args.font_scale)
 
     # Also print a text table
     has_bor = any(e.get("bomb_out_mean") is not None for e in extras)

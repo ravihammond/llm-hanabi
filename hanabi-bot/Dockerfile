@@ -10,7 +10,7 @@ WORKDIR /home/${MYUSER}/hanabi-bot
 
 # Copy package files and install dependencies
 COPY --chown=${MYUSER} src/obl/obl_train/hanabi-bot/package.json src/obl/obl_train/hanabi-bot/package-lock.json ./
-RUN npm ci
+RUN npm install
 
 # Copy the rest of the bot source
 COPY --chown=${MYUSER} src/obl/obl_train/hanabi-bot/ .

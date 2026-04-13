@@ -10,9 +10,9 @@
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch \
-	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp \
+	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp plot-pipeline-xp-combined \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
-	wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame \
+	wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame eval-vs-wilflame-kl-sweep \
 	ippo-hdr-kl-sweep \
 ,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
@@ -63,7 +63,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame setup-completions aws-sync aws-sync-dry ippo-hdr-kl-sweep
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert build-hanabi-bot test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp plot-pipeline-xp-combined wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame eval-vs-wilflame-kl-sweep setup-completions aws-sync aws-sync-dry ippo-hdr-kl-sweep
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -114,7 +114,19 @@ WILFLAME_GEN_LOG  = /home/$(USER)/src/obl/obl_train/wilflame/data/generate.log
 WILFLAME_CONV_LOG = /home/$(USER)/src/obl/obl_train/wilflame/data/convert.log
 WILFLAME_IMAGE    = hanabi-bot:latest
 
+build-hanabi-bot:
+	docker build -f hanabi-bot/Dockerfile \
+		--build-arg UID=$(ID) \
+		--build-arg MYUSER=$(USER) \
+		-t hanabi-bot:latest .
+
 # Step 1: generate JSON replays using the node-only hanabi-bot image
+# Single node (112 CPUs): generate all 1M games at once.
+# For multi-node, split WILFLAME_TOTAL_GAMES and set WILFLAME_SEED_OFFSET per node.
+WILFLAME_WORKERS ?= 110
+WILFLAME_TOTAL_GAMES ?= 1000000
+WILFLAME_SEED_OFFSET ?= 0
+
 wilflame-generate:
 	docker run -d \
 		-v ${PWD}:/home/$(USER) \
@@ -123,6 +135,9 @@ wilflame-generate:
 		$(WILFLAME_IMAGE) \
 		/bin/bash -c "mkdir -p src/obl/obl_train/wilflame/data && bash src/obl/obl_train/wilflame/generate_parallel.sh \
 			--bot-dir $(WILFLAME_BOT_DIR) \
+			--total-games $(WILFLAME_TOTAL_GAMES) \
+			--workers $(WILFLAME_WORKERS) \
+			--seed-offset $(WILFLAME_SEED_OFFSET) \
 			--no-convert \
 			> $(WILFLAME_GEN_LOG) 2>&1"
 
@@ -146,10 +161,12 @@ play-game:
 EVAL_CFG_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs
 OBL_BI_CFG              = $(EVAL_CFG_DIR)/obl_bi_combined_prompt_l4.yaml
 OBL_BI_L1RS_CFG         = $(EVAL_CFG_DIR)/obl_bi_l1rs_play_l4.yaml
+OBL_BI_RS_COMBINED_CFG  = $(EVAL_CFG_DIR)/obl_bi_rs_combined_l4.yaml
 IPPO_MAXENT_CFG         = $(EVAL_CFG_DIR)/ippo_maxent_combined_prompt_l4.yaml
 # Uncomment one of these to switch the play-web policy:
-PLAY_WEB_POLICY ?= $(OBL_BI_CFG)
+# PLAY_WEB_POLICY ?= $(OBL_BI_CFG)
 #PLAY_WEB_POLICY ?= $(OBL_BI_L1RS_CFG)
+PLAY_WEB_POLICY ?= $(OBL_BI_RS_COMBINED_CFG)   # OBL+BI+RS (ALL L)
 # PLAY_WEB_POLICY ?= $(IPPO_MAXENT_CFG)
 #PLAY_WEB_POLICY ?= $(BC1_DIR)
 PLAY_WEB_PORT ?= 8765
@@ -207,6 +224,15 @@ eval-wilflame-vs-wilflame:
 		--level $(if $(level),$(level),1) \
 		$(if $(verbose),--verbose,) \
 		> $(WILFLAME_LOG_DIR)/eval_wilflame_vs_wilflamemin0.log 2>&1"
+
+# Evaluate all IPPO-HDR KL-sweep models vs wilflame bot (requires wilflame-bot-server running)
+#   make eval-vs-wilflame-kl-sweep
+#   make eval-vs-wilflame-kl-sweep dry_run=1
+eval-vs-wilflame-kl-sweep:
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_kl_sweep.py \
+		$(if $(dry_run),--dry-run,)"
 
 IPPO_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/ippo_full.yaml
 OBL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/obl_full.yaml
@@ -342,8 +368,10 @@ plot-pipeline-xp:
 		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
 		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
 		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
 		--labels \
 		  'OBL L4' IPPO \
+		  IPPO+RS OBL+BI+AM OBL+BI+RS \
 		  IPPO+RS OBL+BI+AM OBL+BI+RS \
 		  IPPO+RS OBL+BI+AM OBL+BI+RS \
 		  IPPO+RS OBL+BI+AM OBL+BI+RS \
@@ -353,11 +381,12 @@ plot-pipeline-xp:
 		--model-filters \
 		  OBL_OBL_L4 \
 		  IPPO_MAXENT_IPPO_MAXENT_L0 \
-		  IPPO_MAXENT_PLAY_IPPO_MAXENT_L0    OBL_BI_PLAY_OBL_L4          OBL_BI_L1RS_PLAY_OBL_L4 \
-		  IPPO_MAXENT_PLAY_PROMPT_IPPO_MAXENT_L0 OBL_BI_PLAY_PROMPT_OBL_L4 OBL_BI_L1RS_PLAY_PROMPT_OBL_L4 \
-		  IPPO_MAXENT_PLAY_GTP_IPPO_MAXENT_L0 OBL_BI_PLAY_GTP_OBL_L4     OBL_BI_L1RS_PLAY_GTP_OBL_L4 \
-		  IPPO_MAXENT_PLAY_CHOP_IPPO_MAXENT_L0 OBL_BI_PLAY_CHOP_OBL_L4   OBL_BI_L1RS_PLAY_CHOP_OBL_L4 \
-		  IPPO_MAXENT_PLAY_CHOP_GTP_IPPO_MAXENT_L0 OBL_BI_PLAY_CHOP_GTP_OBL_L4 OBL_BI_L1RS_PLAY_CHOP_GTP_OBL_L4 \
+		  IPPO_MAXENT_PLAY_IPPO_MAXENT_L0         OBL_BI_PLAY_OBL_L4              OBL_BI_L1RS_PLAY_OBL_L4 \
+		  IPPO_MAXENT_PLAY_PROMPT_IPPO_MAXENT_L0  OBL_BI_PLAY_PROMPT_OBL_L4      OBL_BI_L1RS_PLAY_PROMPT_OBL_L4 \
+		  IPPO_MAXENT_PLAY_GTP_IPPO_MAXENT_L0     OBL_BI_PLAY_GTP_OBL_L4         OBL_BI_L1RS_PLAY_GTP_OBL_L4 \
+		  IPPO_MAXENT_PLAY_CHOP_IPPO_MAXENT_L0    OBL_BI_PLAY_CHOP_OBL_L4        OBL_BI_L1RS_PLAY_CHOP_OBL_L4 \
+		  IPPO_MAXENT_PLAY_CHOP_GTP_IPPO_MAXENT_L0 OBL_BI_PLAY_CHOP_GTP_OBL_L4  OBL_BI_L1RS_PLAY_CHOP_GTP_OBL_L4 \
+		  IPPO_MAXENT_COMBINED_IPPO_MAXENT_L0     OBL_BI_COMBINED_OBL_L4         OBL_BI_L1RS_COMBINED_OBL_L4 \
 		  IPPO_MAXENT_COMBINED_PROMPT_IPPO_MAXENT_L0 OBL_BI_COMBINED_PROMPT_OBL_L4 OBL_BI_L1RS_COMBINED_PROMPT_OBL_L4 \
 		--r-mix \
 		  _ _ \
@@ -367,15 +396,51 @@ plot-pipeline-xp:
 		  0.2 _ _ \
 		  0.2 _ _ \
 		  0.2 _ _ \
+		  0.2 _ _ \
 		--groups \
 		  PLAY:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
-		  PLAY_PROMPT:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		  PLAY+PROMPT:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
 		  PLAY+GTP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
 		  PLAY+CHOP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
 		  PLAY+CHOP+GTP:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
-		  COMBINED:IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		  'L1 W/O PROMPT':IPPO+RS,OBL+BI+AM,OBL+BI+RS \
+		  'L1 W/ PROMPT':IPPO+RS,OBL+BI+AM,OBL+BI+RS \
 		--out $(if $(out),$(out),$(PLOT_PIPELINE_XP_OUT)) \
 		> $(PIPELINE_RESULTS_DIR)/plot_pipeline_xp.log 2>&1"
+
+PLOT_PIPELINE_XP_COMBINED_OUT ?= $(PIPELINE_RESULTS_DIR)/pipeline_xp_combined.png
+
+# Focused heatmap: OBL L4 + IPPO baselines vs all combined/ (L1 w/o prompt) variants.
+# Usage:
+#   make plot-pipeline-xp-combined
+#   make plot-pipeline-xp-combined out=/path/to/output.png
+plot-pipeline-xp-combined:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c \
+		"python -u plot_pipeline_xp.py \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		$(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) $(PIPELINE_RESULTS_DIR) \
+		--labels \
+		  'OBL L4' IPPO \
+		  'IPPO+RS' 'OBL+BI+AM (L0)' 'OBL+BI+RS (L1)' \
+		  'OBL+BI+RS (ALL L)' 'OBL+BI+AM (ALL L)' 'OBL+BI+AM+RS (ALL L)' \
+		--model-filters \
+		  OBL_OBL_L4 \
+		  IPPO_MAXENT_IPPO_MAXENT_L0 \
+		  IPPO_MAXENT_COMBINED_IPPO_MAXENT_L0 \
+		  OBL_BI_COMBINED_OBL_L4 \
+		  OBL_BI_L1RS_COMBINED_OBL_L4 \
+		  OBL_BI_RS_COMBINED_OBL_L4 \
+		  OBL_BI_RE_COMBINED_OBL_L4 \
+		  OBL_BI_RE_RS_COMBINED_OBL_L4 \
+		--r-mix \
+		  _ _ \
+		  0.2 _ _ _ _ _ \
+		--groups \
+		  'L1 w/o prompt:IPPO+RS,OBL+BI+AM (L0),OBL+BI+RS (L1),OBL+BI+RS (ALL L),OBL+BI+AM (ALL L),OBL+BI+AM+RS (ALL L)' \
+		--font-scale 0.7 \
+		--out $(if $(out),$(out),$(PLOT_PIPELINE_XP_COMBINED_OUT)) \
+		> $(PIPELINE_RESULTS_DIR)/plot_pipeline_xp_combined.log 2>&1"
 
 workflow-test:
 	# without -it flag
