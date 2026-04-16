@@ -1,7 +1,6 @@
 import json
 import inspect
 from typing import Any, Dict, Optional, Tuple
-from pydantic import validator
 from rapidfuzz import process, fuzz
 
 # Schema definition type
@@ -88,10 +87,15 @@ class JsonValidator:
                         f"Validator_callback for key '{current_path}' must be callable."
                     )
                 sig = inspect.signature(validator_func)
-                if len(sig.parameters) not in (1, 2):
+                params = list(sig.parameters.values())
+                if len(params) == 1:
+                    pass
+                elif len(params) == 2 and params[1].name == "kwargs":
+                    pass
+                else:
                     raise ValueError(
-                        f"Validator_callback for key '{current_path}' must accept either "
-                        "one positional argument (data) or two arguments (data, kwargs)."
+                        f"Validator_callback for key '{current_path}' must accept exactly "
+                        "one argument, or a second parameter named 'kwargs'."
                     )
                 exp_return = Tuple[bool, Any, str]
                 if sig.return_annotation is inspect.Signature.empty:
@@ -400,12 +404,12 @@ class JsonValidator:
         Raises:
             ValueError: If the custom validator_callback fails.
         """
-        """Call the validator regardless of whether it expects the extra kwargs."""
         validator_callback = schema["validator_callback"]
-        if len(inspect.signature(validator).parameters) == 1:
-            success, new_data, err_msg = validator_callback(data)                       # legacy style
+        params = list(inspect.signature(validator_callback).parameters.values())
+        if len(params) == 1:
+            success, new_data, err_msg = validator_callback(data)
         else:
-            success, new_data, err_msg = validator_callback(data, kwargs=kwargs)
+            success, new_data, err_msg = validator_callback(data, kwargs)
         if not success:
             raise ValueError(f"Custom validation failed at {path}: {err_msg}")
         if parent is not None and key_in_parent is not None:
@@ -527,4 +531,3 @@ class JsonValidator:
                         f"Best match '{best_key}' with score {best_score}."
                     )
                 data[expected_key] = data.pop(best_key)
-

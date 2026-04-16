@@ -1,0 +1,147 @@
+"""Stable card-id tracking for Milestone 1."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal, Optional, Tuple
+
+import numpy as np
+
+from .action_codec import ActionKind
+from .transition import PublicTransition
+
+
+@dataclass(frozen=True)
+class TrackedCard:
+    """Public physical card tracking independent of current hand slot."""
+
+    card_id: int
+    zone: Literal["hand", "discard", "play"]
+    owner: Optional[int]
+    slot: Optional[int]
+    public_destination_index: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class CardRegistry:
+    """Deal-order card ids and public locations for Milestone 1."""
+
+    hand_card_ids: Tuple[Tuple[Optional[int], ...], ...]
+    cards: Tuple[TrackedCard, ...]
+    next_card_id: int
+    hand_size: int
+
+    @classmethod
+    def from_initial_state(cls, state) -> "CardRegistry":
+        player_hands = np.asarray(state.player_hands)
+        num_players, hand_size = player_hands.shape[:2]
+        hand_rows = []
+        cards = []
+        next_card_id = 0
+
+        for player in range(num_players):
+            row = []
+            for slot in range(hand_size):
+                if np.any(player_hands[player, slot]):
+                    row.append(next_card_id)
+                    cards.append(TrackedCard(card_id=next_card_id, zone="hand", owner=player, slot=slot))
+                    next_card_id += 1
+                else:
+                    row.append(None)
+            hand_rows.append(tuple(row))
+
+        return cls(
+            hand_card_ids=tuple(hand_rows),
+            cards=tuple(cards),
+            next_card_id=next_card_id,
+            hand_size=hand_size,
+        )
+
+    def card_at(self, player: int, slot: int) -> Optional[int]:
+        return self.hand_card_ids[player][slot]
+
+    def tracked_card(self, card_id: int) -> TrackedCard:
+        return self.cards[card_id]
+
+    def apply_transition(self, transition: PublicTransition) -> "CardRegistry":
+        if transition.action.kind not in (ActionKind.DISCARD, ActionKind.PLAY):
+            return self
+
+        actor = transition.actor
+        slot = transition.action.slot
+        if slot is None:
+            raise ValueError("Play and discard transitions require a slot.")
+
+        hand_rows = [list(row) for row in self.hand_card_ids]
+        row = hand_rows[actor]
+        removed_card_id = row.pop(slot)
+        if removed_card_id is None:
+            raise ValueError(f"No tracked card at player {actor}, slot {slot}")
+
+        cards = list(self.cards)
+        if transition.card_move is None:
+            raise ValueError("Play and discard transitions require a card-move record.")
+        if transition.card_move.player != actor:
+            raise ValueError(
+                f"Card-move actor mismatch: transition actor={actor}, card_move.player={transition.card_move.player}"
+            )
+
+        play_successful = transition.card_move.play_successful
+        if transition.action.kind == ActionKind.DISCARD or play_successful is False:
+            cards[removed_card_id] = TrackedCard(
+                card_id=removed_card_id,
+                zone="discard",
+                owner=None,
+                slot=None,
+                public_destination_index=transition.card_move.destination_index,
+            )
+        else:
+            cards[removed_card_id] = TrackedCard(
+                card_id=removed_card_id,
+                zone="play",
+                owner=None,
+                slot=None,
+                public_destination_index=transition.card_move.destination_index,
+            )
+
+        next_card_id = self.next_card_id
+        if transition.draw is not None:
+            if transition.draw.player != actor:
+                raise ValueError(
+                    f"Draw actor mismatch: transition actor={actor}, draw.player={transition.draw.player}"
+                )
+            new_card_id = next_card_id
+            next_card_id += 1
+            row.append(new_card_id)
+            cards.append(
+                TrackedCard(
+                    card_id=new_card_id,
+                    zone="hand",
+                    owner=transition.draw.player,
+                    slot=transition.draw.to_slot,
+                    public_destination_index=None,
+                )
+            )
+        else:
+            row.append(None)
+
+        hand_rows[actor] = row
+
+        for player, player_row in enumerate(hand_rows):
+            for new_slot, card_id in enumerate(player_row):
+                if card_id is None:
+                    continue
+                cards[card_id] = TrackedCard(
+                    card_id=card_id,
+                    zone="hand",
+                    owner=player,
+                    slot=new_slot,
+                    public_destination_index=None,
+                )
+
+        return CardRegistry(
+            hand_card_ids=tuple(tuple(player_row) for player_row in hand_rows),
+            cards=tuple(cards),
+            next_card_id=next_card_id,
+            hand_size=self.hand_size,
+        )

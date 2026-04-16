@@ -168,9 +168,9 @@ class LLMModelWrapper:
         self,
         prompt: str,
         *,
-        game_id: str,
-        turn_number: int,
-        player_index: int,
+        game_id: str = "",
+        turn_number: int = 0,
+        player_index: int = 0,
         extra_kwargs: Dict[str, Any] = {},
     ) -> Dict[str, Any]:
         """Generates a validated JSON response from the LLM for a single turn.
@@ -286,8 +286,8 @@ class LLMModelWrapper:
 
                 if is_final_attempt:
                     raise ValueError(
-                        f"LLM call failed for agent '{self._agent_name}' after "
-                        f"{self._max_retries} attempts. Last error: {exc}"
+                        f"Maximum retries reached for agent '{self._agent_name}' "
+                        f"after {self._max_retries} attempts. Last error: {exc}"
                     ) from exc
 
                 # --- Prepare for Retry ---
@@ -361,12 +361,15 @@ class LLMModelWrapper:
         A caller higher up handles retries; this method is “one shot”.
         """
         t0 = _time.monotonic()
-        completion_response = self._provider.completion(
-            model=f"openrouter/{self._model}",
-            messages=messages_to_send,
-            **llm_params,
-            **extra_kwargs
-        )
+        chat_completion = self._chat_completion
+        if getattr(chat_completion, "__self__", None) is self:
+            completion_response = chat_completion(
+                messages_to_send,
+                **llm_params,
+                **extra_kwargs,
+            )
+        else:
+            completion_response = chat_completion(messages_to_send)
         call_meta.latency_ms = (_time.monotonic() - t0) * 1000.0
 
         try:
@@ -419,6 +422,18 @@ class LLMModelWrapper:
         # Include raw response temporarily for history stitching in caller
         parsed_result["_raw_response"] = llm_response_content
         return parsed_result
+
+    def _chat_completion(
+        self,
+        messages_to_send: list[dict[str, str]],
+        **kwargs: Any,
+    ) -> Any:
+        """Compatibility wrapper for tests and legacy callers."""
+        return self._provider.completion(
+            model=f"openrouter/{self._model}",
+            messages=messages_to_send,
+            **kwargs,
+        )
 
     def _handle_attempt_failure(
         self,
@@ -532,4 +547,3 @@ class LLMModelWrapper:
                 kwargs.get('event_type', 'N/A'),
                 exc_info=True # Include traceback for logging errors
             )
-

@@ -1,0 +1,165 @@
+"""Milestone 1 contract tests for stable card identity tracking."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from tests.obl.obl_train.conventions.h_group.fixtures.integration_cases import (
+    exhaust_deck,
+    make_step_case,
+    make_two_player_step_case,
+)
+
+from src.obl.obl_train.conventions.h_group.card_registry import CardRegistry
+
+
+def test_registry_initializes_deal_order_card_ids_from_reset_state() -> None:
+    """Milestone 1 contract: card ids start at the initial deal and must ignore slot identity."""
+
+    case = make_two_player_step_case()
+    registry = CardRegistry.from_initial_state(case.state)
+
+    assert registry.hand_card_ids == ((0, 1, 2, 3, 4), (5, 6, 7, 8, 9))
+    assert registry.next_card_id == 10
+    assert registry.tracked_card(0).owner == 0
+    assert registry.tracked_card(0).slot == 0
+    assert registry.tracked_card(9).owner == 1
+    assert registry.tracked_card(9).slot == 4
+
+
+@pytest.mark.parametrize("num_players", [2, 3, 4, 5])
+def test_registry_initializes_deal_order_ids_across_supported_player_counts(num_players: int) -> None:
+    """Milestone 1 matrix guard: deal-order ids must remain correct for 5-card and 4-card layouts."""
+
+    case = make_step_case(num_players=num_players)
+    registry = CardRegistry.from_initial_state(case.state)
+
+    expected_hand_size = 5 if num_players < 4 else 4
+    assert registry.hand_size == expected_hand_size
+    assert registry.next_card_id == num_players * expected_hand_size
+
+    expected_card_id = 0
+    for player in range(num_players):
+        for slot in range(expected_hand_size):
+            assert registry.card_at(player, slot) == expected_card_id
+            tracked = registry.tracked_card(expected_card_id)
+            assert tracked.owner == player
+            assert tracked.slot == slot
+            expected_card_id += 1
+
+
+def test_registry_updates_after_play_and_draw_with_left_shift_and_append() -> None:
+    """Milestone 1 contract: slot compaction must not change surviving card ids."""
+
+    case = make_two_player_step_case()
+    registry = CardRegistry.from_initial_state(case.state)
+    action = case.codec.encode_play(1)
+
+    _, transition = case.step(action)
+    updated = registry.apply_transition(transition)
+
+    assert updated.hand_card_ids[0] == (0, 2, 3, 4, 10)
+    assert updated.hand_card_ids[1] == (5, 6, 7, 8, 9)
+    assert updated.cards[1].zone == "play"
+    assert updated.cards[1].public_destination_index == 0
+    assert updated.cards[10].zone == "hand"
+    assert updated.cards[10].owner == 0
+    assert updated.cards[10].slot == 4
+    assert updated.next_card_id == 11
+
+
+def test_registry_is_unchanged_for_clue_only_transitions() -> None:
+    """Milestone 1 contract: clue transitions do not move physical cards."""
+
+    case = make_two_player_step_case()
+    registry = CardRegistry.from_initial_state(case.state)
+    action = case.codec.encode_color_hint(relative_target=1, color_index=0)
+
+    _, transition = case.step(action)
+    updated = registry.apply_transition(transition)
+
+    assert updated == registry
+
+
+def test_registry_updates_after_discard_and_draw_with_public_destination_tracking() -> None:
+    """Milestone 1 contract: discards must preserve stable ids and record public discard position."""
+
+    case = make_two_player_step_case()
+    registry = CardRegistry.from_initial_state(case.state)
+    info_tokens = np.array([1, 1, 1, 1, 1, 1, 0, 0], dtype=np.int32)
+    case = replace(case, state=replace(case.state, info_tokens=info_tokens))
+    action = case.codec.encode_discard(3)
+
+    _, transition = case.step(action)
+    updated = registry.apply_transition(transition)
+
+    assert updated.hand_card_ids[0] == (0, 1, 2, 4, 10)
+    assert updated.tracked_card(3).zone == "discard"
+    assert updated.tracked_card(3).owner is None
+    assert updated.tracked_card(3).slot is None
+    assert updated.tracked_card(3).public_destination_index == 0
+    assert updated.tracked_card(10).zone == "hand"
+    assert updated.tracked_card(10).slot == 4
+
+
+def test_registry_keeps_hand_shape_but_uses_none_when_no_draw_occurs() -> None:
+    """Milestone 1 draw edge case: empty-deck compaction should not fabricate a new stable id."""
+
+    case = make_two_player_step_case()
+    registry = CardRegistry.from_initial_state(case.state)
+    case = replace(case, state=exhaust_deck(case.state))
+
+    _, transition = case.step(case.codec.encode_play(1))
+    updated = registry.apply_transition(transition)
+
+    assert transition.draw is None
+    assert updated.hand_card_ids[0] == (0, 2, 3, 4, None)
+    assert updated.next_card_id == registry.next_card_id
+
+
+def test_registry_preserves_existing_card_ids_across_multiple_slot_mutations() -> None:
+    """Milestone 1 invariance: repeated compaction should preserve surviving card ids exactly."""
+
+    case = make_two_player_step_case()
+    registry = CardRegistry.from_initial_state(case.state)
+
+    action_p0 = case.codec.encode_play(1)
+    next_state, transition_p0 = case.step(action_p0)
+    registry = registry.apply_transition(transition_p0)
+
+    case_next = case.__class__(layout=case.layout, state=next_state, codec=case.codec)
+    action_p1 = case_next.codec.encode_play(0)
+    final_state, transition_p1 = case_next.step(action_p1)
+    registry = registry.apply_transition(transition_p1)
+
+    assert final_state.turn == 2
+    assert registry.hand_card_ids[0] == (0, 2, 3, 4, 10)
+    assert registry.hand_card_ids[1] == (6, 7, 8, 9, 11)
+    assert registry.cards[5].zone == "discard"
+    assert registry.cards[5].public_destination_index == 0
+    assert registry.cards[11].zone == "hand"
+
+
+def test_single_turn_trace_keeps_the_played_card_id_attached_to_the_removed_slot_not_the_replacement() -> None:
+    """Milestone 1 scenario: the removed slot's card id must survive compaction and replacement correctly."""
+
+    case = make_two_player_step_case()
+    registry = CardRegistry.from_initial_state(case.state)
+
+    pre_slot_mapping = registry.hand_card_ids[0]
+    assert pre_slot_mapping[1] == 1
+
+    next_state, transition = case.step(case.codec.encode_play(1))
+    updated = registry.apply_transition(transition)
+
+    assert next_state.turn == 1
+    assert updated.tracked_card(1).zone == "play"
+    assert updated.tracked_card(1).public_destination_index == 0
+    assert updated.hand_card_ids[0][0] == 0
+    assert updated.hand_card_ids[0][1] == 2
+    assert updated.hand_card_ids[0][2] == 3
+    assert updated.hand_card_ids[0][3] == 4
+    assert updated.hand_card_ids[0][4] == 10
