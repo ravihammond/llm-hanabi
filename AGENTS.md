@@ -72,3 +72,22 @@ Include all of the following in your summary:
 - If `uv.lock` is stale, run `uv lock` then `uv sync`.
 - Do NOT manually edit `uv.lock`.
 - Updating dependencies requires updating both `[project]` and `[tool.poetry]` in `pyproject.toml`.
+
+## Python documentation and commenting standard
+
+For any task that adds or modifies Python code, read
+`docs/standards/python-docstrings.md` before editing Python files.
+
+Non-negotiable defaults:
+- Follow Google-style Python docstrings using triple double quotes.
+- Add module docstrings to non-test Python modules.
+- Add class docstrings to all public classes.
+- Add docstrings to every new or modified public function, public method,
+  nontrivial helper, and function with non-obvious logic.
+- Add explanatory comments for tricky or non-obvious logic; do not narrate
+  obvious code line-by-line.
+- Comments and docstrings must be grammatically correct and professionally
+  written.
+- Before considering Python work complete, ensure docstring/commenting checks
+  pass for all changed Python files.
+

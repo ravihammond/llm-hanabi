@@ -16,7 +16,7 @@ class TrackedCard:
     """Public physical card tracking independent of current hand slot."""
 
     card_id: int
-    zone: Literal["hand", "discard", "play"]
+    zone: Literal["hand", "discard", "fireworks"]
     owner: Optional[int]
     slot: Optional[int]
     public_destination_index: Optional[int] = None
@@ -85,6 +85,10 @@ class CardRegistry:
             raise ValueError(
                 f"Card-move actor mismatch: transition actor={actor}, card_move.player={transition.card_move.player}"
             )
+        if transition.card_move.source_slot != slot:
+            raise ValueError(
+                f"Card-move source-slot mismatch: action slot={slot}, card_move.source_slot={transition.card_move.source_slot}"
+            )
 
         play_successful = transition.card_move.play_successful
         if transition.action.kind == ActionKind.DISCARD or play_successful is False:
@@ -98,7 +102,7 @@ class CardRegistry:
         else:
             cards[removed_card_id] = TrackedCard(
                 card_id=removed_card_id,
-                zone="play",
+                zone="fireworks",
                 owner=None,
                 slot=None,
                 public_destination_index=transition.card_move.destination_index,
@@ -109,6 +113,10 @@ class CardRegistry:
             if transition.draw.player != actor:
                 raise ValueError(
                     f"Draw actor mismatch: transition actor={actor}, draw.player={transition.draw.player}"
+                )
+            if transition.draw.to_slot != self.hand_size - 1:
+                raise ValueError(
+                    f"Draw slot mismatch: expected {self.hand_size - 1}, got {transition.draw.to_slot}"
                 )
             new_card_id = next_card_id
             next_card_id += 1

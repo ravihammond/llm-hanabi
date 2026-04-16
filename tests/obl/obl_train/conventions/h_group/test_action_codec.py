@@ -4,27 +4,30 @@ from __future__ import annotations
 
 import pytest
 
+from env.hanabi import HanabiEnv
 from src.obl.obl_train.conventions.h_group.action_codec import ActionKind, HanabiActionCodec
 from tests.obl.obl_train.conventions.h_group.fixtures.integration_cases import (
+    alternate_hand_cards,
     default_layout,
-    expected_action_encoding,
+    make_step_case,
 )
 
 
+@pytest.mark.jax
 @pytest.mark.parametrize("num_players", [2, 3, 4, 5])
-def test_codec_round_trips_every_environment_action_and_matches_labels(num_players: int) -> None:
-    """Milestone 1 contract: the codec must mirror the action layout in ``env/hanabi.py`` exactly."""
+def test_codec_round_trips_every_real_environment_action_and_matches_labels(num_players: int) -> None:
+    """Milestone 1 contract: the codec must mirror the real env action layout exactly."""
 
-    layout = default_layout(num_players)
-    codec = HanabiActionCodec(layout)
+    env = HanabiEnv(num_agents=num_players)
+    codec = HanabiActionCodec.from_env(env)
 
-    assert codec.num_moves == layout.num_moves
-    assert codec.action_encoding() == expected_action_encoding(layout)
+    assert codec.num_moves == env.num_moves
+    assert codec.action_encoding() == env.action_encoding
 
-    for action_id in range(layout.num_moves):
+    for action_id in range(env.num_moves):
         decoded = codec.decode(action_id, actor=0)
         assert codec.encode(decoded) == action_id
-        assert codec.render(action_id) == expected_action_encoding(layout)[action_id]
+        assert codec.render(action_id) == env.action_encoding[action_id]
 
 
 @pytest.mark.parametrize(
@@ -46,7 +49,7 @@ def test_codec_uses_environment_default_hand_size_by_player_count(num_players: i
     ("num_players", "actor", "relative_target", "expected_target"),
     [
         (2, 0, 1, 1),
-        (3, 1, 1, 2),
+        (3, 1, 2, 0),
         (4, 1, 2, 3),
         (5, 2, 3, 0),
     ],
@@ -75,14 +78,22 @@ def test_codec_decodes_relative_hint_targets_into_absolute_players(
     assert decoded_rank.target_player == expected_target
 
 
-def test_codec_decode_is_topology_dependent_but_state_independent() -> None:
-    """Milestone 1 invariance: action ids must not depend on unrelated deck or hand contents."""
+@pytest.mark.jax
+@pytest.mark.parametrize(("num_players", "start_offset"), [(3, 7), (5, 11)])
+def test_codec_from_state_is_invariant_to_unrelated_hand_and_deck_contents(num_players: int, start_offset: int) -> None:
+    """Milestone 1 invariance: codec behavior depends on topology, not card contents."""
 
-    codec_a = HanabiActionCodec(default_layout(3))
-    codec_b = HanabiActionCodec(default_layout(3))
+    case_a = make_step_case(num_players=num_players)
+    case_b = make_step_case(num_players=num_players, hand_cards=alternate_hand_cards(case_a.layout, start_offset=start_offset))
 
+    codec_a = HanabiActionCodec.from_state(case_a.state)
+    codec_b = HanabiActionCodec.from_state(case_b.state)
+
+    assert codec_a.num_moves == codec_b.num_moves
+    assert codec_a.action_encoding() == codec_b.action_encoding()
     for action_id in range(codec_a.num_moves):
         assert codec_a.decode(action_id, actor=1) == codec_b.decode(action_id, actor=1)
+        assert codec_a.render(action_id) == codec_b.render(action_id)
 
 
 def test_codec_leaves_absolute_target_unresolved_without_actor_context() -> None:

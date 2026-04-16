@@ -24,7 +24,7 @@ class PublicHintEvent:
 
     target_player: int
     relative_target: int
-    attribute: str
+    attribute: Literal["color", "rank"]
     attribute_index: int
     touched_slots: Tuple[int, ...]
 
@@ -95,49 +95,13 @@ def extract_public_transition(pre_state, action_id: int, post_state, codec: Opti
     fireworks_total_before = int(np.asarray(pre_state.fireworks).sum())
     fireworks_total_after = int(np.asarray(post_state.fireworks).sum())
 
+    _validate_turn_progression(pre_state, post_state)
+
     if decoded.kind in (ActionKind.DISCARD, ActionKind.PLAY):
-        source_slot = _require_slot(decoded)
-        removed_card = np.asarray(pre_state.player_hands[actor, source_slot])
-        revealed_removed_card = _card_identity_from_one_hot(removed_card)
-        play_successful = None
-        destination_zone: Literal["discard", "fireworks"] = "discard"
-        destination_index: Optional[int] = discard_count_before
-
-        if decoded.kind == ActionKind.PLAY:
-            play_successful = fireworks_total_after > fireworks_total_before
-            if play_successful:
-                destination_zone = "fireworks"
-                destination_index = revealed_removed_card.rank if revealed_removed_card is not None else None
-
-        if int(post_state.num_cards_dealt) > int(pre_state.num_cards_dealt):
-            draw_event = PublicDrawEvent(
-                player=actor,
-                from_deck_index=int(pre_state.num_cards_dealt),
-                to_slot=hand_size - 1,
-            )
-
-        card_move = PublicCardMove(
-            player=actor,
-            source_slot=source_slot,
-            revealed_card=revealed_removed_card,
-            destination_zone=destination_zone,
-            destination_index=destination_index,
-            play_successful=play_successful,
-        )
+        card_move, draw_event = _extract_card_event(pre_state, post_state, decoded, actor, hand_size)
 
     if decoded.kind in (ActionKind.REVEAL_COLOR, ActionKind.REVEAL_RANK):
-        target_player = decoded.target_player
-        if target_player is None:
-            raise ValueError("Hint decoding requires an absolute target player.")
-        target_hand = np.asarray(pre_state.player_hands[target_player])
-        touched_slots = _touched_slots(target_hand, decoded)
-        hint_event = PublicHintEvent(
-            target_player=target_player,
-            relative_target=int(decoded.relative_target),
-            attribute="color" if decoded.kind == ActionKind.REVEAL_COLOR else "rank",
-            attribute_index=int(decoded.hint_index),
-            touched_slots=touched_slots,
-        )
+        hint_event = _extract_hint_event(pre_state, post_state, decoded)
 
     return PublicTransition(
         actor=actor,
@@ -201,3 +165,216 @@ def _touched_slots(target_hand: np.ndarray, decoded: DecodedAction) -> Tuple[int
             if card_rank == decoded.hint_index:
                 touched.append(slot)
     return tuple(touched)
+
+
+def _extract_card_event(pre_state, post_state, decoded: DecodedAction, actor: int, hand_size: int) -> tuple[PublicCardMove, Optional[PublicDrawEvent]]:
+    source_slot = _require_slot(decoded)
+    pre_hand = np.asarray(pre_state.player_hands[actor])
+    post_hand = np.asarray(post_state.player_hands[actor])
+    removed_card = np.asarray(pre_hand[source_slot])
+    if not np.any(removed_card):
+        raise ValueError(f"Expected a real card in player {actor} slot {source_slot}.")
+    revealed_removed_card = _card_identity_from_one_hot(removed_card)
+    if revealed_removed_card is None:
+        raise ValueError("Removed card identity could not be decoded.")
+
+    draw_event = _extract_draw_event(pre_state, post_state, actor, hand_size)
+    expected_draw_card = _expected_draw_card(pre_state, draw_event, removed_card.shape)
+    expected_post_hand = np.append(
+        np.delete(pre_hand, source_slot, axis=0),
+        expected_draw_card[np.newaxis, :, :],
+        axis=0,
+    )
+    if not np.array_equal(post_hand, expected_post_hand):
+        raise ValueError(
+            "Post-step hand does not match the expected compaction and draw geometry "
+            f"for actor={actor}, slot={source_slot}."
+        )
+
+    if decoded.kind == ActionKind.DISCARD:
+        _validate_discard_transition(pre_state, post_state, actor, removed_card)
+        return (
+            PublicCardMove(
+                player=actor,
+                source_slot=source_slot,
+                revealed_card=revealed_removed_card,
+                destination_zone="discard",
+                destination_index=int(pre_state.num_cards_discarded),
+                play_successful=None,
+            ),
+            draw_event,
+        )
+
+    card_move = _extract_play_move(pre_state, post_state, actor, source_slot, removed_card, revealed_removed_card)
+    return card_move, draw_event
+
+
+def _extract_draw_event(pre_state, post_state, actor: int, hand_size: int) -> Optional[PublicDrawEvent]:
+    num_cards_dealt_before = int(pre_state.num_cards_dealt)
+    num_cards_dealt_after = int(post_state.num_cards_dealt)
+    if num_cards_dealt_after == num_cards_dealt_before:
+        return None
+    if num_cards_dealt_after != num_cards_dealt_before + 1:
+        raise ValueError(
+            "Expected num_cards_dealt to stay constant or increase by exactly one, "
+            f"got {num_cards_dealt_before} -> {num_cards_dealt_after}."
+        )
+    return PublicDrawEvent(player=actor, from_deck_index=num_cards_dealt_before, to_slot=hand_size - 1)
+
+
+def _expected_draw_card(pre_state, draw_event: Optional[PublicDrawEvent], card_shape: tuple[int, ...]) -> np.ndarray:
+    if draw_event is None:
+        return np.zeros(card_shape, dtype=np.asarray(pre_state.player_hands).dtype)
+    draw_index = draw_event.from_deck_index
+    deck = np.asarray(pre_state.deck)
+    if draw_index < 0 or draw_index >= deck.shape[0]:
+        raise ValueError(f"Draw index out of range: {draw_index}")
+    drawn_card = np.asarray(deck[draw_index])
+    if not np.any(drawn_card):
+        raise ValueError(f"Expected a non-empty drawn card at deck index {draw_index}.")
+    return drawn_card
+
+
+def _extract_play_move(
+    pre_state,
+    post_state,
+    actor: int,
+    source_slot: int,
+    removed_card: np.ndarray,
+    revealed_removed_card: PublicCardIdentity,
+) -> PublicCardMove:
+    pre_fireworks = np.asarray(pre_state.fireworks)
+    post_fireworks = np.asarray(post_state.fireworks)
+    firework_delta = post_fireworks - pre_fireworks
+    discard_count_before = int(pre_state.num_cards_discarded)
+    discard_count_after = int(post_state.num_cards_discarded)
+
+    expected_firework_delta = np.zeros_like(pre_fireworks)
+    expected_firework_delta[revealed_removed_card.color, revealed_removed_card.rank] = 1
+
+    if np.array_equal(firework_delta, expected_firework_delta):
+        _validate_successful_play(pre_state, post_state, removed_card, revealed_removed_card)
+        return PublicCardMove(
+            player=actor,
+            source_slot=source_slot,
+            revealed_card=revealed_removed_card,
+            destination_zone="fireworks",
+            destination_index=revealed_removed_card.rank,
+            play_successful=True,
+        )
+
+    if discard_count_after == discard_count_before + 1:
+        _validate_failed_play(pre_state, post_state, removed_card)
+        return PublicCardMove(
+            player=actor,
+            source_slot=source_slot,
+            revealed_card=revealed_removed_card,
+            destination_zone="discard",
+            destination_index=discard_count_before,
+            play_successful=False,
+        )
+
+    raise ValueError("Play transition did not produce a valid fireworks update or discard update.")
+
+
+def _extract_hint_event(pre_state, post_state, decoded: DecodedAction) -> PublicHintEvent:
+    target_player = decoded.target_player
+    if target_player is None:
+        raise ValueError("Hint decoding requires an absolute target player.")
+    _validate_hint_transition(pre_state, post_state)
+    target_hand = np.asarray(pre_state.player_hands[target_player])
+    touched_slots = _touched_slots(target_hand, decoded)
+    attribute: Literal["color", "rank"] = "color" if decoded.kind == ActionKind.REVEAL_COLOR else "rank"
+    return PublicHintEvent(
+        target_player=target_player,
+        relative_target=int(decoded.relative_target),
+        attribute=attribute,
+        attribute_index=int(decoded.hint_index),
+        touched_slots=touched_slots,
+    )
+
+
+def _validate_turn_progression(pre_state, post_state) -> None:
+    if int(post_state.turn) != int(pre_state.turn) + 1:
+        raise ValueError(f"Turn did not advance by one: {int(pre_state.turn)} -> {int(post_state.turn)}")
+    expected_next_player = (_current_player_index(pre_state) + 1) % int(pre_state.player_hands.shape[0])
+    actual_next_player = _current_player_index(post_state)
+    if actual_next_player != expected_next_player:
+        raise ValueError(f"Unexpected next player: expected {expected_next_player}, got {actual_next_player}")
+
+
+def _validate_hint_transition(pre_state, post_state) -> None:
+    if int(post_state.num_cards_dealt) != int(pre_state.num_cards_dealt):
+        raise ValueError("Hint transitions must not deal cards.")
+    if int(post_state.num_cards_discarded) != int(pre_state.num_cards_discarded):
+        raise ValueError("Hint transitions must not change the discard pile count.")
+    if not np.array_equal(np.asarray(post_state.player_hands), np.asarray(pre_state.player_hands)):
+        raise ValueError("Hint transitions must not mutate any player's hand.")
+    if not np.array_equal(np.asarray(post_state.discard_pile), np.asarray(pre_state.discard_pile)):
+        raise ValueError("Hint transitions must not change the discard pile.")
+    if not np.array_equal(np.asarray(post_state.fireworks), np.asarray(pre_state.fireworks)):
+        raise ValueError("Hint transitions must not change fireworks.")
+    if int(np.asarray(post_state.life_tokens).sum()) != int(np.asarray(pre_state.life_tokens).sum()):
+        raise ValueError("Hint transitions must not change life tokens.")
+    expected_info_tokens = int(np.asarray(pre_state.info_tokens).sum()) - 1
+    if int(np.asarray(post_state.info_tokens).sum()) != expected_info_tokens:
+        raise ValueError("Hint transition info-token delta did not match the public hint action.")
+
+
+def _validate_discard_transition(pre_state, post_state, actor: int, removed_card: np.ndarray) -> None:
+    if not np.array_equal(np.asarray(post_state.fireworks), np.asarray(pre_state.fireworks)):
+        raise ValueError("Discard transitions must not change fireworks.")
+    if int(np.asarray(post_state.life_tokens).sum()) != int(np.asarray(pre_state.life_tokens).sum()):
+        raise ValueError("Discard transitions must not change life tokens.")
+    if int(post_state.num_cards_discarded) != int(pre_state.num_cards_discarded) + 1:
+        raise ValueError("Discard transitions must increment the discard pile count by one.")
+    expected_discard_index = int(pre_state.num_cards_discarded)
+    if not np.array_equal(np.asarray(post_state.discard_pile[expected_discard_index]), removed_card):
+        raise ValueError("Discard transition did not place the removed card into the expected discard slot.")
+    expected_info_tokens = min(
+        int(np.asarray(pre_state.info_tokens).sum()) + 1,
+        int(np.asarray(pre_state.info_tokens).shape[0]),
+    )
+    if int(np.asarray(post_state.info_tokens).sum()) != expected_info_tokens:
+        raise ValueError("Discard transition info-token delta did not match the public discard rule.")
+    if int(post_state.score) != int(pre_state.score):
+        raise ValueError("Discard transitions must not change score.")
+
+
+def _validate_successful_play(pre_state, post_state, removed_card: np.ndarray, revealed_removed_card: PublicCardIdentity) -> None:
+    if int(post_state.num_cards_discarded) != int(pre_state.num_cards_discarded):
+        raise ValueError("Successful plays must not change the discard pile count.")
+    if not np.array_equal(np.asarray(post_state.discard_pile), np.asarray(pre_state.discard_pile)):
+        raise ValueError("Successful plays must not change the discard pile.")
+    if int(np.asarray(post_state.life_tokens).sum()) != int(np.asarray(pre_state.life_tokens).sum()):
+        raise ValueError("Successful plays must not change life tokens.")
+    expected_score = int(pre_state.score) + 1
+    if int(post_state.score) != expected_score:
+        raise ValueError(f"Successful plays must increase score by one, got {int(pre_state.score)} -> {int(post_state.score)}.")
+
+    pre_fireworks = np.asarray(pre_state.fireworks)
+    expected_next_rank = int(pre_fireworks[revealed_removed_card.color].sum())
+    if revealed_removed_card.rank != expected_next_rank:
+        raise ValueError("Successful play did not match the next required public fireworks rank.")
+    expected_info_tokens = int(np.asarray(pre_state.info_tokens).sum())
+    is_rank_five = revealed_removed_card.rank == pre_fireworks.shape[1] - 1
+    if is_rank_five:
+        expected_info_tokens = min(expected_info_tokens + 1, int(np.asarray(pre_state.info_tokens).shape[0]))
+    if int(np.asarray(post_state.info_tokens).sum()) != expected_info_tokens:
+        raise ValueError("Successful play info-token delta did not match the public completion rule.")
+
+
+def _validate_failed_play(pre_state, post_state, removed_card: np.ndarray) -> None:
+    if not np.array_equal(np.asarray(post_state.fireworks), np.asarray(pre_state.fireworks)):
+        raise ValueError("Failed plays must not change fireworks.")
+    if int(post_state.num_cards_discarded) != int(pre_state.num_cards_discarded) + 1:
+        raise ValueError("Failed plays must increment the discard pile count by one.")
+    expected_discard_index = int(pre_state.num_cards_discarded)
+    if not np.array_equal(np.asarray(post_state.discard_pile[expected_discard_index]), removed_card):
+        raise ValueError("Failed play did not place the removed card into the expected discard slot.")
+    expected_life_tokens = int(np.asarray(pre_state.life_tokens).sum()) - 1
+    if int(np.asarray(post_state.life_tokens).sum()) != expected_life_tokens:
+        raise ValueError("Failed plays must lose exactly one life token.")
+    expected_info_tokens = int(np.asarray(pre_state.info_tokens).sum())
+    if int(np.asarray(post_state.info_tokens).sum()) != expected_info_tokens:
+        raise ValueError("Failed plays must not change info tokens.")
