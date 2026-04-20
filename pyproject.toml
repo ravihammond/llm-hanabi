@@ -122,6 +122,9 @@ norecursedirs = [".local", ".venv", "dist", "build", "*.egg-info"]
 markers = [
     "jax: marks tests that require the JAX stack (deselect with '-m not jax')",
 ]
+filterwarnings = [
+    "ignore:JAXopt is no longer maintained.*:DeprecationWarning",
+]
 # Quiet output by default; override per-invocation with -v.
 addopts = "-q"
 
