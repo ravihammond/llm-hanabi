@@ -89,12 +89,35 @@ class CardRegistry:
         )
 
     def card_at(self, player: int, slot: int) -> Optional[int]:
+        """Return the stable card id currently occupying one hand slot."""
+
         return self.hand_card_ids[player][slot]
 
     def tracked_card(self, card_id: int) -> TrackedCard:
+        """Return the tracked public location record for one stable card id."""
+
         return self.cards[card_id]
 
     def apply_transition(self, transition: PublicTransition) -> "CardRegistry":
+        """Advance registry locations using one validated public transition.
+
+        The registry tracks physical cards by deal-order ``card_id``. Play and
+        discard transitions remove one existing id from the actor's hand, shift
+        surviving ids left with slot compaction, and append a fresh id only when
+        the public transition reports a draw.
+
+        Args:
+            transition: The public transition to apply.
+
+        Returns:
+            A new ``CardRegistry``. Hint-only transitions are identity updates
+            and therefore leave the registry unchanged.
+
+        Raises:
+            ValueError: If the transition metadata is inconsistent with the
+                registry's stable-card tracking contract.
+        """
+
         if transition.action.kind not in (ActionKind.DISCARD, ActionKind.PLAY):
             return self
 
@@ -145,6 +168,9 @@ class CardRegistry:
         if transition.draw is not None:
             new_card_id = next_card_id
             next_card_id += 1
+            # The draw always appends at the rightmost live slot after public
+            # compaction, so stable ids for surviving cards stay attached to
+            # their shifted positions rather than being rewritten wholesale.
             row.append(new_card_id)
             cards.append(
                 TrackedCard(

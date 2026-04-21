@@ -1,1 +1,1 @@
-"""Shared fixture helpers for Milestone 1 H-Group tests."""
+"""Shared deterministic real-env fixture builders for H-Group source and integration tests."""

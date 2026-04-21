@@ -300,10 +300,13 @@ def test_observation_equivalent_reset_pair_keeps_public_and_visible_state_equal_
     assert pair.case_a.state.player_hands[0].tolist() != pair.case_b.state.player_hands[0].tolist()
 
 
-def test_observer_visibility_reset_case_exposes_same_live_card_as_visible_and_hidden_by_seat() -> None:
-    """Fixture scaffold should identify one card visible to one observer and hidden to its owner."""
+@pytest.mark.parametrize("num_players", [2, 5])
+def test_observer_visibility_reset_case_exposes_same_live_card_as_visible_and_hidden_by_seat(
+    num_players: int,
+) -> None:
+    """Fixture scaffold should provide the required reset cases for 2-player and 5-player games."""
 
-    reset_case = make_observer_visibility_reset_case(num_players=3)
+    reset_case = make_observer_visibility_reset_case(num_players=num_players)
 
     owner_card = reset_case.case.state.player_hands[reset_case.owner, reset_case.slot]
     visible_card = reset_case.case.state.player_hands[reset_case.owner, reset_case.slot]
@@ -320,8 +323,8 @@ def test_hidden_info_fixture_rejects_unsupported_topology_requests() -> None:
     with pytest.raises(ValueError, match="locked to 2P and 4P"):
         make_observation_equivalent_reset_pair(num_players=3)
 
-    with pytest.raises(ValueError, match="locked to 3P and 5P"):
-        make_observer_visibility_reset_case(num_players=2)
+    with pytest.raises(ValueError, match="locked to 2P, 3P, and 5P"):
+        make_observer_visibility_reset_case(num_players=4)
 
 
 def test_types_module_is_present_for_slice_2() -> None:

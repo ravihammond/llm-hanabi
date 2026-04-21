@@ -153,6 +153,8 @@ def _validate_cur_player_idx(state) -> None:
 
 
 def _current_player_index(state) -> int:
+    """Return the unique active player index from the environment state."""
+
     _validate_cur_player_idx(state)
     return int(np.flatnonzero(np.asarray(state.cur_player_idx))[0])
 
@@ -170,6 +172,8 @@ def _validate_one_hot_card(card: np.ndarray, context: str = "card") -> None:
 
 
 def _card_identity_from_one_hot(card: np.ndarray) -> Optional[PublicCardIdentity]:
+    """Decode a one-hot card tensor into a public ``(color, rank)`` identity."""
+
     if not np.any(card):
         return None
     _validate_one_hot_card(card, context="card identity")
@@ -178,18 +182,24 @@ def _card_identity_from_one_hot(card: np.ndarray) -> Optional[PublicCardIdentity
 
 
 def _remaining_deck_size(state) -> int:
+    """Return the public remaining-deck size using whichever state field exists."""
+
     if hasattr(state, "remaining_deck_size"):
         return int(np.asarray(state.remaining_deck_size).sum())
     return int(np.asarray(state.deck).any(axis=(1, 2)).sum())
 
 
 def _require_slot(decoded: DecodedAction) -> int:
+    """Return the required hand slot from a play/discard action."""
+
     if decoded.slot is None:
         raise ValueError("Expected a slot-bearing action.")
     return int(decoded.slot)
 
 
 def _touched_slots(target_hand: np.ndarray, decoded: DecodedAction) -> Tuple[int, ...]:
+    """Return target-hand slots that match the decoded clue attribute."""
+
     touched = []
     for slot, card in enumerate(target_hand):
         if not np.any(card):
@@ -207,6 +217,13 @@ def _touched_slots(target_hand: np.ndarray, decoded: DecodedAction) -> Tuple[int
 
 
 def _extract_card_event(pre_state, post_state, decoded: DecodedAction, actor: int, hand_size: int) -> tuple[PublicCardMove, Optional[PublicDrawEvent]]:
+    """Extract the public play/discard event plus the optional draw event.
+
+    This helper enforces the Milestone 1 hand-geometry contract: the acting
+    player's hand must compact left after removing ``source_slot``, and any draw
+    must append exactly one replacement card at the right edge.
+    """
+
     source_slot = _require_slot(decoded)
     _validate_non_actor_hands_unchanged(pre_state, post_state, actor)
     pre_hand = np.asarray(pre_state.player_hands[actor])
@@ -220,6 +237,9 @@ def _extract_card_event(pre_state, post_state, decoded: DecodedAction, actor: in
 
     draw_event = _extract_draw_event(pre_state, post_state, actor, hand_size)
     expected_draw_card = _expected_draw_card(pre_state, draw_event, removed_card.shape)
+    # Hand compaction is part of the public transition contract. The extractor
+    # rejects any post-step geometry that does not match "remove slot, shift
+    # survivors left, append drawn card or empty padding on the right".
     expected_post_hand = np.append(
         np.delete(pre_hand, source_slot, axis=0),
         expected_draw_card[np.newaxis, :, :],
@@ -251,6 +271,8 @@ def _extract_card_event(pre_state, post_state, decoded: DecodedAction, actor: in
 
 
 def _extract_draw_event(pre_state, post_state, actor: int, hand_size: int) -> Optional[PublicDrawEvent]:
+    """Extract the public draw event implied by dealt-card counters."""
+
     num_cards_dealt_before = int(pre_state.num_cards_dealt)
     num_cards_dealt_after = int(post_state.num_cards_dealt)
     if num_cards_dealt_after == num_cards_dealt_before:
@@ -276,6 +298,8 @@ def _validate_non_actor_hands_unchanged(pre_state, post_state, actor: int) -> No
 
 
 def _expected_draw_card(pre_state, draw_event: Optional[PublicDrawEvent], card_shape: tuple[int, ...]) -> np.ndarray:
+    """Return the drawn card tensor or empty padding for no-draw transitions."""
+
     if draw_event is None:
         return np.zeros(card_shape, dtype=np.asarray(pre_state.player_hands).dtype)
     draw_index = draw_event.from_deck_index
@@ -317,6 +341,12 @@ def _extract_play_move(
     removed_card: np.ndarray,
     revealed_removed_card: PublicCardIdentity,
 ) -> PublicCardMove:
+    """Extract the public destination metadata for one play action.
+
+    A play is public in exactly two ways: either the card advances fireworks by
+    one rank in its color, or it enters the discard pile as a failed play.
+    """
+
     pre_fireworks = np.asarray(pre_state.fireworks)
     post_fireworks = np.asarray(post_state.fireworks)
     firework_delta = post_fireworks - pre_fireworks
@@ -352,6 +382,8 @@ def _extract_play_move(
 
 
 def _extract_hint_event(pre_state, post_state, decoded: DecodedAction) -> PublicHintEvent:
+    """Extract the public clue payload after validating the post-state delta."""
+
     target_player = decoded.target_player
     if target_player is None:
         raise ValueError("Hint decoding requires an absolute target player.")
@@ -376,6 +408,8 @@ def _extract_hint_event(pre_state, post_state, decoded: DecodedAction) -> Public
 
 
 def _validate_turn_progression(pre_state, post_state) -> None:
+    """Reject post states that do not advance turn count and actor correctly."""
+
     if int(post_state.turn) != int(pre_state.turn) + 1:
         raise ValueError(f"Turn did not advance by one: {int(pre_state.turn)} -> {int(post_state.turn)}")
     expected_next_player = (_current_player_index(pre_state) + 1) % int(pre_state.player_hands.shape[0])
@@ -385,6 +419,8 @@ def _validate_turn_progression(pre_state, post_state) -> None:
 
 
 def _validate_hint_transition(pre_state, post_state) -> None:
+    """Reject non-public side effects on a clue transition."""
+
     if int(post_state.num_cards_dealt) != int(pre_state.num_cards_dealt):
         raise ValueError("Hint transitions must not deal cards.")
     if int(post_state.num_cards_discarded) != int(pre_state.num_cards_discarded):
@@ -409,6 +445,8 @@ def _validate_hint_transition(pre_state, post_state) -> None:
 
 
 def _validate_discard_transition(pre_state, post_state, actor: int, removed_card: np.ndarray) -> None:
+    """Reject discard transitions that violate public Hanabi bookkeeping."""
+
     if not np.array_equal(np.asarray(post_state.fireworks), np.asarray(pre_state.fireworks)):
         raise ValueError("Discard transitions must not change fireworks.")
     expected_discard_index = int(pre_state.num_cards_discarded)
@@ -436,6 +474,8 @@ def _validate_discard_transition(pre_state, post_state, actor: int, removed_card
 
 
 def _validate_successful_play(pre_state, post_state, removed_card: np.ndarray, revealed_removed_card: PublicCardIdentity) -> None:
+    """Reject successful-play transitions that violate public score/token rules."""
+
     if int(post_state.num_cards_discarded) != int(pre_state.num_cards_discarded):
         raise ValueError("Successful plays must not change the discard pile count.")
     if not np.array_equal(np.asarray(post_state.discard_pile), np.asarray(pre_state.discard_pile)):
@@ -459,6 +499,8 @@ def _validate_successful_play(pre_state, post_state, removed_card: np.ndarray, r
 
 
 def _validate_failed_play(pre_state, post_state, removed_card: np.ndarray) -> None:
+    """Reject failed-play transitions that violate public loss/discard rules."""
+
     if not np.array_equal(np.asarray(post_state.fireworks), np.asarray(pre_state.fireworks)):
         raise ValueError("Failed plays must not change fireworks.")
     if int(post_state.num_cards_discarded) != int(pre_state.num_cards_discarded) + 1:

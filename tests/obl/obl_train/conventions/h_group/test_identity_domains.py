@@ -49,13 +49,13 @@ def _identity_index(card_one_hot: np.ndarray) -> int:
     return (int(color) * card_one_hot.shape[1]) + int(rank)
 
 
-@pytest.mark.parametrize("num_players", [3, 5])
+@pytest.mark.parametrize("num_players", [2, 5])
 def test_visible_opponent_card_collapses_to_singleton_but_owner_domain_remains_broad(
     num_players: int,
 ) -> None:
     """A visible opponent card must be exact for one observer and hidden for its owner.
 
-    Parameterized over 3P and 5P to cover the required topology matrix.
+    Parameterized over 2P and 5P to cover the required reset-time topology matrix.
     """
 
     reset_case = make_observer_visibility_reset_case(num_players=num_players)

@@ -46,10 +46,14 @@ class HanabiGameLayout:
 
     @property
     def num_moves(self) -> int:
+        """The full flat action-space size for this topology."""
+
         return (2 * self.hand_size) + ((self.num_players - 1) * (self.num_colors + self.num_ranks)) + 1
 
     @classmethod
     def from_env(cls, env) -> "HanabiGameLayout":
+        """Build a layout from a live ``HanabiEnv`` instance."""
+
         num_colors = int(env.num_colors)
         raw_map = tuple(getattr(env, "color_map", DEFAULT_COLOR_MAP))
         # Slice to num_colors in case the env holds a longer default color list.

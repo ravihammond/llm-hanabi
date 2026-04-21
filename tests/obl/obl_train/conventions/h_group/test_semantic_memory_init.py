@@ -121,10 +121,13 @@ def test_initialize_hgroup_state_builds_root_state_with_clear_fault_and_initiali
     assert bool(hgroup_state.fault.has_capacity_fault) is False
 
 
-def test_initialize_hgroup_state_assigns_visible_and_hidden_note_statuses_per_observer() -> None:
-    """Reset-time note status should distinguish visible opponent cards from hidden own cards."""
+@pytest.mark.parametrize("num_players", [2, 5])
+def test_initialize_hgroup_state_assigns_visible_and_hidden_note_statuses_per_observer(
+    num_players: int,
+) -> None:
+    """Reset-time note status should distinguish visible and hidden cards in 2-player and 5-player games."""
 
-    reset_case = make_observer_visibility_reset_case(num_players=3)
+    reset_case = make_observer_visibility_reset_case(num_players=num_players)
     case = reset_case.case
     config = _make_config(case)
     registry = CardRegistry.from_initial_state(case.state)
@@ -157,10 +160,13 @@ def test_initialize_hgroup_state_marks_future_card_ids_as_empty() -> None:
     assert np.all(note_status[:, future_card_ids] == int(NoteStatus.EMPTY))
 
 
-def test_recompute_derived_caches_rebuilds_cache_fields_from_current_state_only() -> None:
-    """Derived caches should snap back to the Milestone 2 contract after corruption."""
+@pytest.mark.parametrize("num_players", [2, 5])
+def test_recompute_derived_caches_rebuilds_cache_fields_from_current_state_only(
+    num_players: int,
+) -> None:
+    """Derived caches should restore the required 2-player and 5-player reset note statuses after corruption."""
 
-    reset_case = make_observer_visibility_reset_case(num_players=3)
+    reset_case = make_observer_visibility_reset_case(num_players=num_players)
     case = reset_case.case
     config = _make_config(case)
     registry = CardRegistry.from_initial_state(case.state)

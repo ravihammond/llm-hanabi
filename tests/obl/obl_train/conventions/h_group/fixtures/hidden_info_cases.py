@@ -96,10 +96,25 @@ def make_observation_equivalent_reset_pair(num_players: int = 2) -> ObservationE
     )
 
 
-def make_observer_visibility_reset_case(num_players: int = 3) -> ObserverVisibilityResetCase:
-    """Return a reset case with one live card visible to one observer but hidden to its owner."""
+def make_observer_visibility_reset_case(num_players: int = 2) -> ObserverVisibilityResetCase:
+    """Return a reset case with one live card visible to one observer but hidden to its owner.
 
-    if num_players == 3:
+    The reset-visibility scaffold explicitly covers 2-player and 5-player
+    games because the Milestone 2 implementation plan requires direct proof of
+    reset-time observer separation at those table sizes. A 3-player case is
+    also retained for generic observer-separation tests that benefit from an
+    intermediate topology.
+    """
+
+    if num_players == 2:
+        hand_cards: HandCards = (
+            ((0, 0), (1, 0), (2, 0), (3, 0), (4, 0)),
+            ((0, 1), (0, 2), (2, 1), (0, 3), (4, 1)),
+        )
+        owner = 1
+        observer = 0
+        slot = 2
+    elif num_players == 3:
         hand_cards: HandCards = (
             ((0, 0), (1, 0), (2, 0), (3, 0), (4, 0)),
             ((0, 1), (0, 2), (2, 1), (0, 3), (4, 1)),
@@ -120,7 +135,7 @@ def make_observer_visibility_reset_case(num_players: int = 3) -> ObserverVisibil
         observer = 1
         slot = 1
     else:
-        raise ValueError("Observer-visibility reset scaffolds are currently locked to 3P and 5P.")
+        raise ValueError("Observer-visibility reset scaffolds are currently locked to 2P, 3P, and 5P.")
 
     case = make_step_case(num_players=num_players, hand_cards=hand_cards)
     return ObserverVisibilityResetCase(
