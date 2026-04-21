@@ -1,8 +1,9 @@
-"""Milestone 1 H-Group scaffolding exports."""
+"""Public H-Group convention exports used across Milestone 1 and Milestone 2."""
 
 from .action_codec import ActionKind, DecodedAction, HanabiActionCodec
 from .card_registry import CardRegistry, TrackedCard
 from .config import DEFAULT_COLOR_MAP, HanabiGameLayout
+from .semantic_memory import initialize_hgroup_state, update_hgroup_state
 from .transition import (
     PublicCardIdentity,
     PublicCardMove,
@@ -19,6 +20,7 @@ __all__ = [
     "DEFAULT_COLOR_MAP",
     "HanabiActionCodec",
     "HanabiGameLayout",
+    "initialize_hgroup_state",
     "PublicCardIdentity",
     "PublicCardMove",
     "PublicDrawEvent",
@@ -26,4 +28,5 @@ __all__ = [
     "PublicTransition",
     "TrackedCard",
     "extract_public_transition",
+    "update_hgroup_state",
 ]
