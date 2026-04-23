@@ -44,6 +44,7 @@ class HanabiLiveGamesDataset:
         limited_data_regime_games: Optional[int] = None,
         min_score: Optional[int] = None,
         game_indices: Optional[np.ndarray] = None,
+        exclude_game_ids: Optional[list] = None,
     ):
         """
         Initialize the HanabiLiveGamesDataset.
@@ -107,6 +108,12 @@ class HanabiLiveGamesDataset:
         if min_score is not None:
             all_scores = np.array(dataset_dict["scores"])
             candidate_idx = candidate_idx[all_scores[candidate_idx] >= min_score]
+
+        # Exclude specific game IDs (e.g. games with illegal actions).
+        if exclude_game_ids is not None and len(exclude_game_ids) > 0:
+            all_game_ids = np.array(dataset_dict["game_ids"])
+            candidate_idx = candidate_idx[~np.isin(all_game_ids[candidate_idx], exclude_game_ids)]
+
         num_games = len(candidate_idx)
 
         # Handling limited data regime.

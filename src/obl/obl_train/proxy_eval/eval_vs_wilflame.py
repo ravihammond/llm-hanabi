@@ -272,13 +272,11 @@ async def play_one_game(ws, base_env, env, policy, bot_seat, rng, eval_mode="gre
 
     done = False
     t = 0
-    last_score = 0  # track score before terminal step (JAX may zero it on game over)
+    last_info = {}
 
     while not done:
         cur_player = int(np.argmax(np.asarray(raw_state.cur_player_idx)))
-        score_before = int(raw_state.score)
         lives_before = int(np.asarray(raw_state.life_tokens).sum())
-        last_score = score_before
 
         if cur_player == bot_seat:
             # --- Bot's turn ---
@@ -385,25 +383,22 @@ async def play_one_game(ws, base_env, env, policy, bot_seat, rng, eval_mode="gre
             for i, agent in enumerate(env.agents)
         }
         rng, _rng = jax.random.split(rng)
-        obs, env_state, _reward, dones, _ = env.step(_rng, env_state, actions)
+        obs, env_state, _reward, dones, last_info = env.step(_rng, env_state, actions)
         raw_state = unwrap_state(env_state)
         legal_moves = env.get_legal_moves(raw_state)
         done = bool(dones["__all__"])
         t += 1
 
-        score_after = int(raw_state.score)
         lives_after = int(np.asarray(raw_state.life_tokens).sum())
-        # Track the highest score seen (JAX may zero score on terminal)
-        if score_after > last_score:
-            last_score = score_after
         if verbose:
+            step_reward = float(_reward["__all__"]) if isinstance(_reward, dict) else float(_reward)
             status = ""
-            if score_after > score_before:
-                status = f" +score={score_after}"
+            if step_reward > 0:
+                status = f" +score"
             if lives_after < lives_before:
                 status = f" STRIKE! lives={lives_after}"
             if done:
-                status += f" DONE score={last_score}"
+                status += f" DONE"
             if status:
                 print(f"    {status}")
 
@@ -424,13 +419,9 @@ async def play_one_game(ws, base_env, env, policy, bot_seat, rng, eval_mode="gre
                     eval_mode=eval_mode,
                 )
 
-    # Use last_score: JAX env may zero score on terminal (e.g. bombed/out_of_lives)
-    final_score = int(raw_state.score)
-    # If bombed (score=0 but we had points), the real score is 0 per Hanabi rules
-    # But if deck exhausted normally, JAX sometimes reports 0 — use last_score
-    if final_score == 0 and not raw_state.bombed and not raw_state.out_of_lives:
-        return last_score
-    return final_score
+    # LogWrapper accumulates step rewards: +1 per successful play, -score on bomb-out.
+    # So returned_episode_returns = episode score for normal ends, 0 for bomb-outs.
+    return int(np.asarray(last_info["returned_episode_returns"])[0])
 
 
 async def run_eval(args):
@@ -470,6 +461,7 @@ async def run_eval(args):
 
     scores = []
     base_rng = jax.random.PRNGKey(args.seed)
+
     async with websockets.connect(args.bot_url) as ws:
         for i in range(args.num_games):
             if i > 0 and i % 50 == 0:
@@ -481,15 +473,15 @@ async def run_eval(args):
             )
             scores.append(score)
             mean = np.mean(scores)
-            sem = np.std(scores, ddof=1) / np.sqrt(len(scores)) if len(scores) > 1 else 0
+            sem = np.std(scores, ddof=1) / np.sqrt(len(scores)) if len(scores) > 1 else 0.0
             bor = np.mean(np.array(scores) == 0)
             print(f"  [{i+1}/{args.num_games}] score={score}  mean={mean:.3f} ± {sem:.3f}  bor={bor:.4f}")
 
     scores = np.array(scores)
     mean = np.mean(scores)
-    sem = np.std(scores, ddof=1) / np.sqrt(len(scores)) if len(scores) > 1 else 0
+    stderr = np.std(scores, ddof=1) / np.sqrt(len(scores)) if len(scores) > 1 else 0.0
     bor = np.mean(scores == 0)
-    print(f"\nFinal: {mean:.3f} ± {sem:.3f}  (bomb-out rate: {bor:.4f})")
+    print(f"\nFinal: {mean:.3f} ± {stderr:.3f}  (bomb-out rate: {bor:.4f})")
     print(f"Scores: min={scores.min()}, max={scores.max()}, median={np.median(scores):.1f}")
 
 

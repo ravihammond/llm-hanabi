@@ -1435,6 +1435,10 @@ def _get_run_name_and_tags(config):
 
 def single_run(config):
 
+    num_cards_of_rank = config["ENV_KWARGS"].get("num_cards_of_rank")
+    if isinstance(num_cards_of_rank, list):
+        config["ENV_KWARGS"]["num_cards_of_rank"] = np.asarray(num_cards_of_rank, dtype=int)
+
     if config["SEED"] != False:
         seed = config["SEED"]        
     else:

@@ -1,0 +1,11 @@
+defaults:
+  - bc_ah2ac2
+
+debug: False
+debug_loss: False
+debug_batch: 3812
+num_epochs: 1
+self_play_eval_num_games: 1
+use_wandb: False
+save_path: null
+save_best_val_path: null

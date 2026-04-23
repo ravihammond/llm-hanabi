@@ -41,17 +41,22 @@ from sample_crossplay import (  # noqa: E402
     Agent as BcVaeAgent,
     ActorLstm,
     ActorLstmPolicyOut,
+    BcLstmAgent,
     RLConvPolicy,
     actor_uses_policy_out,
+    ensure_train_code_on_path,
     infer_convention_cfg_from_policy_cfg,
     infer_z_required_for_rl_vae,
     load_actor_vars_for_rl,
+    load_flax_safetensors,
     load_yaml_dict_resolved,
     maybe_wrap_env_with_conventions,
     normalize_policy_type,
     parse_policy_cfg,
     unwrap_state,
 )
+
+BcPolicy = BcLstmAgent  # backward-compat alias
 
 
 def _first_legal_action(legal_moves_vec: np.ndarray) -> int:
@@ -98,10 +103,32 @@ def build_policy_from_cfg(cfg_path: str, env, action_dim: int, eval_mode: str) -
     pol_cfg = parse_policy_cfg(cfg_path)
     ptype = normalize_policy_type(pol_cfg.get("type") or pol_cfg.get("policy_type"))
 
+    if ptype == "bc_lstm":
+        ensure_train_code_on_path()
+        from ah2ac2.nn.multi_layer_lstm import MultiLayerLstm  # noqa: WPS433
+        params_path = pol_cfg.get("params_path") or pol_cfg.get("params") or pol_cfg.get("checkpoint")
+        if not params_path:
+            raise ValueError(f"bc_lstm requires params_path in cfg: {cfg_path}")
+        vars = load_flax_safetensors(params_path)
+        net = pol_cfg.get("network", pol_cfg)
+        model = MultiLayerLstm(
+            preprocessing_features=net.get("preprocessing_features", [1024]),
+            lstm_features=net.get("lstm_features", [512]),
+            postprocessing_features=net.get("postprocessing_features", [256]),
+            action_dim=action_dim,
+            dropout_rate=float(net.get("dropout", 0.5)),
+            activation_fn_name=net.get("act_fn", "gelu"),
+        )
+        return BcLstmAgent(model, vars, num_agents=len(env.agents), action_dim=action_dim)
+
     if ptype == "rl_conv":
         params_path = pol_cfg.get("params_path") or pol_cfg.get("params") or pol_cfg.get("checkpoint")
         cfg_yaml = pol_cfg.get("config_yaml_path") or pol_cfg.get("train_config_yaml_path") or pol_cfg.get("config_yaml")
         cfg_dict = pol_cfg.get("train_config", None)
+        # make_model_cfg writes training keys directly at the top level (no nesting) —
+        # fall back to using pol_cfg itself as the config dict in that case.
+        if cfg_yaml is None and cfg_dict is None:
+            cfg_dict = pol_cfg
         return RLConvPolicy(
             cfg_yaml,
             env,

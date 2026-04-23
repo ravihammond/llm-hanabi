@@ -82,6 +82,52 @@ def make_batch_runner(env):
     return jax.jit(jax.vmap(run_one))
 
 
+def make_illegal_action_checker(env):
+    """
+    Returns a jit+vmap'd function:
+        check_illegal(decks, actions, num_actions) -> n_illegal  shape (N,)
+
+    Returns the number of illegal actions taken per game (padding excluded).
+    Only checks the current player's action at each turn.
+    """
+
+    def run_one(deck, actions_seq, num_actions):
+        _, state = env.reset_from_deck_of_pairs(deck)
+
+        def step(carry, t):
+            state, done, n_illegal = carry
+
+            legal_moves  = env.get_legal_moves(state)
+            legal_stacked = jnp.stack([legal_moves[a] for a in env.agents])  # (P, A)
+            cur_player   = jnp.argmax(state.cur_player_idx)
+            act          = actions_seq[t, cur_player]
+            legal_for_cur = legal_stacked[cur_player]
+
+            is_padding  = t >= num_actions
+            is_illegal  = (legal_for_cur[act] == 0) & ~is_padding & ~done
+            n_illegal   = n_illegal + is_illegal.astype(jnp.int32)
+
+            act_dict = {agent: actions_seq[t, idx] for idx, agent in enumerate(env.agents)}
+            _, new_state, _, dones, _ = env.step_env(
+                jax.random.PRNGKey(0), state, act_dict
+            )
+            new_done = dones["__all__"]
+            should_freeze = done | (t >= num_actions)
+            state = jax.tree_util.tree_map(
+                lambda a, b: jnp.where(should_freeze, a, b), state, new_state,
+            )
+            return (state, done | new_done | (t >= num_actions), n_illegal), None
+
+        (_, _, n_illegal), _ = lax.scan(
+            step,
+            (state, jnp.array(False), jnp.array(0, dtype=jnp.int32)),
+            jnp.arange(MAX_STEPS),
+        )
+        return n_illegal
+
+    return jax.jit(jax.vmap(run_one))
+
+
 def make_bomb_turn_finder(env):
     """
     Returns a jit+vmap'd function:
@@ -189,8 +235,10 @@ def main():
                         help="Games to validate (0 = all, default: all)")
     parser.add_argument("--batch-size", type=int, default=1000,
                         help="vmap batch size (default: 1000)")
-    parser.add_argument("--verbose",    action="store_true",
+    parser.add_argument("--verbose",         action="store_true",
                         help="Print turn-by-turn for each mismatch")
+    parser.add_argument("--check-legality", action="store_true",
+                        help="Check per-turn action legality (catches illegal moves even if score matches)")
     args = parser.parse_args()
 
     data        = load_file(args.dataset)
@@ -207,6 +255,8 @@ def main():
     env             = make("hanabi", hand_size=hand_size, num_agents=num_players)
     run_batch       = make_batch_runner(env)
     find_bomb_turns = make_bomb_turn_finder(env)
+    if args.check_legality:
+        check_illegal = make_illegal_action_checker(env)
 
     stored_all   = np.array(data["scores"][:n_games])
     decks_all    = data["decks"][:n_games]
@@ -229,6 +279,28 @@ def main():
 
     replayed = np.concatenate(replayed_all)
     elapsed  = time.time() - t0
+
+    if args.check_legality:
+        print(f"\n--- Legality check ---")
+        illegal_counts = []
+        t0_leg = time.time()
+        for start in range(0, n_games, args.batch_size):
+            end     = min(start + args.batch_size, n_games)
+            batch_d = jnp.array(decks_all[start:end])
+            batch_a = jnp.array(actions_all[start:end])
+            batch_n = jnp.array(num_acts_all[start:end])
+            counts  = np.array(check_illegal(batch_d, batch_a, batch_n))
+            illegal_counts.append(counts)
+            print(f"  [{end:>7}/{n_games}]  {time.time()-t0_leg:.1f}s", flush=True)
+        illegal_counts = np.concatenate(illegal_counts)
+        n_bad_games    = int((illegal_counts > 0).sum())
+        n_bad_actions  = int(illegal_counts.sum())
+        bad_game_ids   = np.array(data["game_ids"][:n_games])[illegal_counts > 0]
+        print(f"Games with ≥1 illegal action : {n_bad_games} / {n_games} "
+              f"({100*n_bad_games/n_games:.3f}%)")
+        print(f"Total illegal actions        : {n_bad_actions}")
+        if n_bad_games > 0:
+            print(f"Bad game_ids (first 20)      : {bad_game_ids[:20].tolist()}")
 
     mismatch_idx = np.where(replayed != stored_all)[0]
     n_ok         = n_games - len(mismatch_idx)

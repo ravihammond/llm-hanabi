@@ -12,7 +12,8 @@ EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp plot-pipeline-xp-combined \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
-	wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame eval-vs-wilflame-kl-sweep \
+	wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame eval-bc-vs-wilflame eval-bc-100k-vs-wilflame eval-vs-wilflame-kl-sweep eval-vs-wilflame-100k-sweep eval-vs-wilflame-1M-sweep eval-vs-wilflame-pipeline-combined \
+	eval-bc-vs-ippo-1M eval-bc-vs-ippo-100k eval-xp-matrix-bc-ippo \
 	ippo-hdr-kl-sweep \
 ,$(MAKECMDGOALS))
 DEVICES := $(firstword $(EXTRA_GOALS))
@@ -63,7 +64,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert build-hanabi-bot test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp plot-pipeline-xp-combined wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame eval-vs-wilflame-kl-sweep setup-completions aws-sync aws-sync-dry ippo-hdr-kl-sweep
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert build-hanabi-bot test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp plot-pipeline-xp-combined wilflame-bot-server wilflame-pipeline-servers-start wilflame-pipeline-servers-stop eval-vs-wilflame eval-wilflame-vs-wilflame eval-vs-wilflame-kl-sweep setup-completions aws-sync aws-sync-dry ippo-hdr-kl-sweep eval-xp-matrix-bc-ippo
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -194,7 +195,9 @@ wilflame-bot-server:
 		node:22-slim \
 		sh -c "npm install --silent && node --experimental-strip-types src/server.js port=$(WILFLAME_BOT_PORT) verbose=true 2>&1 | tee /app/server.log"
 
-WILFLAME_JAX_CFG = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/wilflame_l1.yaml
+WILFLAME_JAX_CFG    = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/wilflame_l1.yaml
+WILFLAME_BC_CFG     = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/wilflame_bc.yaml
+WILFLAME_BC_100K_CFG = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/wilflame_bc_100k.yaml
 
 DOCKER_RUN_DETACHED_HOSTNET = docker run --network host -d $(BASE_FLAGS) --env-file .env -w $(PROXY_EVAL_DIR)
 
@@ -224,6 +227,127 @@ eval-wilflame-vs-wilflame:
 		--level $(if $(level),$(level),1) \
 		$(if $(verbose),--verbose,) \
 		> $(WILFLAME_LOG_DIR)/eval_wilflame_vs_wilflamemin0.log 2>&1"
+
+# Evaluate 100k BC model vs wilflame JS bot (requires wilflame-bot-server running)
+eval-bc-100k-vs-wilflame:
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && mkdir -p $(WILFLAME_LOG_DIR) && \
+		CUDA_VISIBLE_DEVICES= python -u eval_bc_100k_vs_wilflame.py \
+		--bot-url ws://localhost:$(WILFLAME_BOT_PORT) \
+		--num-games $(if $(num_games),$(num_games),100) \
+		--bot-seat $(if $(bot_seat),$(bot_seat),0) \
+		$(if $(verbose),--verbose,) \
+		> $(WILFLAME_LOG_DIR)/eval_bc_100k_vs_wilflame.log 2>&1"
+
+# Evaluate BC model vs wilflame JS bot (requires wilflame-bot-server running)
+eval-bc-vs-wilflame:
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && mkdir -p $(WILFLAME_LOG_DIR) && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame.py \
+		--policy-cfg $(WILFLAME_BC_CFG) \
+		--bot-url ws://localhost:$(WILFLAME_BOT_PORT) \
+		--num-games $(if $(num_games),$(num_games),100) \
+		--bot-seat $(if $(bot_seat),$(bot_seat),0) \
+		$(if $(verbose),--verbose,) \
+		> $(WILFLAME_LOG_DIR)/eval_bc_vs_wilflame.log 2>&1"
+
+# Per-model bot servers for the pipeline-combined eval.
+# Ports 8770-8777 — one per model, clear of the shared default 8765.
+PIPELINE_BOT_PORTS    = 8770 8771 8772 8773 8774 8775 8776 8777
+PIPELINE_BOT_URLS     = $(foreach p,$(PIPELINE_BOT_PORTS),ws://localhost:$(p))
+PIPELINE_BOT_NODE_CMD = npm install --silent && node --experimental-strip-types src/server.js
+
+# Start one bot server container per model (background, auto-removed on stop).
+wilflame-pipeline-servers-start:
+	@for port in $(PIPELINE_BOT_PORTS); do \
+		echo "  Starting bot server on port $$port..."; \
+		docker run -d --rm --name wilflame-bot-$$port \
+			--network host \
+			-v $(PWD)/$(WILFLAME_BOT_SRC):/app \
+			-w /app \
+			node:22-slim \
+			sh -c "$(PIPELINE_BOT_NODE_CMD) port=$$port" > /dev/null; \
+	done
+	@echo "Waiting for all servers to be ready..."
+	@for port in $(PIPELINE_BOT_PORTS); do \
+		until nc -z localhost $$port 2>/dev/null; do sleep 0.2; done; \
+		echo "  port=$$port  ready"; \
+	done
+
+# Stop and remove all pipeline bot server containers.
+wilflame-pipeline-servers-stop:
+	@for port in $(PIPELINE_BOT_PORTS); do \
+		docker stop wilflame-bot-$$port 2>/dev/null && echo "  stopped wilflame-bot-$$port" || true; \
+	done
+
+# Evaluate the 8 plot-pipeline-xp-combined models vs wilflame bot (parallel).
+# Each model gets its own isolated bot server started above.
+#   make eval-vs-wilflame-pipeline-combined
+#   make eval-vs-wilflame-pipeline-combined dry_run=1 num_games=500
+eval-vs-wilflame-pipeline-combined: wilflame-pipeline-servers-start
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_pipeline_combined.py \
+		--bot-urls $(PIPELINE_BOT_URLS) \
+		$(if $(dry_run),--dry-run,) \
+		$(if $(num_games),--num-games $(num_games),) \
+		$(if $(bot_seat),--bot-seat $(bot_seat),)"
+	@echo ""
+	@echo "Eval container launched. When it finishes, run:"
+	@echo "  make wilflame-pipeline-servers-stop"
+
+# Cross-play 1M BC model vs each 1M IPPO-HDR KL-sweep model (both orderings, parallel)
+#   make eval-bc-vs-ippo-1M
+#   make eval-bc-vs-ippo-1M dry_run=1 num_rollouts=1024
+eval-bc-vs-ippo-1M:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c \
+		"python -u eval_bc_vs_ippo_1M.py \
+		$(if $(dry_run),--dry-run,) \
+		$(if $(num_rollouts),--num-rollouts $(num_rollouts),)"
+
+# Cross-play 100k BC model vs each 100k IPPO-HDR KL-sweep model (both orderings, parallel)
+#   make eval-bc-vs-ippo-100k
+#   make eval-bc-vs-ippo-100k dry_run=1 num_rollouts=1024
+eval-bc-vs-ippo-100k:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c \
+		"python -u eval_bc_vs_ippo_100k.py \
+		$(if $(dry_run),--dry-run,) \
+		$(if $(num_rollouts),--num-rollouts $(num_rollouts),)"
+
+
+# 4x4 XP matrix: BC_100k, IPPO_100k, BC_1M, IPPO_1M (16 ordered pairs, parallel)
+# IPPO-HDR uses kl005 for both data regimes.
+#   make eval-xp-matrix-bc-ippo
+#   make eval-xp-matrix-bc-ippo dry_run=1 num_rollouts=1024
+#   make eval-xp-matrix-bc-ippo plot_only=1
+eval-xp-matrix-bc-ippo:
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c \
+		"python -u eval_xp_matrix_bc_ippo.py \
+		$(if $(dry_run),--dry-run,) \
+		$(if $(num_rollouts),--num-rollouts $(num_rollouts),) \
+		$(if $(plot_only),--plot-only,)"
+
+# Evaluate 1M IPPO-HDR KL-sweep models vs wilflame bot (all kl* dirs in min0_cleaned, parallel)
+#   make eval-vs-wilflame-1M-sweep
+#   make eval-vs-wilflame-1M-sweep dry_run=1 num_games=500
+eval-vs-wilflame-1M-sweep:
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_1M_sweep.py \
+		$(if $(dry_run),--dry-run,) \
+		$(if $(num_games),--num-games $(num_games),) \
+		$(if $(bot_seat),--bot-seat $(bot_seat),)"
+
+# Evaluate 100k IPPO-HDR KL-sweep models vs wilflame bot (all kl* dirs, parallel)
+#   make eval-vs-wilflame-100k-sweep
+#   make eval-vs-wilflame-100k-sweep dry_run=1 num_games=500
+eval-vs-wilflame-100k-sweep:
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_100k_sweep.py \
+		$(if $(dry_run),--dry-run,) \
+		$(if $(num_games),--num-games $(num_games),) \
+		$(if $(bot_seat),--bot-seat $(bot_seat),)"
 
 # Evaluate all IPPO-HDR KL-sweep models vs wilflame bot (requires wilflame-bot-server running)
 #   make eval-vs-wilflame-kl-sweep

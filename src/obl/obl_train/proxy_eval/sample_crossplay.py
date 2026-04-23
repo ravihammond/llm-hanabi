@@ -503,6 +503,41 @@ class Agent:
 
 
 # -------------------------
+# BC-LSTM agent wrapper (MultiLayerLstm checkpoint from bc_ah2ac2.py / wilflame)
+# -------------------------
+class BcLstmAgent:
+    """Wraps a MultiLayerLstm (ah2ac2) checkpoint with the same act() interface as Agent."""
+
+    def __init__(self, model, vars, num_agents: int, action_dim: int):
+        self.model = model
+        self.vars = vars
+        self.num_agents = num_agents
+        self.action_dim = action_dim
+
+    def initialize_hidden_state(self):
+        return self.model.initialize_carry(self.num_agents)
+
+    def act(self, obs_dict, done_scalar, legal_moves_dict, rng, hidden_state, eval_mode: str = "greedy"):
+        agents = list(obs_dict.keys())
+        obs_batch = jnp.stack([obs_dict[a] for a in agents])[:, None, :]   # (N, 1, obs_dim)
+        avail = jnp.stack([legal_moves_dict[a] for a in agents])[:, None, :]  # (N, 1, A)
+
+        new_carry, logits = self.model.apply(
+            self.vars, x=obs_batch, carry=hidden_state, training=False
+        )
+        logits = logits.squeeze(1)   # (N, action_dim)
+        avail = avail.squeeze(1)
+
+        masked = logits - (1.0 - avail) * 1e10
+        if eval_mode == "greedy":
+            action = jnp.argmax(masked, axis=-1)
+        else:
+            action = distrax.Categorical(logits=masked).sample(seed=rng)
+
+        return action.astype(jnp.int32), new_carry
+
+
+# -------------------------
 # RL-convention policy wrapper (uses ActorCritic from obl_train/)
 # -------------------------
 class RLConvPolicy:
@@ -868,6 +903,21 @@ def get_agents(args, env, action_dim: int):
             else:
                 cfg_yaml = getattr(args, f"pol{idx}_config_yaml")
                 agents.append(RLConvPolicy(cfg_yaml, env, eval_mode=args.eval_mode, params_path=params_path))
+        elif ptype == "bc_lstm":
+            ensure_train_code_on_path()
+            from ah2ac2.nn.multi_layer_lstm import MultiLayerLstm  # noqa: WPS433
+            if params_path is None:
+                raise ValueError(f"--pol{idx}_params is required for bc_lstm")
+            vars = load_flax_safetensors(params_path)
+            model = MultiLayerLstm(
+                preprocessing_features=pre,
+                lstm_features=lstm,
+                postprocessing_features=post,
+                action_dim=action_dim,
+                dropout_rate=dropout,
+                activation_fn_name=act_fn_name,
+            )
+            agents.append(BcLstmAgent(model, vars, num_agents=len(env.agents), action_dim=action_dim))
         else:
             if params_path is None:
                 raise ValueError(f"--pol{idx}_params is required for {ptype}")

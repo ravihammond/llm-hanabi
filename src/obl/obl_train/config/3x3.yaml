@@ -1,0 +1,30 @@
+defaults:
+  - base
+  - _self_
+
+"ENV_NAME": "hanabi"
+"ENV_KWARGS": {
+  'num_agents': 2,
+  'num_colors': 3,
+  'num_ranks': 3,
+  'num_cards_of_rank': [3, 2, 1],
+  'max_info_tokens': 3,
+  'max_life_tokens': 1, 
+}
+
+# WandB Params
+"WANDB_MODE": "online" # ["online", "offline", "disabled"]
+"WANDB_PROJECT": "hanabi-3x3"    # leave empty to use wandb default project
+"LOG_INTERVAL": 1000
+"XP_LOGGING": True
+"GREEDY_EVAL": True
+"SUFFIX": ""
+"CHECKPOINTS": False
+
+# Training Params
+"TOTAL_TIMESTEPS": 1e10
+"ENT_COEF": 0.2
+
+# Actor Critic Network Hyperparameters
+"RNN": GRU # [False, "LSTM", "GRU"]
+"NUM_RNN_LAYERS": 1

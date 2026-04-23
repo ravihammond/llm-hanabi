@@ -222,6 +222,7 @@ def train_step(state, obs, act, legal_moves, game_len_mask, network_carry):
         )
         output = output - (1 - legal_moves) * 1e10
         mean_loss = masked_cross_entropy_loss(output, act, game_len_mask)
+        # jax.debug.print()
         return mean_loss, output
 
     # Update parameters.
@@ -365,6 +366,7 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
         else None
     )
     min_score = int(config.min_score) if config.get("min_score", None) is not None else None
+    exclude_game_ids = list(config.get("exclude_game_ids", None) or []) or None
 
     if config.get("data_path", None) is not None:
         # Single-file mode: split into train/val by index.
@@ -383,11 +385,13 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
             limited_data_regime_games=config.limited_data_regime_games,
             min_score=min_score,
             game_indices=train_indices,
+            exclude_game_ids=exclude_game_ids,
         )
         val_dataset = HanabiLiveGamesDataset(
             file=config.data_path,
             min_score=min_score,
             game_indices=val_indices,
+            exclude_game_ids=exclude_game_ids,
         )
     else:
         # Two-file mode (original behaviour).
@@ -398,8 +402,13 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
             limited_data_regime_key=limited_data_regime_key,
             limited_data_regime_games=config.limited_data_regime_games,
             min_score=min_score,
+            exclude_game_ids=exclude_game_ids,
         )
-        val_dataset = HanabiLiveGamesDataset(config.val_data_path, min_score=min_score)
+        val_dataset = HanabiLiveGamesDataset(
+            config.val_data_path,
+            min_score=min_score,
+            exclude_game_ids=exclude_game_ids,
+        )
 
     def _print_dataset_stats(name, dataset):
         scores = np.array(dataset.games.scores)
@@ -449,7 +458,7 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
     complete_epoch_metrics = None
     for epochs in range(config.num_epochs):
         epoch_metrics = EvaluationMetrics(loss=0.0, accuracy=0.0, non_noop_accuracy=0.0)
-        for batch in tqdm(train_loader):
+        for batch_idx, batch in enumerate(tqdm(train_loader)):
             # Unpack the batch of games.
             decks = batch.decks
             actions = batch.actions
@@ -464,6 +473,9 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
             obs, act, legal_moves, game_len_mask = transform_trajectory_batch(
                 trajectory_batch, game_len_masks
             )  # (batch_size * num_players, num_steps, -1)
+
+            if config.get("debug_batch", None) is not None and batch_idx < config.debug_batch:
+                continue
 
             # Update the train state.
             network_carry = model.initialize_carry(batch_size=obs.shape[0])
@@ -480,9 +492,35 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
             for k, v in metrics.items():
                 epoch_metrics[k] += v
 
+            if config.get("debug_loss", False):
+                print(f"  batch {batch_idx:05d}: loss={float(metrics['loss']):.4f}", flush=True)
+            if float(metrics['loss']) > 1000:
+                print(f"  WARNING: loss spike {float(metrics['loss']):.2f}, game_ids={batch.game_ids.tolist()}", flush=True)
+
+            if config.get("debug", False):
+                print("[debug] breaking after first batch")
+                return None
+
+            if config.get("debug_batch", None) == batch_idx:
+                _, logits_debug = train_state.apply_fn(
+                    {"params": train_state.params}, x=obs, carry=network_carry, training=False,
+                )
+                logits_debug = logits_debug - (1 - legal_moves) * 1e10
+                per_ts_loss = optax.softmax_cross_entropy_with_integer_labels(
+                    logits_debug, act.squeeze(-1)
+                )  # (batch*players, seq)
+                n_games = len(batch.game_ids)
+                per_ts_loss_3d = per_ts_loss.reshape(n_games, 2, -1)
+                mask_3d = game_len_mask.reshape(n_games, 2, -1)
+                per_sample_loss = (per_ts_loss_3d * mask_3d).sum(axis=(1, 2)) / mask_3d.sum(axis=(1, 2))
+                print(f"[debug_batch] batch {batch_idx}: loss={float(metrics['loss']):.4f}")
+                for gid, sloss in sorted(zip(batch.game_ids.tolist(), per_sample_loss.tolist()), key=lambda x: -x[1]):
+                    print(f"  game {gid:>7d}: loss={sloss:.4f}", flush=True)
+                return None
+
         # Normalize epoch train metrics.
-        for k in epoch_metrics.keys():
-            epoch_metrics[k] /= len(train_loader)
+        n_train_batches = len(train_loader)
+        epoch_metrics = {k: v / n_train_batches for k, v in epoch_metrics.items()}
 
         # Evaluate on validation set (batched to avoid OOM).
         val_metrics = EvaluationMetrics(loss=0.0, accuracy=0.0, non_noop_accuracy=0.0)
@@ -509,8 +547,7 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
             for k, v in batch_val_metrics.items():
                 val_metrics[k] += v
             n_val_batches += 1
-        for k in val_metrics.keys():
-            val_metrics[k] /= n_val_batches
+        val_metrics = {k: v / n_val_batches for k, v in val_metrics.items()}
 
         # Evaluate on self play on fixed decks.
         fixed_decks_keys = jax.random.split(
