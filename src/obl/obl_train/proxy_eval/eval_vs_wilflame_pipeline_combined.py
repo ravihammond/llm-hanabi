@@ -36,7 +36,7 @@ MODELS = [
 ]
 
 # Eval settings
-NUM_GAMES = 200
+NUM_GAMES = 1000
 BOT_SEAT = 0
 CONVENTION = "HGroup"
 LEVEL = 1

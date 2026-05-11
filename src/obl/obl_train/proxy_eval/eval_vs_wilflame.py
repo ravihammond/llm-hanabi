@@ -46,6 +46,13 @@ from sample_crossplay import (
 from manual_game import build_policy_from_cfg, init_hidden
 
 
+class BotError(Exception):
+    """The wilflame bot reported an internal error (e.g. inference contradiction
+    in player-elim.js). The current game is unrecoverable; the next init_game
+    creates a fresh GameSession on the bot side, so the loop can continue."""
+    pass
+
+
 # ---------------------------------------------------------------------------
 # Deck extraction: JAX state → bot deck format
 # ---------------------------------------------------------------------------
@@ -263,7 +270,7 @@ async def play_one_game(ws, base_env, env, policy, bot_seat, rng, eval_mode="gre
     }))
     resp = json.loads(await ws.recv())
     if resp["type"] == "error":
-        raise RuntimeError(f"Bot init error: {resp['message']}")
+        raise BotError(f"init: {resp['message']}")
     if resp["type"] != "ready":
         raise RuntimeError(f"Bot init failed: {resp}")
 
@@ -283,7 +290,7 @@ async def play_one_game(ws, base_env, env, policy, bot_seat, rng, eval_mode="gre
             await ws.send(json.dumps({"type": "action_request"}))
             resp = json.loads(await ws.recv())
             if resp["type"] == "error":
-                raise RuntimeError(f"Bot error: {resp['message']}")
+                raise BotError(f"action_request: {resp['message']}")
             if resp["type"] != "action_response":
                 raise RuntimeError(f"Expected action_response, got: {resp}")
 
@@ -315,7 +322,7 @@ async def play_one_game(ws, base_env, env, policy, bot_seat, rng, eval_mode="gre
             }))
             ack = json.loads(await ws.recv())
             if ack.get("type") == "error":
-                raise RuntimeError(f"Bot notify error: {ack['message']}")
+                raise BotError(f"notify_action (bot): {ack['message']}")
 
         else:
             # --- Policy's turn ---
@@ -372,7 +379,7 @@ async def play_one_game(ws, base_env, env, policy, bot_seat, rng, eval_mode="gre
             }))
             ack = json.loads(await ws.recv())
             if ack.get("type") == "error":
-                raise RuntimeError(f"Bot notify error: {ack['message']}")
+                raise BotError(f"notify_action (policy): {ack['message']}")
 
         # Step JAX env
         actions = {
@@ -461,27 +468,46 @@ async def run_eval(args):
 
     scores = []
     base_rng = jax.random.PRNGKey(args.seed)
+    bot_error_count = 0
 
-    async with websockets.connect(args.bot_url) as ws:
+    ws = await websockets.connect(args.bot_url)
+    try:
         for i in range(args.num_games):
             if i > 0 and i % 50 == 0:
                 jax.clear_caches()
             rng = jax.random.fold_in(base_rng, i)
-            score = await play_one_game(
-                ws, base_env, env, policy, args.bot_seat, rng, args.eval_mode,
-                verbose=args.verbose,
-            )
+            try:
+                score = await play_one_game(
+                    ws, base_env, env, policy, args.bot_seat, rng, args.eval_mode,
+                    verbose=args.verbose,
+                )
+            except BotError as e:
+                bot_error_count += 1
+                score = 0
+                print(f"  [{i+1}/{args.num_games}] BOT_ERROR ({e}); scoring 0 and reconnecting")
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
+                ws = await websockets.connect(args.bot_url)
             scores.append(score)
             mean = np.mean(scores)
             sem = np.std(scores, ddof=1) / np.sqrt(len(scores)) if len(scores) > 1 else 0.0
             bor = np.mean(np.array(scores) == 0)
             print(f"  [{i+1}/{args.num_games}] score={score}  mean={mean:.3f} ± {sem:.3f}  bor={bor:.4f}")
+    finally:
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
     scores = np.array(scores)
     mean = np.mean(scores)
     stderr = np.std(scores, ddof=1) / np.sqrt(len(scores)) if len(scores) > 1 else 0.0
     bor = np.mean(scores == 0)
     print(f"\nFinal: {mean:.3f} ± {stderr:.3f}  (bomb-out rate: {bor:.4f})")
+    if bot_error_count > 0:
+        print(f"Bot errors: {bot_error_count} / {len(scores)} games scored 0 due to bot crashes")
     print(f"Scores: min={scores.min()}, max={scores.max()}, median={np.median(scores):.1f}")
 
 
@@ -490,7 +516,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--policy-cfg", required=True, help="Policy config YAML")
     parser.add_argument("--bot-url", default="ws://localhost:8765", help="Bot WS URL")
-    parser.add_argument("--num-games", type=int, default=100)
+    parser.add_argument("--num-games", type=int, default=1000)
     parser.add_argument("--bot-seat", type=int, default=0, choices=[0, 1])
     parser.add_argument("--convention", default="HGroup")
     parser.add_argument("--level", type=int, default=1)

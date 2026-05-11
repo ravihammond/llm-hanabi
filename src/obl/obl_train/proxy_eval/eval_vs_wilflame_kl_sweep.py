@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-Evaluate IPPO-HDR KL-sweep models against the wilflame bot sequentially.
+Evaluate IPPO-HDR KL-sweep models against the wilflame bot in parallel.
 
-For each (bc_dir, kl_weight) combination, finds the checkpoint, writes a
-temporary eval config, and calls eval_vs_wilflame.py.
+Each model is assigned its own pre-started bot server URL (passed via --bot-urls),
+so evals never share global bot state.
 
 Usage:
-    python eval_vs_wilflame_kl_sweep.py
-    python eval_vs_wilflame_kl_sweep.py --dry-run
+    python eval_vs_wilflame_kl_sweep.py --bot-urls ws://localhost:8780
+    python eval_vs_wilflame_kl_sweep.py --bot-urls ws://localhost:8780 ws://localhost:8781 ...
+    python eval_vs_wilflame_kl_sweep.py --bot-urls ws://localhost:8780 --dry-run
 
 BC dirs and KL weights are configured below — mirror what you ran in
 ippo_hdr_kl_sweep.py.
@@ -49,8 +50,7 @@ KL_WEIGHTS = [
 ]
 
 # Eval settings
-BOT_URL = "ws://localhost:8765"
-NUM_GAMES = 200
+NUM_GAMES = 1000
 BOT_SEAT = 0
 CONVENTION = "HGroup"
 LEVEL = 1
@@ -102,7 +102,7 @@ def write_eval_cfg(params_path: str, tmp_dir: str, tag: str) -> str:
     return cfg_path
 
 
-def build_cmd(model_dir: str, kl: float, min_tag: str, tmp_dir: str) -> tuple[list[str], str, str]:
+def build_cmd(model_dir: str, kl: float, min_tag: str, tmp_dir: str, bot_url: str) -> tuple[list[str], str, str]:
     """Return (cmd, tag, log_path) for a given model."""
     checkpoint = find_checkpoint(model_dir)
     tag = f"{min_tag}_kl{kl}"
@@ -111,7 +111,7 @@ def build_cmd(model_dir: str, kl: float, min_tag: str, tmp_dir: str) -> tuple[li
     cmd = [
         sys.executable, "-u", "eval_vs_wilflame.py",
         "--policy-cfg", cfg_path,
-        "--bot-url", BOT_URL,
+        "--bot-url", bot_url,
         "--num-games", str(NUM_GAMES),
         "--bot-seat", str(BOT_SEAT),
         "--convention", CONVENTION,
@@ -120,12 +120,12 @@ def build_cmd(model_dir: str, kl: float, min_tag: str, tmp_dir: str) -> tuple[li
     return cmd, tag, log_path, checkpoint
 
 
-def run_all_parallel(steps: list, dry_run: bool, tmp_dir: str):
+def run_all_parallel(steps: list, bot_urls: list, dry_run: bool, tmp_dir: str):
     os.makedirs(LOG_DIR, exist_ok=True)
 
     procs = []
-    for model_dir, kl, min_tag in steps:
-        cmd, tag, log_path, checkpoint = build_cmd(model_dir, kl, min_tag, tmp_dir)
+    for (model_dir, kl, min_tag), bot_url in zip(steps, bot_urls):
+        cmd, tag, log_path, checkpoint = build_cmd(model_dir, kl, min_tag, tmp_dir, bot_url)
         print(f"  {tag:<20s}  ckpt={Path(checkpoint).name}  log={log_path}")
         if dry_run:
             print("    [dry-run] " + " ".join(cmd))
@@ -166,6 +166,9 @@ def run_all_parallel(steps: list, dry_run: bool, tmp_dir: str):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bot-urls", nargs="+", required=True, metavar="URL",
+                        help="One WebSocket URL per model. Use the Makefile "
+                             "wilflame-kl-sweep-servers-start target to start them.")
     parser.add_argument("--dry-run", action="store_true", help="Print steps without running")
     return parser.parse_args()
 
@@ -180,12 +183,18 @@ def main():
             model_dir = ippo_hdr_dir(bc_dir, kl)
             steps.append((model_dir, kl, min_tag))
 
+    if len(args.bot_urls) < len(steps):
+        print(f"ERROR: need {len(steps)} bot URLs (one per model), got {len(args.bot_urls)}",
+              file=sys.stderr)
+        sys.exit(1)
+    bot_urls = args.bot_urls[:len(steps)]
+
     print(f"IPPO-HDR wilflame eval sweep: {len(steps)} parallel runs")
-    for model_dir, kl, min_tag in steps:
-        print(f"  {min_tag}  kl={kl}  ->  {model_dir}")
+    for (model_dir, kl, min_tag), bot_url in zip(steps, bot_urls):
+        print(f"  {min_tag}  kl={kl}  url={bot_url}  ->  {model_dir}")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        run_all_parallel(steps, args.dry_run, tmp_dir)
+        run_all_parallel(steps, bot_urls, args.dry_run, tmp_dir)
 
     print("\nSweep complete.")
 

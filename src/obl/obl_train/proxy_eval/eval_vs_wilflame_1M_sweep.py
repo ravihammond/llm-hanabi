@@ -2,13 +2,13 @@
 """
 Evaluate all 1M IPPO-HDR KL-sweep models against the wilflame bot in parallel.
 
-Walks every kl* subdirectory under IPPO_HDR_BASE, finds the checkpoint,
-and runs eval_vs_wilflame.py for each — all in parallel.
+Each model is assigned its own pre-started bot server URL (passed via --bot-urls),
+so evals never share global bot state.
 
 Usage:
-    python eval_vs_wilflame_1M_sweep.py
-    python eval_vs_wilflame_1M_sweep.py --dry-run
-    python eval_vs_wilflame_1M_sweep.py --num-games 500 --bot-seat 1
+    python eval_vs_wilflame_1M_sweep.py --bot-urls ws://localhost:8800 ws://localhost:8801 ...
+    python eval_vs_wilflame_1M_sweep.py --bot-urls ws://localhost:8800 ... --dry-run
+    python eval_vs_wilflame_1M_sweep.py --bot-urls ws://localhost:8800 ... --num-games 500
 """
 
 import argparse
@@ -28,8 +28,7 @@ import yaml
 IPPO_HDR_BASE = "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/1M/ah2ac2/ippo_hdr/min0_cleaned"
 
 # Eval settings
-BOT_URL = "ws://localhost:8765"
-NUM_GAMES = 200
+NUM_GAMES = 1000
 BOT_SEAT = 0
 CONVENTION = "HGroup"
 LEVEL = 1
@@ -83,11 +82,11 @@ def write_eval_cfg(params_path: str, tmp_dir: str, tag: str) -> str:
     return cfg_path
 
 
-def run_all_parallel(kl_dirs: list[str], args, tmp_dir: str):
+def run_all_parallel(kl_dirs: list[str], bot_urls: list[str], args, tmp_dir: str):
     os.makedirs(LOG_DIR, exist_ok=True)
 
     procs = []
-    for kl_dir in kl_dirs:
+    for kl_dir, bot_url in zip(kl_dirs, bot_urls):
         tag = Path(kl_dir).name  # e.g. kl005
         checkpoint = find_checkpoint(kl_dir)
         cfg_path = write_eval_cfg(checkpoint, tmp_dir, tag)
@@ -96,7 +95,7 @@ def run_all_parallel(kl_dirs: list[str], args, tmp_dir: str):
         cmd = [
             sys.executable, "-u", "eval_vs_wilflame.py",
             "--policy-cfg", cfg_path,
-            "--bot-url", args.bot_url,
+            "--bot-url", bot_url,
             "--num-games", str(args.num_games),
             "--bot-seat", str(args.bot_seat),
             "--convention", CONVENTION,
@@ -144,9 +143,11 @@ def run_all_parallel(kl_dirs: list[str], args, tmp_dir: str):
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bot-urls", nargs="+", required=True, metavar="URL",
+                        help="One WebSocket URL per model. Use the Makefile "
+                             "wilflame-1M-sweep-servers-start target to start them.")
     parser.add_argument("--dry-run", action="store_true", help="Print steps without running")
     parser.add_argument("--num-games", type=int, default=NUM_GAMES)
-    parser.add_argument("--bot-url", default=BOT_URL)
     parser.add_argument("--bot-seat", type=int, default=BOT_SEAT, choices=[0, 1])
     return parser.parse_args()
 
@@ -155,13 +156,19 @@ def main():
     args = parse_args()
 
     kl_dirs = find_kl_dirs(IPPO_HDR_BASE)
+    if len(args.bot_urls) < len(kl_dirs):
+        print(f"ERROR: need {len(kl_dirs)} bot URLs (one per model), got {len(args.bot_urls)}",
+              file=sys.stderr)
+        sys.exit(1)
+    bot_urls = args.bot_urls[:len(kl_dirs)]
+
     print(f"1M IPPO-HDR wilflame sweep: {len(kl_dirs)} models")
-    for d in kl_dirs:
-        print(f"  {Path(d).name}")
+    for d, url in zip(kl_dirs, bot_urls):
+        print(f"  {Path(d).name}  url={url}")
     print()
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        run_all_parallel(kl_dirs, args, tmp_dir)
+        run_all_parallel(kl_dirs, bot_urls, args, tmp_dir)
 
     print("\nSweep complete.")
 

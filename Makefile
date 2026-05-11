@@ -12,7 +12,13 @@ EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test play-game play-web workflow-test clean fetch \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp plot-pipeline-xp-combined \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
-	wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame eval-bc-vs-wilflame eval-bc-100k-vs-wilflame eval-vs-wilflame-kl-sweep eval-vs-wilflame-100k-sweep eval-vs-wilflame-1M-sweep eval-vs-wilflame-pipeline-combined \
+	wilflame-bot-server eval-vs-wilflame eval-wilflame-vs-wilflame eval-bc-vs-wilflame eval-bc-100k-vs-wilflame eval-vs-wilflame-kl-sweep eval-vs-wilflame-100k-sweep eval-vs-wilflame-1M-sweep eval-vs-wilflame-pipeline-combined eval-vs-wilflame-pipeline-combined-seeds eval-vs-wilflame-pipeline-combined-rs015-seeds \
+	wilflame-pipeline-servers-start wilflame-pipeline-servers-stop \
+	wilflame-pipeline-seeds-servers-start wilflame-pipeline-seeds-servers-stop \
+	wilflame-pipeline-rs015-servers-start wilflame-pipeline-rs015-servers-stop \
+	wilflame-kl-sweep-servers-start wilflame-kl-sweep-servers-stop \
+	wilflame-100k-sweep-servers-start wilflame-100k-sweep-servers-stop \
+	wilflame-1M-sweep-servers-start wilflame-1M-sweep-servers-stop \
 	eval-bc-vs-ippo-1M eval-bc-vs-ippo-100k eval-xp-matrix-bc-ippo \
 	ippo-hdr-kl-sweep \
 ,$(MAKECMDGOALS))
@@ -64,7 +70,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert build-hanabi-bot test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp plot-pipeline-xp-combined wilflame-bot-server wilflame-pipeline-servers-start wilflame-pipeline-servers-stop eval-vs-wilflame eval-wilflame-vs-wilflame eval-vs-wilflame-kl-sweep setup-completions aws-sync aws-sync-dry ippo-hdr-kl-sweep eval-xp-matrix-bc-ippo
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert build-hanabi-bot test play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp plot-pipeline-xp-combined wilflame-bot-server wilflame-pipeline-servers-start wilflame-pipeline-servers-stop wilflame-pipeline-seeds-servers-start wilflame-pipeline-seeds-servers-stop wilflame-pipeline-rs015-servers-start wilflame-pipeline-rs015-servers-stop wilflame-kl-sweep-servers-start wilflame-kl-sweep-servers-stop wilflame-100k-sweep-servers-start wilflame-100k-sweep-servers-stop wilflame-1M-sweep-servers-start wilflame-1M-sweep-servers-stop eval-vs-wilflame eval-wilflame-vs-wilflame eval-vs-wilflame-kl-sweep eval-vs-wilflame-100k-sweep eval-vs-wilflame-1M-sweep eval-vs-wilflame-pipeline-combined-seeds eval-vs-wilflame-pipeline-combined-rs015-seeds setup-completions aws-sync aws-sync-dry ippo-hdr-kl-sweep eval-xp-matrix-bc-ippo
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -256,12 +262,41 @@ eval-bc-vs-wilflame:
 PIPELINE_BOT_PORTS    = 8770 8771 8772 8773 8774 8775 8776 8777
 PIPELINE_BOT_URLS     = $(foreach p,$(PIPELINE_BOT_PORTS),ws://localhost:$(p))
 PIPELINE_BOT_NODE_CMD = npm install --silent && node --experimental-strip-types src/server.js
+WILFLAME_BOT_NAME     = shashank-wilflame-bot
+
+# Per-(model,seed) bot servers for the pipeline-combined seeds eval.
+# 32 ports = 8 models × 4 seeds, ports 8810-8841.
+# Ordered: model0_seed0, model0_seed1, ..., model0_seed3, model1_seed0, ...
+PIPELINE_SEEDS_BOT_PORTS = \
+	8810 8811 8812 8813 \
+	8814 8815 8816 8817 \
+	8818 8819 8820 8821 \
+	8822 8823 8824 8825 \
+	8826 8827 8828 8829 \
+	8830 8831 8832 8833 \
+	8834 8835 8836 8837 \
+	8838 8839 8840 8841
+PIPELINE_SEEDS_BOT_URLS = $(foreach p,$(PIPELINE_SEEDS_BOT_PORTS),ws://localhost:$(p))
+
+# Per-seed bot servers for the IPPO+RS (rmix=0.15) seeds eval.
+# 4 ports = 1 model × 4 seeds, ports 8842-8845.
+PIPELINE_RS015_BOT_PORTS = 8842 8843 8844 8845
+PIPELINE_RS015_BOT_URLS  = $(foreach p,$(PIPELINE_RS015_BOT_PORTS),ws://localhost:$(p))
+
+# Per-model bot servers for the KL-sweep evals.
+# 10 ports each — enough for up to 10 parallel models per sweep.
+KL_SWEEP_BOT_PORTS    = 8780 8781 8782 8783 8784 8785 8786 8787 8788 8789
+KL_SWEEP_BOT_URLS     = $(foreach p,$(KL_SWEEP_BOT_PORTS),ws://localhost:$(p))
+SWEEP_100K_BOT_PORTS  = 8790 8791 8792 8793 8794 8795 8796 8797 8798 8799
+SWEEP_100K_BOT_URLS   = $(foreach p,$(SWEEP_100K_BOT_PORTS),ws://localhost:$(p))
+SWEEP_1M_BOT_PORTS    = 8800 8801 8802 8803 8804 8805 8806 8807 8808 8809
+SWEEP_1M_BOT_URLS     = $(foreach p,$(SWEEP_1M_BOT_PORTS),ws://localhost:$(p))
 
 # Start one bot server container per model (background, auto-removed on stop).
 wilflame-pipeline-servers-start:
 	@for port in $(PIPELINE_BOT_PORTS); do \
 		echo "  Starting bot server on port $$port..."; \
-		docker run -d --rm --name wilflame-bot-$$port \
+		docker run -d --rm --name $(WILFLAME_BOT_NAME)-$$port \
 			--network host \
 			-v $(PWD)/$(WILFLAME_BOT_SRC):/app \
 			-w /app \
@@ -277,13 +312,158 @@ wilflame-pipeline-servers-start:
 # Stop and remove all pipeline bot server containers.
 wilflame-pipeline-servers-stop:
 	@for port in $(PIPELINE_BOT_PORTS); do \
-		docker stop wilflame-bot-$$port 2>/dev/null && echo "  stopped wilflame-bot-$$port" || true; \
+		docker stop $(WILFLAME_BOT_NAME)-$$port 2>/dev/null && echo "  stopped $(WILFLAME_BOT_NAME)-$$port" || true; \
+	done
+
+# Start/stop 32 bot servers for the pipeline-combined seeds eval (ports 8810-8841).
+# One server per (model, seed) pair — ordered model0_seed0 … model7_seed3.
+wilflame-pipeline-seeds-servers-start:
+	@for port in $(PIPELINE_SEEDS_BOT_PORTS); do \
+		echo "  Starting bot server on port $$port..."; \
+		docker run -d --rm --name $(WILFLAME_BOT_NAME)-$$port \
+			--network host \
+			-v $(PWD)/$(WILFLAME_BOT_SRC):/app \
+			-w /app \
+			node:22-slim \
+			sh -c "$(PIPELINE_BOT_NODE_CMD) port=$$port" > /dev/null; \
+	done
+	@echo "Waiting for all 32 servers to be ready..."
+	@for port in $(PIPELINE_SEEDS_BOT_PORTS); do \
+		until nc -z localhost $$port 2>/dev/null; do sleep 0.2; done; \
+		echo "  port=$$port  ready"; \
+	done
+
+wilflame-pipeline-seeds-servers-stop:
+	@for port in $(PIPELINE_SEEDS_BOT_PORTS); do \
+		docker stop $(WILFLAME_BOT_NAME)-$$port 2>/dev/null && echo "  stopped $(WILFLAME_BOT_NAME)-$$port" || true; \
+	done
+
+# Start/stop 4 bot servers for the IPPO+RS (rmix=0.15) seeds eval (ports 8842-8845).
+wilflame-pipeline-rs015-servers-start:
+	@for port in $(PIPELINE_RS015_BOT_PORTS); do \
+		echo "  Starting bot server on port $$port..."; \
+		docker run -d --rm --name $(WILFLAME_BOT_NAME)-$$port \
+			--network host \
+			-v $(PWD)/$(WILFLAME_BOT_SRC):/app \
+			-w /app \
+			node:22-slim \
+			sh -c "$(PIPELINE_BOT_NODE_CMD) port=$$port" > /dev/null; \
+	done
+	@echo "Waiting for all 4 servers to be ready..."
+	@for port in $(PIPELINE_RS015_BOT_PORTS); do \
+		until nc -z localhost $$port 2>/dev/null; do sleep 0.2; done; \
+		echo "  port=$$port  ready"; \
+	done
+
+wilflame-pipeline-rs015-servers-stop:
+	@for port in $(PIPELINE_RS015_BOT_PORTS); do \
+		docker stop $(WILFLAME_BOT_NAME)-$$port 2>/dev/null && echo "  stopped $(WILFLAME_BOT_NAME)-$$port" || true; \
+	done
+
+# Start/stop bot servers for the KL-sweep eval (ports 8780-8789).
+wilflame-kl-sweep-servers-start:
+	@for port in $(KL_SWEEP_BOT_PORTS); do \
+		echo "  Starting bot server on port $$port..."; \
+		docker run -d --rm --name $(WILFLAME_BOT_NAME)-$$port \
+			--network host \
+			-v $(PWD)/$(WILFLAME_BOT_SRC):/app \
+			-w /app \
+			node:22-slim \
+			sh -c "$(PIPELINE_BOT_NODE_CMD) port=$$port" > /dev/null; \
+	done
+	@echo "Waiting for all servers to be ready..."
+	@for port in $(KL_SWEEP_BOT_PORTS); do \
+		until nc -z localhost $$port 2>/dev/null; do sleep 0.2; done; \
+		echo "  port=$$port  ready"; \
+	done
+
+wilflame-kl-sweep-servers-stop:
+	@for port in $(KL_SWEEP_BOT_PORTS); do \
+		docker stop $(WILFLAME_BOT_NAME)-$$port 2>/dev/null && echo "  stopped $(WILFLAME_BOT_NAME)-$$port" || true; \
+	done
+
+# Start/stop bot servers for the 100k sweep eval (ports 8790-8799).
+wilflame-100k-sweep-servers-start:
+	@for port in $(SWEEP_100K_BOT_PORTS); do \
+		echo "  Starting bot server on port $$port..."; \
+		docker run -d --rm --name $(WILFLAME_BOT_NAME)-$$port \
+			--network host \
+			-v $(PWD)/$(WILFLAME_BOT_SRC):/app \
+			-w /app \
+			node:22-slim \
+			sh -c "$(PIPELINE_BOT_NODE_CMD) port=$$port" > /dev/null; \
+	done
+	@echo "Waiting for all servers to be ready..."
+	@for port in $(SWEEP_100K_BOT_PORTS); do \
+		until nc -z localhost $$port 2>/dev/null; do sleep 0.2; done; \
+		echo "  port=$$port  ready"; \
+	done
+
+wilflame-100k-sweep-servers-stop:
+	@for port in $(SWEEP_100K_BOT_PORTS); do \
+		docker stop $(WILFLAME_BOT_NAME)-$$port 2>/dev/null && echo "  stopped $(WILFLAME_BOT_NAME)-$$port" || true; \
+	done
+
+# Start/stop bot servers for the 1M sweep eval (ports 8800-8809).
+wilflame-1M-sweep-servers-start:
+	@for port in $(SWEEP_1M_BOT_PORTS); do \
+		echo "  Starting bot server on port $$port..."; \
+		docker run -d --rm --name $(WILFLAME_BOT_NAME)-$$port \
+			--network host \
+			-v $(PWD)/$(WILFLAME_BOT_SRC):/app \
+			-w /app \
+			node:22-slim \
+			sh -c "$(PIPELINE_BOT_NODE_CMD) port=$$port" > /dev/null; \
+	done
+	@echo "Waiting for all servers to be ready..."
+	@for port in $(SWEEP_1M_BOT_PORTS); do \
+		until nc -z localhost $$port 2>/dev/null; do sleep 0.2; done; \
+		echo "  port=$$port  ready"; \
+	done
+
+wilflame-1M-sweep-servers-stop:
+	@for port in $(SWEEP_1M_BOT_PORTS); do \
+		docker stop $(WILFLAME_BOT_NAME)-$$port 2>/dev/null && echo "  stopped $(WILFLAME_BOT_NAME)-$$port" || true; \
 	done
 
 # Evaluate the 8 plot-pipeline-xp-combined models vs wilflame bot (parallel).
 # Each model gets its own isolated bot server started above.
 #   make eval-vs-wilflame-pipeline-combined
 #   make eval-vs-wilflame-pipeline-combined dry_run=1 num_games=500
+#
+# Multi-seed variant: all 8 models × 4 seeds run fully in parallel (32 evals).
+# Each (model, seed) pair gets its own isolated bot server on ports 8810-8841.
+#   make eval-vs-wilflame-pipeline-combined-seeds
+#   make eval-vs-wilflame-pipeline-combined-seeds dry_run=1 num_games=200
+eval-vs-wilflame-pipeline-combined-seeds: wilflame-pipeline-seeds-servers-start
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_pipeline_combined_seeds.py \
+		--bot-urls $(PIPELINE_SEEDS_BOT_URLS) \
+		$(if $(dry_run),--dry-run,) \
+		$(if $(num_games),--num-games $(num_games),) \
+		$(if $(bot_seat),--bot-seat $(bot_seat),)"
+	@echo ""
+	@echo "Eval container launched. When it finishes, run:"
+	@echo "  make wilflame-pipeline-seeds-servers-stop"
+
+# IPPO+RS with rmix=0.15 vs wilflame, 4 seeds in parallel.
+# Writes to wilflame_logs/pipeline_combined_seeds/IPPOpRS_0.15/ — does NOT
+# touch the existing IPPOpRS/ folder which holds the rmix=0.20 results.
+#   make eval-vs-wilflame-pipeline-combined-rs015-seeds
+#   make eval-vs-wilflame-pipeline-combined-rs015-seeds dry_run=1 num_games=200
+eval-vs-wilflame-pipeline-combined-rs015-seeds: wilflame-pipeline-rs015-servers-start
+	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
+		"pip install -q websockets && \
+		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_pipeline_combined_seeds_rs015.py \
+		--bot-urls $(PIPELINE_RS015_BOT_URLS) \
+		$(if $(dry_run),--dry-run,) \
+		$(if $(num_games),--num-games $(num_games),) \
+		$(if $(bot_seat),--bot-seat $(bot_seat),)"
+	@echo ""
+	@echo "Eval container launched. When it finishes, run:"
+	@echo "  make wilflame-pipeline-rs015-servers-stop"
+
 eval-vs-wilflame-pipeline-combined: wilflame-pipeline-servers-start
 	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
 		"pip install -q websockets && \
@@ -330,33 +510,45 @@ eval-xp-matrix-bc-ippo:
 # Evaluate 1M IPPO-HDR KL-sweep models vs wilflame bot (all kl* dirs in min0_cleaned, parallel)
 #   make eval-vs-wilflame-1M-sweep
 #   make eval-vs-wilflame-1M-sweep dry_run=1 num_games=500
-eval-vs-wilflame-1M-sweep:
+eval-vs-wilflame-1M-sweep: wilflame-1M-sweep-servers-start
 	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
 		"pip install -q websockets && \
 		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_1M_sweep.py \
+		--bot-urls $(SWEEP_1M_BOT_URLS) \
 		$(if $(dry_run),--dry-run,) \
 		$(if $(num_games),--num-games $(num_games),) \
 		$(if $(bot_seat),--bot-seat $(bot_seat),)"
+	@echo ""
+	@echo "Eval container launched. When it finishes, run:"
+	@echo "  make wilflame-1M-sweep-servers-stop"
 
 # Evaluate 100k IPPO-HDR KL-sweep models vs wilflame bot (all kl* dirs, parallel)
 #   make eval-vs-wilflame-100k-sweep
 #   make eval-vs-wilflame-100k-sweep dry_run=1 num_games=500
-eval-vs-wilflame-100k-sweep:
+eval-vs-wilflame-100k-sweep: wilflame-100k-sweep-servers-start
 	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
 		"pip install -q websockets && \
 		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_100k_sweep.py \
+		--bot-urls $(SWEEP_100K_BOT_URLS) \
 		$(if $(dry_run),--dry-run,) \
 		$(if $(num_games),--num-games $(num_games),) \
 		$(if $(bot_seat),--bot-seat $(bot_seat),)"
+	@echo ""
+	@echo "Eval container launched. When it finishes, run:"
+	@echo "  make wilflame-100k-sweep-servers-stop"
 
-# Evaluate all IPPO-HDR KL-sweep models vs wilflame bot (requires wilflame-bot-server running)
+# Evaluate all IPPO-HDR KL-sweep models vs wilflame bot (parallel, one server per model)
 #   make eval-vs-wilflame-kl-sweep
 #   make eval-vs-wilflame-kl-sweep dry_run=1
-eval-vs-wilflame-kl-sweep:
+eval-vs-wilflame-kl-sweep: wilflame-kl-sweep-servers-start
 	$(DOCKER_RUN_DETACHED_HOSTNET) $(IMAGE) /bin/bash -c \
 		"pip install -q websockets && \
 		CUDA_VISIBLE_DEVICES= python -u eval_vs_wilflame_kl_sweep.py \
+		--bot-urls $(KL_SWEEP_BOT_URLS) \
 		$(if $(dry_run),--dry-run,)"
+	@echo ""
+	@echo "Eval container launched. When it finishes, run:"
+	@echo "  make wilflame-kl-sweep-servers-stop"
 
 IPPO_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/ippo_full.yaml
 OBL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/obl_full.yaml
