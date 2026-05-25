@@ -1,10 +1,11 @@
-"""Reducer-level tests for the Milestone 2 ``update_hgroup_state`` entry point.
+"""Reducer-level tests for the ``update_hgroup_state`` entry point.
 
 This suite exercises the full root-state reducer rather than the lower-level
 public-state helpers. It verifies that the reducer updates the shared public
 layer, recomputes observer-private caches from authoritative post-step inputs,
-preserves fixed array shapes, and carries semantic record stores through
-unchanged in Milestone 2.
+preserves fixed array shapes, and leaves semantic record stores unchanged on
+non-clue transitions. Clue transitions are covered separately in
+``test_notes_projection.py``.
 """
 
 from __future__ import annotations
@@ -172,13 +173,26 @@ def test_update_hgroup_state_advances_public_state_on_no_draw_discard(num_player
     assert int(next_state.public.current_player) == current_player(next_case.state)
 
 
-def test_update_hgroup_state_preserves_store_arrays_unchanged() -> None:
-    """Milestone 2 reducer must leave all semantic record stores untouched."""
+def test_update_hgroup_state_preserves_store_arrays_on_non_clue_action() -> None:
+    """Non-clue transitions must not allocate any semantic store records.
+
+    Clue transitions now write family and support rows (Milestone 3). Play and
+    discard transitions must still leave all stores byte-for-byte unchanged.
+
+    Setup: give one clue first so that (a) info tokens drop below max making
+    discard legal, and (b) the stores already contain Milestone 3 rows that
+    must survive the subsequent discard untouched.
+    """
 
     case = make_step_case(num_players=3)
     config = _make_config(case)
     registry = CardRegistry.from_initial_state(case.state)
     hgroup_state = initialize_hgroup_state(case.state, registry, config)
+
+    # Spend one info token so discard is legal on the next turn.
+    case, _, registry, hgroup_state = _advance_root_state(
+        case, hgroup_state, registry, choose_first_legal_hint_action(case)
+    )
 
     original_stores = {
         "families": _store_arrays(hgroup_state.observers.families),
@@ -188,9 +202,9 @@ def test_update_hgroup_state_preserves_store_arrays_unchanged() -> None:
         "contradictions": _store_arrays(hgroup_state.observers.contradictions),
     }
 
-    _, _, _, next_state = _advance_root_state(
-        case, hgroup_state, registry, choose_first_legal_hint_action(case)
-    )
+    discard_action = first_legal_discard_action(case)
+    assert discard_action is not None, "Expected a legal discard after spending one info token."
+    _, _, _, next_state = _advance_root_state(case, hgroup_state, registry, discard_action)
 
     for store_name, field_arrays in original_stores.items():
         updated_store = getattr(next_state.observers, store_name)

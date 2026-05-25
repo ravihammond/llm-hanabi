@@ -162,11 +162,11 @@ def test_run_final_audit_refuses_without_prompt_generation_success(
         RUN_FINAL.run_final_audit(manifest_path)
 
 
-def test_run_final_audit_success_copies_durable_output_and_updates_manifest(
+def test_run_final_audit_success_when_worker_writes_durable_output(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Persist logs, copy the audit markdown, and mark success."""
+    """Mark success when the audit worker writes directly to the durable path."""
     manifest_path = _prepare_manifest(tmp_path, monkeypatch)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     timestamps = iter(
@@ -177,10 +177,9 @@ def test_run_final_audit_success_copies_durable_output_and_updates_manifest(
     )
 
     def fake_run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
-        Path(manifest["final_audit_runtime_path"]).write_text(
-            "# Runtime audit\n\nComplete.\n",
-            encoding="utf-8",
-        )
+        durable = Path(manifest["durable_output_path"])
+        durable.parent.mkdir(parents=True, exist_ok=True)
+        durable.write_text("# Audit\n\nComplete.\n", encoding="utf-8")
         return subprocess.CompletedProcess(args[0], 0, stdout="audit stdout", stderr="audit stderr")
 
     monkeypatch.setattr(RUN_FINAL.subprocess, "run", fake_run)
@@ -196,9 +195,7 @@ def test_run_final_audit_success_copies_durable_output_and_updates_manifest(
     assert updated["durable_output_written"] is True
     assert Path(manifest["final_audit_stdout_log"]).read_text(encoding="utf-8") == "audit stdout"
     assert Path(manifest["final_audit_stderr_log"]).read_text(encoding="utf-8") == "audit stderr"
-    assert Path(manifest["durable_output_path"]).read_text(encoding="utf-8") == (
-        Path(manifest["final_audit_runtime_path"]).read_text(encoding="utf-8")
-    )
+    assert Path(manifest["durable_output_path"]).read_text(encoding="utf-8") == "# Audit\n\nComplete.\n"
 
 
 def test_run_final_audit_failure_on_nonzero_return_code(
@@ -238,11 +235,11 @@ def test_run_final_audit_failure_on_nonzero_return_code(
     assert not Path(manifest["durable_output_path"]).exists()
 
 
-def test_run_final_audit_failure_when_runtime_output_missing(
+def test_run_final_audit_failure_when_durable_output_missing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Fail when `codex exec` exits cleanly without runtime output."""
+    """Fail when the audit worker exits cleanly but did not write the durable file."""
     manifest_path = _prepare_manifest(tmp_path, monkeypatch)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     timestamps = iter(
@@ -269,11 +266,11 @@ def test_run_final_audit_failure_when_runtime_output_missing(
     assert not Path(manifest["durable_output_path"]).exists()
 
 
-def test_run_final_audit_failure_when_runtime_output_empty(
+def test_run_final_audit_failure_when_durable_output_empty(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Fail when the runtime audit file contains only whitespace."""
+    """Fail when the audit worker writes only whitespace to the durable path."""
     manifest_path = _prepare_manifest(tmp_path, monkeypatch)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     timestamps = iter(
@@ -284,7 +281,9 @@ def test_run_final_audit_failure_when_runtime_output_empty(
     )
 
     def fake_run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
-        Path(manifest["final_audit_runtime_path"]).write_text(" \n\t", encoding="utf-8")
+        durable = Path(manifest["durable_output_path"])
+        durable.parent.mkdir(parents=True, exist_ok=True)
+        durable.write_text(" \n\t", encoding="utf-8")
         return subprocess.CompletedProcess(args[0], 0, stdout="", stderr="")
 
     monkeypatch.setattr(RUN_FINAL.subprocess, "run", fake_run)
@@ -298,7 +297,6 @@ def test_run_final_audit_failure_when_runtime_output_empty(
     assert updated["final_audit_started_at"] == "2026-04-23T18:08:00+00:00"
     assert updated["final_audit_finished_at"] == "2026-04-23T18:08:05+00:00"
     assert updated["overall_status"] == "failed"
-    assert not Path(manifest["durable_output_path"]).exists()
 
 
 def test_run_final_audit_manifest_command_is_stored_as_argv_list(
@@ -310,7 +308,9 @@ def test_run_final_audit_manifest_command_is_stored_as_argv_list(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     def fake_run(*args, **kwargs) -> subprocess.CompletedProcess[str]:
-        Path(manifest["final_audit_runtime_path"]).write_text("# Runtime audit\n", encoding="utf-8")
+        durable = Path(manifest["durable_output_path"])
+        durable.parent.mkdir(parents=True, exist_ok=True)
+        durable.write_text("# Audit\n", encoding="utf-8")
         return subprocess.CompletedProcess(args[0], 0, stdout="", stderr="")
 
     monkeypatch.setattr(RUN_FINAL.subprocess, "run", fake_run)

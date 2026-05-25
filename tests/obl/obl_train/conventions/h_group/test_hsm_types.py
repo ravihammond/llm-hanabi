@@ -238,6 +238,17 @@ _EXPECTED_ENUM_MEMBERS = {
     ],
     "ResolutionKind": ["NONE", "INVALIDATE_FAMILIES", "DROP_EXCLUSIONS", "CLOSE_OBLIGATION", "DOWNGRADE_TO_BASE_DOMAIN"],
     "NoteStatus": ["EMPTY", "HIDDEN_BASE_ONLY", "VISIBLE_EXACT", "PUBLIC_REVEALED"],
+    "ProjectedNoteKind": [
+        "PLAY",
+        "DELAYED_PLAY",
+        "FIVE_SAVE",
+        "TWO_SAVE",
+        "CRITICAL_SAVE",
+        "GOOD_TOUCH",
+        "PROMPT",
+        "FINESSE",
+        "TRASH",
+    ],
 }
 
 _EXPECTED_SENTINELS = {

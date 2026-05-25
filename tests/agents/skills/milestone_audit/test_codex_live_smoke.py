@@ -108,6 +108,9 @@ def _bootstrap_live_codex_home(tmp_path: Path, repo_root: Path) -> Path:
         model = "gpt-5.4"
         model_reasoning_effort = "low"
 
+        [features]
+        default_mode_request_user_input = true
+
         [projects."{repo_root.resolve()}"]
         trust_level = "trusted"
         """
@@ -142,6 +145,29 @@ def _configure_live_launcher_env(
     monkeypatch.setenv("MILESTONE_AUDIT_CODEX_REASONING_EFFORT", "low")
     monkeypatch.setenv("MILESTONE_AUDIT_CODEX_FAST", "1")
     monkeypatch.setenv("MILESTONE_AUDIT_CODEX_SKIP_GIT_REPO_CHECK", "1")
+
+
+def test_bootstrap_live_codex_home_enables_default_mode_request_user_input(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Enable native picker questions in the test-local live Codex home."""
+    source_home = tmp_path / "source-home"
+    source_home.mkdir()
+    (source_home / "auth.json").write_text("{}", encoding="utf-8")
+    repo_root = _init_repo_root(tmp_path)
+
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_resolve_source_codex_home",
+        lambda: source_home,
+    )
+
+    live_home = _bootstrap_live_codex_home(tmp_path, repo_root)
+    config_text = (live_home / "config.toml").read_text(encoding="utf-8")
+
+    assert "[features]" in config_text
+    assert "default_mode_request_user_input = true" in config_text
 
 
 def _assert_live_command_settings(command: list[str]) -> None:

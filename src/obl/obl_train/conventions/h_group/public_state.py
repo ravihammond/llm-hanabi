@@ -18,6 +18,8 @@ import numpy as np
 
 from .action_codec import ActionKind
 from .card_registry import CardRegistry
+from .rules.chop import resolve_public_chop
+from .rules.focus import resolve_clue_focus
 from .transition import PublicTransition
 from .types import (
     CardZone,
@@ -176,8 +178,8 @@ def apply_public_transition(
 
     This function handles all three public action kinds: clue, play, and discard.
     It preserves clue masks by stable ``card_id`` across slot compaction. The
-    action trace is written as diagnostics; ``action_trace_focus_card_id`` is
-    always ``NULL_CARD_ID`` in Milestone 2 (focus is a Milestone 3 concern).
+    action trace is written as diagnostics; clue rows carry the focused
+    ``card_id`` while non-clue rows keep ``NULL_CARD_ID``.
 
     Args:
         public_state: The shared public layer before the transition.
@@ -232,6 +234,8 @@ def _apply_clue_transition(
     touched_slots = set(hint.touched_slots)
     bundle_id = int(ps.next_bundle_id)
     turn_index = int(ps.turn_index)
+    focus_resolution = resolve_clue_focus(ps, hint)
+    chop_resolution = resolve_public_chop(ps, target)
 
     # Copy mutable arrays.
     card_color_possible_mask = np.copy(np.asarray(ps.card_color_possible_mask))
@@ -271,9 +275,7 @@ def _apply_clue_transition(
             if was_unclued:
                 newly_touched_this_turn_mask[card_id] = True
                 first_touch_bundle_id[card_id] = bundle_id
-                # Record whether the card was at the raw-public chop (slot 0) when first touched.
-                # Slot 0 is the oldest surviving card in HanabiEnv's compaction convention.
-                chop_when_first_touched[card_id] = (slot == 0)
+                chop_when_first_touched[card_id] = (slot == chop_resolution.chop_slot)
         else:
             # Negatively touched: rule out the hinted attribute value.
             if attr == "color":
@@ -296,7 +298,7 @@ def _apply_clue_transition(
         action_trace_actor[turn_index] = transition.actor
         action_trace_action_kind[turn_index] = int(PublicActionKind.CLUE)
         action_trace_target[turn_index] = target
-        action_trace_focus_card_id[turn_index] = NULL_CARD_ID  # Milestone 3 concern.
+        action_trace_focus_card_id[turn_index] = focus_resolution.focus_card_id
         _fill_touched_card_ids(
             action_trace_touched_card_ids,
             turn_index,
@@ -358,6 +360,7 @@ def _apply_play_discard_transition(
     actor = transition.actor
     slot = transition.action.slot
     assert slot is not None
+    chop_resolution = resolve_public_chop(ps, actor)
 
     turn_index = int(ps.turn_index)
     is_discard_action = (transition.action.kind == ActionKind.DISCARD)
@@ -432,10 +435,10 @@ def _apply_play_discard_transition(
         if cid != NULL_CARD_ID:
             card_slot_arr[cid] = new_slot_idx
 
-    # --- Early-game flag: flips on first discard and never returns ---
+    # --- Early-game flag: flips only when a player discards their actual chop ---
 
     early_game_active = bool(ps.early_game_active)
-    if is_discard_action and early_game_active:
+    if is_discard_action and early_game_active and chop_resolution.chop_slot == slot:
         early_game_active = False
 
     # --- Action trace ---

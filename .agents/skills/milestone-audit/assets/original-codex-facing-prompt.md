@@ -51,6 +51,8 @@ Generate one high-quality, milestone-specific audit prompt for the selected mile
 
 8. The resulting prompt must be an **audit prompt only**. Unless the repo instructions require otherwise, it should tell the auditing agent not to proactively change code.
 
+9. The generated prompt must explicitly instruct the auditing agent to **write its complete audit directly to the path specified by `{{AUDIT_OUTPUT_PATH}}`** using a file-write tool, and **not** to return the audit as response text. Preserve the `{{AUDIT_OUTPUT_PATH}}` placeholder exactly — it will be substituted with the real path before the generated prompt reaches the auditor.
+
 ## Output requirements
 - Output **only** the finished milestone-specific audit prompt.
 - Output it in **markdown**.

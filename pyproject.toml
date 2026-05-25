@@ -121,6 +121,7 @@ testpaths = ["tests"]
 norecursedirs = [".local", ".venv", "dist", "build", "*.egg-info"]
 markers = [
     "jax: marks tests that require the JAX stack (deselect with '-m not jax')",
+    "codex_live: marks opt-in live milestone-audit smoke tests that call real codex exec",
 ]
 filterwarnings = [
     "ignore:JAXopt is no longer maintained.*:DeprecationWarning",

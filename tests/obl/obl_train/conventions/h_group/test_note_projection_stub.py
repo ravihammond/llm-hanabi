@@ -13,7 +13,7 @@ import numpy as np
 from src.obl.obl_train.conventions.h_group.card_registry import CardRegistry
 from src.obl.obl_train.conventions.h_group.notes import project_notes_stub
 from src.obl.obl_train.conventions.h_group.semantic_memory import initialize_hgroup_state
-from src.obl.obl_train.conventions.h_group.types import HGroupConfig
+from src.obl.obl_train.conventions.h_group.types import HGroupConfig, ProjectedNoteKind
 from tests.obl.obl_train.conventions.h_group.fixtures.hidden_info_cases import (
     make_observation_equivalent_reset_pair,
     make_observer_visibility_reset_case,
@@ -92,8 +92,8 @@ def test_project_notes_stub_is_observer_stable_under_observation_equivalent_hidd
     )
 
 
-def test_project_notes_stub_keeps_note_kind_masks_all_zero_in_milestone_2() -> None:
-    """The stub must not invent note reasons before later milestones."""
+def test_project_notes_stub_keeps_note_kind_masks_zeroed_with_fixed_milestone_3_slots() -> None:
+    """The stub must keep widened note-category slots zeroed before reducer wiring."""
 
     reset_case = make_observer_visibility_reset_case(num_players=3)
     case = reset_case.case
@@ -105,7 +105,7 @@ def test_project_notes_stub_keeps_note_kind_masks_all_zero_in_milestone_2() -> N
 
     assert np.asarray(projection.note_kind_masks_by_card).shape == (
         config.deck_size,
-        0,
+        len(ProjectedNoteKind),
         config.num_identities,
     )
     assert np.count_nonzero(np.asarray(projection.note_kind_masks_by_card)) == 0

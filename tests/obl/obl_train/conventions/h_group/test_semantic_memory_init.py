@@ -25,6 +25,7 @@ from src.obl.obl_train.conventions.h_group.types import (
     HGroupObserverBatchState,
     HGroupState,
     NoteStatus,
+    ProjectedNoteKind,
 )
 from tests.obl.obl_train.conventions.h_group.fixtures.hidden_info_cases import (
     make_observer_visibility_reset_case,
@@ -97,6 +98,12 @@ def test_initialize_observer_batch_keeps_semantic_stores_empty_and_caches_equal_
         np.asarray(observers.base_possible),
     )
     assert np.count_nonzero(np.asarray(observers.note_kind_masks)) == 0
+    assert np.asarray(observers.note_kind_masks).shape == (
+        config.num_players,
+        config.deck_size,
+        len(ProjectedNoteKind),
+        config.num_identities,
+    )
 
     assert np.count_nonzero(np.asarray(observers.families.active)) == 0
     assert np.count_nonzero(np.asarray(observers.exclusions.active)) == 0

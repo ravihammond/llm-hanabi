@@ -14,6 +14,7 @@ Your job is to determine, as rigorously as possible, whether the selected milest
 - Additional spec / architecture docs that define what this milestone is supposed to realize: `{{SPEC_DOC_PATHS}}`
 - Milestone / audit target: `{{MILESTONE_NAME_OR_SECTION}}`
 - Optional extra audit focus: `{{OPTIONAL_FOCUS}}`
+- Audit output file: `{{AUDIT_OUTPUT_PATH}}`
 
 ## Audit objective
 Determine whether the current repository fully and correctly implements everything required by the selected milestone, including the implementation work, the required tests, and the milestone’s “done” conditions.
@@ -30,6 +31,7 @@ The audit must establish, with concrete evidence:
 - Do not give credit for unrelated later-milestone work unless it is explicitly required by this milestone.
 - Do not stop for avoidable clarification questions. Complete the audit autonomously with the available materials.
 - Do not proactively change code unless the user explicitly asked for fixes. This is an audit.
+- Do not return your audit as response text. Write the complete audit directly to `{{AUDIT_OUTPUT_PATH}}` using a file-write tool. The orchestrator checks that path for output — returning text instead of writing the file will cause the run to fail.
 
 ## Required workflow
 
@@ -136,6 +138,8 @@ Decision rule:
 - If something is ambiguous, say so explicitly and explain why.
 
 ## Required output format
+
+Write your complete audit to `{{AUDIT_OUTPUT_PATH}}` using a file-write tool. The file must be valid markdown.
 
 ### 1. Verdict
 - One of: `COMPLETE`, `PARTIALLY COMPLETE`, `NOT COMPLETE`

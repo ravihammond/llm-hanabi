@@ -140,8 +140,11 @@ def test_orchestration_smoke_happy_path(
         stderr_log: Path,
     ) -> subprocess.CompletedProcess[str]:
         final_calls.append(command)
-        output_index = command.index("-o") + 1
-        Path(command[output_index]).write_text("# Final audit\n\nDone.\n", encoding="utf-8")
+        run_dir = Path(command[command.index("-o") + 1]).parent
+        manifest_data = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        durable = Path(manifest_data["durable_output_path"])
+        durable.parent.mkdir(parents=True, exist_ok=True)
+        durable.write_text("# Final audit\n\nDone.\n", encoding="utf-8")
         stdout_log.write_text("final ok", encoding="utf-8")
         stderr_log.write_text("", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, stdout="final ok", stderr="")
@@ -159,7 +162,6 @@ def test_orchestration_smoke_happy_path(
     assert Path(updated_manifest["durable_output_path"]).read_text(encoding="utf-8") == "# Final audit\n\nDone.\n"
     assert Path(updated_manifest["generator_input_path"]).is_file()
     assert Path(updated_manifest["generated_prompt_path"]).is_file()
-    assert Path(updated_manifest["final_audit_runtime_path"]).is_file()
 
 
 def test_orchestration_smoke_handles_clarification_path(
@@ -206,8 +208,11 @@ def test_orchestration_smoke_handles_clarification_path(
         stdout_log: Path,
         stderr_log: Path,
     ) -> subprocess.CompletedProcess[str]:
-        output_index = command.index("-o") + 1
-        Path(command[output_index]).write_text("# Final audit\n", encoding="utf-8")
+        run_dir = Path(command[command.index("-o") + 1]).parent
+        manifest_data = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        durable = Path(manifest_data["durable_output_path"])
+        durable.parent.mkdir(parents=True, exist_ok=True)
+        durable.write_text("# Final audit\n", encoding="utf-8")
         stdout_log.write_text("", encoding="utf-8")
         stderr_log.write_text("", encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")

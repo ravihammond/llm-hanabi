@@ -118,6 +118,80 @@ def test_extract_milestone_candidates_supports_real_heading_variants() -> None:
     assert "Phase 3: Discovery and Run Preparation" in titles
 
 
+def test_extract_milestone_candidates_parses_summary_reason_and_evidence(
+    tmp_path: Path,
+) -> None:
+    """Parse milestone metadata from sections and rank by repo evidence."""
+    repo_root = _init_repo_root(tmp_path)
+    plan_path = repo_root / "agent-docs" / "target-implementation-plan.md"
+    _write_markdown(
+        plan_path,
+        (
+            "# Target Implementation Plan\n\n"
+            "## Milestone 1: Setup\n"
+            "### What Gets Implemented\n"
+            "- bootstrap loaders\n"
+            "- wire config plumbing\n"
+            "### Why This Happens At This Stage\n"
+            "This establishes the base path first. Later stages build on it.\n\n"
+            "## Milestone 2: Delivery\n"
+            "### What Gets Implemented\n"
+            "- focus action family\n"
+            "- chop action family\n"
+            "- save/play convention tests\n"
+            "### Why This Happens At This Stage\n"
+            "This is the latest implemented slice. It has code and tests.\n"
+        ),
+    )
+    (repo_root / "src").mkdir()
+    (repo_root / "tests" / "unit").mkdir(parents=True)
+    (repo_root / "src" / "feature.py").write_text(
+        "# Implements Milestone 2\n",
+        encoding="utf-8",
+    )
+    (repo_root / "tests" / "unit" / "test_feature.py").write_text(
+        "# Covers Milestone 2\n",
+        encoding="utf-8",
+    )
+
+    candidates = DISCOVER.extract_milestone_candidates(plan_path, repo_root=repo_root)
+
+    assert candidates[0]["title"] == "Milestone 2: Delivery"
+    assert candidates[0]["milestone_number"] == 2
+    assert candidates[0]["picker_label"] == "Milestone 2"
+    assert candidates[0]["summary_items"] == [
+        "focus action family",
+        "chop action family",
+        "save/play convention tests",
+    ]
+    assert candidates[0]["stage_reason"] == "This is the latest implemented slice."
+    assert candidates[0]["implementation_evidence"]["src_matches"] == ["src/feature.py"]
+    assert candidates[0]["implementation_evidence"]["test_matches"] == [
+        "tests/unit/test_feature.py"
+    ]
+    assert candidates[0]["audit_reason"] == "Latest milestone with code+test evidence."
+    assert candidates[1]["audit_reason"] == (
+        "Previous milestone before the latest implemented slice."
+    )
+
+
+def test_extract_milestone_candidates_falls_back_to_title_summary_without_sections(
+    tmp_path: Path,
+) -> None:
+    """Use a compact title-derived summary when milestone sections are missing."""
+    repo_root = _init_repo_root(tmp_path)
+    plan_path = repo_root / "agent-docs" / "fallback-implementation-plan.md"
+    _write_markdown(
+        plan_path,
+        "# Fallback Plan\n\n## Milestone 4: Hardening and rollout\n",
+    )
+
+    candidates = DISCOVER.extract_milestone_candidates(plan_path, repo_root=repo_root)
+
+    assert candidates[0]["summary_items"] == ["Hardening and rollout"]
+    assert candidates[0]["picker_label"] == "Milestone 4"
+
+
 def test_find_plan_candidates_ignores_docs_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Exclude docs/ markdown files from implementation-plan discovery."""
     repo_root = _init_repo_root(tmp_path)
@@ -155,6 +229,55 @@ def test_find_plan_candidates_uses_prior_audit_as_weak_signal(monkeypatch: pytes
 
     assert candidates[0]["path"] == str(target_plan.resolve())
     assert any("prior audit filename contains plan slug" in signal for signal in candidates[0]["signals"])
+
+
+def test_find_plan_candidates_prefers_plan_with_highest_evidenced_milestone(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Rank plans by the highest milestone with code and test evidence."""
+    repo_root = _init_repo_root(tmp_path)
+    early_plan = repo_root / "agent-docs" / "alpha-implementation-plan.md"
+    later_plan = repo_root / "agent-docs" / "beta-implementation-plan.md"
+    _write_markdown(
+        early_plan,
+        (
+            "# Alpha Implementation Plan\n\n"
+            "## Milestone 1: Setup\n"
+            "### What Gets Implemented\n"
+            "- bootstrap repo\n"
+        ),
+    )
+    _write_markdown(
+        later_plan,
+        (
+            "# Beta Implementation Plan\n\n"
+            "## Milestone 2: Delivery\n"
+            "### What Gets Implemented\n"
+            "- ship convention families\n"
+        ),
+    )
+    (repo_root / "src").mkdir()
+    (repo_root / "tests" / "unit").mkdir(parents=True)
+    (repo_root / "src" / "delivery.py").write_text(
+        "# Milestone 2 implementation\n",
+        encoding="utf-8",
+    )
+    (repo_root / "tests" / "unit" / "test_delivery.py").write_text(
+        "# Milestone 2 regression\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(DISCOVER, "_collect_git_signals", lambda _repo_root: DISCOVER.GitSignals("", (), ()))
+
+    candidates = DISCOVER.find_plan_candidates(repo_root)
+
+    assert candidates[0]["path"] == str(later_plan.resolve())
+    assert candidates[0]["picker_label"] == "Beta"
+    assert candidates[0]["highest_supported_milestone"] == 2
+    assert candidates[0]["audit_reason"] == (
+        "Contains the latest implemented milestone with evidence in code/tests."
+    )
 
 
 def test_discover_targets_returns_null_milestone_when_no_candidates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

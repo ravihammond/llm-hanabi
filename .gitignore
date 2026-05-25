@@ -15,6 +15,7 @@ tmp/
 *-checkpoint.py
 wandb/
 outputs/
+.codex-runs/
 models/
 pipeline_models/
 hf/

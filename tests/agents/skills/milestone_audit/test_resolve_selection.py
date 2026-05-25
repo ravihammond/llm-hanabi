@@ -1,9 +1,8 @@
-"""Validate Phase 6 selection resolution for the milestone-audit skill."""
+"""Validate picker-only selection resolution for the milestone-audit skill."""
 
 from __future__ import annotations
 
 import importlib.util
-import json
 from pathlib import Path
 import sys
 
@@ -61,13 +60,37 @@ def _discovery(repo_root: Path) -> dict[str, object]:
         "plan_selection_reason": "Auto-selected exact hint match.",
         "plan_confirmation_reason": None,
         "plan_candidates": [
-            {"path": str(selected_plan.resolve()), "title": "Target Plan", "score": 9, "signals": [], "exact_hint_match": False},
-            {"path": str(other_plan.resolve()), "title": "Other Plan", "score": 8, "signals": [], "exact_hint_match": False},
+            {
+                "path": str(selected_plan.resolve()),
+                "title": "Target Plan",
+                "picker_label": "Target",
+                "summary_items": ["Target scope", "focus action family", "save tests"],
+                "audit_reason": "Contains the latest implemented milestone with evidence in code/tests.",
+                "implementation_evidence_score": 8,
+                "highest_supported_milestone": 3,
+                "score": 9,
+                "signals": [],
+                "exact_hint_match": False,
+            },
+            {
+                "path": str(other_plan.resolve()),
+                "title": "Other Plan",
+                "picker_label": "Other",
+                "summary_items": ["Other scope"],
+                "audit_reason": "Best-ranked plan from title, path, and repo signals.",
+                "implementation_evidence_score": 0,
+                "highest_supported_milestone": None,
+                "score": 8,
+                "signals": [],
+                "exact_hint_match": False,
+            },
         ],
         "selected_milestone": "Phase 6: End-to-End Orchestration",
         "milestone_confidence": 0.88,
         "milestone_requires_confirmation": False,
-        "milestone_selection_reason": "Auto-selected unique top candidate with score margin 2 and confidence 0.880.",
+        "milestone_selection_reason": (
+            "Auto-selected unique top candidate with score margin 2 and confidence 0.880."
+        ),
         "milestone_confirmation_reason": None,
         "milestone_candidates": [
             {
@@ -76,6 +99,18 @@ def _discovery(repo_root: Path) -> dict[str, object]:
                 "heading_level": 3,
                 "slug": "phase-6-end-to-end-orchestration",
                 "source_plan": str(selected_plan.resolve()),
+                "milestone_number": 3,
+                "picker_label": "Milestone 3",
+                "summary_items": ["focus", "chop", "play/save families"],
+                "stage_reason": "This is the latest implemented slice.",
+                "implementation_evidence": {
+                    "src_matches": ["src/feature.py"],
+                    "test_matches": ["tests/test_feature.py"],
+                    "has_full_coverage": True,
+                },
+                "has_full_implementation_evidence": True,
+                "implementation_evidence_score": 8,
+                "audit_reason": "Latest milestone with code+test evidence.",
                 "score": 8,
                 "signals": [],
                 "exact_hint_match": False,
@@ -86,6 +121,18 @@ def _discovery(repo_root: Path) -> dict[str, object]:
                 "heading_level": 3,
                 "slug": "phase-7-hardening",
                 "source_plan": str(selected_plan.resolve()),
+                "milestone_number": 2,
+                "picker_label": "Milestone 2",
+                "summary_items": ["stability checks", "edge cases"],
+                "stage_reason": "This narrows the boundary behind the latest slice.",
+                "implementation_evidence": {
+                    "src_matches": [],
+                    "test_matches": [],
+                    "has_full_coverage": False,
+                },
+                "has_full_implementation_evidence": False,
+                "implementation_evidence_score": 0,
+                "audit_reason": "Previous milestone before the latest implemented slice.",
                 "score": 7,
                 "signals": [],
                 "exact_hint_match": False,
@@ -112,7 +159,7 @@ def test_build_clarification_payload_returns_resolved_selection_when_not_needed(
 def test_build_clarification_payload_includes_ranked_plan_question(
     tmp_path: Path,
 ) -> None:
-    """Emit a plan question with recommended-first options and fallback text."""
+    """Emit a plan question with a deterministic native-picker payload."""
     discovery = _discovery(_init_repo_root(tmp_path))
     discovery["plan_requires_confirmation"] = True
 
@@ -125,15 +172,24 @@ def test_build_clarification_payload_includes_ranked_plan_question(
     assert len(question["options"]) == 2
     assert question["recommended_value"] == question["options"][0]["value"]
     assert question["reason"] == "The current plan selection needs confirmation."
-    assert "1. Target Plan (recommended)" in question["fallback_text"]
-    assert "2. Other Plan" in question["fallback_text"]
-    assert "3. Other" in question["fallback_text"]
+    assert "fallback_text" not in question
+    assert question["request_user_input"]["header"] == "Choose plan"
+    assert question["request_user_input"]["id"] == "plan_selection"
+    assert question["request_user_input"]["allow_other"] is False
+    assert question["request_user_input"]["options"][0]["label"] == "Target (Recommended)"
+    assert question["request_user_input"]["options"][0]["description"] == (
+        "Target: contains the latest implemented milestone with evidence in code/tests."
+    )
+    assert (
+        question["request_user_input"]["response_map"]["Target (Recommended)"]
+        == question["recommended_value"]
+    )
 
 
 def test_build_clarification_payload_includes_ranked_milestone_question(
     tmp_path: Path,
 ) -> None:
-    """Emit a milestone question with stable fallback rendering."""
+    """Emit a milestone question with a deterministic native-picker payload."""
     discovery = _discovery(_init_repo_root(tmp_path))
     discovery["milestone_requires_confirmation"] = True
 
@@ -146,33 +202,44 @@ def test_build_clarification_payload_includes_ranked_milestone_question(
     assert len(question["options"]) == 2
     assert question["recommended_value"] == "Phase 6: End-to-End Orchestration"
     assert question["reason"] == "The current milestone selection needs confirmation."
-    assert "Which milestone should milestone-audit use?" in question["fallback_text"]
-    assert "Phase 6: End-to-End Orchestration (recommended)" in question["fallback_text"]
+    assert "fallback_text" not in question
+    assert question["request_user_input"]["header"] == "Choose milestone"
+    assert question["request_user_input"]["question"] == "Which milestone in Target needs auditing?"
+    assert (
+        question["request_user_input"]["options"][0]["label"]
+        == "Milestone 3 (Recommended)"
+    )
+    assert question["request_user_input"]["options"][0]["description"] == (
+        "End-to-End Orchestration: latest milestone with code+test evidence."
+    )
 
 
 def test_build_clarification_payload_preserves_reason_text(tmp_path: Path) -> None:
     """Expose the discovery explanation in the structured clarification payload."""
     discovery = _discovery(_init_repo_root(tmp_path))
     discovery["plan_requires_confirmation"] = True
-    discovery["plan_confirmation_reason"] = "The top two candidates are tied on score, so confirmation is required."
+    discovery["plan_confirmation_reason"] = (
+        "The top two candidates are tied on score, so confirmation is required."
+    )
 
     payload = RESOLVE.build_clarification_payload(discovery)
 
     assert payload["questions"][0]["reason"] == discovery["plan_confirmation_reason"]
 
 
-def test_format_numbered_choices_prepends_reason_text(tmp_path: Path) -> None:
-    """Include the human-readable clarification reason ahead of the options."""
+def test_build_clarification_payload_rejects_custom_milestone_mode(
+    tmp_path: Path,
+) -> None:
+    """Reject clarification flows that would require arbitrary milestone typing."""
     discovery = _discovery(_init_repo_root(tmp_path))
     discovery["milestone_requires_confirmation"] = True
-    discovery["milestone_confirmation_reason"] = "No milestone headings matched, so a manual milestone label is required."
+    discovery["milestone_confirmation_reason"] = (
+        "No milestone headings matched, so a manual milestone label is required."
+    )
     discovery["milestone_candidates"] = []
-    question = RESOLVE.build_clarification_payload(discovery)["questions"][0]
 
-    rendered = RESOLVE.format_numbered_choices(question)
-
-    assert rendered.startswith("No milestone headings matched")
-    assert "Enter a custom milestone (recommended)" in rendered
+    with pytest.raises(ValueError, match="Milestone clarification requires ranked candidates"):
+        RESOLVE.build_clarification_payload(discovery)
 
 
 def test_resolve_selection_accepts_exact_candidate_values(tmp_path: Path) -> None:
@@ -193,8 +260,27 @@ def test_resolve_selection_accepts_exact_candidate_values(tmp_path: Path) -> Non
     assert resolved["clarification_answers"]["milestone_selection"] == "Phase 7: Hardening"
 
 
-def test_resolve_selection_accepts_repo_relative_plan_path(tmp_path: Path) -> None:
-    """Resolve repo-relative plan paths and re-discover milestones for that plan."""
+def test_resolve_selection_rejects_non_candidate_plan_path_without_explicit_flag(
+    tmp_path: Path,
+) -> None:
+    """Disallow free-form plan paths during the picker-driven clarification flow."""
+    repo_root = _init_repo_root(tmp_path)
+    discovery = _discovery(repo_root)
+    discovery["plan_requires_confirmation"] = True
+    custom_plan = repo_root / "agent-docs" / "custom-plan.md"
+    custom_plan.write_text("# Custom Plan\n\n### Phase 8: Custom Delivery\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid plan selection"):
+        RESOLVE.resolve_selection(
+            discovery,
+            plan_selection="agent-docs/custom-plan.md",
+        )
+
+
+def test_resolve_selection_accepts_repo_relative_plan_path_with_explicit_flag(
+    tmp_path: Path,
+) -> None:
+    """Allow explicit initial plan paths when the caller opts into that path."""
     repo_root = _init_repo_root(tmp_path)
     discovery = _discovery(repo_root)
     discovery["plan_requires_confirmation"] = True
@@ -204,6 +290,7 @@ def test_resolve_selection_accepts_repo_relative_plan_path(tmp_path: Path) -> No
     resolved = RESOLVE.resolve_selection(
         discovery,
         plan_selection="agent-docs/custom-plan.md",
+        allow_explicit_plan_path=True,
     )
 
     assert resolved["selected_plan"] == str(custom_plan.resolve())
@@ -227,7 +314,9 @@ def test_resolve_selection_returns_second_stage_clarification_after_plan_choice(
         **_discovery(repo_root),
         "selected_plan": None,
         "plan_requires_confirmation": True,
-        "plan_confirmation_reason": "The top two candidates are tied on score, so confirmation is required.",
+        "plan_confirmation_reason": (
+            "The top two candidates are tied on score, so confirmation is required."
+        ),
         "plan_candidates": [
             {
                 "path": str(alpha_plan.resolve()),
@@ -258,6 +347,7 @@ def test_resolve_selection_returns_second_stage_clarification_after_plan_choice(
     assert len(result["questions"]) == 1
     assert result["questions"][0]["id"] == "milestone_selection"
     assert result["questions"][0]["recommended_value"] == "Phase 1: Setup"
+    assert result["questions"][0]["request_user_input"]["allow_other"] is False
 
 
 def test_resolve_selection_auto_selects_milestone_after_plan_choice(
@@ -307,7 +397,7 @@ def test_resolve_selection_rejects_invalid_plan_selection(tmp_path: Path) -> Non
 
 
 def test_resolve_selection_rejects_invalid_milestone_selection(tmp_path: Path) -> None:
-    """Reject empty milestone selections."""
+    """Reject non-candidate milestone strings unless explicitly enabled."""
     discovery = _discovery(_init_repo_root(tmp_path))
     discovery["milestone_requires_confirmation"] = True
 
@@ -315,8 +405,22 @@ def test_resolve_selection_rejects_invalid_milestone_selection(tmp_path: Path) -
         RESOLVE.resolve_selection(
             discovery,
             plan_selection=discovery["selected_plan"],
-            milestone_selection="   ",
+            milestone_selection="Not a real milestone",
         )
+
+
+def test_resolve_selection_accepts_explicit_milestone_when_enabled(tmp_path: Path) -> None:
+    """Allow explicit initial milestone labels only when the caller opts in."""
+    discovery = _discovery(_init_repo_root(tmp_path))
+    discovery["milestone_requires_confirmation"] = True
+
+    resolved = RESOLVE.resolve_selection(
+        discovery,
+        milestone_selection="Phase 99: External Input",
+        allow_explicit_milestone=True,
+    )
+
+    assert resolved["selected_milestone"] == "Phase 99: External Input"
 
 
 def test_resolve_selection_preserves_discovery_metadata(tmp_path: Path) -> None:
@@ -346,14 +450,78 @@ def test_build_clarification_payload_asks_for_plan_before_milestone(
     assert [question["id"] for question in payload["questions"]] == ["plan_selection"]
 
 
-def test_format_numbered_choices_uses_question_options_verbatim(tmp_path: Path) -> None:
-    """Render numbered fallback text directly from the structured options."""
+def test_build_request_user_input_question_exposes_exact_picker_mapping() -> None:
+    """Preserve the mapping from user-facing labels back to selection values."""
+    question = {
+        "id": "plan_selection",
+        "prompt": "Which implementation plan should milestone-audit use?",
+        "options": [
+            {
+                "label": "Target Plan",
+                "picker_label": "Target Plan",
+                "value": "/repo/target-plan.md",
+                "description": "/repo/target-plan.md",
+            },
+            {
+                "label": "Other Plan",
+                "picker_label": "Other Plan",
+                "value": "/repo/other-plan.md",
+                "description": "/repo/other-plan.md",
+            },
+        ],
+        "recommended_value": "/repo/target-plan.md",
+    }
+
+    payload = RESOLVE._build_request_user_input_question(question, header="Choose plan")
+
+    assert payload["header"] == "Choose plan"
+    assert payload["id"] == "plan_selection"
+    assert payload["allow_other"] is False
+    assert payload["options"][0]["label"] == "Target Plan (Recommended)"
+    assert payload["options"][1]["label"] == "Other Plan"
+    assert payload["response_map"]["Target Plan (Recommended)"] == "/repo/target-plan.md"
+    assert payload["response_map"]["Other Plan"] == "/repo/other-plan.md"
+
+
+def test_build_milestone_question_limits_repo_options_to_three(tmp_path: Path) -> None:
+    """Expose only three repo-provided milestone choices in the picker."""
+    discovery = _discovery(_init_repo_root(tmp_path))
+    discovery["milestone_requires_confirmation"] = True
+    discovery["milestone_candidates"] = [
+        {
+            **candidate,
+            "title": f"Milestone {index + 1}: Example",
+            "picker_label": f"Milestone {index + 1}",
+            "audit_reason": f"Reason {index + 1}.",
+        }
+        for index, candidate in enumerate(
+            discovery["milestone_candidates"] + [dict(discovery["milestone_candidates"][0]), dict(discovery["milestone_candidates"][1])]
+        )
+    ]
+
+    payload = RESOLVE.build_clarification_payload(discovery)
+
+    assert len(payload["questions"][0]["options"]) == 3
+    assert len(payload["questions"][0]["request_user_input"]["options"]) == 3
+
+
+def test_build_plan_question_limits_repo_options_to_three(tmp_path: Path) -> None:
+    """Expose only three repo-provided plan choices in the picker."""
     discovery = _discovery(_init_repo_root(tmp_path))
     discovery["plan_requires_confirmation"] = True
-    question = RESOLVE.build_clarification_payload(discovery)["questions"][0]
+    discovery["plan_candidates"] = [
+        {
+            **candidate,
+            "path": str((Path(candidate["path"]).parent / f"plan-{index}.md").resolve()),
+            "title": f"Plan {index}",
+            "picker_label": f"Plan {index}",
+        }
+        for index, candidate in enumerate(
+            discovery["plan_candidates"] + [dict(discovery["plan_candidates"][0]), dict(discovery["plan_candidates"][1])]
+        )
+    ]
 
-    rendered = RESOLVE.format_numbered_choices(question)
+    payload = RESOLVE.build_clarification_payload(discovery)
 
-    assert "1. Target Plan (recommended)" in rendered
-    assert discovery["plan_candidates"][0]["path"] in rendered
-    assert "Reply with a number or a custom value." in rendered
+    assert len(payload["questions"][0]["options"]) == 3
+    assert len(payload["questions"][0]["request_user_input"]["options"]) == 3

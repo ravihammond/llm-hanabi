@@ -226,6 +226,20 @@ class NoteStatus(IntEnum):
     PUBLIC_REVEALED = 3
 
 
+class ProjectedNoteKind(IntEnum):
+    """Fixed projected note-category slots reserved by Milestone 3."""
+
+    PLAY = 0
+    DELAYED_PLAY = 1
+    FIVE_SAVE = 2
+    TWO_SAVE = 3
+    CRITICAL_SAVE = 4
+    GOOD_TOUCH = 5
+    PROMPT = 6
+    FINESSE = 7
+    TRASH = 8
+
+
 class CardZone(IntEnum):
     """Physical zone in which a tracked card currently resides."""
 
@@ -650,7 +664,8 @@ class HGroupPublicState:
     Attributes:
         turn_index: Current turn number (0-indexed).
         current_player: Seat index of the player whose turn it is.
-        early_game_active: True until the first discard occurs. Never resets.
+        early_game_active: True until a player discards their actual chop card.
+            Never resets.
         info_tokens: Current number of available information tokens.
         life_tokens: Current number of remaining life tokens.
         fireworks: Per-color completed-rank count, shape ``[num_colors]``.
@@ -676,7 +691,7 @@ class HGroupPublicState:
             Cleared on every play/discard transition.
         newly_touched_this_turn_mask: True only for cards receiving their first
             positive touch this turn. Cleared on play/discard.
-        chop_when_first_touched: True if the card was at slot 0 (chop position)
+        chop_when_first_touched: True if the card was the actual public chop
             when it received its first positive clue. Used by Milestone 3 focus
             rules.
         revealed_identity_mask: Exact identity singleton after public reveal
@@ -689,8 +704,9 @@ class HGroupPublicState:
         action_trace_actor: Acting player per trace row.
         action_trace_action_kind: ``PublicActionKind`` per trace row.
         action_trace_target: Target player for clue rows; -1 for play/discard.
-        action_trace_focus_card_id: Focus card id per row; always
-            ``NULL_CARD_ID`` in Milestone 2.
+        action_trace_focus_card_id: Focus card id per row. Clue rows store the
+            Milestone 3 focused stable ``card_id``; non-clue rows keep
+            ``NULL_CARD_ID``.
         action_trace_touched_card_ids: Touched card ids per clue row, shape
             ``[max_turns, max_touched_cards]``. Padded with ``NULL_CARD_ID``.
     """
@@ -753,9 +769,10 @@ class HGroupObserverBatchState:
             milestones).
         active_inferred_cache: Current inferred domain (starts equal to
             ``base_possible``; updated by families in later milestones).
-        note_kind_masks: Zero-width note-kind mask in Milestone 2; shape
-            ``[num_players, deck_size, 0, num_identities]``. Reserved for
-            later semantic note reasons.
+        note_kind_masks: Fixed projected note-category mask, shape
+            ``[num_players, deck_size, num_projected_note_kinds,
+            num_identities]``. Milestone 3 widens this to stable category
+            slots but does not yet require non-zero reducer projection.
         note_status: ``NoteStatus`` projection per card per observer, shape
             ``[num_players, deck_size]``.
         families: Observer-batched semantic-family store.

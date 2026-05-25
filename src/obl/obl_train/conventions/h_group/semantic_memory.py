@@ -1,10 +1,11 @@
-"""Observer-batched semantic-memory initialization for Milestone 2.
+"""Observer-batched semantic-memory initialization and clue-reduction for Milestone 3.
 
 This module owns the slice-4 semantic-memory orchestration that sits on top of
 Milestone 1 public transitions and card ids. It computes per-observer base
 identity domains, initializes the observer-batched semantic stores, and builds
-the root ``HGroupState`` without introducing clue semantics, note reasons, or
-any replay-centered reconstruction.
+the root ``HGroupState``. From Milestone 3 onward it also runs the focused-card
+clue reducer, which allocates support rows and appends play/save family rows for
+each clue transition.
 """
 
 from __future__ import annotations
@@ -14,26 +15,46 @@ from dataclasses import replace
 import jax.numpy as jnp
 import numpy as np
 
+from .action_codec import ActionKind
 from .card_registry import CardRegistry
 from .contradictions import allocate_contradiction_store
 from .exclusions import allocate_exclusion_store
-from .families import allocate_family_store
+from .families import allocate_family_store, append_family_row
 from .obligations import allocate_obligation_store
 from .public_state import apply_public_transition, initialize_public_state
-from .support import allocate_support_store
-from .transition import PublicTransition
+from .rules.focus import FocusResolution, resolve_clue_focus
+from .rules.play_clues import derive_play_clue_masks
+from .rules.save_clues import derive_save_family_masks
+from .support import allocate_support_store, append_support_row
+from .transition import PublicHintEvent, PublicTransition
 from .types import (
     CardZone,
+    FamilyKind,
     HGroupConfig,
     HGroupObserverBatchState,
     HGroupPublicState,
     HGroupState,
     NoteStatus,
+    NULL_RECORD_ID,
+    ProjectedNoteKind,
+    ResolvedState,
+    SemanticStrength,
+    SupportKind,
     initialize_fault_state,
 )
 
 _STANDARD_RANK_COPY_COUNTS = (3, 2, 2, 2, 1)
-_NUM_NOTE_KINDS = 0
+_NUM_NOTE_KINDS = len(ProjectedNoteKind)
+
+# Maps FamilyKind integer values to ProjectedNoteKind integer values for the
+# five Milestone 3 focused-card semantic categories.
+_FAMILY_KIND_TO_NOTE_KIND: dict[int, int] = {
+    int(FamilyKind.PLAY): int(ProjectedNoteKind.PLAY),
+    int(FamilyKind.DELAYED_PLAY): int(ProjectedNoteKind.DELAYED_PLAY),
+    int(FamilyKind.FIVE_SAVE): int(ProjectedNoteKind.FIVE_SAVE),
+    int(FamilyKind.TWO_SAVE): int(ProjectedNoteKind.TWO_SAVE),
+    int(FamilyKind.CRITICAL_SAVE): int(ProjectedNoteKind.CRITICAL_SAVE),
+}
 
 
 def _identity_grid(config: HGroupConfig) -> tuple[np.ndarray, np.ndarray]:
@@ -481,31 +502,192 @@ def _initialize_note_status(
     return jnp.asarray(note_status)
 
 
+def _build_note_kind_masks_from_families(hgroup_state: HGroupState) -> jnp.ndarray:
+    """Build the note-kind mask array from all active Milestone 3 family rows.
+
+    Scans every observer's active family store and OR-accumulates each family's
+    identity mask into the corresponding ``ProjectedNoteKind`` slot for the
+    family's target card. Only the five Milestone 3 categories are populated
+    here; later milestones will extend the mapping.
+
+    Args:
+        hgroup_state: The current root semantic-memory state.
+
+    Returns:
+        A JAX boolean array of shape
+        ``[num_players, deck_size, num_note_kinds, num_identities]``
+        reflecting the union of all active family identity masks for the five
+        focused-card semantic categories.
+    """
+    config = hgroup_state.config
+    families = hgroup_state.observers.families
+
+    note_masks = np.zeros(
+        (config.num_players, config.deck_size, _NUM_NOTE_KINDS, config.num_identities),
+        dtype=bool,
+    )
+
+    for observer_index in range(config.num_players):
+        active = np.asarray(families.active[observer_index])
+        resolved = np.asarray(families.resolved_state[observer_index]) == int(ResolvedState.ACTIVE)
+        keep = active & resolved
+
+        family_kinds = np.asarray(families.family_kind[observer_index])
+        card_ids_arr = np.asarray(families.card_id[observer_index])
+        identity_masks_arr = np.asarray(families.identity_mask[observer_index])
+
+        for row_idx in range(config.family_capacity):
+            if not keep[row_idx]:
+                continue
+            fk = int(family_kinds[row_idx])
+            note_kind_idx = _FAMILY_KIND_TO_NOTE_KIND.get(fk)
+            if note_kind_idx is None:
+                continue
+            cid = int(card_ids_arr[row_idx])
+            if cid < 0 or cid >= config.deck_size:
+                continue
+            note_masks[observer_index, cid, note_kind_idx] |= identity_masks_arr[row_idx]
+
+    return jnp.asarray(note_masks)
+
+
+def _apply_clue_semantics(
+    intermediate_state: HGroupState,
+    focus_resolution: FocusResolution,
+    hint_event: PublicHintEvent,
+    bundle_id: int,
+    turn_index: int,
+) -> HGroupState:
+    """Append support and family rows for a focused clue across all observers.
+
+    This is the Milestone 3 clue reducer. For each observer it:
+
+    1. Allocates one ``CLUE_BRANCH`` support token keyed to ``bundle_id``.
+    2. Derives direct-play and delayed-play identity masks for the focused card.
+    3. Derives 5-save, 2-save, and critical-save identity masks.
+    4. Appends one family row per non-empty mask.
+
+    Non-chop clues will emit only play/delayed-play rows. Chop-focused clues may
+    emit any combination of play and save rows, preserving ambiguity until a
+    later contradiction resolution removes unsupported branches.
+
+    Args:
+        intermediate_state: The root state after public and domain recomputes but
+            before family/support store mutation.
+        focus_resolution: The resolved focus for this clue, computed from the
+            pre-transition public state.
+        hint_event: The typed hint metadata from the transition record.
+        bundle_id: The bundle id assigned to this clue action.
+        turn_index: The turn index at which the clue was given.
+
+    Returns:
+        A new ``HGroupState`` with support and family rows appended for every
+        observer whose non-empty masks warrant new rows. Array shapes are
+        unchanged (static-shape invariant).
+    """
+    config = intermediate_state.config
+    focus_card_id = focus_resolution.focus_card_id
+
+    if focus_card_id < 0:
+        return intermediate_state
+
+    current_state = intermediate_state
+    fault = current_state.fault
+
+    for observer_index in range(config.num_players):
+        families = current_state.observers.families
+        supports = current_state.observers.supports
+
+        focused_base_domain = np.asarray(
+            current_state.observers.base_possible[observer_index, focus_card_id]
+        )
+
+        play_interp = derive_play_clue_masks(
+            current_state,
+            observer_index,
+            focus_resolution,
+            hint_event.attribute,
+            hint_event.attribute_index,
+            focused_base_domain,
+        )
+
+        save_interp = derive_save_family_masks(
+            current_state,
+            observer_index,
+            focus_resolution,
+            hint_event.attribute,
+            hint_event.attribute_index,
+            focused_base_domain,
+        )
+
+        # Allocate a CLUE_BRANCH support token for this observer's clue reading.
+        supports, fault, support_id = append_support_row(
+            supports,
+            observer=observer_index,
+            fault=fault,
+            turn_index=turn_index,
+            support_kind=int(SupportKind.CLUE_BRANCH),
+            source_bundle_id=bundle_id,
+        )
+        support_ids: tuple[int, ...] = (support_id,) if support_id != NULL_RECORD_ID else ()
+
+        # Append one family row per non-empty interpretation mask.
+        family_specs: list[tuple[FamilyKind, np.ndarray]] = [
+            (FamilyKind.PLAY, play_interp.direct_play_mask),
+            (FamilyKind.DELAYED_PLAY, play_interp.delayed_play_mask),
+            (FamilyKind.FIVE_SAVE, save_interp.five_save_mask),
+            (FamilyKind.TWO_SAVE, save_interp.two_save_mask),
+            (FamilyKind.CRITICAL_SAVE, save_interp.critical_save_mask),
+        ]
+
+        for family_kind, identity_mask in family_specs:
+            if not np.any(identity_mask):
+                continue
+            families, fault, _ = append_family_row(
+                families,
+                observer=observer_index,
+                fault=fault,
+                turn_index=turn_index,
+                card_id=focus_card_id,
+                family_kind=int(family_kind),
+                identity_mask=jnp.asarray(identity_mask),
+                source_bundle_id=bundle_id,
+                support_token_ids=support_ids,
+                strength=int(SemanticStrength.SOFT),
+            )
+
+        updated_observers = replace(
+            current_state.observers,
+            families=families,
+            supports=supports,
+        )
+        current_state = replace(current_state, observers=updated_observers, fault=fault)
+
+    return current_state
+
+
 def recompute_derived_caches(hgroup_state: HGroupState) -> HGroupState:
-    """Rebuild the Milestone 2 derived caches from current root-state inputs only.
+    """Rebuild derived caches from current root-state inputs only.
 
-    This function rebuilds ``active_possible_cache``, ``active_inferred_cache``,
+    Rebuilds ``active_possible_cache``, ``active_inferred_cache``,
     ``note_kind_masks``, and ``note_status`` from the values already stored in
-    ``hgroup_state``. It is safe to call after corrupting those cache fields to
-    restore the Milestone 2 contract.
+    ``hgroup_state``. Safe to call after store mutations (e.g. after appending
+    family rows) to bring note-kind masks in sync with the new families.
 
-    **Important contract boundaries:**
+    **Contract boundaries:**
 
-    - This function trusts ``visible_to_observer``, ``visible_identity_mask``,
-      and ``base_possible`` as already-authoritative inputs. It reads them
-      directly from ``hgroup_state.observers``.
-    - It does NOT recompute ``visible_to_observer``, ``visible_identity_mask``,
-      or ``base_possible`` from the raw env state or registry. If those fields
-      are stale or corrupted, this function will produce incorrect caches.
-    - It is NOT a full recompute from raw env inputs. To advance the full root
-      state by one real environment transition (including updating visibility
-      and base domains), use ``update_hgroup_state`` instead.
-    - In Milestone 2, ``active_possible_cache`` and ``active_inferred_cache``
-      collapse to ``base_possible`` because no semantic families or exclusions
-      are active yet.
+    - Trusts ``visible_to_observer``, ``visible_identity_mask``, and
+      ``base_possible`` as already-authoritative inputs; does NOT recompute them
+      from the raw env state. To advance the full root state, use
+      ``update_hgroup_state`` instead.
+    - ``note_kind_masks`` is built from active family rows via
+      ``_build_note_kind_masks_from_families``; it will be all-zero when no
+      families are active (e.g. at reset or before any clue).
+    - ``active_possible_cache`` and ``active_inferred_cache`` still collapse to
+      ``base_possible`` in this milestone; exclusion narrowing arrives later.
     """
 
-    note_kind_masks = jnp.zeros_like(hgroup_state.observers.note_kind_masks, dtype=bool)
+    note_kind_masks = _build_note_kind_masks_from_families(hgroup_state)
     note_status = _initialize_note_status(
         hgroup_state.public,
         np.asarray(hgroup_state.observers.visible_to_observer),
@@ -645,9 +827,11 @@ def update_hgroup_state(
        ``active_inferred_cache``, ``note_kind_masks``, ``note_status``) from
        the updated observer inputs via ``recompute_derived_caches``.
 
-    Semantic stores (families, exclusions, obligations, supports, contradictions)
-    are carried forward unchanged in Milestone 2. Later milestones will add
-    semantic update logic here.
+    For clue transitions the Milestone 3 reducer runs between stages 2 and 4:
+    it resolves focus from the pre-transition public state, then allocates a
+    ``CLUE_BRANCH`` support token and appends play/save family rows for each
+    observer. Play and discard transitions carry stores through unchanged; their
+    derived caches are refreshed from surviving families.
 
     This function does not depend on any historical snapshots. All new state is
     derived purely from the previous state, the transition record, and the
@@ -674,6 +858,13 @@ def update_hgroup_state(
     """
 
     config = prev_hgroup_state.config
+
+    # Resolve clue focus from the PRE-transition public state before Stage 1
+    # mutates card_has_positive_clue and chop bookkeeping.
+    is_clue = transition.action.kind in (ActionKind.REVEAL_COLOR, ActionKind.REVEAL_RANK)
+    focus_resolution = None
+    if is_clue and transition.hint is not None:
+        focus_resolution = resolve_clue_focus(prev_hgroup_state.public, transition.hint)
 
     # Stage 1: apply the public transition.
     new_public = apply_public_transition(
@@ -702,14 +893,27 @@ def update_hgroup_state(
         base_possible=new_base_possible,
     )
 
-    # Assemble an intermediate state with updated public and observer fields
-    # before rebuilding derived caches.
+    # Assemble an intermediate state with updated public and observer fields.
     intermediate_state = replace(
         prev_hgroup_state,
         public=new_public,
         observers=updated_observers,
     )
 
-    # Stage 3: rebuild derived caches from the now-authoritative visibility and
-    # base-domain fields. In Milestone 2, this collapses caches to base_possible.
+    # Stage 3: run the Milestone 3 clue reducer to allocate support tokens and
+    # append focused-card family rows. Play/discard transitions carry stores
+    # through unchanged; derived caches are refreshed from surviving families.
+    if is_clue and focus_resolution is not None:
+        bundle_id = int(prev_hgroup_state.public.next_bundle_id)
+        turn_index = int(prev_hgroup_state.public.turn_index)
+        intermediate_state = _apply_clue_semantics(
+            intermediate_state,
+            focus_resolution,
+            transition.hint,
+            bundle_id,
+            turn_index,
+        )
+
+    # Stage 4: rebuild derived caches from the now-authoritative visibility,
+    # base-domain, and family fields.
     return recompute_derived_caches(intermediate_state)

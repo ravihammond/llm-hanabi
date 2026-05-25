@@ -489,8 +489,7 @@ def test_apply_public_transition_clue_records_action_trace_row() -> None:
     assert int(updated_ps.action_trace_actor[0]) == transition.actor
     assert int(updated_ps.action_trace_target[0]) == transition.hint.target_player
     assert int(updated_ps.action_trace_action_kind[0]) == int(PublicActionKind.CLUE)
-    # focus_card_id is NULL_CARD_ID in Milestone 2 (Milestone 3 concern).
-    assert int(updated_ps.action_trace_focus_card_id[0]) == NULL_CARD_ID
+    assert int(updated_ps.action_trace_focus_card_id[0]) != NULL_CARD_ID
     # All subsequent rows must remain invalid.
     assert not np.any(np.asarray(updated_ps.action_trace_valid[1:]))
 
@@ -641,18 +640,31 @@ def test_apply_public_transition_discard_increments_discard_counts() -> None:
     assert int(updated_ps.discard_counts[identity_index]) == 1
 
 
-def test_apply_public_transition_discard_flips_early_game_flag() -> None:
-    """First discard must set early_game_active to False permanently."""
-    case, ps, registry, config = _make_discard_ready_state(num_players=2)
+def test_apply_public_transition_discard_of_actual_chop_flips_early_game_flag() -> None:
+    """Discarding the actual pre-discard chop must end the early game."""
 
-    # After the hint, early_game_active is still True.
-    assert bool(ps.early_game_active) is True
+    hand_cards = (
+        ((2, 2), (3, 2), (4, 2), (1, 2), (3, 3)),
+        ((0, 1), (1, 1), (2, 1), (3, 1), (4, 1)),
+        ((0, 0), (1, 3), (2, 3), (3, 3), (4, 3)),
+    )
+    case = make_step_case(num_players=3, hand_cards=hand_cards)
+    config = _make_config(case)
+    registry = _make_registry(case)
+    ps = initialize_public_state(case.state, registry, config)
 
-    discard_action = first_legal_discard_action(case)
+    hint_action = case.codec.encode_color_hint(relative_target=2, color_index=0)
+    case1, transition1 = case.step(hint_action)
+    registry1 = registry.apply_transition(transition1)
+    ps1 = apply_public_transition(ps, transition1, registry, case1.state, config)
+
+    discard_action = first_legal_discard_action(case1)
     assert discard_action is not None
-    next_case, transition = case.step(discard_action)
-    updated_ps = apply_public_transition(ps, transition, registry, next_case.state, config)
+    assert case1.codec.decode(discard_action).slot == 0
+    next_case, transition2 = case1.step(discard_action)
+    updated_ps = apply_public_transition(ps1, transition2, registry1, next_case.state, config)
 
+    assert bool(ps1.early_game_active) is True
     assert bool(updated_ps.early_game_active) is False
 
 
@@ -997,11 +1009,8 @@ def test_apply_public_transition_no_draw_failed_play_updates_public_state(num_pl
 # ---------------------------------------------------------------------------
 
 
-def test_apply_public_transition_records_chop_when_first_touched_for_slot_zero() -> None:
-    """A card at slot 0 (chop) when first touched must have chop_when_first_touched=True."""
-    # Default fixture: player 0 has slot 0 as (color=0, rank=0).
-    # Player 0 gives a rank-0 clue to player 1 targeting their slot 0.
-    # The touched card is at slot 0 (chop), so chop_when_first_touched must be True.
+def test_apply_public_transition_records_chop_when_first_touched_for_actual_chop_slot() -> None:
+    """A first touch on the actual chop must set chop_when_first_touched=True."""
     hand_cards = (
         ((2, 2), (3, 2), (4, 2), (1, 2), (3, 3)),   # player 0
         ((0, 0), (0, 1), (1, 1), (2, 1), (3, 1)),   # player 1: slot 0 is rank-0
@@ -1022,7 +1031,6 @@ def test_apply_public_transition_records_chop_when_first_touched_for_slot_zero()
 
     slot0_card_id = int(ps.slot_card_ids[1, 0])
     assert slot0_card_id != NULL_CARD_ID
-    # Slot 0 is the chop position; first touch while at chop must be recorded.
     assert bool(updated_ps.chop_when_first_touched[slot0_card_id]) is True
 
 
@@ -1055,7 +1063,7 @@ def test_apply_public_transition_chop_when_first_touched_remains_sticky_on_retou
 
 
 def test_apply_public_transition_records_chop_when_first_touched_false_for_non_chop_slot() -> None:
-    """A card not at slot 0 when first touched must have chop_when_first_touched=False."""
+    """A first touch off the actual chop must keep chop_when_first_touched=False."""
     hand_cards = (
         ((2, 2), (3, 2), (4, 2), (1, 2), (3, 3)),   # player 0
         ((1, 3), (0, 1), (0, 0), (2, 1), (3, 1)),   # player 1: slot 2 is (0,0) = rank-0, not chop
@@ -1066,7 +1074,7 @@ def test_apply_public_transition_records_chop_when_first_touched_false_for_non_c
     ps = initialize_public_state(case.state, registry, config)
 
     # Player 0 gives a rank-0 clue to player 1.
-    # Player 1's slot 2 has rank-0. Slot 2 is not slot 0 (chop).
+    # Player 1's slot 2 has rank-0. Slot 0 is unclued, so slot 2 is not chop.
     rank0_hint = case.codec.encode_rank_hint(relative_target=1, rank_index=0)
     next_case, transition = case.step(rank0_hint)
     updated_ps = apply_public_transition(ps, transition, registry, next_case.state, config)
@@ -1076,8 +1084,65 @@ def test_apply_public_transition_records_chop_when_first_touched_false_for_non_c
 
     slot2_card_id = int(ps.slot_card_ids[1, 2])
     assert slot2_card_id != NULL_CARD_ID
-    # Slot 2 is not the chop position; chop_when_first_touched must be False.
     assert bool(updated_ps.chop_when_first_touched[slot2_card_id]) is False
+
+
+def test_apply_public_transition_records_chop_when_first_touched_for_actual_nonzero_chop() -> None:
+    """A non-zero actual chop slot must be recorded correctly on first touch."""
+
+    hand_cards = (
+        ((2, 2), (3, 2), (4, 2), (1, 2), (3, 3)),
+        ((1, 3), (1, 1), (0, 0), (2, 1), (3, 1)),
+    )
+    case = make_step_case(num_players=2, hand_cards=hand_cards)
+    config = _make_config(case)
+    registry = _make_registry(case)
+    ps = initialize_public_state(case.state, registry, config)
+
+    clue_mask = np.asarray(ps.card_has_positive_clue).copy()
+    clue_mask[int(ps.slot_card_ids[1, 0])] = True
+    clue_mask[int(ps.slot_card_ids[1, 1])] = True
+    ps_with_nonzero_chop = replace(ps, card_has_positive_clue=clue_mask)
+
+    rank0_hint = case.codec.encode_rank_hint(relative_target=1, rank_index=0)
+    case1, transition = case.step(rank0_hint)
+    updated_ps = apply_public_transition(
+        ps_with_nonzero_chop,
+        transition,
+        registry,
+        case1.state,
+        config,
+    )
+
+    slot2_card_id = int(ps_with_nonzero_chop.slot_card_ids[1, 2])
+    assert slot2_card_id != NULL_CARD_ID
+    assert bool(updated_ps.chop_when_first_touched[slot2_card_id]) is True
+
+
+def test_apply_public_transition_discard_of_non_chop_preserves_early_game_flag() -> None:
+    """Discarding a non-chop card must not end the early game."""
+
+    case = make_step_case(num_players=2)
+    config = _make_config(case)
+    registry = _make_registry(case)
+    ps = initialize_public_state(case.state, registry, config)
+
+    hint_action = choose_first_legal_hint_action(case)
+    case1, transition1 = case.step(hint_action)
+    registry1 = registry.apply_transition(transition1)
+    ps1 = apply_public_transition(ps, transition1, registry, case1.state, config)
+
+    clue_slot0 = case1.codec.encode_rank_hint(relative_target=1, rank_index=0)
+    case2, transition2 = case1.step(clue_slot0)
+    registry2 = registry1.apply_transition(transition2)
+    ps2 = apply_public_transition(ps1, transition2, registry1, case2.state, config)
+
+    discard_action = case2.codec.encode_discard(1)
+    next_case, transition3 = case2.step(discard_action)
+    updated_ps = apply_public_transition(ps2, transition3, registry2, next_case.state, config)
+
+    assert bool(ps2.early_game_active) is True
+    assert bool(updated_ps.early_game_active) is True
 
 
 def test_apply_public_transition_fill_touched_card_ids_ordered_by_slot_and_padded() -> None:

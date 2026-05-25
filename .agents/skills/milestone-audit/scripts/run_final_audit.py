@@ -12,7 +12,6 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from typing import Any
@@ -128,22 +127,6 @@ def execute_codex_command(
     return completed
 
 
-def copy_runtime_audit_to_durable(runtime_path: Path, durable_path: Path) -> Path:
-    """Copy the runtime audit markdown into the durable audit location.
-
-    Args:
-        runtime_path: Existing runtime audit markdown file.
-        durable_path: Durable `agent-docs/audits/` destination path.
-
-    Returns:
-        The resolved durable output path.
-    """
-    resolved_runtime_path = runtime_path.resolve()
-    resolved_durable_path = durable_path.resolve()
-    resolved_durable_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(resolved_runtime_path, resolved_durable_path)
-    return resolved_durable_path
-
 
 def run_final_audit(manifest_path: Path) -> dict[str, Any]:
     """Execute the final audit worker for a prepared milestone-audit run.
@@ -203,9 +186,9 @@ def run_final_audit(manifest_path: Path) -> dict[str, Any]:
         },
     )
 
-    runtime_path = Path(final_audit_runtime_path).resolve()
     stdout_log_path = Path(stdout_log).resolve()
     stderr_log_path = Path(stderr_log).resolve()
+    durable_path = Path(durable_output_path).resolve()
     completed = execute_codex_command(
         command=command,
         stdin_text=read_text(Path(generated_prompt_path).resolve()),
@@ -221,23 +204,23 @@ def run_final_audit(manifest_path: Path) -> dict[str, Any]:
             stderr_log=stderr_log_path,
             detail=f"codex exec returned {completed.returncode}.",
         )
-    elif not runtime_path.is_file():
+    elif not durable_path.is_file():
         failure_reason = _build_failure_reason(
             stage="final_audit",
             manifest_path=resolved_manifest_path,
             stdout_log=stdout_log_path,
             stderr_log=stderr_log_path,
-            detail="runtime audit output was not created.",
-            expected_output_path=runtime_path,
+            detail="audit worker did not write the audit to the expected output path.",
+            expected_output_path=durable_path,
         )
-    elif not read_text(runtime_path).strip():
+    elif not read_text(durable_path).strip():
         failure_reason = _build_failure_reason(
             stage="final_audit",
             manifest_path=resolved_manifest_path,
             stdout_log=stdout_log_path,
             stderr_log=stderr_log_path,
-            detail="runtime audit output was empty.",
-            expected_output_path=runtime_path,
+            detail="audit written to the expected output path was empty.",
+            expected_output_path=durable_path,
         )
 
     if failure_reason is not None:
@@ -257,10 +240,6 @@ def run_final_audit(manifest_path: Path) -> dict[str, Any]:
         )
         raise RuntimeError(failure_reason)
 
-    copy_runtime_audit_to_durable(
-        runtime_path=runtime_path,
-        durable_path=Path(durable_output_path),
-    )
     return update_manifest(
         resolved_manifest_path,
         {

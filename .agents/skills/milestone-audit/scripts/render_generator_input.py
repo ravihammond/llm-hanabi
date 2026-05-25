@@ -93,6 +93,7 @@ def render_generator_input(
     run_dir = manifest.get("run_dir")
     supporting_docs_json_path = manifest.get("supporting_docs_json_path")
     generator_input_path = manifest.get("generator_input_path")
+    durable_output_path = manifest.get("durable_output_path")
 
     missing_fields = [
         field_name
@@ -103,6 +104,7 @@ def render_generator_input(
             ("run_dir", run_dir),
             ("supporting_docs_json_path", supporting_docs_json_path),
             ("generator_input_path", generator_input_path),
+            ("durable_output_path", durable_output_path),
         )
         if not value
     ]
@@ -145,6 +147,7 @@ def render_generator_input(
         "selected_milestone": str(selected_milestone),
         "supporting_docs": supporting_docs,
         "optional_focus": focus,
+        "audit_output_path": str(Path(durable_output_path).resolve()),
     }
     generator_input = build_generator_input(
         context=runtime_context,
@@ -273,6 +276,7 @@ def build_generator_input(
     prompt_variables = {
         "IMPLEMENTATION_PLAN_PATH": context["selected_plan"],
         "MILESTONE_SELECTION": context["selected_milestone"],
+        "AUDIT_OUTPUT_PATH": context["audit_output_path"],
     }
 
     lines = [
@@ -285,6 +289,7 @@ def build_generator_input(
         [
             f"- Selected implementation plan: `{context['selected_plan']}`",
             f"- Selected milestone: `{context['selected_milestone']}`",
+            f"- Audit output path: `{context['audit_output_path']}`",
             f"- Optional focus: {optional_focus}",
             "",
             "# Supporting Docs",

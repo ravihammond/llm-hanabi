@@ -1,93 +1,60 @@
 # AGENTS.md
 
-## Environment Setup
+## Environment
 
-This project uses `uv` for local development and `Docker + Poetry` for Docker-backed workflows.
-Run this first from the repo root:
+- Use the repo virtual environment via `uv`.
+- From the repo root, run `uv sync` before first local execution when dependencies may be missing or stale.
+- Run Python and pytest through `uv run`. Do not use system, conda, or Docker Python for local validation.
 
-```bash
-uv sync
-```
+## Test workflow
 
-- This creates `.venv/` using Python 3.11 from `.python-version`.
-- If `uv` is not installed: `brew install uv`
-- Do NOT use the bare `python`, `python3`, or `pytest` commands. Always use `uv run python` and `uv run pytest`.
-- Do NOT use packages from `.local/lib/python3.10/`. These are Linux Docker container artifacts visible via volume mount and cannot run on macOS.
-- Do NOT use the conda Python at `/opt/homebrew/Caskroom/miniconda/base/bin/python`. It has a NumPy ABI mismatch that breaks JAX.
+- Prefer the smallest meaningful test scope first. Do not run the full test suite by default.
+- In plan-only or analysis-only tasks, inspect tests and propose commands, but do not run tests unless the user explicitly asks for execution.
+- For narrow changes, start with one of:
+  - the changed test file(s)
+  - the nearest relevant test module or directory
+  - `uv run pytest tests/ -q -m "not jax"` for non-`env/` changes
+  - `uv run pytest tests/obl/obl_train/conventions/h_group/ -q` for h_group-only work
+- Run JAX verification only if you will run JAX-marked tests or touch code under `env/`:
+  - `uv run python -c "import jax; print('JAX:', jax.__version__)"`
+- Escalate to broader coverage only when:
+  - shared interfaces, `env/`, shared fixtures, or test infrastructure changed
+  - dependency or configuration files changed
+  - many modules changed
+  - targeted tests suggest wider regression
+  - the user explicitly asks for full regression
+- Full-suite command:
+  - `uv run pytest tests/ -q`
+- Docker-backed validation is optional:
+  - use Docker commands only when Docker access is explicitly available
 
-## Verifying The Environment
+## Reporting
 
-Run this before any JAX-dependent work:
+- Report only the commands you actually ran.
+- State whether you ran targeted tests or the full suite, and why.
+- For failures, include failing test ids and enough traceback/output to diagnose the issue. Do not paste large passing logs unless the user asks for raw output.
+- Include JAX version output only if JAX verification was relevant to the work you performed.
 
-```bash
-uv run python -c "import jax; print('JAX:', jax.__version__)"
-# Expected: JAX: 0.4.33
-```
+## Dependencies
 
-Include that output in your final summary.
+- If `pyproject.toml` changes, run `uv sync`.
+- If the lockfile must be refreshed, run `uv lock && uv sync`.
+- Do not edit `uv.lock` manually.
 
-## Running Tests
+## Python changes
 
-Always use `uv run` so the repo venv is active.
+- Before modifying Python files, read `docs/standards/python-docstrings.md`.
+- Follow Google-style docstrings.
+- Add comments for non-obvious logic.
 
-- `uv run pytest tests/ -q` — canonical all-tests command; requires JAX; typically under 10 seconds on a healthy local environment.
-- `make test-local` — alias for the canonical all-tests command; requires JAX; typically under 10 seconds.
-- `uv run pytest tests/obl/obl_train/conventions/h_group/ -q` — h_group only; no JAX required; typically under 1 second.
-- `uv run pytest tests/ -q -m "not jax"` — fallback when JAX verification fails; skips JAX-marked tests; typically under a few seconds.
+## Scope of this file
 
-## Class A Vs Class B Tests
+- Keep this root file limited to repo-wide rules.
+- Put area-specific or long workflow guidance in nested `AGENTS.md` files or dedicated docs.
 
-- Class A tests (`h_group` conventions, utils) do not import JAX. They run in under 1 second.
-- Class B tests (any test importing from `env/`) require JAX and are marked `@pytest.mark.jax`.
-- After `uv sync`, both classes should work with `uv run pytest`.
+## Agent workflow conventions
 
-## When Docker Is Required
-
-- `make test` is Docker-backed and requires Docker plus a built image.
-- `make run-detached` and all pipeline targets require Docker.
-- Agents must not attempt Docker-backed commands unless Docker access is explicitly available.
-- If a task requires Docker validation, say that in the final summary instead of guessing.
-
-## Before Making Changes
-
-1. Run `uv sync`.
-2. Run `uv run pytest tests/ -q` and record the baseline pass/fail result.
-3. Make changes.
-4. Run `uv run pytest tests/ -q` again.
-5. Report the exact command, full counts, and whether the result changed from baseline.
-
-## After Running Tests
-
-Include all of the following in your summary:
-
-- Exact command run
-- Full test count: passed / failed / skipped
-- Full failure output for any failures, not truncated
-- JAX availability status from `uv run python -c "import jax; print('JAX:', jax.__version__)"`
-- Whether the result changed from baseline
-
-## Dependency Updates
-
-- If `pyproject.toml` dependencies change, run `uv sync`.
-- If `uv.lock` is stale, run `uv lock` then `uv sync`.
-- Do NOT manually edit `uv.lock`.
-- Updating dependencies requires updating both `[project]` and `[tool.poetry]` in `pyproject.toml`.
-
-## Python documentation and commenting standard
-
-For any task that adds or modifies Python code, read
-`docs/standards/python-docstrings.md` before editing Python files.
-
-Non-negotiable defaults:
-- Follow Google-style Python docstrings using triple double quotes.
-- Add module docstrings to non-test Python modules.
-- Add class docstrings to all public classes.
-- Add docstrings to every new or modified public function, public method,
-  nontrivial helper, and function with non-obvious logic.
-- Add explanatory comments for tricky or non-obvious logic; do not narrate
-  obvious code line-by-line.
-- Comments and docstrings must be grammatically correct and professionally
-  written.
-- Before considering Python work complete, ensure docstring/commenting checks
-  pass for all changed Python files.
-
+- `agent-docs/` is the directory for all agent-written markdown artifacts.
+- Milestone audit workflows should use the repo skill `milestone-audit`.
+- Audit runs are read-only unless the task explicitly asks for code changes.
+- Audit outputs should be written to `agent-docs/`.
