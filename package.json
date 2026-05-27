@@ -1,0 +1,9 @@
+{
+  "devDependencies": {
+    "@ai-hero/sandcastle": "^0.6.4"
+  },
+  "scripts": {
+    "test": "make test-local",
+    "typecheck": "uv run python -m compileall -q src tests"
+  }
+}

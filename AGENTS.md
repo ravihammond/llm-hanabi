@@ -28,13 +28,6 @@
 - Docker-backed validation is optional:
   - use Docker commands only when Docker access is explicitly available
 
-## Reporting
-
-- Report only the commands you actually ran.
-- State whether you ran targeted tests or the full suite, and why.
-- For failures, include failing test ids and enough traceback/output to diagnose the issue. Do not paste large passing logs unless the user asks for raw output.
-- Include JAX version output only if JAX verification was relevant to the work you performed.
-
 ## Dependencies
 
 - If `pyproject.toml` changes, run `uv sync`.
@@ -52,9 +45,16 @@
 - Keep this root file limited to repo-wide rules.
 - Put area-specific or long workflow guidance in nested `AGENTS.md` files or dedicated docs.
 
-## Agent workflow conventions
+## Agent skills
 
-- `agent-docs/` is the directory for all agent-written markdown artifacts.
-- Milestone audit workflows should use the repo skill `milestone-audit`.
-- Audit runs are read-only unless the task explicitly asks for code changes.
-- Audit outputs should be written to `agent-docs/`.
+### Issue tracker
+
+Issues are tracked in GitHub Issues for this repo. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Triage uses the default mattpocock/skills label vocabulary. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context repo: read root `CONTEXT.md`, root `docs/adr/`, and treat `src/obl/obl_train` as the project source root. See `docs/agents/domain.md`.
