@@ -1,9 +1,11 @@
 {
-  "devDependencies": {
-    "@ai-hero/sandcastle": "^0.6.4"
-  },
   "scripts": {
     "test": "make test-local",
-    "typecheck": "uv run python -m compileall -q src tests"
+    "typecheck": "uv run python -m compileall -q src tests",
+    "sandcastle": "tsx .sandcastle/main.mts"
+  },
+  "devDependencies": {
+    "@ai-hero/sandcastle": "^0.6.5",
+    "tsx": "^4.22.3"
   }
 }
