@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: AFK
 
 # Smoke-Capable Sandcastle Sandbox Foundation

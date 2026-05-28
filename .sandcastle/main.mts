@@ -1,119 +1,194 @@
-// Sequential Reviewer — implement-then-review loop
-//
-// This template drives a two-phase workflow per issue:
-//   Phase 1 (Implement): A sonnet agent picks an open issue, works on it
-//                        on a dedicated branch, commits the changes, and signals
-//                        completion.
-//   Phase 2 (Review):    A second sonnet agent reviews the branch diff and either
-//                        approves it or makes corrections directly on the branch.
-//
-// Both phases share a single sandbox created via createSandbox(), so the
-// implementer and reviewer work on the same explicit branch.
-//
-// The outer loop repeats up to MAX_ITERATIONS times, processing one issue per
-// iteration and stopping early once the backlog is exhausted (an implement
-// phase that produces no commits). This is a middle-complexity option between
-// the simple-loop (no review gate) and the parallel-planner (concurrent
-// execution with a planning phase).
-//
-// Usage:
-//   npx tsx .sandcastle/main.mts
-// Or add to package.json:
-//   "scripts": { "sandcastle": "npx tsx .sandcastle/main.mts" }
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { codex, run, type RunOptions } from "@ai-hero/sandcastle";
+import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 
-import * as sandcastle from "@ai-hero/sandcastle";
-import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
+const IMAGE_NAME = "sandcastle:llm-hanabi";
+const SMOKE_COMPLETION_SIGNAL = "__SANDCASTLE_SMOKE_DO_NOT_STOP__";
+const NORMAL_COMPLETION_SIGNAL = "COMPLETE";
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
+export interface CliOptions {
+  isSmoke: boolean;
+  iterations: number;
+  useStdoutLogging: boolean;
+}
 
-// Maximum number of implement→review cycles to run before stopping.
-// Each cycle works on one issue. Raise this to process more issues per run.
-const MAX_ITERATIONS = 10;
+function getArgValue(args: readonly string[], name: string) {
+  const equalsPrefix = `${name}=`;
+  const equalsArg = args.find((arg) => arg.startsWith(equalsPrefix));
 
-// Hooks run inside the sandbox before the agent starts each iteration.
-// npm install ensures the sandbox always has fresh dependencies.
-const hooks = {
-  sandbox: { onSandboxReady: [{ command: "npm install" }] },
-};
+  if (equalsArg) {
+    return equalsArg.slice(equalsPrefix.length);
+  }
 
-// Copy node_modules from the host into the worktree before each sandbox
-// starts. Avoids a full npm install from scratch; the hook above handles
-// platform-specific binaries and any packages added since the last copy.
-const copyToWorktree = ["node_modules"];
+  const index = args.indexOf(name);
 
-// ---------------------------------------------------------------------------
-// Main loop
-// ---------------------------------------------------------------------------
+  if (index === -1) {
+    return undefined;
+  }
 
-for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
-  console.log(`\n=== Iteration ${iteration}/${MAX_ITERATIONS} ===\n`);
+  return args[index + 1];
+}
 
-  // Generate a unique branch name for this iteration.
-  const branch = `sandcastle/sequential-reviewer/${Date.now()}`;
+export function parseCliOptions(args = process.argv.slice(2)): CliOptions {
+  const isSmoke = args.includes("--smoke");
+  const rawIterations = getArgValue(args, "--iterations");
+  const iterations = rawIterations ? Number(rawIterations) : 1;
 
-  // Create a single sandbox that both the implementer and reviewer share.
-  // This gives both agents a real, named branch that persists across phases.
-  const sandbox = await sandcastle.createSandbox({
-    branch,
-    sandbox: docker(),
-    hooks,
-    copyToWorktree,
-  });
+  if (!Number.isInteger(iterations) || iterations < 1) {
+    throw new Error(
+      `Invalid --iterations value: ${rawIterations}. Expected a positive integer.`,
+    );
+  }
 
+  return {
+    isSmoke,
+    iterations,
+    useStdoutLogging: args.includes("--stdout"),
+  };
+}
+
+function ensureDockerImage() {
   try {
-    // -----------------------------------------------------------------------
-    // Phase 1: Implement
-    //
-    // A sonnet agent picks the next open issue, writes the
-    // implementation (using RGR: Red → Green → Repeat → Refactor), and
-    // commits the result.
-    //
-    // The agent signals completion via <promise>COMPLETE</promise> when done.
-    // -----------------------------------------------------------------------
-    // One iteration so each outer pass implements a single issue on its own
-    // branch, then hands it to the reviewer. A higher value lets the agent
-    // drain the whole backlog onto this one branch in a single pass, which
-    // defeats the per-issue review.
-    const implement = await sandbox.run({
-      name: "implementer",
-      maxIterations: 1,
-      agent: sandcastle.codex("gpt-5.4-mini"),
-      promptFile: "./.sandcastle/implement-prompt.md",
+    execFileSync("docker", [
+      "image",
+      "inspect",
+      IMAGE_NAME,
+      "--format",
+      "{{.Id}}",
+    ], {
+      stdio: ["ignore", "ignore", "ignore"],
     });
 
-    if (!implement.commits.length) {
-      // No commits means the backlog is empty or every remaining issue is
-      // blocked — there is nothing left to implement or review, so stop.
-      console.log("Implementation agent made no commits. Stopping.");
-      break;
-    }
+    console.log(
+      `Docker image ${IMAGE_NAME} already exists. Rebuild it manually after Dockerfile changes.`,
+    );
+  } catch {
+    console.log(`Docker image ${IMAGE_NAME} is missing; building it now...`);
 
-    console.log(`\nImplementation complete on branch: ${branch}`);
-    console.log(`Commits: ${implement.commits.length}`);
-
-    // -----------------------------------------------------------------------
-    // Phase 2: Review
-    //
-    // A second sonnet agent reviews the diff of the branch produced by
-    // Phase 1. It uses the {{BRANCH}} prompt argument to inspect the right
-    // branch, and either approves or makes corrections directly on the branch.
-    // -----------------------------------------------------------------------
-    await sandbox.run({
-      name: "reviewer",
-      maxIterations: 1,
-      agent: sandcastle.codex("gpt-5.4-mini"),
-      promptFile: "./.sandcastle/review-prompt.md",
-      promptArgs: {
-        BRANCH: branch,
-      },
+    execFileSync("npx", [
+      "sandcastle",
+      "docker",
+      "build-image",
+      "--image-name",
+      IMAGE_NAME,
+    ], {
+      stdio: "inherit",
     });
-
-    console.log("\nReview complete.");
-  } finally {
-    await sandbox.close();
   }
 }
 
-console.log("\nAll done.");
+function getGitHubToken() {
+  const tokenFromEnv = process.env.GH_TOKEN?.trim();
+
+  if (tokenFromEnv) {
+    return tokenFromEnv;
+  }
+
+  try {
+    return execFileSync("gh", ["auth", "token"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    }).trim();
+  } catch {
+    throw new Error(
+      "Could not get a GitHub token. Run `gh auth login`, or set GH_TOKEN before running Sandcastle.",
+    );
+  }
+}
+
+function codexAuthSetupCommand(isSmoke: boolean) {
+  const copyAuth =
+    "set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e \"/home/agent/.codex-host/$item\" ]; then cp -R \"/home/agent/.codex-host/$item\" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml";
+
+  if (isSmoke) {
+    return copyAuth;
+  }
+
+  return `${copyAuth} && uv sync --locked`;
+}
+
+export interface BuildRunOptionsInput {
+  cli: CliOptions;
+  githubToken: string;
+}
+
+export function buildDockerOptions(githubToken: string): DockerOptions {
+  return {
+    imageName: IMAGE_NAME,
+    env: {
+      GH_TOKEN: githubToken,
+      CODEX_HOME: "/home/agent/.codex",
+      JAX_PLATFORMS: "cpu",
+      MUJOCO_GL: "osmesa",
+      PYGAME_HIDE_SUPPORT_PROMPT: "1",
+      WANDB_MODE: "disabled",
+    },
+    mounts: [
+      {
+        hostPath: "~/.codex-shared",
+        sandboxPath: "/home/agent/.codex-host",
+        readonly: true,
+      },
+    ],
+  };
+}
+
+export function buildRunOptions(input: BuildRunOptionsInput): RunOptions {
+  return {
+    name: input.cli.isSmoke ? "smoke" : "worker",
+
+    sandbox: docker(buildDockerOptions(input.githubToken)),
+
+    agent: codex("gpt-5.4", {
+      env: {
+        CODEX_HOME: "/home/agent/.codex",
+      },
+    }),
+
+    promptFile: input.cli.isSmoke
+      ? "./.sandcastle/prompt.smoke.md"
+      : "./.sandcastle/implement-prompt.md",
+
+    maxIterations: input.cli.iterations,
+
+    branchStrategy: { type: "merge-to-head" },
+
+    copyToWorktree: [],
+
+    completionSignal: input.cli.isSmoke
+      ? SMOKE_COMPLETION_SIGNAL
+      : NORMAL_COMPLETION_SIGNAL,
+
+    logging: input.cli.useStdoutLogging ? { type: "stdout" } : undefined,
+
+    hooks: {
+      sandbox: {
+        onSandboxReady: [
+          {
+            command: codexAuthSetupCommand(input.cli.isSmoke),
+          },
+        ],
+      },
+    },
+  };
+}
+
+export async function main(args = process.argv.slice(2)) {
+  const options = parseCliOptions(args);
+
+  ensureDockerImage();
+
+  const GH_TOKEN = getGitHubToken();
+
+  await run(
+    buildRunOptions({
+      cli: options,
+      githubToken: GH_TOKEN,
+    }),
+  );
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  await main();
+}

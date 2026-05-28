@@ -1,6 +1,7 @@
 {
   "scripts": {
     "test": "make test-local",
+    "test:sandcastle": "node --import tsx --test .sandcastle/main.test.mts",
     "typecheck": "uv run python -m compileall -q src tests",
     "sandcastle": "tsx .sandcastle/main.mts"
   },

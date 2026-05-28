@@ -1,37 +1,60 @@
+FROM ghcr.io/astral-sh/uv:0.9.16 AS uv
+
 FROM node:22-bookworm
 
-# Install system dependencies
+ARG AGENT_UID=1000
+ARG AGENT_GID=1000
+
+COPY --from=uv /uv /uvx /bin/
+
 RUN apt-get update && apt-get install -y \
-  git \
+  ca-certificates \
   curl \
+  git \
   jq \
+  build-essential \
+  pkg-config \
+  libegl1 \
+  libfontconfig1 \
+  libfreetype6 \
+  libgl1 \
+  libglib2.0-0 \
+  libglx-mesa0 \
+  libice6 \
+  libosmesa6 \
+  libsm6 \
+  libx11-6 \
+  libxcursor1 \
+  libxext6 \
+  libxi6 \
+  libxinerama1 \
+  libxrandr2 \
+  libxrender1 \
+  libxxf86vm1 \
   && rm -rf /var/lib/apt/lists/*
 
-# Install GitHub CLI
 RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
   | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
   | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
-  && apt-get update && apt-get install -y gh \
+  && apt-get update \
+  && apt-get install -y gh \
   && rm -rf /var/lib/apt/lists/*
 
-# Build-args for UID/GID alignment: sandcastle docker build-image
-# defaults these to the host user's UID/GID so image-built files
-# and bind-mounted files share an owner without runtime chown.
-ARG AGENT_UID=1000
-ARG AGENT_GID=1000
+RUN set -eux; \
+  if id node >/dev/null 2>&1; then userdel --remove node; fi; \
+  if getent group node >/dev/null; then groupdel node; fi; \
+  groupadd --gid "${AGENT_GID}" --non-unique agent; \
+  useradd --uid "${AGENT_UID}" --non-unique --gid "${AGENT_GID}" --create-home --home-dir /home/agent --shell /bin/bash agent; \
+  mkdir -p /home/agent/.codex /home/agent/.config /home/agent/workspace; \
+  chown -R agent:agent /home/agent
 
-# Rename the base image's "node" user to "agent" and align UID/GID.
-RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent node
+RUN npm install -g @openai/codex \
+  && uv python install 3.11
 
-# Install Codex CLI (run as root before USER agent)
-RUN npm install -g @openai/codex
+ENV CODEX_HOME=/home/agent/.codex
 
 USER ${AGENT_UID}:${AGENT_GID}
+WORKDIR /home/agent/workspace
 
-WORKDIR /home/agent
-
-# In worktree sandbox mode, Sandcastle bind-mounts the git worktree at /home/agent/workspace
-# and overrides the working directory to /home/agent/workspace at container start.
-# Structure your Dockerfile so that /home/agent/workspace can serve as the project root.
 ENTRYPOINT ["sleep", "infinity"]
