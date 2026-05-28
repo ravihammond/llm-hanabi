@@ -63,6 +63,19 @@ test("smoke run options use the read-only smoke path and sandbox env", () => {
   assert.doesNotMatch(setupCommand, /uv sync --locked/);
 });
 
+test("sandbox and agent env keys do not overlap", () => {
+  const options = buildRunOptions({
+    cli: parseCliOptions(["--smoke"]),
+    githubToken: "gh-test-token",
+  });
+
+  const sandboxEnv = Object.keys(options.sandbox.env ?? {});
+  const agentEnv = Object.keys(options.agent.env ?? {});
+  const overlapping = sandboxEnv.filter((key) => agentEnv.includes(key));
+
+  assert.deepEqual(overlapping, []);
+});
+
 test("smoke prompt verifies auth, clean repo state, and only writes to tmp", () => {
   const prompt = readFileSync(".sandcastle/prompt.smoke.md", "utf8");
 

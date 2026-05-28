@@ -140,11 +140,7 @@ export function buildRunOptions(input: BuildRunOptionsInput): RunOptions {
 
     sandbox: docker(buildDockerOptions(input.githubToken)),
 
-    agent: codex("gpt-5.4", {
-      env: {
-        CODEX_HOME: "/home/agent/.codex",
-      },
-    }),
+    agent: codex("gpt-5.4"),
 
     promptFile: input.cli.isSmoke
       ? "./.sandcastle/prompt.smoke.md"
