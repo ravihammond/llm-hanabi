@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: AFK
 
 # Deterministic Ready Issue Selection and Branch Setup

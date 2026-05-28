@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { buildDockerOptions, buildRunOptions, parseCliOptions } from "./main.mts";
+import {
+  buildDockerOptions,
+  buildIssueSandboxOptions,
+  buildIssuePromptArgs,
+  buildRunOptions,
+  listReadyIssues,
+  parseCliOptions,
+  runRealMode,
+  selectReadyIssue,
+} from "./main.mts";
 
 test("smoke mode defaults to one iteration and supports stdout logging", () => {
   assert.deepEqual(parseCliOptions(["--smoke", "--stdout"]), {
@@ -26,6 +37,173 @@ test("iterations must be a positive integer", () => {
     () => parseCliOptions(["--iterations=3abc"]),
     /Expected a positive integer/,
   );
+});
+
+test("real mode selects the lowest-numbered suitable ready issue", () => {
+  const selected = selectReadyIssue([
+    {
+      number: 12,
+      title: "Parent PRD: Sandcastle rollout",
+      body: "Planning issue with implementation children\n- #14\n- #15",
+      labels: [{ name: "ready-for-agent" }],
+      comments: [],
+    },
+    {
+      number: 9,
+      title: "Blocked runner setup",
+      body: "Cannot start yet.",
+      labels: [{ name: "ready-for-agent" }, { name: "blocked" }],
+      comments: [],
+    },
+    {
+      number: 7,
+      title: "Wire ready issue selection",
+      body: "Implement the deterministic selection slice.",
+      labels: [{ name: "ready-for-agent" }],
+      comments: [{ body: "Use the linked PRD as read-only context." }],
+    },
+  ]);
+
+  assert.deepEqual(selected, {
+    number: 7,
+    title: "Wire ready issue selection",
+    body: "Implement the deterministic selection slice.",
+    comments: ["Use the linked PRD as read-only context."],
+    branch: "sandcastle/issue-7",
+  });
+});
+
+test("real issue sandbox options use the deterministic branch and real setup", () => {
+  const options = buildIssueSandboxOptions({
+    issue: {
+      number: 7,
+      title: "Wire ready issue selection",
+      body: "Implement the deterministic selection slice.",
+      comments: [],
+      branch: "sandcastle/issue-7",
+    },
+    githubToken: "gh-test-token",
+  });
+
+  assert.equal(options.branch, "sandcastle/issue-7");
+  assert.deepEqual(options.copyToWorktree, []);
+  assert.equal("branchStrategy" in options, false);
+  assert.match(JSON.stringify(options), /"GH_TOKEN":"gh-test-token"/);
+
+  const setupCommand =
+    options.hooks?.sandbox?.onSandboxReady?.[0]?.command ?? "";
+  assert.match(setupCommand, /uv sync --locked/);
+});
+
+test("ready issue listing queries open GitHub issues by ready-for-agent label", () => {
+  const commands: string[][] = [];
+  const issues = listReadyIssues((command, args) => {
+    commands.push([command, ...args]);
+    return JSON.stringify([
+      {
+        number: 7,
+        title: "Wire ready issue selection",
+        body: "Body",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [{ body: "Comment" }],
+      },
+    ]);
+  });
+
+  assert.deepEqual(issues.map((issue) => issue.number), [7]);
+  assert.deepEqual(commands, [
+    [
+      "gh",
+      "issue",
+      "list",
+      "--state",
+      "open",
+      "--label",
+      "ready-for-agent",
+      "--limit",
+      "100",
+      "--json",
+      "number,title,body,labels,comments",
+    ],
+  ]);
+});
+
+test("real mode stops before sandbox creation when no suitable issue exists", async () => {
+  const createdBranches: string[] = [];
+  const result = await runRealMode({
+    githubToken: "gh-test-token",
+    listIssues: () => [
+      {
+        number: 9,
+        title: "Blocked runner setup",
+        body: "Cannot start yet.",
+        labels: [{ name: "ready-for-agent" }, { name: "blocked" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async (options) => {
+      createdBranches.push(options.branch);
+      return { close: async () => ({}) };
+    },
+  });
+
+  assert.equal(result.status, "no-suitable-issue");
+  assert.match(result.message, /No suitable ready-for-agent issue found/);
+  assert.deepEqual(createdBranches, []);
+});
+
+test("real mode creates and closes a sandbox for the selected issue branch", async () => {
+  const createdBranches: string[] = [];
+  let closed = false;
+
+  const result = await runRealMode({
+    githubToken: "gh-test-token",
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Wire ready issue selection",
+        body: "Implement the deterministic selection slice.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async (options) => {
+      createdBranches.push(options.branch);
+      return {
+        close: async () => {
+          closed = true;
+          return {};
+        },
+      };
+    },
+  });
+
+  assert.equal(result.status, "created-sandbox");
+  assert.equal(result.issue?.branch, "sandcastle/issue-7");
+  assert.deepEqual(createdBranches, ["sandcastle/issue-7"]);
+  assert.equal(closed, true);
+});
+
+test("issue prompt args include selected issue metadata and linked local context", () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "sandcastle-context-"));
+  const contextFile = join(tempDir, "PRD.md");
+  writeFileSync(contextFile, "# Context\n\nRead-only PRD context.\n");
+
+  const args = buildIssuePromptArgs({
+    issue: {
+      number: 7,
+      title: "Wire ready issue selection",
+      body: `Parent: \`${contextFile}\``,
+      comments: ["Comment body"],
+      branch: "sandcastle/issue-7",
+    },
+  });
+
+  assert.equal(args.ISSUE_NUMBER, "7");
+  assert.equal(args.ISSUE_TITLE, "Wire ready issue selection");
+  assert.equal(args.ISSUE_BRANCH, "sandcastle/issue-7");
+  assert.equal(args.ISSUE_COMMENTS, "Comment body");
+  assert.match(args.LINKED_CONTEXT, /Read-only PRD context/);
 });
 
 test("smoke run options use the read-only smoke path and sandbox env", () => {

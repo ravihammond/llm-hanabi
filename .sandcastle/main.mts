@@ -1,6 +1,15 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { codex, run, type RunOptions } from "@ai-hero/sandcastle";
+import {
+  codex,
+  createSandbox,
+  run,
+  type CreateSandboxOptions,
+  type PromptArgs,
+  type RunOptions,
+  type Sandbox,
+} from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 
 const IMAGE_NAME = "sandcastle:llm-hanabi";
@@ -12,6 +21,24 @@ export interface CliOptions {
   iterations: number;
   useStdoutLogging: boolean;
 }
+
+export interface GitHubIssue {
+  number: number;
+  title: string;
+  body: string;
+  labels: { name: string }[];
+  comments: { body: string }[];
+}
+
+export interface SelectedIssue {
+  number: number;
+  title: string;
+  body: string;
+  comments: string[];
+  branch: string;
+}
+
+type ExecFileString = (command: string, args: string[]) => string;
 
 function getArgValue(args: readonly string[], name: string) {
   const equalsPrefix = `${name}=`;
@@ -45,6 +72,91 @@ export function parseCliOptions(args = process.argv.slice(2)): CliOptions {
     isSmoke,
     iterations,
     useStdoutLogging: args.includes("--stdout"),
+  };
+}
+
+function isBlockedIssue(issue: GitHubIssue) {
+  return issue.labels.some((label) => label.name.toLowerCase() === "blocked");
+}
+
+function isParentPlanningIssue(issue: GitHubIssue) {
+  const title = issue.title.toLowerCase();
+
+  if (!/(parent|prd|planning)/.test(title)) {
+    return false;
+  }
+
+  return /(^|\s)#\d+\b/.test(issue.body);
+}
+
+export function selectReadyIssue(
+  issues: readonly GitHubIssue[],
+): SelectedIssue | undefined {
+  const selected = [...issues]
+    .sort((left, right) => left.number - right.number)
+    .find((issue) => !isBlockedIssue(issue) && !isParentPlanningIssue(issue));
+
+  if (!selected) {
+    return undefined;
+  }
+
+  return {
+    number: selected.number,
+    title: selected.title,
+    body: selected.body,
+    comments: selected.comments.map((comment) => comment.body),
+    branch: `sandcastle/issue-${selected.number}`,
+  };
+}
+
+export function listReadyIssues(
+  execFile: ExecFileString = (command, args) =>
+    execFileSync(command, args, { encoding: "utf8" }),
+): GitHubIssue[] {
+  const output = execFile("gh", [
+    "issue",
+    "list",
+    "--state",
+    "open",
+    "--label",
+    "ready-for-agent",
+    "--limit",
+    "100",
+    "--json",
+    "number,title,body,labels,comments",
+  ]);
+
+  return JSON.parse(output) as GitHubIssue[];
+}
+
+function findMarkdownPathReferences(text: string) {
+  const matches = text.matchAll(/(?:^|[\s`'"(])((?:\.{1,2}|\/)[^\s`'")]+\.md)\b/g);
+  return [...matches].map((match) => match[1]);
+}
+
+function readLinkedContext(issue: SelectedIssue) {
+  const references = [
+    ...findMarkdownPathReferences(issue.body),
+    ...issue.comments.flatMap(findMarkdownPathReferences),
+  ];
+  const uniqueReferences = [...new Set(references)];
+
+  return uniqueReferences
+    .filter((path) => existsSync(path))
+    .map((path) => `# ${path}\n\n${readFileSync(path, "utf8")}`)
+    .join("\n\n---\n\n");
+}
+
+export function buildIssuePromptArgs(input: {
+  issue: SelectedIssue;
+}): PromptArgs {
+  return {
+    ISSUE_NUMBER: String(input.issue.number),
+    ISSUE_TITLE: input.issue.title,
+    ISSUE_BODY: input.issue.body,
+    ISSUE_COMMENTS: input.issue.comments.join("\n\n---\n\n"),
+    ISSUE_BRANCH: input.issue.branch,
+    LINKED_CONTEXT: readLinkedContext(input.issue),
   };
 }
 
@@ -113,6 +225,25 @@ export interface BuildRunOptionsInput {
   githubToken: string;
 }
 
+export interface BuildIssueSandboxOptionsInput {
+  issue: SelectedIssue;
+  githubToken: string;
+}
+
+export interface RealModeResult {
+  status: "created-sandbox" | "no-suitable-issue";
+  message: string;
+  issue?: SelectedIssue;
+}
+
+export interface RunRealModeInput {
+  githubToken: string;
+  listIssues?: () => GitHubIssue[];
+  createIssueSandbox?: (
+    options: CreateSandboxOptions,
+  ) => Promise<Pick<Sandbox, "close">>;
+}
+
 export function buildDockerOptions(githubToken: string): DockerOptions {
   return {
     imageName: IMAGE_NAME,
@@ -131,6 +262,58 @@ export function buildDockerOptions(githubToken: string): DockerOptions {
         readonly: true,
       },
     ],
+  };
+}
+
+export function buildIssueSandboxOptions(
+  input: BuildIssueSandboxOptionsInput,
+): CreateSandboxOptions {
+  return {
+    branch: input.issue.branch,
+    sandbox: docker(buildDockerOptions(input.githubToken)),
+    copyToWorktree: [],
+    hooks: {
+      sandbox: {
+        onSandboxReady: [
+          {
+            command: codexAuthSetupCommand(false),
+          },
+        ],
+      },
+    },
+  };
+}
+
+export async function runRealMode(
+  input: RunRealModeInput,
+): Promise<RealModeResult> {
+  const issues = input.listIssues ? input.listIssues() : listReadyIssues();
+  const issue = selectReadyIssue(issues);
+
+  if (!issue) {
+    const message =
+      "No suitable ready-for-agent issue found; no sandbox was created.";
+    console.log(message);
+    return { status: "no-suitable-issue", message };
+  }
+
+  console.log(`Selected issue #${issue.number}: ${issue.title}`);
+  console.log(`Using branch ${issue.branch}`);
+
+  const createIssueSandbox = input.createIssueSandbox ?? createSandbox;
+  const sandbox = await createIssueSandbox(
+    buildIssueSandboxOptions({
+      issue,
+      githubToken: input.githubToken,
+    }),
+  );
+
+  await sandbox.close();
+
+  return {
+    status: "created-sandbox",
+    message: `Created sandbox for issue #${issue.number} on ${issue.branch}.`,
+    issue,
   };
 }
 
@@ -176,6 +359,11 @@ export async function main(args = process.argv.slice(2)) {
   ensureDockerImage();
 
   const GH_TOKEN = getGitHubToken();
+
+  if (!options.isSmoke) {
+    await runRealMode({ githubToken: GH_TOKEN });
+    return;
+  }
 
   await run(
     buildRunOptions({
