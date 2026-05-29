@@ -281,6 +281,14 @@ export interface ReviewArtifactPaths {
   verdictText: string;
 }
 
+export interface FixtureBackedValidationResult {
+  noSuitableIssue: RealModeResult;
+  approvedIssue: RealModeResult;
+  commands: string[][];
+  phaseNames: string[];
+  sandboxBranches: string[];
+}
+
 export function buildDockerOptions(githubToken: string): DockerOptions {
   return {
     imageName: IMAGE_NAME,
@@ -901,6 +909,106 @@ export async function runRealMode(
   } finally {
     await sandbox.close();
   }
+}
+
+export async function runFixtureBackedValidation(input: {
+  artifactRoot: string;
+}): Promise<FixtureBackedValidationResult> {
+  const commands: string[][] = [];
+  const phaseNames: string[] = [];
+  const sandboxBranches: string[] = [];
+
+  const noSuitableIssue = await runRealMode({
+    githubToken: "fixture-gh-token",
+    listIssues: () => [
+      {
+        number: 6,
+        title: "Blocked fixture issue",
+        body: "This issue must be skipped.",
+        labels: [{ name: "ready-for-agent" }, { name: "blocked" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async (options) => {
+      sandboxBranches.push(options.branch);
+      throw new Error("Fixture validation should not create a sandbox.");
+    },
+  });
+
+  const approvedIssue = await runRealMode({
+    githubToken: "fixture-gh-token",
+    artifactRoot: input.artifactRoot,
+    execFile: (command, args) => {
+      commands.push([command, ...args]);
+      return "";
+    },
+    listIssues: () => [
+      {
+        number: 8,
+        title: "Blocked higher issue",
+        body: "This issue must be skipped.",
+        labels: [{ name: "ready-for-agent" }, { name: "blocked" }],
+        comments: [],
+      },
+      {
+        number: 7,
+        title: "Fixture backed validation",
+        body: "Validate the sequential reviewer orchestration with fixtures.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async (options) => {
+      sandboxBranches.push(options.branch);
+      return {
+        run: async (runOptions) => {
+          phaseNames.push(String(runOptions.name));
+
+          if (runOptions.name === "implementer") {
+            return {
+              iterations: [],
+              stdout: "Fixture implementer committed the validation slice.",
+              commits: [{ sha: "abc1234", message: "Fixture implementation" }],
+            };
+          }
+
+          if (runOptions.name === "reviewer") {
+            return {
+              iterations: [],
+              stdout:
+                "Fixture reviewer approved the branch. Checks run: npm run test:sandcastle. Artifact policy satisfied.",
+              commits: [{ sha: "def5678", message: "Fixture review repair" }],
+            };
+          }
+
+          return {
+            iterations: [],
+            stdout: `<review_result>{
+              "verdict": "approved",
+              "summary": "Fixture-backed validation satisfied the sequential reviewer orchestration path.",
+              "checksRun": ["npm run test:sandcastle"],
+              "skippedChecks": [],
+              "blockers": [],
+              "prdNotes": ["Fixture path avoids live GitHub issue selection and mutation."],
+              "artifactPolicy": "Satisfied: only source-like test artifacts under the supplied artifact root were written.",
+              "remoteBranchReady": true,
+              "issueComment": "Approved fixture-backed validation."
+            }</review_result>`,
+            commits: [],
+          };
+        },
+        close: async () => ({}),
+      };
+    },
+  });
+
+  return {
+    noSuitableIssue,
+    approvedIssue,
+    commands,
+    phaseNames,
+    sandboxBranches,
+  };
 }
 
 export function buildRunOptions(input: BuildRunOptionsInput): RunOptions {

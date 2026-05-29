@@ -13,6 +13,7 @@ import {
   listReadyIssues,
   parseReviewResult,
   parseCliOptions,
+  runFixtureBackedValidation,
   runRealMode,
   selectReadyIssue,
   validateReviewResult,
@@ -913,4 +914,28 @@ test("dockerfile provides the CPU-only Sandcastle runtime baseline", () => {
   assert.match(dockerfile, /useradd/);
   assert.match(dockerfile, /\/home\/agent\/\.codex/);
   assert.match(dockerfile, /\/home\/agent\/\.config/);
+});
+
+test("fixture-backed validation demonstrates real-mode orchestration without live GitHub mutation", async () => {
+  const artifactRoot = mkdtempSync(join(tmpdir(), "sandcastle-validation-"));
+  const result = await runFixtureBackedValidation({ artifactRoot });
+
+  assert.equal(result.noSuitableIssue.status, "no-suitable-issue");
+  assert.equal(result.approvedIssue.status, "approved");
+  assert.deepEqual(result.sandboxBranches, ["sandcastle/issue-7"]);
+  assert.deepEqual(result.phaseNames, ["implementer", "reviewer", "extractor"]);
+  assert.deepEqual(result.commands, [
+    ["git", "push", "origin", "sandcastle/issue-7"],
+    [
+      "gh",
+      "issue",
+      "comment",
+      "7",
+      "--body-file",
+      join(artifactRoot, "issue-7", "summary.md"),
+    ],
+    ["gh", "issue", "close", "7", "--reason", "completed"],
+  ]);
+  assert.equal(existsSync(join(artifactRoot, "issue-7", "review_result.json")), true);
+  assert.equal(readFileSync(join(artifactRoot, "issue-7", "verdict.txt"), "utf8"), "approved\n");
 });

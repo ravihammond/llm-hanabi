@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: AFK
 
 # End-to-End Validation and Documentation Review
@@ -29,3 +29,11 @@ This slice should prove the smoke path and the real-mode orchestration behavior 
 ## Blocked by
 
 - `.scratch/sandcastle-sequential-reviewer/issues/06-runner-owned-finalization.md`
+
+## Final handoff
+
+- Added fixture-backed validation for the real-mode orchestration path without live GitHub issue mutation.
+- Verified Docker image build, one-iteration smoke with stdout, two-iteration smoke, and focused Sandcastle tests.
+- `.sandcastle/CODING_STANDARDS.md` remained unchanged.
+- Generated Sandcastle logs and artifacts remain ignored by `.sandcastle/.gitignore`.
+- Known v1 limitation: runner log paths in generated summaries are still reported as unavailable in this local slice.
