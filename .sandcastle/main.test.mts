@@ -135,6 +135,7 @@ test("real mode stops before sandbox creation when no suitable issue exists", as
   const createdBranches: string[] = [];
   const result = await runRealMode({
     githubToken: "gh-test-token",
+    execFile: () => "",
     listIssues: () => [
       {
         number: 9,
@@ -162,6 +163,7 @@ test("real mode runs a dedicated implementer phase for the selected issue", asyn
 
   const result = await runRealMode({
     githubToken: "gh-test-token",
+    execFile: () => "",
     listIssues: () => [
       {
         number: 7,
@@ -211,6 +213,7 @@ test("real mode runs a fresh reviewer phase after implementer commits", async ()
 
   const result = await runRealMode({
     githubToken: "gh-test-token",
+    execFile: () => "",
     listIssues: () => [
       {
         number: 7,
@@ -291,6 +294,7 @@ test("real mode extracts a valid review result and writes local artifacts", asyn
   const result = await runRealMode({
     githubToken: "gh-test-token",
     artifactRoot,
+    execFile: () => "",
     listIssues: () => [
       {
         number: 7,
@@ -354,12 +358,163 @@ test("real mode extracts a valid review result and writes local artifacts", asyn
   );
 });
 
+test("approved review results are finalized by pushing, commenting, and closing", async () => {
+  const artifactRoot = mkdtempSync(join(tmpdir(), "sandcastle-artifacts-"));
+  const commands: string[][] = [];
+
+  const result = await runRealMode({
+    githubToken: "gh-test-token",
+    artifactRoot,
+    execFile: (command, args) => {
+      commands.push([command, ...args]);
+      return "";
+    },
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Finalize approved issue",
+        body: "Finalize approved structured review results.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async () => ({
+      run: async (runOptions) => {
+        if (runOptions.name === "implementer") {
+          return {
+            iterations: [],
+            stdout: "Implemented finalization.",
+            commits: [{ sha: "abc1234", message: "Implement finalization" }],
+          };
+        }
+
+        if (runOptions.name === "reviewer") {
+          return {
+            iterations: [],
+            stdout: "Approved. Checks run: npm run test:sandcastle.",
+            commits: [{ sha: "def5678", message: "Tighten finalization" }],
+          };
+        }
+
+        return {
+          iterations: [],
+          stdout: `<review_result>{
+            "verdict": "approved",
+            "summary": "Implementation satisfies the selected issue.",
+            "checksRun": ["npm run test:sandcastle"],
+            "skippedChecks": [],
+            "blockers": [],
+            "prdNotes": ["PRD scope satisfied."],
+            "artifactPolicy": "Satisfied: no generated artifacts committed.",
+            "remoteBranchReady": true,
+            "issueComment": "Approved finalization slice."
+          }</review_result>`,
+          commits: [],
+        };
+      },
+      close: async () => ({}),
+    }),
+  });
+
+  const summaryPath = join(artifactRoot, "issue-7", "summary.md");
+
+  assert.equal(result.status, "approved");
+  assert.deepEqual(commands, [
+    ["git", "push", "origin", "sandcastle/issue-7"],
+    ["gh", "issue", "comment", "7", "--body-file", summaryPath],
+    ["gh", "issue", "close", "7", "--reason", "completed"],
+  ]);
+  assert.equal(result.pushStatus, "pushed");
+  assert.equal(result.commentStatus, "posted");
+  assert.equal(result.closureStatus, "closed");
+  assert.match(readFileSync(summaryPath, "utf8"), /Remote branch: `sandcastle\/issue-7`/);
+  assert.match(readFileSync(summaryPath, "utf8"), /abc1234 Implement finalization/);
+  assert.match(readFileSync(summaryPath, "utf8"), /def5678 Tighten finalization/);
+  assert.match(readFileSync(summaryPath, "utf8"), /npm run test:sandcastle/);
+  assert.match(readFileSync(summaryPath, "utf8"), /Satisfied: no generated artifacts committed/);
+  assert.match(result.message, /push=pushed/);
+  assert.match(result.message, /closure=closed/);
+});
+
+test("blocked review results post the summary without pushing or closing", async () => {
+  const artifactRoot = mkdtempSync(join(tmpdir(), "sandcastle-artifacts-"));
+  const commands: string[][] = [];
+
+  const result = await runRealMode({
+    githubToken: "gh-test-token",
+    artifactRoot,
+    execFile: (command, args) => {
+      commands.push([command, ...args]);
+      return "";
+    },
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Finalize blocked issue",
+        body: "Finalize blocked structured review results.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async () => ({
+      run: async (runOptions) => {
+        if (runOptions.name === "implementer") {
+          return {
+            iterations: [],
+            stdout: "Implemented finalization.",
+            commits: [{ sha: "abc1234", message: "Implement finalization" }],
+          };
+        }
+
+        if (runOptions.name === "reviewer") {
+          return {
+            iterations: [],
+            stdout: "Blocked. Checks run: npm run test:sandcastle.",
+            commits: [],
+          };
+        }
+
+        return {
+          iterations: [],
+          stdout: `<review_result>{
+            "verdict": "blocked",
+            "summary": "Implementation is blocked by a verification failure.",
+            "checksRun": ["npm run test:sandcastle"],
+            "skippedChecks": [],
+            "blockers": ["Focused tests fail."],
+            "prdNotes": ["PRD scope not yet satisfied."],
+            "artifactPolicy": "Satisfied: no generated artifacts committed.",
+            "remoteBranchReady": false,
+            "issueComment": "Blocked: focused tests fail."
+          }</review_result>`,
+          commits: [],
+        };
+      },
+      close: async () => ({}),
+    }),
+  });
+
+  const summaryPath = join(artifactRoot, "issue-7", "summary.md");
+
+  assert.equal(result.status, "blocked");
+  assert.deepEqual(commands, [
+    ["gh", "issue", "comment", "7", "--body-file", summaryPath],
+  ]);
+  assert.equal(result.pushStatus, "not-attempted");
+  assert.equal(result.commentStatus, "posted");
+  assert.equal(result.closureStatus, "not-attempted");
+  assert.match(readFileSync(summaryPath, "utf8"), /Blocked: focused tests fail/);
+  assert.match(result.message, /push=not-attempted/);
+  assert.match(result.message, /closure=not-attempted/);
+});
+
 test("review extraction retries invalid output with validation feedback", async () => {
   const extractionPromptArgs: unknown[] = [];
 
   const result = await runRealMode({
     githubToken: "gh-test-token",
     artifactRoot: mkdtempSync(join(tmpdir(), "sandcastle-artifacts-")),
+    execFile: () => "",
     listIssues: () => [
       {
         number: 7,

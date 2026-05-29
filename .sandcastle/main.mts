@@ -260,11 +260,15 @@ export interface RealModeResult {
   reviewerStdout?: string;
   reviewResult?: ReviewResult;
   artifactPaths?: ReviewArtifactPaths;
+  pushStatus?: "not-attempted" | "pushed";
+  commentStatus?: "not-attempted" | "posted";
+  closureStatus?: "not-attempted" | "closed";
 }
 
 export interface RunRealModeInput {
   githubToken: string;
   artifactRoot?: string;
+  execFile?: ExecFileString;
   listIssues?: () => GitHubIssue[];
   createIssueSandbox?: (
     options: CreateSandboxOptions,
@@ -431,6 +435,9 @@ export function writeReviewArtifacts(input: {
   artifactRoot?: string;
   issueNumber: number;
   result: ReviewResult;
+  issue?: SelectedIssue;
+  implementerCommits?: readonly { sha: string; message?: string }[];
+  reviewerCommits?: readonly { sha: string; message?: string }[];
 }): ReviewArtifactPaths {
   const issueArtifactDir = join(
     input.artifactRoot ?? ".sandcastle/artifacts",
@@ -450,7 +457,13 @@ export function writeReviewArtifacts(input: {
   );
   writeFileSync(
     paths.summaryMarkdown,
-    `# Review Result\n\n${input.result.summary}\n\n## Issue Comment\n\n${input.result.issueComment}\n`,
+    formatSummaryMarkdown({
+      issue: input.issue,
+      result: input.result,
+      implementerCommits: input.implementerCommits ?? [],
+      reviewerCommits: input.reviewerCommits ?? [],
+      artifactPaths: paths,
+    }),
   );
   writeFileSync(paths.verdictText, `${input.result.verdict}\n`);
 
@@ -492,6 +505,95 @@ export function writeExtractionFailureArtifacts(input: {
   writeFileSync(paths.verdictText, "extraction-failed\n");
 
   return paths;
+}
+
+function formatMarkdownList(items: readonly string[], emptyText: string) {
+  if (items.length === 0) {
+    return `- ${emptyText}`;
+  }
+
+  return items.map((item) => `- ${item}`).join("\n");
+}
+
+function formatCommitList(
+  commits: readonly { sha: string; message?: string }[],
+) {
+  if (commits.length === 0) {
+    return "- None";
+  }
+
+  return commits
+    .map((commit) =>
+      commit.message ? `- ${commit.sha} ${commit.message}` : `- ${commit.sha}`,
+    )
+    .join("\n");
+}
+
+function formatSummaryMarkdown(input: {
+  issue?: SelectedIssue;
+  result: ReviewResult;
+  implementerCommits: readonly { sha: string; message?: string }[];
+  reviewerCommits: readonly { sha: string; message?: string }[];
+  artifactPaths: ReviewArtifactPaths;
+}) {
+  const branchLine = input.issue
+    ? `Remote branch: \`${input.issue.branch}\``
+    : "Remote branch: not supplied";
+  const issueLine = input.issue
+    ? `Issue: #${input.issue.number} ${input.issue.title}`
+    : "Issue: not supplied";
+
+  return `# Review Result
+
+${input.result.summary}
+
+${issueLine}
+${branchLine}
+Verdict: \`${input.result.verdict}\`
+
+## Commit Summary
+
+Implementer commits:
+${formatCommitList(input.implementerCommits)}
+
+Reviewer commits:
+${formatCommitList(input.reviewerCommits)}
+
+## Checks
+
+Checks run:
+${formatMarkdownList(input.result.checksRun, "None reported")}
+
+Skipped checks:
+${formatMarkdownList(input.result.skippedChecks, "None")}
+
+## Artifacts And Logs
+
+- Review result JSON: \`${input.artifactPaths.reviewResultJson}\`
+- Summary markdown: \`${input.artifactPaths.summaryMarkdown}\`
+- Verdict text: \`${input.artifactPaths.verdictText}\`
+- Logs: not available in this local v1 slice
+
+## PRD Notes
+
+${formatMarkdownList(input.result.prdNotes, "None")}
+
+## Artifact Policy
+
+${input.result.artifactPolicy}
+
+## Blockers
+
+${formatMarkdownList(input.result.blockers, "None")}
+
+## Closure Rationale
+
+${input.result.verdict === "approved" ? "Approved by structured review extraction; runner may close as completed after pushing the branch and posting this summary." : "Blocked by structured review extraction; runner must leave the issue open."}
+
+## Issue Comment
+
+${input.result.issueComment}
+`;
 }
 
 export function buildReviewPromptArgs(input: {
@@ -609,6 +711,81 @@ async function extractReviewResult(input: {
   return { result: undefined, attempts: 3, error: retryFeedback };
 }
 
+function finalizeReviewResult(input: {
+  execFile: ExecFileString;
+  issue: SelectedIssue;
+  result: ReviewResult;
+  artifactPaths: ReviewArtifactPaths;
+}) {
+  if (input.result.verdict === "approved") {
+    input.execFile("git", ["push", "origin", input.issue.branch]);
+    input.execFile("gh", [
+      "issue",
+      "comment",
+      String(input.issue.number),
+      "--body-file",
+      input.artifactPaths.summaryMarkdown,
+    ]);
+    input.execFile("gh", [
+      "issue",
+      "close",
+      String(input.issue.number),
+      "--reason",
+      "completed",
+    ]);
+
+    return {
+      pushStatus: "pushed" as const,
+      commentStatus: "posted" as const,
+      closureStatus: "closed" as const,
+    };
+  }
+
+  input.execFile("gh", [
+    "issue",
+    "comment",
+    String(input.issue.number),
+    "--body-file",
+    input.artifactPaths.summaryMarkdown,
+  ]);
+
+  return {
+    pushStatus: "not-attempted" as const,
+    commentStatus: "posted" as const,
+    closureStatus: "not-attempted" as const,
+  };
+}
+
+function printTerminalSummary(input: {
+  issue: SelectedIssue;
+  implementerCommits: readonly { sha: string; message?: string }[];
+  reviewerCommits: readonly { sha: string; message?: string }[];
+  result: ReviewResult;
+  artifactPaths: ReviewArtifactPaths;
+  pushStatus: string;
+  commentStatus: string;
+  closureStatus: string;
+  stopReason: string;
+}) {
+  console.log("Sandcastle finalization summary:");
+  console.log(`- selected issue: #${input.issue.number} ${input.issue.title}`);
+  console.log(`- branch: ${input.issue.branch}`);
+  console.log(`- implementer commits: ${formatCommits(input.implementerCommits) || "none"}`);
+  console.log(`- reviewer commits: ${formatCommits(input.reviewerCommits) || "none"}`);
+  console.log(`- checks: ${input.result.checksRun.join("; ") || "none reported"}`);
+  console.log(
+    `- skipped checks: ${input.result.skippedChecks.join("; ") || "none"}`,
+  );
+  console.log(
+    `- artifact paths: ${input.artifactPaths.reviewResultJson}, ${input.artifactPaths.summaryMarkdown}, ${input.artifactPaths.verdictText}`,
+  );
+  console.log("- log paths: not available in this local v1 slice");
+  console.log(`- push status: ${input.pushStatus}`);
+  console.log(`- comment status: ${input.commentStatus}`);
+  console.log(`- closure status: ${input.closureStatus}`);
+  console.log(`- stop reason: ${input.stopReason}`);
+}
+
 export async function runRealMode(
   input: RunRealModeInput,
 ): Promise<RealModeResult> {
@@ -685,11 +862,33 @@ export async function runRealMode(
       artifactRoot: input.artifactRoot,
       issueNumber: issue.number,
       result: extraction.result,
+      issue,
+      implementerCommits: implementer.commits,
+      reviewerCommits: reviewer.commits,
+    });
+    const finalization = finalizeReviewResult({
+      execFile:
+        input.execFile ??
+        ((command, args) => execFileSync(command, args, { encoding: "utf8" })),
+      issue,
+      result: extraction.result,
+      artifactPaths,
+    });
+    const message = `Review extraction ${extraction.result.verdict} issue #${issue.number} after ${extraction.attempts} attempt(s); push=${finalization.pushStatus}; comment=${finalization.commentStatus}; closure=${finalization.closureStatus}.`;
+
+    printTerminalSummary({
+      issue,
+      implementerCommits: implementer.commits,
+      reviewerCommits: reviewer.commits,
+      result: extraction.result,
+      artifactPaths,
+      ...finalization,
+      stopReason: message,
     });
 
     return {
       status: extraction.result.verdict,
-      message: `Review extraction ${extraction.result.verdict} issue #${issue.number} after ${extraction.attempts} attempt(s).`,
+      message,
       issue,
       implementerCommits: implementer.commits,
       implementerStdout: implementer.stdout,
@@ -697,6 +896,7 @@ export async function runRealMode(
       reviewerStdout: reviewer.stdout,
       reviewResult: extraction.result,
       artifactPaths,
+      ...finalization,
     };
   } finally {
     await sandbox.close();
