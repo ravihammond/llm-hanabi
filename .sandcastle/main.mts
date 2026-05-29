@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -37,6 +43,16 @@ export interface SelectedIssue {
   body: string;
   comments: string[];
   branch: string;
+}
+
+export interface PlanIssue {
+  number: number;
+  title: string;
+  branch: string;
+}
+
+export interface PlanResult {
+  issues: PlanIssue[];
 }
 
 export interface ReviewResult {
@@ -92,33 +108,31 @@ function isBlockedIssue(issue: GitHubIssue) {
   return issue.labels.some((label) => label.name.toLowerCase() === "blocked");
 }
 
-function isParentPlanningIssue(issue: GitHubIssue) {
-  const title = issue.title.toLowerCase();
-
-  if (!/(parent|prd|planning)/.test(title)) {
-    return false;
-  }
-
-  return /(^|\s)#\d+\b/.test(issue.body);
-}
-
-export function selectReadyIssue(
-  issues: readonly GitHubIssue[],
+export function selectPlannedIssue(
+  plannedIssues: readonly PlanIssue[],
+  readyIssues: readonly GitHubIssue[],
 ): SelectedIssue | undefined {
-  const selected = [...issues]
-    .sort((left, right) => left.number - right.number)
-    .find((issue) => !isBlockedIssue(issue) && !isParentPlanningIssue(issue));
+  const readyByNumber = new Map(
+    readyIssues
+      .filter((issue) => !isBlockedIssue(issue))
+      .map((issue) => [issue.number, issue]),
+  );
+  const planned = plannedIssues.find((issue) =>
+    readyByNumber.has(issue.number),
+  );
 
-  if (!selected) {
+  if (!planned) {
     return undefined;
   }
 
+  const selected = readyByNumber.get(planned.number)!;
+
   return {
     number: selected.number,
-    title: selected.title,
+    title: planned.title || selected.title,
     body: selected.body,
     comments: selected.comments.map((comment) => comment.body),
-    branch: `sandcastle/issue-${selected.number}`,
+    branch: planned.branch,
   };
 }
 
@@ -140,6 +154,49 @@ export function listReadyIssues(
   ]);
 
   return JSON.parse(output) as GitHubIssue[];
+}
+
+export function parsePlanResult(stdout: string): PlanResult {
+  const planMatch = stdout.match(/<plan>([\s\S]*?)<\/plan>/);
+
+  if (!planMatch) {
+    throw new Error(`Planner did not produce a <plan> tag.\n\n${stdout}`);
+  }
+
+  return JSON.parse(planMatch[1]) as PlanResult;
+}
+
+function buildPlannerRunOptions(input: {
+  githubToken: string;
+  logging?: RunOptions["logging"];
+}): RunOptions {
+  return {
+    sandbox: docker(buildDockerOptions(input.githubToken)),
+    name: "Planner",
+    agent: codex("gpt-5.4", {
+      effort: "high",
+    }),
+    promptFile: "./.sandcastle/plan-prompt.md",
+    maxIterations: 1,
+    logging: input.logging,
+    hooks: {
+      sandbox: {
+        onSandboxReady: [
+          {
+            command: codexAuthSetupCommand(false),
+          },
+        ],
+      },
+    },
+  };
+}
+
+async function planReadyIssues(input: {
+  githubToken: string;
+  logging?: RunOptions["logging"];
+}): Promise<PlanIssue[]> {
+  const plan = await run(buildPlannerRunOptions(input));
+  return parsePlanResult(plan.stdout).issues;
 }
 
 function findMarkdownPathReferences(text: string) {
@@ -260,6 +317,7 @@ export interface RealModeResult {
   reviewerStdout?: string;
   reviewResult?: ReviewResult;
   artifactPaths?: ReviewArtifactPaths;
+  phaseLogPaths?: PhaseLogPaths;
   pushStatus?: "not-attempted" | "pushed";
   commentStatus?: "not-attempted" | "posted";
   closureStatus?: "not-attempted" | "closed";
@@ -268,8 +326,10 @@ export interface RealModeResult {
 export interface RunRealModeInput {
   githubToken: string;
   artifactRoot?: string;
+  logging?: RunOptions["logging"];
   execFile?: ExecFileString;
   listIssues?: () => GitHubIssue[];
+  planIssues?: () => Promise<PlanIssue[]>;
   createIssueSandbox?: (
     options: CreateSandboxOptions,
   ) => Promise<Pick<Sandbox, "close" | "run">>;
@@ -281,12 +341,125 @@ export interface ReviewArtifactPaths {
   verdictText: string;
 }
 
+export interface PhaseLogPaths {
+  implementer?: string;
+  reviewer?: string;
+  extractor?: string;
+}
+
 export interface FixtureBackedValidationResult {
   noSuitableIssue: RealModeResult;
   approvedIssue: RealModeResult;
   commands: string[][];
   phaseNames: string[];
   sandboxBranches: string[];
+}
+
+export interface RunLockHandle {
+  path: string;
+  release(): void;
+}
+
+function isRunningProcess(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String(error.code)
+        : "";
+
+    if (code === "ESRCH") {
+      return false;
+    }
+
+    throw error;
+  }
+}
+
+export function acquireRunLock(repoRoot = process.cwd()): RunLockHandle {
+  const sandcastleDir = join(repoRoot, ".sandcastle");
+  const path = join(sandcastleDir, "run.lock");
+
+  mkdirSync(sandcastleDir, { recursive: true });
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      writeFileSync(
+        path,
+        `${JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })}\n`,
+        { flag: "wx" },
+      );
+
+      let released = false;
+
+      return {
+        path,
+        release() {
+          if (released) {
+            return;
+          }
+
+          released = true;
+          try {
+            unlinkSync(path);
+          } catch (error) {
+            const code =
+              typeof error === "object" && error !== null && "code" in error
+                ? String(error.code)
+                : "";
+
+            if (code !== "ENOENT") {
+              throw error;
+            }
+          }
+        },
+      };
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? String(error.code)
+          : "";
+
+      if (code !== "EEXIST") {
+        throw error;
+      }
+
+      let existingPid: number | undefined;
+      let couldReadOwner = false;
+
+      try {
+        const existing = JSON.parse(readFileSync(path, "utf8")) as {
+          pid?: unknown;
+        };
+        const pid = Number(existing.pid);
+
+        if (Number.isInteger(pid) && pid > 0) {
+          existingPid = pid;
+          couldReadOwner = true;
+        }
+      } catch {
+        existingPid = undefined;
+      }
+
+      if (!couldReadOwner) {
+        throw new Error(
+          "Run lock exists but its owner could not be determined. Remove .sandcastle/run.lock only if you are sure no Sandcastle run is active.",
+        );
+      }
+
+      if (existingPid !== undefined && isRunningProcess(existingPid)) {
+        throw new Error(
+          `Another Sandcastle run is already active for this repo (pid ${existingPid}).`,
+        );
+      }
+
+      unlinkSync(path);
+    }
+  }
+
+  throw new Error("Could not acquire the Sandcastle run lock.");
 }
 
 export function buildDockerOptions(githubToken: string): DockerOptions {
@@ -331,6 +504,7 @@ export function buildIssueSandboxOptions(
 
 function buildImplementerRunOptions(input: {
   issue: SelectedIssue;
+  logging?: RunOptions["logging"];
 }): Parameters<Sandbox["run"]>[0] {
   return {
     name: "implementer",
@@ -344,6 +518,7 @@ function buildImplementerRunOptions(input: {
     promptArgs: buildIssuePromptArgs({ issue: input.issue }),
     maxIterations: 1,
     completionSignal: NORMAL_COMPLETION_SIGNAL,
+    logging: input.logging,
   };
 }
 
@@ -446,6 +621,7 @@ export function writeReviewArtifacts(input: {
   issue?: SelectedIssue;
   implementerCommits?: readonly { sha: string; message?: string }[];
   reviewerCommits?: readonly { sha: string; message?: string }[];
+  phaseLogPaths?: PhaseLogPaths;
 }): ReviewArtifactPaths {
   const issueArtifactDir = join(
     input.artifactRoot ?? ".sandcastle/artifacts",
@@ -471,6 +647,7 @@ export function writeReviewArtifacts(input: {
       implementerCommits: input.implementerCommits ?? [],
       reviewerCommits: input.reviewerCommits ?? [],
       artifactPaths: paths,
+      phaseLogPaths: input.phaseLogPaths,
     }),
   );
   writeFileSync(paths.verdictText, `${input.result.verdict}\n`);
@@ -543,6 +720,7 @@ function formatSummaryMarkdown(input: {
   implementerCommits: readonly { sha: string; message?: string }[];
   reviewerCommits: readonly { sha: string; message?: string }[];
   artifactPaths: ReviewArtifactPaths;
+  phaseLogPaths?: PhaseLogPaths;
 }) {
   const branchLine = input.issue
     ? `Remote branch: \`${input.issue.branch}\``
@@ -580,7 +758,9 @@ ${formatMarkdownList(input.result.skippedChecks, "None")}
 - Review result JSON: \`${input.artifactPaths.reviewResultJson}\`
 - Summary markdown: \`${input.artifactPaths.summaryMarkdown}\`
 - Verdict text: \`${input.artifactPaths.verdictText}\`
-- Logs: not available in this local v1 slice
+- Implementer log: \`${input.phaseLogPaths?.implementer ?? "stdout logging or not captured"}\`
+- Reviewer log: \`${input.phaseLogPaths?.reviewer ?? "stdout logging or not captured"}\`
+- Extractor log: \`${input.phaseLogPaths?.extractor ?? "stdout logging or not captured"}\`
 
 ## PRD Notes
 
@@ -619,6 +799,7 @@ export function buildReviewPromptArgs(input: {
 function buildReviewerRunOptions(input: {
   issue: SelectedIssue;
   implementerCommits: readonly { sha: string; message?: string }[];
+  logging?: RunOptions["logging"];
 }): Parameters<Sandbox["run"]>[0] {
   return {
     name: "reviewer",
@@ -635,6 +816,7 @@ function buildReviewerRunOptions(input: {
     }),
     maxIterations: 1,
     completionSignal: NORMAL_COMPLETION_SIGNAL,
+    logging: input.logging,
   };
 }
 
@@ -644,6 +826,7 @@ export function buildExtractionPromptArgs(input: {
   reviewerCommits: readonly { sha: string; message?: string }[];
   reviewerStdout: string;
   retryFeedback?: string;
+  phaseLogPaths?: PhaseLogPaths;
 }): PromptArgs {
   return {
     ...buildIssuePromptArgs({ issue: input.issue }),
@@ -652,8 +835,11 @@ export function buildExtractionPromptArgs(input: {
     DIFF_SUMMARY:
       "Summarize changed files and branch diff from the provided runner metadata and reviewer stdout. Do not run commands.",
     REVIEWER_STDOUT: input.reviewerStdout,
-    LOG_PATHS:
-      "Runner log paths are not available in this local v1 slice unless supplied by later finalization.",
+    LOG_PATHS: [
+      `Implementer log: ${input.phaseLogPaths?.implementer ?? "stdout logging or not captured"}`,
+      `Reviewer log: ${input.phaseLogPaths?.reviewer ?? "stdout logging or not captured"}`,
+      `Extractor log: ${input.phaseLogPaths?.extractor ?? "current extraction attempt"}`,
+    ].join("\n"),
     RETRY_FEEDBACK: input.retryFeedback ?? "No retry feedback.",
   };
 }
@@ -664,6 +850,8 @@ function buildExtractorRunOptions(input: {
   reviewerCommits: readonly { sha: string; message?: string }[];
   reviewerStdout: string;
   retryFeedback?: string;
+  logging?: RunOptions["logging"];
+  phaseLogPaths?: PhaseLogPaths;
 }): Parameters<Sandbox["run"]>[0] {
   return {
     name: "extractor",
@@ -677,6 +865,7 @@ function buildExtractorRunOptions(input: {
     promptArgs: buildExtractionPromptArgs(input),
     maxIterations: 1,
     completionSignal: NORMAL_COMPLETION_SIGNAL,
+    logging: input.logging,
   };
 }
 
@@ -686,6 +875,8 @@ async function extractReviewResult(input: {
   implementerCommits: readonly { sha: string; message?: string }[];
   reviewerCommits: readonly { sha: string; message?: string }[];
   reviewerStdout: string;
+  logging?: RunOptions["logging"];
+  phaseLogPaths?: PhaseLogPaths;
 }) {
   let retryFeedback: string | undefined;
 
@@ -697,6 +888,8 @@ async function extractReviewResult(input: {
         reviewerCommits: input.reviewerCommits,
         reviewerStdout: input.reviewerStdout,
         retryFeedback,
+        logging: input.logging,
+        phaseLogPaths: input.phaseLogPaths,
       }),
     );
 
@@ -705,7 +898,7 @@ async function extractReviewResult(input: {
       const errors = validateReviewResult(result);
 
       if (errors.length === 0) {
-        return { result, attempts: attempt };
+        return { result, attempts: attempt, logFilePath: extraction.logFilePath };
       }
 
       retryFeedback = `Attempt ${attempt} validation failed: ${errors.join("; ")}\nPrevious invalid output:\n${extraction.stdout}`;
@@ -770,6 +963,7 @@ function printTerminalSummary(input: {
   reviewerCommits: readonly { sha: string; message?: string }[];
   result: ReviewResult;
   artifactPaths: ReviewArtifactPaths;
+  phaseLogPaths?: PhaseLogPaths;
   pushStatus: string;
   commentStatus: string;
   closureStatus: string;
@@ -787,7 +981,9 @@ function printTerminalSummary(input: {
   console.log(
     `- artifact paths: ${input.artifactPaths.reviewResultJson}, ${input.artifactPaths.summaryMarkdown}, ${input.artifactPaths.verdictText}`,
   );
-  console.log("- log paths: not available in this local v1 slice");
+  console.log(
+    `- log paths: implementer=${input.phaseLogPaths?.implementer ?? "stdout logging or not captured"}, reviewer=${input.phaseLogPaths?.reviewer ?? "stdout logging or not captured"}, extractor=${input.phaseLogPaths?.extractor ?? "stdout logging or not captured"}`,
+  );
   console.log(`- push status: ${input.pushStatus}`);
   console.log(`- comment status: ${input.commentStatus}`);
   console.log(`- closure status: ${input.closureStatus}`);
@@ -798,7 +994,13 @@ export async function runRealMode(
   input: RunRealModeInput,
 ): Promise<RealModeResult> {
   const issues = input.listIssues ? input.listIssues() : listReadyIssues();
-  const issue = selectReadyIssue(issues);
+  const plannedIssues = input.planIssues
+    ? await input.planIssues()
+    : await planReadyIssues({
+        githubToken: input.githubToken,
+        logging: input.logging,
+      });
+  const issue = selectPlannedIssue(plannedIssues, issues);
 
   if (!issue) {
     const message =
@@ -819,7 +1021,12 @@ export async function runRealMode(
   );
 
   try {
-    const implementer = await sandbox.run(buildImplementerRunOptions({ issue }));
+    const implementer = await sandbox.run(
+      buildImplementerRunOptions({
+        issue,
+        logging: input.logging,
+      }),
+    );
 
     if (implementer.commits.length === 0) {
       return {
@@ -836,14 +1043,21 @@ export async function runRealMode(
       buildReviewerRunOptions({
         issue,
         implementerCommits: implementer.commits,
+        logging: input.logging,
       }),
     );
+    const phaseLogPaths: PhaseLogPaths = {
+      implementer: implementer.logFilePath,
+      reviewer: reviewer.logFilePath,
+    };
     const extraction = await extractReviewResult({
       sandbox,
       issue,
       implementerCommits: implementer.commits,
       reviewerCommits: reviewer.commits,
       reviewerStdout: reviewer.stdout,
+      logging: input.logging,
+      phaseLogPaths,
     });
 
     if (!extraction.result) {
@@ -862,9 +1076,12 @@ export async function runRealMode(
         implementerStdout: implementer.stdout,
         reviewerCommits: reviewer.commits,
         reviewerStdout: reviewer.stdout,
+        phaseLogPaths,
         artifactPaths,
       };
     }
+
+    phaseLogPaths.extractor = extraction.logFilePath;
 
     const artifactPaths = writeReviewArtifacts({
       artifactRoot: input.artifactRoot,
@@ -873,6 +1090,7 @@ export async function runRealMode(
       issue,
       implementerCommits: implementer.commits,
       reviewerCommits: reviewer.commits,
+      phaseLogPaths,
     });
     const finalization = finalizeReviewResult({
       execFile:
@@ -890,6 +1108,7 @@ export async function runRealMode(
       reviewerCommits: reviewer.commits,
       result: extraction.result,
       artifactPaths,
+      phaseLogPaths,
       ...finalization,
       stopReason: message,
     });
@@ -904,6 +1123,7 @@ export async function runRealMode(
       reviewerStdout: reviewer.stdout,
       reviewResult: extraction.result,
       artifactPaths,
+      phaseLogPaths,
       ...finalization,
     };
   } finally {
@@ -920,6 +1140,13 @@ export async function runFixtureBackedValidation(input: {
 
   const noSuitableIssue = await runRealMode({
     githubToken: "fixture-gh-token",
+    planIssues: async () => [
+      {
+        number: 6,
+        title: "Blocked fixture issue",
+        branch: "sandcastle/issue-6",
+      },
+    ],
     listIssues: () => [
       {
         number: 6,
@@ -942,6 +1169,13 @@ export async function runFixtureBackedValidation(input: {
       commands.push([command, ...args]);
       return "";
     },
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Fixture backed validation",
+        branch: "sandcastle/issue-7",
+      },
+    ],
     listIssues: () => [
       {
         number: 8,
@@ -1049,22 +1283,30 @@ export function buildRunOptions(input: BuildRunOptionsInput): RunOptions {
 
 export async function main(args = process.argv.slice(2)) {
   const options = parseCliOptions(args);
+  const runLock = acquireRunLock();
 
-  ensureDockerImage();
+  try {
+    ensureDockerImage();
 
-  const GH_TOKEN = getGitHubToken();
+    const GH_TOKEN = getGitHubToken();
 
-  if (!options.isSmoke) {
-    await runRealMode({ githubToken: GH_TOKEN });
-    return;
+    if (!options.isSmoke) {
+      await runRealMode({
+        githubToken: GH_TOKEN,
+        logging: options.useStdoutLogging ? { type: "stdout" } : undefined,
+      });
+      return;
+    }
+
+    await run(
+      buildRunOptions({
+        cli: options,
+        githubToken: GH_TOKEN,
+      }),
+    );
+  } finally {
+    runLock.release();
   }
-
-  await run(
-    buildRunOptions({
-      cli: options,
-      githubToken: GH_TOKEN,
-    }),
-  );
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

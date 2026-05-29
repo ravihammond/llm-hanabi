@@ -49,7 +49,6 @@ Review the implementation on the current branch against the selected issue, link
 - Do not run heavy downloads.
 - Do not run artifact-producing experiment commands unless this selected issue explicitly authorizes the exact command, budget, seed policy, expected signal, and artifact policy.
 - Do not commit generated artifacts, experiment outputs, logs, checkpoints, W&B files, downloaded weights, large binaries, or runtime outputs.
-- Preserve `.sandcastle/CODING_STANDARDS.md` unchanged.
 
 # Allowed constrained repairs
 

@@ -1,21 +1,29 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
+  acquireRunLock,
   buildDockerOptions,
   buildIssueSandboxOptions,
   buildIssuePromptArgs,
   buildReviewPromptArgs,
   buildRunOptions,
   listReadyIssues,
+  parsePlanResult,
   parseReviewResult,
   parseCliOptions,
   runFixtureBackedValidation,
   runRealMode,
-  selectReadyIssue,
+  selectPlannedIssue,
   validateReviewResult,
 } from "./main.mts";
 
@@ -43,30 +51,46 @@ test("iterations must be a positive integer", () => {
   );
 });
 
-test("real mode selects the lowest-numbered suitable ready issue", () => {
-  const selected = selectReadyIssue([
-    {
-      number: 12,
-      title: "Parent PRD: Sandcastle rollout",
-      body: "Planning issue with implementation children\n- #14\n- #15",
-      labels: [{ name: "ready-for-agent" }],
-      comments: [],
-    },
-    {
-      number: 9,
-      title: "Blocked runner setup",
-      body: "Cannot start yet.",
-      labels: [{ name: "ready-for-agent" }, { name: "blocked" }],
-      comments: [],
-    },
-    {
-      number: 7,
-      title: "Wire ready issue selection",
-      body: "Implement the deterministic selection slice.",
-      labels: [{ name: "ready-for-agent" }],
-      comments: [{ body: "Use the linked PRD as read-only context." }],
-    },
-  ]);
+test("real mode selects the first issue returned by the planner", () => {
+  const selected = selectPlannedIssue(
+    [
+      {
+        number: 7,
+        title: "Wire ready issue selection",
+        branch: "sandcastle/issue-7",
+      },
+    ],
+    [
+      {
+        number: 6,
+        title: "PRD: Count-only constrained RL",
+        body: "A PRD can be ready-for-agent as parent context but is not directly implementable.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+      {
+        number: 12,
+        title: "Parent PRD: Sandcastle rollout",
+        body: "Planning issue with implementation children\n- #14\n- #15",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+      {
+        number: 9,
+        title: "Blocked runner setup",
+        body: "Cannot start yet.",
+        labels: [{ name: "ready-for-agent" }, { name: "blocked" }],
+        comments: [],
+      },
+      {
+        number: 7,
+        title: "Wire ready issue selection",
+        body: "Implement the deterministic selection slice.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [{ body: "Use the linked PRD as read-only context." }],
+      },
+    ],
+  );
 
   assert.deepEqual(selected, {
     number: 7,
@@ -75,6 +99,37 @@ test("real mode selects the lowest-numbered suitable ready issue", () => {
     comments: ["Use the linked PRD as read-only context."],
     branch: "sandcastle/issue-7",
   });
+});
+
+test("planner output is parsed from Matt-style plan tags", () => {
+  assert.deepEqual(
+    parsePlanResult(`<plan>
+{"issues": [{"number": 7, "title": "Add classifier", "branch": "sandcastle/issue-7"}]}
+</plan>`),
+    {
+      issues: [
+        {
+          number: 7,
+          title: "Add classifier",
+          branch: "sandcastle/issue-7",
+        },
+      ],
+    },
+  );
+});
+
+test("planner prompt carries Matt's PRD and ready-issue selection rules", () => {
+  const prompt = readFileSync(".sandcastle/plan-prompt.md", "utf8");
+
+  assert.match(
+    prompt,
+    /gh issue list --state open --label ready-for-agent --limit 100/,
+  );
+  assert.match(
+    prompt,
+    /If the issue appears to be a PRD and it has implementation issues which link to it, the PRD cannot be worked on\./,
+  );
+  assert.match(prompt, /<plan>/);
 });
 
 test("real issue sandbox options use the deterministic branch and real setup", () => {
@@ -137,6 +192,7 @@ test("real mode stops before sandbox creation when no suitable issue exists", as
   const result = await runRealMode({
     githubToken: "gh-test-token",
     execFile: () => "",
+    planIssues: async () => [],
     listIssues: () => [
       {
         number: 9,
@@ -165,6 +221,13 @@ test("real mode runs a dedicated implementer phase for the selected issue", asyn
   const result = await runRealMode({
     githubToken: "gh-test-token",
     execFile: () => "",
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Wire ready issue selection",
+        branch: "sandcastle/issue-7",
+      },
+    ],
     listIssues: () => [
       {
         number: 7,
@@ -208,6 +271,75 @@ test("real mode runs a dedicated implementer phase for the selected issue", asyn
   assert.equal(closed, true);
 });
 
+test("real mode forwards stdout logging to sandbox phases when requested", async () => {
+  const phaseRuns: unknown[] = [];
+
+  await runRealMode({
+    githubToken: "gh-test-token",
+    logging: { type: "stdout" },
+    execFile: () => "",
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Wire stdout logging",
+        branch: "sandcastle/issue-7",
+      },
+    ],
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Wire stdout logging",
+        body: "Forward stdout logging through the real-mode phases.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async () => ({
+      run: async (runOptions) => {
+        phaseRuns.push(runOptions);
+
+        if (runOptions.name === "implementer") {
+          return {
+            iterations: [],
+            stdout: "Implemented stdout logging.",
+            commits: [{ sha: "abc1234", message: "Implement stdout logging" }],
+          };
+        }
+
+        if (runOptions.name === "reviewer") {
+          return {
+            iterations: [],
+            stdout: "Reviewer approved stdout logging.",
+            commits: [],
+          };
+        }
+
+        return {
+          iterations: [],
+          stdout: `<review_result>{
+            "verdict": "approved",
+            "summary": "Stdout logging was forwarded across all real-mode phases.",
+            "checksRun": ["npm run test:sandcastle"],
+            "skippedChecks": [],
+            "blockers": [],
+            "prdNotes": [],
+            "artifactPolicy": "Satisfied: no generated artifacts committed.",
+            "remoteBranchReady": true,
+            "issueComment": "Approved stdout logging slice."
+          }</review_result>`,
+          commits: [],
+        };
+      },
+      close: async () => ({}),
+    }),
+  });
+
+  assert.equal(phaseRuns.length, 3);
+  assert.match(JSON.stringify(phaseRuns[0]), /"logging":\{"type":"stdout"\}/);
+  assert.match(JSON.stringify(phaseRuns[1]), /"logging":\{"type":"stdout"\}/);
+  assert.match(JSON.stringify(phaseRuns[2]), /"logging":\{"type":"stdout"\}/);
+});
+
 test("real mode runs a fresh reviewer phase after implementer commits", async () => {
   const phaseRuns: unknown[] = [];
   let closed = false;
@@ -215,6 +347,13 @@ test("real mode runs a fresh reviewer phase after implementer commits", async ()
   const result = await runRealMode({
     githubToken: "gh-test-token",
     execFile: () => "",
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Wire ready issue selection",
+        branch: "sandcastle/issue-7",
+      },
+    ],
     listIssues: () => [
       {
         number: 7,
@@ -296,6 +435,13 @@ test("real mode extracts a valid review result and writes local artifacts", asyn
     githubToken: "gh-test-token",
     artifactRoot,
     execFile: () => "",
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Extract review result",
+        branch: "sandcastle/issue-7",
+      },
+    ],
     listIssues: () => [
       {
         number: 7,
@@ -359,6 +505,106 @@ test("real mode extracts a valid review result and writes local artifacts", asyn
   );
 });
 
+test("real mode records phase log paths in the summary artifact when available", async () => {
+  const artifactRoot = mkdtempSync(join(tmpdir(), "sandcastle-artifacts-"));
+
+  await runRealMode({
+    githubToken: "gh-test-token",
+    artifactRoot,
+    execFile: () => "",
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Record phase log paths",
+        branch: "sandcastle/issue-7",
+      },
+    ],
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Record phase log paths",
+        body: "Include implementer, reviewer, and extractor log paths in the summary.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async () => ({
+      run: async (runOptions) => {
+        if (runOptions.name === "implementer") {
+          return {
+            iterations: [],
+            stdout: "Implemented logging summary.",
+            commits: [{ sha: "abc1234", message: "Implement logging summary" }],
+            logFilePath: "/tmp/sandcastle-implementer.log",
+          };
+        }
+
+        if (runOptions.name === "reviewer") {
+          return {
+            iterations: [],
+            stdout: "Reviewer approved logging summary.",
+            commits: [],
+            logFilePath: "/tmp/sandcastle-reviewer.log",
+          };
+        }
+
+        return {
+          iterations: [],
+          stdout: `<review_result>{
+            "verdict": "approved",
+            "summary": "The runner captured phase log paths.",
+            "checksRun": ["npm run test:sandcastle"],
+            "skippedChecks": [],
+            "blockers": [],
+            "prdNotes": [],
+            "artifactPolicy": "Satisfied: no generated artifacts committed.",
+            "remoteBranchReady": true,
+            "issueComment": "Approved logging summary slice."
+          }</review_result>`,
+          commits: [],
+          logFilePath: "/tmp/sandcastle-extractor.log",
+        };
+      },
+      close: async () => ({}),
+    }),
+  });
+
+  const summary = readFileSync(
+    join(artifactRoot, "issue-7", "summary.md"),
+    "utf8",
+  );
+
+  assert.match(summary, /Implementer log: `\/tmp\/sandcastle-implementer\.log`/);
+  assert.match(summary, /Reviewer log: `\/tmp\/sandcastle-reviewer\.log`/);
+  assert.match(summary, /Extractor log: `\/tmp\/sandcastle-extractor\.log`/);
+});
+
+test("run lock rejects overlapping sandcastle invocations and allows reuse after release", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "sandcastle-lock-"));
+  const first = acquireRunLock(repoRoot);
+
+  assert.throws(
+    () => acquireRunLock(repoRoot),
+    /Another Sandcastle run is already active/,
+  );
+
+  first.release();
+
+  const second = acquireRunLock(repoRoot);
+  second.release();
+});
+
+test("run lock fails closed when an existing lock owner cannot be determined", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "sandcastle-lock-"));
+  mkdirSync(join(repoRoot, ".sandcastle"));
+  writeFileSync(join(repoRoot, ".sandcastle", "run.lock"), "not-json\n");
+
+  assert.throws(
+    () => acquireRunLock(repoRoot),
+    /Run lock exists but its owner could not be determined/,
+  );
+});
+
 test("approved review results are finalized by pushing, commenting, and closing", async () => {
   const artifactRoot = mkdtempSync(join(tmpdir(), "sandcastle-artifacts-"));
   const commands: string[][] = [];
@@ -370,6 +616,13 @@ test("approved review results are finalized by pushing, commenting, and closing"
       commands.push([command, ...args]);
       return "";
     },
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Finalize approved issue",
+        branch: "sandcastle/issue-7",
+      },
+    ],
     listIssues: () => [
       {
         number: 7,
@@ -448,6 +701,13 @@ test("blocked review results post the summary without pushing or closing", async
       commands.push([command, ...args]);
       return "";
     },
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Finalize blocked issue",
+        branch: "sandcastle/issue-7",
+      },
+    ],
     listIssues: () => [
       {
         number: 7,
@@ -516,6 +776,13 @@ test("review extraction retries invalid output with validation feedback", async 
     githubToken: "gh-test-token",
     artifactRoot: mkdtempSync(join(tmpdir(), "sandcastle-artifacts-")),
     execFile: () => "",
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Retry review extraction",
+        branch: "sandcastle/issue-7",
+      },
+    ],
     listIssues: () => [
       {
         number: 7,
@@ -598,6 +865,13 @@ test("review extraction fails closed with failure artifacts after three invalid 
   const result = await runRealMode({
     githubToken: "gh-test-token",
     artifactRoot,
+    planIssues: async () => [
+      {
+        number: 7,
+        title: "Fail closed extraction",
+        branch: "sandcastle/issue-7",
+      },
+    ],
     listIssues: () => [
       {
         number: 7,
