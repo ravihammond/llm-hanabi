@@ -14,6 +14,7 @@ RUN apt-get update && apt-get install -y \
   jq \
   build-essential \
   pkg-config \
+  python3-dev \
   libegl1 \
   libfontconfig1 \
   libfreetype6 \

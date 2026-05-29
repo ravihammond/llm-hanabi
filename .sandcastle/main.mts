@@ -166,7 +166,7 @@ export function parsePlanResult(stdout: string): PlanResult {
   return JSON.parse(planMatch[1]) as PlanResult;
 }
 
-function buildPlannerRunOptions(input: {
+export function buildPlannerRunOptions(input: {
   githubToken: string;
   logging?: RunOptions["logging"];
 }): RunOptions {
@@ -183,7 +183,7 @@ function buildPlannerRunOptions(input: {
       sandbox: {
         onSandboxReady: [
           {
-            command: codexAuthSetupCommand(false),
+            command: codexAuthSetupCommand(true),
           },
         ],
       },
@@ -226,6 +226,7 @@ export function buildIssuePromptArgs(input: {
     ISSUE_BODY: input.issue.body,
     ISSUE_COMMENTS: input.issue.comments.join("\n\n---\n\n"),
     ISSUE_BRANCH: input.issue.branch,
+    BRANCH: input.issue.branch,
     LINKED_CONTEXT: readLinkedContext(input.issue),
   };
 }

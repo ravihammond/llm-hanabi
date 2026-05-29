@@ -6,6 +6,9 @@ Issue number: `{{ISSUE_NUMBER}}`
 Issue title: `{{ISSUE_TITLE}}`
 Branch: `{{ISSUE_BRANCH}}`
 
+Review issue #{{ISSUE_NUMBER}} on branch `{{BRANCH}}`.
+You are working on `{{SOURCE_BRANCH}}`; compare it against `{{TARGET_BRANCH}}` before deciding whether it is ready.
+
 ## Selected Issue Body
 
 {{ISSUE_BODY}}
@@ -32,6 +35,10 @@ The selected issue remains the binding scope. Treat linked PRDs, comments, and o
 
 Review the implementation on the current branch against the selected issue, linked context, branch diff, implementer commits, tests, verification requirements, and artifact policy.
 
+# Repo Context
+
+Read `CONTEXT.md`, relevant ADRs, and `.sandcastle/CODING_STANDARDS.md`.
+
 # Hard Restrictions
 
 - Do not push branches.
@@ -49,10 +56,11 @@ Review the implementation on the current branch against the selected issue, link
 - Do not run heavy downloads.
 - Do not run artifact-producing experiment commands unless this selected issue explicitly authorizes the exact command, budget, seed policy, expected signal, and artifact policy.
 - Do not commit generated artifacts, experiment outputs, logs, checkpoints, W&B files, downloaded weights, large binaries, or runtime outputs.
+- Preserve `.sandcastle/CODING_STANDARDS.md` unchanged.
 
 # Allowed constrained repairs
 
-You may make and commit constrained repairs needed for acceptance:
+Actively improve the branch when a small, directly related repair is needed. You may make and commit constrained repairs needed for acceptance:
 
 - correctness fixes
 - test additions or repairs
@@ -60,7 +68,7 @@ You may make and commit constrained repairs needed for acceptance:
 - flakiness tightening
 - small clarity or maintainability improvements directly needed for acceptance
 
-If you modify code, tests, or source-like docs, commit your reviewer repair changes on `{{ISSUE_BRANCH}}` with a concise message.
+Stress-test edge cases and add tests where useful. If you make changes, commit them as a single conventional commit on `{{BRANCH}}`.
 
 # Review Process
 

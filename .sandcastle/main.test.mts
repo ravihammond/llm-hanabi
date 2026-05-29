@@ -15,6 +15,7 @@ import {
   buildDockerOptions,
   buildIssueSandboxOptions,
   buildIssuePromptArgs,
+  buildPlannerRunOptions,
   buildReviewPromptArgs,
   buildRunOptions,
   listReadyIssues,
@@ -130,6 +131,24 @@ test("planner prompt carries Matt's PRD and ready-issue selection rules", () => 
     /If the issue appears to be a PRD and it has implementation issues which link to it, the PRD cannot be worked on\./,
   );
   assert.match(prompt, /<plan>/);
+});
+
+test("planner uses lightweight Matt-style setup without repo dependency sync", () => {
+  const options = buildPlannerRunOptions({
+    githubToken: "gh-test-token",
+    logging: { type: "stdout" },
+  });
+
+  assert.equal(options.name, "Planner");
+  assert.equal(options.promptFile, "./.sandcastle/plan-prompt.md");
+  assert.equal(options.maxIterations, 1);
+  assert.equal(options.logging?.type, "stdout");
+  assert.match(JSON.stringify(options), /"GH_TOKEN":"gh-test-token"/);
+
+  const setupCommand =
+    options.hooks?.sandbox?.onSandboxReady?.[0]?.command ?? "";
+  assert.match(setupCommand, /auth\.json config\.toml AGENTS\.md rules/);
+  assert.doesNotMatch(setupCommand, /uv sync --locked/);
 });
 
 test("real issue sandbox options use the deterministic branch and real setup", () => {
@@ -942,6 +961,7 @@ test("issue prompt args include selected issue metadata and linked local context
   assert.equal(args.ISSUE_NUMBER, "7");
   assert.equal(args.ISSUE_TITLE, "Wire ready issue selection");
   assert.equal(args.ISSUE_BRANCH, "sandcastle/issue-7");
+  assert.equal(args.BRANCH, "sandcastle/issue-7");
   assert.equal(args.ISSUE_COMMENTS, "Comment body");
   assert.match(args.LINKED_CONTEXT, /Read-only PRD context/);
 });
@@ -961,6 +981,7 @@ test("review prompt args include issue metadata, implementer commits, and diff c
   assert.equal(args.ISSUE_NUMBER, "7");
   assert.equal(args.ISSUE_TITLE, "Wire ready issue selection");
   assert.equal(args.ISSUE_BRANCH, "sandcastle/issue-7");
+  assert.equal(args.BRANCH, "sandcastle/issue-7");
   assert.match(args.IMPLEMENTER_COMMITS, /abc1234 Wire selection/);
   assert.match(args.DIFF_CONTEXT, /branch diff/);
 });
@@ -1043,9 +1064,17 @@ test("review prompt binds scope, repair authority, verification, and artifact po
     "{{ISSUE_BODY}}",
     "{{ISSUE_COMMENTS}}",
     "{{ISSUE_BRANCH}}",
+    "{{BRANCH}}",
+    "{{SOURCE_BRANCH}}",
+    "{{TARGET_BRANCH}}",
     "{{LINKED_CONTEXT}}",
     "{{IMPLEMENTER_COMMITS}}",
     "{{DIFF_CONTEXT}}",
+    "Review issue #{{ISSUE_NUMBER}}",
+    "Actively improve the branch",
+    "Read `CONTEXT.md`, relevant ADRs, and `.sandcastle/CODING_STANDARDS.md`.",
+    "Stress-test edge cases and add tests where useful.",
+    "If you make changes, commit them as a single conventional commit.",
     "fresh separate Codex reviewer",
     "selected issue remains the binding scope",
     "Do not push branches.",
@@ -1144,7 +1173,20 @@ test("implement prompt binds scope, TDD, verification, and agent restrictions", 
     "{{ISSUE_BODY}}",
     "{{ISSUE_COMMENTS}}",
     "{{ISSUE_BRANCH}}",
+    "{{BRANCH}}",
+    "{{SOURCE_BRANCH}}",
+    "{{TARGET_BRANCH}}",
     "{{LINKED_CONTEXT}}",
+    "Implement issue #{{ISSUE_NUMBER}}",
+    "You are working on `{{SOURCE_BRANCH}}`, already created from `{{TARGET_BRANCH}}`.",
+    "Read the project's domain and architecture docs before changing code",
+    "`CONTEXT.md`",
+    "`docs/adr/` if relevant",
+    "`.sandcastle/CODING_STANDARDS.md`",
+    "Use red-green-refactor where applicable",
+    "Run `npm run typecheck` before committing.",
+    "Run focused tests where relevant.",
+    "with conventional commit messages",
     "selected issue is the binding scope",
     "Do not push branches.",
     "Do not post GitHub comments.",
@@ -1179,6 +1221,7 @@ test("dockerfile provides the CPU-only Sandcastle runtime baseline", () => {
   assert.match(dockerfile, /^FROM node:22-bookworm/m);
   assert.match(dockerfile, /apt-get install -y/);
   assert.match(dockerfile, /\bgh\b/);
+  assert.match(dockerfile, /python3-dev/);
   assert.match(dockerfile, /npm install -g @openai\/codex/);
   assert.match(dockerfile, /COPY --from=uv \/uv \/uvx \/bin\//);
   assert.match(dockerfile, /uv python install 3\.11/);
