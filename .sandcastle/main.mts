@@ -231,9 +231,14 @@ export interface BuildIssueSandboxOptionsInput {
 }
 
 export interface RealModeResult {
-  status: "created-sandbox" | "no-suitable-issue";
+  status:
+    | "implemented"
+    | "no-implementer-commits"
+    | "no-suitable-issue";
   message: string;
   issue?: SelectedIssue;
+  implementerCommits?: { sha: string }[];
+  implementerStdout?: string;
 }
 
 export interface RunRealModeInput {
@@ -241,7 +246,7 @@ export interface RunRealModeInput {
   listIssues?: () => GitHubIssue[];
   createIssueSandbox?: (
     options: CreateSandboxOptions,
-  ) => Promise<Pick<Sandbox, "close">>;
+  ) => Promise<Pick<Sandbox, "close" | "run">>;
 }
 
 export function buildDockerOptions(githubToken: string): DockerOptions {
@@ -284,6 +289,24 @@ export function buildIssueSandboxOptions(
   };
 }
 
+function buildImplementerRunOptions(input: {
+  issue: SelectedIssue;
+}): Parameters<Sandbox["run"]>[0] {
+  return {
+    name: "implementer",
+    agent: codex("gpt-5.4", {
+      effort: "high",
+      env: {
+        CODEX_HOME: "/home/agent/.codex",
+      },
+    }),
+    promptFile: "./.sandcastle/implement-prompt.md",
+    promptArgs: buildIssuePromptArgs({ issue: input.issue }),
+    maxIterations: 1,
+    completionSignal: NORMAL_COMPLETION_SIGNAL,
+  };
+}
+
 export async function runRealMode(
   input: RunRealModeInput,
 ): Promise<RealModeResult> {
@@ -308,13 +331,30 @@ export async function runRealMode(
     }),
   );
 
-  await sandbox.close();
+  try {
+    const implementer = await sandbox.run(buildImplementerRunOptions({ issue }));
 
-  return {
-    status: "created-sandbox",
-    message: `Created sandbox for issue #${issue.number} on ${issue.branch}.`,
-    issue,
-  };
+    if (implementer.commits.length === 0) {
+      return {
+        status: "no-implementer-commits",
+        message:
+          "Implementer produced no commits; stopping before review, extraction, push, comment, or closure.",
+        issue,
+        implementerCommits: [],
+        implementerStdout: implementer.stdout,
+      };
+    }
+
+    return {
+      status: "implemented",
+      message: `Implementer committed ${implementer.commits.length} change(s) for issue #${issue.number}.`,
+      issue,
+      implementerCommits: implementer.commits,
+      implementerStdout: implementer.stdout,
+    };
+  } finally {
+    await sandbox.close();
+  }
 }
 
 export function buildRunOptions(input: BuildRunOptionsInput): RunOptions {

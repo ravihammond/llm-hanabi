@@ -152,8 +152,9 @@ test("real mode stops before sandbox creation when no suitable issue exists", as
   assert.deepEqual(createdBranches, []);
 });
 
-test("real mode creates and closes a sandbox for the selected issue branch", async () => {
+test("real mode runs a dedicated implementer phase for the selected issue", async () => {
   const createdBranches: string[] = [];
+  const implementRuns: unknown[] = [];
   let closed = false;
 
   const result = await runRealMode({
@@ -170,6 +171,14 @@ test("real mode creates and closes a sandbox for the selected issue branch", asy
     createIssueSandbox: async (options) => {
       createdBranches.push(options.branch);
       return {
+        run: async (runOptions) => {
+          implementRuns.push(runOptions);
+          return {
+            iterations: [],
+            stdout: "No implementation commits were made.",
+            commits: [],
+          };
+        },
         close: async () => {
           closed = true;
           return {};
@@ -178,9 +187,18 @@ test("real mode creates and closes a sandbox for the selected issue branch", asy
     },
   });
 
-  assert.equal(result.status, "created-sandbox");
+  assert.equal(result.status, "no-implementer-commits");
   assert.equal(result.issue?.branch, "sandcastle/issue-7");
   assert.deepEqual(createdBranches, ["sandcastle/issue-7"]);
+  assert.equal(implementRuns.length, 1);
+  assert.match(JSON.stringify(implementRuns[0]), /"name":"implementer"/);
+  assert.match(
+    JSON.stringify(implementRuns[0]),
+    /"promptFile":"\.\/\.sandcastle\/implement-prompt\.md"/,
+  );
+  assert.match(JSON.stringify(implementRuns[0]), /"ISSUE_NUMBER":"7"/);
+  assert.match(JSON.stringify(implementRuns[0]), /"ISSUE_BRANCH":"sandcastle\/issue-7"/);
+  assert.match(JSON.stringify(implementRuns[0]), /"CODEX_HOME":"\/home\/agent\/\.codex"/);
   assert.equal(closed, true);
 });
 
@@ -265,6 +283,35 @@ test("smoke prompt verifies auth, clean repo state, and only writes to tmp", () 
     "gh auth status",
     "/tmp/sandcastle-smoke-test.txt",
     "Do not output the normal completion signal.",
+  ]) {
+    assert.match(prompt, new RegExp(expected.replaceAll("/", "\\/")));
+  }
+});
+
+test("implement prompt binds scope, TDD, verification, and agent restrictions", () => {
+  const prompt = readFileSync(".sandcastle/implement-prompt.md", "utf8");
+
+  for (const expected of [
+    "{{ISSUE_NUMBER}}",
+    "{{ISSUE_TITLE}}",
+    "{{ISSUE_BODY}}",
+    "{{ISSUE_COMMENTS}}",
+    "{{ISSUE_BRANCH}}",
+    "{{LINKED_CONTEXT}}",
+    "selected issue is the binding scope",
+    "Do not push branches.",
+    "Do not post GitHub comments.",
+    "Do not close GitHub issues.",
+    "Do not edit labels.",
+    "Write and run one failing behavior test first",
+    "Implement the smallest correct change",
+    "Do not write all tests first",
+    "Prefer public-interface and integration-style tests",
+    "Avoid mocking internals",
+    "Refactor only while tests are green",
+    "Do not run long training or evaluation jobs.",
+    "Do not commit generated artifacts",
+    "Preserve `.sandcastle/CODING_STANDARDS.md` unchanged.",
   ]) {
     assert.match(prompt, new RegExp(expected.replaceAll("/", "\\/")));
   }
