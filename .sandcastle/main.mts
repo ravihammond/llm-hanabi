@@ -233,12 +233,15 @@ export interface BuildIssueSandboxOptionsInput {
 export interface RealModeResult {
   status:
     | "implemented"
+    | "reviewed"
     | "no-implementer-commits"
     | "no-suitable-issue";
   message: string;
   issue?: SelectedIssue;
   implementerCommits?: { sha: string }[];
   implementerStdout?: string;
+  reviewerCommits?: { sha: string }[];
+  reviewerStdout?: string;
 }
 
 export interface RunRealModeInput {
@@ -307,6 +310,48 @@ function buildImplementerRunOptions(input: {
   };
 }
 
+function formatCommits(commits: readonly { sha: string; message?: string }[]) {
+  return commits
+    .map((commit) =>
+      commit.message ? `${commit.sha} ${commit.message}` : commit.sha,
+    )
+    .join("\n");
+}
+
+export function buildReviewPromptArgs(input: {
+  issue: SelectedIssue;
+  implementerCommits: readonly { sha: string; message?: string }[];
+}): PromptArgs {
+  return {
+    ...buildIssuePromptArgs({ issue: input.issue }),
+    IMPLEMENTER_COMMITS: formatCommits(input.implementerCommits),
+    DIFF_CONTEXT:
+      "Inspect the selected issue branch diff, changed files, and implementer commits in the sandbox before deciding the verdict.",
+  };
+}
+
+function buildReviewerRunOptions(input: {
+  issue: SelectedIssue;
+  implementerCommits: readonly { sha: string; message?: string }[];
+}): Parameters<Sandbox["run"]>[0] {
+  return {
+    name: "reviewer",
+    agent: codex("gpt-5.4", {
+      effort: "high",
+      env: {
+        CODEX_HOME: "/home/agent/.codex",
+      },
+    }),
+    promptFile: "./.sandcastle/review-prompt.md",
+    promptArgs: buildReviewPromptArgs({
+      issue: input.issue,
+      implementerCommits: input.implementerCommits,
+    }),
+    maxIterations: 1,
+    completionSignal: NORMAL_COMPLETION_SIGNAL,
+  };
+}
+
 export async function runRealMode(
   input: RunRealModeInput,
 ): Promise<RealModeResult> {
@@ -345,12 +390,21 @@ export async function runRealMode(
       };
     }
 
+    const reviewer = await sandbox.run(
+      buildReviewerRunOptions({
+        issue,
+        implementerCommits: implementer.commits,
+      }),
+    );
+
     return {
-      status: "implemented",
-      message: `Implementer committed ${implementer.commits.length} change(s) for issue #${issue.number}.`,
+      status: "reviewed",
+      message: `Reviewer completed for issue #${issue.number} after ${implementer.commits.length} implementer commit(s).`,
       issue,
       implementerCommits: implementer.commits,
       implementerStdout: implementer.stdout,
+      reviewerCommits: reviewer.commits,
+      reviewerStdout: reviewer.stdout,
     };
   } finally {
     await sandbox.close();

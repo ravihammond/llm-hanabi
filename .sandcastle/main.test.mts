@@ -8,6 +8,7 @@ import {
   buildDockerOptions,
   buildIssueSandboxOptions,
   buildIssuePromptArgs,
+  buildReviewPromptArgs,
   buildRunOptions,
   listReadyIssues,
   parseCliOptions,
@@ -202,6 +203,66 @@ test("real mode runs a dedicated implementer phase for the selected issue", asyn
   assert.equal(closed, true);
 });
 
+test("real mode runs a fresh reviewer phase after implementer commits", async () => {
+  const phaseRuns: unknown[] = [];
+  let closed = false;
+
+  const result = await runRealMode({
+    githubToken: "gh-test-token",
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Wire ready issue selection",
+        body: "Implement the deterministic selection slice.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [{ body: "Review the linked PRD as context only." }],
+      },
+    ],
+    createIssueSandbox: async () => ({
+      run: async (runOptions) => {
+        phaseRuns.push(runOptions);
+
+        if (phaseRuns.length === 1) {
+          return {
+            iterations: [],
+            stdout: "Implemented the selected issue.",
+            commits: [{ sha: "abc1234", message: "Wire selection" }],
+          };
+        }
+
+        return {
+          iterations: [],
+          stdout: "Reviewer accepted the implementation.",
+          commits: [],
+        };
+      },
+      close: async () => {
+        closed = true;
+        return {};
+      },
+    }),
+  });
+
+  assert.equal(result.status, "reviewed");
+  assert.equal(result.issue?.branch, "sandcastle/issue-7");
+  assert.equal(phaseRuns.length, 2);
+  assert.match(JSON.stringify(phaseRuns[0]), /"name":"implementer"/);
+  assert.match(JSON.stringify(phaseRuns[1]), /"name":"reviewer"/);
+  assert.match(
+    JSON.stringify(phaseRuns[1]),
+    /"promptFile":"\.\/\.sandcastle\/review-prompt\.md"/,
+  );
+  assert.match(JSON.stringify(phaseRuns[1]), /"ISSUE_NUMBER":"7"/);
+  assert.match(JSON.stringify(phaseRuns[1]), /"ISSUE_BRANCH":"sandcastle\/issue-7"/);
+  assert.match(JSON.stringify(phaseRuns[1]), /"IMPLEMENTER_COMMITS":/);
+  assert.match(JSON.stringify(phaseRuns[1]), /abc1234/);
+  assert.match(JSON.stringify(phaseRuns[1]), /"CODEX_HOME":"\/home\/agent\/\.codex"/);
+  assert.equal(result.implementerCommits?.length, 1);
+  assert.deepEqual(result.reviewerCommits, []);
+  assert.equal(result.reviewerStdout, "Reviewer accepted the implementation.");
+  assert.equal(closed, true);
+});
+
 test("issue prompt args include selected issue metadata and linked local context", () => {
   const tempDir = mkdtempSync(join(tmpdir(), "sandcastle-context-"));
   const contextFile = join(tempDir, "PRD.md");
@@ -222,6 +283,62 @@ test("issue prompt args include selected issue metadata and linked local context
   assert.equal(args.ISSUE_BRANCH, "sandcastle/issue-7");
   assert.equal(args.ISSUE_COMMENTS, "Comment body");
   assert.match(args.LINKED_CONTEXT, /Read-only PRD context/);
+});
+
+test("review prompt args include issue metadata, implementer commits, and diff context", () => {
+  const args = buildReviewPromptArgs({
+    issue: {
+      number: 7,
+      title: "Wire ready issue selection",
+      body: "Implement the deterministic selection slice.",
+      comments: ["Use the linked PRD as read-only context."],
+      branch: "sandcastle/issue-7",
+    },
+    implementerCommits: [{ sha: "abc1234", message: "Wire selection" }],
+  });
+
+  assert.equal(args.ISSUE_NUMBER, "7");
+  assert.equal(args.ISSUE_TITLE, "Wire ready issue selection");
+  assert.equal(args.ISSUE_BRANCH, "sandcastle/issue-7");
+  assert.match(args.IMPLEMENTER_COMMITS, /abc1234 Wire selection/);
+  assert.match(args.DIFF_CONTEXT, /branch diff/);
+});
+
+test("review prompt binds scope, repair authority, verification, and artifact policy", () => {
+  const prompt = readFileSync(".sandcastle/review-prompt.md", "utf8");
+
+  for (const expected of [
+    "{{ISSUE_NUMBER}}",
+    "{{ISSUE_TITLE}}",
+    "{{ISSUE_BODY}}",
+    "{{ISSUE_COMMENTS}}",
+    "{{ISSUE_BRANCH}}",
+    "{{LINKED_CONTEXT}}",
+    "{{IMPLEMENTER_COMMITS}}",
+    "{{DIFF_CONTEXT}}",
+    "fresh separate Codex reviewer",
+    "selected issue remains the binding scope",
+    "Do not push branches.",
+    "Do not post GitHub comments.",
+    "Do not close GitHub issues.",
+    "Do not edit labels.",
+    "Allowed constrained repairs",
+    "correctness fixes",
+    "test additions or repairs",
+    "verification-failure fixes",
+    "flakiness tightening",
+    "Do not expand ticket scope.",
+    "cheap syntax/import sanity check",
+    "focused changed-area tests",
+    "broader non-JAX or JAX/full-suite escalation",
+    "Do not run long training or evaluation jobs.",
+    "Do not run W&B-backed commands.",
+    "Inspect committed and uncommitted changes for disallowed artifacts.",
+    "findings, changes, checks run, skipped checks, blockers, PRD notes, and artifact policy",
+    "Preserve `.sandcastle/CODING_STANDARDS.md` unchanged.",
+  ]) {
+    assert.match(prompt, new RegExp(expected.replaceAll("/", "\\/")));
+  }
 });
 
 test("smoke run options use the read-only smoke path and sandbox env", () => {
