@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,9 +11,11 @@ import {
   buildReviewPromptArgs,
   buildRunOptions,
   listReadyIssues,
+  parseReviewResult,
   parseCliOptions,
   runRealMode,
   selectReadyIssue,
+  validateReviewResult,
 } from "./main.mts";
 
 test("smoke mode defaults to one iteration and supports stdout logging", () => {
@@ -230,9 +232,27 @@ test("real mode runs a fresh reviewer phase after implementer commits", async ()
           };
         }
 
+        if (phaseRuns.length === 2) {
+          return {
+            iterations: [],
+            stdout: "Reviewer accepted the implementation.",
+            commits: [],
+          };
+        }
+
         return {
           iterations: [],
-          stdout: "Reviewer accepted the implementation.",
+          stdout: `<review_result>{
+            "verdict": "approved",
+            "summary": "Reviewer accepted the implementation.",
+            "checksRun": ["npm run test:sandcastle"],
+            "skippedChecks": [],
+            "blockers": [],
+            "prdNotes": [],
+            "artifactPolicy": "Satisfied: no generated artifacts committed.",
+            "remoteBranchReady": true,
+            "issueComment": "Approved."
+          }</review_result>`,
           commits: [],
         };
       },
@@ -243,11 +263,12 @@ test("real mode runs a fresh reviewer phase after implementer commits", async ()
     }),
   });
 
-  assert.equal(result.status, "reviewed");
+  assert.equal(result.status, "approved");
   assert.equal(result.issue?.branch, "sandcastle/issue-7");
-  assert.equal(phaseRuns.length, 2);
+  assert.equal(phaseRuns.length, 3);
   assert.match(JSON.stringify(phaseRuns[0]), /"name":"implementer"/);
   assert.match(JSON.stringify(phaseRuns[1]), /"name":"reviewer"/);
+  assert.match(JSON.stringify(phaseRuns[2]), /"name":"extractor"/);
   assert.match(
     JSON.stringify(phaseRuns[1]),
     /"promptFile":"\.\/\.sandcastle\/review-prompt\.md"/,
@@ -261,6 +282,216 @@ test("real mode runs a fresh reviewer phase after implementer commits", async ()
   assert.deepEqual(result.reviewerCommits, []);
   assert.equal(result.reviewerStdout, "Reviewer accepted the implementation.");
   assert.equal(closed, true);
+});
+
+test("real mode extracts a valid review result and writes local artifacts", async () => {
+  const phaseNames: string[] = [];
+  const artifactRoot = mkdtempSync(join(tmpdir(), "sandcastle-artifacts-"));
+
+  const result = await runRealMode({
+    githubToken: "gh-test-token",
+    artifactRoot,
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Extract review result",
+        body: "Implement the extraction slice.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async () => ({
+      run: async (runOptions) => {
+        phaseNames.push(String(runOptions.name));
+
+        if (runOptions.name === "implementer") {
+          return {
+            iterations: [],
+            stdout: "Implemented extraction.",
+            commits: [{ sha: "abc1234", message: "Implement extraction" }],
+          };
+        }
+
+        if (runOptions.name === "reviewer") {
+          return {
+            iterations: [],
+            stdout:
+              "Approved. Checks run: npm run test:sandcastle. Artifact policy satisfied.",
+            commits: [{ sha: "def5678", message: "Tighten review checks" }],
+          };
+        }
+
+        return {
+          iterations: [],
+          stdout: `<review_result>{
+            "verdict": "approved",
+            "summary": "Implementation satisfies the selected issue.",
+            "checksRun": ["npm run test:sandcastle"],
+            "skippedChecks": [],
+            "blockers": [],
+            "prdNotes": ["PRD scope satisfied."],
+            "artifactPolicy": "Satisfied: no generated artifacts committed.",
+            "remoteBranchReady": true,
+            "issueComment": "Approved extraction slice."
+          }</review_result>`,
+          commits: [],
+        };
+      },
+      close: async () => ({}),
+    }),
+  });
+
+  assert.equal(result.status, "approved");
+  assert.deepEqual(phaseNames, ["implementer", "reviewer", "extractor"]);
+  assert.equal(result.reviewResult?.verdict, "approved");
+
+  const issueArtifactDir = join(artifactRoot, "issue-7");
+  assert.equal(existsSync(join(issueArtifactDir, "review_result.json")), true);
+  assert.equal(readFileSync(join(issueArtifactDir, "verdict.txt"), "utf8"), "approved\n");
+  assert.match(
+    readFileSync(join(issueArtifactDir, "summary.md"), "utf8"),
+    /Implementation satisfies the selected issue/,
+  );
+});
+
+test("review extraction retries invalid output with validation feedback", async () => {
+  const extractionPromptArgs: unknown[] = [];
+
+  const result = await runRealMode({
+    githubToken: "gh-test-token",
+    artifactRoot: mkdtempSync(join(tmpdir(), "sandcastle-artifacts-")),
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Retry review extraction",
+        body: "Retry invalid extractor output.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async () => ({
+      run: async (runOptions) => {
+        if (runOptions.name === "implementer") {
+          return {
+            iterations: [],
+            stdout: "Implemented extraction retry.",
+            commits: [{ sha: "abc1234", message: "Implement extraction retry" }],
+          };
+        }
+
+        if (runOptions.name === "reviewer") {
+          return {
+            iterations: [],
+            stdout: "Reviewer found the branch ready.",
+            commits: [],
+          };
+        }
+
+        extractionPromptArgs.push(runOptions.promptArgs);
+
+        if (extractionPromptArgs.length === 1) {
+          return {
+            iterations: [],
+            stdout: `<review_result>{
+              "verdict": "approved",
+              "summary": "Missing required approval details.",
+              "checksRun": [],
+              "skippedChecks": [],
+              "blockers": [],
+              "prdNotes": [],
+              "artifactPolicy": "",
+              "remoteBranchReady": false,
+              "issueComment": ""
+            }</review_result>`,
+            commits: [],
+          };
+        }
+
+        return {
+          iterations: [],
+          stdout: `<review_result>{
+            "verdict": "approved",
+            "summary": "Corrected extraction result.",
+            "checksRun": ["npm run test:sandcastle"],
+            "skippedChecks": [],
+            "blockers": [],
+            "prdNotes": [],
+            "artifactPolicy": "Satisfied: no generated artifacts committed.",
+            "remoteBranchReady": true,
+            "issueComment": "Approved after extraction retry."
+          }</review_result>`,
+          commits: [],
+        };
+      },
+      close: async () => ({}),
+    }),
+  });
+
+  assert.equal(result.status, "approved");
+  assert.equal(extractionPromptArgs.length, 2);
+  assert.match(
+    JSON.stringify(extractionPromptArgs[1]),
+    /validation failed.*issueComment is required/,
+  );
+});
+
+test("review extraction fails closed with failure artifacts after three invalid attempts", async () => {
+  const artifactRoot = mkdtempSync(join(tmpdir(), "sandcastle-artifacts-"));
+  let extractorAttempts = 0;
+
+  const result = await runRealMode({
+    githubToken: "gh-test-token",
+    artifactRoot,
+    listIssues: () => [
+      {
+        number: 7,
+        title: "Fail closed extraction",
+        body: "Fail closed after invalid extractor output.",
+        labels: [{ name: "ready-for-agent" }],
+        comments: [],
+      },
+    ],
+    createIssueSandbox: async () => ({
+      run: async (runOptions) => {
+        if (runOptions.name === "implementer") {
+          return {
+            iterations: [],
+            stdout: "Implemented extraction.",
+            commits: [{ sha: "abc1234", message: "Implement extraction" }],
+          };
+        }
+
+        if (runOptions.name === "reviewer") {
+          return {
+            iterations: [],
+            stdout: "Reviewer approved but extractor is malformed.",
+            commits: [],
+          };
+        }
+
+        extractorAttempts += 1;
+        return {
+          iterations: [],
+          stdout: "No structured result.",
+          commits: [],
+        };
+      },
+      close: async () => ({}),
+    }),
+  });
+
+  assert.equal(result.status, "extraction-failed");
+  assert.equal(extractorAttempts, 3);
+
+  const issueArtifactDir = join(artifactRoot, "issue-7");
+  assert.match(
+    readFileSync(join(issueArtifactDir, "verdict.txt"), "utf8"),
+    /extraction-failed/,
+  );
+  assert.match(
+    readFileSync(join(issueArtifactDir, "summary.md"), "utf8"),
+    /Review extraction failed after three attempts/,
+  );
 });
 
 test("issue prompt args include selected issue metadata and linked local context", () => {
@@ -302,6 +533,75 @@ test("review prompt args include issue metadata, implementer commits, and diff c
   assert.equal(args.ISSUE_BRANCH, "sandcastle/issue-7");
   assert.match(args.IMPLEMENTER_COMMITS, /abc1234 Wire selection/);
   assert.match(args.DIFF_CONTEXT, /branch diff/);
+});
+
+test("approved review results are parsed and validated from extractor stdout", () => {
+  const result = parseReviewResult(`
+    Extractor notes before the result.
+    <review_result>{
+      "verdict": "approved",
+      "summary": "Implementation satisfies the selected issue.",
+      "checksRun": ["npm run test:sandcastle"],
+      "skippedChecks": [],
+      "blockers": [],
+      "prdNotes": ["No PRD drift found."],
+      "artifactPolicy": "Satisfied: source-like changes only.",
+      "remoteBranchReady": true,
+      "issueComment": "Approved. Branch is ready for runner finalization."
+    }</review_result>
+  `);
+
+  assert.equal(result.verdict, "approved");
+  assert.deepEqual(validateReviewResult(result), []);
+});
+
+test("review result validation reports missing required schema fields", () => {
+  const errors = validateReviewResult({
+    verdict: "approved",
+    summary: "",
+  } as never);
+
+  assert.match(errors.join("\n"), /checksRun must be an array/);
+  assert.match(errors.join("\n"), /artifactPolicy must be a string/);
+});
+
+test("extraction prompt is read-only and requires one structured result block", () => {
+  const prompt = readFileSync(".sandcastle/extract-review-prompt.md", "utf8");
+
+  for (const expected of [
+    "{{ISSUE_NUMBER}}",
+    "{{ISSUE_TITLE}}",
+    "{{ISSUE_BODY}}",
+    "{{ISSUE_COMMENTS}}",
+    "{{ISSUE_BRANCH}}",
+    "{{LINKED_CONTEXT}}",
+    "{{IMPLEMENTER_COMMITS}}",
+    "{{REVIEWER_COMMITS}}",
+    "{{DIFF_SUMMARY}}",
+    "{{REVIEWER_STDOUT}}",
+    "{{LOG_PATHS}}",
+    "{{RETRY_FEEDBACK}}",
+    "Do not edit files.",
+    "Do not run commands.",
+    "Do not push branches.",
+    "Do not post GitHub comments.",
+    "Do not close GitHub issues.",
+    "Do not merge.",
+    "Do not create pull requests.",
+    "Do not edit labels.",
+    "exactly one `<review_result>{...}</review_result>` block",
+    "\"verdict\"",
+    "\"summary\"",
+    "\"checksRun\"",
+    "\"skippedChecks\"",
+    "\"blockers\"",
+    "\"prdNotes\"",
+    "\"artifactPolicy\"",
+    "\"remoteBranchReady\"",
+    "\"issueComment\"",
+  ]) {
+    assert.match(prompt, new RegExp(expected.replaceAll("/", "\\/")));
+  }
 });
 
 test("review prompt binds scope, repair authority, verification, and artifact policy", () => {

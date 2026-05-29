@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   codex,
@@ -36,6 +37,18 @@ export interface SelectedIssue {
   body: string;
   comments: string[];
   branch: string;
+}
+
+export interface ReviewResult {
+  verdict: "approved" | "blocked";
+  summary: string;
+  checksRun: string[];
+  skippedChecks: string[];
+  blockers: string[];
+  prdNotes: string[];
+  artifactPolicy: string;
+  remoteBranchReady: boolean;
+  issueComment: string;
 }
 
 type ExecFileString = (command: string, args: string[]) => string;
@@ -234,6 +247,9 @@ export interface RealModeResult {
   status:
     | "implemented"
     | "reviewed"
+    | "approved"
+    | "blocked"
+    | "extraction-failed"
     | "no-implementer-commits"
     | "no-suitable-issue";
   message: string;
@@ -242,14 +258,23 @@ export interface RealModeResult {
   implementerStdout?: string;
   reviewerCommits?: { sha: string }[];
   reviewerStdout?: string;
+  reviewResult?: ReviewResult;
+  artifactPaths?: ReviewArtifactPaths;
 }
 
 export interface RunRealModeInput {
   githubToken: string;
+  artifactRoot?: string;
   listIssues?: () => GitHubIssue[];
   createIssueSandbox?: (
     options: CreateSandboxOptions,
   ) => Promise<Pick<Sandbox, "close" | "run">>;
+}
+
+export interface ReviewArtifactPaths {
+  reviewResultJson: string;
+  summaryMarkdown: string;
+  verdictText: string;
 }
 
 export function buildDockerOptions(githubToken: string): DockerOptions {
@@ -318,6 +343,157 @@ function formatCommits(commits: readonly { sha: string; message?: string }[]) {
     .join("\n");
 }
 
+export function parseReviewResult(stdout: string): ReviewResult {
+  const matches = [...stdout.matchAll(/<review_result>([\s\S]*?)<\/review_result>/g)];
+
+  if (matches.length !== 1) {
+    throw new Error(
+      `Expected exactly one <review_result> block, found ${matches.length}.`,
+    );
+  }
+
+  return JSON.parse(matches[0][1]) as ReviewResult;
+}
+
+export function validateReviewResult(result: ReviewResult): string[] {
+  const errors: string[] = [];
+  const arrayFields = [
+    "checksRun",
+    "skippedChecks",
+    "blockers",
+    "prdNotes",
+  ] as const;
+  const stringFields = ["summary", "artifactPolicy", "issueComment"] as const;
+
+  if (result.verdict !== "approved" && result.verdict !== "blocked") {
+    errors.push("verdict must be approved or blocked");
+  }
+
+  for (const field of arrayFields) {
+    if (!Array.isArray(result[field])) {
+      errors.push(`${field} must be an array`);
+    }
+  }
+
+  for (const field of stringFields) {
+    if (typeof result[field] !== "string") {
+      errors.push(`${field} must be a string`);
+    }
+  }
+
+  if (typeof result.remoteBranchReady !== "boolean") {
+    errors.push("remoteBranchReady must be a boolean");
+  }
+
+  if (errors.length > 0) {
+    return errors;
+  }
+
+  if (!result.issueComment.trim()) {
+    errors.push("issueComment is required");
+  }
+
+  if (result.verdict === "approved") {
+    if (!result.summary.trim()) {
+      errors.push("approved verdict requires a non-empty summary");
+    }
+
+    if (
+      result.checksRun.length === 0 &&
+      result.skippedChecks.every((check) => !check.trim())
+    ) {
+      errors.push(
+        "approved verdict requires checksRun or explicit skippedChecks justification",
+      );
+    }
+
+    if (result.blockers.length > 0) {
+      errors.push("approved verdict requires empty blockers");
+    }
+
+    if (!result.artifactPolicy.trim()) {
+      errors.push("approved verdict requires artifact policy confirmation");
+    }
+
+    if (!result.remoteBranchReady) {
+      errors.push("approved verdict requires remoteBranchReady");
+    }
+  }
+
+  if (result.verdict === "blocked" && result.blockers.length === 0) {
+    errors.push("blocked verdict requires non-empty blockers");
+  }
+
+  return errors;
+}
+
+export function writeReviewArtifacts(input: {
+  artifactRoot?: string;
+  issueNumber: number;
+  result: ReviewResult;
+}): ReviewArtifactPaths {
+  const issueArtifactDir = join(
+    input.artifactRoot ?? ".sandcastle/artifacts",
+    `issue-${input.issueNumber}`,
+  );
+  mkdirSync(issueArtifactDir, { recursive: true });
+
+  const paths = {
+    reviewResultJson: join(issueArtifactDir, "review_result.json"),
+    summaryMarkdown: join(issueArtifactDir, "summary.md"),
+    verdictText: join(issueArtifactDir, "verdict.txt"),
+  };
+
+  writeFileSync(
+    paths.reviewResultJson,
+    `${JSON.stringify(input.result, null, 2)}\n`,
+  );
+  writeFileSync(
+    paths.summaryMarkdown,
+    `# Review Result\n\n${input.result.summary}\n\n## Issue Comment\n\n${input.result.issueComment}\n`,
+  );
+  writeFileSync(paths.verdictText, `${input.result.verdict}\n`);
+
+  return paths;
+}
+
+export function writeExtractionFailureArtifacts(input: {
+  artifactRoot?: string;
+  issueNumber: number;
+  error: string;
+}): ReviewArtifactPaths {
+  const issueArtifactDir = join(
+    input.artifactRoot ?? ".sandcastle/artifacts",
+    `issue-${input.issueNumber}`,
+  );
+  mkdirSync(issueArtifactDir, { recursive: true });
+
+  const paths = {
+    reviewResultJson: join(issueArtifactDir, "review_result.json"),
+    summaryMarkdown: join(issueArtifactDir, "summary.md"),
+    verdictText: join(issueArtifactDir, "verdict.txt"),
+  };
+
+  writeFileSync(
+    paths.reviewResultJson,
+    `${JSON.stringify(
+      {
+        verdict: "extraction-failed",
+        error: input.error,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    paths.summaryMarkdown,
+    `# Review Result\n\nReview extraction failed after three attempts.\n\n${input.error}\n`,
+  );
+  writeFileSync(paths.verdictText, "extraction-failed\n");
+
+  return paths;
+}
+
 export function buildReviewPromptArgs(input: {
   issue: SelectedIssue;
   implementerCommits: readonly { sha: string; message?: string }[];
@@ -350,6 +526,87 @@ function buildReviewerRunOptions(input: {
     maxIterations: 1,
     completionSignal: NORMAL_COMPLETION_SIGNAL,
   };
+}
+
+export function buildExtractionPromptArgs(input: {
+  issue: SelectedIssue;
+  implementerCommits: readonly { sha: string; message?: string }[];
+  reviewerCommits: readonly { sha: string; message?: string }[];
+  reviewerStdout: string;
+  retryFeedback?: string;
+}): PromptArgs {
+  return {
+    ...buildIssuePromptArgs({ issue: input.issue }),
+    IMPLEMENTER_COMMITS: formatCommits(input.implementerCommits),
+    REVIEWER_COMMITS: formatCommits(input.reviewerCommits),
+    DIFF_SUMMARY:
+      "Summarize changed files and branch diff from the provided runner metadata and reviewer stdout. Do not run commands.",
+    REVIEWER_STDOUT: input.reviewerStdout,
+    LOG_PATHS:
+      "Runner log paths are not available in this local v1 slice unless supplied by later finalization.",
+    RETRY_FEEDBACK: input.retryFeedback ?? "No retry feedback.",
+  };
+}
+
+function buildExtractorRunOptions(input: {
+  issue: SelectedIssue;
+  implementerCommits: readonly { sha: string; message?: string }[];
+  reviewerCommits: readonly { sha: string; message?: string }[];
+  reviewerStdout: string;
+  retryFeedback?: string;
+}): Parameters<Sandbox["run"]>[0] {
+  return {
+    name: "extractor",
+    agent: codex("gpt-5.4", {
+      effort: "high",
+      env: {
+        CODEX_HOME: "/home/agent/.codex",
+      },
+    }),
+    promptFile: "./.sandcastle/extract-review-prompt.md",
+    promptArgs: buildExtractionPromptArgs(input),
+    maxIterations: 1,
+    completionSignal: NORMAL_COMPLETION_SIGNAL,
+  };
+}
+
+async function extractReviewResult(input: {
+  sandbox: Pick<Sandbox, "run">;
+  issue: SelectedIssue;
+  implementerCommits: readonly { sha: string; message?: string }[];
+  reviewerCommits: readonly { sha: string; message?: string }[];
+  reviewerStdout: string;
+}) {
+  let retryFeedback: string | undefined;
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const extraction = await input.sandbox.run(
+      buildExtractorRunOptions({
+        issue: input.issue,
+        implementerCommits: input.implementerCommits,
+        reviewerCommits: input.reviewerCommits,
+        reviewerStdout: input.reviewerStdout,
+        retryFeedback,
+      }),
+    );
+
+    try {
+      const result = parseReviewResult(extraction.stdout);
+      const errors = validateReviewResult(result);
+
+      if (errors.length === 0) {
+        return { result, attempts: attempt };
+      }
+
+      retryFeedback = `Attempt ${attempt} validation failed: ${errors.join("; ")}\nPrevious invalid output:\n${extraction.stdout}`;
+    } catch (error) {
+      retryFeedback = `Attempt ${attempt} extraction failed: ${
+        error instanceof Error ? error.message : String(error)
+      }\nPrevious invalid output:\n${extraction.stdout}`;
+    }
+  }
+
+  return { result: undefined, attempts: 3, error: retryFeedback };
 }
 
 export async function runRealMode(
@@ -396,15 +653,50 @@ export async function runRealMode(
         implementerCommits: implementer.commits,
       }),
     );
+    const extraction = await extractReviewResult({
+      sandbox,
+      issue,
+      implementerCommits: implementer.commits,
+      reviewerCommits: reviewer.commits,
+      reviewerStdout: reviewer.stdout,
+    });
+
+    if (!extraction.result) {
+      const artifactPaths = writeExtractionFailureArtifacts({
+        artifactRoot: input.artifactRoot,
+        issueNumber: issue.number,
+        error: extraction.error ?? "Unknown extraction failure.",
+      });
+
+      return {
+        status: "extraction-failed",
+        message:
+          "Review extraction failed after three attempts; stopping before push, comment, or closure.",
+        issue,
+        implementerCommits: implementer.commits,
+        implementerStdout: implementer.stdout,
+        reviewerCommits: reviewer.commits,
+        reviewerStdout: reviewer.stdout,
+        artifactPaths,
+      };
+    }
+
+    const artifactPaths = writeReviewArtifacts({
+      artifactRoot: input.artifactRoot,
+      issueNumber: issue.number,
+      result: extraction.result,
+    });
 
     return {
-      status: "reviewed",
-      message: `Reviewer completed for issue #${issue.number} after ${implementer.commits.length} implementer commit(s).`,
+      status: extraction.result.verdict,
+      message: `Review extraction ${extraction.result.verdict} issue #${issue.number} after ${extraction.attempts} attempt(s).`,
       issue,
       implementerCommits: implementer.commits,
       implementerStdout: implementer.stdout,
       reviewerCommits: reviewer.commits,
       reviewerStdout: reviewer.stdout,
+      reviewResult: extraction.result,
+      artifactPaths,
     };
   } finally {
     await sandbox.close();
