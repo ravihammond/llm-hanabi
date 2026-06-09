@@ -4,12 +4,16 @@ import sys
 from pathlib import Path
 
 import pytest
+import jax.numpy as jnp
 
 CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
 if str(CONVENTION_SRC) not in sys.path:
     sys.path.insert(0, str(CONVENTION_SRC))
 
-from conventions.adaptive import build_resolved_classifier_for_config
+from conventions.adaptive import (
+    build_resolved_classifier_for_config,
+    compute_decision_constraint_metrics,
+)
 from conventions.resolved import ResolvedConventionClassifier
 
 
@@ -54,3 +58,124 @@ def test_non_adaptive_mode_does_not_build_classifier() -> None:
     config = _adaptive_config(REWARD_SHAPING_MODE="r_mix", R_MIX=[(0.0, 0.2, 0.0)])
 
     assert build_resolved_classifier_for_config(config) is None
+
+
+def test_decision_constraint_metrics_count_acting_rows_not_player_rewards() -> None:
+    info = {
+        "is_acting_player": jnp.array(
+            [
+                [True, False],
+                [False, True],
+                [True, False],
+            ]
+        ),
+        "raw_explicit_violation_cost": jnp.array(
+            [
+                [1.0, 1.0],
+                [0.0, 0.0],
+                [1.0, 1.0],
+            ]
+        ),
+        "resolved_opportunity": jnp.array(
+            [
+                [True, True],
+                [False, False],
+                [True, True],
+            ]
+        ),
+        "resolved_followed": jnp.array(
+            [
+                [False, False],
+                [False, False],
+                [False, False],
+            ]
+        ),
+        "resolved_not_followed": jnp.array(
+            [
+                [False, False],
+                [False, False],
+                [False, False],
+            ]
+        ),
+        "resolved_explicit_violation": jnp.array(
+            [
+                [True, True],
+                [False, False],
+                [True, True],
+            ]
+        ),
+        "resolved_convention_available": jnp.array(
+            [
+                [False, False],
+                [False, False],
+                [True, True],
+            ]
+        ),
+        "resolved_explicit_violation_available": jnp.array(
+            [
+                [True, True],
+                [False, False],
+                [True, True],
+            ]
+        ),
+        "resolved_main_clue_available": jnp.array(
+            [
+                [False, False],
+                [False, False],
+                [True, True],
+            ]
+        ),
+        "resolved_known_trash_available": jnp.array(
+            [
+                [False, False],
+                [False, False],
+                [False, False],
+            ]
+        ),
+    }
+    pre_transition_done = jnp.array(
+        [
+            [False, False],
+            [False, False],
+            [True, True],
+        ]
+    )
+
+    metrics = compute_decision_constraint_metrics(
+        info,
+        pre_transition_done,
+        adaptive_lambda=jnp.array(0.25),
+        objective="balanced_max",
+        alpha_global=0.5,
+        alpha_cond=0.25,
+    )
+
+    assert metrics["constraint_T"] == 2.0
+    assert metrics["constraint_O"] == 1.0
+    assert metrics["constraint_V"] == 1.0
+    assert metrics["constraint_global_rate"] == pytest.approx(1.0)
+    assert metrics["constraint_conditional_rate"] == pytest.approx(4.0)
+    assert metrics["constraint_balanced_max"] == pytest.approx(4.0)
+    assert metrics["constraint_selected_objective"] == pytest.approx(4.0)
+    assert metrics["constraint_objective_error"] == pytest.approx(3.0)
+    assert metrics["adaptive_lambda"] == pytest.approx(0.25)
+    assert metrics["constraint_explicit_violation_count"] == 1.0
+
+
+def test_decision_constraint_metrics_select_configured_objective() -> None:
+    info = {
+        "is_acting_player": jnp.array([[True, False]]),
+        "raw_explicit_violation_cost": jnp.array([[1.0, 1.0]]),
+        "resolved_opportunity": jnp.array([[True, True]]),
+    }
+    metrics = compute_decision_constraint_metrics(
+        info,
+        jnp.array([[False, False]]),
+        objective="global_rate",
+        alpha_global=0.25,
+        alpha_cond=0.25,
+    )
+
+    assert metrics["constraint_global_rate"] == pytest.approx(4.0)
+    assert metrics["constraint_conditional_rate"] == pytest.approx(4.0)
+    assert metrics["constraint_selected_objective"] == pytest.approx(4.0)

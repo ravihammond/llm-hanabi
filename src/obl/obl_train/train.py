@@ -25,7 +25,10 @@ from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
 from wrappers import ConventionRewardLogWrapper
 from conventions.adaptive import (
+    ADAPTIVE_CONSTRAINT_MODE,
     build_resolved_classifier_for_config,
+    compute_decision_constraint_metrics,
+    constraint_objective,
     fixed_adaptive_lambda,
     reward_shaping_mode,
 )
@@ -144,6 +147,7 @@ def make_train(config, run_name, wandb_run_name):
         config["CONV_PI_INJECTION"] = ["None"] * num_convs
     elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
         config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
+    shaping_mode = reward_shaping_mode(config)
     resolved_classifier = build_resolved_classifier_for_config(config)
     adaptive_lambda = jnp.array(fixed_adaptive_lambda(config), dtype=jnp.float32)
     
@@ -155,7 +159,7 @@ def make_train(config, run_name, wandb_run_name):
         env=env,
         verifier=verifier,
         r_mix=config["R_MIX"],
-        reward_shaping_mode=reward_shaping_mode(config),
+        reward_shaping_mode=shaping_mode,
         resolved_classifier=resolved_classifier,
     )
     # Wrap environment with a logging wrapper that records episode-level stats.
@@ -618,6 +622,17 @@ def make_train(config, run_name, wandb_run_name):
             jax.experimental.io_callback(log_convention_metrics, None, traj_batch_TB_.info, process_id, jnp.arange(len(config["CONVENTIONS"])))
             env_reward = traj_batch_TB_.info["env_reward"].mean()
             convention_reward = traj_batch_TB_.info["convention_reward"].mean()
+            constraint_metrics = {}
+            if shaping_mode == ADAPTIVE_CONSTRAINT_MODE:
+                constraint_metrics = compute_decision_constraint_metrics(
+                    traj_batch_TB_.info,
+                    traj_batch_TB_.done,
+                    adaptive_lambda=adaptive_lambda,
+                    objective=constraint_objective(config),
+                    alpha_global=float(config.get("ALPHA_GLOBAL", 0.01)),
+                    alpha_cond=float(config.get("ALPHA_COND", 0.05)),
+                    eps=float(config.get("CONSTRAINT_EPS", 1e-8)),
+                )
 
             # COMPUTE TD(LAMBDA) TARGETS
             def _compute_targets(last_env_state_E_, last_obs_EO_, last_done_B, last_hidden_state_LBW_, traj_batch_TB_):
@@ -1175,6 +1190,7 @@ def make_train(config, run_name, wandb_run_name):
             train_state, bm_train_state = update_state[0], update_state[1]
             metric_TB_ = traj_batch_TB_.info
             metric = jax.tree.map(lambda x: x[-1].mean(), metric_TB_)
+            metric.update(constraint_metrics)
             
             loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
             bm_loss_info = jax.tree.map(lambda x: x.mean(), bm_loss_info)

@@ -70,6 +70,10 @@
 # Convention Parameters
 "R_MIX": False
 "REWARD_SHAPING_MODE": "r_mix"  # "r_mix", "adaptive_constraint", or "none"
+"CONSTRAINT_OBJECTIVE": "balanced_max"  # "global_rate", "conditional_rate", or "balanced_max"
+"ALPHA_COND": 0.05
+"ALPHA_GLOBAL": 0.01
+"CONSTRAINT_EPS": 1e-8
 "INITIAL_LAMBDA": 0.0
 "MAX_LAMBDA": 100.0
 "CONVENTIONS": [["C", 0, "P", 4]]

@@ -666,11 +666,17 @@ def log_convention_metrics(info_dict_TB, process_id, conventions):
 
 def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id):
     metric['loss'] = {f"{process_id}/{key}": metric["loss"][key] for key in metric["loss"]}
+    constraint_metric = {
+        f"{process_id}/{key}": value
+        for key, value in metric.items()
+        if key.startswith("constraint_") or key == "adaptive_lambda"
+    }
     dict_to_log = {
         f"{process_id}/EP Returns": metric["returned_episode_returns"],
         f"UpdateStep": update_steps,
         f"{process_id}/Env Reward": env_reward,
         f"{process_id}/Convention Reward": conv_reward,
         **metric["loss"],
+        **constraint_metric,
     }
     wandb.log(dict_to_log)
