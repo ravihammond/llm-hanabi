@@ -8,9 +8,9 @@ The list above has already been filtered to issues ready for agent work. Do not 
 
 Skip PRD/meta issues whose title starts with `PRD:` when implementation issues reference them.
 
-## Recent RALPH commits (last 10)
+## Recent commits (last 10)
 
-!`git log --oneline --grep="RALPH" -10`
+!`git log --oneline -10`
 
 # Task
 
