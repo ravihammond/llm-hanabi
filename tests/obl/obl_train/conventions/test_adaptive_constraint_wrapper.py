@@ -15,6 +15,7 @@ if str(CONVENTION_SRC) not in sys.path:
 from conventions.base import BaseConventionRewardWrapper
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.utils import get_verifier
+from wrappers import ConventionRewardLogWrapper
 
 
 @struct.dataclass
@@ -117,6 +118,59 @@ def test_adaptive_constraint_shapes_both_rewards_and_exposes_resolved_diagnostic
     assert info["resolved_violating_actions"].shape == (2, 21)
     assert not bool(info["resolved_compatible_actions"][0, 3])
     assert not bool(info["resolved_violating_actions"][0, 3])
+
+
+def test_logged_adaptive_constraint_env_forwards_fixed_lambda() -> None:
+    env = BaseConventionRewardWrapper(
+        env=_Env(),
+        verifier=_Verifier(),
+        r_mix=[(0.0, 0.0, 0.0)],
+        reward_shaping_mode="adaptive_constraint",
+        resolved_classifier=_ResolvedClassifier(),
+    )
+    env = ConventionRewardLogWrapper(env)
+    _, state = env.reset(jax.random.PRNGKey(0))
+
+    _, _, reward, _, info = env.step(
+        jax.random.PRNGKey(1),
+        state,
+        {"agent_0": jnp.array(1), "agent_1": jnp.array(20)},
+        adaptive_constraint_lambda=jnp.array(2.5),
+    )
+
+    assert reward["agent_0"] == reward["agent_1"] == 1.5
+    assert reward["__all__"] == 1.5
+    assert info["raw_explicit_violation_cost"].tolist() == [1.0, 1.0]
+    assert info["returned_episode_returns"].tolist() == [0.0, 0.0]
+
+
+def test_logged_adaptive_constraint_env_forwards_fixed_lambda_under_vmap() -> None:
+    env = BaseConventionRewardWrapper(
+        env=_Env(),
+        verifier=_Verifier(),
+        r_mix=[(0.0, 0.0, 0.0)],
+        reward_shaping_mode="adaptive_constraint",
+        resolved_classifier=_ResolvedClassifier(),
+    )
+    env = ConventionRewardLogWrapper(env)
+    reset_keys = jax.random.split(jax.random.PRNGKey(0), 2)
+    _, state = jax.vmap(env.reset)(reset_keys)
+    step_keys = jax.random.split(jax.random.PRNGKey(1), 2)
+    actions = {
+        "agent_0": jnp.array([1, 1]),
+        "agent_1": jnp.array([20, 20]),
+    }
+
+    _, _, reward, _, info = jax.vmap(env.step, in_axes=(0, 0, 0, None))(
+        step_keys,
+        state,
+        actions,
+        jnp.array(2.5),
+    )
+
+    assert reward["agent_0"].tolist() == [1.5, 1.5]
+    assert reward["agent_1"].tolist() == [1.5, 1.5]
+    assert info["raw_explicit_violation_cost"].tolist() == [[1.0, 1.0], [1.0, 1.0]]
 
 
 def test_legacy_reward_mix_path_is_unchanged_when_mode_is_r_mix() -> None:

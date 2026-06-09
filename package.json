@@ -1,4 +1,6 @@
 {
+  "name": "llm-hanabi",
+  "private": true,
   "scripts": {
     "test": "make test-local",
     "test:sandcastle": "node --import tsx --test .sandcastle/main.test.mts",

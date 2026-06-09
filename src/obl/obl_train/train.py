@@ -9,7 +9,6 @@ from typing import NamedTuple, Any
 from flax.training.train_state import TrainState
 import distrax
 import jaxmarl
-from jaxmarl.wrappers.baselines import LogWrapper
 import wandb
 import hydra
 from hydra.core.hydra_config import HydraConfig
@@ -24,6 +23,7 @@ from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_sc
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
+from wrappers import ConventionRewardLogWrapper
 from conventions.adaptive import (
     build_resolved_classifier_for_config,
     fixed_adaptive_lambda,
@@ -159,7 +159,7 @@ def make_train(config, run_name, wandb_run_name):
         resolved_classifier=resolved_classifier,
     )
     # Wrap environment with a logging wrapper that records episode-level stats.
-    env = LogWrapper(env)
+    env = ConventionRewardLogWrapper(env)
     # Helper for belief marginalisation used in OBL fictitious rollouts.
     # belief_marginalizer = UnitConventionBeliefMarginalizer
     # verifier = UnitConventionVerifier

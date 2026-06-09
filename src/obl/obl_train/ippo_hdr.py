@@ -9,7 +9,6 @@ from typing import NamedTuple, Any
 from flax.training.train_state import TrainState
 import distrax
 import jaxmarl
-from jaxmarl.wrappers.baselines import LogWrapper
 import wandb
 from hydra import initialize, compose
 from hydra.core.global_hydra import GlobalHydra
@@ -22,6 +21,7 @@ from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_sc
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
+from wrappers import ConventionRewardLogWrapper
 from conventions.adaptive import (
     build_resolved_classifier_for_config,
     fixed_adaptive_lambda,
@@ -94,7 +94,7 @@ def make_train(config, run_name, wandb_run_name):
         reward_shaping_mode=reward_shaping_mode(config),
         resolved_classifier=resolved_classifier,
     )
-    env = LogWrapper(env)
+    env = ConventionRewardLogWrapper(env)
 
     config["ACTING_PLAYER_ONLY"] = False
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]

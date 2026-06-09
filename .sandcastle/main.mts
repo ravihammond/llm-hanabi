@@ -65,7 +65,7 @@ const PREPARE_CODEX_HOME_COMMAND =
   'set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e "/home/agent/.codex-host/$item" ]; then cp -R "/home/agent/.codex-host/$item" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml';
 
 /** Installs project dependencies inside the sandbox (skipped in smoke mode). */
-const INSTALL_DEPENDENCIES_COMMAND = 'npm install && uv sync --locked';
+const INSTALL_DEPENDENCIES_COMMAND = 'npm ci && uv sync --locked';
 
 /** Parsed command-line options that configure a run. */
 export interface CliOptions {
