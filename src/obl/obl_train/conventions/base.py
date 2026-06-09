@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 from functools import partial
 import chex
-from typing import List, Union, Optional, Sequence
+from typing import Any, List, Union, Optional, Sequence
 from flax import struct
 
 N_ACTIONS = 21
@@ -299,11 +299,25 @@ class BaseConventionEnvState:
     env_state: jaxmarl.environments.hanabi.hanabi_game.State
 
 class BaseConventionRewardWrapper(JaxMARLWrapper):
-    def __init__(self, env: jaxmarl.environments.hanabi.hanabi.HanabiEnv, r_mix: Tuple[Tuple[float, float, float]] = None, verifier: UnionConventionVerifier = None, **kwargs):
+    def __init__(
+        self,
+        env: jaxmarl.environments.hanabi.hanabi.HanabiEnv,
+        r_mix: Tuple[Tuple[float, float, float]] = None,
+        verifier: UnionConventionVerifier = None,
+        reward_shaping_mode: str = "r_mix",
+        resolved_classifier: Any | None = None,
+        **kwargs,
+    ):
         super().__init__(env)
+        if reward_shaping_mode not in ("r_mix", "adaptive_constraint", "none"):
+            raise ValueError(f"Invalid reward shaping mode: {reward_shaping_mode}")
         self.r_mix = r_mix
         self.verifier = verifier
         self.n_verifiers = len(verifier.verifiers)
+        self.reward_shaping_mode = reward_shaping_mode
+        self.resolved_classifier = resolved_classifier
+        if reward_shaping_mode == "adaptive_constraint" and resolved_classifier is None:
+            raise ValueError("adaptive_constraint reward shaping requires a resolved classifier")
         if r_mix is None:
             self.r_mix = [(0.0, 0.0, 0.0)] * self.n_verifiers
         else:
@@ -316,7 +330,14 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
         return obs, state
 
     @partial(jax.jit, static_argnums=0)
-    def step(self, key: chex.PRNGKey, state: BaseConventionEnvState, action: jnp.ndarray, **kwargs) -> Tuple[chex.Array, BaseConventionEnvState, float, bool, dict]:
+    def step(
+        self,
+        key: chex.PRNGKey,
+        state: BaseConventionEnvState,
+        action: jnp.ndarray,
+        adaptive_constraint_lambda: jnp.ndarray = jnp.array(0.0),
+        **kwargs,
+    ) -> Tuple[chex.Array, BaseConventionEnvState, float, bool, dict]:
         actions_array = jnp.array([action[agent] for agent in self._env.agents])
 
         convention_applies_all, convention_played_all, convention_broken_all, convention_action_taken_all, all_info = self.verifier.verify(state.env_state, actions_array, **kwargs)
@@ -333,6 +354,17 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
                 + self.r_mix[i][2] * broken_i
             )
 
+        resolved_classification = None
+        if self.reward_shaping_mode == "adaptive_constraint":
+            legal_moves = self._env.get_legal_moves(state.env_state)
+            cur_player_idx = jnp.nonzero(state.env_state.cur_player_idx, size=1)[0][0]
+            legal_action_mask = jnp.array([legal_moves[agent] for agent in self._env.agents])[cur_player_idx]
+            resolved_classification = self.resolved_classifier.classify(
+                state.env_state,
+                legal_action_mask,
+                actions=actions_array,
+            )
+
         obs, env_state, reward, done, info = self._env.step(key, state.env_state, action)
         
         info["env_reward"] = self._batchify_floats(reward)
@@ -345,10 +377,36 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
         # Shape note: if `value` is (num_verifiers,), repeating for `num_agents` yields (num_verifiers * num_agents,).
         info["all_info"] = {k: v[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0) for k, v in all_info.items()}
         info["all_info"]["convention_reward"] = convention_reward_all[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0)
-        shaped_reward = {agent: reward[agent] + convention_reward_all.sum(axis=0) for agent in self._env.agents}
-        shaped_reward["__all__"] = convention_reward_all.sum(axis=0) + reward["__all__"]
+        if self.reward_shaping_mode == "adaptive_constraint":
+            raw_cost = resolved_classification.raw_explicit_violation_cost
+            adaptive_penalty = adaptive_constraint_lambda * raw_cost
+            info["convention_reward"] = (-adaptive_penalty).repeat(self._env.num_agents)
+            info["raw_explicit_violation_cost"] = raw_cost.repeat(self._env.num_agents)
+            info["resolved_followed"] = resolved_classification.followed.repeat(self._env.num_agents)
+            info["resolved_not_followed"] = resolved_classification.not_followed.repeat(self._env.num_agents)
+            info["resolved_explicit_violation"] = resolved_classification.explicit_violation.repeat(self._env.num_agents)
+            info["resolved_convention_available"] = resolved_classification.convention_available.repeat(self._env.num_agents)
+            info["resolved_explicit_violation_available"] = resolved_classification.explicit_violation_available.repeat(self._env.num_agents)
+            info["resolved_opportunity"] = resolved_classification.opportunity.repeat(self._env.num_agents)
+            info["resolved_main_clue_available"] = resolved_classification.main_clue_available.repeat(self._env.num_agents)
+            info["resolved_gtp_configured"] = resolved_classification.gtp_configured.repeat(self._env.num_agents)
+            info["resolved_chop_configured"] = resolved_classification.chop_configured.repeat(self._env.num_agents)
+            info["resolved_known_trash_available"] = resolved_classification.known_trash_available.repeat(self._env.num_agents)
+            info["resolved_compatible_actions"] = resolved_classification.compatible_actions[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0)
+            info["resolved_violating_actions"] = resolved_classification.violating_actions[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0)
+            shaped_reward = {agent: reward[agent] - adaptive_penalty for agent in self._env.agents}
+            shaped_reward["__all__"] = reward["__all__"] - adaptive_penalty
+        elif self.reward_shaping_mode == "none":
+            shaped_reward = {agent: reward[agent] for agent in self._env.agents}
+            shaped_reward["__all__"] = reward["__all__"]
+        else:
+            convention_reward = convention_reward_all.sum(axis=0)
+            shaped_reward = {agent: reward[agent] + convention_reward for agent in self._env.agents}
+            shaped_reward["__all__"] = convention_reward + reward["__all__"]
+
+        cur_player_idx = jnp.nonzero(state.env_state.cur_player_idx, size=1)[0][0]
+        info["is_acting_player"] = jnp.arange(self._env.num_agents) == cur_player_idx
 
         state = state.replace(env_state=env_state)
         
         return obs, state, shaped_reward, done, info
-

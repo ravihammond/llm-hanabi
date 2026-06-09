@@ -24,6 +24,11 @@ from utils import batchify, unbatchify, save_model_checkpoint, get_cross_play_sc
 from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
+from conventions.adaptive import (
+    build_resolved_classifier_for_config,
+    fixed_adaptive_lambda,
+    reward_shaping_mode,
+)
 from conventions.utils import get_verifier
 import copy
 from functools import partial
@@ -139,12 +144,20 @@ def make_train(config, run_name, wandb_run_name):
         config["CONV_PI_INJECTION"] = ["None"] * num_convs
     elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
         config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
+    resolved_classifier = build_resolved_classifier_for_config(config)
+    adaptive_lambda = jnp.array(fixed_adaptive_lambda(config), dtype=jnp.float32)
     
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, convention_strs = get_verifier(config)
     config["CONVENTIONS_STR"] = convention_strs
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=config["R_MIX"])
+    env = BaseConventionRewardWrapper(
+        env=env,
+        verifier=verifier,
+        r_mix=config["R_MIX"],
+        reward_shaping_mode=reward_shaping_mode(config),
+        resolved_classifier=resolved_classifier,
+    )
     # Wrap environment with a logging wrapper that records episode-level stats.
     env = LogWrapper(env)
     # Helper for belief marginalisation used in OBL fictitious rollouts.
@@ -512,8 +525,8 @@ def make_train(config, run_name, wandb_run_name):
                 rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
                 # Step all environments in parallel.
                 next_obs_EO_, next_env_state_E_, reward_E_, next_done_E_, info_EP_ = jax.vmap(
-                    env.step, in_axes=(0, 0, 0)
-                )(rng_E_, env_state_E_, env_act_E_)
+                    env.step, in_axes=(0, 0, 0, None)
+                )(rng_E_, env_state_E_, env_act_E_, adaptive_lambda)
                 # Batchify rewards and dones.
                 reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
@@ -525,7 +538,7 @@ def make_train(config, run_name, wandb_run_name):
                 info_all_EPJ = info_EP_["all_info"]
                 info_B_ = {
                     **jax.tree.map(
-                        lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"])),
+                        lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"],) + x.shape[2:]),
                         {k: v for k, v in info_EP_.items() if k != "all_info"},
                     ),
                     "all_info": jax.tree.map(

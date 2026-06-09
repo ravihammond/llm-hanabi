@@ -69,6 +69,9 @@
 
 # Convention Parameters
 "R_MIX": False
+"REWARD_SHAPING_MODE": "r_mix"  # "r_mix", "adaptive_constraint", or "none"
+"INITIAL_LAMBDA": 0.0
+"MAX_LAMBDA": 100.0
 "CONVENTIONS": [["C", 0, "P", 4]]
 "CONV_AWARE_OBS": False
 "INCLUDE_DISCARD": False
