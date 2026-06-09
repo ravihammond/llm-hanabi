@@ -38,6 +38,7 @@ Pick the highest-priority open issue that is not blocked by another open issue.
    - List files changed
    - Note any blockers for the next iteration
 6. **Close** — close the issue with `gh issue close <ID> --comment "Completed by Sandcastle"` explaining what was done.
+7. **Stop** — after closing one issue, stop immediately and output `<promise>COMPLETE</promise>`; do not start another issue in the same Sandcastle run.
 
 ## Rules
 
