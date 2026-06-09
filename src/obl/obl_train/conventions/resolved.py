@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+import jax.numpy as jnp
+from flax import struct
+
+from conventions.chop import ChopConventionVerifier
+from conventions.gtp import GTPConventionVerifier
+from conventions.play import PlayConventionVerifier
+from conventions.save import (
+    CriticalSaveConventionVerifier,
+    FiveSaveConventionVerifier,
+    TwoSaveConventionVerifier,
+)
+
+N_ACTIONS = 21
+CLUE_START = 10
+CLUE_STOP = 20
+
+
+@struct.dataclass
+class ResolvedConventionClassification:
+    """Resolved convention masks and chosen-action diagnostics."""
+
+    compatible_actions: jnp.ndarray
+    violating_actions: jnp.ndarray
+    followed: jnp.ndarray
+    not_followed: jnp.ndarray
+    explicit_violation: jnp.ndarray
+    convention_available: jnp.ndarray
+    explicit_violation_available: jnp.ndarray
+    opportunity: jnp.ndarray
+    raw_explicit_violation_cost: jnp.ndarray
+    main_clue_available: jnp.ndarray
+    gtp_configured: jnp.ndarray
+    chop_configured: jnp.ndarray
+    known_trash_available: jnp.ndarray
+
+
+class ResolvedConventionClassifier:
+    """Resolve legacy convention verifier action masks into one classification."""
+
+    def __init__(
+        self,
+        *,
+        conventions: Sequence[str] | None = None,
+        play_verifier: Any | None = None,
+        critical_save_verifier: Any | None = None,
+        five_save_verifier: Any | None = None,
+        two_save_verifier: Any | None = None,
+        gtp_verifier: Any | None = None,
+        chop_verifier: Any | None = None,
+    ) -> None:
+        if conventions is not None:
+            (
+                play_verifier,
+                critical_save_verifier,
+                five_save_verifier,
+                two_save_verifier,
+                gtp_verifier,
+                chop_verifier,
+            ) = self._verifiers_from_conventions(
+                conventions,
+                play_verifier=play_verifier,
+                critical_save_verifier=critical_save_verifier,
+                five_save_verifier=five_save_verifier,
+                two_save_verifier=two_save_verifier,
+                gtp_verifier=gtp_verifier,
+                chop_verifier=chop_verifier,
+            )
+
+        self.play_verifier = play_verifier
+        self.critical_save_verifier = critical_save_verifier
+        self.five_save_verifier = five_save_verifier
+        self.two_save_verifier = two_save_verifier
+        self.gtp_verifier = gtp_verifier
+        self.chop_verifier = chop_verifier
+
+    def classify(
+        self,
+        state: Any,
+        legal_action_mask: jnp.ndarray,
+        *,
+        chosen_action: int | jnp.ndarray | None = None,
+        actions: jnp.ndarray | None = None,
+    ) -> ResolvedConventionClassification:
+        """Classify legal actions and the acting player's chosen action.
+
+        Args:
+            state: Pre-action Hanabi state.
+            legal_action_mask: Environment-legal action mask for the acting player.
+            chosen_action: Optional scalar action id for the acting player.
+            actions: Optional per-player action array. When supplied without
+                ``chosen_action``, the acting player's action is selected from
+                ``state.cur_player_idx``.
+
+        Returns:
+            Resolved action masks and mutually exclusive chosen-action flags.
+        """
+
+        legal_action_mask = legal_action_mask.astype(jnp.bool_)
+        compatible_actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        violating_actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+
+        clue_actions = _range_mask(CLUE_START, CLUE_STOP)
+        legal_clue_actions = jnp.logical_and(legal_action_mask, clue_actions)
+
+        main_clue_actions = self._main_clue_actions(state)
+        main_clue_actions = jnp.logical_and(main_clue_actions, legal_clue_actions)
+        main_clue_available = jnp.any(main_clue_actions)
+
+        gtp_configured = self.gtp_verifier is not None
+        if gtp_configured:
+            good_touch_actions = jnp.logical_and(
+                self.gtp_verifier.get_good_touch_clue_action_idxs(state).astype(jnp.bool_),
+                legal_clue_actions,
+            )
+            compatible_clues = jnp.logical_and(main_clue_actions, good_touch_actions)
+            gtp_violations = jnp.logical_and(legal_clue_actions, jnp.logical_not(good_touch_actions))
+        else:
+            compatible_clues = main_clue_actions
+            gtp_violations = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+
+        main_clue_violations = jnp.logical_and(
+            main_clue_available,
+            jnp.logical_and(legal_clue_actions, jnp.logical_not(compatible_clues)),
+        )
+        compatible_actions = jnp.logical_or(compatible_actions, compatible_clues)
+        violating_actions = jnp.logical_or(
+            violating_actions,
+            jnp.logical_or(main_clue_violations, gtp_violations),
+        )
+
+        (
+            compatible_discards,
+            violating_discards,
+            known_trash_available,
+        ) = self._discard_actions(state, legal_action_mask)
+        compatible_actions = jnp.logical_or(compatible_actions, compatible_discards)
+        violating_actions = jnp.logical_or(violating_actions, violating_discards)
+
+        compatible_actions = jnp.logical_and(compatible_actions, legal_action_mask)
+        violating_actions = jnp.logical_and(
+            violating_actions,
+            jnp.logical_and(legal_action_mask, jnp.logical_not(compatible_actions)),
+        )
+
+        convention_available = jnp.any(compatible_actions)
+        explicit_violation_available = jnp.any(violating_actions)
+        opportunity = jnp.logical_or(convention_available, explicit_violation_available)
+
+        if chosen_action is None and actions is not None:
+            cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+            chosen_action = actions[cur_player_idx]
+
+        followed = jnp.array(False, dtype=jnp.bool_)
+        explicit_violation = jnp.array(False, dtype=jnp.bool_)
+        if chosen_action is not None:
+            chosen_action = jnp.asarray(chosen_action, dtype=jnp.int32)
+            followed = compatible_actions[chosen_action]
+            explicit_violation = jnp.logical_and(jnp.logical_not(followed), violating_actions[chosen_action])
+
+        not_followed = jnp.logical_and(
+            convention_available,
+            jnp.logical_and(jnp.logical_not(followed), jnp.logical_not(explicit_violation)),
+        )
+
+        return ResolvedConventionClassification(
+            compatible_actions=compatible_actions,
+            violating_actions=violating_actions,
+            followed=followed,
+            not_followed=not_followed,
+            explicit_violation=explicit_violation,
+            convention_available=convention_available,
+            explicit_violation_available=explicit_violation_available,
+            opportunity=opportunity,
+            raw_explicit_violation_cost=explicit_violation.astype(jnp.float32),
+            main_clue_available=main_clue_available,
+            gtp_configured=jnp.array(gtp_configured, dtype=jnp.bool_),
+            chop_configured=jnp.array(self.chop_verifier is not None, dtype=jnp.bool_),
+            known_trash_available=known_trash_available,
+        )
+
+    def _main_clue_actions(self, state: Any) -> jnp.ndarray:
+        actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        if self.play_verifier is not None:
+            actions = _or_if_applies(
+                actions,
+                self.play_verifier.check_convention_applies(state),
+                self.play_verifier.get_play_hint_action_idxs(state),
+            )
+        if self.critical_save_verifier is not None:
+            actions = _or_if_applies(
+                actions,
+                self.critical_save_verifier.check_convention_applies(state),
+                self.critical_save_verifier.get_critical_save_hint_action_idxs(state),
+            )
+        if self.five_save_verifier is not None:
+            actions = _or_if_applies(
+                actions,
+                self.five_save_verifier.check_convention_applies(state),
+                self.five_save_verifier.get_5save_hint_action_idxs(state),
+            )
+        if self.two_save_verifier is not None:
+            actions = _or_if_applies(
+                actions,
+                self.two_save_verifier.check_convention_applies(state),
+                self.two_save_verifier.get_2save_hint_action_idxs(state),
+            )
+        return actions
+
+    def _discard_actions(
+        self,
+        state: Any,
+        legal_action_mask: jnp.ndarray,
+    ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        compatible = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        violating = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        known_trash_available = jnp.array(False, dtype=jnp.bool_)
+
+        if self.chop_verifier is None:
+            return compatible, violating, known_trash_available
+
+        legal_discards = jnp.logical_and(
+            legal_action_mask,
+            self.chop_verifier.get_discard_action_idxs(state).astype(jnp.bool_),
+        )
+        known_trash_discards = jnp.logical_and(
+            legal_discards,
+            self.chop_verifier.get_discardable_cards_action_idxs(state).astype(jnp.bool_),
+        )
+        known_trash_available = jnp.any(known_trash_discards)
+
+        chop_actions, _ = self.chop_verifier.get_chop_action_idxs(state)
+        legal_chop_discards = jnp.logical_and(legal_discards, chop_actions.astype(jnp.bool_))
+        chop_available = jnp.logical_and(
+            self.chop_verifier.check_convention_applies(state),
+            jnp.any(legal_chop_discards),
+        )
+
+        compatible = jnp.where(
+            known_trash_available,
+            known_trash_discards,
+            jnp.where(chop_available, legal_chop_discards, compatible),
+        )
+        discard_rule_available = jnp.logical_or(known_trash_available, chop_available)
+        violating = jnp.logical_and(
+            discard_rule_available,
+            jnp.logical_and(legal_discards, jnp.logical_not(compatible)),
+        )
+        return compatible, violating, known_trash_available
+
+    @staticmethod
+    def _verifiers_from_conventions(
+        conventions: Sequence[str],
+        *,
+        play_verifier: Any | None,
+        critical_save_verifier: Any | None,
+        five_save_verifier: Any | None,
+        two_save_verifier: Any | None,
+        gtp_verifier: Any | None,
+        chop_verifier: Any | None,
+    ) -> tuple[Any | None, Any | None, Any | None, Any | None, Any | None, Any | None]:
+        for convention in conventions:
+            if convention == "prompt":
+                raise ValueError("prompt is out of scope for resolved convention classifier v1")
+            if convention == "play":
+                play_verifier = play_verifier or PlayConventionVerifier()
+            elif convention == "critical_save":
+                critical_save_verifier = critical_save_verifier or CriticalSaveConventionVerifier()
+            elif convention == "5save":
+                five_save_verifier = five_save_verifier or FiveSaveConventionVerifier()
+            elif convention == "2save":
+                two_save_verifier = two_save_verifier or TwoSaveConventionVerifier()
+            elif convention == "gtp":
+                gtp_verifier = gtp_verifier or GTPConventionVerifier()
+            elif convention == "chop":
+                chop_verifier = chop_verifier or ChopConventionVerifier()
+            else:
+                raise ValueError(f"Invalid resolved convention: {convention}")
+        return (
+            play_verifier,
+            critical_save_verifier,
+            five_save_verifier,
+            two_save_verifier,
+            gtp_verifier,
+            chop_verifier,
+        )
+
+
+def _or_if_applies(actions: jnp.ndarray, applies: jnp.ndarray, mask: jnp.ndarray) -> jnp.ndarray:
+    return jnp.logical_or(actions, jnp.logical_and(applies.astype(jnp.bool_), mask.astype(jnp.bool_)))
+
+
+def _range_mask(start: int, stop: int) -> jnp.ndarray:
+    return jnp.zeros(N_ACTIONS, dtype=jnp.bool_).at[start:stop].set(True)
