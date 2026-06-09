@@ -8,9 +8,9 @@ The list above has already been filtered to issues ready for agent work. Do not 
 
 Skip PRD/meta issues whose title starts with `PRD:` when implementation issues reference them.
 
-## Recent commits (last 10)
+## Recent RALPH commits (last 10)
 
-!`git log --oneline -10`
+!`git log --oneline --grep="RALPH" -10`
 
 # Task
 
@@ -47,20 +47,6 @@ Pick the highest-priority open issue that is not blocked by another open issue.
 - If you are blocked (missing context, failing tests you cannot fix, external dependency), leave a comment on the issue and move on — do not close it.
 - Do not run long training or evaluation jobs.
 - Do not commit generated artifacts, logs, checkpoints, W&B files, downloaded weights, large binaries, or runtime outputs.
-
-## llm-hanabi convention-scope guard
-
-For issues #6 through #13, do **not** implement or test in:
-
-- `src/obl/obl_train/conventions/h_group/`
-- `tests/obl/obl_train/conventions/h_group/`
-
-Use the older convention verifier path instead:
-
-- Source under `src/obl/obl_train/conventions/*.py`
-- Tests directly under `tests/obl/obl_train/conventions/`
-
-If an issue or PRD mentions "h-group convention semantics", interpret that as the semantics represented by the older verifier modules, not permission to touch the `h_group` package.
 
 # Done
 
