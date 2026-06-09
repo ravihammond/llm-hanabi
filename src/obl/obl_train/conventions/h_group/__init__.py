@@ -3,6 +3,7 @@
 from .action_codec import ActionKind, DecodedAction, HanabiActionCodec
 from .card_registry import CardRegistry, TrackedCard
 from .config import DEFAULT_COLOR_MAP, HanabiGameLayout
+from .resolved import ResolvedConventionClassification, ResolvedConventionClassifier
 from .semantic_memory import initialize_hgroup_state, update_hgroup_state
 from .transition import (
     PublicCardIdentity,
@@ -20,6 +21,8 @@ __all__ = [
     "DEFAULT_COLOR_MAP",
     "HanabiActionCodec",
     "HanabiGameLayout",
+    "ResolvedConventionClassification",
+    "ResolvedConventionClassifier",
     "initialize_hgroup_state",
     "PublicCardIdentity",
     "PublicCardMove",

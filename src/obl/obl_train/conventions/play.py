@@ -1,5 +1,9 @@
-from conventions.base import BaseConventionVerifier
-from conventions.gtp import GTPConventionVerifier
+try:
+    from conventions.base import BaseConventionVerifier
+    from conventions.gtp import GTPConventionVerifier
+except ModuleNotFoundError:  # pragma: no cover - package import path fallback
+    from .base import BaseConventionVerifier
+    from .gtp import GTPConventionVerifier
 import jax
 import jaxmarl
 import jax.numpy as jnp
