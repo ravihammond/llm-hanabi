@@ -16,6 +16,7 @@ tmp/
 wandb/
 outputs/
 .codex-runs/
+.sandcastle.*backup*/
 models/
 pipeline_models/
 hf/
