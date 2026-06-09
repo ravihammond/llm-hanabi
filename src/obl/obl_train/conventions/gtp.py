@@ -1,7 +1,4 @@
-try:
-    from conventions.base import BaseConventionVerifier
-except ModuleNotFoundError:  # pragma: no cover - package import path fallback
-    from .base import BaseConventionVerifier
+from conventions.base import BaseConventionVerifier
 import jax
 import jaxmarl
 import jax.numpy as jnp
@@ -195,4 +192,5 @@ class GTPConventionVerifier(BaseConventionVerifier):
         if mask_type == "IN":
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_good_touch_clue_actions(avail_actions), lambda: avail_actions)
         return avail_actions
+
 
