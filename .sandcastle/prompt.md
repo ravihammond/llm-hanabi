@@ -48,6 +48,20 @@ Pick the highest-priority open issue that is not blocked by another open issue.
 - Do not run long training or evaluation jobs.
 - Do not commit generated artifacts, logs, checkpoints, W&B files, downloaded weights, large binaries, or runtime outputs.
 
+## llm-hanabi convention-scope guard
+
+For issues #6 through #13, do **not** implement or test in:
+
+- `src/obl/obl_train/conventions/h_group/`
+- `tests/obl/obl_train/conventions/h_group/`
+
+Use the older convention verifier path instead:
+
+- Source under `src/obl/obl_train/conventions/*.py`
+- Tests directly under `tests/obl/obl_train/conventions/`
+
+If an issue or PRD mentions "h-group convention semantics", interpret that as the semantics represented by the older verifier modules, not permission to touch the `h_group` package.
+
 # Done
 
 When all actionable issues are complete (or you are blocked on all remaining ones), output the completion signal:
