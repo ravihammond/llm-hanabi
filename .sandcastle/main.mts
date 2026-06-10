@@ -13,10 +13,10 @@
  *
  * Usage:
  *
- *   Normal simple-loop mode:
+ *   Normal implementation-review mode:
  *     npm run sandcastle
  *
- *   Normal simple-loop mode with live stdout logging:
+ *   Normal implementation-review mode with live stdout logging:
  *     npm run sandcastle -- --stdout
  *
  *   Smoke-test mode, default 1 iteration:
@@ -28,8 +28,13 @@
  *   Smoke-test mode with live stdout logging:
  *     npm run sandcastle -- --smoke --stdout
  *
- *   Normal mode with N iterations:
+ *   Normal implementation-review mode with N iterations:
  *     npm run sandcastle -- --iterations 5
+ *
+ * Normal mode commits one implementation slice locally, merges it back to the
+ * current host branch, then stops so a separate review/fix loop can inspect a
+ * stable committed diff. Smoke mode remains isolated in Sandcastle's temporary
+ * worktree.
  *
  * Codex auth is expected to already be prepared on the host at:
  *   ~/.codex-shared/auth.json
@@ -227,6 +232,20 @@ async function main(): Promise<void> {
         sandboxPath: '/home/agent/.codex-host',
         readonly: true,
       },
+      {
+        // Mount user-managed skills at $HOME/.agents/skills, which Codex
+        // scans automatically for user-scoped skills.
+        hostPath: '~/.agents',
+        sandboxPath: '/home/agent/.agents',
+        readonly: true,
+      },
+      {
+        // The ~/.agents/skills entries are symlinks into ~/.skills, so both
+        // trees must be present in the sandbox for the links to resolve.
+        hostPath: '~/.skills',
+        sandboxPath: '/Users/ravi/.skills',
+        readonly: true,
+      },
     ],
   });
 
@@ -241,13 +260,14 @@ async function main(): Promise<void> {
     ? './.sandcastle/prompt.smoke.md'
     : './.sandcastle/prompt.md';
 
-  // Reuse installed node_modules in normal mode to avoid reinstalling; smoke
-  // mode starts from an empty worktree.
+  // Normal mode commits in a temporary worktree and merges those commits back
+  // to the current host branch, giving the reviewer a stable committed diff.
+  // Smoke mode starts from an empty temporary worktree.
   const copyToWorktree = smoke ? [] : ['node_modules'];
 
-  // Normal mode uses COMPLETE to stop early once all actionable issues are
-  // done. Smoke mode deliberately uses a signal the prompt will not print, so
-  // --iterations N actually runs N smoke iterations.
+  // Normal mode stops as soon as one issue is ready for review. Smoke mode
+  // deliberately uses a signal the prompt will not print, so --iterations N
+  // actually runs N smoke iterations.
   const completionSignal = smoke
     ? '__SANDCASTLE_SMOKE_DO_NOT_STOP__'
     : 'COMPLETE';
@@ -266,7 +286,6 @@ async function main(): Promise<void> {
     agent,
     promptFile,
     maxIterations: iterations,
-    // Merge each iteration's work back onto the head branch.
     branchStrategy: {type: 'merge-to-head'},
     copyToWorktree,
     completionSignal,
