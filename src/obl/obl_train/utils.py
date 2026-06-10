@@ -664,13 +664,28 @@ def log_convention_metrics(info_dict_TB, process_id, conventions):
 
     _log_convention_metrics(info_dict_TB, "All")
 
+def _controller_method_name(method_code):
+    method_names = ("fixed_lambda", "rcpo", "pi", "pid")
+    return method_names[int(np.asarray(method_code))]
+
+
 def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id):
     metric['loss'] = {f"{process_id}/{key}": metric["loss"][key] for key in metric["loss"]}
+    controller_metric_keys = {
+        "lambda_before_update",
+        "lambda_raw_after_update",
+        "lambda_clamped_after_update",
+        "rcpo_lr",
+    }
     constraint_metric = {
         f"{process_id}/{key}": value
         for key, value in metric.items()
-        if key.startswith("constraint_") or key == "adaptive_lambda"
+        if key.startswith("constraint_") or key == "adaptive_lambda" or key in controller_metric_keys
     }
+    if "controller_method_code" in metric:
+        constraint_metric[f"{process_id}/controller_method"] = _controller_method_name(
+            metric["controller_method_code"]
+        )
     dict_to_log = {
         f"{process_id}/EP Returns": metric["returned_episode_returns"],
         f"UpdateStep": update_steps,

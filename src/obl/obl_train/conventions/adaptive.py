@@ -14,6 +14,9 @@ from conventions.resolved import ResolvedConventionClassifier
 ADAPTIVE_CONSTRAINT_MODE = "adaptive_constraint"
 REWARD_SHAPING_MODES = ("r_mix", ADAPTIVE_CONSTRAINT_MODE, "none")
 CONSTRAINT_CONTROLLERS = ("fixed_lambda", "rcpo", "pi", "pid")
+CONSTRAINT_CONTROLLER_CODES = {
+    controller: index for index, controller in enumerate(CONSTRAINT_CONTROLLERS)
+}
 CONSTRAINT_OBJECTIVES = ("global_rate", "conditional_rate", "balanced_max")
 DEFAULT_ALPHA_COND = 0.05
 DEFAULT_ALPHA_GLOBAL = 0.01
@@ -315,6 +318,10 @@ def update_controller_state(
         )
     logs = {
         "controller_method": adaptive_config.controller,
+        "controller_method_code": jnp.asarray(
+            CONSTRAINT_CONTROLLER_CODES[adaptive_config.controller],
+            dtype=jnp.int32,
+        ),
         "selected_objective": selected_objective,
         "objective_error": objective_error,
         "lambda_before_update": lambda_before,

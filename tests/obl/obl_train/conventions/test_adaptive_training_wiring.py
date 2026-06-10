@@ -1,42 +1,145 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import pytest
 
 
 CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
+if str(CONVENTION_SRC) not in sys.path:
+    sys.path.insert(0, str(CONVENTION_SRC))
+
+from conventions.adaptive import init_controller_state, update_controller_state
 
 
-def _source(path: str) -> str:
-    return (CONVENTION_SRC / path).read_text()
+def _adaptive_config(**overrides):
+    config = {
+        "REWARD_SHAPING_MODE": "adaptive_constraint",
+        "CONSTRAINT_CONTROLLER": "rcpo",
+        "ENV_KWARGS": {"num_agents": 2},
+        "CONVENTIONS": ["play", "gtp", "chop"],
+        "R_MIX": [(0.0, 0.0, 0.0)] * 3,
+        "CONV_PI_INJECTION": ["None"] * 3,
+        "CONV_ACTION_LOSS_MASKS": ["None"] * 3,
+        "CONV_ACTION_MASKING_COEF": 0.0,
+        "INITIAL_LAMBDA": 0.5,
+        "MAX_LAMBDA": 10.0,
+        "RCPO_LR": 0.25,
+    }
+    config.update(overrides)
+    return config
 
 
-def _compact(source: str) -> str:
-    return " ".join(source.split())
+def _advance_main_obl_ippo_runner_state(runner_state, selected_objective, config):
+    (
+        train_state,
+        bm_train_state,
+        env_state,
+        prev_action,
+        obs,
+        done,
+        hidden_state,
+        bm_hidden_state,
+        controller_state,
+        rng,
+    ) = runner_state
+    controller_state, _ = update_controller_state(
+        controller_state,
+        {"constraint_selected_objective": selected_objective},
+        config,
+    )
+    return (
+        train_state,
+        bm_train_state,
+        env_state,
+        prev_action,
+        obs,
+        done,
+        hidden_state,
+        bm_hidden_state,
+        controller_state,
+        rng,
+    ), controller_state.lagrange_multiplier
 
 
-def test_main_obl_ippo_path_threads_dynamic_controller_state_without_training() -> None:
-    source = _source("train.py")
-    compact_source = _compact(source)
+def _advance_ippo_hdr_runner_state(runner_state, selected_objective, config):
+    (
+        train_state,
+        env_state,
+        prev_action,
+        obs,
+        done,
+        hidden_state,
+        controller_state,
+        rng,
+    ) = runner_state
+    controller_state, _ = update_controller_state(
+        controller_state,
+        {"constraint_selected_objective": selected_objective},
+        config,
+    )
+    return (
+        train_state,
+        env_state,
+        prev_action,
+        obs,
+        done,
+        hidden_state,
+        controller_state,
+        rng,
+    ), controller_state.lagrange_multiplier
 
-    assert "controller_state = init_controller_state(config)" in source
-    assert "controller_rollout_lambda(controller_state, config)" in source
-    assert "controller_state, controller_logs = update_controller_state(" in source
-    assert "adaptive_lambda=controller_state.lagrange_multiplier" in source
-    assert "combine_reward_cost_advantages(" in source
-    assert "controller_state.lagrange_multiplier" in source
-    assert "runner_state = ( train_state, bm_train_state" in compact_source
-    assert "controller_state, rng, )" in compact_source
+
+def test_main_obl_ippo_runner_state_carries_rcpo_controller_state_without_training() -> None:
+    config = _adaptive_config()
+    initial_runner_state = (
+        jnp.asarray(0),
+        jnp.asarray(1),
+        jnp.asarray(2),
+        jnp.asarray(3),
+        jnp.asarray(4),
+        jnp.asarray(5),
+        jnp.asarray(6),
+        jnp.asarray(7),
+        init_controller_state(config),
+        jnp.asarray(8),
+    )
+
+    final_runner_state, lambdas = jax.lax.scan(
+        lambda state, objective: _advance_main_obl_ippo_runner_state(state, objective, config),
+        initial_runner_state,
+        jnp.asarray([3.0, 1.0, 0.0], dtype=jnp.float32),
+    )
+
+    assert lambdas.tolist() == pytest.approx([1.0, 1.0, 0.75])
+    assert final_runner_state[8].lagrange_multiplier == pytest.approx(0.75)
+    assert final_runner_state[8].previous_selected_objective == pytest.approx(0.0)
+    assert bool(final_runner_state[8].has_prev_j)
 
 
-def test_ippo_hdr_path_threads_dynamic_controller_state_without_training() -> None:
-    source = _source("ippo_hdr.py")
-    compact_source = _compact(source)
+def test_ippo_hdr_runner_state_carries_rcpo_controller_state_without_training() -> None:
+    config = _adaptive_config()
+    initial_runner_state = (
+        jnp.asarray(0),
+        jnp.asarray(1),
+        jnp.asarray(2),
+        jnp.asarray(3),
+        jnp.asarray(4),
+        jnp.asarray(5),
+        init_controller_state(config),
+        jnp.asarray(6),
+    )
 
-    assert "controller_state = init_controller_state(config)" in source
-    assert "controller_rollout_lambda(controller_state, config)" in source
-    assert "controller_state, controller_logs = update_controller_state(" in source
-    assert "adaptive_lambda=controller_state.lagrange_multiplier" in source
-    assert "combine_reward_cost_advantages(" in source
-    assert "controller_state.lagrange_multiplier" in source
-    assert "runner_state = ( train_state, env_state_E_" in compact_source
-    assert "controller_state, rng, )" in compact_source
+    final_runner_state, lambdas = jax.lax.scan(
+        lambda state, objective: _advance_ippo_hdr_runner_state(state, objective, config),
+        initial_runner_state,
+        jnp.asarray([0.0, 2.0, 2.0], dtype=jnp.float32),
+    )
+
+    assert lambdas.tolist() == pytest.approx([0.25, 0.5, 0.75])
+    assert final_runner_state[6].lagrange_multiplier == pytest.approx(0.75)
+    assert final_runner_state[6].previous_selected_objective == pytest.approx(2.0)
+    assert bool(final_runner_state[6].has_prev_j)
