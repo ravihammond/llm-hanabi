@@ -23,10 +23,9 @@ from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
 from wrappers import ConventionRewardLogWrapper
 from conventions.adaptive import (
+    adaptive_constraint_config,
     build_resolved_classifier_for_config,
     compute_decision_constraint_metrics,
-    constraint_objective,
-    fixed_adaptive_lambda,
     ADAPTIVE_CONSTRAINT_MODE,
     reward_shaping_mode,
 )
@@ -84,9 +83,10 @@ def make_train(config, run_name, wandb_run_name):
         config["CONV_PI_INJECTION"] = ["None"] * num_convs
     elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
         config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
+    adaptive_config = adaptive_constraint_config(config)
     shaping_mode = reward_shaping_mode(config)
     resolved_classifier = build_resolved_classifier_for_config(config)
-    adaptive_lambda = jnp.array(fixed_adaptive_lambda(config), dtype=jnp.float32)
+    adaptive_lambda = jnp.array(adaptive_config.initial_lambda, dtype=jnp.float32)
 
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, convention_strs = get_verifier(config)
@@ -321,10 +321,10 @@ def make_train(config, run_name, wandb_run_name):
                     traj_batch_TB_.info,
                     traj_batch_TB_.done,
                     adaptive_lambda=adaptive_lambda,
-                    objective=constraint_objective(config),
-                    alpha_global=float(config.get("ALPHA_GLOBAL", 0.01)),
-                    alpha_cond=float(config.get("ALPHA_COND", 0.05)),
-                    eps=float(config.get("CONSTRAINT_EPS", 1e-8)),
+                    objective=adaptive_config.objective,
+                    alpha_global=adaptive_config.alpha_global,
+                    alpha_cond=adaptive_config.alpha_cond,
+                    eps=adaptive_config.eps,
                 )
 
             # COMPUTE GAE TARGETS

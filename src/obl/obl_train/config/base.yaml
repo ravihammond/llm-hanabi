@@ -70,12 +70,19 @@
 # Convention Parameters
 "R_MIX": False
 "REWARD_SHAPING_MODE": "r_mix"  # "r_mix", "adaptive_constraint", or "none"
+"CONSTRAINT_CONTROLLER": "fixed_lambda"  # "fixed_lambda", "rcpo", "pi", or "pid"
 "CONSTRAINT_OBJECTIVE": "balanced_max"  # "global_rate", "conditional_rate", or "balanced_max"
 "ALPHA_COND": 0.05
 "ALPHA_GLOBAL": 0.01
 "CONSTRAINT_EPS": 1e-8
 "INITIAL_LAMBDA": 0.0
 "MAX_LAMBDA": 100.0
+"RCPO_LR": 0.01
+# Controller v1 exposes the PRD gains only; PID smoothing/delay knobs are left
+# to the PI/PID implementation slices if their local design needs them.
+"PID_KP": 0.05
+"PID_KI": 0.005
+"PID_KD": 0.0
 "CONVENTIONS": [["C", 0, "P", 4]]
 "CONV_AWARE_OBS": False
 "INCLUDE_DISCARD": False

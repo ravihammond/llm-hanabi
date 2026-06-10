@@ -18,7 +18,7 @@ defaults:
 ]
 "R_MIX": false  # auto-expands to [(0.0, 0.0, 0.0)] * len(CONVENTIONS); override in pipeline config
 "CONV_PI_INJECTION": false  # auto-expands to ["None"] * len(CONVENTIONS)
-"ACTION_LOSS_MASKS": false  # auto-expands to ["None"] * len(CONVENTIONS)
+"CONV_ACTION_LOSS_MASKS": false  # auto-expands to ["None"] * len(CONVENTIONS)
 "CONV_ACTION_MASKING_COEF": 0.0
 
 # Logging Parameters

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import jax.numpy as jnp
@@ -10,10 +11,60 @@ from conventions.resolved import ResolvedConventionClassifier
 
 ADAPTIVE_CONSTRAINT_MODE = "adaptive_constraint"
 REWARD_SHAPING_MODES = ("r_mix", ADAPTIVE_CONSTRAINT_MODE, "none")
+CONSTRAINT_CONTROLLERS = ("fixed_lambda", "rcpo", "pi", "pid")
 CONSTRAINT_OBJECTIVES = ("global_rate", "conditional_rate", "balanced_max")
 DEFAULT_ALPHA_COND = 0.05
 DEFAULT_ALPHA_GLOBAL = 0.01
 DEFAULT_EPS = 1e-8
+DEFAULT_INITIAL_LAMBDA = 0.0
+DEFAULT_MAX_LAMBDA = 100.0
+DEFAULT_RCPO_LR = 0.01
+DEFAULT_PID_KP = 0.05
+DEFAULT_PID_KI = 0.005
+DEFAULT_PID_KD = 0.0
+
+
+@dataclass(frozen=True)
+class AdaptiveConstraintConfig:
+    """Normalized adaptive-constraint controller configuration."""
+
+    mode: str
+    controller: str
+    objective: str
+    alpha_cond: float
+    alpha_global: float
+    eps: float
+    initial_lambda: float
+    max_lambda: float
+    rcpo_lr: float
+    pid_kp: float
+    pid_ki: float
+    pid_kd: float
+
+
+def adaptive_constraint_config(config: Any) -> AdaptiveConstraintConfig:
+    """Return the canonical adaptive-constraint config with validated enums."""
+
+    mode = reward_shaping_mode(config)
+    controller = config.get("CONSTRAINT_CONTROLLER", "fixed_lambda")
+    if controller not in CONSTRAINT_CONTROLLERS:
+        raise ValueError(f"Invalid CONSTRAINT_CONTROLLER: {controller}")
+
+    objective = constraint_objective(config)
+    return AdaptiveConstraintConfig(
+        mode=mode,
+        controller=controller,
+        objective=objective,
+        alpha_cond=float(config.get("ALPHA_COND", DEFAULT_ALPHA_COND)),
+        alpha_global=float(config.get("ALPHA_GLOBAL", DEFAULT_ALPHA_GLOBAL)),
+        eps=float(config.get("CONSTRAINT_EPS", DEFAULT_EPS)),
+        initial_lambda=float(config.get("INITIAL_LAMBDA", DEFAULT_INITIAL_LAMBDA)),
+        max_lambda=float(config.get("MAX_LAMBDA", DEFAULT_MAX_LAMBDA)),
+        rcpo_lr=float(config.get("RCPO_LR", DEFAULT_RCPO_LR)),
+        pid_kp=float(config.get("PID_KP", DEFAULT_PID_KP)),
+        pid_ki=float(config.get("PID_KI", DEFAULT_PID_KI)),
+        pid_kd=float(config.get("PID_KD", DEFAULT_PID_KD)),
+    )
 
 
 def build_resolved_classifier_for_config(config: Any) -> ResolvedConventionClassifier | None:
@@ -37,7 +88,8 @@ def reward_shaping_mode(config: Any) -> str:
 def validate_adaptive_constraint_config(config: Any) -> None:
     """Validate adaptive constraint shaping before the JAX training loop is built."""
 
-    if reward_shaping_mode(config) != ADAPTIVE_CONSTRAINT_MODE:
+    adaptive_config = adaptive_constraint_config(config)
+    if adaptive_config.mode != ADAPTIVE_CONSTRAINT_MODE:
         return
 
     env_kwargs = config.get("ENV_KWARGS", {})
@@ -54,22 +106,35 @@ def validate_adaptive_constraint_config(config: Any) -> None:
 
     if not _all_disabled(config.get("CONV_PI_INJECTION", False)):
         raise ValueError("adaptive_constraint requires CONV_PI_INJECTION to be disabled")
-    if not _all_disabled(config.get("CONV_ACTION_LOSS_MASKS", False)):
+    action_loss_masks = config.get("CONV_ACTION_LOSS_MASKS", config.get("ACTION_LOSS_MASKS", False))
+    if not _all_disabled(action_loss_masks) or not _all_disabled(config.get("ACTION_LOSS_MASKS", False)):
         raise ValueError("adaptive_constraint requires CONV_ACTION_LOSS_MASKS to be disabled")
     if float(config.get("CONV_ACTION_MASKING_COEF", 0.0)) != 0.0:
         raise ValueError("adaptive_constraint requires CONV_ACTION_MASKING_COEF to be 0")
-    constraint_objective(config)
-
-    initial_lambda = float(config.get("INITIAL_LAMBDA", 0.0))
-    max_lambda = float(config.get("MAX_LAMBDA", 100.0))
-    if initial_lambda < 0.0 or initial_lambda > max_lambda:
+    if adaptive_config.max_lambda < 0.0:
+        raise ValueError("MAX_LAMBDA must be >= 0")
+    if adaptive_config.initial_lambda < 0.0 or adaptive_config.initial_lambda > adaptive_config.max_lambda:
         raise ValueError("INITIAL_LAMBDA must be in [0, MAX_LAMBDA]")
+    if adaptive_config.alpha_cond <= 0.0:
+        raise ValueError("ALPHA_COND must be > 0")
+    if adaptive_config.alpha_global <= 0.0:
+        raise ValueError("ALPHA_GLOBAL must be > 0")
+    if adaptive_config.eps <= 0.0:
+        raise ValueError("CONSTRAINT_EPS must be > 0")
+    if adaptive_config.rcpo_lr < 0.0:
+        raise ValueError("RCPO_LR must be >= 0")
+    if adaptive_config.pid_kp < 0.0:
+        raise ValueError("PID_KP must be >= 0")
+    if adaptive_config.pid_ki < 0.0:
+        raise ValueError("PID_KI must be >= 0")
+    if adaptive_config.pid_kd < 0.0:
+        raise ValueError("PID_KD must be >= 0")
 
 
 def fixed_adaptive_lambda(config: Any) -> float:
     """Return the fixed lambda used by the first adaptive constraint slice."""
 
-    return float(config.get("INITIAL_LAMBDA", 0.0))
+    return adaptive_constraint_config(config).initial_lambda
 
 
 def constraint_objective(config: Any) -> str:
@@ -141,12 +206,20 @@ def compute_decision_constraint_metrics(
 
 
 def _has_nonzero_r_mix(r_mix: Any) -> bool:
-    if r_mix in (False, None):
+    if r_mix is False or r_mix is None:
         return False
-    if isinstance(r_mix, Sequence) and len(r_mix) == 0:
+    if not isinstance(r_mix, Sequence) or isinstance(r_mix, str):
+        return float(r_mix) != 0.0
+    if len(r_mix) == 0:
         return False
+    if all(not isinstance(item, Sequence) or isinstance(item, str) for item in r_mix):
+        return any(float(value) != 0.0 for value in r_mix)
     for triplet in r_mix:
         if triplet is False:
+            continue
+        if not isinstance(triplet, Sequence) or isinstance(triplet, str):
+            if float(triplet) != 0.0:
+                return True
             continue
         if any(float(value) != 0.0 for value in triplet):
             return True
