@@ -25,7 +25,12 @@ from wrappers import ConventionRewardLogWrapper
 from conventions.adaptive import (
     adaptive_constraint_config,
     build_resolved_classifier_for_config,
+    combine_reward_cost_advantages,
+    compute_cost_returns_and_advantages,
     compute_decision_constraint_metrics,
+    controller_rollout_lambda,
+    init_controller_state,
+    update_controller_state,
     ADAPTIVE_CONSTRAINT_MODE,
     reward_shaping_mode,
 )
@@ -86,7 +91,6 @@ def make_train(config, run_name, wandb_run_name):
     adaptive_config = adaptive_constraint_config(config)
     shaping_mode = reward_shaping_mode(config)
     resolved_classifier = build_resolved_classifier_for_config(config)
-    adaptive_lambda = jnp.array(adaptive_config.initial_lambda, dtype=jnp.float32)
 
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, convention_strs = get_verifier(config)
@@ -181,6 +185,7 @@ def make_train(config, run_name, wandb_run_name):
             config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"]
         )
         prev_action_B = jnp.full((config["NUM_ACTORS"],), 20, dtype=int)
+        controller_state = init_controller_state(config)
 
         runner_state = (
             train_state,
@@ -189,6 +194,7 @@ def make_train(config, run_name, wandb_run_name):
             obs_EO_,
             done_B,
             init_hidden_state_LBW_,
+            controller_state,
             rng,
         )
         return (runner_state, 0)
@@ -198,10 +204,10 @@ def make_train(config, run_name, wandb_run_name):
 
         def _update_step(update_runner_state, unused):
             runner_state, update_steps = update_runner_state
-            init_hidden_state_LBW_ = runner_state[-2]
+            init_hidden_state_LBW_ = runner_state[-3]
 
             def _env_step(runner_state, predetermined_action_B):
-                train_state, env_state_E_, prev_action_B, obs_EO_, done_B, hidden_state_LBW_, rng = runner_state
+                train_state, env_state_E_, prev_action_B, obs_EO_, done_B, hidden_state_LBW_, controller_state, rng = runner_state
 
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
@@ -244,7 +250,7 @@ def make_train(config, run_name, wandb_run_name):
                 rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
                 next_obs_EO_, next_env_state_E_, reward_E_, next_done_E_, info_EP_ = jax.vmap(
                     env.step, in_axes=(0, 0, 0, None)
-                )(rng_E_, env_state_E_, env_act_E_, adaptive_lambda)
+                )(rng_E_, env_state_E_, env_act_E_, controller_rollout_lambda(controller_state, config))
                 reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 info_all_EPJ = info_EP_["all_info"]
@@ -291,6 +297,7 @@ def make_train(config, run_name, wandb_run_name):
                     next_obs_EO_,
                     next_done_B,
                     next_hidden_state_LBW_,
+                    controller_state,
                     rng,
                 )
                 return runner_state, transition_B_
@@ -309,6 +316,7 @@ def make_train(config, run_name, wandb_run_name):
                 last_obs_EO_,
                 last_done_B,
                 last_hidden_state_LBW_,
+                controller_state,
                 rng,
             ) = runner_state
 
@@ -320,11 +328,23 @@ def make_train(config, run_name, wandb_run_name):
                 constraint_metrics = compute_decision_constraint_metrics(
                     traj_batch_TB_.info,
                     traj_batch_TB_.done,
-                    adaptive_lambda=adaptive_lambda,
+                    adaptive_lambda=controller_state.lagrange_multiplier,
                     objective=adaptive_config.objective,
                     alpha_global=adaptive_config.alpha_global,
                     alpha_cond=adaptive_config.alpha_cond,
                     eps=adaptive_config.eps,
+                )
+                controller_state, controller_logs = update_controller_state(
+                    controller_state,
+                    constraint_metrics,
+                    config,
+                )
+                constraint_metrics.update(
+                    {
+                        key: value
+                        for key, value in controller_logs.items()
+                        if key != "controller_method"
+                    }
                 )
 
             # COMPUTE GAE TARGETS
@@ -359,6 +379,15 @@ def make_train(config, run_name, wandb_run_name):
                 last_env_state_E_, last_obs_EO_, last_done_B, last_hidden_state_LBW_, traj_batch_TB_
             )
             gae_TB = targets_TB - traj_batch_TB_.value
+            if shaping_mode == ADAPTIVE_CONSTRAINT_MODE:
+                _, cost_advantages_TB = compute_cost_returns_and_advantages(
+                    traj_batch_TB_.info["raw_explicit_violation_cost"],
+                    traj_batch_TB_.done,
+                    gamma=config["GAMMA"],
+                    gae_lambda=config["GAE_LAMBDA"],
+                )
+            else:
+                cost_advantages_TB = jnp.zeros_like(gae_TB)
 
             # UPDATE NETWORK
             def _update_epoch(update_state, unused):
@@ -367,6 +396,7 @@ def make_train(config, run_name, wandb_run_name):
                         init_hidden_state_LMW_,
                         traj_batch_TM_,
                         gae_TM,
+                        cost_advantages_TM,
                         targets_TM,
                     ) = batch_info
 
@@ -413,10 +443,16 @@ def make_train(config, run_name, wandb_run_name):
                             jnp.sum(actor_mask_TM * (gae_TM - gae_mean) ** 2) / actor_mask_TM.sum()
                         )
                         gae_normalized_TM = (gae_TM - gae_mean) / (gae_std + 1e-10)
-                        actor_losses_TM = ratio_TM * gae_normalized_TM
+                        actor_advantages_TM = combine_reward_cost_advantages(
+                            gae_normalized_TM,
+                            cost_advantages_TM,
+                            controller_state.lagrange_multiplier,
+                            config,
+                        )
+                        actor_losses_TM = ratio_TM * actor_advantages_TM
                         actor_losses_clipped_TM = (
                             jnp.clip(ratio_TM, 1.0 - config["CLIP_EPS"], 1.0 + config["CLIP_EPS"])
-                            * gae_normalized_TM
+                            * actor_advantages_TM
                         )
                         actor_losses_TM = -jnp.minimum(actor_losses_TM, actor_losses_clipped_TM)
                         actor_loss = (actor_mask_TM * actor_losses_TM).sum() / actor_mask_TM.sum()
@@ -460,11 +496,12 @@ def make_train(config, run_name, wandb_run_name):
                     init_hidden_state_LBW_,
                     traj_batch_TB_,
                     gae_TB,
+                    cost_advantages_TB,
                     targets_TB,
                     rng,
                 ) = update_state
                 rng, _rng = jax.random.split(rng)
-                batch = (init_hidden_state_LBW_, traj_batch_TB_, gae_TB, targets_TB)
+                batch = (init_hidden_state_LBW_, traj_batch_TB_, gae_TB, cost_advantages_TB, targets_TB)
 
                 permutation = jax.random.permutation(_rng, config["NUM_ACTORS"])
                 shuffled_batch = jax.tree.map(lambda x: jnp.take(x, permutation, axis=1), batch)
@@ -477,10 +514,10 @@ def make_train(config, run_name, wandb_run_name):
                 )
 
                 train_state, total_loss = jax.lax.scan(_update_minbatch, train_state, minibatches)
-                update_state = (train_state, init_hidden_state_LBW_, traj_batch_TB_, gae_TB, targets_TB, rng)
+                update_state = (train_state, init_hidden_state_LBW_, traj_batch_TB_, gae_TB, cost_advantages_TB, targets_TB, rng)
                 return update_state, total_loss
 
-            update_state = (train_state, init_hidden_state_LBW_, traj_batch_TB_, gae_TB, targets_TB, rng)
+            update_state = (train_state, init_hidden_state_LBW_, traj_batch_TB_, gae_TB, cost_advantages_TB, targets_TB, rng)
             update_state, loss_info = jax.lax.scan(_update_epoch, update_state, None, config["UPDATE_EPOCHS"])
             train_state = update_state[0]
             metric_TB_ = traj_batch_TB_.info
@@ -503,7 +540,7 @@ def make_train(config, run_name, wandb_run_name):
             rng = update_state[-1]
             update_steps = update_steps + 1
 
-            runner_state = (train_state, last_env_state_E_, prev_action_B, last_obs_EO_, last_done_B, last_hidden_state_LBW_, rng)
+            runner_state = (train_state, last_env_state_E_, prev_action_B, last_obs_EO_, last_done_B, last_hidden_state_LBW_, controller_state, rng)
             return (runner_state, update_steps), None
 
         update_state, _ = jax.lax.scan(_update_step, update_state, None, config["NUM_UPDATES_PER_INNER_LOOP"])

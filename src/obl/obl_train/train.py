@@ -28,7 +28,12 @@ from conventions.adaptive import (
     ADAPTIVE_CONSTRAINT_MODE,
     adaptive_constraint_config,
     build_resolved_classifier_for_config,
+    combine_reward_cost_advantages,
+    compute_cost_returns_and_advantages,
     compute_decision_constraint_metrics,
+    controller_rollout_lambda,
+    init_controller_state,
+    update_controller_state,
     reward_shaping_mode,
 )
 from conventions.utils import get_verifier
@@ -149,7 +154,6 @@ def make_train(config, run_name, wandb_run_name):
     adaptive_config = adaptive_constraint_config(config)
     shaping_mode = reward_shaping_mode(config)
     resolved_classifier = build_resolved_classifier_for_config(config)
-    adaptive_lambda = jnp.array(adaptive_config.initial_lambda, dtype=jnp.float32)
     
     # Create base Hanabi environment and apply convention-based reward wrapper.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
@@ -397,6 +401,7 @@ def make_train(config, run_name, wandb_run_name):
         )
         # Previous action initialised to a special no-op index (20).
         prev_action_B = jnp.full((config["NUM_ACTORS"],), 20, dtype=int)  # 20 is no-op action
+        controller_state = init_controller_state(config)
         # Runner state will be threaded through the scan over environment steps.
         runner_state = (
             train_state,
@@ -407,6 +412,7 @@ def make_train(config, run_name, wandb_run_name):
             done_B,
             init_hidden_state_LBW_,
             bm_init_hidden_state_LBW_,
+            controller_state,
             rng,
         )
 
@@ -444,7 +450,7 @@ def make_train(config, run_name, wandb_run_name):
             # COLLECT TRAJECTORIES
             runner_state, update_steps = update_runner_state
             # Extract initial hidden states used to seed PPO updates.
-            init_hidden_state_LBW_, bm_init_hidden_state_LBW_ = runner_state[-3], runner_state[-2]
+            init_hidden_state_LBW_, bm_init_hidden_state_LBW_ = runner_state[-4], runner_state[-3]
             def _env_step(runner_state, predetermined_action_B):
                 """
                 One environment step used inside `jax.lax.scan`.
@@ -455,7 +461,7 @@ def make_train(config, run_name, wandb_run_name):
                 - Steps the environment.
                 - Packs everything into a Transition object.
                 """
-                train_state, bm_train_state, env_state_E_, prev_action_B, obs_EO_, done_B, hidden_state_LBW_, bm_hidden_state_LBW_, rng = runner_state # Could make obs and done either both batches or both dicts
+                train_state, bm_train_state, env_state_E_, prev_action_B, obs_EO_, done_B, hidden_state_LBW_, bm_hidden_state_LBW_, controller_state, rng = runner_state # Could make obs and done either both batches or both dicts
 
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
@@ -530,7 +536,7 @@ def make_train(config, run_name, wandb_run_name):
                 # Step all environments in parallel.
                 next_obs_EO_, next_env_state_E_, reward_E_, next_done_E_, info_EP_ = jax.vmap(
                     env.step, in_axes=(0, 0, 0, None)
-                )(rng_E_, env_state_E_, env_act_E_, adaptive_lambda)
+                )(rng_E_, env_state_E_, env_act_E_, controller_rollout_lambda(controller_state, config))
                 # Batchify rewards and dones.
                 reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
@@ -593,6 +599,7 @@ def make_train(config, run_name, wandb_run_name):
                     next_done_B,
                     next_hidden_state_LBW_,
                     next_bm_hidden_state_LBW_,
+                    controller_state,
                     rng,
                 )
                 return runner_state, transition_B_
@@ -616,6 +623,7 @@ def make_train(config, run_name, wandb_run_name):
                 last_done_B,
                 last_hidden_state_LBW_,
                 last_bm_hidden_state_LBW_,
+                controller_state,
                 rng,
             ) = runner_state
 
@@ -627,11 +635,23 @@ def make_train(config, run_name, wandb_run_name):
                 constraint_metrics = compute_decision_constraint_metrics(
                     traj_batch_TB_.info,
                     traj_batch_TB_.done,
-                    adaptive_lambda=adaptive_lambda,
+                    adaptive_lambda=controller_state.lagrange_multiplier,
                     objective=adaptive_config.objective,
                     alpha_global=adaptive_config.alpha_global,
                     alpha_cond=adaptive_config.alpha_cond,
                     eps=adaptive_config.eps,
+                )
+                controller_state, controller_logs = update_controller_state(
+                    controller_state,
+                    constraint_metrics,
+                    config,
+                )
+                constraint_metrics.update(
+                    {
+                        key: value
+                        for key, value in controller_logs.items()
+                        if key != "controller_method"
+                    }
                 )
 
             # COMPUTE TD(LAMBDA) TARGETS
@@ -811,6 +831,10 @@ def make_train(config, run_name, wandb_run_name):
                     done_TB,
                     hidden_state_TLBW_,
                     bm_hidden_state_TLBW_,
+                    jax.tree.map(
+                        lambda x: jnp.broadcast_to(x, (config["NUM_STEPS"],) + x.shape),
+                        controller_state,
+                    ),
                     rng_T_,
                 )
 
@@ -859,6 +883,7 @@ def make_train(config, run_name, wandb_run_name):
                     fict_last_hidden_state_TLBW,
                     _,
                     _,
+                    _,
                 ) = fict_runner_state_T_
 
                 # Compute TD targets per time step and per fictitious rollout.
@@ -905,6 +930,16 @@ def make_train(config, run_name, wandb_run_name):
                     "entropy_legal": jnp.zeros(1),
                     "entropy_count": jnp.zeros(1),
                 }
+
+            if shaping_mode == ADAPTIVE_CONSTRAINT_MODE:
+                _, cost_advantages_TB = compute_cost_returns_and_advantages(
+                    traj_batch_TB_.info["raw_explicit_violation_cost"],
+                    traj_batch_TB_.done,
+                    gamma=config["GAMMA"],
+                    gae_lambda=config["GAE_LAMBDA"],
+                )
+            else:
+                cost_advantages_TB = jnp.zeros_like(gae_TB)
             
             # UPDATE NETWORK (PPO + BM)
             def _update_epoch(update_state, unused):
@@ -928,6 +963,7 @@ def make_train(config, run_name, wandb_run_name):
                         bm_init_hidden_state_LMW_,
                         traj_batch_TM_,
                         gae_TM,
+                        cost_advantages_TM,
                         targets_TM,
                     ) = batch_info
 
@@ -978,15 +1014,21 @@ def make_train(config, run_name, wandb_run_name):
                             / actor_mask_TM.sum()
                         )
                         gae_normalized_TM = (gae_TM - gae_mean) / (gae_std + 1e-10)
-                        actor_losses_TM = ratio_TM * gae_normalized_TM
+                        actor_advantages_TM = combine_reward_cost_advantages(
+                            gae_normalized_TM,
+                            cost_advantages_TM,
+                            controller_state.lagrange_multiplier,
+                            config,
+                        )
                         actor_losses_clipped_TM = (
                             jnp.clip(
                                 ratio_TM,
                                 1.0 - config["CLIP_EPS"],
                                 1.0 + config["CLIP_EPS"],
                             )
-                            * gae_normalized_TM
+                            * actor_advantages_TM
                         )
+                        actor_losses_TM = ratio_TM * actor_advantages_TM
                         actor_losses_TM = -jnp.minimum(
                             actor_losses_TM, actor_losses_clipped_TM
                         )
@@ -1130,6 +1172,7 @@ def make_train(config, run_name, wandb_run_name):
                     bm_init_hidden_state_LBW_,
                     traj_batch_TB_,
                     gae_TB,
+                    cost_advantages_TB,
                     targets_TB,
                     rng,
                 ) = update_state
@@ -1140,6 +1183,7 @@ def make_train(config, run_name, wandb_run_name):
                     bm_init_hidden_state_LBW_,
                     traj_batch_TB_,
                     gae_TB,
+                    cost_advantages_TB,
                     targets_TB,
                 )
 
@@ -1178,12 +1222,13 @@ def make_train(config, run_name, wandb_run_name):
                     bm_init_hidden_state_LBW_,
                     traj_batch_TB_,
                     gae_TB,
+                    cost_advantages_TB,
                     targets_TB,
                     rng,
                 )
                 return update_state, (total_loss, bm_total_loss)
 
-            update_state = (train_state, bm_train_state, init_hidden_state_LBW_, bm_init_hidden_state_LBW_, traj_batch_TB_, gae_TB, targets_TB, rng)
+            update_state = (train_state, bm_train_state, init_hidden_state_LBW_, bm_init_hidden_state_LBW_, traj_batch_TB_, gae_TB, cost_advantages_TB, targets_TB, rng)
             update_state, (loss_info, bm_loss_info) = jax.lax.scan(
                 _update_epoch, update_state, None, config["UPDATE_EPOCHS"]
             )
@@ -1216,7 +1261,7 @@ def make_train(config, run_name, wandb_run_name):
             rng = update_state[-1]
             update_steps = update_steps + 1
 
-            runner_state = (train_state, bm_train_state, last_env_state_E_, prev_action_B, last_obs_EO_, last_done_B, last_hidden_state_LBW_, last_bm_hidden_state_LBW_, rng)
+            runner_state = (train_state, bm_train_state, last_env_state_E_, prev_action_B, last_obs_EO_, last_done_B, last_hidden_state_LBW_, last_bm_hidden_state_LBW_, controller_state, rng)
 
             update_runner_state = (runner_state, update_steps)
             return update_runner_state, None

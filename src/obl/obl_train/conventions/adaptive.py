@@ -4,7 +4,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import jax
 import jax.numpy as jnp
+from flax import struct
 
 from conventions.resolved import ResolvedConventionClassifier
 
@@ -55,6 +57,26 @@ class AdaptiveConstraintConfig:
     pid_kp: float
     pid_ki: float
     pid_kd: float
+
+
+@struct.dataclass
+class AdaptiveControllerState:
+    """Controller state carried outside model parameters.
+
+    Attributes:
+        lagrange_multiplier: Current lambda used by rollout or actor loss.
+        previous_selected_objective: Previous normalized controller objective.
+        pid_integral: Integral accumulator reserved for PI/PID controllers.
+        pid_derivative: Last derivative feedback reserved for PID controllers.
+        has_prev_j: Whether ``previous_selected_objective`` is a real rollout
+            measurement.
+    """
+
+    lagrange_multiplier: jnp.ndarray
+    previous_selected_objective: jnp.ndarray
+    pid_integral: jnp.ndarray
+    pid_derivative: jnp.ndarray
+    has_prev_j: jnp.ndarray
 
 
 def adaptive_constraint_config(config: Any) -> AdaptiveConstraintConfig:
@@ -153,6 +175,98 @@ def fixed_adaptive_lambda(config: Any) -> float:
     return adaptive_constraint_config(config).initial_lambda
 
 
+def init_controller_state(config: Any) -> AdaptiveControllerState:
+    """Initialize adaptive controller state outside Flax model parameters."""
+
+    adaptive_config = adaptive_constraint_config(config)
+    return AdaptiveControllerState(
+        lagrange_multiplier=jnp.asarray(adaptive_config.initial_lambda, dtype=jnp.float32),
+        previous_selected_objective=jnp.asarray(0.0, dtype=jnp.float32),
+        pid_integral=jnp.asarray(0.0, dtype=jnp.float32),
+        pid_derivative=jnp.asarray(0.0, dtype=jnp.float32),
+        has_prev_j=jnp.asarray(False, dtype=jnp.bool_),
+    )
+
+
+def controller_rollout_lambda(
+    controller_state: AdaptiveControllerState,
+    config: Any,
+) -> jnp.ndarray:
+    """Return the lambda argument used for environment rollout collection.
+
+    Fixed-lambda mode preserves the existing wrapper-shaped reward path. Future
+    PPO-Lagrangian controllers should collect raw rewards and raw costs, so the
+    wrapper receives zero and the actor loss uses ``controller_state`` instead.
+    """
+
+    adaptive_config = adaptive_constraint_config(config)
+    if adaptive_config.mode != ADAPTIVE_CONSTRAINT_MODE:
+        return jnp.asarray(0.0, dtype=jnp.float32)
+    if adaptive_config.controller == "fixed_lambda":
+        return controller_state.lagrange_multiplier
+    return jnp.asarray(0.0, dtype=jnp.float32)
+
+
+def ppo_lagrangian_advantages_enabled(config: Any) -> bool:
+    """Return whether actor loss should use reward and cost advantages.
+
+    Fixed-lambda mode keeps the existing wrapper-shaped reward behavior exactly.
+    Adaptive controllers use raw wrapper diagnostics plus the PPO-Lagrangian
+    actor advantage so the same cost is not applied twice.
+    """
+
+    adaptive_config = adaptive_constraint_config(config)
+    return (
+        adaptive_config.mode == ADAPTIVE_CONSTRAINT_MODE
+        and adaptive_config.controller != "fixed_lambda"
+    )
+
+
+def combine_reward_cost_advantages(
+    reward_advantages: jnp.ndarray,
+    cost_advantages: jnp.ndarray,
+    lagrange_multiplier: jnp.ndarray | float,
+    config: Any,
+) -> jnp.ndarray:
+    """Return actor advantages for fixed or PPO-Lagrangian mode."""
+
+    if not ppo_lagrangian_advantages_enabled(config):
+        return reward_advantages
+    lagrange_multiplier = jnp.asarray(lagrange_multiplier, dtype=jnp.float32)
+    return (reward_advantages - lagrange_multiplier * cost_advantages) / (
+        1.0 + lagrange_multiplier
+    )
+
+
+def update_controller_state(
+    controller_state: AdaptiveControllerState,
+    metrics: dict[str, Any],
+    config: Any,
+) -> tuple[AdaptiveControllerState, dict[str, jnp.ndarray | str]]:
+    """Update controller state from rollout metrics.
+
+    Issue #24 intentionally preserves fixed-lambda behavior and leaves RCPO,
+    PI, and PID update semantics to their implementation slices. The state and
+    log shape are established here so later controllers can extend the update
+    without changing runner-state wiring.
+    """
+
+    del metrics
+    adaptive_config = adaptive_constraint_config(config)
+    lambda_before = controller_state.lagrange_multiplier
+    logs = {
+        "controller_method": adaptive_config.controller,
+        "lambda_before_update": lambda_before,
+        "lambda_raw_after_update": lambda_before,
+        "lambda_clamped_after_update": lambda_before,
+        "pid_integral": controller_state.pid_integral,
+        "pid_derivative": controller_state.pid_derivative,
+        "has_prev_j": controller_state.has_prev_j,
+        "previous_selected_objective": controller_state.previous_selected_objective,
+    }
+    return controller_state, logs
+
+
 def constraint_objective(config: Any) -> str:
     """Return the normalized objective used to drive adaptive constraints."""
 
@@ -219,6 +333,41 @@ def compute_decision_constraint_metrics(
     }
     metrics.update(_sum_optional_resolver_diagnostics(info, decision_mask))
     return metrics
+
+
+def compute_cost_returns_and_advantages(
+    raw_explicit_violation_cost: jnp.ndarray,
+    pre_transition_done: jnp.ndarray,
+    *,
+    gamma: float,
+    gae_lambda: float,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Compute no-cost-critic cost returns and advantages.
+
+    The resolved classifier emits a count-only cost duplicated across both
+    players for cooperative training. This helper accepts the existing
+    trajectory shape ``[T, B]`` and masks rows whose transition was already
+    done before the step. Until a cost critic is added, the cost advantage is
+    the masked discounted cost return.
+    """
+
+    raw_cost = raw_explicit_violation_cost.astype(jnp.float32)
+    active = 1.0 - pre_transition_done.astype(jnp.float32)
+    masked_cost = raw_cost * active
+
+    def _scan_cost_return(next_return: jnp.ndarray, cost_and_active: tuple[jnp.ndarray, jnp.ndarray]):
+        cost_t, active_t = cost_and_active
+        cost_return = cost_t + gamma * gae_lambda * active_t * next_return
+        return cost_return, cost_return
+
+    _, cost_returns = jax.lax.scan(
+        _scan_cost_return,
+        jnp.zeros_like(masked_cost[-1]),
+        (masked_cost, active),
+        reverse=True,
+        unroll=16,
+    )
+    return cost_returns, cost_returns
 
 
 def _has_nonzero_r_mix(r_mix: Any) -> bool:

@@ -13,8 +13,14 @@ if str(CONVENTION_SRC) not in sys.path:
 
 from conventions.adaptive import (
     adaptive_constraint_config,
+    combine_reward_cost_advantages,
     build_resolved_classifier_for_config,
+    controller_rollout_lambda,
+    compute_cost_returns_and_advantages,
+    ppo_lagrangian_advantages_enabled,
+    init_controller_state,
     compute_decision_constraint_metrics,
+    update_controller_state,
 )
 from conventions.resolved import ResolvedConventionClassifier
 
@@ -52,6 +58,28 @@ def test_adaptive_config_helper_exposes_controller_defaults() -> None:
     assert adaptive_config.pid_kp == pytest.approx(0.05)
     assert adaptive_config.pid_ki == pytest.approx(0.005)
     assert adaptive_config.pid_kd == pytest.approx(0.0)
+
+
+def test_fixed_lambda_controller_state_initializes_and_does_not_update() -> None:
+    state = init_controller_state(_adaptive_config(INITIAL_LAMBDA=0.75))
+
+    assert state.lagrange_multiplier == pytest.approx(0.75)
+    assert state.previous_selected_objective == pytest.approx(0.0)
+    assert state.pid_integral == pytest.approx(0.0)
+    assert state.pid_derivative == pytest.approx(0.0)
+    assert not bool(state.has_prev_j)
+    assert controller_rollout_lambda(state, _adaptive_config(INITIAL_LAMBDA=0.75)) == pytest.approx(0.75)
+
+    updated_state, logs = update_controller_state(
+        state,
+        {"constraint_selected_objective": jnp.array(9.0)},
+        _adaptive_config(INITIAL_LAMBDA=0.75),
+    )
+
+    assert updated_state == state
+    assert logs["controller_method"] == "fixed_lambda"
+    assert logs["lambda_before_update"] == pytest.approx(0.75)
+    assert logs["lambda_clamped_after_update"] == pytest.approx(0.75)
 
 
 def test_base_config_defines_controller_defaults() -> None:
@@ -279,3 +307,56 @@ def test_decision_constraint_metrics_select_configured_objective() -> None:
     assert metrics["constraint_global_rate"] == pytest.approx(4.0)
     assert metrics["constraint_conditional_rate"] == pytest.approx(4.0)
     assert metrics["constraint_selected_objective"] == pytest.approx(4.0)
+
+
+def test_cost_returns_and_advantages_use_raw_cost_and_pre_transition_done_masks() -> None:
+    raw_cost = jnp.array(
+        [
+            [1.0, 1.0],
+            [0.0, 0.0],
+            [1.0, 1.0],
+        ]
+    )
+    pre_transition_done = jnp.array(
+        [
+            [False, False],
+            [False, False],
+            [True, True],
+        ]
+    )
+
+    returns, advantages = compute_cost_returns_and_advantages(
+        raw_cost,
+        pre_transition_done,
+        gamma=0.5,
+        gae_lambda=1.0,
+    )
+
+    assert returns.tolist() == [[1.0, 1.0], [0.0, 0.0], [0.0, 0.0]]
+    assert advantages.tolist() == returns.tolist()
+
+
+def test_actor_advantage_helper_combines_reward_and_cost_only_for_lagrangian_controllers() -> None:
+    reward_advantages = jnp.array([[2.0, 4.0]])
+    cost_advantages = jnp.array([[1.0, 2.0]])
+    fixed_config = _adaptive_config(CONSTRAINT_CONTROLLER="fixed_lambda")
+    rcpo_config = _adaptive_config(CONSTRAINT_CONTROLLER="rcpo")
+
+    assert not ppo_lagrangian_advantages_enabled(fixed_config)
+    assert controller_rollout_lambda(init_controller_state(rcpo_config), rcpo_config) == pytest.approx(0.0)
+    assert combine_reward_cost_advantages(
+        reward_advantages,
+        cost_advantages,
+        jnp.array(3.0),
+        fixed_config,
+    ).tolist() == [[2.0, 4.0]]
+
+    assert ppo_lagrangian_advantages_enabled(rcpo_config)
+    combined = combine_reward_cost_advantages(
+        reward_advantages,
+        cost_advantages,
+        jnp.array(3.0),
+        rcpo_config,
+    )
+
+    assert combined.tolist() == [[-0.25, -0.5]]
