@@ -676,6 +676,10 @@ def log_global_metrics(metric, update_steps, env_reward, conv_reward, process_id
         "lambda_raw_after_update",
         "lambda_clamped_after_update",
         "rcpo_lr",
+        "pid_integral",
+        "pid_derivative",
+        "has_prev_j",
+        "previous_selected_objective",
     }
     constraint_metric = {
         f"{process_id}/{key}": value

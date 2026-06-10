@@ -68,7 +68,9 @@ def test_fixed_lambda_controller_state_initializes_and_does_not_update() -> None
     assert state.pid_integral == pytest.approx(0.0)
     assert state.pid_derivative == pytest.approx(0.0)
     assert not bool(state.has_prev_j)
-    assert controller_rollout_lambda(state, _adaptive_config(INITIAL_LAMBDA=0.75)) == pytest.approx(0.75)
+    assert controller_rollout_lambda(
+        state, _adaptive_config(INITIAL_LAMBDA=0.75)
+    ) == pytest.approx(0.75)
 
     updated_state, logs = update_controller_state(
         state,
@@ -94,16 +96,22 @@ def test_base_config_defines_controller_defaults() -> None:
 
 def test_rejects_unknown_reward_shaping_mode() -> None:
     with pytest.raises(ValueError, match="REWARD_SHAPING_MODE"):
-        build_resolved_classifier_for_config(_adaptive_config(REWARD_SHAPING_MODE="lagrangian"))
+        build_resolved_classifier_for_config(
+            _adaptive_config(REWARD_SHAPING_MODE="lagrangian")
+        )
 
 
 def test_rejects_unknown_controller_method() -> None:
     with pytest.raises(ValueError, match="CONSTRAINT_CONTROLLER"):
-        build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_CONTROLLER="bang_bang"))
+        build_resolved_classifier_for_config(
+            _adaptive_config(CONSTRAINT_CONTROLLER="bang_bang")
+        )
 
 
 def test_rcpo_controller_increases_lambda_from_selected_objective_error() -> None:
-    config = _adaptive_config(CONSTRAINT_CONTROLLER="rcpo", INITIAL_LAMBDA=0.5, RCPO_LR=0.25)
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="rcpo", INITIAL_LAMBDA=0.5, RCPO_LR=0.25
+    )
     state = init_controller_state(config)
 
     updated_state, logs = update_controller_state(
@@ -125,7 +133,9 @@ def test_rcpo_controller_increases_lambda_from_selected_objective_error() -> Non
 
 
 def test_builds_resolved_classifier_for_rcpo_adaptive_config() -> None:
-    classifier = build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_CONTROLLER="rcpo"))
+    classifier = build_resolved_classifier_for_config(
+        _adaptive_config(CONSTRAINT_CONTROLLER="rcpo")
+    )
 
     assert isinstance(classifier, ResolvedConventionClassifier)
 
@@ -141,7 +151,9 @@ def test_rcpo_controller_decreases_or_holds_lambda_from_selected_objective_error
     selected_objective,
     expected_lambda,
 ) -> None:
-    config = _adaptive_config(CONSTRAINT_CONTROLLER="rcpo", INITIAL_LAMBDA=0.5, RCPO_LR=0.25)
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="rcpo", INITIAL_LAMBDA=0.5, RCPO_LR=0.25
+    )
     state = init_controller_state(config)
 
     updated_state, logs = update_controller_state(
@@ -186,31 +198,208 @@ def test_rcpo_controller_clamps_lambda_to_configured_range(
     assert logs["lambda_clamped_after_update"] == pytest.approx(expected_clamped)
 
 
-@pytest.mark.parametrize("controller", ["pi", "pid"])
-def test_rejects_lagrangian_controllers_until_update_semantics_exist(controller) -> None:
-    with pytest.raises(ValueError, match="not implemented"):
-        build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_CONTROLLER=controller))
+def test_pi_controller_uses_proportional_and_integral_terms_without_derivative() -> (
+    None
+):
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="pi",
+        INITIAL_LAMBDA=0.5,
+        MAX_LAMBDA=10.0,
+        PID_KP=0.25,
+        PID_KI=0.1,
+        PID_KD=99.0,
+    )
+    state = init_controller_state(config)
+
+    updated_state, logs = update_controller_state(
+        state,
+        {"constraint_selected_objective": jnp.array(3.0)},
+        config,
+    )
+
+    assert build_resolved_classifier_for_config(config) is not None
+    assert updated_state.lagrange_multiplier == pytest.approx(1.2)
+    assert updated_state.pid_integral == pytest.approx(2.0)
+    assert updated_state.pid_derivative == pytest.approx(0.0)
+    assert updated_state.previous_selected_objective == pytest.approx(3.0)
+    assert bool(updated_state.has_prev_j)
+    assert logs["controller_method"] == "pi"
+    assert logs["objective_error"] == pytest.approx(2.0)
+    assert logs["lambda_before_update"] == pytest.approx(0.5)
+    assert logs["lambda_raw_after_update"] == pytest.approx(1.2)
+    assert logs["lambda_clamped_after_update"] == pytest.approx(1.2)
+
+
+def test_pid_controller_first_update_uses_zero_derivative() -> None:
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="pid",
+        INITIAL_LAMBDA=0.0,
+        MAX_LAMBDA=10.0,
+        PID_KP=0.25,
+        PID_KI=0.1,
+        PID_KD=0.5,
+    )
+    state = init_controller_state(config)
+
+    updated_state, logs = update_controller_state(
+        state,
+        {"constraint_selected_objective": jnp.array(3.0)},
+        config,
+    )
+
+    assert build_resolved_classifier_for_config(config) is not None
+    assert updated_state.lagrange_multiplier == pytest.approx(0.7)
+    assert updated_state.pid_integral == pytest.approx(2.0)
+    assert updated_state.pid_derivative == pytest.approx(0.0)
+    assert updated_state.previous_selected_objective == pytest.approx(3.0)
+    assert bool(updated_state.has_prev_j)
+    assert logs["controller_method"] == "pid"
+    assert logs["pid_derivative"] == pytest.approx(0.0)
+
+
+def test_pid_controller_later_update_uses_real_previous_measurement_derivative() -> (
+    None
+):
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="pid",
+        INITIAL_LAMBDA=0.0,
+        MAX_LAMBDA=10.0,
+        PID_KP=0.25,
+        PID_KI=0.1,
+        PID_KD=0.5,
+    )
+    first_state, _ = update_controller_state(
+        init_controller_state(config),
+        {"constraint_selected_objective": jnp.array(3.0)},
+        config,
+    )
+
+    updated_state, logs = update_controller_state(
+        first_state,
+        {"constraint_selected_objective": jnp.array(4.0)},
+        config,
+    )
+
+    assert updated_state.pid_integral == pytest.approx(5.0)
+    assert updated_state.pid_derivative == pytest.approx(1.0)
+    assert updated_state.lagrange_multiplier == pytest.approx(2.45)
+    assert updated_state.previous_selected_objective == pytest.approx(4.0)
+    assert logs["pid_derivative"] == pytest.approx(1.0)
+    assert logs["lambda_raw_after_update"] == pytest.approx(2.45)
+
+
+def test_pid_integral_anti_windup_caps_raw_integral() -> None:
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="pi",
+        INITIAL_LAMBDA=0.0,
+        MAX_LAMBDA=1.0,
+        CONSTRAINT_EPS=1e-8,
+        PID_KP=0.0,
+        PID_KI=0.25,
+        PID_KD=0.0,
+    )
+    state = init_controller_state(config)
+
+    updated_state, logs = update_controller_state(
+        state,
+        {"constraint_selected_objective": jnp.array(100.0)},
+        config,
+    )
+
+    assert updated_state.pid_integral == pytest.approx(4.0)
+    assert updated_state.lagrange_multiplier == pytest.approx(1.0)
+    assert logs["lambda_raw_after_update"] == pytest.approx(1.0)
+    assert logs["lambda_clamped_after_update"] == pytest.approx(1.0)
+
+
+def test_pi_controller_keeps_integral_unused_when_integral_gain_is_zero() -> None:
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="pi",
+        INITIAL_LAMBDA=0.5,
+        MAX_LAMBDA=10.0,
+        PID_KP=0.25,
+        PID_KI=0.0,
+        PID_KD=0.0,
+    )
+
+    updated_state, logs = update_controller_state(
+        init_controller_state(config),
+        {"constraint_selected_objective": jnp.array(3.0)},
+        config,
+    )
+
+    assert updated_state.pid_integral == pytest.approx(0.0)
+    assert updated_state.lagrange_multiplier == pytest.approx(1.0)
+    assert logs["pid_integral"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    "controller, initial_lambda, selected_objective, expected_raw, expected_clamped",
+    [
+        ("pi", 0.1, 0.0, -0.25, 0.0),
+        ("pid", 0.9, 3.0, 1.6, 1.0),
+    ],
+)
+def test_pi_pid_controllers_clamp_lambda_to_configured_range(
+    controller,
+    initial_lambda,
+    selected_objective,
+    expected_raw,
+    expected_clamped,
+) -> None:
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER=controller,
+        INITIAL_LAMBDA=initial_lambda,
+        MAX_LAMBDA=1.0,
+        PID_KP=0.25,
+        PID_KI=0.1,
+        PID_KD=0.0,
+    )
+
+    updated_state, logs = update_controller_state(
+        init_controller_state(config),
+        {"constraint_selected_objective": jnp.array(selected_objective)},
+        config,
+    )
+
+    assert updated_state.lagrange_multiplier == pytest.approx(expected_clamped)
+    assert logs["lambda_raw_after_update"] == pytest.approx(expected_raw)
+    assert logs["lambda_clamped_after_update"] == pytest.approx(expected_clamped)
 
 
 def test_rejects_unknown_objective() -> None:
     with pytest.raises(ValueError, match="CONSTRAINT_OBJECTIVE"):
-        build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_OBJECTIVE="cost"))
+        build_resolved_classifier_for_config(
+            _adaptive_config(CONSTRAINT_OBJECTIVE="cost")
+        )
 
 
 def test_rejects_non_2_player_hanabi() -> None:
     with pytest.raises(ValueError, match="2-player"):
-        build_resolved_classifier_for_config(_adaptive_config(ENV_KWARGS={"num_agents": 3}))
+        build_resolved_classifier_for_config(
+            _adaptive_config(ENV_KWARGS={"num_agents": 3})
+        )
 
 
 def test_rejects_prompt_for_adaptive_v1() -> None:
     with pytest.raises(ValueError, match="prompt"):
-        build_resolved_classifier_for_config(_adaptive_config(CONVENTIONS=["play", "prompt"]))
+        build_resolved_classifier_for_config(
+            _adaptive_config(CONVENTIONS=["play", "prompt"])
+        )
 
 
 def test_accepts_disabled_legacy_reward_mix_forms() -> None:
-    assert build_resolved_classifier_for_config(_adaptive_config(R_MIX=False)) is not None
-    assert build_resolved_classifier_for_config(_adaptive_config(R_MIX=[0.0, 0.0, 0.0])) is not None
-    assert build_resolved_classifier_for_config(_adaptive_config(R_MIX=[(0.0, 0.0, 0.0)])) is not None
+    assert (
+        build_resolved_classifier_for_config(_adaptive_config(R_MIX=False)) is not None
+    )
+    assert (
+        build_resolved_classifier_for_config(_adaptive_config(R_MIX=[0.0, 0.0, 0.0]))
+        is not None
+    )
+    assert (
+        build_resolved_classifier_for_config(_adaptive_config(R_MIX=[(0.0, 0.0, 0.0)]))
+        is not None
+    )
 
 
 def test_rejects_nonzero_legacy_reward_mix() -> None:
@@ -225,12 +414,16 @@ def test_rejects_nonzero_flat_legacy_reward_mix() -> None:
 
 def test_rejects_policy_convention_injection() -> None:
     with pytest.raises(ValueError, match="CONV_PI_INJECTION"):
-        build_resolved_classifier_for_config(_adaptive_config(CONV_PI_INJECTION=["IF", "None", "None"]))
+        build_resolved_classifier_for_config(
+            _adaptive_config(CONV_PI_INJECTION=["IF", "None", "None"])
+        )
 
 
 def test_rejects_convention_action_loss_masks() -> None:
     with pytest.raises(ValueError, match="CONV_ACTION_LOSS_MASKS"):
-        build_resolved_classifier_for_config(_adaptive_config(CONV_ACTION_LOSS_MASKS=["None", "state", "None"]))
+        build_resolved_classifier_for_config(
+            _adaptive_config(CONV_ACTION_LOSS_MASKS=["None", "state", "None"])
+        )
 
 
 def test_rejects_legacy_action_loss_masks_alias() -> None:
@@ -241,7 +434,9 @@ def test_rejects_legacy_action_loss_masks_alias() -> None:
 
 
 def test_ippo_maxent_uses_canonical_action_loss_masks_key() -> None:
-    ippo_maxent_config = yaml.safe_load((CONVENTION_SRC / "config" / "ippo_maxent.yaml").read_text())
+    ippo_maxent_config = yaml.safe_load(
+        (CONVENTION_SRC / "config" / "ippo_maxent.yaml").read_text()
+    )
 
     assert "CONV_ACTION_LOSS_MASKS" in ippo_maxent_config
     assert "ACTION_LOSS_MASKS" not in ippo_maxent_config
@@ -249,7 +444,9 @@ def test_ippo_maxent_uses_canonical_action_loss_masks_key() -> None:
 
 def test_rejects_nonzero_action_masking_coefficient() -> None:
     with pytest.raises(ValueError, match="CONV_ACTION_MASKING_COEF"):
-        build_resolved_classifier_for_config(_adaptive_config(CONV_ACTION_MASKING_COEF=0.1))
+        build_resolved_classifier_for_config(
+            _adaptive_config(CONV_ACTION_MASKING_COEF=0.1)
+        )
 
 
 @pytest.mark.parametrize(
@@ -399,7 +596,9 @@ def test_decision_constraint_metrics_select_configured_objective() -> None:
     assert metrics["constraint_selected_objective"] == pytest.approx(4.0)
 
 
-def test_cost_returns_and_advantages_use_raw_cost_and_pre_transition_done_masks() -> None:
+def test_cost_returns_and_advantages_use_raw_cost_and_pre_transition_done_masks() -> (
+    None
+):
     raw_cost = jnp.array(
         [
             [1.0, 1.0],
@@ -426,14 +625,19 @@ def test_cost_returns_and_advantages_use_raw_cost_and_pre_transition_done_masks(
     assert advantages.tolist() == returns.tolist()
 
 
-def test_actor_advantage_helper_combines_reward_and_cost_only_for_lagrangian_controllers() -> None:
+@pytest.mark.parametrize("controller", ["rcpo", "pi", "pid"])
+def test_actor_advantage_helper_combines_reward_and_cost_for_lagrangian_controllers(
+    controller,
+) -> None:
     reward_advantages = jnp.array([[2.0, 4.0]])
     cost_advantages = jnp.array([[1.0, 2.0]])
     fixed_config = _adaptive_config(CONSTRAINT_CONTROLLER="fixed_lambda")
-    rcpo_config = _adaptive_config(CONSTRAINT_CONTROLLER="rcpo")
+    lagrangian_config = _adaptive_config(CONSTRAINT_CONTROLLER=controller)
 
     assert not ppo_lagrangian_advantages_enabled(fixed_config)
-    assert controller_rollout_lambda(init_controller_state(rcpo_config), rcpo_config) == pytest.approx(0.0)
+    assert controller_rollout_lambda(
+        init_controller_state(lagrangian_config), lagrangian_config
+    ) == pytest.approx(0.0)
     assert combine_reward_cost_advantages(
         reward_advantages,
         cost_advantages,
@@ -441,12 +645,12 @@ def test_actor_advantage_helper_combines_reward_and_cost_only_for_lagrangian_con
         fixed_config,
     ).tolist() == [[2.0, 4.0]]
 
-    assert ppo_lagrangian_advantages_enabled(rcpo_config)
+    assert ppo_lagrangian_advantages_enabled(lagrangian_config)
     combined = combine_reward_cost_advantages(
         reward_advantages,
         cost_advantages,
         jnp.array(3.0),
-        rcpo_config,
+        lagrangian_config,
     )
 
     assert combined.tolist() == [[-0.25, -0.5]]

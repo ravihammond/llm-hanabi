@@ -132,12 +132,6 @@ def validate_adaptive_constraint_config(config: Any) -> None:
     if adaptive_config.mode != ADAPTIVE_CONSTRAINT_MODE:
         return
 
-    if adaptive_config.controller not in ("fixed_lambda", "rcpo"):
-        raise ValueError(
-            f"CONSTRAINT_CONTROLLER={adaptive_config.controller} is not implemented for training yet; "
-            "issue #11 enables rcpo while #12 adds PI/PID dynamic updates"
-        )
-
     env_kwargs = config.get("ENV_KWARGS", {})
     if env_kwargs.get("num_agents") != 2:
         raise ValueError("adaptive_constraint reward shaping is scoped to 2-player Hanabi")
@@ -286,8 +280,8 @@ def update_controller_state(
     """Update controller state from rollout metrics.
 
     Fixed-lambda mode intentionally preserves the wrapper-shaped reward path.
-    RCPO updates lambda from the selected normalized objective relative to the
-    target value 1, using the configured RCPO learning rate.
+    Dynamic controllers update lambda from the selected normalized objective
+    relative to the target value 1, then clamp it to the configured range.
 
     Args:
         controller_state: Current controller state from the runner state.
@@ -314,6 +308,50 @@ def update_controller_state(
         updated_state = controller_state.replace(
             lagrange_multiplier=lambda_clamped_after,
             previous_selected_objective=selected_objective,
+            has_prev_j=jnp.asarray(True, dtype=jnp.bool_),
+        )
+    elif adaptive_config.controller == "pi":
+        pid_integral = _updated_pid_integral(
+            controller_state.pid_integral,
+            objective_error,
+            adaptive_config,
+        )
+        lambda_raw_after = (
+            lambda_before
+            + adaptive_config.pid_kp * objective_error
+            + adaptive_config.pid_ki * pid_integral
+        )
+        lambda_clamped_after = jnp.clip(lambda_raw_after, 0.0, adaptive_config.max_lambda)
+        updated_state = controller_state.replace(
+            lagrange_multiplier=lambda_clamped_after,
+            previous_selected_objective=selected_objective,
+            pid_integral=pid_integral,
+            pid_derivative=jnp.asarray(0.0, dtype=jnp.float32),
+            has_prev_j=jnp.asarray(True, dtype=jnp.bool_),
+        )
+    elif adaptive_config.controller == "pid":
+        pid_integral = _updated_pid_integral(
+            controller_state.pid_integral,
+            objective_error,
+            adaptive_config,
+        )
+        pid_derivative = jnp.where(
+            controller_state.has_prev_j,
+            selected_objective - controller_state.previous_selected_objective,
+            jnp.asarray(0.0, dtype=jnp.float32),
+        )
+        lambda_raw_after = (
+            lambda_before
+            + adaptive_config.pid_kp * objective_error
+            + adaptive_config.pid_ki * pid_integral
+            + adaptive_config.pid_kd * pid_derivative
+        )
+        lambda_clamped_after = jnp.clip(lambda_raw_after, 0.0, adaptive_config.max_lambda)
+        updated_state = controller_state.replace(
+            lagrange_multiplier=lambda_clamped_after,
+            previous_selected_objective=selected_objective,
+            pid_integral=pid_integral,
+            pid_derivative=pid_derivative,
             has_prev_j=jnp.asarray(True, dtype=jnp.bool_),
         )
     logs = {
@@ -495,6 +533,20 @@ def _select_objective(
     if objective == "conditional_rate":
         return conditional_rate
     return balanced_max
+
+
+def _updated_pid_integral(
+    previous_integral: jnp.ndarray,
+    objective_error: jnp.ndarray,
+    adaptive_config: AdaptiveConstraintConfig,
+) -> jnp.ndarray:
+    if adaptive_config.pid_ki == 0.0:
+        return jnp.asarray(0.0, dtype=jnp.float32)
+    raw_integral = previous_integral + objective_error
+    integral_cap = adaptive_config.max_lambda / (
+        adaptive_config.pid_ki + adaptive_config.eps
+    )
+    return jnp.clip(raw_integral, -integral_cap, integral_cap)
 
 
 def _sum_optional_resolver_diagnostics(
