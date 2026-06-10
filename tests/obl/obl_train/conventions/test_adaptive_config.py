@@ -102,6 +102,12 @@ def test_rejects_unknown_controller_method() -> None:
         build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_CONTROLLER="bang_bang"))
 
 
+@pytest.mark.parametrize("controller", ["rcpo", "pi", "pid"])
+def test_rejects_lagrangian_controllers_until_update_semantics_exist(controller) -> None:
+    with pytest.raises(ValueError, match="not implemented"):
+        build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_CONTROLLER=controller))
+
+
 def test_rejects_unknown_objective() -> None:
     with pytest.raises(ValueError, match="CONSTRAINT_OBJECTIVE"):
         build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_OBJECTIVE="cost"))

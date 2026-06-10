@@ -129,6 +129,12 @@ def validate_adaptive_constraint_config(config: Any) -> None:
     if adaptive_config.mode != ADAPTIVE_CONSTRAINT_MODE:
         return
 
+    if adaptive_config.controller != "fixed_lambda":
+        raise ValueError(
+            f"CONSTRAINT_CONTROLLER={adaptive_config.controller} is not implemented for training yet; "
+            "issue #24 only enables fixed_lambda while #11/#12 add dynamic updates"
+        )
+
     env_kwargs = config.get("ENV_KWARGS", {})
     if env_kwargs.get("num_agents") != 2:
         raise ValueError("adaptive_constraint reward shaping is scoped to 2-player Hanabi")
@@ -176,7 +182,14 @@ def fixed_adaptive_lambda(config: Any) -> float:
 
 
 def init_controller_state(config: Any) -> AdaptiveControllerState:
-    """Initialize adaptive controller state outside Flax model parameters."""
+    """Initialize adaptive controller state outside Flax model parameters.
+
+    Args:
+        config: Training configuration containing adaptive-constraint keys.
+
+    Returns:
+        Initial controller state pytree carried through the runner state.
+    """
 
     adaptive_config = adaptive_constraint_config(config)
     return AdaptiveControllerState(
@@ -197,6 +210,13 @@ def controller_rollout_lambda(
     Fixed-lambda mode preserves the existing wrapper-shaped reward path. Future
     PPO-Lagrangian controllers should collect raw rewards and raw costs, so the
     wrapper receives zero and the actor loss uses ``controller_state`` instead.
+
+    Args:
+        controller_state: Current controller state from the runner state.
+        config: Training configuration containing adaptive-constraint keys.
+
+    Returns:
+        Scalar lambda to pass into the convention reward wrapper.
     """
 
     adaptive_config = adaptive_constraint_config(config)
@@ -213,6 +233,12 @@ def ppo_lagrangian_advantages_enabled(config: Any) -> bool:
     Fixed-lambda mode keeps the existing wrapper-shaped reward behavior exactly.
     Adaptive controllers use raw wrapper diagnostics plus the PPO-Lagrangian
     actor advantage so the same cost is not applied twice.
+
+    Args:
+        config: Training configuration containing adaptive-constraint keys.
+
+    Returns:
+        Whether actor advantages should use the reward/cost Lagrangian form.
     """
 
     adaptive_config = adaptive_constraint_config(config)
@@ -228,7 +254,18 @@ def combine_reward_cost_advantages(
     lagrange_multiplier: jnp.ndarray | float,
     config: Any,
 ) -> jnp.ndarray:
-    """Return actor advantages for fixed or PPO-Lagrangian mode."""
+    """Return actor advantages for fixed or PPO-Lagrangian mode.
+
+    Args:
+        reward_advantages: Reward advantages used by the PPO actor loss.
+        cost_advantages: Cost advantages from resolved explicit-violation cost.
+        lagrange_multiplier: Current controller lambda.
+        config: Training configuration containing adaptive-constraint keys.
+
+    Returns:
+        Reward-only advantages for fixed mode, or OmniSafe-style combined
+        reward/cost advantages for PPO-Lagrangian controllers.
+    """
 
     if not ppo_lagrangian_advantages_enabled(config):
         return reward_advantages
@@ -249,6 +286,14 @@ def update_controller_state(
     PI, and PID update semantics to their implementation slices. The state and
     log shape are established here so later controllers can extend the update
     without changing runner-state wiring.
+
+    Args:
+        controller_state: Current controller state from the runner state.
+        metrics: Decision-level rollout metrics from resolved diagnostics.
+        config: Training configuration containing adaptive-constraint keys.
+
+    Returns:
+        The unchanged controller state and controller-shaped log values.
     """
 
     del metrics
@@ -349,13 +394,27 @@ def compute_cost_returns_and_advantages(
     trajectory shape ``[T, B]`` and masks rows whose transition was already
     done before the step. Until a cost critic is added, the cost advantage is
     the masked discounted cost return.
+
+    Args:
+        raw_explicit_violation_cost: Count-only resolved cost with shape
+            ``[T, B]``.
+        pre_transition_done: Done flags captured before each transition, with
+            shape ``[T, B]``.
+        gamma: Discount factor.
+        gae_lambda: GAE-style trace parameter for discounted cost returns.
+
+    Returns:
+        A pair of cost returns and cost advantages, both shaped ``[T, B]``.
     """
 
     raw_cost = raw_explicit_violation_cost.astype(jnp.float32)
     active = 1.0 - pre_transition_done.astype(jnp.float32)
     masked_cost = raw_cost * active
 
-    def _scan_cost_return(next_return: jnp.ndarray, cost_and_active: tuple[jnp.ndarray, jnp.ndarray]):
+    def _scan_cost_return(
+        next_return: jnp.ndarray,
+        cost_and_active: tuple[jnp.ndarray, jnp.ndarray],
+    ):
         cost_t, active_t = cost_and_active
         cost_return = cost_t + gamma * gae_lambda * active_t * next_return
         return cost_return, cost_return
