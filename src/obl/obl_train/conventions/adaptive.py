@@ -26,7 +26,22 @@ DEFAULT_PID_KD = 0.0
 
 @dataclass(frozen=True)
 class AdaptiveConstraintConfig:
-    """Normalized adaptive-constraint controller configuration."""
+    """Normalized adaptive-constraint controller configuration.
+
+    Attributes:
+        mode: Reward shaping mode selected by config.
+        controller: Constraint controller method.
+        objective: Normalized metric used to drive controller updates.
+        alpha_cond: Conditional violation-rate threshold.
+        alpha_global: Global violation-rate threshold.
+        eps: Numerical stabilizer for metric denominators.
+        initial_lambda: Initial or fixed Lagrange multiplier.
+        max_lambda: Maximum allowed Lagrange multiplier.
+        rcpo_lr: RCPO multiplier learning rate.
+        pid_kp: PID proportional gain.
+        pid_ki: PID integral gain.
+        pid_kd: PID derivative gain.
+    """
 
     mode: str
     controller: str
@@ -106,6 +121,7 @@ def validate_adaptive_constraint_config(config: Any) -> None:
 
     if not _all_disabled(config.get("CONV_PI_INJECTION", False)):
         raise ValueError("adaptive_constraint requires CONV_PI_INJECTION to be disabled")
+    # Accept the legacy ACTION_LOSS_MASKS spelling only when it is disabled.
     action_loss_masks = config.get("CONV_ACTION_LOSS_MASKS", config.get("ACTION_LOSS_MASKS", False))
     if not _all_disabled(action_loss_masks) or not _all_disabled(config.get("ACTION_LOSS_MASKS", False)):
         raise ValueError("adaptive_constraint requires CONV_ACTION_LOSS_MASKS to be disabled")
@@ -206,6 +222,8 @@ def compute_decision_constraint_metrics(
 
 
 def _has_nonzero_r_mix(r_mix: Any) -> bool:
+    """Return whether any supported legacy reward-mix shape enables rewards."""
+
     if r_mix is False or r_mix is None:
         return False
     if not isinstance(r_mix, Sequence) or isinstance(r_mix, str):

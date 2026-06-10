@@ -120,6 +120,28 @@ def test_adaptive_constraint_shapes_both_rewards_and_exposes_resolved_diagnostic
     assert not bool(info["resolved_violating_actions"][0, 3])
 
 
+def test_adaptive_constraint_accepts_disabled_flat_legacy_reward_mix() -> None:
+    env = BaseConventionRewardWrapper(
+        env=_Env(),
+        verifier=_Verifier(),
+        r_mix=[0.0, 0.0, 0.0],
+        reward_shaping_mode="adaptive_constraint",
+        resolved_classifier=_ResolvedClassifier(),
+    )
+    _, state = env.reset(jax.random.PRNGKey(0))
+
+    _, _, reward, _, info = env.step(
+        jax.random.PRNGKey(1),
+        state,
+        {"agent_0": jnp.array(1), "agent_1": jnp.array(20)},
+        adaptive_constraint_lambda=2.5,
+    )
+
+    assert reward["agent_0"] == reward["agent_1"] == 1.5
+    assert reward["__all__"] == 1.5
+    assert info["raw_explicit_violation_cost"].tolist() == [1.0, 1.0]
+
+
 def test_logged_adaptive_constraint_env_forwards_fixed_lambda() -> None:
     env = BaseConventionRewardWrapper(
         env=_Env(),

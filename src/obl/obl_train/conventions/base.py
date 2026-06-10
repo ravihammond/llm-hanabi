@@ -298,6 +298,27 @@ class UnionConventionVerifier:
 class BaseConventionEnvState:
     env_state: jaxmarl.environments.hanabi.hanabi_game.State
 
+
+def _normalize_r_mix(r_mix: Any, n_verifiers: int) -> Any:
+    """Return reward-mix coefficients as one triplet per verifier.
+
+    Legacy configs use either ``False`` or a flat ``[applies, played, broken]``
+    triplet to mean disabled reward mixing. The wrapper runtime expects a list
+    of triplets, so normalize those forms before the JIT-compiled step path.
+    """
+
+    if r_mix is False or r_mix is None:
+        return [(0.0, 0.0, 0.0)] * n_verifiers
+    if (
+        isinstance(r_mix, Sequence)
+        and not isinstance(r_mix, str)
+        and len(r_mix) == 3
+        and all(not isinstance(item, Sequence) or isinstance(item, str) for item in r_mix)
+    ):
+        return [tuple(float(value) for value in r_mix)] * n_verifiers
+    return r_mix
+
+
 class BaseConventionRewardWrapper(JaxMARLWrapper):
     def __init__(
         self,
@@ -318,10 +339,7 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
         self.resolved_classifier = resolved_classifier
         if reward_shaping_mode == "adaptive_constraint" and resolved_classifier is None:
             raise ValueError("adaptive_constraint reward shaping requires a resolved classifier")
-        if r_mix is None:
-            self.r_mix = [(0.0, 0.0, 0.0)] * self.n_verifiers
-        else:
-            self.r_mix = r_mix
+        self.r_mix = _normalize_r_mix(r_mix, self.n_verifiers)
 
     @partial(jax.jit, static_argnums=0)
     def reset(self, key: chex.PRNGKey, **kwargs) -> Tuple[chex.Array, BaseConventionEnvState]:
