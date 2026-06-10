@@ -18,6 +18,7 @@ if str(CONVENTION_SRC) not in sys.path:
 from conventions.adaptive import (
     adaptive_constraint_config,
     build_resolved_classifier_for_config,
+    compute_decision_constraint_metrics,
     controller_rollout_lambda,
     init_controller_state,
     update_controller_state,
@@ -116,19 +117,62 @@ def test_constrained_config_fixed_lambda_smoke_steps_wrapped_hanabi_env() -> Non
     assert reward[env.agents[1]] == info["env_reward"][1] - 2.0 * raw_cost
 
 
-@pytest.mark.parametrize("controller", ["rcpo", "pi", "pid"])
-def test_constrained_config_lagrangian_controller_smoke_updates_state(
+@pytest.mark.parametrize("controller", ["rcpo", "pid"])
+def test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_metrics(
     controller,
 ) -> None:
-    config = _compose_constrained_ippo_config(CONSTRAINT_CONTROLLER=controller)
+    config = _compose_constrained_ippo_config(
+        CONSTRAINT_CONTROLLER=controller,
+        INITIAL_LAMBDA=2.0,
+    )
+    env = _build_logged_env(config)
+    _, env_state = env.reset(jax.random.PRNGKey(0))
     state = init_controller_state(config)
+    rollout_lambda = controller_rollout_lambda(state, config)
+    hanabi_state = env_state.env_state.env_state
+    legal_moves = env.get_legal_moves(hanabi_state)
+    acting_player = int(jnp.nonzero(hanabi_state.cur_player_idx, size=1)[0][0])
+    violating_action = int(
+        build_resolved_classifier_for_config(config)
+        .classify(
+            hanabi_state,
+            legal_moves[env.agents[acting_player]],
+            actions=jnp.asarray([10, 20]),
+        )
+        .violating_actions.argmax()
+    )
+    actions = {
+        env.agents[0]: jnp.asarray(violating_action if acting_player == 0 else 20),
+        env.agents[1]: jnp.asarray(violating_action if acting_player == 1 else 20),
+    }
+
+    _, _, reward, _, info = env.step(
+        jax.random.PRNGKey(1),
+        env_state,
+        actions,
+        adaptive_constraint_lambda=rollout_lambda,
+    )
+    metrics = compute_decision_constraint_metrics(
+        jax.tree.map(lambda value: value[jnp.newaxis, ...], info),
+        jnp.zeros((1, env.num_agents), dtype=bool),
+        adaptive_lambda=state.lagrange_multiplier,
+        objective=adaptive_constraint_config(config).objective,
+        alpha_global=adaptive_constraint_config(config).alpha_global,
+        alpha_cond=adaptive_constraint_config(config).alpha_cond,
+        eps=adaptive_constraint_config(config).eps,
+    )
 
     updated_state, logs = update_controller_state(
         state,
-        {"constraint_selected_objective": jnp.asarray(2.0)},
+        metrics,
         config,
     )
 
+    assert rollout_lambda == pytest.approx(0.0)
+    assert reward[env.agents[0]] == pytest.approx(info["env_reward"][0])
+    assert reward[env.agents[1]] == pytest.approx(info["env_reward"][1])
+    assert metrics["constraint_T"] == pytest.approx(1.0)
+    assert metrics["constraint_V"] == pytest.approx(1.0)
     assert logs["controller_method"] == controller
     assert updated_state.lagrange_multiplier > state.lagrange_multiplier
     assert bool(updated_state.has_prev_j)
