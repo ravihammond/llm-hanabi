@@ -102,7 +102,91 @@ def test_rejects_unknown_controller_method() -> None:
         build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_CONTROLLER="bang_bang"))
 
 
-@pytest.mark.parametrize("controller", ["rcpo", "pi", "pid"])
+def test_rcpo_controller_increases_lambda_from_selected_objective_error() -> None:
+    config = _adaptive_config(CONSTRAINT_CONTROLLER="rcpo", INITIAL_LAMBDA=0.5, RCPO_LR=0.25)
+    state = init_controller_state(config)
+
+    updated_state, logs = update_controller_state(
+        state,
+        {"constraint_selected_objective": jnp.array(3.0)},
+        config,
+    )
+
+    assert updated_state.lagrange_multiplier == pytest.approx(1.0)
+    assert updated_state.previous_selected_objective == pytest.approx(3.0)
+    assert bool(updated_state.has_prev_j)
+    assert logs["controller_method"] == "rcpo"
+    assert logs["selected_objective"] == pytest.approx(3.0)
+    assert logs["objective_error"] == pytest.approx(2.0)
+    assert logs["rcpo_lr"] == pytest.approx(0.25)
+    assert logs["lambda_before_update"] == pytest.approx(0.5)
+    assert logs["lambda_raw_after_update"] == pytest.approx(1.0)
+    assert logs["lambda_clamped_after_update"] == pytest.approx(1.0)
+
+
+def test_builds_resolved_classifier_for_rcpo_adaptive_config() -> None:
+    classifier = build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_CONTROLLER="rcpo"))
+
+    assert isinstance(classifier, ResolvedConventionClassifier)
+
+
+@pytest.mark.parametrize(
+    "selected_objective, expected_lambda",
+    [
+        (0.0, 0.25),
+        (1.0, 0.5),
+    ],
+)
+def test_rcpo_controller_decreases_or_holds_lambda_from_selected_objective_error(
+    selected_objective,
+    expected_lambda,
+) -> None:
+    config = _adaptive_config(CONSTRAINT_CONTROLLER="rcpo", INITIAL_LAMBDA=0.5, RCPO_LR=0.25)
+    state = init_controller_state(config)
+
+    updated_state, logs = update_controller_state(
+        state,
+        {"constraint_selected_objective": jnp.array(selected_objective)},
+        config,
+    )
+
+    assert updated_state.lagrange_multiplier == pytest.approx(expected_lambda)
+    assert logs["lambda_clamped_after_update"] == pytest.approx(expected_lambda)
+
+
+@pytest.mark.parametrize(
+    "initial_lambda, selected_objective, expected_raw, expected_clamped",
+    [
+        (0.1, 0.0, -0.9, 0.0),
+        (0.9, 3.0, 2.9, 1.0),
+    ],
+)
+def test_rcpo_controller_clamps_lambda_to_configured_range(
+    initial_lambda,
+    selected_objective,
+    expected_raw,
+    expected_clamped,
+) -> None:
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="rcpo",
+        INITIAL_LAMBDA=initial_lambda,
+        MAX_LAMBDA=1.0,
+        RCPO_LR=1.0,
+    )
+    state = init_controller_state(config)
+
+    updated_state, logs = update_controller_state(
+        state,
+        {"constraint_selected_objective": jnp.array(selected_objective)},
+        config,
+    )
+
+    assert updated_state.lagrange_multiplier == pytest.approx(expected_clamped)
+    assert logs["lambda_raw_after_update"] == pytest.approx(expected_raw)
+    assert logs["lambda_clamped_after_update"] == pytest.approx(expected_clamped)
+
+
+@pytest.mark.parametrize("controller", ["pi", "pid"])
 def test_rejects_lagrangian_controllers_until_update_semantics_exist(controller) -> None:
     with pytest.raises(ValueError, match="not implemented"):
         build_resolved_classifier_for_config(_adaptive_config(CONSTRAINT_CONTROLLER=controller))

@@ -129,10 +129,10 @@ def validate_adaptive_constraint_config(config: Any) -> None:
     if adaptive_config.mode != ADAPTIVE_CONSTRAINT_MODE:
         return
 
-    if adaptive_config.controller != "fixed_lambda":
+    if adaptive_config.controller not in ("fixed_lambda", "rcpo"):
         raise ValueError(
             f"CONSTRAINT_CONTROLLER={adaptive_config.controller} is not implemented for training yet; "
-            "issue #24 only enables fixed_lambda while #11/#12 add dynamic updates"
+            "issue #11 enables rcpo while #12 adds PI/PID dynamic updates"
         )
 
     env_kwargs = config.get("ENV_KWARGS", {})
@@ -282,10 +282,9 @@ def update_controller_state(
 ) -> tuple[AdaptiveControllerState, dict[str, jnp.ndarray | str]]:
     """Update controller state from rollout metrics.
 
-    Issue #24 intentionally preserves fixed-lambda behavior and leaves RCPO,
-    PI, and PID update semantics to their implementation slices. The state and
-    log shape are established here so later controllers can extend the update
-    without changing runner-state wiring.
+    Fixed-lambda mode intentionally preserves the wrapper-shaped reward path.
+    RCPO updates lambda from the selected normalized objective relative to the
+    target value 1, using the configured RCPO learning rate.
 
     Args:
         controller_state: Current controller state from the runner state.
@@ -293,23 +292,41 @@ def update_controller_state(
         config: Training configuration containing adaptive-constraint keys.
 
     Returns:
-        The unchanged controller state and controller-shaped log values.
+        Updated controller state and controller-shaped log values.
     """
 
-    del metrics
     adaptive_config = adaptive_constraint_config(config)
     lambda_before = controller_state.lagrange_multiplier
+    selected_objective = jnp.asarray(
+        metrics.get("constraint_selected_objective", controller_state.previous_selected_objective),
+        dtype=jnp.float32,
+    )
+    objective_error = selected_objective - 1.0
+    lambda_raw_after = lambda_before
+    lambda_clamped_after = lambda_before
+    updated_state = controller_state
+    if adaptive_config.controller == "rcpo":
+        lambda_raw_after = lambda_before + adaptive_config.rcpo_lr * objective_error
+        lambda_clamped_after = jnp.clip(lambda_raw_after, 0.0, adaptive_config.max_lambda)
+        updated_state = controller_state.replace(
+            lagrange_multiplier=lambda_clamped_after,
+            previous_selected_objective=selected_objective,
+            has_prev_j=jnp.asarray(True, dtype=jnp.bool_),
+        )
     logs = {
         "controller_method": adaptive_config.controller,
+        "selected_objective": selected_objective,
+        "objective_error": objective_error,
         "lambda_before_update": lambda_before,
-        "lambda_raw_after_update": lambda_before,
-        "lambda_clamped_after_update": lambda_before,
-        "pid_integral": controller_state.pid_integral,
-        "pid_derivative": controller_state.pid_derivative,
-        "has_prev_j": controller_state.has_prev_j,
-        "previous_selected_objective": controller_state.previous_selected_objective,
+        "lambda_raw_after_update": lambda_raw_after,
+        "lambda_clamped_after_update": lambda_clamped_after,
+        "rcpo_lr": jnp.asarray(adaptive_config.rcpo_lr, dtype=jnp.float32),
+        "pid_integral": updated_state.pid_integral,
+        "pid_derivative": updated_state.pid_derivative,
+        "has_prev_j": updated_state.has_prev_j,
+        "previous_selected_objective": updated_state.previous_selected_objective,
     }
-    return controller_state, logs
+    return updated_state, logs
 
 
 def constraint_objective(config: Any) -> str:
