@@ -69,8 +69,17 @@ const DEFAULT_ITERATIONS = 1;
 const PREPARE_CODEX_HOME_COMMAND =
   'set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e "/home/agent/.codex-host/$item" ]; then cp -R "/home/agent/.codex-host/$item" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml';
 
-/** Installs project dependencies inside the sandbox (skipped in smoke mode). */
-const INSTALL_DEPENDENCIES_COMMAND = 'npm ci && uv sync --locked';
+/** Installs Node dependencies inside the sandbox (skipped in smoke mode). */
+const INSTALL_NODE_DEPENDENCIES_COMMAND = 'npm ci';
+
+/** Installs Python dependencies inside the sandbox (skipped in smoke mode). */
+const INSTALL_PYTHON_DEPENDENCIES_COMMAND = 'uv sync --locked';
+
+/** npm can be slow after a fresh Docker image rebuild. */
+const INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS = 180_000;
+
+/** uv may need to build or verify a fresh Linux virtualenv in Docker. */
+const INSTALL_PYTHON_DEPENDENCIES_TIMEOUT_MS = 300_000;
 
 /** Parsed command-line options that configure a run. */
 export interface CliOptions {
@@ -276,7 +285,18 @@ async function main(): Promise<void> {
   // The dependency install is skipped in smoke mode to keep it fast.
   const onSandboxReady = [
     {command: PREPARE_CODEX_HOME_COMMAND},
-    ...(smoke ? [] : [{command: INSTALL_DEPENDENCIES_COMMAND}]),
+    ...(smoke
+      ? []
+      : [
+          {
+            command: INSTALL_NODE_DEPENDENCIES_COMMAND,
+            timeoutMs: INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS,
+          },
+          {
+            command: INSTALL_PYTHON_DEPENDENCIES_COMMAND,
+            timeoutMs: INSTALL_PYTHON_DEPENDENCIES_TIMEOUT_MS,
+          },
+        ]),
   ];
   const hooks = {sandbox: {onSandboxReady}};
 
