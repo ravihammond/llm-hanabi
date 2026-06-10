@@ -310,41 +310,31 @@ def update_controller_state(
             previous_selected_objective=selected_objective,
             has_prev_j=jnp.asarray(True, dtype=jnp.bool_),
         )
-    elif adaptive_config.controller == "pi":
+    elif adaptive_config.controller in ("pi", "pid"):
         pid_integral = _updated_pid_integral(
             controller_state.pid_integral,
             objective_error,
             adaptive_config,
         )
-        lambda_raw_after = (
-            lambda_before
-            + adaptive_config.pid_kp * objective_error
-            + adaptive_config.pid_ki * pid_integral
+        pid_derivative = (
+            jnp.where(
+                controller_state.has_prev_j,
+                selected_objective - controller_state.previous_selected_objective,
+                jnp.asarray(0.0, dtype=jnp.float32),
+            )
+            if adaptive_config.controller == "pid"
+            else jnp.asarray(0.0, dtype=jnp.float32)
         )
-        lambda_clamped_after = jnp.clip(lambda_raw_after, 0.0, adaptive_config.max_lambda)
-        updated_state = controller_state.replace(
-            lagrange_multiplier=lambda_clamped_after,
-            previous_selected_objective=selected_objective,
-            pid_integral=pid_integral,
-            pid_derivative=jnp.asarray(0.0, dtype=jnp.float32),
-            has_prev_j=jnp.asarray(True, dtype=jnp.bool_),
-        )
-    elif adaptive_config.controller == "pid":
-        pid_integral = _updated_pid_integral(
-            controller_state.pid_integral,
-            objective_error,
-            adaptive_config,
-        )
-        pid_derivative = jnp.where(
-            controller_state.has_prev_j,
-            selected_objective - controller_state.previous_selected_objective,
-            jnp.asarray(0.0, dtype=jnp.float32),
+        pid_kd = (
+            adaptive_config.pid_kd
+            if adaptive_config.controller == "pid"
+            else 0.0
         )
         lambda_raw_after = (
             lambda_before
             + adaptive_config.pid_kp * objective_error
             + adaptive_config.pid_ki * pid_integral
-            + adaptive_config.pid_kd * pid_derivative
+            + pid_kd * pid_derivative
         )
         lambda_clamped_after = jnp.clip(lambda_raw_after, 0.0, adaptive_config.max_lambda)
         updated_state = controller_state.replace(
@@ -540,6 +530,21 @@ def _updated_pid_integral(
     objective_error: jnp.ndarray,
     adaptive_config: AdaptiveConstraintConfig,
 ) -> jnp.ndarray:
+    """Return the capped PI/PID integral accumulator.
+
+    The v1 anti-windup rule bounds the raw integral so that the integral
+    contribution cannot exceed the configured lambda range by itself. When the
+    integral gain is disabled, the accumulator stays unused at zero.
+
+    Args:
+        previous_integral: Integral value stored in controller state.
+        objective_error: Selected normalized objective minus the target value.
+        adaptive_config: Normalized adaptive controller configuration.
+
+    Returns:
+        Updated integral accumulator after zero-gain handling and clipping.
+    """
+
     if adaptive_config.pid_ki == 0.0:
         return jnp.asarray(0.0, dtype=jnp.float32)
     raw_integral = previous_integral + objective_error
