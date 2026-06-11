@@ -221,14 +221,11 @@ class ResolvedConventionClassifier:
             available = jnp.logical_or(available, result.convention_available)
             diagnostics.update(result.diagnostics)
         if self.five_save_verifier is not None:
-            result = _legacy_main_clue_result(
-                state,
-                self.five_save_verifier.check_convention_applies(state),
-                self.five_save_verifier.get_5save_hint_action_idxs(state),
-            )
+            result = _five_save_semantic_provider_result(self.five_save_verifier, state)
             compatible = jnp.logical_or(compatible, result.compatible_actions)
             candidate_violations = jnp.logical_or(candidate_violations, result.candidate_violation_actions)
             available = jnp.logical_or(available, result.convention_available)
+            diagnostics.update(result.diagnostics)
         if self.two_save_verifier is not None:
             result = _legacy_main_clue_result(
                 state,
@@ -345,6 +342,17 @@ def _critical_save_semantic_provider_result(verifier: Any, state: Any) -> Conven
         state,
         verifier.check_convention_applies(state),
         verifier.get_critical_save_hint_action_idxs(state),
+    )
+
+
+def _five_save_semantic_provider_result(verifier: Any, state: Any) -> ConventionSemanticProviderResult:
+    if hasattr(verifier, "semantic_provider_result"):
+        return verifier.semantic_provider_result(state)
+
+    return _legacy_main_clue_result(
+        state,
+        verifier.check_convention_applies(state),
+        verifier.get_5save_hint_action_idxs(state),
     )
 
 
