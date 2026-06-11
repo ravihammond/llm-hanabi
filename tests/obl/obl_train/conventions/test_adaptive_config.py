@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+import importlib
 
 import pytest
 import jax.numpy as jnp
@@ -24,6 +25,9 @@ from conventions.adaptive import (
 )
 from conventions.resolved import ResolvedConventionClassifier
 
+train = importlib.import_module("train")
+ippo_hdr = importlib.import_module("ippo_hdr")
+
 
 def _adaptive_config(**overrides):
     config = {
@@ -37,6 +41,34 @@ def _adaptive_config(**overrides):
         "INITIAL_LAMBDA": 0.25,
         "MAX_LAMBDA": 100.0,
     }
+    config.update(overrides)
+    return config
+
+
+def _naming_config(**overrides):
+    config = {
+        "TRAIN_POLICY": True,
+        "TRAIN_BELIEF_MODEL": False,
+        "OBL": False,
+        "CRITIC_CENTRALIZED": False,
+        "ENV_KWARGS": {"num_agents": 2},
+        "CONVENTIONS": ["play", "chop"],
+        "R_MIX": False,
+    }
+    config.update(overrides)
+    return config
+
+
+def _make_train_config(**overrides):
+    config = _naming_config(
+        CONVENTIONS=["play", "chop"],
+        R_MIX=False,
+        CONV_ACTION_LOSS_MASKS=False,
+        CONV_PI_INJECTION=False,
+        REWARD_SHAPING_MODE="r_mix",
+        ENV_NAME="hanabi",
+        ENV_KWARGS={"num_agents": 2},
+    )
     config.update(overrides)
     return config
 
@@ -92,6 +124,76 @@ def test_base_config_defines_controller_defaults() -> None:
     assert base_config["PID_KP"] == pytest.approx(0.05)
     assert base_config["PID_KI"] == pytest.approx(0.005)
     assert base_config["PID_KD"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(
+    "r_mix, expected_has_tag",
+    [
+        (False, False),
+        ([0.0, 0.0, 0.0], False),
+        ([0.0, 0.2, 0.0], True),
+        ([(0.0, 0.0, 0.0)], False),
+        ([(0.0, 0.0, 0.0), (0.0, 0.2, 0.0)], True),
+    ],
+)
+@pytest.mark.parametrize("training_module", [train, ippo_hdr])
+def test_training_run_naming_uses_normalized_legacy_reward_mix(
+    training_module,
+    r_mix,
+    expected_has_tag,
+) -> None:
+    run_name, tags = training_module._get_run_name_and_tags(
+        _naming_config(R_MIX=r_mix)
+    )
+
+    assert ("_R_MIX" in run_name) is expected_has_tag
+    assert ("R_MIX" in tags) is expected_has_tag
+
+
+@pytest.mark.parametrize(
+    "r_mix, expected",
+    [
+        (False, [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0)]),
+        ([0.0, 0.2, 0.0], [(0.0, 0.2, 0.0), (0.0, 0.2, 0.0)]),
+        ([(0.0, 0.2, 0.0)], [(0.0, 0.2, 0.0), (0.0, 0.2, 0.0)]),
+        (
+            [(0.0, 0.1, 0.0), (0.0, 0.2, 0.0)],
+            [(0.0, 0.1, 0.0), (0.0, 0.2, 0.0)],
+        ),
+    ],
+)
+@pytest.mark.parametrize("training_module", [train, ippo_hdr])
+def test_training_make_train_passes_normalized_reward_mix_to_wrapper(
+    monkeypatch,
+    training_module,
+    r_mix,
+    expected,
+) -> None:
+    captured = {}
+
+    class WrapperConstructed(RuntimeError):
+        pass
+
+    def capture_wrapper(**kwargs):
+        captured["r_mix"] = kwargs["r_mix"]
+        raise WrapperConstructed
+
+    monkeypatch.setattr(training_module.jaxmarl, "make", lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        training_module,
+        "get_verifier",
+        lambda config: (object(), ["play", "chop"]),
+    )
+    monkeypatch.setattr(training_module, "BaseConventionRewardWrapper", capture_wrapper)
+
+    with pytest.raises(WrapperConstructed):
+        training_module.make_train(
+            _make_train_config(R_MIX=r_mix),
+            run_name="test",
+            wandb_run_name="test",
+        )
+
+    assert captured["r_mix"] == expected
 
 
 def test_rejects_unknown_reward_shaping_mode() -> None:

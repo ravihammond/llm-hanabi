@@ -30,6 +30,7 @@ from conventions.adaptive import (
     compute_decision_constraint_metrics,
     controller_rollout_lambda,
     init_controller_state,
+    normalize_reward_mix,
     update_controller_state,
     ADAPTIVE_CONSTRAINT_MODE,
     reward_shaping_mode,
@@ -74,10 +75,7 @@ class Transition(NamedTuple):
 def make_train(config, run_name, wandb_run_name):
     # Configure R_MIX
     num_convs = len(config["CONVENTIONS"])
-    if config["R_MIX"] is False:
-        config["R_MIX"] = [(0.0, 0.0, 0.0)] * num_convs
-    elif isinstance(config["R_MIX"], list) and len(config["R_MIX"]) == 1 and num_convs > 1:
-        config["R_MIX"] = config["R_MIX"] * num_convs
+    config["R_MIX"] = normalize_reward_mix(config["R_MIX"], num_convs)
 
     if config["CONV_ACTION_LOSS_MASKS"] is False:
         config["CONV_ACTION_LOSS_MASKS"] = ["None"] * num_convs
@@ -657,9 +655,8 @@ def _get_run_name_and_tags(config):
     run_name += "_" + num_agents
     tags += [num_agents]
 
-    if config["R_MIX"] is not False and any(
-        any(float(v) != 0.0 for v in t) for t in config["R_MIX"]
-    ):
+    r_mix = normalize_reward_mix(config["R_MIX"], len(config["CONVENTIONS"]))
+    if any(any(float(v) != 0.0 for v in t) for t in r_mix):
         run_name += "_R_MIX"
         tags += ["R_MIX"]
 

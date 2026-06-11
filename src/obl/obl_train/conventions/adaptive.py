@@ -125,6 +125,37 @@ def reward_shaping_mode(config: Any) -> str:
     return mode
 
 
+def normalize_reward_mix(r_mix: Any, n_verifiers: int) -> list[tuple[float, float, float]]:
+    """Return legacy reward-mix config as one triplet per verifier.
+
+    Args:
+        r_mix: Legacy ``R_MIX`` value. Supported shapes are disabled values
+            (``False``, ``None``, ``[]``, ``[False]``), one flat triplet, one
+            triplet inside a list, or a list of triplets.
+        n_verifiers: Number of configured convention verifiers.
+
+    Returns:
+        One ``(applies, played, broken)`` coefficient triplet per verifier.
+    """
+
+    zero_triplets = [(0.0, 0.0, 0.0)] * n_verifiers
+    if r_mix is False or r_mix is None:
+        return zero_triplets
+    if not isinstance(r_mix, Sequence) or isinstance(r_mix, str):
+        raise TypeError(f"Unsupported R_MIX shape: {r_mix!r}")
+    if len(r_mix) == 0:
+        return zero_triplets
+    if len(r_mix) == 1 and _is_disabled_reward_mix_entry(r_mix[0]):
+        return zero_triplets
+    if _is_reward_mix_triplet(r_mix):
+        return [_coerce_reward_mix_triplet(r_mix)] * n_verifiers
+
+    normalized = [_coerce_reward_mix_triplet(triplet) for triplet in r_mix]
+    if len(normalized) == 1 and n_verifiers > 1:
+        return normalized * n_verifiers
+    return normalized
+
+
 def validate_adaptive_constraint_config(config: Any) -> None:
     """Validate adaptive constraint shaping before the JAX training loop is built."""
 
@@ -502,6 +533,27 @@ def _has_nonzero_r_mix(r_mix: Any) -> bool:
         if any(float(value) != 0.0 for value in triplet):
             return True
     return False
+
+
+def _is_disabled_reward_mix_entry(value: Any) -> bool:
+    return value is False or value is None
+
+
+def _is_reward_mix_triplet(value: Any) -> bool:
+    return (
+        isinstance(value, Sequence)
+        and not isinstance(value, str)
+        and len(value) == 3
+        and all(not isinstance(item, Sequence) or isinstance(item, str) for item in value)
+    )
+
+
+def _coerce_reward_mix_triplet(value: Any) -> tuple[float, float, float]:
+    if _is_disabled_reward_mix_entry(value):
+        return (0.0, 0.0, 0.0)
+    if not _is_reward_mix_triplet(value):
+        raise TypeError(f"R_MIX entries must be triplets, got {value!r}")
+    return tuple(float(item) for item in value)
 
 
 def _all_disabled(value: Any) -> bool:
