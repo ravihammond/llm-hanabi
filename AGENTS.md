@@ -58,3 +58,31 @@ Triage uses the default mattpocock/skills label vocabulary. See `docs/agents/tri
 ### Domain docs
 
 Single-context repo: read root `CONTEXT.md`, root `docs/adr/`, and treat `src/obl/obl_train` as the project source root. See `docs/agents/domain.md`.
+
+### Convention test scope
+
+This repo currently has two h-group-related convention areas. They are intentionally separate.
+
+Legacy/current convention code used by the active constrained-RL PRD lives directly under:
+
+- `src/obl/obl_train/conventions/*.py`
+- `tests/obl/obl_train/conventions/test_*.py`
+
+The nested `h_group` package is a newer/in-progress implementation and is not part of the default validation scope:
+
+- `src/obl/obl_train/conventions/h_group/**`
+- `tests/obl/obl_train/conventions/h_group/**`
+
+For changes to direct convention modules, do not run the recursive convention directory target:
+
+- Do not run `uv run pytest tests/obl/obl_train/conventions -q`
+
+Use the non-recursive direct-module glob instead:
+
+- `uv run pytest tests/obl/obl_train/conventions/test_*.py -q`
+
+Only run nested h_group tests when the task explicitly modifies or asks to validate the nested h_group
+implementation:
+
+- `uv run pytest tests/obl/obl_train/conventions/h_group/ -q`
+

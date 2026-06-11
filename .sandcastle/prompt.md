@@ -67,4 +67,30 @@ Do not push the branch. Do not close the issue. Do not edit labels. Do not creat
 
 When the issue complete (or you are blocked on all remaining ones), output the completion signal:
 
+## Test Scope Guardrail
+
+For this sandcastle workflow, "h-group" convention work means the legacy/current convention files directly under:
+
+- `src/obl/obl_train/conventions/*.py`
+- `tests/obl/obl_train/conventions/test_*.py`
+
+Do not treat the nested `h_group` package as part of the active sandcastle scope. The nested package is a newer/in-
+progress implementation and must not be tested or modified during these PRD #6 sandcastle runs unless the selected
+GitHub issue explicitly names those nested paths.
+
+Forbidden in normal sandcastle runs:
+
+- `uv run pytest tests/obl/obl_train/conventions -q`
+- `uv run pytest tests/obl/obl_train/conventions/ -q`
+- `uv run pytest tests/obl/obl_train/conventions/h_group -q`
+- `uv run pytest tests/obl/obl_train/conventions/h_group/ -q`
+- Any pytest target under `tests/obl/obl_train/conventions/h_group/**`
+
+Use this broader convention validation command instead:
+
+- `uv run pytest tests/obl/obl_train/conventions/test_*.py -q`
+
+When changing a single legacy/current convention module, prefer the smallest relevant direct test module first, then
+optionally broaden only to `tests/obl/obl_train/conventions/test_*.py -q`.
+
 <promise>COMPLETE</promise>
