@@ -13,6 +13,7 @@ if str(CONVENTION_SRC) not in sys.path:
 
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.semantic import ConventionSemanticProviderResult
+from conventions.chop import ChopConventionVerifier
 from conventions.gtp import GTPConventionVerifier
 from conventions.play import PlayConventionVerifier
 from conventions.save import (
@@ -41,6 +42,16 @@ class _CriticalSaveState:
     fireworks: jnp.ndarray
     discard_pile: jnp.ndarray
     info_tokens: jnp.ndarray
+
+
+@struct.dataclass
+class _ChopState:
+    cur_player_idx: jnp.ndarray
+    colors_revealed: jnp.ndarray
+    ranks_revealed: jnp.ndarray
+    card_knowledge: jnp.ndarray
+    fireworks: jnp.ndarray
+    discard_pile: jnp.ndarray
 
 
 class _PlayVerifier:
@@ -288,6 +299,51 @@ class _ChopVerifier:
         return _mask(set(range(5)))
 
 
+class _ChopSemanticProvider:
+    def __init__(
+        self,
+        *,
+        compatible_actions: set[int],
+        candidate_violation_actions: set[int],
+        available: bool,
+    ) -> None:
+        self.compatible_actions = compatible_actions
+        self.candidate_violation_actions = candidate_violation_actions
+        self.available = available
+
+    def semantic_provider_result(self, state) -> ConventionSemanticProviderResult:
+        return ConventionSemanticProviderResult(
+            action_domain=_mask(set(range(5))),
+            compatible_actions=_mask(self.compatible_actions),
+            candidate_violation_actions=_mask(self.candidate_violation_actions),
+            convention_available=jnp.array(self.available),
+            diagnostics={
+                "chop_compatible_actions": _mask(self.compatible_actions),
+                "chop_known_trash_available": jnp.array(self.available),
+            },
+        )
+
+    def check_convention_applies(self, state) -> jnp.ndarray:
+        raise AssertionError(
+            "resolved chop classification must use semantic_provider_result"
+        )
+
+    def get_discardable_cards_action_idxs(self, state) -> jnp.ndarray:
+        raise AssertionError(
+            "resolved chop classification must use semantic_provider_result"
+        )
+
+    def get_chop_action_idxs(self, state):
+        raise AssertionError(
+            "resolved chop classification must use semantic_provider_result"
+        )
+
+    def get_discard_action_idxs(self, state) -> jnp.ndarray:
+        raise AssertionError(
+            "resolved chop classification must use semantic_provider_result"
+        )
+
+
 def _mask(actions: set[int]) -> jnp.ndarray:
     out = jnp.zeros(21, dtype=jnp.bool_)
     for action in actions:
@@ -369,6 +425,38 @@ def _critical_save_state(
         fireworks=fireworks,
         discard_pile=discard_pile,
         info_tokens=jnp.ones(8, dtype=jnp.int32),
+    )
+
+
+def _chop_state(
+    *,
+    known_trash_slot: int | None = None,
+    clued_slots: set[int] | None = None,
+    fireworks_played: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0),
+) -> _ChopState:
+    colors_revealed = jnp.zeros((2, 5, 5), dtype=jnp.int32)
+    ranks_revealed = jnp.zeros((2, 5, 5), dtype=jnp.int32)
+    for slot in clued_slots or set():
+        colors_revealed = colors_revealed.at[0, slot, 0].set(1)
+
+    card_knowledge = jnp.ones((2, 5, 5, 5), dtype=jnp.int32)
+    if known_trash_slot is not None:
+        card_knowledge = card_knowledge.at[0, known_trash_slot].set(
+            jnp.zeros((5, 5), dtype=jnp.int32)
+        )
+        card_knowledge = card_knowledge.at[0, known_trash_slot, 0, 0].set(1)
+
+    fireworks = jnp.zeros((5, 5), dtype=jnp.int32)
+    for color, played_count in enumerate(fireworks_played):
+        fireworks = fireworks.at[color, :played_count].set(1)
+
+    return _ChopState(
+        cur_player_idx=jnp.array([1, 0]),
+        colors_revealed=colors_revealed,
+        ranks_revealed=ranks_revealed,
+        card_knowledge=card_knowledge,
+        fireworks=fireworks,
+        discard_pile=jnp.zeros((50, 5, 5), dtype=jnp.int32),
     )
 
 
@@ -1127,6 +1215,75 @@ def test_no_clue_conventions_leave_legal_clues_neutral() -> None:
     assert not bool(result.followed)
     assert not bool(result.explicit_violation)
     assert not bool(result.not_followed)
+
+
+def test_chop_semantic_provider_drives_resolved_masks() -> None:
+    classifier = ResolvedConventionClassifier(
+        chop_verifier=_ChopSemanticProvider(
+            compatible_actions={2},
+            candidate_violation_actions={0, 1, 3, 4},
+            available=True,
+        )
+    )
+
+    followed = classifier.classify(None, _all_legal(), chosen_action=2)
+    violation = classifier.classify(None, _all_legal(), chosen_action=0)
+
+    assert bool(followed.compatible_actions[2])
+    assert bool(followed.followed)
+    assert bool(followed.known_trash_available)
+    assert bool(followed.diagnostics["chop_compatible_actions"][2])
+    assert bool(violation.violating_actions[0])
+    assert bool(violation.explicit_violation)
+
+
+def test_chop_provider_prefers_known_trash_over_chop() -> None:
+    state = _chop_state(known_trash_slot=2, fireworks_played=(1, 0, 0, 0, 0))
+
+    result = ChopConventionVerifier().semantic_provider_result(state)
+
+    assert bool(result.action_domain[0])
+    assert bool(result.compatible_actions[2])
+    assert not bool(result.compatible_actions[0])
+    assert bool(result.candidate_violation_actions[0])
+    assert bool(result.convention_available)
+    assert bool(result.diagnostics["chop_known_trash_available"])
+
+
+def test_chop_provider_accepts_chop_when_no_known_trash_exists() -> None:
+    state = _chop_state()
+
+    result = ChopConventionVerifier().semantic_provider_result(state)
+
+    assert bool(result.compatible_actions[0])
+    assert not bool(result.candidate_violation_actions[0])
+    assert bool(result.candidate_violation_actions[1])
+    assert bool(result.convention_available)
+    assert not bool(result.diagnostics["chop_known_trash_available"])
+
+
+def test_chop_provider_marks_discards_violating_when_all_cards_are_clued() -> None:
+    state = _chop_state(clued_slots={0, 1, 2, 3, 4})
+
+    result = ChopConventionVerifier().semantic_provider_result(state)
+
+    assert not bool(result.compatible_actions[0])
+    assert bool(result.candidate_violation_actions[0])
+    assert not bool(result.convention_available)
+    assert not bool(result.diagnostics["chop_available"])
+
+
+def test_chop_only_non_discard_action_is_missed_opportunity_and_not_a_violation() -> None:
+    classifier = ResolvedConventionClassifier(chop_verifier=ChopConventionVerifier())
+    state = _chop_state()
+
+    result = classifier.classify(state, _all_legal(), chosen_action=10)
+
+    assert bool(result.compatible_actions[0])
+    assert not bool(result.compatible_actions[10])
+    assert not bool(result.violating_actions[10])
+    assert not bool(result.explicit_violation)
+    assert bool(result.not_followed)
 
 
 def test_known_trash_discard_has_priority_over_chop_discard() -> None:

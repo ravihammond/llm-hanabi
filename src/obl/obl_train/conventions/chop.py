@@ -1,4 +1,5 @@
 from conventions.base import BaseConventionVerifier
+from conventions.semantic import ConventionSemanticProviderResult
 import jax
 import jaxmarl
 import jax.numpy as jnp
@@ -85,7 +86,7 @@ class ChopConventionVerifier(BaseConventionVerifier):
             def is_card_known_to_be_discardable(card_knowledge, discard_knowledge_mask) -> bool:
                 # Check that all *possible* card-types under `card_knowledge` are discardable.
                 # Formally: (possible -> discardable) for every (color, rank).
-                possible = card_knowledge.astype(jnp.bool_)
+                possible = card_knowledge.reshape(-1).astype(jnp.bool_)
                 discardable = discard_knowledge_mask.astype(jnp.bool_)
                 return jnp.all(jnp.logical_or(jnp.logical_not(possible), discardable))
 
@@ -158,7 +159,7 @@ class ChopConventionVerifier(BaseConventionVerifier):
 
         def is_card_known_to_be_discardable(card_knowledge, discard_knowledge_mask) -> bool:
             # Check that all possible card-types under card_knowledge are discardable.
-            possible = card_knowledge.astype(jnp.bool_)
+            possible = card_knowledge.reshape(-1).astype(jnp.bool_)
             discardable = discard_knowledge_mask.astype(jnp.bool_)
             return jnp.all(jnp.logical_or(jnp.logical_not(possible), discardable))
 
@@ -175,6 +176,73 @@ class ChopConventionVerifier(BaseConventionVerifier):
         conv_action_idxs_discardable_cards = self.get_discardable_cards_action_idxs(state, **kwargs)
         conv_action_idxs_chop, _ = self.get_chop_action_idxs(state, **kwargs)
         return jnp.logical_or(conv_action_idxs_discardable_cards, conv_action_idxs_chop)
+
+    def semantic_provider_result(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        **kwargs,
+    ) -> ConventionSemanticProviderResult:
+        """Return chop discard semantic masks for resolved count-only costs.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional verifier context accepted by legacy helpers.
+
+        Returns:
+            Chop discard action domain, compatible trash-before-chop/chop
+            discards, candidate unsafe discards, availability, and public
+            diagnostics.
+        """
+
+        action_domain = self.get_discard_action_idxs(state, **kwargs)
+        known_trash_actions = jnp.logical_and(
+            action_domain,
+            self.get_discardable_cards_action_idxs(state, **kwargs),
+        )
+        known_trash_available = jnp.any(known_trash_actions)
+
+        chop_actions, chop_index = self.get_chop_action_idxs(state, **kwargs)
+        chop_actions = jnp.logical_and(action_domain, chop_actions)
+        chop_available = jnp.logical_and(
+            self.check_convention_applies(state, **kwargs),
+            jnp.any(chop_actions),
+        )
+
+        compatible_actions = jnp.where(
+            known_trash_available,
+            known_trash_actions,
+            jnp.where(
+                chop_available,
+                chop_actions,
+                jnp.zeros(N_ACTIONS, dtype=jnp.bool_),
+            ),
+        )
+        discard_rule_available = jnp.logical_or(
+            known_trash_available,
+            chop_available,
+        )
+        candidate_violation_actions = jnp.where(
+            discard_rule_available,
+            jnp.logical_and(action_domain, jnp.logical_not(compatible_actions)),
+            action_domain,
+        )
+        convention_available = jnp.any(compatible_actions)
+        return ConventionSemanticProviderResult(
+            action_domain=action_domain,
+            compatible_actions=compatible_actions,
+            candidate_violation_actions=candidate_violation_actions,
+            convention_available=convention_available,
+            diagnostics={
+                "chop_action_domain": action_domain,
+                "chop_compatible_actions": compatible_actions,
+                "chop_candidate_violation_actions": candidate_violation_actions,
+                "chop_known_trash_actions": known_trash_actions,
+                "chop_known_trash_available": known_trash_available,
+                "chop_actions": chop_actions,
+                "chop_available": chop_available,
+                "chop_index": chop_index,
+            },
+        )
 
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         # `UnionConventionVerifier.verify()` expects scalar booleans per verifier.
