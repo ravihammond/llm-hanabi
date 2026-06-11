@@ -215,14 +215,11 @@ class ResolvedConventionClassifier:
             available = jnp.logical_or(available, result.convention_available.astype(jnp.bool_))
             diagnostics.update(result.diagnostics)
         if self.critical_save_verifier is not None:
-            result = _legacy_main_clue_result(
-                state,
-                self.critical_save_verifier.check_convention_applies(state),
-                self.critical_save_verifier.get_critical_save_hint_action_idxs(state),
-            )
+            result = _critical_save_semantic_provider_result(self.critical_save_verifier, state)
             compatible = jnp.logical_or(compatible, result.compatible_actions)
             candidate_violations = jnp.logical_or(candidate_violations, result.candidate_violation_actions)
             available = jnp.logical_or(available, result.convention_available)
+            diagnostics.update(result.diagnostics)
         if self.five_save_verifier is not None:
             result = _legacy_main_clue_result(
                 state,
@@ -337,6 +334,17 @@ def _play_semantic_provider_result(verifier: Any, state: Any) -> ConventionSeman
         candidate_violation_actions=jnp.logical_and(domain, jnp.logical_not(compatible)),
         convention_available=verifier.check_convention_applies(state).astype(jnp.bool_),
         diagnostics={},
+    )
+
+
+def _critical_save_semantic_provider_result(verifier: Any, state: Any) -> ConventionSemanticProviderResult:
+    if hasattr(verifier, "semantic_provider_result"):
+        return verifier.semantic_provider_result(state)
+
+    return _legacy_main_clue_result(
+        state,
+        verifier.check_convention_applies(state),
+        verifier.get_critical_save_hint_action_idxs(state),
     )
 
 

@@ -1,4 +1,5 @@
 from conventions.base import BaseConventionVerifier
+from conventions.semantic import ConventionSemanticProviderResult
 import jax
 import jaxmarl
 import jax.numpy as jnp
@@ -93,6 +94,69 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
         conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + chop_color].set(True)
         conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + NUM_COLORS + chop_rank].set(True)
         return conv_action_idxs
+
+    def get_hint_action_idxs(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        **kwargs,
+    ) -> jnp.ndarray:
+        """Return the clue-action domain governed by critical save."""
+
+        del state, kwargs
+        return (
+            jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+            .at[2 * HAND_SIZE : 2 * HAND_SIZE + NUM_COLORS + NUM_RANKS]
+            .set(True)
+        )
+
+    def semantic_provider_result(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        **kwargs,
+    ) -> ConventionSemanticProviderResult:
+        """Return critical-save semantic masks for resolved count-only costs.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional verifier context accepted by legacy helpers.
+
+        Returns:
+            Critical-save action domain, compatible save clues, candidate
+            critical-save clue violations, availability, and public diagnostics.
+        """
+
+        action_domain = self.get_hint_action_idxs(state, **kwargs)
+        chop_metrics = self.get_chop_metrics(state, **kwargs)
+        hint_tokens_available = jnp.sum(state.info_tokens) > 0
+        compatible_available = jnp.logical_and(
+            chop_metrics["has_chop"],
+            jnp.logical_and(chop_metrics["is_critical"], hint_tokens_available),
+        )
+        compatible_actions = jnp.logical_and(
+            compatible_available,
+            self.get_critical_save_hint_action_idxs(state, **kwargs),
+        )
+        candidate_violation_actions = jnp.logical_and(
+            action_domain,
+            jnp.logical_not(compatible_actions),
+        )
+        critical_save_available = jnp.any(compatible_actions)
+        return ConventionSemanticProviderResult(
+            action_domain=action_domain,
+            compatible_actions=compatible_actions,
+            candidate_violation_actions=candidate_violation_actions,
+            convention_available=critical_save_available,
+            diagnostics={
+                "critical_save_action_domain": action_domain,
+                "critical_save_compatible_actions": compatible_actions,
+                "critical_save_candidate_violation_actions": candidate_violation_actions,
+                "critical_save_available": critical_save_available,
+                "critical_save_chop_index": chop_metrics["chop_index"],
+                "critical_save_chop_color": chop_metrics["chop_color"],
+                "critical_save_chop_rank": chop_metrics["chop_rank"],
+                "critical_save_is_critical": chop_metrics["is_critical"],
+            },
+        )
 
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]

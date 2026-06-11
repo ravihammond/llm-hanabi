@@ -14,6 +14,7 @@ if str(CONVENTION_SRC) not in sys.path:
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.semantic import ConventionSemanticProviderResult
 from conventions.play import PlayConventionVerifier
+from conventions.save import CriticalSaveConventionVerifier
 
 
 @struct.dataclass
@@ -23,6 +24,17 @@ class _PlayState:
     colors_revealed: jnp.ndarray
     ranks_revealed: jnp.ndarray
     fireworks: jnp.ndarray
+    info_tokens: jnp.ndarray
+
+
+@struct.dataclass
+class _CriticalSaveState:
+    cur_player_idx: jnp.ndarray
+    player_hands: jnp.ndarray
+    colors_revealed: jnp.ndarray
+    ranks_revealed: jnp.ndarray
+    fireworks: jnp.ndarray
+    discard_pile: jnp.ndarray
     info_tokens: jnp.ndarray
 
 
@@ -62,10 +74,14 @@ class _PlaySemanticProvider:
         )
 
     def check_convention_applies(self, state) -> jnp.ndarray:
-        raise AssertionError("resolved play classification must use semantic_provider_result")
+        raise AssertionError(
+            "resolved play classification must use semantic_provider_result"
+        )
 
     def get_play_hint_action_idxs(self, state) -> jnp.ndarray:
-        raise AssertionError("resolved play classification must use semantic_provider_result")
+        raise AssertionError(
+            "resolved play classification must use semantic_provider_result"
+        )
 
 
 class _InspectablePlayVerifier(PlayConventionVerifier):
@@ -101,6 +117,40 @@ class _CriticalSaveVerifier:
 
     def get_critical_save_hint_action_idxs(self, state) -> jnp.ndarray:
         return _mask(self.actions)
+
+
+class _CriticalSaveSemanticProvider:
+    def __init__(
+        self,
+        *,
+        compatible_actions: set[int],
+        candidate_violation_actions: set[int],
+        available: bool,
+    ) -> None:
+        self.compatible_actions = compatible_actions
+        self.candidate_violation_actions = candidate_violation_actions
+        self.available = available
+
+    def semantic_provider_result(self, state) -> ConventionSemanticProviderResult:
+        return ConventionSemanticProviderResult(
+            action_domain=_mask(set(range(10, 20))),
+            compatible_actions=_mask(self.compatible_actions),
+            candidate_violation_actions=_mask(self.candidate_violation_actions),
+            convention_available=jnp.array(self.available),
+            diagnostics={
+                "critical_save_compatible_actions": _mask(self.compatible_actions),
+            },
+        )
+
+    def check_convention_applies(self, state) -> jnp.ndarray:
+        raise AssertionError(
+            "resolved critical-save classification must use semantic_provider_result"
+        )
+
+    def get_critical_save_hint_action_idxs(self, state) -> jnp.ndarray:
+        raise AssertionError(
+            "resolved critical-save classification must use semantic_provider_result"
+        )
 
 
 class _GTPVerifier:
@@ -166,6 +216,34 @@ def _play_state(
         colors_revealed=jnp.zeros((2, 5, 5), dtype=jnp.int32),
         ranks_revealed=jnp.zeros((2, 5, 5), dtype=jnp.int32),
         fireworks=fireworks,
+        info_tokens=jnp.ones(8, dtype=jnp.int32),
+    )
+
+
+def _critical_save_state(
+    *,
+    chop_card: tuple[int, int],
+    fireworks_played: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0),
+    discard_count: int = 1,
+) -> _CriticalSaveState:
+    hands = jnp.zeros((2, 5, 5, 5), dtype=jnp.int32)
+    chop_color, chop_rank = chop_card
+    hands = hands.at[1, 0, chop_color, chop_rank].set(1)
+
+    fireworks = jnp.zeros((5, 5), dtype=jnp.int32)
+    for color, played_count in enumerate(fireworks_played):
+        fireworks = fireworks.at[color, :played_count].set(1)
+
+    discard_pile = jnp.zeros((50, 5, 5), dtype=jnp.int32)
+    discard_pile = discard_pile.at[:discard_count, chop_color, chop_rank].set(1)
+
+    return _CriticalSaveState(
+        cur_player_idx=jnp.array([1, 0]),
+        player_hands=hands,
+        colors_revealed=jnp.zeros((2, 5, 5), dtype=jnp.int32),
+        ranks_revealed=jnp.zeros((2, 5, 5), dtype=jnp.int32),
+        fireworks=fireworks,
+        discard_pile=discard_pile,
         info_tokens=jnp.ones(8, dtype=jnp.int32),
     )
 
@@ -282,6 +360,112 @@ def test_real_play_semantic_provider_matches_focused_card_playability() -> None:
     assert bool(result.convention_available)
 
 
+def test_critical_save_provider_accepts_playable_critical_chop_card() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        fireworks_played=(1, 0, 0, 0, 0),
+    )
+
+    result = CriticalSaveConventionVerifier().semantic_provider_result(state)
+
+    assert bool(result.compatible_actions[10])
+    assert bool(result.compatible_actions[16])
+    assert not bool(result.candidate_violation_actions[10])
+    assert not bool(result.candidate_violation_actions[16])
+    assert bool(result.convention_available)
+
+
+def test_critical_save_provider_accepts_nonplayable_critical_color_and_rank_clues() -> (
+    None
+):
+    state = _critical_save_state(chop_card=(0, 1))
+
+    result = CriticalSaveConventionVerifier().semantic_provider_result(state)
+
+    assert bool(result.compatible_actions[10])
+    assert bool(result.compatible_actions[16])
+    assert not bool(result.candidate_violation_actions[10])
+    assert not bool(result.candidate_violation_actions[16])
+    assert bool(result.convention_available)
+
+
+def test_critical_save_provider_excludes_rank_five_chop_card() -> None:
+    state = _critical_save_state(chop_card=(0, 4), discard_count=0)
+
+    result = CriticalSaveConventionVerifier().semantic_provider_result(state)
+
+    assert not bool(result.compatible_actions[10])
+    assert not bool(result.compatible_actions[19])
+    assert bool(result.candidate_violation_actions[10])
+    assert bool(result.candidate_violation_actions[19])
+    assert not bool(result.convention_available)
+
+
+def test_critical_save_semantic_provider_drives_resolved_masks() -> None:
+    classifier = ResolvedConventionClassifier(
+        critical_save_verifier=_CriticalSaveSemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={11},
+            available=True,
+        )
+    )
+
+    followed = classifier.classify(None, _all_legal(), chosen_action=10)
+    violation = classifier.classify(None, _all_legal(), chosen_action=11)
+
+    assert bool(followed.compatible_actions[10])
+    assert bool(followed.followed)
+    assert bool(followed.diagnostics["critical_save_compatible_actions"][10])
+    assert bool(violation.violating_actions[11])
+    assert bool(violation.explicit_violation)
+
+
+def test_critical_save_only_non_save_clue_is_explicit_violation() -> None:
+    classifier = ResolvedConventionClassifier(
+        critical_save_verifier=CriticalSaveConventionVerifier()
+    )
+    state = _critical_save_state(chop_card=(0, 1))
+
+    result = classifier.classify(state, _all_legal(), chosen_action=11)
+
+    assert not bool(result.compatible_actions[11])
+    assert bool(result.violating_actions[11])
+    assert bool(result.explicit_violation)
+    assert bool(result.opportunity)
+
+
+def test_critical_save_non_clue_action_is_missed_opportunity() -> None:
+    classifier = ResolvedConventionClassifier(
+        critical_save_verifier=CriticalSaveConventionVerifier()
+    )
+    state = _critical_save_state(chop_card=(0, 1))
+
+    result = classifier.classify(state, _all_legal(), chosen_action=5)
+
+    assert not bool(result.violating_actions[5])
+    assert not bool(result.explicit_violation)
+    assert bool(result.not_followed)
+
+
+def test_play_and_critical_save_overlap_is_followed() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=PlayConventionVerifier(),
+        critical_save_verifier=CriticalSaveConventionVerifier(),
+    )
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        fireworks_played=(1, 0, 0, 0, 0),
+    )
+
+    result = classifier.classify(state, _all_legal(), chosen_action=10)
+
+    assert bool(result.compatible_actions[10])
+    assert not bool(result.violating_actions[10])
+    assert bool(result.followed)
+    assert bool(result.diagnostics["play_compatible_actions"][10])
+    assert bool(result.diagnostics["critical_save_compatible_actions"][10])
+
+
 def test_play_only_non_play_clue_violates_even_when_no_play_clue_available() -> None:
     classifier = ResolvedConventionClassifier(
         play_verifier=_PlaySemanticProvider(
@@ -364,7 +548,9 @@ def test_legal_neutral_action_becomes_not_followed_when_convention_available() -
 
 
 def test_no_clue_conventions_leave_legal_clues_neutral() -> None:
-    result = ResolvedConventionClassifier().classify(None, _all_legal(), chosen_action=10)
+    result = ResolvedConventionClassifier().classify(
+        None, _all_legal(), chosen_action=10
+    )
 
     assert not bool(result.compatible_actions[10])
     assert not bool(result.violating_actions[10])
@@ -408,7 +594,9 @@ def test_chop_discard_is_compatible_when_no_known_trash_is_legal() -> None:
 
 
 def test_no_chop_configured_leaves_discard_neutral() -> None:
-    result = ResolvedConventionClassifier().classify(None, _all_legal(), chosen_action=0)
+    result = ResolvedConventionClassifier().classify(
+        None, _all_legal(), chosen_action=0
+    )
 
     assert not bool(result.compatible_actions[0])
     assert not bool(result.violating_actions[0])
