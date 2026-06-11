@@ -64,6 +64,9 @@ class _Classification:
         self.gtp_configured = jnp.array(False)
         self.chop_configured = jnp.array(True)
         self.known_trash_available = jnp.array(False)
+        self.diagnostics = {
+            "play_compatible_actions": legal_action_mask.at[1].set(False),
+        }
 
 
 class _ResolvedClassifier:
@@ -116,6 +119,7 @@ def test_adaptive_constraint_shapes_both_rewards_and_exposes_resolved_diagnostic
     assert info["is_acting_player"].tolist() == [True, False]
     assert info["resolved_compatible_actions"].shape == (2, 21)
     assert info["resolved_violating_actions"].shape == (2, 21)
+    assert bool(info["resolved_diagnostics"]["play_compatible_actions"][0, 0])
     assert not bool(info["resolved_compatible_actions"][0, 3])
     assert not bool(info["resolved_violating_actions"][0, 3])
 

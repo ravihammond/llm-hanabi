@@ -412,6 +412,10 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
             info["resolved_known_trash_available"] = resolved_classification.known_trash_available.repeat(self._env.num_agents)
             info["resolved_compatible_actions"] = resolved_classification.compatible_actions[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0)
             info["resolved_violating_actions"] = resolved_classification.violating_actions[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0)
+            info["resolved_diagnostics"] = {
+                key: jnp.asarray(value)[jnp.newaxis, ...].repeat(self._env.num_agents, axis=0)
+                for key, value in resolved_classification.diagnostics.items()
+            }
             shaped_reward = {agent: reward[agent] - adaptive_penalty for agent in self._env.agents}
             shaped_reward["__all__"] = reward["__all__"] - adaptive_penalty
         elif self.reward_shaping_mode == "none":

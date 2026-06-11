@@ -5,6 +5,7 @@ from pathlib import Path
 
 import jax.numpy as jnp
 import pytest
+from flax import struct
 
 CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
 if str(CONVENTION_SRC) not in sys.path:
@@ -13,6 +14,16 @@ if str(CONVENTION_SRC) not in sys.path:
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.semantic import ConventionSemanticProviderResult
 from conventions.play import PlayConventionVerifier
+
+
+@struct.dataclass
+class _PlayState:
+    cur_player_idx: jnp.ndarray
+    player_hands: jnp.ndarray
+    colors_revealed: jnp.ndarray
+    ranks_revealed: jnp.ndarray
+    fireworks: jnp.ndarray
+    info_tokens: jnp.ndarray
 
 
 class _PlayVerifier:
@@ -136,6 +147,29 @@ def _all_legal() -> jnp.ndarray:
     return jnp.ones(21, dtype=jnp.bool_)
 
 
+def _play_state(
+    *,
+    coplayer_cards: dict[int, tuple[int, int]],
+    fireworks_played: tuple[int, int, int, int, int],
+) -> _PlayState:
+    hands = jnp.zeros((2, 5, 5, 5), dtype=jnp.int32)
+    for slot, (color, rank) in coplayer_cards.items():
+        hands = hands.at[1, slot, color, rank].set(1)
+
+    fireworks = jnp.zeros((5, 5), dtype=jnp.int32)
+    for color, played_count in enumerate(fireworks_played):
+        fireworks = fireworks.at[color, :played_count].set(1)
+
+    return _PlayState(
+        cur_player_idx=jnp.array([1, 0]),
+        player_hands=hands,
+        colors_revealed=jnp.zeros((2, 5, 5), dtype=jnp.int32),
+        ranks_revealed=jnp.zeros((2, 5, 5), dtype=jnp.int32),
+        fireworks=fireworks,
+        info_tokens=jnp.ones(8, dtype=jnp.int32),
+    )
+
+
 def test_main_clue_union_prevents_false_cross_family_violation() -> None:
     classifier = ResolvedConventionClassifier(
         play_verifier=_PlayVerifier(applies=True, actions={10}),
@@ -150,6 +184,18 @@ def test_main_clue_union_prevents_false_cross_family_violation() -> None:
     assert bool(result.followed)
     assert not bool(result.explicit_violation)
     assert not bool(result.not_followed)
+
+
+def test_unavailable_legacy_save_family_leaves_clues_neutral() -> None:
+    classifier = ResolvedConventionClassifier(
+        critical_save_verifier=_CriticalSaveVerifier(applies=False, actions=set()),
+    )
+
+    result = classifier.classify(None, _all_legal(), chosen_action=11)
+
+    assert not bool(result.violating_actions[11])
+    assert not bool(result.explicit_violation)
+    assert not bool(result.opportunity)
 
 
 def test_play_verifier_exposes_semantic_provider_result() -> None:
@@ -184,8 +230,56 @@ def test_play_semantic_provider_drives_play_only_followed_and_violation_masks() 
     assert bool(followed.compatible_actions[10])
     assert bool(followed.followed)
     assert not bool(followed.explicit_violation)
+    assert followed.raw_explicit_violation_cost == 0.0
     assert bool(violation.violating_actions[11])
     assert bool(violation.explicit_violation)
+
+
+def test_play_semantic_provider_marks_non_clue_as_missed_opportunity() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={11},
+            available=True,
+        )
+    )
+
+    result = classifier.classify(None, _all_legal(), chosen_action=5)
+
+    assert not bool(result.violating_actions[5])
+    assert not bool(result.explicit_violation)
+    assert bool(result.not_followed)
+
+
+def test_resolved_classifier_preserves_play_semantic_provider_diagnostics() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={11},
+            available=True,
+        )
+    )
+
+    result = classifier.classify(None, _all_legal(), chosen_action=10)
+
+    assert bool(result.diagnostics["play_compatible_actions"][10])
+
+
+def test_real_play_semantic_provider_matches_focused_card_playability() -> None:
+    state = _play_state(
+        coplayer_cards={
+            0: (4, 1),
+            1: (0, 4),
+        },
+        fireworks_played=(0, 0, 0, 0, 1),
+    )
+
+    result = PlayConventionVerifier().semantic_provider_result(state)
+
+    assert bool(result.compatible_actions[14])
+    assert not bool(result.compatible_actions[10])
+    assert bool(result.candidate_violation_actions[10])
+    assert bool(result.convention_available)
 
 
 def test_play_only_non_play_clue_violates_even_when_no_play_clue_available() -> None:

@@ -38,6 +38,7 @@ class ResolvedConventionClassification:
     gtp_configured: jnp.ndarray
     chop_configured: jnp.ndarray
     known_trash_available: jnp.ndarray
+    diagnostics: dict[str, Any]
 
 
 class ResolvedConventionClassifier:
@@ -112,6 +113,7 @@ class ResolvedConventionClassifier:
             main_clue_actions,
             main_clue_candidate_violations,
             main_clue_available,
+            diagnostics,
         ) = self._main_clue_semantics(state)
         main_clue_actions = jnp.logical_and(main_clue_actions, legal_clue_actions)
         main_clue_candidate_violations = jnp.logical_and(
@@ -190,12 +192,19 @@ class ResolvedConventionClassifier:
             gtp_configured=jnp.array(gtp_configured, dtype=jnp.bool_),
             chop_configured=jnp.array(self.chop_verifier is not None, dtype=jnp.bool_),
             known_trash_available=known_trash_available,
+            diagnostics=diagnostics,
         )
 
-    def _main_clue_semantics(self, state: Any) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    def _main_clue_semantics(
+        self,
+        state: Any,
+    ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, dict[str, Any]]:
+        """Combine configured main-clue semantic masks before GTP resolution."""
+
         compatible = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         candidate_violations = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
         available = jnp.array(False, dtype=jnp.bool_)
+        diagnostics: dict[str, Any] = {}
         if self.play_verifier is not None:
             result = _play_semantic_provider_result(self.play_verifier, state)
             compatible = jnp.logical_or(compatible, result.compatible_actions.astype(jnp.bool_))
@@ -204,6 +213,7 @@ class ResolvedConventionClassifier:
                 result.candidate_violation_actions.astype(jnp.bool_),
             )
             available = jnp.logical_or(available, result.convention_available.astype(jnp.bool_))
+            diagnostics.update(result.diagnostics)
         if self.critical_save_verifier is not None:
             result = _legacy_main_clue_result(
                 state,
@@ -231,7 +241,7 @@ class ResolvedConventionClassifier:
             compatible = jnp.logical_or(compatible, result.compatible_actions)
             candidate_violations = jnp.logical_or(candidate_violations, result.candidate_violation_actions)
             available = jnp.logical_or(available, result.convention_available)
-        return compatible, candidate_violations, available
+        return compatible, candidate_violations, available, diagnostics
 
     def _discard_actions(
         self,
@@ -335,13 +345,19 @@ def _legacy_main_clue_result(
     applies: jnp.ndarray,
     compatible_actions: jnp.ndarray,
 ) -> ConventionSemanticProviderResult:
+    """Adapt legacy save verifiers without expanding their availability scope."""
+
     del state
-    compatible = jnp.logical_and(applies.astype(jnp.bool_), compatible_actions.astype(jnp.bool_))
+    applies = applies.astype(jnp.bool_)
+    compatible = jnp.logical_and(applies, compatible_actions.astype(jnp.bool_))
     clue_domain = _range_mask(CLUE_START, CLUE_STOP)
     return ConventionSemanticProviderResult(
         action_domain=clue_domain,
         compatible_actions=compatible,
-        candidate_violation_actions=jnp.logical_and(clue_domain, jnp.logical_not(compatible)),
+        candidate_violation_actions=jnp.logical_and(
+            applies,
+            jnp.logical_and(clue_domain, jnp.logical_not(compatible)),
+        ),
         convention_available=jnp.any(compatible),
         diagnostics={},
     )

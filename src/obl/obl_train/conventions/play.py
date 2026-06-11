@@ -222,7 +222,16 @@ class PlayConventionVerifier(BaseConventionVerifier):
         state: jaxmarl.environments.hanabi.hanabi_game.State,
         **kwargs,
     ) -> ConventionSemanticProviderResult:
-        """Return play-clue semantic masks for resolved count-only costs."""
+        """Return play-clue semantic masks for resolved count-only costs.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional verifier context accepted by legacy helpers.
+
+        Returns:
+            Play-clue action domain, compatible play clues, candidate play-clue
+            violations, availability, and public diagnostics.
+        """
 
         action_domain = self.get_hint_action_idxs(state, **kwargs)
         compatible_actions = self.get_play_hint_action_idxs(state, **kwargs)
