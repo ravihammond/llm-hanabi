@@ -11,6 +11,8 @@ if str(CONVENTION_SRC) not in sys.path:
     sys.path.insert(0, str(CONVENTION_SRC))
 
 from conventions.resolved import ResolvedConventionClassifier
+from conventions.semantic import ConventionSemanticProviderResult
+from conventions.play import PlayConventionVerifier
 
 
 class _PlayVerifier:
@@ -23,6 +25,59 @@ class _PlayVerifier:
 
     def get_play_hint_action_idxs(self, state) -> jnp.ndarray:
         return _mask(self.actions)
+
+
+class _PlaySemanticProvider:
+    def __init__(
+        self,
+        *,
+        compatible_actions: set[int],
+        candidate_violation_actions: set[int],
+        available: bool,
+    ) -> None:
+        self.compatible_actions = compatible_actions
+        self.candidate_violation_actions = candidate_violation_actions
+        self.available = available
+
+    def semantic_provider_result(self, state) -> ConventionSemanticProviderResult:
+        return ConventionSemanticProviderResult(
+            action_domain=_mask(set(range(10, 20))),
+            compatible_actions=_mask(self.compatible_actions),
+            candidate_violation_actions=_mask(self.candidate_violation_actions),
+            convention_available=jnp.array(self.available),
+            diagnostics={
+                "play_compatible_actions": _mask(self.compatible_actions),
+            },
+        )
+
+    def check_convention_applies(self, state) -> jnp.ndarray:
+        raise AssertionError("resolved play classification must use semantic_provider_result")
+
+    def get_play_hint_action_idxs(self, state) -> jnp.ndarray:
+        raise AssertionError("resolved play classification must use semantic_provider_result")
+
+
+class _InspectablePlayVerifier(PlayConventionVerifier):
+    def __init__(
+        self,
+        *,
+        hint_actions: set[int],
+        play_actions: set[int],
+        applies: bool,
+    ) -> None:
+        super().__init__()
+        self.hint_actions = hint_actions
+        self.play_actions = play_actions
+        self.applies = applies
+
+    def get_hint_action_idxs(self, state, **kwargs) -> jnp.ndarray:
+        return _mask(self.hint_actions)
+
+    def get_play_hint_action_idxs(self, state, **kwargs) -> jnp.ndarray:
+        return _mask(self.play_actions)
+
+    def check_convention_applies(self, state, **kwargs) -> jnp.ndarray:
+        return jnp.array(self.applies)
 
 
 class _CriticalSaveVerifier:
@@ -95,6 +150,60 @@ def test_main_clue_union_prevents_false_cross_family_violation() -> None:
     assert bool(result.followed)
     assert not bool(result.explicit_violation)
     assert not bool(result.not_followed)
+
+
+def test_play_verifier_exposes_semantic_provider_result() -> None:
+    verifier = _InspectablePlayVerifier(
+        hint_actions={10, 11, 12},
+        play_actions={10},
+        applies=True,
+    )
+
+    result = verifier.semantic_provider_result(None)
+
+    assert bool(result.action_domain[10])
+    assert bool(result.compatible_actions[10])
+    assert not bool(result.compatible_actions[11])
+    assert bool(result.candidate_violation_actions[11])
+    assert bool(result.convention_available)
+    assert bool(result.diagnostics["play_compatible_actions"][10])
+
+
+def test_play_semantic_provider_drives_play_only_followed_and_violation_masks() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={11, 12},
+            available=True,
+        )
+    )
+
+    followed = classifier.classify(None, _all_legal(), chosen_action=10)
+    violation = classifier.classify(None, _all_legal(), chosen_action=11)
+
+    assert bool(followed.compatible_actions[10])
+    assert bool(followed.followed)
+    assert not bool(followed.explicit_violation)
+    assert bool(violation.violating_actions[11])
+    assert bool(violation.explicit_violation)
+
+
+def test_play_only_non_play_clue_violates_even_when_no_play_clue_available() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions=set(),
+            candidate_violation_actions=set(range(10, 20)),
+            available=False,
+        )
+    )
+
+    result = classifier.classify(None, _all_legal(), chosen_action=11)
+
+    assert not bool(result.convention_available)
+    assert bool(result.violating_actions[11])
+    assert bool(result.explicit_violation_available)
+    assert bool(result.explicit_violation)
+    assert bool(result.opportunity)
 
 
 def test_gtp_bad_main_clue_is_explicit_violation() -> None:

@@ -1,5 +1,6 @@
 from conventions.base import BaseConventionVerifier
 from conventions.gtp import GTPConventionVerifier
+from conventions.semantic import ConventionSemanticProviderResult
 import jax
 import jaxmarl
 import jax.numpy as jnp
@@ -215,6 +216,33 @@ class PlayConventionVerifier(BaseConventionVerifier):
         valid_play_hint_action_idxs = valid_play_hint_action_idxs.at[2*HAND_SIZE + jnp.arange(NUM_COLORS)].set(can_give_color_hints)
         valid_play_hint_action_idxs = valid_play_hint_action_idxs.at[2*HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)].set(can_give_rank_hints)
         return valid_play_hint_action_idxs
+
+    def semantic_provider_result(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        **kwargs,
+    ) -> ConventionSemanticProviderResult:
+        """Return play-clue semantic masks for resolved count-only costs."""
+
+        action_domain = self.get_hint_action_idxs(state, **kwargs)
+        compatible_actions = self.get_play_hint_action_idxs(state, **kwargs)
+        candidate_violation_actions = jnp.logical_and(
+            action_domain,
+            jnp.logical_not(compatible_actions),
+        )
+        convention_available = self.check_convention_applies(state, **kwargs)
+        return ConventionSemanticProviderResult(
+            action_domain=action_domain,
+            compatible_actions=compatible_actions,
+            candidate_violation_actions=candidate_violation_actions,
+            convention_available=convention_available,
+            diagnostics={
+                "play_action_domain": action_domain,
+                "play_compatible_actions": compatible_actions,
+                "play_candidate_violation_actions": candidate_violation_actions,
+                "play_available": convention_available,
+            },
+        )
 
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]

@@ -14,6 +14,7 @@ from conventions.save import (
     FiveSaveConventionVerifier,
     TwoSaveConventionVerifier,
 )
+from conventions.semantic import ConventionSemanticProviderResult
 
 N_ACTIONS = 21
 CLUE_START = 10
@@ -107,8 +108,16 @@ class ResolvedConventionClassifier:
         clue_actions = _range_mask(CLUE_START, CLUE_STOP)
         legal_clue_actions = jnp.logical_and(legal_action_mask, clue_actions)
 
-        main_clue_actions = self._main_clue_actions(state)
+        (
+            main_clue_actions,
+            main_clue_candidate_violations,
+            main_clue_available,
+        ) = self._main_clue_semantics(state)
         main_clue_actions = jnp.logical_and(main_clue_actions, legal_clue_actions)
+        main_clue_candidate_violations = jnp.logical_and(
+            main_clue_candidate_violations,
+            legal_clue_actions,
+        )
         main_clue_available = jnp.any(main_clue_actions)
 
         gtp_configured = self.gtp_verifier is not None
@@ -124,8 +133,8 @@ class ResolvedConventionClassifier:
             gtp_violations = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
 
         main_clue_violations = jnp.logical_and(
-            main_clue_available,
-            jnp.logical_and(legal_clue_actions, jnp.logical_not(compatible_clues)),
+            main_clue_candidate_violations,
+            jnp.logical_not(compatible_clues),
         )
         compatible_actions = jnp.logical_or(compatible_actions, compatible_clues)
         violating_actions = jnp.logical_or(
@@ -183,33 +192,46 @@ class ResolvedConventionClassifier:
             known_trash_available=known_trash_available,
         )
 
-    def _main_clue_actions(self, state: Any) -> jnp.ndarray:
-        actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+    def _main_clue_semantics(self, state: Any) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        compatible = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        candidate_violations = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        available = jnp.array(False, dtype=jnp.bool_)
         if self.play_verifier is not None:
-            actions = _or_if_applies(
-                actions,
-                self.play_verifier.check_convention_applies(state),
-                self.play_verifier.get_play_hint_action_idxs(state),
+            result = _play_semantic_provider_result(self.play_verifier, state)
+            compatible = jnp.logical_or(compatible, result.compatible_actions.astype(jnp.bool_))
+            candidate_violations = jnp.logical_or(
+                candidate_violations,
+                result.candidate_violation_actions.astype(jnp.bool_),
             )
+            available = jnp.logical_or(available, result.convention_available.astype(jnp.bool_))
         if self.critical_save_verifier is not None:
-            actions = _or_if_applies(
-                actions,
+            result = _legacy_main_clue_result(
+                state,
                 self.critical_save_verifier.check_convention_applies(state),
                 self.critical_save_verifier.get_critical_save_hint_action_idxs(state),
             )
+            compatible = jnp.logical_or(compatible, result.compatible_actions)
+            candidate_violations = jnp.logical_or(candidate_violations, result.candidate_violation_actions)
+            available = jnp.logical_or(available, result.convention_available)
         if self.five_save_verifier is not None:
-            actions = _or_if_applies(
-                actions,
+            result = _legacy_main_clue_result(
+                state,
                 self.five_save_verifier.check_convention_applies(state),
                 self.five_save_verifier.get_5save_hint_action_idxs(state),
             )
+            compatible = jnp.logical_or(compatible, result.compatible_actions)
+            candidate_violations = jnp.logical_or(candidate_violations, result.candidate_violation_actions)
+            available = jnp.logical_or(available, result.convention_available)
         if self.two_save_verifier is not None:
-            actions = _or_if_applies(
-                actions,
+            result = _legacy_main_clue_result(
+                state,
                 self.two_save_verifier.check_convention_applies(state),
                 self.two_save_verifier.get_2save_hint_action_idxs(state),
             )
-        return actions
+            compatible = jnp.logical_or(compatible, result.compatible_actions)
+            candidate_violations = jnp.logical_or(candidate_violations, result.candidate_violation_actions)
+            available = jnp.logical_or(available, result.convention_available)
+        return compatible, candidate_violations, available
 
     def _discard_actions(
         self,
@@ -290,8 +312,39 @@ class ResolvedConventionClassifier:
         )
 
 
-def _or_if_applies(actions: jnp.ndarray, applies: jnp.ndarray, mask: jnp.ndarray) -> jnp.ndarray:
-    return jnp.logical_or(actions, jnp.logical_and(applies.astype(jnp.bool_), mask.astype(jnp.bool_)))
+def _play_semantic_provider_result(verifier: Any, state: Any) -> ConventionSemanticProviderResult:
+    if hasattr(verifier, "semantic_provider_result"):
+        return verifier.semantic_provider_result(state)
+
+    compatible = verifier.get_play_hint_action_idxs(state).astype(jnp.bool_)
+    if hasattr(verifier, "get_hint_action_idxs"):
+        domain = verifier.get_hint_action_idxs(state).astype(jnp.bool_)
+    else:
+        domain = _range_mask(CLUE_START, CLUE_STOP)
+    return ConventionSemanticProviderResult(
+        action_domain=domain,
+        compatible_actions=compatible,
+        candidate_violation_actions=jnp.logical_and(domain, jnp.logical_not(compatible)),
+        convention_available=verifier.check_convention_applies(state).astype(jnp.bool_),
+        diagnostics={},
+    )
+
+
+def _legacy_main_clue_result(
+    state: Any,
+    applies: jnp.ndarray,
+    compatible_actions: jnp.ndarray,
+) -> ConventionSemanticProviderResult:
+    del state
+    compatible = jnp.logical_and(applies.astype(jnp.bool_), compatible_actions.astype(jnp.bool_))
+    clue_domain = _range_mask(CLUE_START, CLUE_STOP)
+    return ConventionSemanticProviderResult(
+        action_domain=clue_domain,
+        compatible_actions=compatible,
+        candidate_violation_actions=jnp.logical_and(clue_domain, jnp.logical_not(compatible)),
+        convention_available=jnp.any(compatible),
+        diagnostics={},
+    )
 
 
 def _range_mask(start: int, stop: int) -> jnp.ndarray:
