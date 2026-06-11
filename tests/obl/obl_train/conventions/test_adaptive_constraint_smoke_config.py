@@ -15,7 +15,7 @@ CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_trai
 if str(CONVENTION_SRC) not in sys.path:
     sys.path.insert(0, str(CONVENTION_SRC))
 
-from conventions.adaptive import (
+from constraints.adaptive import (
     adaptive_constraint_config,
     build_resolved_classifier_for_config,
     compute_decision_constraint_metrics,

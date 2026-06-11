@@ -11,7 +11,7 @@ CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_trai
 if str(CONVENTION_SRC) not in sys.path:
     sys.path.insert(0, str(CONVENTION_SRC))
 
-from conventions.adaptive import init_controller_state, update_controller_state
+from constraints.adaptive import init_controller_state, update_controller_state
 
 
 def _adaptive_config(**overrides):

@@ -22,7 +22,7 @@ from safetensors.flax import load_file
 from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
 from wrappers import ConventionRewardLogWrapper
-from conventions.adaptive import (
+from constraints.adaptive import (
     adaptive_constraint_config,
     build_resolved_classifier_for_config,
     combine_reward_cost_advantages,

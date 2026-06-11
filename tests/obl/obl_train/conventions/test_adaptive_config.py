@@ -12,7 +12,7 @@ CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_trai
 if str(CONVENTION_SRC) not in sys.path:
     sys.path.insert(0, str(CONVENTION_SRC))
 
-from conventions.adaptive import (
+from constraints.adaptive import (
     adaptive_constraint_config,
     combine_reward_cost_advantages,
     build_resolved_classifier_for_config,
@@ -23,10 +23,17 @@ from conventions.adaptive import (
     compute_decision_constraint_metrics,
     update_controller_state,
 )
+from conventions import adaptive as legacy_adaptive
+from constraints import adaptive as canonical_adaptive
 from conventions.resolved import ResolvedConventionClassifier
 
 train = importlib.import_module("train")
 ippo_hdr = importlib.import_module("ippo_hdr")
+
+
+def test_adaptive_constraint_controller_code_lives_in_constraints_package() -> None:
+    assert canonical_adaptive.update_controller_state.__module__ == "constraints.adaptive"
+    assert legacy_adaptive.update_controller_state is canonical_adaptive.update_controller_state
 
 
 def _adaptive_config(**overrides):
