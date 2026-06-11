@@ -82,17 +82,17 @@ class GTPConventionVerifier(BaseConventionVerifier):
             copies_in_coplayer = jnp.sum(coplayer_hand[:, color, rank])
             has_duplicate_in_coplayer = copies_in_coplayer > 1
 
-            # Check 2: same card is fully clued (color AND rank revealed) in the current player's hand
+            # Check 2: same card is already clued in the current player's hand
             cur_colors_revealed = state.colors_revealed.at[cur_player_idx].get()  # (HAND_SIZE, NUM_COLORS)
             cur_ranks_revealed = state.ranks_revealed.at[cur_player_idx].get()    # (HAND_SIZE, NUM_RANKS)
-            fully_clued = jnp.logical_and(
+            already_clued = jnp.logical_or(
                 cur_colors_revealed[:, color].astype(jnp.bool_),
                 cur_ranks_revealed[:, rank].astype(jnp.bool_),
             )  # (HAND_SIZE,)
             cur_player_has_matching_card = cur_player_hand[:, color, rank].astype(jnp.bool_)  # (HAND_SIZE,)
-            has_fully_clued_copy = jnp.any(jnp.logical_and(fully_clued, cur_player_has_matching_card))
+            has_clued_copy = jnp.any(jnp.logical_and(already_clued, cur_player_has_matching_card))
 
-            return jnp.logical_or(has_duplicate_in_coplayer, has_fully_clued_copy)
+            return jnp.logical_or(has_duplicate_in_coplayer, has_clued_copy)
 
         def is_color_clue_good_touch(color: int, cur_player_hand: jnp.ndarray, coplayer_hand: jnp.ndarray) -> bool:
             color_mask = coplayer_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_)  # (HAND_SIZE,)
@@ -252,4 +252,3 @@ class GTPConventionVerifier(BaseConventionVerifier):
         if mask_type == "IN":
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_good_touch_clue_actions(avail_actions), lambda: avail_actions)
         return avail_actions
-

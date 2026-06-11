@@ -551,6 +551,24 @@ def test_gtp_provider_marks_already_clued_duplicate_as_bad_touch() -> None:
     assert bool(result.candidate_violation_actions[16])
 
 
+def test_gtp_provider_marks_partially_clued_duplicate_as_bad_touch() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        current_player_cards={0: (0, 1)},
+        discard_count=0,
+    )
+    state = state.replace(
+        colors_revealed=state.colors_revealed.at[0, 0, 0].set(1),
+    )
+
+    result = GTPConventionVerifier().semantic_provider_result(state)
+
+    assert not bool(result.compatible_actions[10])
+    assert not bool(result.compatible_actions[16])
+    assert bool(result.candidate_violation_actions[10])
+    assert bool(result.candidate_violation_actions[16])
+
+
 def test_gtp_provider_marks_blocked_lower_rank_card_as_bad_touch() -> None:
     state = _critical_save_state(
         chop_card=(0, 1),
