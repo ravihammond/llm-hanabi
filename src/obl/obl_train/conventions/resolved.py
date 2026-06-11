@@ -268,59 +268,26 @@ class ResolvedConventionClassifier:
         if self.chop_verifier is None:
             return compatible, violating, known_trash_available, diagnostics
 
-        result = _chop_semantic_provider_result(self.chop_verifier, state)
+        result = _chop_semantic_provider_result(
+            self.chop_verifier,
+            state,
+            legal_action_mask=legal_action_mask,
+        )
         diagnostics.update(result.diagnostics)
         action_domain = result.action_domain.astype(jnp.bool_)
         legal_discards = jnp.logical_and(legal_action_mask, action_domain)
-        known_trash_actions = diagnostics.get("chop_known_trash_actions")
-        chop_actions = diagnostics.get("chop_actions")
-        if known_trash_actions is not None and chop_actions is not None:
-            legal_known_trash_actions = jnp.logical_and(
-                jnp.asarray(known_trash_actions, dtype=jnp.bool_),
-                legal_discards,
-            )
-            legal_chop_actions = jnp.logical_and(
-                jnp.asarray(chop_actions, dtype=jnp.bool_),
-                legal_discards,
-            )
-            known_trash_available = jnp.any(legal_known_trash_actions)
-            chop_available = jnp.logical_and(
-                jnp.asarray(
-                    diagnostics.get("chop_available", jnp.array(False)),
-                    dtype=jnp.bool_,
-                ),
-                jnp.any(legal_chop_actions),
-            )
-            compatible = jnp.where(
-                known_trash_available,
-                legal_known_trash_actions,
-                jnp.where(chop_available, legal_chop_actions, compatible),
-            )
-            discard_rule_available = jnp.logical_or(
-                known_trash_available,
-                chop_available,
-            )
-            violating = jnp.where(
-                discard_rule_available,
-                jnp.logical_and(legal_discards, jnp.logical_not(compatible)),
-                jnp.logical_and(
-                    result.candidate_violation_actions.astype(jnp.bool_),
-                    legal_discards,
-                ),
-            )
-        else:
-            compatible = jnp.logical_and(
-                result.compatible_actions.astype(jnp.bool_),
-                legal_discards,
-            )
-            violating = jnp.logical_and(
-                result.candidate_violation_actions.astype(jnp.bool_),
-                legal_discards,
-            )
-            known_trash_available = jnp.asarray(
-                diagnostics.get("chop_known_trash_available", jnp.array(False)),
-                dtype=jnp.bool_,
-            )
+        compatible = jnp.logical_and(
+            result.compatible_actions.astype(jnp.bool_),
+            legal_discards,
+        )
+        violating = jnp.logical_and(
+            result.candidate_violation_actions.astype(jnp.bool_),
+            legal_discards,
+        )
+        known_trash_available = jnp.asarray(
+            diagnostics.get("chop_known_trash_available", jnp.array(False)),
+            dtype=jnp.bool_,
+        )
         violating = jnp.logical_and(violating, jnp.logical_not(compatible))
         return compatible, violating, known_trash_available, diagnostics
 
@@ -431,53 +398,15 @@ def _gtp_semantic_provider_result(verifier: Any, state: Any) -> ConventionSemant
     )
 
 
-def _chop_semantic_provider_result(verifier: Any, state: Any) -> ConventionSemanticProviderResult:
+def _chop_semantic_provider_result(
+    verifier: Any,
+    state: Any,
+    **kwargs: Any,
+) -> ConventionSemanticProviderResult:
     if hasattr(verifier, "semantic_provider_result"):
-        return verifier.semantic_provider_result(state)
+        return verifier.semantic_provider_result(state, **kwargs)
 
-    discard_domain = verifier.get_discard_action_idxs(state).astype(jnp.bool_)
-    known_trash_actions = jnp.logical_and(
-        discard_domain,
-        verifier.get_discardable_cards_action_idxs(state).astype(jnp.bool_),
-    )
-    known_trash_available = jnp.any(known_trash_actions)
-    chop_actions, chop_index = verifier.get_chop_action_idxs(state)
-    chop_actions = jnp.logical_and(discard_domain, chop_actions.astype(jnp.bool_))
-    chop_available = jnp.logical_and(
-        verifier.check_convention_applies(state).astype(jnp.bool_),
-        jnp.any(chop_actions),
-    )
-    compatible_actions = jnp.where(
-        known_trash_available,
-        known_trash_actions,
-        jnp.where(
-            chop_available,
-            chop_actions,
-            jnp.zeros(N_ACTIONS, dtype=jnp.bool_),
-        ),
-    )
-    discard_rule_available = jnp.logical_or(known_trash_available, chop_available)
-    candidate_violation_actions = jnp.where(
-        discard_rule_available,
-        jnp.logical_and(discard_domain, jnp.logical_not(compatible_actions)),
-        discard_domain,
-    )
-    return ConventionSemanticProviderResult(
-        action_domain=discard_domain,
-        compatible_actions=compatible_actions,
-        candidate_violation_actions=candidate_violation_actions,
-        convention_available=jnp.any(compatible_actions),
-        diagnostics={
-            "chop_action_domain": discard_domain,
-            "chop_compatible_actions": compatible_actions,
-            "chop_candidate_violation_actions": candidate_violation_actions,
-            "chop_known_trash_actions": known_trash_actions,
-            "chop_known_trash_available": known_trash_available,
-            "chop_actions": chop_actions,
-            "chop_available": chop_available,
-            "chop_index": chop_index,
-        },
-    )
+    raise TypeError("chop verifier must expose semantic_provider_result()")
 
 
 def _legacy_main_clue_result(

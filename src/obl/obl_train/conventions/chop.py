@@ -194,15 +194,40 @@ class ChopConventionVerifier(BaseConventionVerifier):
             diagnostics.
         """
 
+        legal_action_mask = kwargs.get(
+            "legal_action_mask",
+            jnp.ones(N_ACTIONS, dtype=jnp.bool_),
+        ).astype(jnp.bool_)
         action_domain = self.get_discard_action_idxs(state, **kwargs)
+        legal_discards = jnp.logical_and(action_domain, legal_action_mask)
+        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+        colors_hint_received = (
+            state.colors_revealed.at[cur_player_idx]
+            .get()
+            .sum(axis=-1)
+            .astype(jnp.bool_)
+        )
+        ranks_hint_received = (
+            state.ranks_revealed.at[cur_player_idx]
+            .get()
+            .sum(axis=-1)
+            .astype(jnp.bool_)
+        )
+        hint_received = jnp.logical_or(colors_hint_received, ranks_hint_received)
+        clued_actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_).at[
+            jnp.arange(HAND_SIZE)
+        ].set(hint_received)
         known_trash_actions = jnp.logical_and(
-            action_domain,
-            self.get_discardable_cards_action_idxs(state, **kwargs),
+            legal_discards,
+            jnp.logical_and(
+                clued_actions,
+                self.get_discardable_cards_action_idxs(state, **kwargs),
+            ),
         )
         known_trash_available = jnp.any(known_trash_actions)
 
         chop_actions, chop_index = self.get_chop_action_idxs(state, **kwargs)
-        chop_actions = jnp.logical_and(action_domain, chop_actions)
+        chop_actions = jnp.logical_and(legal_discards, chop_actions)
         chop_available = jnp.logical_and(
             self.check_convention_applies(state, **kwargs),
             jnp.any(chop_actions),
