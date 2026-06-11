@@ -95,6 +95,73 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
         conv_action_idxs = conv_action_idxs.at[2*HAND_SIZE + NUM_COLORS + chop_rank].set(True)
         return conv_action_idxs
 
+    def get_chop_focused_hint_action_idxs(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        **kwargs,
+    ) -> jnp.ndarray:
+        """Return clue actions whose touched-card focus is the current chop."""
+
+        del kwargs
+        cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
+        coplayer_idx = (cur_player_idx + 1) % 2
+        player_hand = state.player_hands.at[coplayer_idx].get()
+
+        colors_hint_received = (
+            state.colors_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )
+        ranks_hint_received = (
+            state.ranks_revealed.at[coplayer_idx].get().sum(axis=-1).astype(jnp.bool_)
+        )
+        unhinted = jnp.logical_not(
+            jnp.logical_or(colors_hint_received, ranks_hint_received)
+        )
+        chop_index = jnp.argmax(unhinted)
+        has_chop = jnp.any(unhinted)
+
+        def clue_focuses_chop(touched_mask: jnp.ndarray) -> jnp.ndarray:
+            has_any = jnp.any(touched_mask)
+            new_touched_mask = jnp.logical_and(touched_mask, unhinted)
+            has_new = jnp.any(new_touched_mask)
+            new_count = jnp.sum(new_touched_mask.astype(jnp.int32))
+            new_touched_includes_chop = jax.lax.cond(
+                has_chop,
+                lambda: new_touched_mask.at[chop_index].get(),
+                lambda: jnp.array(False),
+            )
+            leftmost_new = (HAND_SIZE - 1) - jnp.argmax(new_touched_mask[::-1])
+            new_focus = jax.lax.select(
+                jnp.logical_and(new_count > 1, new_touched_includes_chop),
+                chop_index,
+                leftmost_new,
+            )
+            leftmost_retouched = (HAND_SIZE - 1) - jnp.argmax(touched_mask[::-1])
+            focus = jax.lax.select(has_new, new_focus, leftmost_retouched)
+            return jnp.logical_and(
+                has_any,
+                jnp.logical_and(has_chop, focus == chop_index),
+            )
+
+        color_focused = jax.vmap(
+            lambda color: clue_focuses_chop(
+                player_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_)
+            )
+        )(jnp.arange(NUM_COLORS))
+        rank_focused = jax.vmap(
+            lambda rank: clue_focuses_chop(
+                player_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_)
+            )
+        )(jnp.arange(NUM_RANKS))
+
+        focused_actions = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+        focused_actions = focused_actions.at[
+            2 * HAND_SIZE + jnp.arange(NUM_COLORS)
+        ].set(color_focused)
+        focused_actions = focused_actions.at[
+            2 * HAND_SIZE + NUM_COLORS + jnp.arange(NUM_RANKS)
+        ].set(rank_focused)
+        return focused_actions
+
     def get_hint_action_idxs(
         self,
         state: jaxmarl.environments.hanabi.hanabi_game.State,
@@ -132,9 +199,15 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             chop_metrics["has_chop"],
             jnp.logical_and(chop_metrics["is_critical"], hint_tokens_available),
         )
+        chop_focused_actions = self.get_chop_focused_hint_action_idxs(state, **kwargs)
+        # The resolved-cost path accepts playable critical chop cards too; the
+        # legacy reward-mix apply check still excludes them for old experiments.
         compatible_actions = jnp.logical_and(
             compatible_available,
-            self.get_critical_save_hint_action_idxs(state, **kwargs),
+            jnp.logical_and(
+                self.get_critical_save_hint_action_idxs(state, **kwargs),
+                chop_focused_actions,
+            ),
         )
         candidate_violation_actions = jnp.logical_and(
             action_domain,
@@ -148,6 +221,7 @@ class CriticalSaveConventionVerifier(BaseConventionVerifier):
             convention_available=critical_save_available,
             diagnostics={
                 "critical_save_action_domain": action_domain,
+                "critical_save_chop_focused_actions": chop_focused_actions,
                 "critical_save_compatible_actions": compatible_actions,
                 "critical_save_candidate_violation_actions": candidate_violation_actions,
                 "critical_save_available": critical_save_available,

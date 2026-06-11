@@ -223,12 +223,15 @@ def _play_state(
 def _critical_save_state(
     *,
     chop_card: tuple[int, int],
+    extra_cards: dict[int, tuple[int, int]] | None = None,
     fireworks_played: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0),
     discard_count: int = 1,
 ) -> _CriticalSaveState:
     hands = jnp.zeros((2, 5, 5, 5), dtype=jnp.int32)
     chop_color, chop_rank = chop_card
     hands = hands.at[1, 0, chop_color, chop_rank].set(1)
+    for slot, (color, rank) in (extra_cards or {}).items():
+        hands = hands.at[1, slot, color, rank].set(1)
 
     fireworks = jnp.zeros((5, 5), dtype=jnp.int32)
     for color, played_count in enumerate(fireworks_played):
@@ -432,6 +435,23 @@ def test_critical_save_only_non_save_clue_is_explicit_violation() -> None:
     assert bool(result.violating_actions[11])
     assert bool(result.explicit_violation)
     assert bool(result.opportunity)
+
+
+def test_critical_save_only_non_chop_clue_is_explicit_violation() -> None:
+    classifier = ResolvedConventionClassifier(
+        critical_save_verifier=CriticalSaveConventionVerifier()
+    )
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        extra_cards={4: (1, 0)},
+    )
+
+    result = classifier.classify(state, _all_legal(), chosen_action=11)
+
+    assert not bool(result.compatible_actions[11])
+    assert bool(result.violating_actions[11])
+    assert bool(result.explicit_violation)
+    assert not bool(result.diagnostics["critical_save_chop_focused_actions"][11])
 
 
 def test_critical_save_non_clue_action_is_missed_opportunity() -> None:
