@@ -673,6 +673,36 @@ def test_two_save_visible_copy_invalidates_rank_two_chop_clue() -> None:
     assert not bool(result.diagnostics["two_save_is_only_visible_copy"])
 
 
+def test_two_save_visible_non_chop_copy_in_other_hand_invalidates_rank_two_chop_clue() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        current_player_cards={1: (0, 1)},
+        discard_count=0,
+    )
+
+    result = TwoSaveConventionVerifier().semantic_provider_result(state)
+
+    assert not bool(result.compatible_actions[16])
+    assert bool(result.candidate_violation_actions[16])
+    assert not bool(result.convention_available)
+    assert not bool(result.diagnostics["two_save_is_only_visible_copy"])
+
+
+def test_two_save_visible_double_chop_copy_keeps_rank_two_chop_clue_compatible() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        current_player_cards={0: (0, 1)},
+        discard_count=0,
+    )
+
+    result = TwoSaveConventionVerifier().semantic_provider_result(state)
+
+    assert bool(result.compatible_actions[16])
+    assert not bool(result.candidate_violation_actions[16])
+    assert bool(result.convention_available)
+    assert bool(result.diagnostics["two_save_is_only_visible_copy"])
+
+
 def test_two_save_fully_clued_own_copy_invalidates_rank_two_chop_clue() -> None:
     state = _critical_save_state(
         chop_card=(0, 1),

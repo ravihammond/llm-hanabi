@@ -621,17 +621,26 @@ class TwoSaveConventionVerifier(BaseConventionVerifier):
             color_rank_mask = player_hand[:, color, rank].astype(jnp.bool_)
             has_other_copy_in_coplayer_hand = color_rank_mask.at[chop_index].set(False).any()
 
-            # Check 2: fully hinted (color AND rank known) identical copy in current player's own hand
+            # Check 2: identical visible copy in the current player's hand.
+            # The h-group double-chop exception allows the duplicate only when
+            # that copy is also on the current player's chop.
             cur_player_hand = state.player_hands.at[cur_player_idx].get()
             cur_colors_hinted = state.colors_revealed.at[cur_player_idx].get().sum(axis=-1).astype(jnp.bool_)
             cur_ranks_hinted = state.ranks_revealed.at[cur_player_idx].get().sum(axis=-1).astype(jnp.bool_)
-            cur_fully_hinted = jnp.logical_and(cur_colors_hinted, cur_ranks_hinted)
+            cur_unhinted = jnp.logical_not(jnp.logical_or(cur_colors_hinted, cur_ranks_hinted))
+            cur_chop_index = jnp.argmax(cur_unhinted)
+            cur_has_chop = jnp.any(cur_unhinted)
             cur_color_rank_mask = cur_player_hand[:, color, rank].astype(jnp.bool_)
-            has_fully_hinted_copy_in_own_hand = jnp.logical_and(cur_color_rank_mask, cur_fully_hinted).any()
+            cur_non_chop_mask = jax.lax.cond(
+                cur_has_chop,
+                lambda: cur_color_rank_mask.at[cur_chop_index].set(False),
+                lambda: cur_color_rank_mask,
+            )
+            has_visible_non_chop_copy_in_current_player_hand = cur_non_chop_mask.any()
 
             return jnp.logical_and(
                 jnp.logical_not(has_other_copy_in_coplayer_hand),
-                jnp.logical_not(has_fully_hinted_copy_in_own_hand),
+                jnp.logical_not(has_visible_non_chop_copy_in_current_player_hand),
             )
 
         _is_only_visible_copy = is_only_visible_copy(player_hand.at[chop_index].get())
