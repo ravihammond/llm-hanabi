@@ -124,12 +124,23 @@ class ResolvedConventionClassifier:
 
         gtp_configured = self.gtp_verifier is not None
         if gtp_configured:
-            good_touch_actions = jnp.logical_and(
-                self.gtp_verifier.get_good_touch_clue_action_idxs(state).astype(jnp.bool_),
+            gtp_result = _gtp_semantic_provider_result(self.gtp_verifier, state)
+            diagnostics.update(gtp_result.diagnostics)
+            gtp_compatible_actions = jnp.logical_and(
+                gtp_result.compatible_actions.astype(jnp.bool_),
                 legal_clue_actions,
             )
-            compatible_clues = jnp.logical_and(main_clue_actions, good_touch_actions)
-            gtp_violations = jnp.logical_and(legal_clue_actions, jnp.logical_not(good_touch_actions))
+            gtp_candidate_violations = jnp.logical_and(
+                gtp_result.candidate_violation_actions.astype(jnp.bool_),
+                legal_clue_actions,
+            )
+            main_clue_configured = self._main_clue_configured()
+            compatible_clues = jnp.where(
+                main_clue_configured,
+                jnp.logical_and(main_clue_actions, gtp_compatible_actions),
+                gtp_compatible_actions,
+            )
+            gtp_violations = gtp_candidate_violations
         else:
             compatible_clues = main_clue_actions
             gtp_violations = jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
@@ -233,6 +244,14 @@ class ResolvedConventionClassifier:
             available = jnp.logical_or(available, result.convention_available)
             diagnostics.update(result.diagnostics)
         return compatible, candidate_violations, available, diagnostics
+
+    def _main_clue_configured(self) -> bool:
+        return (
+            self.play_verifier is not None
+            or self.critical_save_verifier is not None
+            or self.five_save_verifier is not None
+            or self.two_save_verifier is not None
+        )
 
     def _discard_actions(
         self,
@@ -361,6 +380,24 @@ def _two_save_semantic_provider_result(verifier: Any, state: Any) -> ConventionS
         state,
         verifier.check_convention_applies(state),
         verifier.get_2save_hint_action_idxs(state),
+    )
+
+
+def _gtp_semantic_provider_result(verifier: Any, state: Any) -> ConventionSemanticProviderResult:
+    if hasattr(verifier, "semantic_provider_result"):
+        return verifier.semantic_provider_result(state)
+
+    compatible = verifier.get_good_touch_clue_action_idxs(state).astype(jnp.bool_)
+    clue_domain = _range_mask(CLUE_START, CLUE_STOP)
+    return ConventionSemanticProviderResult(
+        action_domain=clue_domain,
+        compatible_actions=compatible,
+        candidate_violation_actions=jnp.logical_and(
+            clue_domain,
+            jnp.logical_not(compatible),
+        ),
+        convention_available=jnp.any(compatible),
+        diagnostics={},
     )
 
 

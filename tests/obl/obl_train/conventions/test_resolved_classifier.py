@@ -13,6 +13,7 @@ if str(CONVENTION_SRC) not in sys.path:
 
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.semantic import ConventionSemanticProviderResult
+from conventions.gtp import GTPConventionVerifier
 from conventions.play import PlayConventionVerifier
 from conventions.save import (
     CriticalSaveConventionVerifier,
@@ -233,6 +234,35 @@ class _GTPVerifier:
         return _mask(self.good_touch_actions)
 
 
+class _GTPSemanticProvider:
+    def __init__(
+        self,
+        *,
+        compatible_actions: set[int],
+        candidate_violation_actions: set[int],
+        available: bool,
+    ) -> None:
+        self.compatible_actions = compatible_actions
+        self.candidate_violation_actions = candidate_violation_actions
+        self.available = available
+
+    def semantic_provider_result(self, state) -> ConventionSemanticProviderResult:
+        return ConventionSemanticProviderResult(
+            action_domain=_mask(set(range(10, 20))),
+            compatible_actions=_mask(self.compatible_actions),
+            candidate_violation_actions=_mask(self.candidate_violation_actions),
+            convention_available=jnp.array(self.available),
+            diagnostics={
+                "gtp_compatible_actions": _mask(self.compatible_actions),
+            },
+        )
+
+    def get_good_touch_clue_action_idxs(self, state) -> jnp.ndarray:
+        raise AssertionError(
+            "resolved GTP classification must use semantic_provider_result"
+        )
+
+
 class _ChopVerifier:
     def __init__(
         self,
@@ -299,6 +329,7 @@ def _critical_save_state(
     current_player_cards: dict[int, tuple[int, int]] | None = None,
     fireworks_played: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0),
     discard_count: int = 1,
+    discarded_cards: list[tuple[int, int]] | None = None,
     clued_slots: set[int] | None = None,
     current_player_clued_slots: set[int] | None = None,
 ) -> _CriticalSaveState:
@@ -316,6 +347,8 @@ def _critical_save_state(
 
     discard_pile = jnp.zeros((50, 5, 5), dtype=jnp.int32)
     discard_pile = discard_pile.at[:discard_count, chop_color, chop_rank].set(1)
+    for index, (color, rank) in enumerate(discarded_cards or [], start=discard_count):
+        discard_pile = discard_pile.at[index, color, rank].set(1)
 
     colors_revealed = jnp.zeros((2, 5, 5), dtype=jnp.int32)
     ranks_revealed = jnp.zeros((2, 5, 5), dtype=jnp.int32)
@@ -449,6 +482,88 @@ def test_real_play_semantic_provider_matches_focused_card_playability() -> None:
     assert not bool(result.compatible_actions[10])
     assert bool(result.candidate_violation_actions[10])
     assert bool(result.convention_available)
+
+
+def test_gtp_verifier_exposes_semantic_provider_result() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        extra_cards={
+            1: (0, 3),
+            2: (0, 3),
+        },
+        fireworks_played=(1, 0, 0, 0, 0),
+        discard_count=0,
+    )
+
+    result = GTPConventionVerifier().semantic_provider_result(state)
+
+    assert bool(result.action_domain[10])
+    assert bool(result.compatible_actions[16])
+    assert not bool(result.compatible_actions[10])
+    assert bool(result.candidate_violation_actions[10])
+    assert bool(result.convention_available)
+    assert bool(result.diagnostics["gtp_compatible_actions"][16])
+
+
+def test_gtp_provider_marks_already_played_touched_card_as_bad_touch() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 0),
+        fireworks_played=(1, 0, 0, 0, 0),
+        discard_count=0,
+    )
+
+    result = GTPConventionVerifier().semantic_provider_result(state)
+
+    assert not bool(result.compatible_actions[10])
+    assert not bool(result.compatible_actions[15])
+    assert bool(result.candidate_violation_actions[10])
+    assert bool(result.candidate_violation_actions[15])
+
+
+def test_gtp_provider_marks_duplicate_touched_card_as_bad_touch() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 3),
+        extra_cards={1: (0, 3)},
+        discard_count=0,
+    )
+
+    result = GTPConventionVerifier().semantic_provider_result(state)
+
+    assert not bool(result.compatible_actions[10])
+    assert not bool(result.compatible_actions[18])
+    assert bool(result.candidate_violation_actions[10])
+    assert bool(result.candidate_violation_actions[18])
+
+
+def test_gtp_provider_marks_already_clued_duplicate_as_bad_touch() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        current_player_cards={0: (0, 1)},
+        current_player_clued_slots={0},
+        discard_count=0,
+    )
+
+    result = GTPConventionVerifier().semantic_provider_result(state)
+
+    assert not bool(result.compatible_actions[10])
+    assert not bool(result.compatible_actions[16])
+    assert bool(result.candidate_violation_actions[10])
+    assert bool(result.candidate_violation_actions[16])
+
+
+def test_gtp_provider_marks_blocked_lower_rank_card_as_bad_touch() -> None:
+    state = _critical_save_state(
+        chop_card=(0, 1),
+        discard_count=0,
+        discarded_cards=[(0, 0), (0, 0), (0, 0)],
+    )
+
+    result = GTPConventionVerifier().semantic_provider_result(state)
+
+    assert not bool(result.compatible_actions[10])
+    assert not bool(result.compatible_actions[16])
+    assert bool(result.candidate_violation_actions[10])
+    assert bool(result.candidate_violation_actions[16])
 
 
 def test_critical_save_provider_accepts_playable_critical_chop_card() -> None:
@@ -886,8 +1001,67 @@ def test_gtp_bad_clue_is_violation_even_without_positive_clue_convention() -> No
 
     assert bool(result.violating_actions[10])
     assert bool(result.explicit_violation)
-    assert not bool(result.convention_available)
+    assert bool(result.compatible_actions[11])
+    assert bool(result.convention_available)
     assert bool(result.opportunity)
+
+
+def test_gtp_semantic_provider_drives_gtp_only_followed_and_violation_masks() -> None:
+    classifier = ResolvedConventionClassifier(
+        gtp_verifier=_GTPSemanticProvider(
+            compatible_actions={11},
+            candidate_violation_actions={10, 12},
+            available=True,
+        )
+    )
+
+    followed = classifier.classify(None, _all_legal(), chosen_action=11)
+    violation = classifier.classify(None, _all_legal(), chosen_action=10)
+
+    assert bool(followed.compatible_actions[11])
+    assert bool(followed.followed)
+    assert bool(followed.convention_available)
+    assert bool(followed.diagnostics["gtp_compatible_actions"][11])
+    assert bool(violation.violating_actions[10])
+    assert bool(violation.explicit_violation)
+
+
+def test_gtp_semantic_provider_vetoes_bad_touch_play_clue() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={11},
+            available=True,
+        ),
+        gtp_verifier=_GTPSemanticProvider(
+            compatible_actions={11},
+            candidate_violation_actions={10},
+            available=True,
+        ),
+    )
+
+    result = classifier.classify(None, _all_legal(), chosen_action=10)
+
+    assert not bool(result.compatible_actions[10])
+    assert bool(result.violating_actions[10])
+    assert bool(result.explicit_violation)
+    assert result.raw_explicit_violation_cost == 1.0
+
+
+def test_gtp_only_non_clue_action_is_missed_opportunity_when_good_touch_available() -> None:
+    classifier = ResolvedConventionClassifier(
+        gtp_verifier=_GTPSemanticProvider(
+            compatible_actions={11},
+            candidate_violation_actions={10},
+            available=True,
+        )
+    )
+
+    result = classifier.classify(None, _all_legal(), chosen_action=5)
+
+    assert not bool(result.violating_actions[5])
+    assert not bool(result.explicit_violation)
+    assert bool(result.not_followed)
 
 
 def test_masks_are_intersected_with_environment_legal_actions() -> None:

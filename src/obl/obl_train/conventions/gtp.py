@@ -1,4 +1,5 @@
 from conventions.base import BaseConventionVerifier
+from conventions.semantic import ConventionSemanticProviderResult
 import jax
 import jaxmarl
 import jax.numpy as jnp
@@ -30,6 +31,7 @@ N_ACTIONS = 21
 HAND_SIZE = 5
 NUM_COLORS = 5
 NUM_RANKS = 5
+NUM_CARDS_OF_RANK = jnp.array([3, 2, 2, 2, 1])
 
 class GTPConventionVerifier(BaseConventionVerifier):
     def __init__(self):
@@ -50,6 +52,25 @@ class GTPConventionVerifier(BaseConventionVerifier):
             rank = rank[0]
             color_fireworks = state.fireworks.at[color].get()
             return rank < jnp.sum(color_fireworks)
+
+        def is_unplayable(card: jnp.ndarray) -> bool:
+            color, rank = jnp.nonzero(card, size=1)
+            color = color[0]
+            rank = rank[0]
+            color_fireworks = state.fireworks.at[color].get()
+            played_count = jnp.sum(color_fireworks)
+            discard_pile = getattr(
+                state,
+                "discard_pile",
+                jnp.zeros((0, NUM_COLORS, NUM_RANKS), dtype=jnp.int32),
+            )
+
+            lower_ranks = jnp.arange(NUM_RANKS)
+            lower_needed = jnp.logical_and(lower_ranks < rank, lower_ranks >= played_count)
+            discarded_by_rank = jnp.sum(discard_pile[:, color, :], axis=0)
+            all_lower_copies_discarded = discarded_by_rank >= NUM_CARDS_OF_RANK
+            blocked_lower_rank = jnp.any(jnp.logical_and(lower_needed, all_lower_copies_discarded))
+            return jnp.logical_or(is_already_played(card), blocked_lower_rank)
 
         def is_duplicate(card_idx: jnp.ndarray, coplayer_hand: jnp.ndarray, cur_player_hand: jnp.ndarray) -> bool:
             card = coplayer_hand.at[card_idx].get()
@@ -77,7 +98,7 @@ class GTPConventionVerifier(BaseConventionVerifier):
             color_mask = coplayer_hand.at[:, color, :].get().sum(axis=-1).astype(jnp.bool_)  # (HAND_SIZE,)
 
             # no touched card should be already played (trash)
-            is_trash = jax.vmap(is_already_played, in_axes=[0])(coplayer_hand)  # (HAND_SIZE,)
+            is_trash = jax.vmap(is_unplayable, in_axes=[0])(coplayer_hand)  # (HAND_SIZE,)
             has_no_trash_touch = ~jnp.any(jnp.logical_and(is_trash, color_mask))
 
             # no touched card should be a duplicate
@@ -90,7 +111,7 @@ class GTPConventionVerifier(BaseConventionVerifier):
             rank_mask = coplayer_hand.at[:, :, rank].get().sum(axis=-1).astype(jnp.bool_)  # (HAND_SIZE,)
 
             # no touched card should be already played (trash)
-            is_trash = jax.vmap(is_already_played, in_axes=[0])(coplayer_hand)  # (HAND_SIZE,)
+            is_trash = jax.vmap(is_unplayable, in_axes=[0])(coplayer_hand)  # (HAND_SIZE,)
             has_no_trash_touch = ~jnp.any(jnp.logical_and(is_trash, rank_mask))
 
             # no touched card should be a duplicate
@@ -127,6 +148,45 @@ class GTPConventionVerifier(BaseConventionVerifier):
 
     def get_conv_action_idxs(self, state: jaxmarl.environments.hanabi.hanabi_game.State, **kwargs) -> jnp.ndarray:
         return jnp.zeros(N_ACTIONS, dtype=jnp.bool_)
+
+    def semantic_provider_result(
+        self,
+        state: jaxmarl.environments.hanabi.hanabi_game.State,
+        **kwargs,
+    ) -> ConventionSemanticProviderResult:
+        """Return GTP clue semantic masks for resolved count-only costs.
+
+        Args:
+            state: Pre-action Hanabi state.
+            **kwargs: Additional verifier context accepted by legacy helpers.
+
+        Returns:
+            GTP clue action domain, good-touch compatible clues, bad-touch
+            candidate violations, availability, and public diagnostics.
+        """
+
+        action_domain = self.get_all_clue_action_idxs(state, **kwargs)
+        compatible_actions = jnp.logical_and(
+            self.hint_tokens_available(state, **kwargs),
+            self.get_good_touch_clue_action_idxs(state, **kwargs),
+        )
+        candidate_violation_actions = jnp.logical_and(
+            action_domain,
+            jnp.logical_not(compatible_actions),
+        )
+        convention_available = jnp.any(compatible_actions)
+        return ConventionSemanticProviderResult(
+            action_domain=action_domain,
+            compatible_actions=compatible_actions,
+            candidate_violation_actions=candidate_violation_actions,
+            convention_available=convention_available,
+            diagnostics={
+                "gtp_action_domain": action_domain,
+                "gtp_compatible_actions": compatible_actions,
+                "gtp_candidate_violation_actions": candidate_violation_actions,
+                "gtp_available": convention_available,
+            },
+        )
 
     def convention_action_taken(self, state: jaxmarl.environments.hanabi.hanabi_game.State, actions: jnp.ndarray, **kwargs) -> bool:
         cur_player_idx = jnp.nonzero(state.cur_player_idx, size=1)[0][0]
@@ -192,5 +252,4 @@ class GTPConventionVerifier(BaseConventionVerifier):
         if mask_type == "IN":
             avail_actions = jax.lax.cond(convention_applies, lambda: _set_good_touch_clue_actions(avail_actions), lambda: avail_actions)
         return avail_actions
-
 
