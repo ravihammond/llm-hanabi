@@ -8,9 +8,9 @@ import pytest
 import jax.numpy as jnp
 import yaml
 
-CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
-if str(CONVENTION_SRC) not in sys.path:
-    sys.path.insert(0, str(CONVENTION_SRC))
+TRAIN_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
+if str(TRAIN_SRC) not in sys.path:
+    sys.path.insert(0, str(TRAIN_SRC))
 
 from constraints.adaptive import (
     adaptive_constraint_config,
@@ -23,7 +23,6 @@ from constraints.adaptive import (
     compute_decision_constraint_metrics,
     update_controller_state,
 )
-from conventions import adaptive as legacy_adaptive
 from constraints import adaptive as canonical_adaptive
 from conventions.resolved import ResolvedConventionClassifier
 
@@ -33,7 +32,6 @@ ippo_hdr = importlib.import_module("ippo_hdr")
 
 def test_adaptive_constraint_controller_code_lives_in_constraints_package() -> None:
     assert canonical_adaptive.update_controller_state.__module__ == "constraints.adaptive"
-    assert legacy_adaptive.update_controller_state is canonical_adaptive.update_controller_state
 
 
 def _adaptive_config(**overrides):
@@ -124,7 +122,7 @@ def test_fixed_lambda_controller_state_initializes_and_does_not_update() -> None
 
 
 def test_base_config_defines_controller_defaults() -> None:
-    base_config = yaml.safe_load((CONVENTION_SRC / "config" / "base.yaml").read_text())
+    base_config = yaml.safe_load((TRAIN_SRC / "config" / "base.yaml").read_text())
 
     assert base_config["CONSTRAINT_CONTROLLER"] == "fixed_lambda"
     assert base_config["RCPO_LR"] == pytest.approx(0.01)
@@ -544,7 +542,7 @@ def test_rejects_legacy_action_loss_masks_alias() -> None:
 
 def test_ippo_maxent_uses_canonical_action_loss_masks_key() -> None:
     ippo_maxent_config = yaml.safe_load(
-        (CONVENTION_SRC / "config" / "ippo_maxent.yaml").read_text()
+        (TRAIN_SRC / "config" / "ippo_maxent.yaml").read_text()
     )
 
     assert "CONV_ACTION_LOSS_MASKS" in ippo_maxent_config

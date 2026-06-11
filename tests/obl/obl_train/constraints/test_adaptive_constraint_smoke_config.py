@@ -11,9 +11,9 @@ from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 from omegaconf import OmegaConf
 
-CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
-if str(CONVENTION_SRC) not in sys.path:
-    sys.path.insert(0, str(CONVENTION_SRC))
+TRAIN_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
+if str(TRAIN_SRC) not in sys.path:
+    sys.path.insert(0, str(TRAIN_SRC))
 
 from constraints.adaptive import (
     adaptive_constraint_config,
@@ -35,7 +35,7 @@ def _compose_constrained_ippo_config(**overrides):
     hydra_overrides = [f"{key}={value}" for key, value in overrides.items()]
     with initialize_config_dir(
         version_base=None,
-        config_dir=str(CONVENTION_SRC / "config"),
+        config_dir=str(TRAIN_SRC / "config"),
     ):
         cfg = compose(
             config_name="ippo_maxent_adaptive_constraint",

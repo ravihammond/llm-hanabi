@@ -7,9 +7,9 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
-if str(CONVENTION_SRC) not in sys.path:
-    sys.path.insert(0, str(CONVENTION_SRC))
+TRAIN_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
+if str(TRAIN_SRC) not in sys.path:
+    sys.path.insert(0, str(TRAIN_SRC))
 
 from constraints.adaptive import init_controller_state, update_controller_state
 
