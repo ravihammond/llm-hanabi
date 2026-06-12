@@ -7,6 +7,7 @@ import importlib
 import jax
 import jaxmarl
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
@@ -19,6 +20,7 @@ if str(TRAIN_SRC) not in sys.path:
 from constraints.adaptive import (
     adaptive_constraint_config,
     build_resolved_classifier_for_config,
+    compute_cost_returns_and_advantages,
     compute_decision_constraint_metrics,
     controller_rollout_lambda,
     init_controller_state,
@@ -224,18 +226,43 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
     original_cost_advantages = train.compute_training_cost_advantages
     original_actor_advantages = train.normalize_and_combine_actor_advantages
 
-    def spy_cost_advantages(info, pre_transition_done, reward_advantages, config, **kwargs):
-        cost_advantage_calls.append(
-            {
-                "raw_cost_shape": info["raw_explicit_violation_cost"].shape,
-                "pre_transition_done_shape": pre_transition_done.shape,
-                "reward_advantage_shape": reward_advantages.shape,
-                "controller": config["CONSTRAINT_CONTROLLER"],
-            }
-        )
-        return original_cost_advantages(
+    def spy_cost_advantages(
+        info, pre_transition_done, reward_advantages, config, **kwargs
+    ):
+        cost_advantages = original_cost_advantages(
             info, pre_transition_done, reward_advantages, config, **kwargs
         )
+
+        def capture_cost_path(
+            raw_cost,
+            is_acting_player,
+            resolved_opportunity,
+            done_before_step,
+            computed_cost_advantages,
+        ):
+            cost_advantage_calls.append(
+                {
+                    "raw_cost": np.asarray(raw_cost),
+                    "is_acting_player": np.asarray(is_acting_player),
+                    "resolved_opportunity": np.asarray(resolved_opportunity),
+                    "pre_transition_done": np.asarray(done_before_step),
+                    "cost_advantages": np.asarray(computed_cost_advantages),
+                    "raw_cost_shape": raw_cost.shape,
+                    "pre_transition_done_shape": done_before_step.shape,
+                    "reward_advantage_shape": reward_advantages.shape,
+                    "controller": config["CONSTRAINT_CONTROLLER"],
+                }
+            )
+
+        jax.debug.callback(
+            capture_cost_path,
+            info["raw_explicit_violation_cost"],
+            info["is_acting_player"],
+            info["resolved_opportunity"],
+            pre_transition_done,
+            cost_advantages,
+        )
+        return cost_advantages
 
     def spy_actor_advantages(
         reward_advantages,
@@ -244,21 +271,44 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
         lagrange_multiplier,
         config,
     ):
-        actor_advantage_calls.append(
-            {
-                "reward_advantage_shape": reward_advantages.shape,
-                "actor_mask_shape": actor_mask.shape,
-                "cost_advantage_shape": cost_advantages.shape,
-                "controller": config["CONSTRAINT_CONTROLLER"],
-            }
-        )
-        return original_actor_advantages(
+        actor_advantages = original_actor_advantages(
             reward_advantages,
             actor_mask,
             cost_advantages,
             lagrange_multiplier,
             config,
         )
+
+        def capture_actor_path(
+            captured_reward_advantages,
+            captured_actor_mask,
+            captured_cost_advantages,
+            captured_lagrange_multiplier,
+            captured_actor_advantages,
+        ):
+            actor_advantage_calls.append(
+                {
+                    "reward_advantages": np.asarray(captured_reward_advantages),
+                    "actor_mask": np.asarray(captured_actor_mask),
+                    "cost_advantages": np.asarray(captured_cost_advantages),
+                    "lagrange_multiplier": np.asarray(captured_lagrange_multiplier),
+                    "actor_advantages": np.asarray(captured_actor_advantages),
+                    "reward_advantage_shape": captured_reward_advantages.shape,
+                    "actor_mask_shape": captured_actor_mask.shape,
+                    "cost_advantage_shape": captured_cost_advantages.shape,
+                    "controller": config["CONSTRAINT_CONTROLLER"],
+                }
+            )
+
+        jax.debug.callback(
+            capture_actor_path,
+            reward_advantages,
+            actor_mask,
+            cost_advantages,
+            lagrange_multiplier,
+            actor_advantages,
+        )
+        return actor_advantages
 
     def capture_global_metrics(metric, *args):
         logged_metrics.append(metric)
@@ -282,21 +332,88 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
     update_state = jax.tree.map(lambda x: x[0], out["update_states"])
     controller_state = update_state[0][8]
     metric = logged_metrics[-1]
+    cost_call = cost_advantage_calls[-1]
+    actor_call = actor_advantage_calls[-1]
 
-    assert cost_advantage_calls
-    assert actor_advantage_calls
-    assert cost_advantage_calls[-1]["raw_cost_shape"] == (3, 2)
-    assert actor_advantage_calls[-1]["cost_advantage_shape"] == (3, 2)
-    assert metric["constraint_T"] == pytest.approx(2.0)
-    assert metric["constraint_O"] >= 0.0
-    assert metric["constraint_V"] >= 0.0
-    assert "constraint_selected_objective" in metric
+    raw_cost = cost_call["raw_cost"]
+    is_acting_player = cost_call["is_acting_player"].astype(bool)
+    resolved_opportunity = cost_call["resolved_opportunity"].astype(bool)
+    pre_transition_done = cost_call["pre_transition_done"].astype(bool)
+    active_decision_mask = is_acting_player & ~pre_transition_done
+    expected_t = float(active_decision_mask.sum())
+    expected_o = float((active_decision_mask & resolved_opportunity).sum())
+    expected_v = float((active_decision_mask * raw_cost).sum())
+    adaptive_config = adaptive_constraint_config(config)
+    expected_selected_objective = max(
+        expected_v / (adaptive_config.alpha_global * expected_t + adaptive_config.eps),
+        expected_v / (adaptive_config.alpha_cond * expected_o + adaptive_config.eps),
+    )
+
+    assert cost_call["raw_cost_shape"] == (3, 2)
+    assert cost_call["pre_transition_done_shape"] == (3, 2)
+    assert actor_call["cost_advantage_shape"] == (3, 2)
+    assert expected_t < float((~pre_transition_done).sum())
+    assert metric["constraint_T"] == pytest.approx(expected_t)
+    assert metric["constraint_O"] == pytest.approx(expected_o)
+    assert metric["constraint_V"] == pytest.approx(expected_v)
+    assert bool(pre_transition_done.any())
+    assert not bool((active_decision_mask & pre_transition_done).any())
+
+    _, expected_cost_advantages = compute_cost_returns_and_advantages(
+        jnp.asarray(raw_cost),
+        jnp.asarray(pre_transition_done),
+        gamma=config["GAMMA"],
+        gae_lambda=config["GAE_LAMBDA"],
+    )
+    if controller == "fixed_lambda":
+        assert np.allclose(cost_call["cost_advantages"], 0.0)
+        assert controller_state.lagrange_multiplier == pytest.approx(0.5)
+        assert not bool(controller_state.has_prev_j)
+    else:
+        assert np.allclose(
+            cost_call["cost_advantages"],
+            np.asarray(expected_cost_advantages),
+        )
+        assert np.any(cost_call["cost_advantages"] != 0.0)
+        assert bool(controller_state.has_prev_j)
+        assert metric["lambda_before_update"] == pytest.approx(0.5)
+        objective_error = expected_selected_objective - 1.0
+        if controller == "rcpo":
+            expected_lambda_after = np.clip(
+                0.5 + adaptive_config.rcpo_lr * objective_error,
+                0.0,
+                adaptive_config.max_lambda,
+            )
+        else:
+            expected_lambda_after = np.clip(
+                0.5
+                + adaptive_config.pid_kp * objective_error
+                + adaptive_config.pid_ki * objective_error,
+                0.0,
+                adaptive_config.max_lambda,
+            )
+        assert metric["lambda_clamped_after_update"] == pytest.approx(
+            expected_lambda_after
+        )
+        assert controller_state.lagrange_multiplier == pytest.approx(
+            expected_lambda_after
+        )
+
+    expected_actor_advantages = original_actor_advantages(
+        jnp.asarray(actor_call["reward_advantages"]),
+        jnp.asarray(actor_call["actor_mask"]),
+        jnp.asarray(actor_call["cost_advantages"]),
+        jnp.asarray(actor_call["lagrange_multiplier"]),
+        config,
+    )
+    assert np.allclose(
+        actor_call["actor_advantages"],
+        np.asarray(expected_actor_advantages),
+    )
+    assert metric["constraint_selected_objective"] == pytest.approx(
+        expected_selected_objective
+    )
     assert "lambda_before_update" in metric
     assert "lambda_clamped_after_update" in metric
     assert jnp.isfinite(metric["loss"]["loss_actor"])
     assert jnp.isfinite(metric["loss"]["total_loss"])
-    if controller == "fixed_lambda":
-        assert controller_state.lagrange_multiplier == pytest.approx(0.5)
-        assert not bool(controller_state.has_prev_j)
-    else:
-        assert bool(controller_state.has_prev_j)
