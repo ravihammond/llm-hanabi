@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+import importlib
 
 import jax
 import jaxmarl
@@ -29,6 +30,8 @@ from conventions.resolved import ResolvedConventionClassifier
 from conventions.utils import get_verifier
 from wrappers import ConventionRewardLogWrapper
 
+train = importlib.import_module("train")
+
 
 def _compose_constrained_ippo_config(**overrides):
     GlobalHydra.instance().clear()
@@ -42,6 +45,36 @@ def _compose_constrained_ippo_config(**overrides):
             overrides=hydra_overrides,
         )
     return OmegaConf.to_container(cfg, resolve=True)
+
+
+def _compose_tiny_training_config(**overrides):
+    config = _compose_constrained_ippo_config(
+        NUM_ENVS=1,
+        NUM_STEPS=3,
+        TOTAL_TIMESTEPS=3,
+        LOG_INTERVAL=1,
+        UPDATE_EPOCHS=1,
+        NUM_MINIBATCHES=1,
+        LAYER_WIDTH=8,
+        NUM_RNN_LAYERS=1,
+        NUM_FF_LAYERS=0,
+        NUM_FF_LAYERS_ENCODER=1,
+        NUM_FF_LAYERS_DECODER=0,
+        RNN=False,
+        ANNEAL_LR=False,
+        XP_LOGGING=False,
+        CHECKPOINTS=False,
+        WANDB_MODE="disabled",
+        INITIAL_LAMBDA=0.5,
+        RCPO_LR=0.25,
+        PID_KP=0.25,
+        PID_KI=0.1,
+        PID_KD=0.5,
+        SEED=0,
+        **overrides,
+    )
+    config["SAVE_PATH"] = False
+    return config
 
 
 def _build_logged_env(config):
@@ -176,3 +209,94 @@ def test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_met
     assert logs["controller_method"] == controller
     assert updated_state.lagrange_multiplier > state.lagrange_multiplier
     assert bool(updated_state.has_prev_j)
+
+
+@pytest.mark.parametrize("controller", ["fixed_lambda", "rcpo", "pi"])
+def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
+    controller,
+    monkeypatch,
+) -> None:
+    config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER=controller)
+    cost_advantage_calls = []
+    actor_advantage_calls = []
+    logged_metrics = []
+
+    original_cost_advantages = train.compute_training_cost_advantages
+    original_actor_advantages = train.normalize_and_combine_actor_advantages
+
+    def spy_cost_advantages(info, pre_transition_done, reward_advantages, config, **kwargs):
+        cost_advantage_calls.append(
+            {
+                "raw_cost_shape": info["raw_explicit_violation_cost"].shape,
+                "pre_transition_done_shape": pre_transition_done.shape,
+                "reward_advantage_shape": reward_advantages.shape,
+                "controller": config["CONSTRAINT_CONTROLLER"],
+            }
+        )
+        return original_cost_advantages(
+            info, pre_transition_done, reward_advantages, config, **kwargs
+        )
+
+    def spy_actor_advantages(
+        reward_advantages,
+        actor_mask,
+        cost_advantages,
+        lagrange_multiplier,
+        config,
+    ):
+        actor_advantage_calls.append(
+            {
+                "reward_advantage_shape": reward_advantages.shape,
+                "actor_mask_shape": actor_mask.shape,
+                "cost_advantage_shape": cost_advantages.shape,
+                "controller": config["CONSTRAINT_CONTROLLER"],
+            }
+        )
+        return original_actor_advantages(
+            reward_advantages,
+            actor_mask,
+            cost_advantages,
+            lagrange_multiplier,
+            config,
+        )
+
+    def capture_global_metrics(metric, *args):
+        logged_metrics.append(metric)
+
+    monkeypatch.setattr(train, "compute_training_cost_advantages", spy_cost_advantages)
+    monkeypatch.setattr(
+        train, "normalize_and_combine_actor_advantages", spy_actor_advantages
+    )
+    monkeypatch.setattr(train, "log_convention_metrics", lambda *args: None)
+    monkeypatch.setattr(train, "log_global_metrics", capture_global_metrics)
+    monkeypatch.setattr(train, "save_model_checkpoint", lambda *args: None)
+    monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
+
+    with jax.disable_jit(False):
+        out = train.make_train(
+            config,
+            run_name="adaptive-smoke",
+            wandb_run_name="adaptive-smoke",
+        )(jax.random.PRNGKey(0))
+
+    update_state = jax.tree.map(lambda x: x[0], out["update_states"])
+    controller_state = update_state[0][8]
+    metric = logged_metrics[-1]
+
+    assert cost_advantage_calls
+    assert actor_advantage_calls
+    assert cost_advantage_calls[-1]["raw_cost_shape"] == (3, 2)
+    assert actor_advantage_calls[-1]["cost_advantage_shape"] == (3, 2)
+    assert metric["constraint_T"] == pytest.approx(2.0)
+    assert metric["constraint_O"] >= 0.0
+    assert metric["constraint_V"] >= 0.0
+    assert "constraint_selected_objective" in metric
+    assert "lambda_before_update" in metric
+    assert "lambda_clamped_after_update" in metric
+    assert jnp.isfinite(metric["loss"]["loss_actor"])
+    assert jnp.isfinite(metric["loss"]["total_loss"])
+    if controller == "fixed_lambda":
+        assert controller_state.lagrange_multiplier == pytest.approx(0.5)
+        assert not bool(controller_state.has_prev_j)
+    else:
+        assert bool(controller_state.has_prev_j)

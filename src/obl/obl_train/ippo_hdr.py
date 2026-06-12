@@ -237,7 +237,7 @@ def make_train(config, run_name, wandb_run_name):
                 )
                 log_prob_B = pi_BA_.log_prob(action_B)
                 env_act_E1_ = unbatchify(action_B, env.agents, config["NUM_ENVS"], env.num_agents)
-                env_act_E_ = jax.tree.map(lambda x: x.squeeze(), env_act_E1_)
+                env_act_E_ = jax.tree.map(lambda x: x.squeeze(-1), env_act_E1_)
 
                 # STEP ENV
                 rng, _rng = jax.random.split(rng)
