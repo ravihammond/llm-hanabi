@@ -303,6 +303,44 @@ def combine_reward_cost_advantages(
     )
 
 
+def normalize_and_combine_actor_advantages(
+    reward_advantages: jnp.ndarray,
+    actor_mask: jnp.ndarray,
+    cost_advantages: jnp.ndarray,
+    lagrange_multiplier: jnp.ndarray | float,
+    config: Any,
+) -> jnp.ndarray:
+    """Return normalized actor advantages with optional cost penalties.
+
+    Args:
+        reward_advantages: Reward advantages used by the PPO actor loss.
+        actor_mask: Mask selecting rows that participate in the actor loss.
+        cost_advantages: Cost advantages from resolved explicit-violation cost.
+        lagrange_multiplier: Current controller lambda.
+        config: Training configuration containing adaptive-constraint keys.
+
+    Returns:
+        Reward-only normalized advantages for fixed mode, or normalized
+        reward/cost advantages for PPO-Lagrangian controllers.
+    """
+
+    actor_mask = actor_mask.astype(jnp.float32)
+    gae_mean = jnp.sum(actor_mask * reward_advantages) / actor_mask.sum()
+    gae_std = jnp.sqrt(
+        jnp.sum(actor_mask * (reward_advantages - gae_mean) ** 2)
+        / actor_mask.sum()
+    )
+    normalized_reward_advantages = (reward_advantages - gae_mean) / (
+        gae_std + 1e-10
+    )
+    return combine_reward_cost_advantages(
+        normalized_reward_advantages,
+        cost_advantages,
+        lagrange_multiplier,
+        config,
+    )
+
+
 def update_controller_state(
     controller_state: AdaptiveControllerState,
     metrics: dict[str, Any],

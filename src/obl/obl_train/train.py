@@ -26,10 +26,10 @@ from conventions.base import BaseConventionRewardWrapper
 from wrappers import ConventionRewardLogWrapper
 from constraints.adaptive import (
     build_resolved_classifier_for_config,
-    combine_reward_cost_advantages,
     compute_training_cost_advantages,
     controller_rollout_lambda,
     init_controller_state,
+    normalize_and_combine_actor_advantages,
     normalize_reward_mix,
     update_adaptive_constraints_from_rollout,
     reward_shaping_mode,
@@ -984,14 +984,9 @@ def make_train(config, run_name, wandb_run_name):
                         # CALCULATE ACTOR LOSS (clipped surrogate).
                         logratio_TM = log_prob_TM - traj_batch_TM_.log_prob
                         ratio_TM = jnp.exp(logratio_TM)
-                        gae_mean = jnp.sum(actor_mask_TM * gae_TM) / actor_mask_TM.sum()
-                        gae_std = jnp.sqrt(
-                            jnp.sum(actor_mask_TM * (gae_TM - gae_mean) ** 2)
-                            / actor_mask_TM.sum()
-                        )
-                        gae_normalized_TM = (gae_TM - gae_mean) / (gae_std + 1e-10)
-                        actor_advantages_TM = combine_reward_cost_advantages(
-                            gae_normalized_TM,
+                        actor_advantages_TM = normalize_and_combine_actor_advantages(
+                            gae_TM,
+                            actor_mask_TM,
                             cost_advantages_TM,
                             controller_state.lagrange_multiplier,
                             config,

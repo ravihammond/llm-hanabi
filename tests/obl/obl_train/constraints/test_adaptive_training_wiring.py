@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import sys
 from pathlib import Path
 
@@ -15,6 +16,7 @@ if str(TRAIN_SRC) not in sys.path:
 from constraints.adaptive import (
     compute_training_cost_advantages,
     init_controller_state,
+    normalize_and_combine_actor_advantages,
     update_adaptive_constraints_from_rollout,
     update_controller_state,
 )
@@ -230,7 +232,19 @@ def test_ippo_hdr_runner_state_carries_pid_controller_state_without_training() -
 
 
 @pytest.mark.parametrize("training_module", [train, ippo_hdr])
-def test_training_entry_points_share_rollout_constraint_update_behavior(
+def test_training_entry_points_route_adaptive_wiring_through_shared_helpers(
+    training_module,
+) -> None:
+    source = inspect.getsource(training_module.make_train)
+
+    assert "update_adaptive_constraints_from_rollout(" in source
+    assert "compute_training_cost_advantages(" in source
+    assert "normalize_and_combine_actor_advantages(" in source
+    assert "combine_reward_cost_advantages(" not in source
+
+
+@pytest.mark.parametrize("training_module", [train, ippo_hdr])
+def test_shared_rollout_constraint_update_matches_entry_point_contract(
     training_module,
 ) -> None:
     config = _adaptive_config(
@@ -273,6 +287,30 @@ def test_training_entry_points_share_rollout_constraint_update_behavior(
     assert metrics["lambda_clamped_after_update"] == pytest.approx(5.0 / 12.0)
     assert updated_state.lagrange_multiplier == pytest.approx(5.0 / 12.0)
     assert bool(updated_state.has_prev_j)
+
+
+def test_shared_actor_advantage_helper_normalizes_rewards_and_applies_costs() -> None:
+    reward_advantages = jnp.asarray([[1.0, 3.0], [5.0, 7.0]], dtype=jnp.float32)
+    actor_mask = jnp.asarray([[1, 1], [1, 0]], dtype=jnp.float32)
+    cost_advantages = jnp.asarray([[0.0, 1.0], [2.0, 4.0]], dtype=jnp.float32)
+    config = _adaptive_config(CONSTRAINT_CONTROLLER="rcpo")
+
+    actor_advantages = normalize_and_combine_actor_advantages(
+        reward_advantages,
+        actor_mask,
+        cost_advantages,
+        lagrange_multiplier=jnp.asarray(0.5, dtype=jnp.float32),
+        config=config,
+    )
+
+    masked_mean = (actor_mask * reward_advantages).sum() / actor_mask.sum()
+    masked_std = jnp.sqrt(
+        (actor_mask * (reward_advantages - masked_mean) ** 2).sum()
+        / actor_mask.sum()
+    )
+    normalized = (reward_advantages - masked_mean) / (masked_std + 1e-10)
+    expected = (normalized - 0.5 * cost_advantages) / 1.5
+    assert jnp.allclose(actor_advantages, expected)
 
 
 def test_shared_cost_advantage_helper_keeps_fixed_lambda_on_wrapper_shaping() -> None:
