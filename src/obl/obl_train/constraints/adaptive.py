@@ -512,6 +512,90 @@ def compute_cost_returns_and_advantages(
     return cost_returns, cost_returns
 
 
+def update_adaptive_constraints_from_rollout(
+    controller_state: AdaptiveControllerState,
+    info: dict[str, Any],
+    pre_transition_done: jnp.ndarray,
+    config: Any,
+) -> tuple[AdaptiveControllerState, dict[str, jnp.ndarray]]:
+    """Return updated controller state and log metrics for one rollout.
+
+    Args:
+        controller_state: Current adaptive controller state carried by the
+            training runner.
+        info: Rollout info pytree with resolved constraint diagnostics.
+        pre_transition_done: Done flags captured before each transition.
+        config: Training configuration containing adaptive-constraint keys.
+
+    Returns:
+        Updated controller state plus decision metrics and controller logs.
+    """
+
+    adaptive_config = adaptive_constraint_config(config)
+    if adaptive_config.mode != ADAPTIVE_CONSTRAINT_MODE:
+        return controller_state, {}
+
+    constraint_metrics = compute_decision_constraint_metrics(
+        info,
+        pre_transition_done,
+        adaptive_lambda=controller_state.lagrange_multiplier,
+        objective=adaptive_config.objective,
+        alpha_global=adaptive_config.alpha_global,
+        alpha_cond=adaptive_config.alpha_cond,
+        eps=adaptive_config.eps,
+    )
+    updated_controller_state, controller_logs = update_controller_state(
+        controller_state,
+        constraint_metrics,
+        config,
+    )
+    constraint_metrics.update(
+        {
+            key: value
+            for key, value in controller_logs.items()
+            if key != "controller_method"
+        }
+    )
+    return updated_controller_state, constraint_metrics
+
+
+def compute_training_cost_advantages(
+    info: dict[str, Any],
+    pre_transition_done: jnp.ndarray,
+    reward_advantages: jnp.ndarray,
+    config: Any,
+    *,
+    gamma: float,
+    gae_lambda: float,
+) -> jnp.ndarray:
+    """Return actor-loss cost advantages for the configured constraint mode.
+
+    Args:
+        info: Rollout info pytree with resolved raw cost diagnostics.
+        pre_transition_done: Done flags captured before each transition.
+        reward_advantages: Reward advantages whose shape defines the fallback
+            zero cost-advantage shape.
+        config: Training configuration containing adaptive-constraint keys.
+        gamma: Discount factor for dynamic-controller cost returns.
+        gae_lambda: GAE-style trace parameter for cost returns.
+
+    Returns:
+        Zero cost advantages outside dynamic adaptive controllers, otherwise
+        discounted returns over resolved raw explicit-violation costs.
+    """
+
+    if not ppo_lagrangian_advantages_enabled(config):
+        return jnp.zeros_like(reward_advantages)
+
+    _, cost_advantages = compute_cost_returns_and_advantages(
+        info["raw_explicit_violation_cost"],
+        pre_transition_done,
+        gamma=gamma,
+        gae_lambda=gae_lambda,
+    )
+    return cost_advantages
+
+
 def _has_nonzero_r_mix(r_mix: Any) -> bool:
     """Return whether any supported legacy reward-mix shape enables rewards."""
 

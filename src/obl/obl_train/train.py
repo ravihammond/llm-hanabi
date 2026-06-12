@@ -25,16 +25,13 @@ from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
 from wrappers import ConventionRewardLogWrapper
 from constraints.adaptive import (
-    ADAPTIVE_CONSTRAINT_MODE,
-    adaptive_constraint_config,
     build_resolved_classifier_for_config,
     combine_reward_cost_advantages,
-    compute_cost_returns_and_advantages,
-    compute_decision_constraint_metrics,
+    compute_training_cost_advantages,
     controller_rollout_lambda,
     init_controller_state,
     normalize_reward_mix,
-    update_controller_state,
+    update_adaptive_constraints_from_rollout,
     reward_shaping_mode,
 )
 from conventions.utils import get_verifier
@@ -149,7 +146,6 @@ def make_train(config, run_name, wandb_run_name):
         config["CONV_PI_INJECTION"] = ["None"] * num_convs
     elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
         config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
-    adaptive_config = adaptive_constraint_config(config)
     shaping_mode = reward_shaping_mode(config)
     resolved_classifier = build_resolved_classifier_for_config(config)
     
@@ -628,29 +624,12 @@ def make_train(config, run_name, wandb_run_name):
             jax.experimental.io_callback(log_convention_metrics, None, traj_batch_TB_.info, process_id, jnp.arange(len(config["CONVENTIONS"])))
             env_reward = traj_batch_TB_.info["env_reward"].mean()
             convention_reward = traj_batch_TB_.info["convention_reward"].mean()
-            constraint_metrics = {}
-            if shaping_mode == ADAPTIVE_CONSTRAINT_MODE:
-                constraint_metrics = compute_decision_constraint_metrics(
-                    traj_batch_TB_.info,
-                    traj_batch_TB_.done,
-                    adaptive_lambda=controller_state.lagrange_multiplier,
-                    objective=adaptive_config.objective,
-                    alpha_global=adaptive_config.alpha_global,
-                    alpha_cond=adaptive_config.alpha_cond,
-                    eps=adaptive_config.eps,
-                )
-                controller_state, controller_logs = update_controller_state(
-                    controller_state,
-                    constraint_metrics,
-                    config,
-                )
-                constraint_metrics.update(
-                    {
-                        key: value
-                        for key, value in controller_logs.items()
-                        if key != "controller_method"
-                    }
-                )
+            controller_state, constraint_metrics = update_adaptive_constraints_from_rollout(
+                controller_state,
+                traj_batch_TB_.info,
+                traj_batch_TB_.done,
+                config,
+            )
 
             # COMPUTE TD(LAMBDA) TARGETS
             def _compute_targets(last_env_state_E_, last_obs_EO_, last_done_B, last_hidden_state_LBW_, traj_batch_TB_):
@@ -929,15 +908,14 @@ def make_train(config, run_name, wandb_run_name):
                     "entropy_count": jnp.zeros(1),
                 }
 
-            if shaping_mode == ADAPTIVE_CONSTRAINT_MODE:
-                _, cost_advantages_TB = compute_cost_returns_and_advantages(
-                    traj_batch_TB_.info["raw_explicit_violation_cost"],
-                    traj_batch_TB_.done,
-                    gamma=config["GAMMA"],
-                    gae_lambda=config["GAE_LAMBDA"],
-                )
-            else:
-                cost_advantages_TB = jnp.zeros_like(gae_TB)
+            cost_advantages_TB = compute_training_cost_advantages(
+                traj_batch_TB_.info,
+                traj_batch_TB_.done,
+                gae_TB,
+                config,
+                gamma=config["GAMMA"],
+                gae_lambda=config["GAE_LAMBDA"],
+            )
             
             # UPDATE NETWORK (PPO + BM)
             def _update_epoch(update_state, unused):

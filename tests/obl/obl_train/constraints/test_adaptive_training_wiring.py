@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import sys
 from pathlib import Path
 
@@ -11,7 +12,15 @@ TRAIN_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
 if str(TRAIN_SRC) not in sys.path:
     sys.path.insert(0, str(TRAIN_SRC))
 
-from constraints.adaptive import init_controller_state, update_controller_state
+from constraints.adaptive import (
+    compute_training_cost_advantages,
+    init_controller_state,
+    update_adaptive_constraints_from_rollout,
+    update_controller_state,
+)
+
+train = importlib.import_module("train")
+ippo_hdr = importlib.import_module("ippo_hdr")
 
 
 def _adaptive_config(**overrides):
@@ -218,3 +227,98 @@ def test_ippo_hdr_runner_state_carries_pid_controller_state_without_training() -
     assert final_runner_state[6].pid_derivative == pytest.approx(1.0)
     assert final_runner_state[6].previous_selected_objective == pytest.approx(4.0)
     assert bool(final_runner_state[6].has_prev_j)
+
+
+@pytest.mark.parametrize("training_module", [train, ippo_hdr])
+def test_training_entry_points_share_rollout_constraint_update_behavior(
+    training_module,
+) -> None:
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="rcpo",
+        CONSTRAINT_OBJECTIVE="global_rate",
+        ALPHA_GLOBAL=0.5,
+    )
+    state = init_controller_state(config)
+    info = {
+        "is_acting_player": jnp.asarray(
+            [[1, 1], [1, 0], [0, 1]], dtype=jnp.bool_
+        ),
+        "resolved_opportunity": jnp.asarray(
+            [[1, 1], [0, 1], [1, 1]], dtype=jnp.bool_
+        ),
+        "raw_explicit_violation_cost": jnp.asarray(
+            [[1, 0], [1, 1], [1, 0]], dtype=jnp.float32
+        ),
+    }
+    pre_transition_done = jnp.asarray(
+        [[0, 0], [1, 0], [0, 0]], dtype=jnp.bool_
+    )
+
+    updated_state, metrics = update_adaptive_constraints_from_rollout(
+        state,
+        info,
+        pre_transition_done,
+        config,
+    )
+
+    assert (
+        training_module.update_adaptive_constraints_from_rollout
+        is update_adaptive_constraints_from_rollout
+    )
+    assert metrics["constraint_T"] == pytest.approx(3.0)
+    assert metrics["constraint_O"] == pytest.approx(3.0)
+    assert metrics["constraint_V"] == pytest.approx(1.0)
+    assert metrics["constraint_selected_objective"] == pytest.approx(2.0 / 3.0)
+    assert metrics["lambda_before_update"] == pytest.approx(0.5)
+    assert metrics["lambda_clamped_after_update"] == pytest.approx(5.0 / 12.0)
+    assert updated_state.lagrange_multiplier == pytest.approx(5.0 / 12.0)
+    assert bool(updated_state.has_prev_j)
+
+
+def test_shared_cost_advantage_helper_keeps_fixed_lambda_on_wrapper_shaping() -> None:
+    reward_advantages = jnp.zeros((3, 2), dtype=jnp.float32)
+    info = {
+        "raw_explicit_violation_cost": jnp.asarray(
+            [[1, 0], [0, 1], [1, 1]], dtype=jnp.float32
+        )
+    }
+    pre_transition_done = jnp.asarray(
+        [[0, 0], [0, 1], [0, 0]], dtype=jnp.bool_
+    )
+
+    cost_advantages = compute_training_cost_advantages(
+        info,
+        pre_transition_done,
+        reward_advantages,
+        _adaptive_config(CONSTRAINT_CONTROLLER="fixed_lambda"),
+        gamma=0.9,
+        gae_lambda=0.5,
+    )
+
+    assert jnp.allclose(cost_advantages, reward_advantages)
+
+
+def test_shared_cost_advantage_helper_uses_raw_costs_for_dynamic_controllers() -> None:
+    reward_advantages = jnp.zeros((3, 2), dtype=jnp.float32)
+    info = {
+        "raw_explicit_violation_cost": jnp.asarray(
+            [[1, 0], [0, 1], [1, 1]], dtype=jnp.float32
+        )
+    }
+    pre_transition_done = jnp.asarray(
+        [[0, 0], [0, 1], [0, 0]], dtype=jnp.bool_
+    )
+
+    cost_advantages = compute_training_cost_advantages(
+        info,
+        pre_transition_done,
+        reward_advantages,
+        _adaptive_config(CONSTRAINT_CONTROLLER="pid"),
+        gamma=0.9,
+        gae_lambda=0.5,
+    )
+
+    assert jnp.allclose(
+        cost_advantages,
+        jnp.asarray([[1.2025, 0.0], [0.45, 0.0], [1.0, 1.0]]),
+    )
