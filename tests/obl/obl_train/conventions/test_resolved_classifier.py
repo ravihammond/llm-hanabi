@@ -512,6 +512,47 @@ def test_main_clue_union_prevents_false_cross_family_violation() -> None:
     assert not bool(result.not_followed)
 
 
+def test_all_main_clue_families_resolve_as_one_compatible_union() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10, 14},
+            candidate_violation_actions={15, 16, 19},
+            available=True,
+        ),
+        critical_save_verifier=_CriticalSaveSemanticProvider(
+            compatible_actions={14, 15},
+            candidate_violation_actions={10, 16, 19},
+            available=True,
+        ),
+        five_save_verifier=_FiveSaveSemanticProvider(
+            compatible_actions={15, 19},
+            candidate_violation_actions={10, 14, 16},
+            available=True,
+        ),
+        two_save_verifier=_TwoSaveSemanticProvider(
+            compatible_actions={16, 19},
+            candidate_violation_actions={10, 14, 15},
+            available=True,
+        ),
+    )
+
+    followed = classifier.classify(None, _all_legal(), chosen_action=19)
+    violation = classifier.classify(None, _all_legal(), chosen_action=11)
+
+    for action in {10, 14, 15, 16, 19}:
+        assert bool(followed.compatible_actions[action])
+        assert not bool(followed.violating_actions[action])
+    assert bool(followed.followed)
+    assert not bool(followed.explicit_violation)
+    assert bool(followed.diagnostics["play_compatible_actions"][14])
+    assert bool(followed.diagnostics["critical_save_compatible_actions"][14])
+    assert bool(followed.diagnostics["five_save_compatible_actions"][19])
+    assert bool(followed.diagnostics["two_save_compatible_actions"][19])
+    assert not bool(violation.compatible_actions[11])
+    assert bool(violation.violating_actions[11])
+    assert bool(violation.explicit_violation)
+
+
 def test_configured_main_clue_provider_domain_is_strict_even_when_unavailable() -> None:
     classifier = ResolvedConventionClassifier(
         critical_save_verifier=_CriticalSaveSemanticProvider(
