@@ -123,18 +123,6 @@ class _InspectablePlayVerifier(PlayConventionVerifier):
         return jnp.array(self.applies)
 
 
-class _CriticalSaveVerifier:
-    def __init__(self, applies: bool, actions: set[int]) -> None:
-        self.applies = applies
-        self.actions = actions
-
-    def check_convention_applies(self, state) -> jnp.ndarray:
-        return jnp.array(self.applies)
-
-    def get_critical_save_hint_action_idxs(self, state) -> jnp.ndarray:
-        return _mask(self.actions)
-
-
 class _CriticalSaveSemanticProvider:
     def __init__(
         self,
@@ -235,14 +223,6 @@ class _TwoSaveSemanticProvider:
         raise AssertionError(
             "resolved 2-save classification must use semantic_provider_result"
         )
-
-
-class _GTPVerifier:
-    def __init__(self, good_touch_actions: set[int]) -> None:
-        self.good_touch_actions = good_touch_actions
-
-    def get_good_touch_clue_action_idxs(self, state) -> jnp.ndarray:
-        return _mask(self.good_touch_actions)
 
 
 class _GTPSemanticProvider:
@@ -510,8 +490,16 @@ def _chop_state(
 
 def test_main_clue_union_prevents_false_cross_family_violation() -> None:
     classifier = ResolvedConventionClassifier(
-        play_verifier=_PlayVerifier(applies=True, actions={10}),
-        critical_save_verifier=_CriticalSaveVerifier(applies=True, actions={15}),
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={15},
+            available=True,
+        ),
+        critical_save_verifier=_CriticalSaveSemanticProvider(
+            compatible_actions={15},
+            candidate_violation_actions={10},
+            available=True,
+        ),
     )
 
     result = classifier.classify(None, _all_legal(), chosen_action=15)
@@ -524,16 +512,21 @@ def test_main_clue_union_prevents_false_cross_family_violation() -> None:
     assert not bool(result.not_followed)
 
 
-def test_unavailable_legacy_save_family_leaves_clues_neutral() -> None:
+def test_configured_main_clue_provider_domain_is_strict_even_when_unavailable() -> None:
     classifier = ResolvedConventionClassifier(
-        critical_save_verifier=_CriticalSaveVerifier(applies=False, actions=set()),
+        critical_save_verifier=_CriticalSaveSemanticProvider(
+            compatible_actions=set(),
+            candidate_violation_actions=set(),
+            available=False,
+        ),
     )
 
     result = classifier.classify(None, _all_legal(), chosen_action=11)
 
-    assert not bool(result.violating_actions[11])
-    assert not bool(result.explicit_violation)
-    assert not bool(result.opportunity)
+    assert not bool(result.convention_available)
+    assert bool(result.violating_actions[11])
+    assert bool(result.explicit_violation)
+    assert bool(result.opportunity)
 
 
 def test_play_verifier_exposes_semantic_provider_result() -> None:
@@ -551,6 +544,15 @@ def test_play_verifier_exposes_semantic_provider_result() -> None:
     assert bool(result.candidate_violation_actions[11])
     assert bool(result.convention_available)
     assert bool(result.diagnostics["play_compatible_actions"][10])
+
+
+def test_resolved_classifier_rejects_main_clue_verifier_without_semantic_provider() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=_PlayVerifier(applies=True, actions={10}),
+    )
+
+    with pytest.raises(TypeError, match="semantic_provider_result"):
+        classifier.classify(None, _all_legal(), chosen_action=10)
 
 
 def test_play_semantic_provider_drives_play_only_followed_and_violation_masks() -> None:
@@ -571,6 +573,24 @@ def test_play_semantic_provider_drives_play_only_followed_and_violation_masks() 
     assert followed.raw_explicit_violation_cost == 0.0
     assert bool(violation.violating_actions[11])
     assert bool(violation.explicit_violation)
+
+
+def test_configured_main_clue_domain_is_strict_even_without_provider_candidate_mask() -> None:
+    classifier = ResolvedConventionClassifier(
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions=set(),
+            available=True,
+        )
+    )
+
+    result = classifier.classify(None, _all_legal(), chosen_action=11)
+
+    assert bool(result.compatible_actions[10])
+    assert not bool(result.compatible_actions[11])
+    assert bool(result.violating_actions[11])
+    assert bool(result.explicit_violation)
+    assert result.raw_explicit_violation_cost == 1.0
 
 
 def test_play_semantic_provider_marks_non_clue_as_missed_opportunity() -> None:
@@ -1133,8 +1153,16 @@ def test_play_only_non_play_clue_violates_even_when_no_play_clue_available() -> 
 
 def test_gtp_bad_main_clue_is_explicit_violation() -> None:
     classifier = ResolvedConventionClassifier(
-        play_verifier=_PlayVerifier(applies=True, actions={10}),
-        gtp_verifier=_GTPVerifier(good_touch_actions={11}),
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={11},
+            available=True,
+        ),
+        gtp_verifier=_GTPSemanticProvider(
+            compatible_actions={11},
+            candidate_violation_actions={10},
+            available=True,
+        ),
     )
 
     result = classifier.classify(None, _all_legal(), chosen_action=10)
@@ -1148,7 +1176,11 @@ def test_gtp_bad_main_clue_is_explicit_violation() -> None:
 
 def test_gtp_bad_clue_is_violation_even_without_positive_clue_convention() -> None:
     classifier = ResolvedConventionClassifier(
-        gtp_verifier=_GTPVerifier(good_touch_actions={11}),
+        gtp_verifier=_GTPSemanticProvider(
+            compatible_actions={11},
+            candidate_violation_actions={10},
+            available=True,
+        ),
     )
 
     result = classifier.classify(None, _all_legal(), chosen_action=10)
@@ -1220,8 +1252,16 @@ def test_gtp_only_non_clue_action_is_missed_opportunity_when_good_touch_availabl
 
 def test_masks_are_intersected_with_environment_legal_actions() -> None:
     classifier = ResolvedConventionClassifier(
-        play_verifier=_PlayVerifier(applies=True, actions={10}),
-        gtp_verifier=_GTPVerifier(good_touch_actions={11}),
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={11},
+            available=True,
+        ),
+        gtp_verifier=_GTPSemanticProvider(
+            compatible_actions={11},
+            candidate_violation_actions={10},
+            available=True,
+        ),
         chop_verifier=_ChopVerifier(
             applies=True,
             known_trash_actions={2},
@@ -1242,7 +1282,11 @@ def test_masks_are_intersected_with_environment_legal_actions() -> None:
 
 def test_legal_neutral_action_becomes_not_followed_when_convention_available() -> None:
     classifier = ResolvedConventionClassifier(
-        play_verifier=_PlayVerifier(applies=True, actions={10}),
+        play_verifier=_PlaySemanticProvider(
+            compatible_actions={10},
+            candidate_violation_actions={11},
+            available=True,
+        ),
     )
 
     result = classifier.classify(None, _all_legal(), chosen_action=5)
