@@ -48,7 +48,7 @@ requires-python = ">=3.10"
 dependencies = [
     "jax==0.4.33",
     "jaxlib==0.4.33",
-    "jaxmarl>=0.1.0,<0.2",       # Poetry: ~0.1.0 == >=0.1.0,<0.2
+    "jaxmarl @ git+https://github.com/FLAIROx/JaxMARL.git@hanabi-seat-order",
     "compact-json",
     "litellm",
     "flax",
@@ -100,6 +100,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_hanabi", "src/rejax", "src/obl"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 # --- UV settings -------------------------------------------------------------
 
@@ -153,7 +156,7 @@ packages = [
 python = ">=3.10"
 jax = "==0.4.33"
 jaxlib = "==0.4.33"
-jaxmarl = "~0.1.0"
+jaxmarl = {git = "https://github.com/FLAIROx/JaxMARL.git", branch = "hanabi-seat-order"}
 compact-json = "*"
 litellm = "*"
 flax = "*"

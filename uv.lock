@@ -1655,7 +1655,7 @@ wheels = [
 [[package]]
 name = "jaxmarl"
 version = "0.1.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/FLAIROx/JaxMARL.git?rev=hanabi-seat-order#bcead0cf40b776876c829532ee92608c21eb918f" }
 dependencies = [
     { name = "brax" },
     { name = "chex" },
@@ -1668,10 +1668,6 @@ dependencies = [
     { name = "pillow" },
     { name = "safetensors" },
     { name = "scipy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/9f/c3/cd9b494bb18a05fee68559b3b5dd9c03734e22e5c839264df19d3bce9664/jaxmarl-0.1.0.tar.gz", hash = "sha256:0b6ec67ddf2fc3f91451546ca26c223bd91efb12d44355eafcecbb4143943028", size = 207239, upload-time = "2025-06-01T14:48:18.707Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/8e/58/52f32160ab60f730d4bcb05ed8e98a0d386d0679a8d40b939acee62aac63/jaxmarl-0.1.0-py3-none-any.whl", hash = "sha256:6f5ee922f7647af039a593292467b2335799b0321dbe51c55146e8c00a33d1d8", size = 243740, upload-time = "2025-06-01T14:48:17.143Z" },
 ]
 
 [[package]]
@@ -2046,7 +2042,7 @@ requires-dist = [
     { name = "hydra-core", specifier = ">=1.3.2" },
     { name = "jax", specifier = "==0.4.33" },
     { name = "jaxlib", specifier = "==0.4.33" },
-    { name = "jaxmarl", specifier = ">=0.1.0,<0.2" },
+    { name = "jaxmarl", git = "https://github.com/FLAIROx/JaxMARL.git?rev=hanabi-seat-order" },
     { name = "litellm" },
     { name = "matplotlib" },
     { name = "mujoco", specifier = "==3.1.3" },
