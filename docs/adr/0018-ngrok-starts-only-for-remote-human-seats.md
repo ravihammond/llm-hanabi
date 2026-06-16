@@ -1,0 +1,3 @@
+# Ngrok Starts Only for Remote Human Seats
+
+The `hanabi-live` orchestrator starts ngrok once per `play` session only when at least one configured human player has `location: remote`. Bot-only games, local-only human games, local Pregame Tables, replay inspection, and spectator-style workflows do not start ngrok in the MVP unless they include a remote human player; because Roster-Player Join Links are session-scoped, the ngrok public URL must remain stable for the session, shut down after `single_game` ends, and stay alive across `pregame_table` games until that table session ends. Before printing remote join links as ready, the CLI must verify both HTTP and WebSocket reachability through the ngrok URL and fail early if either check fails.

@@ -9,7 +9,7 @@ CONVENTION_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_trai
 if str(CONVENTION_SRC) not in sys.path:
     sys.path.insert(0, str(CONVENTION_SRC))
 
-from utils import log_global_metrics
+from utils import log_convention_metrics, log_global_metrics
 
 
 def test_global_metrics_logs_rcpo_controller_internals(monkeypatch) -> None:
@@ -80,3 +80,106 @@ def test_global_metrics_logs_pid_controller_internals(monkeypatch) -> None:
     assert payload["0/pid_derivative"] == jnp.asarray(0.25)
     assert payload["0/has_prev_j"] == jnp.asarray(True)
     assert payload["0/previous_selected_objective"] == jnp.asarray(1.75)
+
+
+def test_global_metrics_logs_clear_resolved_convention_rates(monkeypatch) -> None:
+    logged_payloads = []
+    monkeypatch.setattr("utils.wandb.log", logged_payloads.append)
+
+    metric = {
+        "returned_episode_returns": jnp.asarray(1.0),
+        "loss": {"total_loss": jnp.asarray(0.5)},
+        "constraint_followed_rate": jnp.asarray(0.25),
+        "constraint_explicit_violation_rate": jnp.asarray(0.5),
+        "constraint_not_followed_rate": jnp.asarray(0.125),
+        "constraint_selected_objective": jnp.asarray(2.0),
+        "constraint_main_clue_available_count": jnp.asarray(7.0),
+    }
+
+    log_global_metrics(
+        metric,
+        update_steps=jnp.asarray(3),
+        env_reward=jnp.asarray(1.5),
+        conv_reward=jnp.asarray(0.0),
+        process_id=0,
+    )
+
+    payload = logged_payloads[0]
+    assert payload["0/conventions/followed_rate"] == jnp.asarray(0.25)
+    assert payload["0/conventions/violated_rate"] == jnp.asarray(0.5)
+    assert payload["0/conventions/not_followed_rate"] == jnp.asarray(0.125)
+    assert "0/constraint_main_clue_available_count" not in payload
+
+
+def test_global_metrics_prefers_explicit_episode_return_metrics(monkeypatch) -> None:
+    logged_payloads = []
+    monkeypatch.setattr("utils.wandb.log", logged_payloads.append)
+
+    metric = {
+        "returned_episode_returns": jnp.asarray(0.0),
+        "episode_return_mean": jnp.asarray(17.0),
+        "episodes_completed": jnp.asarray(4.0),
+        "loss": {"total_loss": jnp.asarray(0.5)},
+    }
+
+    log_global_metrics(
+        metric,
+        update_steps=jnp.asarray(3),
+        env_reward=jnp.asarray(1.5),
+        conv_reward=jnp.asarray(0.0),
+        process_id=0,
+    )
+
+    payload = logged_payloads[0]
+    assert payload["0/episode_return_mean"] == jnp.asarray(17.0)
+    assert payload["0/episodes_completed"] == jnp.asarray(4.0)
+    assert "0/EP Returns" not in payload
+
+
+def test_convention_metrics_use_names_and_state_rates(monkeypatch) -> None:
+    logged_payloads = []
+    monkeypatch.setattr("utils.wandb.log", logged_payloads.append)
+
+    info = {
+        "convention_applies": jnp.array([[True, False], [True, False]]),
+        "convention_played": jnp.array([[True, False], [False, False]]),
+        "convention_broken": jnp.array([[False, True], [False, False]]),
+        "convention_action_taken": jnp.array([[True, True], [False, False]]),
+        "all_info": {
+            "convention_applies": jnp.array(
+                [
+                    [[True, False], [False, True]],
+                    [[True, False], [False, True]],
+                ]
+            ),
+            "convention_played": jnp.array(
+                [
+                    [[True, False], [False, False]],
+                    [[False, False], [False, False]],
+                ]
+            ),
+            "convention_broken": jnp.array(
+                [
+                    [[False, False], [False, True]],
+                    [[False, False], [False, False]],
+                ]
+            ),
+            "convention_action_taken": jnp.array(
+                [
+                    [[True, False], [False, True]],
+                    [[False, False], [False, False]],
+                ]
+            ),
+        },
+    }
+
+    log_convention_metrics(info, process_id=2, conventions=("Play", "GTP"))
+
+    payload = {key: value for logged in logged_payloads for key, value in logged.items()}
+    assert "CONV_0/2_Play Rate" not in payload
+    assert payload["conventions/Play/2/followed_rate"] == jnp.asarray(0.25)
+    assert payload["conventions/Play/2/violated_rate"] == jnp.asarray(0.0)
+    assert payload["conventions/Play/2/not_followed_rate"] == jnp.asarray(0.25)
+    assert payload["conventions/GTP/2/followed_rate"] == jnp.asarray(0.0)
+    assert payload["conventions/GTP/2/violated_rate"] == jnp.asarray(0.25)
+    assert payload["conventions/GTP/2/not_followed_rate"] == jnp.asarray(0.25)

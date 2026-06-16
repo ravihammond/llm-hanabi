@@ -8,7 +8,7 @@
     "sandcastle": "tsx .sandcastle/main.mts"
   },
   "devDependencies": {
-    "@ai-hero/sandcastle": "^0.6.5",
+    "@ai-hero/sandcastle": "^0.8.0",
     "@commander-js/extra-typings": "^15.0.0",
     "commander": "^15.0.0",
     "tsx": "^4.22.3"

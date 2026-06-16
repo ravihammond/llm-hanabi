@@ -480,6 +480,8 @@ def compute_decision_constraint_metrics(
     opportunity_decisions = (decision_mask * opportunity).sum()
     raw_violations = (decision_mask * raw_cost).sum()
 
+    opportunity_rate = opportunity_decisions / (total_decisions + eps)
+    explicit_violation_rate = raw_violations / (total_decisions + eps)
     global_rate = raw_violations / (alpha_global * total_decisions + eps)
     conditional_rate = raw_violations / (alpha_cond * opportunity_decisions + eps)
     balanced_max = jnp.maximum(global_rate, conditional_rate)
@@ -490,6 +492,8 @@ def compute_decision_constraint_metrics(
         "constraint_T": total_decisions,
         "constraint_O": opportunity_decisions,
         "constraint_V": raw_violations,
+        "constraint_opportunity_rate": opportunity_rate,
+        "constraint_explicit_violation_rate": explicit_violation_rate,
         "constraint_global_rate": global_rate,
         "constraint_conditional_rate": conditional_rate,
         "constraint_balanced_max": balanced_max,
@@ -497,7 +501,9 @@ def compute_decision_constraint_metrics(
         "constraint_objective_error": objective_error,
         "adaptive_lambda": jnp.asarray(adaptive_lambda, dtype=jnp.float32),
     }
-    metrics.update(_sum_optional_resolver_diagnostics(info, decision_mask))
+    metrics.update(
+        _sum_optional_resolver_diagnostics(info, decision_mask, total_decisions, eps)
+    )
     return metrics
 
 
@@ -731,6 +737,8 @@ def _updated_pid_integral(
 def _sum_optional_resolver_diagnostics(
     info: dict[str, Any],
     decision_mask: jnp.ndarray,
+    total_decisions: jnp.ndarray,
+    eps: float,
 ) -> dict[str, jnp.ndarray]:
     diagnostics = {}
     fields = {
@@ -744,5 +752,9 @@ def _sum_optional_resolver_diagnostics(
     }
     for source_key, metric_key in fields.items():
         if source_key in info:
-            diagnostics[metric_key] = (decision_mask * info[source_key].astype(jnp.float32)).sum()
+            count = (decision_mask * info[source_key].astype(jnp.float32)).sum()
+            diagnostics[metric_key] = count
+            diagnostics[metric_key.removesuffix("_count") + "_rate"] = count / (
+                total_decisions + eps
+            )
     return diagnostics

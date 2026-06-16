@@ -549,6 +549,15 @@ def test_ippo_maxent_uses_canonical_action_loss_masks_key() -> None:
     assert "ACTION_LOSS_MASKS" not in ippo_maxent_config
 
 
+def test_ippo_maxent_adaptive_rcpo_config_is_named_experiment() -> None:
+    config = yaml.safe_load(
+        (TRAIN_SRC / "config" / "ippo_maxent_adaptive_rcpo.yaml").read_text()
+    )
+
+    assert config["defaults"][0] == "ippo_maxent_adaptive_constraint"
+    assert config["CONSTRAINT_CONTROLLER"] == "rcpo"
+
+
 def test_rejects_nonzero_action_masking_coefficient() -> None:
     with pytest.raises(ValueError, match="CONV_ACTION_MASKING_COEF"):
         build_resolved_classifier_for_config(
@@ -608,7 +617,7 @@ def test_decision_constraint_metrics_count_acting_rows_not_player_rewards() -> N
         "resolved_followed": jnp.array(
             [
                 [False, False],
-                [False, False],
+                [False, True],
                 [False, False],
             ]
         ),
@@ -678,6 +687,9 @@ def test_decision_constraint_metrics_count_acting_rows_not_player_rewards() -> N
     assert metrics["constraint_global_rate"] == pytest.approx(1.0)
     assert metrics["constraint_conditional_rate"] == pytest.approx(4.0)
     assert metrics["constraint_balanced_max"] == pytest.approx(4.0)
+    assert metrics["constraint_opportunity_rate"] == pytest.approx(0.5)
+    assert metrics["constraint_explicit_violation_rate"] == pytest.approx(0.5)
+    assert metrics["constraint_followed_rate"] == pytest.approx(0.5)
     assert metrics["constraint_selected_objective"] == pytest.approx(4.0)
     assert metrics["constraint_objective_error"] == pytest.approx(3.0)
     assert metrics["adaptive_lambda"] == pytest.approx(0.25)

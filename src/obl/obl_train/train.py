@@ -25,6 +25,7 @@ from flax.traverse_util import unflatten_dict
 from conventions.base import BaseConventionRewardWrapper
 from wrappers import ConventionRewardLogWrapper
 from constraints.adaptive import (
+    ADAPTIVE_CONSTRAINT_MODE,
     build_resolved_classifier_for_config,
     compute_training_cost_advantages,
     controller_rollout_lambda,
@@ -153,6 +154,11 @@ def make_train(config, run_name, wandb_run_name):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     verifier, convention_strs = get_verifier(config)
     config["CONVENTIONS_STR"] = convention_strs
+    legacy_convention_names = tuple(convention_strs)
+
+    def _log_legacy_convention_metrics(info_dict_TB, process_id):
+        log_convention_metrics(info_dict_TB, process_id, legacy_convention_names)
+
     env = BaseConventionRewardWrapper(
         env=env,
         verifier=verifier,
@@ -621,7 +627,13 @@ def make_train(config, run_name, wandb_run_name):
                 rng,
             ) = runner_state
 
-            jax.experimental.io_callback(log_convention_metrics, None, traj_batch_TB_.info, process_id, jnp.arange(len(config["CONVENTIONS"])))
+            if shaping_mode != ADAPTIVE_CONSTRAINT_MODE:
+                jax.experimental.io_callback(
+                    _log_legacy_convention_metrics,
+                    None,
+                    traj_batch_TB_.info,
+                    process_id,
+                )
             env_reward = traj_batch_TB_.info["env_reward"].mean()
             convention_reward = traj_batch_TB_.info["convention_reward"].mean()
             controller_state, constraint_metrics = update_adaptive_constraints_from_rollout(
@@ -1206,6 +1218,17 @@ def make_train(config, run_name, wandb_run_name):
             train_state, bm_train_state = update_state[0], update_state[1]
             metric_TB_ = traj_batch_TB_.info
             metric = jax.tree.map(lambda x: x[-1].mean(), metric_TB_)
+            episode_mask = metric_TB_["returned_episode"].astype(jnp.float32)
+            episodes_completed = episode_mask.sum()
+            episode_return_sum = (
+                metric_TB_["returned_episode_returns"] * episode_mask
+            ).sum()
+            metric["episode_return_mean"] = jnp.where(
+                episodes_completed > 0.0,
+                episode_return_sum / (episodes_completed + 1e-8),
+                0.0,
+            )
+            metric["episodes_completed"] = episodes_completed
             metric.update(constraint_metrics)
             
             loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
@@ -1248,13 +1271,14 @@ def make_train(config, run_name, wandb_run_name):
     
         pmapped_update = jax.pmap(update_agents, axis_name="devices")
 
-        wandb.log({
-                "Avg SP": 0,
-                "Min SP": 0,
-                "Max SP": 0,
-                "Avg XP": 0,
-                "UpdateStep": 0
-        })
+        if config["XP_LOGGING"] and not config["TRAIN_BELIEF_MODEL"]:
+            wandb.log({
+                    "Avg SP": 0,
+                    "Min SP": 0,
+                    "Max SP": 0,
+                    "Avg XP": 0,
+                    "UpdateStep": 0
+            })
         last_call_time = time.time()
 
         print("Number of GPUs: ", config["NUM_GPUS"])

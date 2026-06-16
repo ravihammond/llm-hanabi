@@ -1,0 +1,73 @@
+# LLM Hanabi
+
+This context names the domain concepts used to train, evaluate, and inspect Hanabi agents in this repository.
+
+## Language
+
+**Bot Game Mirror**:
+A policy-facing reconstruction of a Hanabi.live game initialized from a Seeded Initial Layout and updated from Canonical Public Events. It is used to interpret the live game consistently for a bot without making the training environment the source of truth.
+_Avoid_: Local game state, shadow state, replicated server
+
+**Canonical Public Event**:
+A repo-owned event describing publicly visible Hanabi game progress without exposing Hanabi.live wire-protocol details or hidden/private state.
+_Avoid_: Raw WebSocket message, transport event, server packet
+
+**Single Game**:
+A one-off live Hanabi game launched directly for play or inspection, without returning players to a table after the game ends.
+_Avoid_: One-shot table, seed replay table, temporary room
+
+**Pregame Table**:
+A fixed roster for repeated live Hanabi games that does not expose the public lobby as part of the research workflow.
+_Avoid_: Research Table, lobby table, public table, room
+
+**Pregame Ready Screen**:
+The private Pregame Table screen where Roster Players return after reviewing a completed game and mark ready for the next game.
+_Avoid_: Lobby, public lobby, table browser
+
+**JAXMARL Seed Contract**:
+The rule that maps a Game Seed to a Seeded Initial Layout for a JAXMARL-backed game.
+_Avoid_: Generic seed, random seed
+
+**Game Seed**:
+The single public seed for a Hanabi game. It identifies the Seeded Initial Layout used for that game.
+_Avoid_: Base seed, replay seed, server seed
+
+**Seeded Initial Layout**:
+The initial deck order and Seat Order resolved from a Game Seed.
+_Avoid_: Metadata, shuffled setup, random layout
+
+**Deck Order**:
+The ordered card identities in draw/deal order for a Seeded Initial Layout.
+_Avoid_: Card IDs, server deck, shuffled deck
+
+**Seat Order**:
+The seat-indexed permutation in a Seeded Initial Layout: each stable game seat points to the logical player identity assigned to that seat.
+_Avoid_: Player shuffle, controller order, agent list, player-indexed order
+
+**Roster Player**:
+A stable participant slot in the configured game roster, controlled by either a human or a bot, identified by roster position, and mapped to a Seat ID for each Seeded Initial Layout.
+_Avoid_: Seat, username, display name, explicit player ID
+
+**Bot Model Path**:
+A filesystem path on the host that identifies the model folder used by a bot Roster Player.
+_Avoid_: Bot model profile, bot runtime, player runtime
+
+**Identity Display Mode**:
+The session setting that controls whether the UI uses anonymous seat labels such as `Player 1` or shows player/model display names.
+_Avoid_: Blinded mode, transparent mode, username mode
+
+**Seat ID**:
+The stable identifier for a game seat, such as `agent_0`, used to key observations, legal moves, actions, logs, and bot assignments.
+_Avoid_: Player ID, username, configured player index
+
+**Roster-Player Join Link**:
+A player join URL that grants access to one configured roster player in a live Hanabi session; that roster player may be assigned to different Seat IDs across games.
+_Avoid_: Seat-scoped link, shared room link, table link, lobby link
+
+**Seed-Resolved Game**:
+A game whose Seeded Initial Layout has already been resolved from its Game Seed.
+_Avoid_: Seeded Hanabi.live game, matching server seed
+
+**Saved Replay**:
+A completed game artifact opened for local step-through inspection, addressed by a replay file path rather than by seed resolution.
+_Avoid_: Live replay, seed replay, replayed game
