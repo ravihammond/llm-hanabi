@@ -41,7 +41,7 @@ The ordered card identities in draw/deal order for a Seeded Initial Layout.
 _Avoid_: Card IDs, server deck, shuffled deck
 
 **Seat Order**:
-The seat-indexed permutation in a Seeded Initial Layout: each stable game seat points to the logical player identity assigned to that seat.
+The seat-indexed permutation in a Seeded Initial Layout: each game seat points to the stable Roster Player assigned to that seat for this game. JAXMARL uses this mapping when exposing observations, legal moves, and actions so stable player keys can control different seats across resets.
 _Avoid_: Player shuffle, controller order, agent list, player-indexed order
 
 **Roster Player**:
@@ -57,7 +57,7 @@ The session setting that controls whether the UI uses anonymous seat labels such
 _Avoid_: Blinded mode, transparent mode, username mode
 
 **Seat ID**:
-The stable identifier for a game seat, such as `agent_0`, used to key observations, legal moves, actions, logs, and bot assignments.
+The identifier for a physical game seat, such as seat index `0` or the display label `Player 1`. In JAXMARL training APIs, `agent_0`, `agent_1`, and so on identify stable Roster Players/models whose current physical seats are resolved by Seat Order.
 _Avoid_: Player ID, username, configured player index
 
 **Roster-Player Join Link**:

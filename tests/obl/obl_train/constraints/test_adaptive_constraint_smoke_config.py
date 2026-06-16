@@ -91,6 +91,18 @@ def _build_logged_env(config):
     return ConventionRewardLogWrapper(env)
 
 
+def _acting_agent_index(hanabi_state) -> int:
+    acting_seat = int(jnp.nonzero(hanabi_state.cur_player_idx, size=1)[0][0])
+    return int(hanabi_state.seat_order[acting_seat])
+
+
+def _actions_for_acting_agent(env, acting_agent: int, action: int):
+    return {
+        agent: jnp.asarray(action if idx == acting_agent else 20)
+        for idx, agent in enumerate(env.agents)
+    }
+
+
 def test_constrained_high_entropy_ippo_config_composes_and_validates() -> None:
     config = _compose_constrained_ippo_config()
 
@@ -131,12 +143,9 @@ def test_constrained_config_fixed_lambda_smoke_steps_wrapped_hanabi_env() -> Non
     _, state = env.reset(jax.random.PRNGKey(0))
     hanabi_state = state.env_state.env_state
     legal_moves = env.get_legal_moves(hanabi_state)
-    acting_player = int(jnp.nonzero(hanabi_state.cur_player_idx, size=1)[0][0])
-    action = int(jnp.argmax(legal_moves[env.agents[acting_player]]))
-    actions = {
-        env.agents[0]: jnp.asarray(action if acting_player == 0 else 20),
-        env.agents[1]: jnp.asarray(action if acting_player == 1 else 20),
-    }
+    acting_agent = _acting_agent_index(hanabi_state)
+    action = int(jnp.argmax(legal_moves[env.agents[acting_agent]]))
+    actions = _actions_for_acting_agent(env, acting_agent, action)
     controller_state = init_controller_state(config)
 
     _, _, reward, _, info = env.step(
@@ -166,20 +175,17 @@ def test_constrained_config_lagrangian_controller_smoke_updates_from_wrapper_met
     rollout_lambda = controller_rollout_lambda(state, config)
     hanabi_state = env_state.env_state.env_state
     legal_moves = env.get_legal_moves(hanabi_state)
-    acting_player = int(jnp.nonzero(hanabi_state.cur_player_idx, size=1)[0][0])
+    acting_agent = _acting_agent_index(hanabi_state)
     violating_action = int(
         build_resolved_classifier_for_config(config)
         .classify(
             hanabi_state,
-            legal_moves[env.agents[acting_player]],
+            legal_moves[env.agents[acting_agent]],
             actions=jnp.asarray([10, 20]),
         )
         .violating_actions.argmax()
     )
-    actions = {
-        env.agents[0]: jnp.asarray(violating_action if acting_player == 0 else 20),
-        env.agents[1]: jnp.asarray(violating_action if acting_player == 1 else 20),
-    }
+    actions = _actions_for_acting_agent(env, acting_agent, violating_action)
 
     _, _, reward, _, info = env.step(
         jax.random.PRNGKey(1),

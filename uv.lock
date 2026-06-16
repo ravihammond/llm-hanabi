@@ -1655,7 +1655,7 @@ wheels = [
 [[package]]
 name = "jaxmarl"
 version = "0.1.0"
-source = { git = "https://github.com/FLAIROx/JaxMARL.git?rev=hanabi-seat-order#bcead0cf40b776876c829532ee92608c21eb918f" }
+source = { git = "https://github.com/FLAIROx/JaxMARL.git?rev=hanabi-seat-order#4ac5fbd76f74420341c49ead2fb3ed35e2fde0bc" }
 dependencies = [
     { name = "brax" },
     { name = "chex" },

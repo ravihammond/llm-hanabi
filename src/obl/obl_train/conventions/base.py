@@ -319,6 +319,10 @@ def _normalize_r_mix(r_mix: Any, n_verifiers: int) -> Any:
     return r_mix
 
 
+def _seat_order_for_state(state, num_agents: int):
+    return getattr(state, "seat_order", jnp.arange(num_agents))
+
+
 class BaseConventionRewardWrapper(JaxMARLWrapper):
     def __init__(
         self,
@@ -357,8 +361,10 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
         **kwargs,
     ) -> Tuple[chex.Array, BaseConventionEnvState, float, bool, dict]:
         actions_array = jnp.array([action[agent] for agent in self._env.agents])
+        seat_order = _seat_order_for_state(state.env_state, self._env.num_agents)
+        seat_actions_array = actions_array[seat_order]
 
-        convention_applies_all, convention_played_all, convention_broken_all, convention_action_taken_all, all_info = self.verifier.verify(state.env_state, actions_array, **kwargs)
+        convention_applies_all, convention_played_all, convention_broken_all, convention_action_taken_all, all_info = self.verifier.verify(state.env_state, seat_actions_array, **kwargs)
         
         # Reward Calculation
         convention_reward_all = jnp.zeros(self.n_verifiers, dtype=jnp.float32)
@@ -376,11 +382,12 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
         if self.reward_shaping_mode == "adaptive_constraint":
             legal_moves = self._env.get_legal_moves(state.env_state)
             cur_player_idx = jnp.nonzero(state.env_state.cur_player_idx, size=1)[0][0]
-            legal_action_mask = jnp.array([legal_moves[agent] for agent in self._env.agents])[cur_player_idx]
+            acting_agent_idx = seat_order.at[cur_player_idx].get()
+            legal_action_mask = jnp.array([legal_moves[agent] for agent in self._env.agents])[acting_agent_idx]
             resolved_classification = self.resolved_classifier.classify(
                 state.env_state,
                 legal_action_mask,
-                actions=actions_array,
+                actions=seat_actions_array,
             )
 
         obs, env_state, reward, done, info = self._env.step(key, state.env_state, action)
@@ -427,7 +434,8 @@ class BaseConventionRewardWrapper(JaxMARLWrapper):
             shaped_reward["__all__"] = convention_reward + reward["__all__"]
 
         cur_player_idx = jnp.nonzero(state.env_state.cur_player_idx, size=1)[0][0]
-        info["is_acting_player"] = jnp.arange(self._env.num_agents) == cur_player_idx
+        acting_agent_idx = seat_order.at[cur_player_idx].get()
+        info["is_acting_player"] = jnp.arange(self._env.num_agents) == acting_agent_idx
 
         state = state.replace(env_state=env_state)
         
