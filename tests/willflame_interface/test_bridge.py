@@ -1,0 +1,94 @@
+from types import SimpleNamespace
+
+import numpy as np
+
+from willflame_interface.bridge import (
+    ACTION_COLOUR,
+    ACTION_DISCARD,
+    ACTION_PLAY,
+    ACTION_RANK,
+    HAND_SIZE,
+    HandOrderTracker,
+    bot_action_to_jax,
+    extract_deck_order,
+    jax_action_to_bot,
+    pairs_to_bot_deck,
+)
+
+
+def _one_hot(color: int, rank: int) -> np.ndarray:
+    card = np.zeros((5, 5), dtype=np.int32)
+    card[color, rank] = 1
+    return card
+
+
+def test_extract_deck_order_reconstructs_dealt_cards_before_draw_pile() -> None:
+    hands = np.array(
+        [
+            [_one_hot(0, 0), _one_hot(1, 1), _one_hot(2, 2), _one_hot(3, 3), _one_hot(4, 4)],
+            [_one_hot(4, 0), _one_hot(3, 1), _one_hot(2, 2), _one_hot(1, 3), _one_hot(0, 4)],
+        ]
+    )
+    draw_pile = np.array([_one_hot(i % 5, (i // 5) % 5) for i in range(50)])
+    draw_pile[10] = _one_hot(2, 0)
+    draw_pile[11] = _one_hot(1, 4)
+    state = SimpleNamespace(player_hands=hands, deck=draw_pile)
+
+    deck = extract_deck_order(state)
+
+    assert deck[:12] == [
+        (0, 0),
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (4, 4),
+        (4, 0),
+        (3, 1),
+        (2, 2),
+        (1, 3),
+        (0, 4),
+        (2, 0),
+        (1, 4),
+    ]
+
+
+def test_action_translation_tracks_card_orders_across_draws() -> None:
+    tracker = HandOrderTracker(deck_size=14)
+
+    assert jax_action_to_bot(5 + 2, actor=0, tracker=tracker) == {
+        "type": ACTION_PLAY,
+        "target": 2,
+        "value": 0,
+    }
+    tracker.apply_jax_action(actor=0, action_id=5 + 2)
+    assert tracker.hands[0] == [0, 1, 3, 4, 10]
+
+    bot_discard = {"type": ACTION_DISCARD, "target": 10, "value": 0}
+    assert bot_action_to_jax(bot_discard, actor=0, tracker=tracker) == 4
+    tracker.apply_bot_action(actor=0, action=bot_discard)
+    assert tracker.hands[0] == [0, 1, 3, 4, 11]
+
+
+def test_clue_actions_convert_without_hand_tracker() -> None:
+    assert jax_action_to_bot(10 + 3, actor=0) == {
+        "type": ACTION_COLOUR,
+        "target": 1,
+        "value": 3,
+    }
+    assert jax_action_to_bot(15 + 4, actor=1) == {
+        "type": ACTION_RANK,
+        "target": 0,
+        "value": 5,
+    }
+    assert bot_action_to_jax({"type": ACTION_COLOUR, "target": 1, "value": 2}, actor=0) == 12
+    assert bot_action_to_jax({"type": ACTION_RANK, "target": 0, "value": 5}, actor=1) == 19
+
+
+def test_pairs_to_bot_deck_uses_one_indexed_ranks() -> None:
+    pairs = [(0, 0), (4, 4)]
+
+    assert pairs_to_bot_deck(pairs) == [
+        {"suitIndex": 0, "rank": 1},
+        {"suitIndex": 4, "rank": 5},
+    ]
+    assert HAND_SIZE == 5
