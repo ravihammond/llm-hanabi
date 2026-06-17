@@ -5,6 +5,8 @@ import {
   parseCliOptions,
   parsePlan,
   runPipeline,
+  extractParentIssue,
+  filterByParent,
   PLANNER_AGENT,
   WORKER_AGENT,
 } from './main.mts';
@@ -24,6 +26,9 @@ function makeFakeRun(results: Record<string, unknown>) {
 }
 
 const PLAN_STDOUT = '<plan>{"number": 7, "title": "Fix auth"}</plan>';
+
+/** One agent-ready issue, injected so planner-path tests never hit real `gh`. */
+const READY_ISSUES = [{number: 7, title: 'Fix auth', body: ''}];
 
 test('defaults to a single non-smoke, non-stdout run when no flags are given', () => {
   const options = parseCliOptions([]);
@@ -50,6 +55,14 @@ test('--issue reads a forced issue number', () => {
   assert.equal(parseCliOptions(['--issue', '37']).issue, 37);
 });
 
+test('--prd reads a PRD/parent issue number', () => {
+  assert.equal(parseCliOptions(['--prd', '50']).prd, 50);
+});
+
+test('--prd rejects a non-positive value', () => {
+  assert.throws(() => parseCliOptions(['--prd', '0']));
+});
+
 test('--iterations rejects a non-numeric value', () => {
   assert.throws(() => parseCliOptions(['--iterations', 'abc']));
 });
@@ -61,6 +74,35 @@ test('--iterations rejects a non-positive value', () => {
 test('flags combine into one options object', () => {
   const options = parseCliOptions(['--smoke', '--stdout', '--iterations', '4']);
   assert.deepEqual(options, {smoke: true, stdout: true, iterations: 4});
+});
+
+test('extractParentIssue reads the number under the ## Parent section', () => {
+  const body = '## Parent\n\n#50\n\n## What to build\n\nDo a thing.';
+  assert.equal(extractParentIssue(body), 50);
+});
+
+test('extractParentIssue ignores issue refs outside the ## Parent section', () => {
+  // A slice that lists sibling blockers must not be read as their child.
+  const body =
+    '## Parent\n\n#50\n\n## Blocked by\n\n- #51\n- #52\n';
+  assert.equal(extractParentIssue(body), 50);
+});
+
+test('extractParentIssue returns undefined when there is no ## Parent section', () => {
+  const body = '## What to build\n\nA standalone issue.\n\n## Blocked by\n\n- #51';
+  assert.equal(extractParentIssue(body), undefined);
+});
+
+test('filterByParent keeps only issues whose parent is the PRD', () => {
+  const issues = [
+    {number: 51, title: 'child of 50', body: '## Parent\n\n#50'},
+    {number: 99, title: 'child of 7', body: '## Parent\n\n#7'},
+    {number: 60, title: 'no parent', body: '## What to build\n\nstandalone'},
+  ];
+  assert.deepEqual(
+    filterByParent(issues, 50).map((issue) => issue.number),
+    [51],
+  );
 });
 
 test('parsePlan extracts the issue from a <plan> block', () => {
@@ -102,6 +144,7 @@ test('runPipeline stops and returns false when the planner picks no issue', asyn
   const processed = await runPipeline({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
     run: fn as never,
     exec: (command, args) => execCalls.push([command, ...args]),
     readEditPrompt: () => 'EDIT',
@@ -142,6 +185,52 @@ test('runPipeline skips the planner when a forced issue is supplied', async () =
   });
 });
 
+test('runPipeline hands the planner only issues whose parent is the PRD', async () => {
+  const {fn, calls} = makeFakeRun({
+    planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
+    implement: {stdout: '', commits: [], iterations: []}, // bail after implement
+  });
+
+  await runPipeline({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    prd: 50,
+    fetchIssues: () => [
+      {number: 51, title: 'child of 50', body: '## Parent\n\n#50'},
+      {number: 52, title: 'also child of 50', body: '## Parent\n\n#50'},
+      {number: 99, title: 'child of 7', body: '## Parent\n\n#7'},
+    ],
+    run: fn as never,
+    exec: () => {},
+    readEditPrompt: () => 'EDIT',
+  });
+
+  const planner = calls.find((c) => c.name === 'planner');
+  assert.match(planner.promptArgs.ELIGIBLE_ISSUES, /#51/);
+  assert.match(planner.promptArgs.ELIGIBLE_ISSUES, /#52/);
+  assert.doesNotMatch(planner.promptArgs.ELIGIBLE_ISSUES, /#99/);
+  assert.match(planner.promptArgs.PRD_CONTEXT, /#50/);
+});
+
+test('runPipeline returns false without running the planner when no issue matches the PRD', async () => {
+  const {fn, calls} = makeFakeRun({});
+
+  const processed = await runPipeline({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    prd: 50,
+    fetchIssues: () => [
+      {number: 99, title: 'child of 7', body: '## Parent\n\n#7'},
+    ],
+    run: fn as never,
+    exec: () => {},
+    readEditPrompt: () => 'EDIT',
+  });
+
+  assert.equal(processed, false);
+  assert.deepEqual(calls, []); // planner never ran
+});
+
 test('runPipeline bails after implement when no commits were made', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
@@ -152,6 +241,7 @@ test('runPipeline bails after implement when no commits were made', async () => 
   const processed = await runPipeline({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
     run: fn as never,
     exec: (command, args) => execCalls.push([command, ...args]),
     readEditPrompt: () => 'EDIT',
@@ -185,6 +275,7 @@ test('runPipeline runs the full plan→implement→review→edit→finalize flow
   const processed = await runPipeline({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
     run: fn as never,
     exec: (command, args) => execCalls.push([command, ...args]),
     readEditPrompt: () => 'EDIT-PROMPT-TEXT',
@@ -243,6 +334,7 @@ test('runPipeline runs the planner on gpt-5.4 and the work phases on gpt-5.5', a
   await runPipeline({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
     run: fn as never,
     exec: () => {},
     readEditPrompt: () => 'EDIT',
@@ -270,6 +362,7 @@ test('runPipeline throws when the review agent does not support resume', async (
       runPipeline({
         githubToken: 't',
         baseBranch: 'hgroup-ravi',
+        fetchIssues: () => READY_ISSUES,
         run: fn as never,
         exec: () => {},
         readEditPrompt: () => 'EDIT',

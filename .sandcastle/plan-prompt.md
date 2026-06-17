@@ -4,16 +4,21 @@ You are the planner. Your only job is to pick the single highest-priority issue
 that is ready for agent work and not blocked by another open issue. You do not
 write code.
 
-Here are the open issues already filtered to those ready for agent work:
+{{PRD_CONTEXT}}
 
-<issues-json>
+These are the only issues you may choose from (already filtered to those ready
+for agent work):
 
-!`gh issue list --state open --label ready-for-agent --limit 100 --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'`
+<eligible-issues>
+{{ELIGIBLE_ISSUES}}
+</eligible-issues>
 
-</issues-json>
-
-The list above is the sole source of truth. Do not run your own unfiltered query
-to find more issues. If the list is empty, there is nothing to do.
+This list is the sole source of candidates. Open each one you are considering
+with `gh issue view <number> --comments` to read its full body (including its
+`## Blocked by` and `## Parent` sections) and build the dependency graph. Do not
+choose, or treat as a dependency target, any issue whose number is not in the
+list above, and do not run your own unfiltered query to find more issues. If the
+list is empty, there is nothing to do.
 
 ## Recent RALPH commits (last 10)
 

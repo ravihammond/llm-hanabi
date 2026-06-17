@@ -34,6 +34,9 @@
  *   Normal implementation-review mode for a specific issue:
  *     npm run sandcastle -- --issue 37
  *
+ *   Plan only from issues whose parent is a given PRD:
+ *     npm run sandcastle -- --prd 50
+ *
  * Normal mode commits one implementation slice locally, merges it back to the
  * current host branch, then stops so a separate review/fix loop can inspect a
  * stable committed diff. Smoke mode remains isolated in Sandcastle's temporary
@@ -118,6 +121,12 @@ export interface CliOptions {
   readonly iterations: number;
   /** Specific GitHub issue number to run, bypassing planner selection. */
   readonly issue?: number;
+  /**
+   * PRD/parent issue number. When set, the planner only considers issues whose
+   * `## Parent` section points at this issue. Ignored when `issue` is set
+   * (a forced issue bypasses the planner entirely).
+   */
+  readonly prd?: number;
 }
 
 /**
@@ -154,6 +163,22 @@ function parseIssue(value: string): number {
 }
 
 /**
+ * Commander argument parser for `--prd`. Validates that the value is a positive
+ * integer GitHub issue number identifying a PRD/parent issue.
+ *
+ * @param value The raw flag value as typed on the command line.
+ * @return The parsed PRD issue number.
+ * @throws InvalidArgumentError If the value is not a positive integer.
+ */
+function parsePrd(value: string): number {
+  const prd = Number.parseInt(value, 10);
+  if (!Number.isFinite(prd) || prd < 1) {
+    throw new InvalidArgumentError('Expected a positive integer.');
+  }
+  return prd;
+}
+
+/**
  * Parses the command-line arguments into typed {@link CliOptions}.
  *
  * @param args The user arguments (i.e. `process.argv` without the leading node
@@ -183,6 +208,11 @@ export function parseCliOptions(args: readonly string[]): CliOptions {
       'Run one specific GitHub issue and bypass planner selection.',
       parseIssue,
     )
+    .option(
+      '--prd <number>',
+      'Restrict planner selection to issues whose parent is this PRD issue.',
+      parsePrd,
+    )
     // Throw a CommanderError instead of calling process.exit, so callers (and
     // tests) can observe and handle parse failures.
     .exitOverride()
@@ -197,6 +227,103 @@ export interface PickedIssue {
   readonly number: number;
   /** Issue title (best-effort; defaults to empty when absent). */
   readonly title: string;
+}
+
+/** An open, agent-ready issue fetched from GitHub as a planner candidate. */
+export interface ReadyIssue {
+  /** GitHub issue number. */
+  readonly number: number;
+  /** Issue title. */
+  readonly title: string;
+  /** Issue body (Markdown); the parent reference is read from this. */
+  readonly body: string;
+}
+
+/**
+ * Extracts the parent issue number from an issue body.
+ *
+ * Issues authored by the PRD/issues workflow carry a `## Parent` section whose
+ * first issue reference (e.g. `#50`) names the parent PRD. This reads that
+ * reference and ignores `#`-references in other sections (such as `## Blocked
+ * by`), so a slice that lists sibling blockers is not mistaken for a child of
+ * those siblings.
+ *
+ * @param body The issue body Markdown.
+ * @return The parent issue number, or `undefined` when there is no `## Parent`
+ *     section with an issue reference.
+ */
+export function extractParentIssue(body: string): number | undefined {
+  let inParentSection = false;
+  for (const line of body.split(/\r?\n/)) {
+    const heading = line.match(/^\s{0,3}#{1,6}\s+(.*\S)\s*$/);
+    if (heading) {
+      // A new heading ends the Parent section and may begin it.
+      inParentSection = /^parent$/i.test(heading[1].trim());
+      continue;
+    }
+    if (inParentSection) {
+      const reference = line.match(/#(\d+)/);
+      if (reference) {
+        return Number.parseInt(reference[1], 10);
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Keeps only the issues whose parent is the given PRD issue number.
+ *
+ * @param issues Candidate issues.
+ * @param prd The PRD/parent issue number to match.
+ * @return The subset of `issues` whose `## Parent` points at `prd`.
+ */
+export function filterByParent(
+  issues: readonly ReadyIssue[],
+  prd: number,
+): ReadyIssue[] {
+  return issues.filter((issue) => extractParentIssue(issue.body) === prd);
+}
+
+/**
+ * Renders the eligible issues as a compact bullet list for the planner prompt.
+ *
+ * Only number and title are shown; the planner opens each issue itself to read
+ * the full body and dependency relationships.
+ *
+ * @param issues The eligible issues.
+ * @return A Markdown bullet list, or `(none)` when empty.
+ */
+export function formatEligibleIssues(issues: readonly ReadyIssue[]): string {
+  if (issues.length === 0) {
+    return '(none)';
+  }
+  return issues.map((issue) => `- #${issue.number} — ${issue.title}`).join('\n');
+}
+
+/**
+ * Fetches the open, agent-ready issues from GitHub on the host.
+ *
+ * @return The open issues labelled `ready-for-agent` (number, title, body).
+ */
+function fetchReadyIssues(): ReadyIssue[] {
+  const stdout = execFileSync(
+    'gh',
+    [
+      'issue',
+      'list',
+      '--state',
+      'open',
+      '--label',
+      'ready-for-agent',
+      '--limit',
+      '100',
+      '--json',
+      'number,title,body',
+    ],
+    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+  );
+  return JSON.parse(stdout) as ReadyIssue[];
 }
 
 /**
@@ -407,6 +534,13 @@ export interface PipelineDeps {
   readonly makeAgent?: (spec: AgentSpec) => ReturnType<typeof buildAgent>;
   /** Specific issue to run, bypassing the planner phase. */
   readonly forcedIssue?: PickedIssue;
+  /**
+   * PRD/parent issue number. When set, the planner's candidate set is narrowed
+   * to issues whose `## Parent` points at this PRD.
+   */
+  readonly prd?: number;
+  /** Fetches agent-ready issues (defaults to a host `gh issue list`). */
+  readonly fetchIssues?: () => ReadyIssue[];
 }
 
 /**
@@ -440,6 +574,24 @@ export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
   // ── 1. PLAN — pick one unblocked issue (analysis only, no deps installed) ──
   let picked = deps.forcedIssue;
   if (!picked) {
+    // Resolve the candidate set on the host so eligibility is a hard guarantee:
+    // fetch agent-ready issues, then narrow to children of the PRD when given.
+    const fetchIssues = deps.fetchIssues ?? fetchReadyIssues;
+    const readyIssues = fetchIssues();
+    const eligibleIssues =
+      deps.prd === undefined
+        ? readyIssues
+        : filterByParent(readyIssues, deps.prd);
+
+    if (eligibleIssues.length === 0) {
+      console.log(
+        deps.prd === undefined
+          ? 'No agent-ready issues; stopping.'
+          : `No agent-ready issues with parent PRD #${deps.prd}; stopping.`,
+      );
+      return false;
+    }
+
     const plannerAgent = makeAgent(PLANNER_AGENT);
     const plan = await runFn({
       name: 'planner',
@@ -447,6 +599,13 @@ export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
       agent: plannerAgent,
       hooks: lightHooks,
       promptFile: PLAN_PROMPT_FILE,
+      promptArgs: {
+        PRD_CONTEXT:
+          deps.prd === undefined
+            ? ''
+            : `These candidates are the implementation children of PRD #${deps.prd}.`,
+        ELIGIBLE_ISSUES: formatEligibleIssues(eligibleIssues),
+      },
       maxIterations: 1,
       completionSignal: NORMAL_COMPLETION_SIGNAL,
       logging,
@@ -554,7 +713,7 @@ function fetchIssueTitle(issue: number): string {
  */
 async function main(): Promise<void> {
   // Parse the command line first so invalid flags fail before any host work.
-  const {smoke, stdout, iterations, issue} = parseCliOptions(
+  const {smoke, stdout, iterations, issue, prd} = parseCliOptions(
     process.argv.slice(2),
   );
 
@@ -601,7 +760,7 @@ async function main(): Promise<void> {
   }
 
   for (let issue = 1; issue <= iterations; issue += 1) {
-    const processed = await runPipeline({githubToken, baseBranch, logging});
+    const processed = await runPipeline({githubToken, baseBranch, logging, prd});
     if (!processed) {
       break;
     }
