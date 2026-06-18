@@ -51,7 +51,7 @@ dependencies = [
     "jaxmarl @ git+https://github.com/FLAIROx/JaxMARL.git@hanabi-seat-order",
     "compact-json",
     "litellm",
-    "flax",
+    "flax==0.8.5",
     "safetensors",
     "chex",
     "brax==0.10.3",
@@ -161,7 +161,7 @@ jaxlib = "==0.4.33"
 jaxmarl = {git = "https://github.com/FLAIROx/JaxMARL.git", branch = "hanabi-seat-order"}
 compact-json = "*"
 litellm = "*"
-flax = "*"
+flax = "==0.8.5"
 safetensors = "*"
 chex = "*"
 brax = "==0.10.3"

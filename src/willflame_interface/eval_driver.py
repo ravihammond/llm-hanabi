@@ -119,8 +119,6 @@ def run_eval(
         raise ValueError("bot_seat must be 0 or 1.")
     if policy_seat is not None and bot_seat is not None:
         raise ValueError("Provide only one of policy_seat or bot_seat.")
-    if policy_seat is None and bot_seat is None and num_games % 2:
-        raise ValueError("num_games must be even when evaluating both bot seats.")
     action_selection = _normalize_action_selection(action_selection)
 
     env = HanabiEnv(num_agents=2, shuffle_player_order=False)
@@ -220,13 +218,15 @@ def _resolve_policy_config(
     _ensure_proxy_eval_on_path()
     from run_pipeline_eval import make_model_cfg
 
+    resolved_checkpoint_dir = Path(checkpoint_dir).resolve()
+    resolved_seed_file = Path(seed_file).resolve() if seed_file is not None else None
     tmp = tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False)
     tmp.close()
     return Path(
         make_model_cfg(
-            Path(checkpoint_dir),
+            resolved_checkpoint_dir,
             tmp.name,
-            params_path=Path(seed_file) if seed_file is not None else None,
+            params_path=resolved_seed_file,
         )
     )
 
@@ -321,7 +321,7 @@ def _play_one_game(
             if actor == bot_seat:
                 try:
                     bot_action = client.request_action()
-                except WillFlameAdapterError as exc:
+                except (WillFlameAdapterError, TimeoutError) as exc:
                     raise WillFlameGameCrash(
                         _format_game_failure(
                             exc,
@@ -348,7 +348,19 @@ def _play_one_game(
                 "agent_1": jax_action if actor == 1 else env.num_moves - 1,
             }
             obs, state, _, dones, _ = env.step_env(None, state, actions)
-            client.notify_action(actor=actor, action=bot_action)
+            try:
+                client.notify_action(actor=actor, action=bot_action)
+            except (WillFlameAdapterError, TimeoutError) as exc:
+                raise WillFlameGameCrash(
+                    _format_game_failure(
+                        exc,
+                        game_index=game_index,
+                        turn=turns,
+                        actor=actor,
+                        jax_action=jax_action,
+                        bot_action=bot_action,
+                    )
+                ) from exc
             tracker.apply_bot_action(actor=actor, action=bot_action)
             legal_moves = env.get_legal_moves(state)
             done = bool(np.asarray(dones["__all__"]))
@@ -444,10 +456,7 @@ def _aggregate_results(
         )
         for seat in sorted(seat_requested_games)
     }
-    if len(per_seat) > 1:
-        mean, sem, bomb_out_rate = _combined_seat_summary(per_seat.values())
-    else:
-        mean, sem, bomb_out_rate = _score_summary(results)
+    mean, sem, bomb_out_rate = _score_summary(results)
     resolved_policy_seat = policy_seat
     resolved_bot_seat = bot_seat
     if resolved_policy_seat is not None and resolved_bot_seat is None:

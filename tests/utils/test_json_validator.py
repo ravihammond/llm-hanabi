@@ -4,7 +4,7 @@ from typing import Any, Tuple
 from pprint import pprint
 
 import pytest
-from utils.json_validator import JsonValidator
+from llm_hanabi.utils.json_validator import JsonValidator
 
 # -----------------------------------------------------------------------------
 # Custom validator functions
@@ -621,4 +621,3 @@ def test_skip_validation_at_root_level():
     # No validation should be performed and error should not be raised.
     data_out = v.validate(json_str)
     assert data_out["data"] == ["invalid", "data"]
-

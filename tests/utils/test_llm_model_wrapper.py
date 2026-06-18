@@ -5,7 +5,7 @@ warnings.filterwarnings("ignore", message=".*distutils package is deprecated.*")
 import json
 import pytest
 from unittest.mock import MagicMock
-from utils.llm_model_wrapper import LLMModelWrapper
+from llm_hanabi.utils.llm_model_wrapper import LLMModelWrapper
 
 # Dummy valid JSON response matching the dummy schema.
 VALID_JSON_RESPONSE = '{"action": "test action", "reason": "test reason"}'
@@ -286,4 +286,3 @@ def test_step_empty_prompt_returns_valid_json(monkeypatch):
     result = wrapper.step("")
     expected_result = json.loads(VALID_JSON_RESPONSE)
     assert result == expected_result
-

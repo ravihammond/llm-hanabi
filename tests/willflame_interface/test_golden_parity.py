@@ -6,8 +6,6 @@ import time
 from pathlib import Path
 
 import pytest
-import jax.numpy as jnp
-from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
 from willflame_interface.bridge import (
     ACTION_END,
@@ -116,6 +114,9 @@ def _replay_adapter_for_seat(
     native_score: int,
     bot_seat: int,
 ) -> None:
+    import jax.numpy as jnp
+    from jaxmarl.environments.hanabi.hanabi import HanabiEnv
+
     env = HanabiEnv(num_agents=2, shuffle_player_order=False)
     _, state = env.reset_from_deck_of_pairs(jnp.asarray(bot_deck_to_pairs(deck)))
     tracker = HandOrderTracker(deck_size=len(deck))
