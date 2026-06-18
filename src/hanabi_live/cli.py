@@ -20,6 +20,7 @@ from hanabi_live.config import (
 )
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
 from hanabi_live.doctor import run_doctor
+from hanabi_live.ngrok import NgrokTunnel
 from hanabi_live.single_game import run_single_game_acceptance_slice
 from hanabi_live.stack import DockerComposeStack
 
@@ -83,16 +84,19 @@ def _run_play(args: argparse.Namespace) -> int:
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
     if not args.no_start_stack:
-        created_game = _start_stack_and_create_single_game(args, payload)
+        created_game, tunnel = _start_stack_create_game_and_maybe_tunnel(args, payload)
         print(f"created single_game: {created_game.game_id}")
-        for roster_player_id, join_link in sorted(created_game.join_links.items()):
-            print(f"join {roster_player_id}: {join_link}")
-        replay_path = run_single_game_acceptance_slice(
-            created_game=created_game,
-            payload=payload,
-            replay_dir=Path(args.replay_dir),
-        )
-        print(f"replay written: {replay_path}")
+        try:
+            _print_join_links(created_game, payload, tunnel=tunnel)
+            replay_path = run_single_game_acceptance_slice(
+                created_game=created_game,
+                payload=payload,
+                replay_dir=Path(args.replay_dir),
+            )
+            print(f"replay written: {replay_path}")
+        finally:
+            if tunnel is not None:
+                tunnel.shutdown()
     return 0
 
 
@@ -150,6 +154,54 @@ def _start_stack_and_create_single_game(
         admin_token=admin_token,
     )
     return client.create_single_game(payload)
+
+
+def _start_stack_create_game_and_maybe_tunnel(
+    args: argparse.Namespace, payload: dict
+) -> tuple[CreatedSingleGame, NgrokTunnel | None]:
+    created_game = _start_stack_and_create_single_game(args, payload)
+    tunnel = None
+    if _has_remote_human(payload):
+        tunnel = NgrokTunnel(local_base_url=f"http://127.0.0.1:{args.control_port}")
+        try:
+            tunnel.start()
+            tunnel.verify()
+        except Exception:
+            tunnel.shutdown()
+            raise
+    return created_game, tunnel
+
+
+def _has_remote_human(payload: dict) -> bool:
+    return any(
+        player.get("type") == "human" and player.get("location") == "remote"
+        for player in payload["roster_players"]
+    )
+
+
+def _print_join_links(
+    created_game: CreatedSingleGame, payload: dict, *, tunnel: NgrokTunnel | None
+) -> None:
+    remote_human_ids = {
+        player["roster_player_id"]
+        for player in payload["roster_players"]
+        if player.get("type") == "human" and player.get("location") == "remote"
+    }
+    for roster_player_id, join_link in sorted(created_game.join_links.items()):
+        if roster_player_id in remote_human_ids:
+            if tunnel is None or tunnel.public_base_url is None:
+                raise RuntimeError("remote human join links require a verified ngrok tunnel.")
+            remote_link = _rewrite_join_link(join_link, tunnel.public_base_url)
+            print(f"remote join {roster_player_id} ready: {remote_link}")
+        else:
+            print(f"join {roster_player_id}: {join_link}")
+
+
+def _rewrite_join_link(join_link: str, public_base_url: str) -> str:
+    local_parts = join_link.split("/join/", 1)
+    if len(local_parts) != 2:
+        raise RuntimeError("Roster-Player Join Link must contain /join/.")
+    return f"{public_base_url.rstrip('/')}/join/{local_parts[1]}"
 
 
 def _restore_env_var(name: str, prior_value: str | None) -> None:

@@ -226,6 +226,274 @@ roster:
     assert f"replay written: {tmp_path / 'replay.json'}" in output
 
 
+def test_play_rewrites_only_remote_human_links_through_verified_ngrok(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    compose_path = tmp_path / "compose.yml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 301
+roster:
+  - type: human
+    location: local
+  - type: human
+    location: remote
+  - type: bot
+    model_path: /models/random
+""".strip())
+    compose_path.write_text("services: {}\n")
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 301
+        assert num_players == 3
+        return SeededInitialLayout(
+            deck_order=[(0, 0)] * 3 + [(0, 1)] * 2,
+            seat_order=[2, 1, 0],
+            roster_player_to_seat_id={0: "seat_2", 1: "seat_1", 2: "seat_0"},
+        )
+
+    lifecycle: list[str] = []
+    created_payloads: list[dict] = []
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == compose_path
+            assert control_port == 8765
+
+        def start(self) -> None:
+            lifecycle.append("stack_started")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8765"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            created_payloads.append(payload)
+            return cli.CreatedSingleGame(
+                game_id="single_game_301",
+                mode="single_game",
+                game_seed=301,
+                layout_source="payload",
+                seat_order=[2, 1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8765/join/local-human",
+                    "roster_player_1": "http://127.0.0.1:8765/join/remote-human",
+                },
+            )
+
+    class FakeTunnel:
+        def __init__(self, *, local_base_url: str):
+            assert local_base_url == "http://127.0.0.1:8765"
+            self.public_base_url = "https://research.ngrok-free.app"
+
+        def start(self) -> None:
+            lifecycle.append("ngrok_started")
+
+        def verify(self) -> None:
+            lifecycle.append("ngrok_verified")
+
+        def shutdown(self) -> None:
+            lifecycle.append("ngrok_shutdown")
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(
+        cli,
+        "run_single_game_acceptance_slice",
+        lambda *, created_game, payload, replay_dir: tmp_path / "replay.json",
+    )
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--compose-file",
+            str(compose_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert created_payloads[0]["roster_players"][1]["location"] == "remote"
+    assert lifecycle == [
+        "stack_started",
+        "ngrok_started",
+        "ngrok_verified",
+        "ngrok_shutdown",
+    ]
+    output = capsys.readouterr().out
+    assert "join roster_player_0: http://127.0.0.1:8765/join/local-human" in output
+    assert (
+        "remote join roster_player_1 ready: "
+        "https://research.ngrok-free.app/join/remote-human"
+    ) in output
+    assert "/models/random" not in output
+    assert "token" not in output
+
+
+def test_play_fails_before_ready_remote_links_when_ngrok_verification_fails(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 302
+roster:
+  - type: human
+    location: remote
+  - type: bot
+    model_path: /models/random
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        return SeededInitialLayout(
+            deck_order=[(0, 0)] * 3 + [(0, 1)] * 2,
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    lifecycle: list[str] = []
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, *, compose_file, control_port):
+            return None
+
+        def start(self) -> None:
+            lifecycle.append("stack_started")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            return None
+
+        def create_single_game(self, payload: dict) -> object:
+            return cli.CreatedSingleGame(
+                game_id="single_game_302",
+                mode="single_game",
+                game_seed=302,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8765/join/remote-human"
+                },
+            )
+
+    class FailingTunnel:
+        public_base_url = "https://broken.ngrok-free.app"
+
+        def __init__(self, *, local_base_url: str):
+            return None
+
+        def start(self) -> None:
+            lifecycle.append("ngrok_started")
+
+        def verify(self) -> None:
+            lifecycle.append("ngrok_verify_failed")
+            raise RuntimeError("HTTP reachability check failed")
+
+        def shutdown(self) -> None:
+            lifecycle.append("ngrok_shutdown")
+
+    def fail_if_called(**_kwargs):
+        raise AssertionError("single game should not run when ngrok verification fails")
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "NgrokTunnel", FailingTunnel)
+    monkeypatch.setattr(cli, "run_single_game_acceptance_slice", fail_if_called)
+
+    exit_code = cli.main(["play", "--config", str(config_path)])
+
+    assert exit_code == 1
+    assert lifecycle == [
+        "stack_started",
+        "ngrok_started",
+        "ngrok_verify_failed",
+        "ngrok_shutdown",
+    ]
+    output = capsys.readouterr()
+    assert "remote join roster_player_0 ready" not in output.out
+    assert "HTTP reachability check failed" in output.err
+
+
+def test_play_does_not_start_ngrok_for_bot_only_single_game(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 303
+roster:
+  - type: bot
+    model_path: /models/a
+  - type: bot
+    model_path: /models/b
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        return SeededInitialLayout(
+            deck_order=[(0, 0)] * 3 + [(0, 1)] * 2,
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, *, compose_file, control_port):
+            return None
+
+        def start(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            return None
+
+        def create_single_game(self, payload: dict) -> object:
+            return cli.CreatedSingleGame(
+                game_id="single_game_303",
+                mode="single_game",
+                game_seed=303,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={},
+            )
+
+    class UnexpectedTunnel:
+        def __init__(self, *, local_base_url: str):
+            raise AssertionError("ngrok should not start without remote humans")
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "NgrokTunnel", UnexpectedTunnel)
+    monkeypatch.setattr(
+        cli,
+        "run_single_game_acceptance_slice",
+        lambda *, created_game, payload, replay_dir: tmp_path / "replay.json",
+    )
+
+    exit_code = cli.main(["play", "--config", str(config_path)])
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "created single_game: single_game_303" in output
+    assert "join roster_player" not in output
+
+
 def test_play_runs_random_bot_acceptance_slice_and_writes_replay(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:

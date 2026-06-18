@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib import error, request
 
-from fastapi import FastAPI, Header, HTTPException, status
+from fastapi import FastAPI, Header, HTTPException, WebSocket, status
 from fastapi.responses import JSONResponse
 
 from hanabi_live.layout import SeededInitialLayout, validate_seeded_initial_layout
@@ -75,6 +75,12 @@ def create_control_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.websocket("/ws/health")
+    async def websocket_health(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("ok")
+        await websocket.close()
 
     @app.post("/research/single-game", status_code=status.HTTP_201_CREATED)
     def create_single_game(
