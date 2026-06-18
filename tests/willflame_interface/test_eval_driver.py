@@ -110,6 +110,210 @@ def test_run_eval_uses_external_bot_url_without_spawning_adapter(monkeypatch, tm
     assert '"bot_seat": 0' in output_path.read_text()
 
 
+def test_run_eval_defaults_to_both_bot_seats_with_per_seat_aggregation(monkeypatch, tmp_path, capsys) -> None:
+    from willflame_interface import eval_driver
+
+    output_path = tmp_path / "results.json"
+    bot_seats = []
+    scores_by_bot_seat = {0: [10, 14], 1: [20, 24]}
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    def play_one_game(**kwargs):
+        policy_seat = kwargs["policy_seat"]
+        bot_seat = 1 - policy_seat
+        bot_seats.append(bot_seat)
+        return eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=policy_seat,
+            bot_seat=bot_seat,
+            score=scores_by_bot_seat[bot_seat].pop(0),
+            bombed=bot_seat == 1,
+            turns=30 + kwargs["game_index"],
+        )
+
+    monkeypatch.setattr(eval_driver, "_play_one_game", play_one_game)
+
+    result = eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=4,
+        output_path=output_path,
+    )
+
+    assert bot_seats == [0, 0, 1, 1]
+    assert result.policy_seat is None
+    assert result.bot_seat is None
+    assert result.completed_games == 4
+    assert result.mean == 17.0
+    assert result.per_seat["bot_seat_0"].completed_games == 2
+    assert result.per_seat["bot_seat_0"].mean == 12.0
+    assert result.per_seat["bot_seat_0"].bomb_out_rate == 0.0
+    assert result.per_seat["bot_seat_1"].completed_games == 2
+    assert result.per_seat["bot_seat_1"].mean == 22.0
+    assert result.per_seat["bot_seat_1"].bomb_out_rate == 1.0
+
+    data = json.loads(output_path.read_text())
+    assert data["mean"] == 17.0
+    assert data["per_seat"]["bot_seat_0"]["mean"] == 12.0
+    assert data["per_seat"]["bot_seat_1"]["mean"] == 22.0
+
+    stdout = capsys.readouterr().out
+    assert "bot_seat 0: 2/2 mean=12.000" in stdout
+    assert "bot_seat 1: 2/2 mean=22.000" in stdout
+
+
+def test_run_eval_default_game_budget_covers_both_bot_seats(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    bot_seats = []
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    def play_one_game(**kwargs):
+        bot_seat = 1 - kwargs["policy_seat"]
+        bot_seats.append(bot_seat)
+        return eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=kwargs["policy_seat"],
+            bot_seat=bot_seat,
+            score=12,
+            bombed=False,
+            turns=20,
+        )
+
+    monkeypatch.setattr(eval_driver, "_play_one_game", play_one_game)
+
+    result = eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+    )
+
+    assert bot_seats == [0, 1]
+    assert result.requested_games == 2
+    assert result.per_seat["bot_seat_0"].requested_games == 1
+    assert result.per_seat["bot_seat_1"].requested_games == 1
+
+
+def test_run_eval_combined_mean_weights_completed_seats_evenly_after_crashes(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    scores_by_bot_seat = {0: [10, 14], 1: [24]}
+
+    def play_one_game(**kwargs):
+        policy_seat = kwargs["policy_seat"]
+        bot_seat = 1 - policy_seat
+        if kwargs["game_index"] == 2:
+            raise eval_driver.WillFlameGameCrash("bot adapter failed")
+        return eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=policy_seat,
+            bot_seat=bot_seat,
+            score=scores_by_bot_seat[bot_seat].pop(0),
+            bombed=False,
+            turns=20,
+        )
+
+    monkeypatch.setattr(eval_driver, "_play_one_game", play_one_game)
+
+    result = eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=4,
+    )
+
+    assert result.crash_count == 1
+    assert result.per_seat["bot_seat_0"].mean == 12.0
+    assert result.per_seat["bot_seat_1"].mean == 24.0
+    assert result.mean == 18.0
+
+
+def test_run_eval_writes_per_seat_crashes_and_scores_to_results(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    output_path = tmp_path / "results.json"
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    scores_by_bot_seat = {0: [10, 14], 1: [24]}
+
+    def play_one_game(**kwargs):
+        policy_seat = kwargs["policy_seat"]
+        bot_seat = 1 - policy_seat
+        if kwargs["game_index"] == 2:
+            raise eval_driver.WillFlameGameCrash("bot adapter failed")
+        return eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=policy_seat,
+            bot_seat=bot_seat,
+            score=scores_by_bot_seat[bot_seat].pop(0),
+            bombed=False,
+            turns=20,
+        )
+
+    monkeypatch.setattr(eval_driver, "_play_one_game", play_one_game)
+
+    eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=4,
+        output_path=output_path,
+    )
+
+    data = json.loads(output_path.read_text())
+    assert data["per_seat"]["bot_seat_0"]["crash_count"] == 0
+    assert data["per_seat"]["bot_seat_0"]["scores"] == [10, 14]
+    assert data["per_seat"]["bot_seat_1"]["crash_count"] == 1
+    assert data["per_seat"]["bot_seat_1"]["scores"] == [24]
+
+
+def test_run_eval_rejects_odd_game_budget_for_default_both_seat_eval(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    with pytest.raises(ValueError, match="num_games must be even"):
+        eval_driver.run_eval(
+            policy_config=tmp_path / "policy.yaml",
+            bot_url="ws://127.0.0.1:12345",
+            num_games=3,
+        )
+
+
+def test_run_eval_bot_seat_option_pins_single_bot_seat(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    policy_seats = []
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    def play_one_game(**kwargs):
+        policy_seats.append(kwargs["policy_seat"])
+        return eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=kwargs["policy_seat"],
+            bot_seat=1 - kwargs["policy_seat"],
+            score=16,
+            bombed=False,
+            turns=25,
+        )
+
+    monkeypatch.setattr(eval_driver, "_play_one_game", play_one_game)
+
+    result = eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=3,
+        bot_seat=0,
+    )
+
+    assert policy_seats == [1, 1, 1]
+    assert result.policy_seat == 1
+    assert result.bot_seat == 0
+    assert list(result.per_seat) == ["bot_seat_0"]
+
+
 def test_run_eval_accepts_sampled_action_selection_alias(monkeypatch, tmp_path) -> None:
     from willflame_interface import eval_driver
 
@@ -136,6 +340,7 @@ def test_run_eval_accepts_sampled_action_selection_alias(monkeypatch, tmp_path) 
         policy_config=tmp_path / "policy.yaml",
         bot_url="ws://127.0.0.1:12345",
         num_games=1,
+        policy_seat=0,
         action_selection="sampled",
     )
 
@@ -402,6 +607,7 @@ def test_run_eval_writes_model_and_seed_identity_to_results(monkeypatch, tmp_pat
         seed_file=seed_file,
         bot_url="ws://127.0.0.1:12345",
         num_games=1,
+        policy_seat=0,
         output_path=output_path,
     )
 
@@ -433,6 +639,7 @@ def test_main_prints_summary_when_all_games_are_excluded(monkeypatch, capsys) ->
             standard_error=None,
             bomb_out_rate=None,
             crash_count=1,
+            per_seat={},
             games=[],
         ),
     )
