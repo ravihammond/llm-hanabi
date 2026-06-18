@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,6 +59,8 @@ class SeatAggregate:
     mean: float | None
     standard_error: float | None
     bomb_out_rate: float | None
+    crash_count: int
+    scores: list[int]
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,8 @@ class EvalResult:
 
     requested_games: int
     completed_games: int
+    # These are concrete only for single-seat debug runs. Both-seat evals carry
+    # the concrete seat identities in per_seat and per-game results instead.
     policy_seat: int | None
     bot_seat: int | None
     level: int
@@ -93,7 +98,7 @@ def run_eval(
     checkpoint_dir: str | Path | None = None,
     seed_file: str | Path | None = None,
     bot_url: str | None = None,
-    num_games: int = 1,
+    num_games: int = 2,
     policy_seat: int | None = None,
     bot_seat: int | None = None,
     level: int = 1,
@@ -113,6 +118,8 @@ def run_eval(
         raise ValueError("bot_seat must be 0 or 1.")
     if policy_seat is not None and bot_seat is not None:
         raise ValueError("Provide only one of policy_seat or bot_seat.")
+    if policy_seat is None and bot_seat is None and num_games % 2:
+        raise ValueError("num_games must be even when evaluating both bot seats.")
     action_selection = _normalize_action_selection(action_selection)
 
     env = HanabiEnv(num_agents=2, shuffle_player_order=False)
@@ -151,6 +158,7 @@ def run_eval(
             bot_seat=bot_seat,
         )
         seat_requested_games = _bot_seat_requested_games(policy_seat_schedule)
+        seat_crash_counts = {seat: 0 for seat in seat_requested_games}
         for game_index, game_policy_seat in enumerate(policy_seat_schedule):
             rng, game_rng = jax.random.split(rng)
             try:
@@ -167,6 +175,7 @@ def run_eval(
                 )
             except WillFlameGameCrash:
                 crashes += 1
+                seat_crash_counts[1 - game_policy_seat] += 1
                 if strict:
                     raise
                 continue
@@ -179,6 +188,7 @@ def run_eval(
             policy_seat=policy_seat,
             bot_seat=bot_seat,
             seat_requested_games=seat_requested_games,
+            seat_crash_counts=seat_crash_counts,
             level=level,
             action_selection=action_selection,
             run_seed=run_seed,
@@ -405,6 +415,7 @@ def _aggregate_results(
     policy_seat: int | None,
     bot_seat: int | None = None,
     seat_requested_games: dict[int, int] | None = None,
+    seat_crash_counts: dict[int, int] | None = None,
     level: int,
     action_selection: str,
     run_seed: int,
@@ -414,7 +425,6 @@ def _aggregate_results(
     adapter_pid: int | None = None,
     crash_count: int,
 ) -> EvalResult:
-    mean, sem, bomb_out_rate = _score_summary(results)
     if seat_requested_games is None:
         if bot_seat is not None:
             seats = [bot_seat]
@@ -423,14 +433,21 @@ def _aggregate_results(
         else:
             seats = sorted({game.bot_seat for game in results})
         seat_requested_games = {seat: sum(game.bot_seat == seat for game in results) for seat in seats}
+    if seat_crash_counts is None:
+        seat_crash_counts = {seat: 0 for seat in seat_requested_games}
     per_seat = {
-        f"bot_seat_{seat}": _aggregate_seat_results(
+        _bot_seat_key(seat): _aggregate_seat_results(
             seat=seat,
             requested_games=seat_requested_games[seat],
+            crash_count=seat_crash_counts.get(seat, 0),
             results=[game for game in results if game.bot_seat == seat],
         )
         for seat in sorted(seat_requested_games)
     }
+    if len(per_seat) > 1:
+        mean, sem, bomb_out_rate = _combined_seat_summary(per_seat.values())
+    else:
+        mean, sem, bomb_out_rate = _score_summary(results)
     resolved_policy_seat = policy_seat
     resolved_bot_seat = bot_seat
     if resolved_policy_seat is not None and resolved_bot_seat is None:
@@ -458,7 +475,13 @@ def _aggregate_results(
     )
 
 
-def _aggregate_seat_results(*, seat: int, requested_games: int, results: list[GameResult]) -> SeatAggregate:
+def _aggregate_seat_results(
+    *,
+    seat: int,
+    requested_games: int,
+    crash_count: int,
+    results: list[GameResult],
+) -> SeatAggregate:
     mean, sem, bomb_out_rate = _score_summary(results)
     return SeatAggregate(
         requested_games=requested_games,
@@ -468,6 +491,8 @@ def _aggregate_seat_results(*, seat: int, requested_games: int, results: list[Ga
         mean=mean,
         standard_error=sem,
         bomb_out_rate=bomb_out_rate,
+        crash_count=crash_count,
+        scores=[game.score for game in results],
     )
 
 
@@ -476,6 +501,16 @@ def _score_summary(results: list[GameResult]) -> tuple[float | None, float | Non
     mean = float(np.mean(scores)) if len(scores) else None
     sem = float(np.std(scores, ddof=1) / np.sqrt(len(scores))) if len(scores) > 1 else 0.0 if len(scores) else None
     bomb_out_rate = float(np.mean([game.bombed for game in results])) if results else None
+    return mean, sem, bomb_out_rate
+
+
+def _combined_seat_summary(seats: Iterable[SeatAggregate]) -> tuple[float | None, float | None, float | None]:
+    completed_seats = [seat for seat in seats if seat.mean is not None]
+    if not completed_seats:
+        return None, None, None
+    mean = float(np.mean([seat.mean for seat in completed_seats]))
+    sem = float(np.sqrt(sum((seat.standard_error or 0.0) ** 2 for seat in completed_seats)) / len(completed_seats))
+    bomb_out_rate = float(np.mean([seat.bomb_out_rate for seat in completed_seats]))
     return mean, sem, bomb_out_rate
 
 
@@ -610,11 +645,17 @@ def _format_seat_breakdown(per_seat: dict[str, SeatAggregate]) -> str:
     )
 
 
+def _bot_seat_key(seat: int) -> str:
+    return f"bot_seat_{seat}"
+
+
 def _policy_seat_schedule(*, num_games: int, policy_seat: int | None, bot_seat: int | None) -> list[int]:
     if policy_seat is not None:
         return [policy_seat] * num_games
     if bot_seat is not None:
         return [1 - bot_seat] * num_games
+    # In both-seat mode the caller has already supplied an even game budget, so
+    # each bot seat gets the same number of games in a stable, reproducible order.
     bot_seat_zero_games = (num_games + 1) // 2
     bot_seat_one_games = num_games // 2
     return [1] * bot_seat_zero_games + [0] * bot_seat_one_games
@@ -654,7 +695,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     source.add_argument("--checkpoint-dir", type=Path)
     parser.add_argument("--seed-file", type=Path)
     parser.add_argument("--bot-url")
-    parser.add_argument("--num-games", type=int, default=1)
+    parser.add_argument("--num-games", type=int, default=2)
     seat = parser.add_mutually_exclusive_group()
     seat.add_argument("--policy-seat", type=int, choices=[0, 1])
     seat.add_argument("--bot-seat", type=int, choices=[0, 1])
