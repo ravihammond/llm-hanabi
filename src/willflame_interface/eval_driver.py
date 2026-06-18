@@ -29,7 +29,7 @@ from willflame_interface.bridge import (
     jax_action_to_bot,
     pairs_to_bot_deck,
 )
-from willflame_interface.client import WillFlameClient
+from willflame_interface.client import WillFlameAdapterError, WillFlameClient
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "src" / "willflame_interface" / "server.js"
@@ -339,7 +339,7 @@ def _play_one_game(
                 obs, state, _, dones, _ = env.step_env(None, state, actions)
                 client.notify_action(actor=actor, action=bot_action)
                 tracker.apply_bot_action(actor=actor, action=bot_action)
-            except Exception as exc:
+            except WillFlameAdapterError as exc:
                 raise WillFlameGameCrash(
                     _format_game_failure(
                         exc,
