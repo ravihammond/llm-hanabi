@@ -68,3 +68,25 @@ def test_config_rejects_unsupported_modes_and_player_shapes() -> None:
                 "roster": [_roster()[0], {"type": "bot"}],
             }
         )
+
+
+def test_config_rejects_float_seed_and_game_index() -> None:
+    with pytest.raises(ConfigError, match="game.seed must be a non-negative integer"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 1.9},
+                "roster": _roster(),
+            }
+        )
+
+    with pytest.raises(
+        ConfigError, match="game.game_index must be a non-negative integer"
+    ):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 1, "game_index": 2.2},
+                "roster": _roster(),
+            }
+        )

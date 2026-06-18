@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Sequence
 from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
 from hanabi_live.config import (
     ConfigError,
+    apply_dot_path_override,
     attach_layout,
     load_config,
     parse_override_value,
@@ -49,13 +51,18 @@ def _run_play(args: argparse.Namespace) -> int:
     dot_path_overrides = [
         _parse_set_override(raw_override) for raw_override in args.set_overrides
     ]
+    seed_was_generated = not _has_explicit_seed_after_overrides(
+        config,
+        named_overrides=named_overrides,
+        dot_path_overrides=dot_path_overrides,
+    )
     resolved = resolve_play_config(
         config,
         named_overrides=named_overrides,
         dot_path_overrides=dot_path_overrides,
     )
     game = resolved["game"]
-    if "seed" not in (config.get("game") or {}):
+    if seed_was_generated:
         print(f"generated seed: {game['seed']}")
     print(f"resolved Game Seed: {game['game_seed']}")
 
@@ -106,6 +113,23 @@ def _parse_set_override(raw_override: str) -> tuple[str, object]:
         raise ConfigError("--set overrides must use dot.path=value syntax.")
     path, raw_value = raw_override.split("=", 1)
     return path, parse_override_value(raw_value)
+
+
+def _has_explicit_seed_after_overrides(
+    config: dict,
+    *,
+    named_overrides: dict[str, object],
+    dot_path_overrides: list[tuple[str, object]],
+) -> bool:
+    config_after_overrides = copy.deepcopy(config)
+    for path, value in named_overrides.items():
+        if value is not None:
+            apply_dot_path_override(config_after_overrides, path, value)
+    for path, value in dot_path_overrides:
+        apply_dot_path_override(config_after_overrides, path, value)
+
+    raw_game = config_after_overrides.get("game")
+    return isinstance(raw_game, dict) and raw_game.get("seed") is not None
 
 
 if __name__ == "__main__":

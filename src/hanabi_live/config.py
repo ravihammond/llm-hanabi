@@ -170,10 +170,12 @@ def _resolve_roster_players(raw_roster: Any) -> list[dict[str, Any]]:
 def _coerce_non_negative_int(value: Any, field_name: str) -> int:
     if isinstance(value, bool):
         raise ConfigError(f"{field_name} must be a non-negative integer.")
-    try:
+    if isinstance(value, int):
+        integer = value
+    elif isinstance(value, str) and value.strip().isdecimal():
         integer = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ConfigError(f"{field_name} must be a non-negative integer.") from exc
+    else:
+        raise ConfigError(f"{field_name} must be a non-negative integer.")
     if integer < 0:
         raise ConfigError(f"{field_name} must be a non-negative integer.")
     return integer

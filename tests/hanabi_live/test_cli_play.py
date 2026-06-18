@@ -84,3 +84,44 @@ roster:
         "0": "seat_1",
         "1": "seat_0",
     }
+
+
+def test_play_does_not_report_cli_seed_override_as_generated(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    config_path.write_text("""
+mode: single_game
+game: {}
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: /models/original
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 200
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=[],
+            seat_order=[],
+            roster_player_to_seat_id={},
+        )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--seed",
+            "200",
+        ]
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "generated seed" not in output
+    assert "resolved Game Seed: 200" in output
