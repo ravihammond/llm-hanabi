@@ -72,6 +72,68 @@ def test_control_api_creates_layout_injected_single_game(monkeypatch) -> None:
     }
 
 
+def test_control_api_opens_saved_replay_from_stored_layout() -> None:
+    client = TestClient(create_control_app(admin_token="secret"))
+    replay = {
+        "game_id": "single_game_102",
+        "seed": 100,
+        "game_index": 2,
+        "game_seed": 102,
+        "seeded_initial_layout": _single_game_payload()["seeded_initial_layout"],
+        "players_by_seat": [
+            {
+                "seat_id": "seat_0",
+                "roster_player_id": "roster_player_1",
+                "type": "bot",
+            },
+            {
+                "seat_id": "seat_1",
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+            },
+        ],
+        "actions": [],
+        "final_score": 0,
+    }
+
+    response = client.post(
+        "/research/replay/open",
+        json=replay,
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body == {
+        "game_id": "single_game_102",
+        "replay_url": "http://127.0.0.1:8765/replay/single_game_102",
+        "layout_source": "saved_replay",
+        "seat_order": [1, 0],
+    }
+
+
+def test_control_api_rejects_incomplete_saved_replay() -> None:
+    client = TestClient(create_control_app(admin_token="secret"))
+    replay = {
+        "game_id": "single_game_102",
+        "seeded_initial_layout": _single_game_payload()["seeded_initial_layout"],
+        "players_by_seat": [
+            {"seat_id": "seat_0", "roster_player_id": "roster_player_1"},
+            {"seat_id": "seat_1", "roster_player_id": "roster_player_0"},
+        ],
+        "final_score": 0,
+    }
+
+    response = client.post(
+        "/research/replay/open",
+        json=replay,
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert response.status_code == 422
+    assert "Saved Replay must include an actions list" in response.json()["detail"]
+
+
 def test_control_api_requires_admin_token_and_rejects_invalid_layouts() -> None:
     client = TestClient(create_control_app(admin_token="secret"))
     payload = _single_game_payload()

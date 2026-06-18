@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from hanabi_live import cli
+from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
+
+
+def _valid_deck() -> list[dict[str, int]]:
+    deck = []
+    for color in range(NUM_COLORS):
+        for rank, count in enumerate(CARD_COUNTS_BY_RANK):
+            deck.extend({"color": color, "rank": rank} for _ in range(count))
+    return deck
+
+
+def _saved_replay() -> dict:
+    return {
+        "game_id": "single_game_407",
+        "seed": 400,
+        "game_index": 7,
+        "game_seed": 407,
+        "seeded_initial_layout": {
+            "deck_order": _valid_deck(),
+            "seat_order": [1, 0],
+            "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+        },
+        "players_by_seat": [
+            {"seat_id": "seat_0", "roster_player_id": "roster_player_1", "type": "bot"},
+            {
+                "seat_id": "seat_1",
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+            },
+        ],
+        "actions": [
+            {
+                "turn_index": 0,
+                "roster_player_id": "roster_player_1",
+                "seat_id": "seat_0",
+                "legal_actions": ["discard_slot_0"],
+                "action": "discard_slot_0",
+            }
+        ],
+        "final_score": 1,
+        "terminal_reason": "completed",
+    }
+
+
+def test_replay_open_imports_saved_replay_and_prints_local_url(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    replay_path = tmp_path / "replay.json"
+    replay_path.write_text(json.dumps(_saved_replay()), encoding="utf-8")
+    started: list[object] = []
+    imported_replays: list[dict] = []
+    opened_urls: list[str] = []
+
+    def fail_if_recomputed(*_args, **_kwargs):
+        raise AssertionError("replay open must not recompute layout from Game Seed")
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
+            assert control_port == 8765
+
+        def start(self) -> None:
+            started.append(self)
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8765"
+            assert admin_token
+
+        def open_replay(self, replay: dict) -> object:
+            imported_replays.append(replay)
+            return cli.OpenedReplay(
+                game_id="single_game_407",
+                replay_url="http://127.0.0.1:8765/replay/single_game_407",
+                layout_source="saved_replay",
+                seat_order=[1, 0],
+            )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fail_if_recomputed)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
+
+    exit_code = cli.main(["replay", "open", str(replay_path)])
+
+    assert exit_code == 0
+    assert len(started) == 1
+    assert imported_replays == [_saved_replay()]
+    assert opened_urls == ["http://127.0.0.1:8765/replay/single_game_407"]
+    assert (
+        "replay url: http://127.0.0.1:8765/replay/single_game_407"
+        in capsys.readouterr().out
+    )
+
+
+def test_replay_open_reports_missing_file(capsys) -> None:
+    exit_code = cli.main(["replay", "open", "/missing/replay.json"])
+
+    assert exit_code == 2
+    assert (
+        "Saved Replay file not found: /missing/replay.json" in capsys.readouterr().err
+    )
+
+
+def test_replay_open_reports_malformed_replay_before_stack_start(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    replay_path = tmp_path / "replay.json"
+    original_text = '{"game_id": "broken",'
+    replay_path.write_text(original_text, encoding="utf-8")
+
+    class FailingStack:
+        def __init__(self, **_kwargs):
+            raise AssertionError("malformed replay should not start the stack")
+
+    monkeypatch.setattr(cli, "DockerComposeStack", FailingStack)
+
+    exit_code = cli.main(["replay", "open", str(replay_path)])
+
+    assert exit_code == 2
+    assert replay_path.read_text(encoding="utf-8") == original_text
+    assert "Saved Replay is malformed JSON" in capsys.readouterr().err
+
+
+def test_replay_open_reports_missing_seeded_initial_layout_before_stack_start(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    replay_path = tmp_path / "replay.json"
+    original_text = json.dumps(
+        {
+            "game_id": "broken",
+            "seed": 400,
+            "game_index": 7,
+            "game_seed": 407,
+            "players_by_seat": [
+                {"seat_id": "seat_0", "roster_player_id": "roster_player_0"},
+                {"seat_id": "seat_1", "roster_player_id": "roster_player_1"},
+            ],
+            "actions": [],
+            "final_score": 0,
+        }
+    )
+    replay_path.write_text(original_text, encoding="utf-8")
+
+    class FailingStack:
+        def __init__(self, **_kwargs):
+            raise AssertionError("invalid replay should not start the stack")
+
+    monkeypatch.setattr(cli, "DockerComposeStack", FailingStack)
+
+    exit_code = cli.main(["replay", "open", str(replay_path)])
+
+    assert exit_code == 2
+    assert replay_path.read_text(encoding="utf-8") == original_text
+    assert "Saved Replay must include seeded_initial_layout" in capsys.readouterr().err

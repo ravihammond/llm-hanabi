@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Sequence
 
@@ -18,8 +19,13 @@ from hanabi_live.config import (
     parse_override_value,
     resolve_play_config,
 )
-from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
+from hanabi_live.control_api import (
+    CreatedSingleGame,
+    OpenedReplay,
+    ResearchControlClient,
+)
 from hanabi_live.doctor import run_doctor
+from hanabi_live.replay import ReplayOpenError, load_saved_replay
 from hanabi_live.single_game import run_single_game_acceptance_slice
 from hanabi_live.stack import DockerComposeStack
 
@@ -34,7 +40,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_play(args)
         if args.command == "doctor":
             return _run_doctor()
+        if args.command == "replay" and args.replay_command == "open":
+            return _run_replay_open(args)
     except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except ReplayOpenError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:
@@ -103,6 +114,15 @@ def _run_doctor() -> int:
     return 0 if result.ok else 1
 
 
+def _run_replay_open(args: argparse.Namespace) -> int:
+    replay = load_saved_replay(Path(args.path))
+    opened = _start_stack_and_open_replay(args, replay)
+    print(f"replay url: {opened.replay_url}")
+    if not args.no_browser:
+        webbrowser.open(opened.replay_url)
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hanabi-live")
     subparsers = parser.add_subparsers(dest="command")
@@ -124,6 +144,14 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--control-port", type=int, default=8765)
     play.add_argument("--no-start-stack", action="store_true")
 
+    replay = subparsers.add_parser("replay")
+    replay_subparsers = replay.add_subparsers(dest="replay_command")
+    replay_open = replay_subparsers.add_parser("open")
+    replay_open.add_argument("path")
+    replay_open.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
+    replay_open.add_argument("--control-port", type=int, default=8765)
+    replay_open.add_argument("--no-browser", action="store_true")
+
     subparsers.add_parser("doctor")
     return parser
 
@@ -131,7 +159,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _start_stack_and_create_single_game(
     args: argparse.Namespace, payload: dict
 ) -> CreatedSingleGame:
-    admin_token = secrets.token_urlsafe(32)
+    admin_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN") or secrets.token_urlsafe(32)
     stack = DockerComposeStack(
         compose_file=Path(args.compose_file),
         control_port=args.control_port,
@@ -150,6 +178,30 @@ def _start_stack_and_create_single_game(
         admin_token=admin_token,
     )
     return client.create_single_game(payload)
+
+
+def _start_stack_and_open_replay(
+    args: argparse.Namespace, replay: dict
+) -> OpenedReplay:
+    admin_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN") or secrets.token_urlsafe(32)
+    stack = DockerComposeStack(
+        compose_file=Path(args.compose_file),
+        control_port=args.control_port,
+    )
+    prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
+    prior_port = os.environ.get("HANABI_LIVE_CONTROL_PORT")
+    os.environ["HANABI_LIVE_ADMIN_TOKEN"] = admin_token
+    os.environ["HANABI_LIVE_CONTROL_PORT"] = str(args.control_port)
+    try:
+        stack.start()
+    finally:
+        _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
+        _restore_env_var("HANABI_LIVE_CONTROL_PORT", prior_port)
+    client = ResearchControlClient(
+        base_url=stack.control_base_url,
+        admin_token=admin_token,
+    )
+    return client.open_replay(replay)
 
 
 def _restore_env_var(name: str, prior_value: str | None) -> None:

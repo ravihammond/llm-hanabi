@@ -12,6 +12,7 @@ from fastapi import FastAPI, Header, HTTPException, status
 from fastapi.responses import JSONResponse
 
 from hanabi_live.layout import SeededInitialLayout, validate_seeded_initial_layout
+from hanabi_live.replay import validate_saved_replay
 
 
 class ControlApiError(RuntimeError):
@@ -28,6 +29,16 @@ class CreatedSingleGame:
     layout_source: str
     seat_order: list[int]
     join_links: dict[str, str]
+
+
+@dataclass(frozen=True)
+class OpenedReplay:
+    """A local Saved Replay inspection session."""
+
+    game_id: str
+    replay_url: str
+    layout_source: str
+    seat_order: list[int]
 
 
 class ResearchControlClient:
@@ -62,6 +73,31 @@ class ResearchControlClient:
             raise ControlApiError(f"Control API is unavailable: {exc.reason}") from exc
         return CreatedSingleGame(**response_body)
 
+    def open_replay(self, replay: dict[str, Any]) -> OpenedReplay:
+        """Import a Saved Replay for local inspection."""
+
+        body = json.dumps(replay).encode("utf-8")
+        http_request = request.Request(
+            f"{self._base_url}/research/replay/open",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {self._admin_token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with request.urlopen(http_request, timeout=10) as response:
+                response_body = json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:
+            detail = exc.read().decode("utf-8")
+            raise ControlApiError(
+                f"Control API rejected replay open: {detail}"
+            ) from exc
+        except error.URLError as exc:
+            raise ControlApiError(f"Control API is unavailable: {exc.reason}") from exc
+        return OpenedReplay(**response_body)
+
 
 def create_control_app(
     *, admin_token: str, public_base_url: str = "http://127.0.0.1:8765"
@@ -88,6 +124,21 @@ def create_control_app(
         return JSONResponse(
             status_code=status.HTTP_201_CREATED,
             content=created.__dict__,
+        )
+
+    @app.post("/research/replay/open", status_code=status.HTTP_201_CREATED)
+    def open_replay(
+        replay: dict[str, Any], authorization: str | None = Header(default=None)
+    ) -> JSONResponse:
+        _require_admin_token(authorization, admin_token)
+        try:
+            opened = _open_replay(replay, public_base_url=public_base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        sessions[opened.game_id] = replay
+        return JSONResponse(
+            status_code=status.HTTP_201_CREATED,
+            content=opened.__dict__,
         )
 
     return app
@@ -125,6 +176,24 @@ def _create_single_game(
         layout_source="payload",
         seat_order=validated_layout.seat_order,
         join_links=_human_join_links(roster_players, public_base_url=public_base_url),
+    )
+
+
+def _open_replay(replay: dict[str, Any], *, public_base_url: str) -> OpenedReplay:
+    validate_saved_replay(replay)
+    layout = _layout_from_payload(replay.get("seeded_initial_layout"))
+    players_by_seat = replay.get("players_by_seat")
+    if not isinstance(players_by_seat, list) or len(players_by_seat) < 2:
+        raise ValueError("Saved Replay must include players_by_seat.")
+    validated_layout = validate_seeded_initial_layout(
+        layout, num_players=len(players_by_seat)
+    )
+    game_id = str(replay.get("game_id") or f"replay_{len(validated_layout.deck_order)}")
+    return OpenedReplay(
+        game_id=game_id,
+        replay_url=f"{public_base_url}/replay/{game_id}",
+        layout_source="saved_replay",
+        seat_order=validated_layout.seat_order,
     )
 
 

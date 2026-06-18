@@ -46,7 +46,11 @@ class DockerComposeStack:
                 f"Docker Compose file not found: {self.compose_file}"
             )
         port_checker = self.port_checker or _port_is_available
+        health_checker = self.health_checker or _http_health_check
+        health_url = f"{self.control_base_url}/health"
         if not port_checker(self.control_host, self.control_port):
+            if health_checker(health_url):
+                return
             raise DockerStackError(
                 f"Port {self.control_host}:{self.control_port} is unavailable."
             )
@@ -57,8 +61,6 @@ class DockerComposeStack:
             stderr = _completed_text(completed.stderr)
             raise DockerStackError(f"Docker Compose startup failed: {stderr}")
 
-        health_checker = self.health_checker or _http_health_check
-        health_url = f"{self.control_base_url}/health"
         if not health_checker(health_url):
             raise DockerHealthError(f"Health check failed for {health_url}.")
 
