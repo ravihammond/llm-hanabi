@@ -70,6 +70,18 @@ def test_eval_driver_smoke_runs_real_loop_and_writes_results(tmp_path) -> None:
     with pytest.raises(ProcessLookupError):
         os.kill(result.adapter_pid, 0)
     assert output_path.exists()
+    data = json.loads(output_path.read_text())
+    assert data["policy_config"] == str(policy_config)
+    assert data["run_seed"] == 0
+    assert data["level"] == 1
+    assert data["requested_games"] == 3
+    assert data["completed_games"] == 3
+    assert isinstance(data["mean"], float)
+    assert isinstance(data["standard_error"], float)
+    assert isinstance(data["bomb_out_rate"], float)
+    assert data["crash_count"] == 0
+    assert data["per_seat"]["bot_seat_1"]["scores"] == [game.score for game in result.games]
+    assert [game["score"] for game in data["games"]] == [game.score for game in result.games]
 
 
 def test_run_eval_uses_external_bot_url_without_spawning_adapter(monkeypatch, tmp_path) -> None:
@@ -108,6 +120,61 @@ def test_run_eval_uses_external_bot_url_without_spawning_adapter(monkeypatch, tm
     assert result.standard_error == 0.0
     assert result.bomb_out_rate == 0.0
     assert '"bot_seat": 0' in output_path.read_text()
+
+
+def test_run_eval_writes_default_structured_results_artifact(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        eval_driver,
+        "_play_one_game",
+        lambda **kwargs: eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=0,
+            bot_seat=1,
+            score=21,
+            bombed=False,
+            turns=38,
+        ),
+    )
+
+    eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=1,
+        policy_seat=0,
+        level=4,
+        run_seed=17,
+    )
+
+    artifacts = list((tmp_path / "willflame-results").glob("*.json"))
+    assert len(artifacts) == 1
+
+    data = json.loads(artifacts[0].read_text())
+    assert data["policy_config"] == str(tmp_path / "policy.yaml")
+    assert data["run_seed"] == 17
+    assert data["level"] == 4
+    assert data["requested_games"] == 1
+    assert data["completed_games"] == 1
+    assert data["mean"] == 21.0
+    assert data["standard_error"] == 0.0
+    assert data["bomb_out_rate"] == 0.0
+    assert data["crash_count"] == 0
+    assert data["per_seat"]["bot_seat_1"]["mean"] == 21.0
+    assert data["per_seat"]["bot_seat_1"]["standard_error"] == 0.0
+    assert data["per_seat"]["bot_seat_1"]["scores"] == [21]
+    assert data["games"] == [
+        {
+            "game_index": 0,
+            "policy_seat": 0,
+            "bot_seat": 1,
+            "score": 21,
+            "bombed": False,
+            "turns": 38,
+        }
+    ]
 
 
 def test_run_eval_defaults_to_both_bot_seats_with_per_seat_aggregation(monkeypatch, tmp_path, capsys) -> None:
@@ -187,6 +254,7 @@ def test_run_eval_default_game_budget_covers_both_bot_seats(monkeypatch, tmp_pat
     result = eval_driver.run_eval(
         policy_config=tmp_path / "policy.yaml",
         bot_url="ws://127.0.0.1:12345",
+        output_path=tmp_path / "results.json",
     )
 
     assert bot_seats == [0, 1]
@@ -222,6 +290,7 @@ def test_run_eval_combined_mean_weights_completed_seats_evenly_after_crashes(mon
         policy_config=tmp_path / "policy.yaml",
         bot_url="ws://127.0.0.1:12345",
         num_games=4,
+        output_path=tmp_path / "results.json",
     )
 
     assert result.crash_count == 1
@@ -306,6 +375,7 @@ def test_run_eval_bot_seat_option_pins_single_bot_seat(monkeypatch, tmp_path) ->
         bot_url="ws://127.0.0.1:12345",
         num_games=3,
         bot_seat=0,
+        output_path=tmp_path / "results.json",
     )
 
     assert policy_seats == [1, 1, 1]
@@ -342,6 +412,7 @@ def test_run_eval_accepts_sampled_action_selection_alias(monkeypatch, tmp_path) 
         num_games=1,
         policy_seat=0,
         action_selection="sampled",
+        output_path=tmp_path / "results.json",
     )
 
     assert captured["selection"] == "sample"
@@ -432,6 +503,7 @@ def test_run_eval_terminates_spawned_adapter_after_success(monkeypatch, tmp_path
         policy_config=tmp_path / "policy.yaml",
         num_games=1,
         policy_seat=0,
+        output_path=tmp_path / "results.json",
     )
 
     assert result.adapter_pid == 12345
@@ -508,6 +580,7 @@ def test_run_eval_excludes_bot_crash_and_continues_by_default(monkeypatch, tmp_p
         bot_url="ws://127.0.0.1:12345",
         num_games=2,
         policy_seat=0,
+        output_path=tmp_path / "results.json",
     )
 
     assert calls == [0, 1]
