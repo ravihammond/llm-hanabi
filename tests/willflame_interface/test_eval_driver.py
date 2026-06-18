@@ -629,7 +629,7 @@ def test_run_eval_reports_action_context_for_bot_crash(monkeypatch, tmp_path) ->
             pass
 
         def request_action(self):
-            raise RuntimeError("adapter returned error")
+            raise eval_driver.WillFlameAdapterError("adapter returned error")
 
     monkeypatch.setattr(eval_driver, "HanabiEnv", lambda *args, **kwargs: FakeEnv())
     monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
@@ -650,6 +650,132 @@ def test_run_eval_reports_action_context_for_bot_crash(monkeypatch, tmp_path) ->
     assert "turn=0" in message
     assert "actor=1" in message
     assert "adapter returned error" in message
+
+
+def test_run_eval_does_not_exclude_local_bridge_error_as_bot_crash(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    class FakeState:
+        terminal = False
+        cur_player_idx = np.asarray([1, 0])
+        fireworks = [[0]]
+        out_of_lives = False
+
+    class FakeEnv:
+        agents = ["agent_0", "agent_1"]
+        num_moves = 21
+
+        def reset(self, rng):
+            return {"agent_0": [0], "agent_1": [0]}, FakeState()
+
+        def get_legal_moves(self, state):
+            return {"agent_0": [1] * self.num_moves, "agent_1": [1] * self.num_moves}
+
+    class FakePolicy:
+        def initialize_hidden_state(self):
+            return None
+
+        def act(self, obs, done, legal_moves, rng, hidden_state, eval_mode):
+            return [0, 0], hidden_state
+
+    class FakeClient:
+        def __init__(self, url):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def start_game(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(eval_driver, "HanabiEnv", lambda *args, **kwargs: FakeEnv())
+    monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy())
+    monkeypatch.setattr(eval_driver, "extract_deck_order", lambda state: [(0, 0)] * 50)
+    monkeypatch.setattr(
+        eval_driver,
+        "jax_action_to_bot",
+        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("bridge desynchronised")),
+    )
+
+    output_path = tmp_path / "results.json"
+    with pytest.raises(ValueError, match="bridge desynchronised"):
+        eval_driver.run_eval(
+            policy_config=tmp_path / "policy.yaml",
+            bot_url="ws://127.0.0.1:12345",
+            num_games=1,
+            policy_seat=0,
+            output_path=output_path,
+        )
+
+    assert not output_path.exists()
+
+
+def test_run_eval_does_not_exclude_adapter_notify_error_as_bot_crash(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    class FakeState:
+        terminal = False
+        cur_player_idx = np.asarray([1, 0])
+        fireworks = [[0]]
+        out_of_lives = False
+
+    class FakeEnv:
+        agents = ["agent_0", "agent_1"]
+        num_moves = 21
+
+        def reset(self, rng):
+            return {"agent_0": [0], "agent_1": [0]}, FakeState()
+
+        def get_legal_moves(self, state):
+            return {"agent_0": [1] * self.num_moves, "agent_1": [1] * self.num_moves}
+
+        def step_env(self, key, state, actions):
+            return {"agent_0": [0], "agent_1": [0]}, state, {}, {"__all__": False}, {}
+
+    class FakePolicy:
+        def initialize_hidden_state(self):
+            return None
+
+        def act(self, obs, done, legal_moves, rng, hidden_state, eval_mode):
+            return [0, 0], hidden_state
+
+    class FakeClient:
+        def __init__(self, url):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def start_game(self, **kwargs):
+            pass
+
+        def notify_action(self, *, actor, action):
+            raise eval_driver.WillFlameAdapterError("bridge rejected action notification")
+
+    monkeypatch.setattr(eval_driver, "HanabiEnv", lambda *args, **kwargs: FakeEnv())
+    monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy())
+    monkeypatch.setattr(eval_driver, "extract_deck_order", lambda state: [(0, 0)] * 50)
+    monkeypatch.setattr(eval_driver, "jax_action_to_bot", lambda *args, **kwargs: {"type": 2, "target": 1, "value": 0})
+
+    output_path = tmp_path / "results.json"
+    with pytest.raises(eval_driver.WillFlameAdapterError, match="bridge rejected action notification"):
+        eval_driver.run_eval(
+            policy_config=tmp_path / "policy.yaml",
+            bot_url="ws://127.0.0.1:12345",
+            num_games=1,
+            policy_seat=0,
+            output_path=output_path,
+        )
+
+    assert not output_path.exists()
 
 
 def test_run_eval_writes_model_and_seed_identity_to_results(monkeypatch, tmp_path) -> None:

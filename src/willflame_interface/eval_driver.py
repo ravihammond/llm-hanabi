@@ -29,7 +29,7 @@ from willflame_interface.bridge import (
     jax_action_to_bot,
     pairs_to_bot_deck,
 )
-from willflame_interface.client import WillFlameClient
+from willflame_interface.client import WillFlameAdapterError, WillFlameClient
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "src" / "willflame_interface" / "server.js"
@@ -318,38 +318,38 @@ def _play_one_game(
 
             bot_action: Any = None
             jax_action: int | None = None
-            try:
-                if actor == bot_seat:
+            if actor == bot_seat:
+                try:
                     bot_action = client.request_action()
-                    jax_action = bot_action_to_jax(bot_action, actor=actor, tracker=tracker)
-                else:
-                    jax_action = int(np.asarray(policy_actions[actor]))
-                    bot_action = jax_action_to_bot(jax_action, actor=actor, tracker=tracker)
+                except WillFlameAdapterError as exc:
+                    raise WillFlameGameCrash(
+                        _format_game_failure(
+                            exc,
+                            game_index=game_index,
+                            turn=turns,
+                            actor=actor,
+                            jax_action=jax_action,
+                            bot_action=bot_action,
+                        )
+                    ) from exc
+                jax_action = bot_action_to_jax(bot_action, actor=actor, tracker=tracker)
+            else:
+                jax_action = int(np.asarray(policy_actions[actor]))
+                bot_action = jax_action_to_bot(jax_action, actor=actor, tracker=tracker)
 
-                if verbose:
-                    print(f"game={game_index} turn={turns} actor={actor} action={jax_action} bot={bot_action}")
+            if verbose:
+                print(f"game={game_index} turn={turns} actor={actor} action={jax_action} bot={bot_action}")
 
-                if bot_action["type"] == ACTION_END:
-                    break
+            if bot_action["type"] == ACTION_END:
+                break
 
-                actions = {
-                    "agent_0": jax_action if actor == 0 else env.num_moves - 1,
-                    "agent_1": jax_action if actor == 1 else env.num_moves - 1,
-                }
-                obs, state, _, dones, _ = env.step_env(None, state, actions)
-                client.notify_action(actor=actor, action=bot_action)
-                tracker.apply_bot_action(actor=actor, action=bot_action)
-            except Exception as exc:
-                raise WillFlameGameCrash(
-                    _format_game_failure(
-                        exc,
-                        game_index=game_index,
-                        turn=turns,
-                        actor=actor,
-                        jax_action=jax_action,
-                        bot_action=bot_action,
-                    )
-                ) from exc
+            actions = {
+                "agent_0": jax_action if actor == 0 else env.num_moves - 1,
+                "agent_1": jax_action if actor == 1 else env.num_moves - 1,
+            }
+            obs, state, _, dones, _ = env.step_env(None, state, actions)
+            client.notify_action(actor=actor, action=bot_action)
+            tracker.apply_bot_action(actor=actor, action=bot_action)
             legal_moves = env.get_legal_moves(state)
             done = bool(np.asarray(dones["__all__"]))
             turns += 1

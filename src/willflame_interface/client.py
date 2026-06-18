@@ -8,6 +8,10 @@ from typing import Any
 from websockets.sync.client import ClientConnection, connect
 
 
+class WillFlameAdapterError(RuntimeError):
+    """An error response returned by the WillFlame adapter."""
+
+
 class WillFlameClient:
     """Small request/response client for the local WillFlame adapter."""
 
@@ -93,5 +97,5 @@ class WillFlameClient:
         raw = self._connection.recv(timeout=self.timeout)
         response = json.loads(raw)
         if response.get("type") == "error":
-            raise RuntimeError(response.get("error", "WillFlame adapter error"))
+            raise WillFlameAdapterError(response.get("error", "WillFlame adapter error"))
         return response
