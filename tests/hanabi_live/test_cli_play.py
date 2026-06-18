@@ -125,3 +125,84 @@ roster:
     output = capsys.readouterr().out
     assert "generated seed" not in output
     assert "resolved Game Seed: 200" in output
+
+
+def test_play_starts_stack_and_creates_single_game(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    compose_path = tmp_path / "compose.yml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 300
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: /models/random
+""".strip())
+    compose_path.write_text("services: {}\n")
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 300
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=[(0, 0)] * 3 + [(0, 1)] * 2,
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    started: list[object] = []
+    created_payloads: list[dict] = []
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == compose_path
+            assert control_port == 8765
+
+        def start(self) -> None:
+            started.append(self)
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8765"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            created_payloads.append(payload)
+            return cli.CreatedSingleGame(
+                game_id="single_game_300",
+                mode="single_game",
+                game_seed=300,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8765/join/roster_player_0"
+                },
+            )
+
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--compose-file",
+            str(compose_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert len(started) == 1
+    assert created_payloads[0]["game"]["game_seed"] == 300
+    assert created_payloads[0]["seeded_initial_layout"]["seat_order"] == [1, 0]
+    output = capsys.readouterr().out
+    assert "created single_game: single_game_300" in output
+    assert "join roster_player_0: http://127.0.0.1:8765/join/roster_player_0" in output
