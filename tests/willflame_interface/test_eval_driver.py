@@ -1,0 +1,442 @@
+import io
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+BOT_ENGINE = ROOT / "third_party" / "hanabi-bot" / "src" / "conventions" / "h-group.js"
+
+
+def _require_willflame_toolchain() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for WillFlame eval smoke tests.")
+    version = subprocess.run(
+        [node, "--version"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    major = int(version.removeprefix("v").split(".", maxsplit=1)[0])
+    if major < 22:
+        pytest.skip(f"WillFlame Bot requires Node >=22, found {version}.")
+    if not BOT_ENGINE.exists():
+        pytest.skip("third_party/hanabi-bot is not checked out.")
+
+
+@pytest.mark.willflame
+@pytest.mark.jax
+def test_eval_driver_smoke_runs_real_loop_and_writes_results(tmp_path) -> None:
+    _require_willflame_toolchain()
+    from willflame_interface import eval_driver
+
+    params_path = ROOT / "src" / "obl" / "obl_train" / "proxy_eval" / "bc_test_proxies" / "bc_proxy_1" / "proxy_1.safetensors"
+    policy_config = tmp_path / "bc_policy.yaml"
+    policy_config.write_text(
+        "\n".join(
+            [
+                "type: rl_bc",
+                f"params_path: {params_path}",
+                "network:",
+                "  preprocessing_features: [1024]",
+                "  lstm_features: [512]",
+                "  postprocessing_features: [256]",
+                "  dropout: 0.0",
+                "  act_fn: gelu",
+                "",
+            ]
+        )
+    )
+    output_path = tmp_path / "willflame-results.json"
+
+    result = eval_driver.run_eval(
+        policy_config=policy_config,
+        num_games=3,
+        policy_seat=0,
+        level=1,
+        run_seed=0,
+        output_path=output_path,
+    )
+
+    assert result.completed_games == 3
+    assert len(result.games) == 3
+    assert all(0 <= game.score <= 25 for game in result.games)
+    assert result.adapter_pid is not None
+    with pytest.raises(ProcessLookupError):
+        os.kill(result.adapter_pid, 0)
+    assert output_path.exists()
+
+
+def test_run_eval_uses_external_bot_url_without_spawning_adapter(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    output_path = tmp_path / "results.json"
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    def fail_spawn(*args, **kwargs):
+        raise AssertionError("spawn should not be called when bot_url is provided")
+
+    monkeypatch.setattr(eval_driver, "_spawn_adapter", fail_spawn)
+    monkeypatch.setattr(
+        eval_driver,
+        "_play_one_game",
+        lambda **kwargs: eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=1,
+            bot_seat=0,
+            score=17,
+            bombed=False,
+            turns=33,
+        ),
+    )
+
+    result = eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=1,
+        policy_seat=1,
+        output_path=output_path,
+    )
+
+    assert result.mean == 17.0
+    assert result.standard_error == 0.0
+    assert result.bomb_out_rate == 0.0
+    assert '"bot_seat": 0' in output_path.read_text()
+
+
+def test_run_eval_accepts_sampled_action_selection_alias(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    captured = {}
+    monkeypatch.setattr(
+        eval_driver,
+        "_build_policy",
+        lambda policy_config, *, env, action_selection: captured.setdefault("selection", action_selection) or object(),
+    )
+    monkeypatch.setattr(
+        eval_driver,
+        "_play_one_game",
+        lambda **kwargs: eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=0,
+            bot_seat=1,
+            score=3,
+            bombed=True,
+            turns=5,
+        ),
+    )
+
+    eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=1,
+        action_selection="sampled",
+    )
+
+    assert captured["selection"] == "sample"
+
+
+def test_run_eval_terminates_spawned_adapter_on_game_error(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.terminated = False
+            self.killed = False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def wait(self, timeout=None) -> int:
+            return 0
+
+        def kill(self) -> None:
+            self.killed = True
+
+    process = FakeProcess()
+    output_path = tmp_path / "results.json"
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+    monkeypatch.setattr(eval_driver, "_free_port", lambda: 43210)
+    monkeypatch.setattr(eval_driver, "_spawn_adapter", lambda *args, **kwargs: process)
+    monkeypatch.setattr(eval_driver, "_wait_for_server", lambda *args, **kwargs: None)
+
+    def raise_from_game(*args, **kwargs):
+        raise RuntimeError("game failed")
+
+    monkeypatch.setattr(eval_driver, "_play_one_game", raise_from_game)
+
+    with pytest.raises(RuntimeError, match="game failed"):
+        eval_driver.run_eval(
+            policy_config=tmp_path / "policy.yaml",
+            num_games=1,
+            policy_seat=0,
+            output_path=output_path,
+        )
+
+    assert process.terminated
+    assert not process.killed
+    assert not output_path.exists()
+
+
+def test_run_eval_terminates_spawned_adapter_after_success(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    class FakeProcess:
+        pid = 12345
+
+        def __init__(self) -> None:
+            self.terminated = False
+            self.killed = False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def wait(self, timeout=None) -> int:
+            return 0
+
+        def kill(self) -> None:
+            self.killed = True
+
+    process = FakeProcess()
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+    monkeypatch.setattr(eval_driver, "_free_port", lambda: 43210)
+    monkeypatch.setattr(eval_driver, "_spawn_adapter", lambda *args, **kwargs: process)
+    monkeypatch.setattr(eval_driver, "_wait_for_server", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        eval_driver,
+        "_play_one_game",
+        lambda **kwargs: eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=0,
+            bot_seat=1,
+            score=13,
+            bombed=False,
+            turns=30,
+        ),
+    )
+
+    result = eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        num_games=1,
+        policy_seat=0,
+    )
+
+    assert result.adapter_pid == 12345
+    assert process.terminated
+    assert not process.killed
+
+
+def test_run_eval_terminates_spawned_adapter_on_startup_error(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.terminated = False
+            self.killed = False
+            self.stdout = io.StringIO("adapter stdout\n")
+            self.stderr = io.StringIO("adapter stderr\n")
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def wait(self, timeout=None) -> int:
+            return 0
+
+        def kill(self) -> None:
+            self.killed = True
+
+    process = FakeProcess()
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+    monkeypatch.setattr(eval_driver, "_free_port", lambda: 43210)
+    monkeypatch.setattr(eval_driver, "_spawn_adapter", lambda *args, **kwargs: process)
+    monkeypatch.setattr(
+        eval_driver,
+        "_wait_for_server",
+        lambda *args, **kwargs: (_ for _ in ()).throw(TimeoutError("adapter did not start")),
+    )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        eval_driver.run_eval(
+            policy_config=tmp_path / "policy.yaml",
+            num_games=1,
+            policy_seat=0,
+        )
+
+    assert "adapter did not start" in str(exc_info.value)
+    assert "adapter stderr" in str(exc_info.value)
+    assert process.terminated
+    assert not process.killed
+
+
+def test_run_eval_excludes_bot_crash_and_continues_by_default(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    calls = []
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    def play_one_game(**kwargs):
+        calls.append(kwargs["game_index"])
+        if kwargs["game_index"] == 0:
+            raise eval_driver.WillFlameGameCrash("bot adapter failed")
+        return eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=0,
+            bot_seat=1,
+            score=11,
+            bombed=False,
+            turns=22,
+        )
+
+    monkeypatch.setattr(eval_driver, "_play_one_game", play_one_game)
+
+    result = eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=2,
+        policy_seat=0,
+    )
+
+    assert calls == [0, 1]
+    assert result.completed_games == 1
+    assert result.crash_count == 1
+    assert result.mean == 11.0
+
+
+def test_run_eval_reports_action_context_for_bot_crash(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    class FakeState:
+        terminal = False
+        cur_player_idx = np.asarray([0, 1])
+        fireworks = [[0]]
+        out_of_lives = False
+
+    class FakeEnv:
+        agents = ["agent_0", "agent_1"]
+        num_moves = 21
+
+        def reset(self, rng):
+            return {"agent_0": [0], "agent_1": [0]}, FakeState()
+
+        def get_legal_moves(self, state):
+            return {"agent_0": [1] * self.num_moves, "agent_1": [1] * self.num_moves}
+
+    class FakePolicy:
+        def initialize_hidden_state(self):
+            return None
+
+        def act(self, obs, done, legal_moves, rng, hidden_state, eval_mode):
+            return [0, 0], hidden_state
+
+    class FakeClient:
+        def __init__(self, url):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def start_game(self, **kwargs):
+            pass
+
+        def request_action(self):
+            raise RuntimeError("adapter returned error")
+
+    monkeypatch.setattr(eval_driver, "HanabiEnv", lambda *args, **kwargs: FakeEnv())
+    monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy())
+    monkeypatch.setattr(eval_driver, "extract_deck_order", lambda state: [(0, 0)] * 50)
+
+    with pytest.raises(eval_driver.WillFlameGameCrash) as exc_info:
+        eval_driver.run_eval(
+            policy_config=tmp_path / "policy.yaml",
+            bot_url="ws://127.0.0.1:12345",
+            num_games=1,
+            policy_seat=0,
+            strict=True,
+        )
+
+    message = str(exc_info.value)
+    assert "game=0" in message
+    assert "turn=0" in message
+    assert "actor=1" in message
+    assert "adapter returned error" in message
+
+
+def test_run_eval_writes_model_and_seed_identity_to_results(monkeypatch, tmp_path) -> None:
+    from willflame_interface import eval_driver
+
+    output_path = tmp_path / "results.json"
+    checkpoint_dir = tmp_path / "checkpoint"
+    seed_file = checkpoint_dir / "seed_3.safetensors"
+    synthesized_policy = tmp_path / "synthesized.yaml"
+
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+    monkeypatch.setattr(eval_driver, "_resolve_policy_config", lambda **kwargs: synthesized_policy)
+    monkeypatch.setattr(
+        eval_driver,
+        "_play_one_game",
+        lambda **kwargs: eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=0,
+            bot_seat=1,
+            score=19,
+            bombed=False,
+            turns=40,
+        ),
+    )
+
+    eval_driver.run_eval(
+        checkpoint_dir=checkpoint_dir,
+        seed_file=seed_file,
+        bot_url="ws://127.0.0.1:12345",
+        num_games=1,
+        output_path=output_path,
+    )
+
+    data = json.loads(output_path.read_text())
+    assert data["policy_config"] == str(synthesized_policy)
+    assert data["checkpoint_dir"] == str(checkpoint_dir)
+    assert data["seed_file"] == str(seed_file)
+
+
+def test_main_prints_summary_when_all_games_are_excluded(monkeypatch, capsys) -> None:
+    from willflame_interface import eval_driver
+
+    monkeypatch.setattr(
+        eval_driver,
+        "run_eval",
+        lambda **kwargs: eval_driver.EvalResult(
+            requested_games=1,
+            completed_games=0,
+            policy_seat=0,
+            bot_seat=1,
+            level=1,
+            action_selection="greedy",
+            run_seed=0,
+            policy_config=str(kwargs["policy_config"]),
+            checkpoint_dir=None,
+            seed_file=None,
+            adapter_pid=None,
+            mean=None,
+            standard_error=None,
+            bomb_out_rate=None,
+            crash_count=1,
+            games=[],
+        ),
+    )
+
+    eval_driver.main(["--policy-config", "policy.yaml", "--bot-url", "ws://127.0.0.1:12345"])
+
+    assert "n/a +/- n/a" in capsys.readouterr().out
