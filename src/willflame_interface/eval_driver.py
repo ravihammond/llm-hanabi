@@ -58,11 +58,19 @@ class EvalResult:
     level: int
     action_selection: str
     run_seed: int
+    policy_config: str | None
+    checkpoint_dir: str | None
+    seed_file: str | None
+    adapter_pid: int | None
     mean: float | None
     standard_error: float | None
     bomb_out_rate: float | None
     crash_count: int
     games: list[GameResult]
+
+
+class WillFlameGameCrash(RuntimeError):
+    """A bot-adapter failure for one game that can be excluded from scoring."""
 
 
 def run_eval(
@@ -101,15 +109,22 @@ def run_eval(
     )
 
     process: subprocess.Popen[str] | None = None
-    if bot_url is None:
-        port = _free_port()
-        process = _spawn_adapter(port=port)
-        _wait_for_server(port)
-        bot_url = f"ws://127.0.0.1:{port}"
-
+    adapter_pid: int | None = None
     results: list[GameResult] = []
     crashes = 0
     try:
+        if bot_url is None:
+            port = _free_port()
+            process = _spawn_adapter(port=port)
+            adapter_pid = getattr(process, "pid", None)
+            try:
+                _wait_for_server(port)
+            except Exception as exc:
+                stdout, stderr = _terminate_process(process)
+                process = None
+                raise RuntimeError(_format_adapter_failure(str(exc), stdout, stderr)) from exc
+            bot_url = f"ws://127.0.0.1:{port}"
+
         rng = jax.random.PRNGKey(run_seed)
         for game_index in range(num_games):
             rng, game_rng = jax.random.split(rng)
@@ -125,11 +140,11 @@ def run_eval(
                     action_selection=action_selection,
                     verbose=verbose,
                 )
-            except Exception:
+            except WillFlameGameCrash:
                 crashes += 1
                 if strict:
                     raise
-                raise
+                continue
             results.append(result)
             _print_progress(result, results, crashes)
 
@@ -140,6 +155,10 @@ def run_eval(
             level=level,
             action_selection=action_selection,
             run_seed=run_seed,
+            policy_config=str(policy_config_path),
+            checkpoint_dir=str(Path(checkpoint_dir)) if checkpoint_dir is not None else None,
+            seed_file=str(Path(seed_file)) if seed_file is not None else None,
+            adapter_pid=adapter_pid,
             crash_count=crashes,
         )
         if output_path is not None:
@@ -179,6 +198,8 @@ def _build_policy(policy_config: Path, *, env: HanabiEnv, action_selection: str)
     _ensure_proxy_eval_on_path()
     from sample_crossplay import get_agents
 
+    # Reuse sample_crossplay's policy factory without refactoring it into a
+    # library API in this slice; the namespace mirrors its CLI defaults.
     args = SimpleNamespace(
         pol1_cfg=str(policy_config),
         pol2_cfg=str(policy_config),
@@ -258,26 +279,40 @@ def _play_one_game(
                 action_selection=action_selection,
             )
 
-            if actor == bot_seat:
-                bot_action = client.request_action()
-                jax_action = bot_action_to_jax(bot_action, actor=actor, tracker=tracker)
-            else:
-                jax_action = int(np.asarray(policy_actions[actor]))
-                bot_action = jax_action_to_bot(jax_action, actor=actor, tracker=tracker)
+            bot_action: Any = None
+            jax_action: int | None = None
+            try:
+                if actor == bot_seat:
+                    bot_action = client.request_action()
+                    jax_action = bot_action_to_jax(bot_action, actor=actor, tracker=tracker)
+                else:
+                    jax_action = int(np.asarray(policy_actions[actor]))
+                    bot_action = jax_action_to_bot(jax_action, actor=actor, tracker=tracker)
 
-            if verbose:
-                print(f"game={game_index} turn={turns} actor={actor} action={jax_action} bot={bot_action}")
+                if verbose:
+                    print(f"game={game_index} turn={turns} actor={actor} action={jax_action} bot={bot_action}")
 
-            if bot_action["type"] == ACTION_END:
-                break
+                if bot_action["type"] == ACTION_END:
+                    break
 
-            actions = {
-                "agent_0": jax_action if actor == 0 else env.num_moves - 1,
-                "agent_1": jax_action if actor == 1 else env.num_moves - 1,
-            }
-            obs, state, _, dones, _ = env.step_env(None, state, actions)
-            client.notify_action(actor=actor, action=bot_action)
-            tracker.apply_bot_action(actor=actor, action=bot_action)
+                actions = {
+                    "agent_0": jax_action if actor == 0 else env.num_moves - 1,
+                    "agent_1": jax_action if actor == 1 else env.num_moves - 1,
+                }
+                obs, state, _, dones, _ = env.step_env(None, state, actions)
+                client.notify_action(actor=actor, action=bot_action)
+                tracker.apply_bot_action(actor=actor, action=bot_action)
+            except Exception as exc:
+                raise WillFlameGameCrash(
+                    _format_game_failure(
+                        exc,
+                        game_index=game_index,
+                        turn=turns,
+                        actor=actor,
+                        jax_action=jax_action,
+                        bot_action=bot_action,
+                    )
+                ) from exc
             legal_moves = env.get_legal_moves(state)
             done = bool(np.asarray(dones["__all__"]))
             turns += 1
@@ -303,6 +338,8 @@ def _policy_act(
     env_state: Any,
     action_selection: str,
 ) -> tuple[np.ndarray, Any]:
+    # RLConvPolicy needs raw env state for convention-aware observation repair;
+    # actor-only policies use the smaller sample_crossplay act signature.
     if policy.__class__.__name__ == "RLConvPolicy":
         actions, hidden_state = policy.act(
             obs,
@@ -326,6 +363,8 @@ def _policy_act(
 
 
 def _initialize_policy_hidden(policy: Any, num_agents: int) -> Any:
+    # sample_crossplay wraps actor-only and ActorCritic policies with different
+    # hidden-state signatures; support both without changing that module.
     try:
         return policy.initialize_hidden_state()
     except TypeError:
@@ -340,6 +379,10 @@ def _aggregate_results(
     level: int,
     action_selection: str,
     run_seed: int,
+    policy_config: str | None = None,
+    checkpoint_dir: str | None = None,
+    seed_file: str | None = None,
+    adapter_pid: int | None = None,
     crash_count: int,
 ) -> EvalResult:
     scores = np.asarray([game.score for game in results], dtype=np.float32)
@@ -354,6 +397,10 @@ def _aggregate_results(
         level=level,
         action_selection=action_selection,
         run_seed=run_seed,
+        policy_config=policy_config,
+        checkpoint_dir=checkpoint_dir,
+        seed_file=seed_file,
+        adapter_pid=adapter_pid,
         mean=mean,
         standard_error=sem,
         bomb_out_rate=bomb_out_rate,
@@ -419,16 +466,63 @@ def _wait_for_server(port: int, *, timeout: float = 10.0) -> None:
     raise TimeoutError(f"WillFlame adapter did not listen on 127.0.0.1:{port}.")
 
 
-def _terminate_process(process: subprocess.Popen[str]) -> None:
+def _terminate_process(process: subprocess.Popen[str]) -> tuple[str, str]:
     process.terminate()
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+    return _read_process_output(process)
+
+
+def _read_process_output(process: subprocess.Popen[str]) -> tuple[str, str]:
+    stdout = _read_pipe_snapshot(getattr(process, "stdout", None))
+    stderr = _read_pipe_snapshot(getattr(process, "stderr", None))
+    return stdout, stderr
+
+
+def _read_pipe_snapshot(pipe: Any) -> str:
+    if pipe is None:
+        return ""
+    try:
+        return pipe.read() or ""
+    except Exception:
+        return ""
+
+
+def _format_adapter_failure(message: str, stdout: str, stderr: str) -> str:
+    return (
+        f"{message}\n"
+        f"Adapter stdout:\n{stdout.strip() or '<empty>'}\n"
+        f"Adapter stderr:\n{stderr.strip() or '<empty>'}"
+    )
+
+
+def _format_game_failure(
+    exc: Exception,
+    *,
+    game_index: int,
+    turn: int,
+    actor: int,
+    jax_action: int | None,
+    bot_action: Any,
+) -> str:
+    return (
+        f"WillFlame game failed: game={game_index} turn={turn} actor={actor} "
+        f"jax_action={jax_action} bot_action={bot_action!r}: {exc}"
+    )
+
+
+def _format_metric(value: float | None, *, precision: int) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.{precision}f}"
 
 
 def _ensure_proxy_eval_on_path() -> None:
+    # The existing eval scripts import sibling modules as top-level names.
+    # Mirror that runtime path setup so the driver can reuse them one-way.
     for path in (PROXY_EVAL_DIR, PROXY_EVAL_DIR.parent):
         path_str = str(path)
         if path_str not in sys.path:
@@ -483,8 +577,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     print(
         f"WillFlame eval over {result.completed_games}/{result.requested_games} games: "
-        f"{result.mean:.3f} +/- {result.standard_error:.3f}; "
-        f"bomb-out rate {result.bomb_out_rate:.4f}; crashes {result.crash_count}",
+        f"{_format_metric(result.mean, precision=3)} +/- {_format_metric(result.standard_error, precision=3)}; "
+        f"bomb-out rate {_format_metric(result.bomb_out_rate, precision=4)}; crashes {result.crash_count}",
         flush=True,
     )
 
