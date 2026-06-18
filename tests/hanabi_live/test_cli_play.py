@@ -286,9 +286,21 @@ roster:
                 },
             )
 
+    class FakePublicJoinProxy:
+        local_base_url = "http://127.0.0.1:9123"
+
+        def __init__(self, *, control_base_url: str):
+            assert control_base_url == "http://127.0.0.1:8765"
+
+        def start(self) -> None:
+            lifecycle.append("proxy_started")
+
+        def shutdown(self) -> None:
+            lifecycle.append("proxy_shutdown")
+
     class FakeTunnel:
         def __init__(self, *, local_base_url: str):
-            assert local_base_url == "http://127.0.0.1:8765"
+            assert local_base_url == "http://127.0.0.1:9123"
             self.public_base_url = "https://research.ngrok-free.app"
 
         def start(self) -> None:
@@ -303,6 +315,7 @@ roster:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "PublicJoinProxy", FakePublicJoinProxy)
     monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr(
@@ -325,9 +338,11 @@ roster:
     assert created_payloads[0]["roster_players"][1]["location"] == "remote"
     assert lifecycle == [
         "stack_started",
+        "proxy_started",
         "ngrok_started",
         "ngrok_verified",
         "ngrok_shutdown",
+        "proxy_shutdown",
     ]
     output = capsys.readouterr().out
     assert "join roster_player_0: http://127.0.0.1:8765/join/local-human" in output
@@ -388,11 +403,23 @@ roster:
                 },
             )
 
+    class FakePublicJoinProxy:
+        local_base_url = "http://127.0.0.1:9123"
+
+        def __init__(self, *, control_base_url: str):
+            assert control_base_url == "http://127.0.0.1:8765"
+
+        def start(self) -> None:
+            lifecycle.append("proxy_started")
+
+        def shutdown(self) -> None:
+            lifecycle.append("proxy_shutdown")
+
     class FailingTunnel:
         public_base_url = "https://broken.ngrok-free.app"
 
         def __init__(self, *, local_base_url: str):
-            return None
+            assert local_base_url == "http://127.0.0.1:9123"
 
         def start(self) -> None:
             lifecycle.append("ngrok_started")
@@ -410,6 +437,7 @@ roster:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "PublicJoinProxy", FakePublicJoinProxy)
     monkeypatch.setattr(cli, "NgrokTunnel", FailingTunnel)
     monkeypatch.setattr(cli, "run_single_game_acceptance_slice", fail_if_called)
 
@@ -418,9 +446,11 @@ roster:
     assert exit_code == 1
     assert lifecycle == [
         "stack_started",
+        "proxy_started",
         "ngrok_started",
         "ngrok_verify_failed",
         "ngrok_shutdown",
+        "proxy_shutdown",
     ]
     output = capsys.readouterr()
     assert "remote join roster_player_0 ready" not in output.out

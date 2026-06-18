@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
@@ -20,9 +21,31 @@ from hanabi_live.config import (
 )
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
 from hanabi_live.doctor import run_doctor
-from hanabi_live.ngrok import NgrokTunnel
+from hanabi_live.ngrok import NgrokTunnel, PublicJoinProxy
 from hanabi_live.single_game import run_single_game_acceptance_slice
 from hanabi_live.stack import DockerComposeStack
+
+
+@dataclass
+class RemoteJoinAccess:
+    """Remote join access resources for one play session."""
+
+    proxy: PublicJoinProxy
+    tunnel: NgrokTunnel
+
+    @property
+    def public_base_url(self) -> str | None:
+        """Return the verified public join base URL."""
+
+        return self.tunnel.public_base_url
+
+    def shutdown(self) -> None:
+        """Stop remote join resources."""
+
+        try:
+            self.tunnel.shutdown()
+        finally:
+            self.proxy.shutdown()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -158,18 +181,28 @@ def _start_stack_and_create_single_game(
 
 def _start_stack_create_game_and_maybe_tunnel(
     args: argparse.Namespace, payload: dict
-) -> tuple[CreatedSingleGame, NgrokTunnel | None]:
+) -> tuple[CreatedSingleGame, RemoteJoinAccess | None]:
     created_game = _start_stack_and_create_single_game(args, payload)
-    tunnel = None
+    remote_access = None
     if _has_remote_human(payload):
-        tunnel = NgrokTunnel(local_base_url=f"http://127.0.0.1:{args.control_port}")
-        try:
-            tunnel.start()
-            tunnel.verify()
-        except Exception:
-            tunnel.shutdown()
-            raise
-    return created_game, tunnel
+        remote_access = _start_remote_join_access(
+            control_base_url=f"http://127.0.0.1:{args.control_port}"
+        )
+    return created_game, remote_access
+
+
+def _start_remote_join_access(*, control_base_url: str) -> RemoteJoinAccess:
+    proxy = PublicJoinProxy(control_base_url=control_base_url)
+    proxy.start()
+    tunnel = NgrokTunnel(local_base_url=proxy.local_base_url)
+    remote_access = RemoteJoinAccess(proxy=proxy, tunnel=tunnel)
+    try:
+        tunnel.start()
+        tunnel.verify()
+    except Exception:
+        remote_access.shutdown()
+        raise
+    return remote_access
 
 
 def _has_remote_human(payload: dict) -> bool:
@@ -180,7 +213,7 @@ def _has_remote_human(payload: dict) -> bool:
 
 
 def _print_join_links(
-    created_game: CreatedSingleGame, payload: dict, *, tunnel: NgrokTunnel | None
+    created_game: CreatedSingleGame, payload: dict, *, tunnel: RemoteJoinAccess | None
 ) -> None:
     remote_human_ids = {
         player["roster_player_id"]
@@ -190,7 +223,9 @@ def _print_join_links(
     for roster_player_id, join_link in sorted(created_game.join_links.items()):
         if roster_player_id in remote_human_ids:
             if tunnel is None or tunnel.public_base_url is None:
-                raise RuntimeError("remote human join links require a verified ngrok tunnel.")
+                raise RuntimeError(
+                    "remote human join links require a verified ngrok tunnel."
+                )
             remote_link = _rewrite_join_link(join_link, tunnel.public_base_url)
             print(f"remote join {roster_player_id} ready: {remote_link}")
         else:
