@@ -85,6 +85,7 @@ def create_control_app(
             created = _create_single_game(payload, public_base_url=public_base_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        _invalidate_session_join_tokens(created.game_id, join_tokens=join_tokens)
         sessions[created.game_id] = _session_from_created_game(created, payload)
         for roster_player_id, join_link in created.join_links.items():
             join_token = join_link.rsplit("/", 1)[1]
@@ -277,6 +278,18 @@ def _session_for_join_token(
         raise HTTPException(status_code=404, detail="Join link is not valid.")
     game_id, roster_player_id = credential
     return _session_by_id(game_id, sessions), roster_player_id
+
+
+def _invalidate_session_join_tokens(
+    game_id: str, *, join_tokens: dict[str, tuple[str, str]]
+) -> None:
+    stale_tokens = [
+        join_token
+        for join_token, (token_game_id, _roster_player_id) in join_tokens.items()
+        if token_game_id == game_id
+    ]
+    for join_token in stale_tokens:
+        del join_tokens[join_token]
 
 
 def _session_by_id(

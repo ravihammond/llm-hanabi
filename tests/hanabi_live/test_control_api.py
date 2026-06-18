@@ -106,6 +106,37 @@ def test_join_link_reopens_same_roster_player_game_view(monkeypatch) -> None:
     assert second_open.json() == expected_view
 
 
+def test_reused_game_id_invalidates_prior_session_join_link(monkeypatch) -> None:
+    tokens = iter(["first-token", "second-token"])
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: next(tokens))
+    client = TestClient(create_control_app(admin_token="secret"))
+
+    first_create = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    second_create = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    first_join_token = first_create.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+    second_join_token = second_create.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+
+    stale_restore = client.get(f"/join/{first_join_token}")
+    current_restore = client.get(f"/join/{second_join_token}")
+
+    assert stale_restore.status_code == 404
+    assert stale_restore.json()["detail"] == "Join link is not valid."
+    assert current_restore.status_code == 200
+    assert current_restore.json()["game_id"] == "single_game_102"
+
+
 def test_disconnect_on_human_turn_pauses_until_reconnect(monkeypatch) -> None:
     monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
     client = TestClient(create_control_app(admin_token="secret"))
