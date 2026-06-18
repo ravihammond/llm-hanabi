@@ -8,15 +8,14 @@
  *
  *   1. Ensures the Docker sandbox image exists (building it on demand).
  *   2. Resolves a GitHub token so the agent can interact with the repo.
- *   3. Parses the command-line flags that select the run mode and iteration
- *      count.
+ *   3. Parses the command-line flags that select the run mode and cycle cap.
  *
  * Usage:
  *
- *   Normal implementation-review mode:
+ *   Normal mode (loop plan → process → merge cycles until no issues remain):
  *     npm run sandcastle
  *
- *   Normal implementation-review mode with live stdout logging:
+ *   Normal mode with live stdout logging:
  *     npm run sandcastle -- --stdout
  *
  *   Smoke-test mode, default 1 iteration:
@@ -25,22 +24,21 @@
  *   Smoke-test mode with N iterations:
  *     npm run sandcastle -- --smoke --iterations 3
  *
- *   Smoke-test mode with live stdout logging:
- *     npm run sandcastle -- --smoke --stdout
- *
- *   Normal implementation-review mode with N iterations:
+ *   Normal mode capped at N cycles (default 10):
  *     npm run sandcastle -- --iterations 5
  *
- *   Normal implementation-review mode for a specific issue:
+ *   Normal mode for a specific issue (bypasses the planner, one cycle):
  *     npm run sandcastle -- --issue 37
  *
- *   Plan only from issues whose parent is a given PRD:
+ *   Restrict planner candidates to children of a given PRD:
  *     npm run sandcastle -- --prd 50
  *
- * Normal mode commits one implementation slice locally, merges it back to the
- * current host branch, then stops so a separate review/fix loop can inspect a
- * stable committed diff. Smoke mode remains isolated in Sandcastle's temporary
- * worktree.
+ * Normal mode follows Matt Pocock's parallel-cycle model: a planner picks all
+ * unblocked issues, each is implemented and reviewed/fixed on its own branch (at
+ * most {@link MAX_PARALLEL} at a time), then ONE merge agent merges every
+ * completed branch into the current host branch and closes its issue. Nothing is
+ * pushed — review the finished PRD and `git push` by hand. Smoke mode remains
+ * isolated in Sandcastle's temporary worktree.
  *
  * Codex auth is expected to already be prepared on the host at:
  *   ~/.codex-shared/auth.json
@@ -48,7 +46,6 @@
  */
 
 import {execFileSync} from 'node:child_process';
-import {readFileSync} from 'node:fs';
 
 import {codex, run, type RunOptions} from '@ai-hero/sandcastle';
 import {docker} from '@ai-hero/sandcastle/sandboxes/docker';
@@ -61,8 +58,12 @@ import {
 /** Name (and tag) of the Docker image used for the agent sandbox. */
 const DOCKER_IMAGE_NAME = 'sandcastle:llm-hanabi';
 
-/** Iteration count used when `--iterations` is not supplied. */
-const DEFAULT_ITERATIONS = 1;
+/** Minimal host command runner shape used by the Docker-image guard. */
+type HostCommandRunner = (
+  command: string,
+  args: string[],
+  options: Record<string, unknown>,
+) => unknown;
 
 /**
  * Shell command run inside the sandbox once it becomes ready.
@@ -88,7 +89,7 @@ const INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS = 180_000;
 /** uv may need to build or verify a fresh Linux virtualenv in Docker. */
 const INSTALL_PYTHON_DEPENDENCIES_TIMEOUT_MS = 300_000;
 
-/** Completion signal the implement/review/edit prompts emit when finished. */
+/** Completion signal the implement/review/merge prompts emit when finished. */
 const NORMAL_COMPLETION_SIGNAL = 'COMPLETE';
 
 /**
@@ -101,15 +102,37 @@ const SMOKE_COMPLETION_SIGNAL = '__SANDCASTLE_SMOKE_DO_NOT_STOP__';
 const PLAN_PROMPT_FILE = './.sandcastle/plan-prompt.md';
 const IMPLEMENT_PROMPT_FILE = './.sandcastle/implement-prompt.md';
 const REVIEW_PROMPT_FILE = './.sandcastle/review-prompt.md';
-export const REVIEW_EDIT_PROMPT_FILE = './.sandcastle/review-edit-prompt.md';
+const MERGE_PROMPT_FILE = './.sandcastle/merge-prompt.md';
 
 /**
- * Relay headroom for the implement phase. The same prompt is re-run with a
- * fresh context window (sharing the worktree) until the agent emits the
- * completion signal, so a large issue that does not finish in one pass can
- * continue from its own committed progress. Plan/review are one-shot.
+ * Maximum number of issues worked concurrently within a cycle. The executor is a
+ * real concurrency-limited pool (mirroring Matt Pocock's `run.ts`), but this is
+ * pinned to 1 so issues are implemented and reviewed strictly one at a time.
  */
-const IMPLEMENT_MAX_ITERATIONS = 5;
+const MAX_PARALLEL = 1;
+
+/**
+ * Default cap on how many plan → process → merge cycles a single invocation runs.
+ * Each cycle re-plans, so the loop stops early as soon as the planner returns no
+ * issues. `--iterations` overrides this cap.
+ */
+const MAX_ITERATIONS = 10;
+
+/**
+ * The implement phase runs a single pass. A pass that produces commits is handed
+ * to the merged review-and-fix phase; a pass with no commits is left on its
+ * branch and retried on a later cycle. A large issue is continued by re-running
+ * against the same deterministic branch, which resumes its committed progress.
+ */
+const IMPLEMENT_MAX_ITERATIONS = 1;
+
+/**
+ * The merge phase may need a few relay turns: an initial merge, then conflict
+ * resolution and a re-verification pass. It still stops early via the completion
+ * signal once the merge is clean and tests pass, so this is an upper bound, not a
+ * fixed count.
+ */
+const MERGE_MAX_ITERATIONS = 5;
 
 /** Parsed command-line options that configure a run. */
 export interface CliOptions {
@@ -117,8 +140,13 @@ export interface CliOptions {
   readonly smoke: boolean;
   /** Stream sandbox logs live to stdout. */
   readonly stdout: boolean;
-  /** Maximum number of agent iterations to run. */
-  readonly iterations: number;
+  /**
+   * Override for the iteration cap. In normal mode this is the maximum number of
+   * plan → process → merge cycles (defaults to {@link MAX_ITERATIONS}); in smoke
+   * mode it is the number of smoke iterations (defaults to 1). Absent unless the
+   * user passes `--iterations`.
+   */
+  readonly iterations?: number;
   /** Specific GitHub issue number to run, bypassing planner selection. */
   readonly issue?: number;
   /**
@@ -199,9 +227,8 @@ export function parseCliOptions(args: readonly string[]): CliOptions {
     .option('--stdout', 'Stream sandbox logs live to stdout.', false)
     .option(
       '--iterations <count>',
-      'Maximum number of agent iterations to run.',
+      'Override the iteration cap (normal: max cycles; smoke: smoke iterations).',
       parseIterations,
-      DEFAULT_ITERATIONS,
     )
     .option(
       '--issue <number>',
@@ -227,6 +254,8 @@ export interface PickedIssue {
   readonly number: number;
   /** Issue title (best-effort; defaults to empty when absent). */
   readonly title: string;
+  /** Deterministic worktree branch (`sandcastle/issue-N`). */
+  readonly branch: string;
 }
 
 /** An open, agent-ready issue fetched from GitHub as a planner candidate. */
@@ -327,38 +356,146 @@ function fetchReadyIssues(): ReadyIssue[] {
 }
 
 /**
- * Extracts the planner's chosen issue from its stdout.
+ * Extracts the planner's chosen issues from its stdout.
  *
- * The planner emits a single `<plan>{"number": N, "title": "..."}</plan>` block.
- * Anything else (missing block, malformed JSON, or a payload without a numeric
- * `number`) is treated as "no issue selected".
+ * The planner emits a single
+ * `<plan>{"issues": [{"number": N, "title": "...", "branch": "..."}]}</plan>`
+ * block (Matt Pocock's schema). Each entry needs a numeric `number`; the title
+ * defaults to empty and the branch defaults to `sandcastle/issue-N` when absent.
+ * A missing block, malformed JSON, a non-array `issues`, or a missing `issues`
+ * key all yield an empty array ("nothing to do").
  *
  * @param stdout Raw stdout from the planner agent run.
- * @return The picked issue, or `undefined` when no valid plan was emitted.
+ * @return The picked issues, in plan order; empty when no valid plan was emitted.
  */
-export function parsePlan(stdout: string): PickedIssue | undefined {
+export function parsePlan(stdout: string): PickedIssue[] {
   const match = stdout.match(/<plan>([\s\S]*?)<\/plan>/);
   if (!match) {
-    return undefined;
+    return [];
   }
 
   let payload: unknown;
   try {
     payload = JSON.parse(match[1]);
   } catch {
-    return undefined;
+    return [];
   }
 
-  if (
-    typeof payload !== 'object' ||
-    payload === null ||
-    typeof (payload as {number?: unknown}).number !== 'number'
-  ) {
-    return undefined;
+  if (typeof payload !== 'object' || payload === null) {
+    return [];
+  }
+  const issues = (payload as {issues?: unknown}).issues;
+  if (!Array.isArray(issues)) {
+    return [];
   }
 
-  const {number, title} = payload as {number: number; title?: unknown};
-  return {number, title: typeof title === 'string' ? title : ''};
+  const picked: PickedIssue[] = [];
+  for (const item of issues) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+    const {number, title, branch} = item as {
+      number?: unknown;
+      title?: unknown;
+      branch?: unknown;
+    };
+    if (typeof number !== 'number') {
+      continue;
+    }
+    picked.push({
+      number,
+      title: typeof title === 'string' ? title : '',
+      branch:
+        typeof branch === 'string' && branch
+          ? branch
+          : `sandcastle/issue-${number}`,
+    });
+  }
+  return picked;
+}
+
+/**
+ * Converts an unknown child-process failure into text useful for diagnosis.
+ *
+ * @param error The value thrown by `execFileSync`.
+ * @return stderr/stdout/message text, with empty parts removed.
+ */
+function commandFailureText(error: unknown): string {
+  if (typeof error !== 'object' || error === null) {
+    return String(error);
+  }
+
+  const failure = error as {
+    message?: unknown;
+    stderr?: unknown;
+    stdout?: unknown;
+  };
+  return [failure.stderr, failure.stdout, failure.message]
+    .map((value) => {
+      if (Buffer.isBuffer(value)) {
+        return value.toString('utf8');
+      }
+      return typeof value === 'string' ? value : '';
+    })
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Detects Docker's ordinary "image absent" error without swallowing daemon
+ * connectivity or permission failures.
+ *
+ * @param error The value thrown by `docker image inspect`.
+ * @return Whether the failure means the image tag is absent.
+ */
+function isMissingDockerImageError(error: unknown): boolean {
+  return /no such (image|object)/i.test(commandFailureText(error));
+}
+
+/**
+ * Detects Sandcastle's Docker provider preflight failure for the sandbox image.
+ *
+ * Sandcastle currently reports any provider-side `docker image inspect` error
+ * from its UID preflight as "Image ... not found", so this predicate stays
+ * deliberately narrow to that exact image and message.
+ *
+ * @param error The value thrown by Sandcastle's `run`.
+ * @return Whether a one-shot image recheck/retry is appropriate.
+ */
+function isSandcastleProviderMissingImageError(error: unknown): boolean {
+  return commandFailureText(error).includes(
+    `Image '${DOCKER_IMAGE_NAME}' not found locally`,
+  );
+}
+
+/**
+ * Runs one Sandcastle phase, retrying once if the Docker provider claims the
+ * already-preflighted sandbox image is missing.
+ *
+ * @param runFn Sandcastle runner.
+ * @param options Phase options.
+ * @param ensureImage Host preflight to run before retrying.
+ * @return The Sandcastle run result.
+ */
+async function runSandcastlePhase(
+  runFn: typeof run,
+  options: Parameters<typeof run>[0],
+  ensureImage: () => void = ensureDockerImageBuilt,
+): Promise<Awaited<ReturnType<typeof run>>> {
+  try {
+    return await runFn(options);
+  } catch (error) {
+    if (!isSandcastleProviderMissingImageError(error)) {
+      throw error;
+    }
+
+    console.warn(
+      `Sandcastle's Docker provider reported ${DOCKER_IMAGE_NAME} as missing after host preflight; rechecking image and retrying once.`,
+    );
+    ensureImage();
+    return await runFn(options);
+  }
 }
 
 /**
@@ -366,25 +503,37 @@ export function parsePlan(stdout: string): PickedIssue | undefined {
  *
  * The build is delegated to the Sandcastle CLI so the image is produced exactly
  * the way Sandcastle expects.
+ *
+ * @param exec Host command runner; injectable for tests.
+ * @param log User-visible logger; injectable for tests.
  */
-export function ensureDockerImageBuilt(): void {
+export function ensureDockerImageBuilt(
+  exec: HostCommandRunner = execFileSync as HostCommandRunner,
+  log: (message: string) => void = console.log,
+): void {
   try {
     // `docker image inspect` exits non-zero when the image is absent. We
-    // suppress all of its output and only care whether the command succeeds.
-    execFileSync(
+    // capture output so other Docker failures can be reported accurately.
+    exec(
       'docker',
       ['image', 'inspect', DOCKER_IMAGE_NAME, '--format', '{{.Id}}'],
-      {stdio: ['ignore', 'ignore', 'ignore']},
+      {stdio: ['ignore', 'pipe', 'pipe']},
     );
     return;
-  } catch {
-    console.log(
-      `Docker image ${DOCKER_IMAGE_NAME} is missing; building it now...`,
-    );
+  } catch (error) {
+    if (!isMissingDockerImageError(error)) {
+      const details = commandFailureText(error);
+      throw new Error(
+        `Could not inspect Docker image ${DOCKER_IMAGE_NAME}. Docker may be unavailable or pointed at an unexpected daemon.` +
+          (details ? `\n${details}` : ''),
+      );
+    }
+
+    log(`Docker image ${DOCKER_IMAGE_NAME} is missing; building it now...`);
 
     // Build through the Sandcastle CLI, inheriting stdio so build progress is
     // visible to the user.
-    execFileSync(
+    exec(
       'npx',
       [
         'sandcastle',
@@ -516,24 +665,23 @@ export function buildHooks(installDeps: boolean) {
   return {sandbox: {onSandboxReady}};
 }
 
-/** Dependencies for {@link runPipeline}; seams are injected in tests. */
-export interface PipelineDeps {
+/** Dependencies for {@link runCycle}; seams are injected in tests. */
+export interface CycleDeps {
   /** GitHub token exposed to every phase's sandbox. */
   readonly githubToken: string;
-  /** Host branch the issue branch is cut from and merged back into. */
+  /** Host branch issue branches are cut from and merged back into. */
   readonly baseBranch: string;
   /** Logging mode forwarded to each run. */
   readonly logging?: RunOptions['logging'];
   /** Agent runner (defaults to the real Sandcastle `run`). */
   readonly run?: typeof run;
-  /** Host command runner for git/gh finalization (defaults to execFileSync). */
-  readonly exec?: (command: string, args: readonly string[]) => void;
-  /** Reads the review-edit prompt text (defaults to reading the prompt file). */
-  readonly readEditPrompt?: () => string;
   /** Builds an agent from a spec (defaults to the real Codex factory). */
   readonly makeAgent?: (spec: AgentSpec) => ReturnType<typeof buildAgent>;
-  /** Specific issue to run, bypassing the planner phase. */
-  readonly forcedIssue?: PickedIssue;
+  /**
+   * Specific issues to run, bypassing the planner phase (used by `--issue N`).
+   * When set, these are processed directly and the planner never runs.
+   */
+  readonly forcedIssues?: readonly PickedIssue[];
   /**
    * PRD/parent issue number. When set, the planner's candidate set is narrowed
    * to issues whose `## Parent` points at this PRD.
@@ -541,45 +689,160 @@ export interface PipelineDeps {
   readonly prd?: number;
   /** Fetches agent-ready issues (defaults to a host `gh issue list`). */
   readonly fetchIssues?: () => ReadyIssue[];
-  /**
-   * Reports whether `branch` already has commits ahead of `baseBranch`
-   * (defaults to a host `git rev-list --count`). Lets the gate distinguish a
-   * re-run over already-implemented work from an issue with nothing on it.
-   */
-  readonly branchAheadOfBase?: (branch: string, baseBranch: string) => boolean;
+  /** Ensures the Docker image exists before retrying provider startup. */
+  readonly ensureImage?: () => void;
+  /** Max issues worked concurrently (defaults to {@link MAX_PARALLEL}). */
+  readonly maxParallel?: number;
+}
+
+/** Runs one Sandcastle phase with the shared image-missing retry. */
+type RunPhase = (
+  options: Parameters<typeof run>[0],
+) => Promise<Awaited<ReturnType<typeof run>>>;
+
+/** The outcome of working a single issue within a cycle. */
+interface IssueResult {
+  /** The issue that was worked. */
+  readonly issue: PickedIssue;
+  /** Commits produced this run by implement (and review, when it ran). */
+  readonly commits: readonly unknown[];
+}
+
+/** Shared per-cycle context passed to {@link processIssue}. */
+interface CycleContext {
+  readonly runPhase: RunPhase;
+  readonly sandbox: ReturnType<typeof buildSandbox>;
+  readonly workerAgent: ReturnType<typeof buildAgent>;
+  readonly fullHooks: ReturnType<typeof buildHooks>;
+  readonly baseBranch: string;
+  readonly logging: RunOptions['logging'];
 }
 
 /**
- * Runs one issue end-to-end: plan → implement → review → resume-edit → merge.
+ * Builds a concurrency limiter that runs at most `max` tasks at once.
  *
- * All work phases share one deterministic branch (`sandcastle/issue-N`) so the
- * reviewer and editor reuse the implementer's worktree. The edit phase resumes
- * the review session, so it carries the full review context. The host merges
- * and closes only after every phase completes.
+ * Mirrors the semaphore in Matt Pocock's `run.ts`: a `running` counter plus a
+ * queue of waiters. The returned function waits for a slot, runs its task, and
+ * releases the slot even if the task throws, so a failing issue never starves
+ * the pool.
+ *
+ * @param max Maximum number of concurrent tasks (>= 1).
+ * @return A function that schedules a task under the limit.
+ */
+function makeLimiter(max: number) {
+  let running = 0;
+  const queue: (() => void)[] = [];
+  const acquire = () =>
+    running < max
+      ? ((running += 1), Promise.resolve())
+      : new Promise<void>((resolve) => queue.push(resolve));
+  const release = () => {
+    running -= 1;
+    const next = queue.shift();
+    if (next) {
+      running += 1;
+      next();
+    }
+  };
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    await acquire();
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  };
+}
+
+/**
+ * Works a single issue: implement, then — only if implement committed — the
+ * merged review-and-fix phase, both on the issue's deterministic branch.
+ *
+ * Mirrors Matt's per-issue body: review runs only when there are commits, and
+ * the returned commit list decides whether the issue joins the cycle's merge set.
+ *
+ * @param issue The planned issue.
+ * @param ctx Shared per-cycle context.
+ * @return The issue plus the commits produced this run.
+ */
+async function processIssue(
+  issue: PickedIssue,
+  ctx: CycleContext,
+): Promise<IssueResult> {
+  const branchStrategy = {type: 'branch', branch: issue.branch} as const;
+  const promptArgs = {
+    ISSUE_NUMBER: String(issue.number),
+    ISSUE_TITLE: issue.title,
+    BRANCH: issue.branch,
+    BASE_BRANCH: ctx.baseBranch,
+  };
+
+  // IMPLEMENT — creates/reuses the sandcastle/issue-N worktree.
+  const impl = await ctx.runPhase({
+    name: 'implement',
+    sandbox: ctx.sandbox,
+    agent: ctx.workerAgent,
+    hooks: ctx.fullHooks,
+    promptArgs,
+    promptFile: IMPLEMENT_PROMPT_FILE,
+    branchStrategy,
+    maxIterations: IMPLEMENT_MAX_ITERATIONS,
+    completionSignal: NORMAL_COMPLETION_SIGNAL,
+    logging: ctx.logging,
+  });
+  const commits = [...(impl.commits ?? [])];
+
+  // No commits ⇒ nothing to review or merge (Matt's gate). Leave the branch for
+  // a later cycle and report no commits so the issue stays out of the merge set.
+  if (commits.length === 0) {
+    console.log(
+      `Issue #${issue.number}: implement produced no commits this run; skipping review.`,
+    );
+    return {issue, commits};
+  }
+
+  // REVIEW + FIX — one merged phase on the same worktree. The prompt references
+  // number/branch/base but not the title, so omit the title to avoid an
+  // "unreferenced prompt arg" warning.
+  const review = await ctx.runPhase({
+    name: 'review',
+    sandbox: ctx.sandbox,
+    agent: ctx.workerAgent,
+    hooks: ctx.fullHooks,
+    promptArgs: {
+      ISSUE_NUMBER: promptArgs.ISSUE_NUMBER,
+      BRANCH: promptArgs.BRANCH,
+      BASE_BRANCH: promptArgs.BASE_BRANCH,
+    },
+    promptFile: REVIEW_PROMPT_FILE,
+    branchStrategy,
+    maxIterations: 1,
+    completionSignal: NORMAL_COMPLETION_SIGNAL,
+    logging: ctx.logging,
+  });
+  commits.push(...(review.commits ?? []));
+
+  return {issue, commits};
+}
+
+/**
+ * Runs one plan → process → merge cycle.
+ *
+ * Selects issues (the forced set, or the planner's pick from the host-filtered
+ * candidates), works each through {@link processIssue} under a concurrency limit,
+ * then runs ONE merge agent over every issue that produced commits. The merge
+ * agent merges into the local base branch and closes the issues itself; the host
+ * never pushes — you review the finished PRD and push by hand.
  *
  * @param deps Runtime dependencies and injectable seams.
- * @return `true` if an issue was selected and processed, `false` if the planner
- *     found nothing to do (signal for the outer loop to stop).
+ * @return The number of issues planned this cycle (0 ⇒ the outer loop stops).
  */
-export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
+export async function runCycle(deps: CycleDeps): Promise<number> {
   const runFn = deps.run ?? run;
-  const exec =
-    deps.exec ??
-    ((command: string, args: readonly string[]) =>
-      execFileSync(command, [...args], {stdio: 'inherit'}));
-  const readEditPrompt =
-    deps.readEditPrompt ?? (() => readFileSync(REVIEW_EDIT_PROMPT_FILE, 'utf8'));
   const makeAgent = deps.makeAgent ?? buildAgent;
-  const branchAheadOfBase =
-    deps.branchAheadOfBase ??
-    ((branch: string, baseBranch: string) => {
-      const count = execFileSync(
-        'git',
-        ['rev-list', '--count', `${baseBranch}..${branch}`],
-        {encoding: 'utf8'},
-      ).trim();
-      return Number.parseInt(count, 10) > 0;
-    });
+  const ensureImage = deps.ensureImage ?? ensureDockerImageBuilt;
+  const runPhase: RunPhase = (options) =>
+    runSandcastlePhase(runFn, options, ensureImage);
 
   const sandbox = buildSandbox(deps.githubToken);
   const workerAgent = makeAgent(WORKER_AGENT);
@@ -587,9 +850,11 @@ export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
   const fullHooks = buildHooks(true);
   const {logging} = deps;
 
-  // ── 1. PLAN — pick one unblocked issue (analysis only, no deps installed) ──
-  let picked = deps.forcedIssue;
-  if (!picked) {
+  // ── 1. SELECT — forced issues bypass the planner entirely ──
+  let issues: readonly PickedIssue[];
+  if (deps.forcedIssues) {
+    issues = deps.forcedIssues;
+  } else {
     // Resolve the candidate set on the host so eligibility is a hard guarantee:
     // fetch agent-ready issues, then narrow to children of the PRD when given.
     const fetchIssues = deps.fetchIssues ?? fetchReadyIssues;
@@ -605,14 +870,13 @@ export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
           ? 'No agent-ready issues; stopping.'
           : `No agent-ready issues with parent PRD #${deps.prd}; stopping.`,
       );
-      return false;
+      return 0;
     }
 
-    const plannerAgent = makeAgent(PLANNER_AGENT);
-    const plan = await runFn({
+    const plan = await runPhase({
       name: 'planner',
       sandbox,
-      agent: plannerAgent,
+      agent: makeAgent(PLANNER_AGENT),
       hooks: lightHooks,
       promptFile: PLAN_PROMPT_FILE,
       promptArgs: {
@@ -626,87 +890,102 @@ export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
       completionSignal: NORMAL_COMPLETION_SIGNAL,
       logging,
     });
-    picked = parsePlan(plan.stdout);
-  }
-  if (!picked) {
-    console.log('Planner selected no unblocked issue; stopping.');
-    return false;
+    issues = parsePlan(plan.stdout);
   }
 
-  console.log(`Selected issue #${picked.number}: ${picked.title}`);
-  const branch = `sandcastle/issue-${picked.number}`;
-  const branchStrategy = {type: 'branch', branch} as const;
-  const promptArgs = {
-    ISSUE_NUMBER: String(picked.number),
-    ISSUE_TITLE: picked.title,
-    BRANCH: branch,
-    BASE_BRANCH: deps.baseBranch,
+  if (issues.length === 0) {
+    console.log('Planner selected no unblocked issues; stopping.');
+    return 0;
+  }
+
+  console.log(
+    `Planned ${issues.length} issue(s): ${issues
+      .map((issue) => `#${issue.number}`)
+      .join(', ')}`,
+  );
+
+  // ── 2. PROCESS — implement + review each issue under the concurrency limit ──
+  const ctx: CycleContext = {
+    runPhase,
+    sandbox,
+    workerAgent,
+    fullHooks,
+    baseBranch: deps.baseBranch,
+    logging,
   };
+  const limit = makeLimiter(deps.maxParallel ?? MAX_PARALLEL);
+  const settled = await Promise.allSettled(
+    issues.map((issue) => limit(() => processIssue(issue, ctx))),
+  );
 
-  // ── 2. IMPLEMENT — creates/reuses the sandcastle/issue-N worktree ──
-  const impl = await runFn({
-    name: 'implement',
-    sandbox,
-    agent: workerAgent,
-    hooks: fullHooks,
-    promptArgs,
-    promptFile: IMPLEMENT_PROMPT_FILE,
-    branchStrategy,
-    maxIterations: IMPLEMENT_MAX_ITERATIONS,
-    completionSignal: NORMAL_COMPLETION_SIGNAL,
-    logging,
-  });
+  const completed = settled
+    .filter(
+      (result): result is PromiseFulfilledResult<IssueResult> =>
+        result.status === 'fulfilled' && result.value.commits.length > 0,
+    )
+    .map((result) => result.value);
 
-  // ── 3. GATE — proceed when this run committed, or when the branch already
-  // holds commits ahead of base (a prior run's work being re-reviewed). Only
-  // bail when there is genuinely nothing on the branch to review. ──
-  if (
-    impl.commits.length === 0 &&
-    !branchAheadOfBase(branch, deps.baseBranch)
-  ) {
-    console.log(
-      `Issue #${picked.number}: implementer made no commits; leaving it open.`,
-    );
-    return true;
+  for (const result of settled) {
+    if (result.status === 'rejected') {
+      console.error(`An issue failed this cycle: ${result.reason}`);
+    }
   }
 
-  // ── 4. REVIEW — fresh session, reuses the worktree so it sees impl's work ──
-  const review = await runFn({
-    name: 'review',
+  // ── 3. MERGE — one agent merges every completed branch into the base ──
+  // Runs in a merge-to-head worktree cut from the base branch, so its merge
+  // commit folds back onto the host's checked-out branch. The agent merges each
+  // branch, resolves conflicts, re-verifies tests, and closes the issues (and any
+  // parent PRD it completes) itself. Following Matt Pocock's model the host never
+  // pushes — completed work stays committed locally for you to review and push by
+  // hand once the whole PRD is finished.
+  if (completed.length === 0) {
+    console.log('No issues completed this cycle; nothing to merge.');
+    return issues.length;
+  }
+
+  await runPhase({
+    name: 'merge',
     sandbox,
     agent: workerAgent,
     hooks: fullHooks,
-    promptArgs,
-    promptFile: REVIEW_PROMPT_FILE,
-    branchStrategy,
-    maxIterations: 1,
+    promptArgs: {
+      BRANCHES: completed.map((c) => `- ${c.issue.branch}`).join('\n'),
+      ISSUES: completed
+        .map((c) => `- #${c.issue.number}: ${c.issue.title}`)
+        .join('\n'),
+    },
+    promptFile: MERGE_PROMPT_FILE,
+    branchStrategy: {type: 'merge-to-head'},
+    maxIterations: MERGE_MAX_ITERATIONS,
     completionSignal: NORMAL_COMPLETION_SIGNAL,
     logging,
   });
 
-  // ── 5. EDIT — resume the review session so the editor has its full context ──
-  // resume() re-runs run() with the review phase's options spread in but the
-  // prompt forced inline, and Sandcastle rejects an inline prompt that still
-  // carries promptArgs. The edit prompt uses no {{placeholders}}, so clear the
-  // inherited promptArgs to keep the inline prompt valid.
-  await review.resume!(readEditPrompt(), {
-    promptArgs: undefined,
-    hooks: fullHooks,
-    completionSignal: NORMAL_COMPLETION_SIGNAL,
-    logging,
-  });
+  console.log(
+    `Cycle merged ${completed.length} issue(s) locally and closed them. Nothing pushed — review and push by hand when the PRD is complete.`,
+  );
+  return issues.length;
+}
 
-  // ── 6. FINALIZE on the host — the merge gate ──
-  exec('git', ['merge', '--no-ff', branch]);
-  exec('git', ['push']);
-  exec('gh', [
-    'issue',
-    'close',
-    String(picked.number),
-    '--reason',
-    'completed',
-  ]);
-  return true;
+/**
+ * Repeatedly runs {@link runCycle} until a cycle plans no issues or the cycle cap
+ * is reached. Each cycle re-plans, so completed (and now-closed) issues drop out
+ * of the candidate set and the loop converges. Mirrors Matt Pocock's outer loop.
+ *
+ * @param deps Runtime dependencies and injectable seams.
+ * @param maxCycles Upper bound on cycles for this invocation.
+ */
+export async function runCycles(
+  deps: CycleDeps,
+  maxCycles: number,
+): Promise<void> {
+  for (let cycle = 1; cycle <= maxCycles; cycle += 1) {
+    console.log(`── Cycle ${cycle}/${maxCycles} ──`);
+    const planned = await runCycle(deps);
+    if (planned === 0) {
+      break;
+    }
+  }
 }
 
 /**
@@ -747,13 +1026,13 @@ async function main(): Promise<void> {
   if (smoke) {
     // Smoke mode keeps the original single-run shape: a lightweight prompt in
     // a temporary worktree, with a completion signal the prompt never prints
-    // so --iterations N actually runs N smoke iterations.
-    await run({
+    // so --iterations N actually runs N smoke iterations (default 1).
+    await runSandcastlePhase(run, {
       name: 'smoke',
       sandbox: buildSandbox(githubToken),
       agent: buildAgent(WORKER_AGENT),
       promptFile: './.sandcastle/prompt.smoke.md',
-      maxIterations: iterations,
+      maxIterations: iterations ?? 1,
       branchStrategy: {type: 'merge-to-head'},
       copyToWorktree: [],
       completionSignal: SMOKE_COMPLETION_SIGNAL,
@@ -763,29 +1042,31 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Normal mode: process up to `iterations` issues, each through the full
-  // plan → implement → review → resume-edit → merge pipeline. The issue branch
-  // is cut from, and merged back into, the branch currently checked out.
+  // Normal mode: loop plan → process → merge cycles (Matt Pocock's model). Each
+  // issue's branch is cut from, and merged back into, the branch currently
+  // checked out; nothing is pushed.
   const baseBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
     encoding: 'utf8',
   }).trim();
 
+  // A forced issue bypasses the planner and runs a single cycle over just it.
   if (issue !== undefined) {
-    await runPipeline({
+    await runCycle({
       githubToken,
       baseBranch,
       logging,
-      forcedIssue: {number: issue, title: fetchIssueTitle(issue)},
+      forcedIssues: [
+        {
+          number: issue,
+          title: fetchIssueTitle(issue),
+          branch: `sandcastle/issue-${issue}`,
+        },
+      ],
     });
     return;
   }
 
-  for (let issue = 1; issue <= iterations; issue += 1) {
-    const processed = await runPipeline({githubToken, baseBranch, logging, prd});
-    if (!processed) {
-      break;
-    }
-  }
+  await runCycles({githubToken, baseBranch, logging, prd}, iterations ?? MAX_ITERATIONS);
 }
 
 // Run only when executed directly (e.g. `tsx main.mts`), not when imported by

@@ -4,7 +4,9 @@ import {test} from 'node:test';
 import {
   parseCliOptions,
   parsePlan,
-  runPipeline,
+  ensureDockerImageBuilt,
+  runCycle,
+  runCycles,
   extractParentIssue,
   filterByParent,
   PLANNER_AGENT,
@@ -13,8 +15,8 @@ import {
 
 /**
  * Builds a fake `run` that dispatches on the run's `name`, recording every call
- * and returning caller-supplied results. Lets us drive runPipeline's full
- * sequence without Docker.
+ * and returning caller-supplied results. Lets us drive the cycle's full sequence
+ * without Docker.
  */
 function makeFakeRun(results: Record<string, unknown>) {
   const calls: any[] = [];
@@ -25,14 +27,123 @@ function makeFakeRun(results: Record<string, unknown>) {
   return {fn, calls};
 }
 
-const PLAN_STDOUT = '<plan>{"number": 7, "title": "Fix auth"}</plan>';
+/** Builds the planner's `<plan>` stdout for the given issues (Matt's schema). */
+function plan(...issues: {number: number; title: string; branch?: string}[]) {
+  return `<plan>${JSON.stringify({issues})}</plan>`;
+}
+
+/** A one-issue plan used by most cycle tests. */
+const PLAN_ONE = plan({
+  number: 7,
+  title: 'Fix auth',
+  branch: 'sandcastle/issue-7',
+});
 
 /** One agent-ready issue, injected so planner-path tests never hit real `gh`. */
 const READY_ISSUES = [{number: 7, title: 'Fix auth', body: ''}];
 
-test('defaults to a single non-smoke, non-stdout run when no flags are given', () => {
+/** A completed implement result (has commits, so it gets reviewed and merged). */
+const IMPLEMENT_DONE = {stdout: '', commits: [{sha: 'abc'}], iterations: []};
+
+test('ensureDockerImageBuilt does not build when the image exists', () => {
+  const calls: string[][] = [];
+
+  ensureDockerImageBuilt(
+    (command, args) => {
+      calls.push([command, ...args]);
+      return 'sha256:existing';
+    },
+    () => {},
+  );
+
+  assert.deepEqual(calls, [
+    [
+      'docker',
+      'image',
+      'inspect',
+      'sandcastle:llm-hanabi',
+      '--format',
+      '{{.Id}}',
+    ],
+  ]);
+});
+
+test('ensureDockerImageBuilt builds when Docker reports the image is absent', () => {
+  const calls: string[][] = [];
+  const logs: string[] = [];
+
+  ensureDockerImageBuilt(
+    (command, args) => {
+      calls.push([command, ...args]);
+      if (command === 'docker') {
+        const error = new Error('Command failed: docker image inspect');
+        (error as Error & {stderr: Buffer}).stderr = Buffer.from(
+          'Error: No such image: sandcastle:llm-hanabi',
+        );
+        throw error;
+      }
+      return '';
+    },
+    (message) => logs.push(message),
+  );
+
+  assert.deepEqual(calls, [
+    [
+      'docker',
+      'image',
+      'inspect',
+      'sandcastle:llm-hanabi',
+      '--format',
+      '{{.Id}}',
+    ],
+    [
+      'npx',
+      'sandcastle',
+      'docker',
+      'build-image',
+      '--image-name',
+      'sandcastle:llm-hanabi',
+    ],
+  ]);
+  assert.deepEqual(logs, [
+    'Docker image sandcastle:llm-hanabi is missing; building it now...',
+  ]);
+});
+
+test('ensureDockerImageBuilt does not build when Docker inspection fails for another reason', () => {
+  const calls: string[][] = [];
+
+  assert.throws(
+    () =>
+      ensureDockerImageBuilt(
+        (command, args) => {
+          calls.push([command, ...args]);
+          const error = new Error('Command failed: docker image inspect');
+          (error as Error & {stderr: Buffer}).stderr = Buffer.from(
+            'permission denied while trying to connect to the Docker daemon socket',
+          );
+          throw error;
+        },
+        () => {},
+      ),
+    /Could not inspect Docker image sandcastle:llm-hanabi/,
+  );
+
+  assert.deepEqual(calls, [
+    [
+      'docker',
+      'image',
+      'inspect',
+      'sandcastle:llm-hanabi',
+      '--format',
+      '{{.Id}}',
+    ],
+  ]);
+});
+
+test('defaults to a non-smoke, non-stdout run with no iteration cap when no flags are given', () => {
   const options = parseCliOptions([]);
-  assert.deepEqual(options, {smoke: false, stdout: false, iterations: 1});
+  assert.deepEqual(options, {smoke: false, stdout: false});
 });
 
 test('--smoke enables smoke mode', () => {
@@ -83,8 +194,7 @@ test('extractParentIssue reads the number under the ## Parent section', () => {
 
 test('extractParentIssue ignores issue refs outside the ## Parent section', () => {
   // A slice that lists sibling blockers must not be read as their child.
-  const body =
-    '## Parent\n\n#50\n\n## Blocked by\n\n- #51\n- #52\n';
+  const body = '## Parent\n\n#50\n\n## Blocked by\n\n- #51\n- #52\n';
   assert.equal(extractParentIssue(body), 50);
 });
 
@@ -105,78 +215,100 @@ test('filterByParent keeps only issues whose parent is the PRD', () => {
   );
 });
 
-test('parsePlan extracts the issue from a <plan> block', () => {
-  const stdout = '<plan>{"number": 7, "title": "Fix auth"}</plan>';
-  assert.deepEqual(parsePlan(stdout), {number: 7, title: 'Fix auth'});
+test('parsePlan extracts an array of issues from a <plan> block', () => {
+  const stdout = plan(
+    {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+    {number: 8, title: 'Add cache', branch: 'sandcastle/issue-8'},
+  );
+  assert.deepEqual(parsePlan(stdout), [
+    {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+    {number: 8, title: 'Add cache', branch: 'sandcastle/issue-8'},
+  ]);
 });
 
 test('parsePlan ignores prose surrounding the <plan> block', () => {
+  const stdout = `I analyzed the backlog.\n${plan({
+    number: 12,
+    title: 'X',
+    branch: 'sandcastle/issue-12',
+  })}\nCOMPLETE`;
+  assert.deepEqual(parsePlan(stdout), [
+    {number: 12, title: 'X', branch: 'sandcastle/issue-12'},
+  ]);
+});
+
+test('parsePlan defaults the branch to sandcastle/issue-N when absent', () => {
+  assert.deepEqual(parsePlan(plan({number: 9, title: 'Y'})), [
+    {number: 9, title: 'Y', branch: 'sandcastle/issue-9'},
+  ]);
+});
+
+test('parsePlan defaults a missing title to an empty string', () => {
+  const stdout = '<plan>{"issues":[{"number":3}]}</plan>';
+  assert.deepEqual(parsePlan(stdout), [
+    {number: 3, title: '', branch: 'sandcastle/issue-3'},
+  ]);
+});
+
+test('parsePlan skips entries without a numeric number', () => {
   const stdout =
-    'I analyzed the backlog.\n<plan>{"number": 12, "title": "X"}</plan>\nCOMPLETE';
-  assert.deepEqual(parsePlan(stdout), {number: 12, title: 'X'});
+    '<plan>{"issues":[{"title":"no number"},{"number":5,"title":"ok"}]}</plan>';
+  assert.deepEqual(parsePlan(stdout), [
+    {number: 5, title: 'ok', branch: 'sandcastle/issue-5'},
+  ]);
 });
 
-test('parsePlan returns undefined when no <plan> block is present', () => {
-  assert.equal(parsePlan('No unblocked issues. COMPLETE'), undefined);
+test('parsePlan returns an empty array for an empty issues list', () => {
+  assert.deepEqual(parsePlan('<plan>{"issues":[]}</plan>'), []);
 });
 
-test('parsePlan returns undefined for malformed JSON', () => {
-  assert.equal(parsePlan('<plan>{not json}</plan>'), undefined);
+test('parsePlan returns an empty array when there is no <plan> block', () => {
+  assert.deepEqual(parsePlan('No unblocked issues. COMPLETE'), []);
 });
 
-test('parsePlan returns undefined when the number is missing', () => {
-  assert.equal(parsePlan('<plan>{"title": "no number"}</plan>'), undefined);
+test('parsePlan returns an empty array for malformed JSON', () => {
+  assert.deepEqual(parsePlan('<plan>{not json}</plan>'), []);
 });
 
-test('parsePlan defaults the title to an empty string', () => {
-  assert.deepEqual(parsePlan('<plan>{"number": 3}</plan>'), {
-    number: 3,
-    title: '',
-  });
+test('parsePlan returns an empty array when the issues key is missing', () => {
+  assert.deepEqual(parsePlan('<plan>{"number":7}</plan>'), []);
 });
 
-test('runPipeline stops and returns false when the planner picks no issue', async () => {
+test('runCycle returns 0 and runs only the planner when the planner picks no issue', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {stdout: 'No unblocked issues. COMPLETE', commits: [], iterations: []},
   });
-  const execCalls: string[][] = [];
 
-  const processed = await runPipeline({
+  const planned = await runCycle({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
-    exec: (command, args) => execCalls.push([command, ...args]),
-    readEditPrompt: () => 'EDIT',
   });
 
-  assert.equal(processed, false);
+  assert.equal(planned, 0);
   assert.deepEqual(
     calls.map((c) => c.name),
     ['planner'],
   );
-  assert.deepEqual(execCalls, []);
 });
 
-test('runPipeline skips the planner when a forced issue is supplied', async () => {
-  const {fn, calls} = makeFakeRun({
-    implement: {stdout: '', commits: [], iterations: []},
-  });
+test('runCycle skips the planner when forced issues are supplied', async () => {
+  const {fn, calls} = makeFakeRun({implement: IMPLEMENT_DONE});
 
-  const processed = await runPipeline({
+  const planned = await runCycle({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
-    forcedIssue: {number: 37, title: 'Seeded layout'},
+    forcedIssues: [
+      {number: 37, title: 'Seeded layout', branch: 'sandcastle/issue-37'},
+    ],
     run: fn as never,
-    exec: () => {},
-    readEditPrompt: () => 'EDIT',
-    branchAheadOfBase: () => false,
   });
 
-  assert.equal(processed, true);
+  assert.equal(planned, 1);
   assert.deepEqual(
     calls.map((c) => c.name),
-    ['implement'],
+    ['implement', 'review', 'merge'],
   );
   assert.deepEqual(calls[0].promptArgs, {
     ISSUE_NUMBER: '37',
@@ -186,13 +318,12 @@ test('runPipeline skips the planner when a forced issue is supplied', async () =
   });
 });
 
-test('runPipeline hands the planner only issues whose parent is the PRD', async () => {
+test('runCycle hands the planner only issues whose parent is the PRD', async () => {
   const {fn, calls} = makeFakeRun({
-    planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
-    implement: {stdout: '', commits: [], iterations: []}, // bail after implement
+    planner: {stdout: '<plan>{"issues":[]}</plan>', commits: [], iterations: []},
   });
 
-  await runPipeline({
+  await runCycle({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
     prd: 50,
@@ -202,9 +333,6 @@ test('runPipeline hands the planner only issues whose parent is the PRD', async 
       {number: 99, title: 'child of 7', body: '## Parent\n\n#7'},
     ],
     run: fn as never,
-    exec: () => {},
-    readEditPrompt: () => 'EDIT',
-    branchAheadOfBase: () => false,
   });
 
   const planner = calls.find((c) => c.name === 'planner');
@@ -214,133 +342,79 @@ test('runPipeline hands the planner only issues whose parent is the PRD', async 
   assert.match(planner.promptArgs.PRD_CONTEXT, /#50/);
 });
 
-test('runPipeline returns false without running the planner when no issue matches the PRD', async () => {
+test('runCycle returns 0 without running the planner when no issue matches the PRD', async () => {
   const {fn, calls} = makeFakeRun({});
 
-  const processed = await runPipeline({
+  const planned = await runCycle({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
     prd: 50,
-    fetchIssues: () => [
-      {number: 99, title: 'child of 7', body: '## Parent\n\n#7'},
-    ],
+    fetchIssues: () => [{number: 99, title: 'child of 7', body: '## Parent\n\n#7'}],
     run: fn as never,
-    exec: () => {},
-    readEditPrompt: () => 'EDIT',
   });
 
-  assert.equal(processed, false);
+  assert.equal(planned, 0);
   assert.deepEqual(calls, []); // planner never ran
 });
 
-test('runPipeline bails after implement when no commits were made', async () => {
+test('runCycle does not review or merge an issue whose implement produced no commits', async () => {
+  // Matt's gate: review runs only when implement committed; an issue with no
+  // commits is not reviewed and is not part of the merge set.
   const {fn, calls} = makeFakeRun({
-    planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
+    planner: {stdout: PLAN_ONE, commits: [], iterations: []},
     implement: {stdout: '', commits: [], iterations: []},
   });
-  const execCalls: string[][] = [];
 
-  const processed = await runPipeline({
+  const planned = await runCycle({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
-    exec: (command, args) => execCalls.push([command, ...args]),
-    readEditPrompt: () => 'EDIT',
-    branchAheadOfBase: () => false, // nothing on the branch to review
   });
 
-  assert.equal(processed, true); // issue was attempted
+  assert.equal(planned, 1); // an issue was planned and attempted
   assert.deepEqual(
     calls.map((c) => c.name),
-    ['planner', 'implement'],
+    ['planner', 'implement'], // no review, no merge
   );
-  assert.deepEqual(execCalls, []); // no merge/push/close
 });
 
-test('runPipeline proceeds to review when implement adds no new commits but the branch is already ahead of base', async () => {
-  // A re-run over an already-implemented issue: the implementer correctly makes
-  // no new commits this run, but the branch still holds the prior commit. The
-  // gate must fall through to review/finalize, not bail.
-  const resume = async () => ({stdout: '', commits: [{sha: 'def'}], iterations: []});
+test('runCycle runs the full plan→implement→review→merge flow for a completed issue', async () => {
   const {fn, calls} = makeFakeRun({
-    planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
-    implement: {stdout: '', commits: [], iterations: []}, // no new commits this run
-    review: {stdout: '', commits: [], iterations: [], resume},
+    planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+    implement: IMPLEMENT_DONE,
+    review: {stdout: '', commits: [{sha: 'def'}], iterations: []},
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
   });
-  const execCalls: string[][] = [];
 
-  const processed = await runPipeline({
+  const planned = await runCycle({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
-    exec: (command, args) => execCalls.push([command, ...args]),
-    readEditPrompt: () => 'EDIT',
-    branchAheadOfBase: () => true,
   });
 
-  assert.equal(processed, true);
+  assert.equal(planned, 1);
   assert.deepEqual(
     calls.map((c) => c.name),
-    ['planner', 'implement', 'review'],
-  );
-  assert.deepEqual(execCalls, [
-    ['git', 'merge', '--no-ff', 'sandcastle/issue-7'],
-    ['git', 'push'],
-    ['gh', 'issue', 'close', '7', '--reason', 'completed'],
-  ]);
-});
-
-test('runPipeline runs the full plan→implement→review→edit→finalize flow', async () => {
-  const resumeCalls: unknown[][] = [];
-  const {fn, calls} = makeFakeRun({
-    planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
-    implement: {stdout: '', commits: [{sha: 'abc'}], iterations: []},
-    review: {
-      stdout: '',
-      commits: [],
-      iterations: [],
-      resume: async (...args: unknown[]) => {
-        resumeCalls.push(args);
-        return {stdout: '', commits: [{sha: 'def'}], iterations: []};
-      },
-    },
-  });
-  const execCalls: string[][] = [];
-
-  const processed = await runPipeline({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
-    fetchIssues: () => READY_ISSUES,
-    run: fn as never,
-    exec: (command, args) => execCalls.push([command, ...args]),
-    readEditPrompt: () => 'EDIT-PROMPT-TEXT',
-  });
-
-  assert.equal(processed, true);
-
-  // Phase order.
-  assert.deepEqual(
-    calls.map((c) => c.name),
-    ['planner', 'implement', 'review'],
+    ['planner', 'implement', 'review', 'merge'],
   );
 
-  // Implement and review pin the same deterministic branch worktree.
   const implement = calls.find((c) => c.name === 'implement');
   const review = calls.find((c) => c.name === 'review');
+  const merge = calls.find((c) => c.name === 'merge');
+
+  // Implement and review pin the same deterministic branch worktree.
   assert.deepEqual(implement.branchStrategy, {
     type: 'branch',
     branch: 'sandcastle/issue-7',
   });
-  assert.equal(implement.maxIterations, 5); // relay headroom
   assert.deepEqual(review.branchStrategy, {
     type: 'branch',
     branch: 'sandcastle/issue-7',
   });
-  assert.equal(review.maxIterations, 1);
 
-  // Issue context threaded to the work phases.
+  // Issue context threaded to implement (all four args).
   assert.deepEqual(implement.promptArgs, {
     ISSUE_NUMBER: '7',
     ISSUE_TITLE: 'Fix auth',
@@ -348,91 +422,108 @@ test('runPipeline runs the full plan→implement→review→edit→finalize flow
     BASE_BRANCH: 'hgroup-ravi',
   });
 
-  // Edit resumes the review session with the edit-prompt text.
-  assert.equal(resumeCalls.length, 1);
-  assert.equal(resumeCalls[0][0], 'EDIT-PROMPT-TEXT');
-
-  // Host finalization happens last, in order.
-  assert.deepEqual(execCalls, [
-    ['git', 'merge', '--no-ff', 'sandcastle/issue-7'],
-    ['git', 'push'],
-    ['gh', 'issue', 'close', '7', '--reason', 'completed'],
-  ]);
-});
-
-test('runPipeline resumes the review session without sandcastle inline-prompt+promptArgs error', async () => {
-  // Mirror sandcastle's real resume(): it re-runs run() with the original
-  // review options spread in, forces an inline prompt (promptFile cleared), and
-  // rejects an inline prompt that still carries promptArgs. A permissive stub
-  // hides this; this fake reproduces the live failure unless the edit phase
-  // clears the inherited promptArgs.
-  const calls: any[] = [];
-  let resumeOptionsSeen: {promptArgs?: unknown} | undefined;
-
-  const run = async (options: any) => {
-    calls.push(options);
-    const base =
-      {
-        planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
-        implement: {stdout: '', commits: [{sha: 'abc'}], iterations: []},
-        review: {stdout: '', commits: [], iterations: []},
-      }[options.name as string] ?? {stdout: '', commits: [], iterations: []};
-
-    if (options.name !== 'review') {
-      return base;
-    }
-
-    const reviewOptions = options;
-    return {
-      ...base,
-      resume: async (prompt: string, resumeOptions: any = {}) => {
-        resumeOptionsSeen = resumeOptions;
-        const merged = {
-          ...reviewOptions,
-          ...resumeOptions,
-          prompt,
-          promptFile: undefined,
-        };
-        if (
-          merged.prompt !== undefined &&
-          Object.keys(merged.promptArgs ?? {}).length > 0
-        ) {
-          throw new Error('promptArgs is only supported with promptFile');
-        }
-        return {stdout: '', commits: [{sha: 'def'}], iterations: []};
-      },
-    };
-  };
-
-  await runPipeline({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
-    fetchIssues: () => READY_ISSUES,
-    run: run as never,
-    exec: () => {},
-    readEditPrompt: () => 'EDIT-PROMPT-TEXT',
+  // The merged review prompt references number/branch/base but not the title.
+  assert.deepEqual(review.promptArgs, {
+    ISSUE_NUMBER: '7',
+    BRANCH: 'sandcastle/issue-7',
+    BASE_BRANCH: 'hgroup-ravi',
   });
 
-  // The edit phase must explicitly clear the inherited promptArgs so the
-  // inline edit prompt is accepted.
-  assert.deepEqual(resumeOptionsSeen?.promptArgs, undefined);
+  // The single merge agent runs in a merge-to-head worktree and receives the
+  // completed branch and issue as Matt-style lists.
+  assert.deepEqual(merge.branchStrategy, {type: 'merge-to-head'});
+  assert.deepEqual(merge.promptArgs, {
+    BRANCHES: '- sandcastle/issue-7',
+    ISSUES: '- #7: Fix auth',
+  });
 });
 
-test('runPipeline runs the planner on gpt-5.4 and the work phases on gpt-5.5', async () => {
-  const resume = async () => ({stdout: '', commits: [], iterations: []});
+test('runCycle processes multiple planned issues and merges them all in one pass', async () => {
   const {fn, calls} = makeFakeRun({
-    planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
-    implement: {stdout: '', commits: [{sha: 'abc'}], iterations: []},
-    review: {stdout: '', commits: [], iterations: [], resume},
+    planner: {
+      stdout: plan(
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+        {number: 8, title: 'Add cache', branch: 'sandcastle/issue-8'},
+      ),
+      commits: [],
+      iterations: [],
+    },
+    implement: IMPLEMENT_DONE,
+    review: {stdout: '', commits: [], iterations: []},
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
   });
 
-  await runPipeline({
+  const planned = await runCycle({
     githubToken: 't',
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
-    exec: () => {},
-    readEditPrompt: () => 'EDIT',
+  });
+
+  assert.equal(planned, 2);
+
+  // With MAX_PARALLEL = 1 the issues run one at a time, then a single merge.
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ['planner', 'implement', 'review', 'implement', 'review', 'merge'],
+  );
+
+  const merge = calls.find((c) => c.name === 'merge');
+  assert.deepEqual(merge.promptArgs, {
+    BRANCHES: '- sandcastle/issue-7\n- sandcastle/issue-8',
+    ISSUES: '- #7: Fix auth\n- #8: Add cache',
+  });
+});
+
+test('runCycle retries once when the Docker provider reports the image missing', async () => {
+  const calls: any[] = [];
+  let ensureCalls = 0;
+  let failedOnce = false;
+
+  const run = async (options: any) => {
+    calls.push(options);
+    if (!failedOnce) {
+      failedOnce = true;
+      throw new Error(
+        "Provider 'docker' create failed: Image 'sandcastle:llm-hanabi' not found locally. Build it first with 'sandcastle docker build-image'.",
+      );
+    }
+    return options.name === 'implement' ? IMPLEMENT_DONE : {stdout: '', commits: [], iterations: []};
+  };
+
+  const planned = await runCycle({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    forcedIssues: [
+      {number: 37, title: 'Seeded layout', branch: 'sandcastle/issue-37'},
+    ],
+    run: run as never,
+    ensureImage: () => {
+      ensureCalls += 1;
+    },
+  });
+
+  assert.equal(planned, 1);
+  assert.equal(ensureCalls, 1);
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ['implement', 'implement', 'review', 'merge'],
+  );
+});
+
+test('runCycle runs the planner on gpt-5.4 and the work phases on gpt-5.5', async () => {
+  const {fn, calls} = makeFakeRun({
+    planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+    implement: IMPLEMENT_DONE,
+    review: {stdout: '', commits: [], iterations: []},
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
+  });
+
+  await runCycle({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
+    run: fn as never,
     // Identity factory makes the chosen agent spec observable.
     makeAgent: (spec) => spec as never,
   });
@@ -442,5 +533,51 @@ test('runPipeline runs the planner on gpt-5.4 and the work phases on gpt-5.5', a
   assert.deepEqual(PLANNER_AGENT, {model: 'gpt-5.4', effort: 'medium'});
   assert.deepEqual(agentFor('implement'), WORKER_AGENT);
   assert.deepEqual(agentFor('review'), WORKER_AGENT);
+  assert.deepEqual(agentFor('merge'), WORKER_AGENT);
   assert.deepEqual(WORKER_AGENT, {model: 'gpt-5.5', effort: 'medium'});
+});
+
+test('runCycles stops as soon as a cycle plans no issues', async () => {
+  const {fn, calls} = makeFakeRun({
+    planner: {stdout: '<plan>{"issues":[]}</plan>', commits: [], iterations: []},
+  });
+
+  await runCycles(
+    {
+      githubToken: 't',
+      baseBranch: 'hgroup-ravi',
+      fetchIssues: () => READY_ISSUES,
+      run: fn as never,
+    },
+    5,
+  );
+
+  // The empty first cycle ends the loop; the planner runs exactly once.
+  assert.deepEqual(
+    calls.filter((c) => c.name === 'planner').length,
+    1,
+  );
+});
+
+test('runCycles loops up to maxCycles while issues remain unfinished', async () => {
+  // The planner keeps returning an issue that never completes (no implement
+  // commits), so each cycle plans work but merges nothing. The loop must stop at
+  // the maxCycles cap rather than spinning forever.
+  const {fn, calls} = makeFakeRun({
+    planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+    implement: {stdout: '', commits: [], iterations: []},
+  });
+
+  await runCycles(
+    {
+      githubToken: 't',
+      baseBranch: 'hgroup-ravi',
+      fetchIssues: () => READY_ISSUES,
+      run: fn as never,
+    },
+    3,
+  );
+
+  assert.equal(calls.filter((c) => c.name === 'planner').length, 3);
+  assert.equal(calls.filter((c) => c.name === 'merge').length, 0);
 });

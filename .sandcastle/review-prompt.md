@@ -3,13 +3,13 @@ Branch: {{BRANCH}} (cut from {{BASE_BRANCH}})
 
 # Task
 
-Use the /review skill to review the implementation of issue #{{ISSUE_NUMBER}} on
-this branch.
+This phase does TWO things in one pass on this branch: first **review** the
+implementation of issue #{{ISSUE_NUMBER}}, then **fix** the valid findings.
 
-You are an expert code reviewer. Your job in THIS phase is to perform a thorough
-review only. Do not modify files, do not commit, do not push, do not close or
-edit the issue, and do not create a PR. A follow-up phase resumes this exact
-session to make the code changes — so report findings now, don't fix them yet.
+You are an expert code reviewer and engineer. Review thoroughly first, then make
+the code changes to address every finding that needs fixing. If, after reviewing,
+nothing needs fixing, skip straight to # Commit and say so. Do not push, do not
+close or edit the issue, and do not create a PR — the merge phase handles that.
 
 # GitHub Issue
 
@@ -41,14 +41,12 @@ git diff {{BASE_BRANCH}}...HEAD
    - relevant test/style/config files
 3. Read the diff carefully.
 4. Verify the implementation satisfies the issue and linked PRD.
-5. Stress-test edge cases. Do not add new tests yet — they can be added in the
-   resumed fix phase.
+5. Stress-test edge cases.
 6. Think about clarity, maintainability, and consistency while preserving behavior.
 7. Identify scope creep, missing requirements, behavioral regressions, brittle
    tests, or maintainability problems.
-8. Do not fix anything yet. Report findings only.
 
-Use the /review skill's two-axis format:
+Use the /review skill's two-axis format to record findings before you fix them:
 
 ## Standards
 Report violations of documented repo standards, local code conventions, or clear
@@ -63,4 +61,43 @@ behavior, or scope creep. Cite issue or PRD text where possible.
 Lead with findings, ordered by severity. If there are no findings, say that
 clearly and mention remaining test gaps or residual risk.
 
-When your review is complete, output `<promise>COMPLETE</promise>`.
+# Fix Process
+
+Now fix every valid finding. Use the /tdd skill strictly:
+
+1. For each behavioral or spec finding, first add or update a focused failing test.
+2. Implement the smallest correct fix.
+3. Run the targeted test and get it green.
+4. Repeat one finding at a time.
+5. Refactor only while tests are green.
+6. Keep tests behavior-focused through public interfaces. Do not create artificial
+   test seams just to test internals.
+
+For standards-only findings that do not need tests, make the smallest code cleanup
+and run the nearest relevant verification.
+
+# Verification
+
+Before committing:
+- Run the smallest meaningful pytest scope for the touched code.
+- Run `uv run python -m compileall -q src tests` if Python code changed.
+- Run any additional focused checks the findings specifically require.
+- Do not run full training jobs or W&B-backed commands.
+
+If verification fails, fix it before proceeding. If you are genuinely blocked,
+explain the blocker and stop — do not fabricate a fix.
+
+# Commit
+
+When all valid findings are fixed and verification passes, make one follow-up
+local commit with a conventional message:
+
+- Prefer `fix: address review findings for issue #{{ISSUE_NUMBER}}`.
+- Mention the issue number in the body if useful.
+
+If nothing needed fixing, make no commit.
+
+Do **not** push the branch, create a PR, post comments, close the issue, or edit
+labels — the merge phase merges the branch and closes the issue after this phase.
+
+When done, output `<promise>COMPLETE</promise>`.
