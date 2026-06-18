@@ -548,9 +548,13 @@ def _write_results(path: Path, result: EvalResult) -> None:
 
 
 def _results_artifact_path(output_path: str | Path | None, result: EvalResult) -> Path:
+    """Resolve the caller-supplied or default per-run results artifact path."""
+
     if output_path is not None:
         return Path(output_path)
 
+    # Prefer the most specific model identity available, then include run
+    # parameters that distinguish otherwise similar result artifacts.
     model_path = result.seed_file or result.policy_config or result.checkpoint_dir or "policy"
     model_id = _filename_slug(Path(model_path).stem or Path(model_path).name)
     seat_id = (
