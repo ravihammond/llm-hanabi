@@ -1,9 +1,19 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from hanabi_live import cli
+from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
 from hanabi_live.layout import SeededInitialLayout
+
+
+def _valid_deck() -> list[tuple[int, int]]:
+    deck = []
+    for color in range(NUM_COLORS):
+        for rank, count in enumerate(CARD_COUNTS_BY_RANK):
+            deck.extend((color, rank) for _ in range(count))
+    return deck
 
 
 def test_play_resolves_overrides_and_writes_artifact(
@@ -51,6 +61,7 @@ roster:
             "roster.1.model_path=/models/override",
             "--write-artifact",
             str(artifact_path),
+            "--no-start-stack",
         ]
     )
 
@@ -116,6 +127,7 @@ roster:
             "play",
             "--config",
             str(config_path),
+            "--no-start-stack",
             "--seed",
             "200",
         ]
@@ -188,6 +200,11 @@ roster:
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(
+        cli,
+        "run_single_game_acceptance_slice",
+        lambda *, created_game, payload, replay_dir: tmp_path / "replay.json",
+    )
 
     exit_code = cli.main(
         [
@@ -206,3 +223,101 @@ roster:
     output = capsys.readouterr().out
     assert "created single_game: single_game_300" in output
     assert "join roster_player_0: http://127.0.0.1:8765/join/roster_player_0" in output
+    assert f"replay written: {tmp_path / 'replay.json'}" in output
+
+
+def test_play_runs_random_bot_acceptance_slice_and_writes_replay(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "single_game_local_random_bot.yaml"
+    replay_dir = tmp_path / "replays"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 400
+  game_index: 7
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: builtin://random
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 407
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
+            assert control_port == 8765
+
+        def start(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8765"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            return cli.CreatedSingleGame(
+                game_id="single_game_407",
+                mode="single_game",
+                game_seed=407,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8765/join/local-human"
+                },
+            )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--replay-dir",
+            str(replay_dir),
+        ]
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "join roster_player_0: http://127.0.0.1:8765/join/local-human" in output
+    assert "replay written:" in output
+
+    replay_paths = list(replay_dir.glob("*.json"))
+    assert len(replay_paths) == 1
+    replay = json.loads(replay_paths[0].read_text())
+    assert replay["game_id"] == "single_game_407"
+    assert replay["seed"] == 400
+    assert replay["game_index"] == 7
+    assert replay["game_seed"] == 407
+    assert replay["seeded_initial_layout"]["seat_order"] == [1, 0]
+    assert replay["seeded_initial_layout"]["roster_player_to_seat_id"] == {
+        "0": "seat_1",
+        "1": "seat_0",
+    }
+    assert replay["players_by_seat"] == [
+        {"seat_id": "seat_0", "roster_player_id": "roster_player_1", "type": "bot"},
+        {"seat_id": "seat_1", "roster_player_id": "roster_player_0", "type": "human"},
+    ]
+    assert replay["actions"]
+    assert all(
+        action["action"] in action["legal_actions"] for action in replay["actions"]
+    )
+    assert replay["final_score"] == 0
+    assert replay["terminal_reason"] == "acceptance_smoke_complete"

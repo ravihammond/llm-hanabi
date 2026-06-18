@@ -20,6 +20,7 @@ from hanabi_live.config import (
 )
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
 from hanabi_live.doctor import run_doctor
+from hanabi_live.single_game import run_single_game_acceptance_slice
 from hanabi_live.stack import DockerComposeStack
 
 
@@ -81,11 +82,17 @@ def _run_play(args: argparse.Namespace) -> int:
         artifact_path.write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-    if args.compose_file:
+    if not args.no_start_stack:
         created_game = _start_stack_and_create_single_game(args, payload)
         print(f"created single_game: {created_game.game_id}")
         for roster_player_id, join_link in sorted(created_game.join_links.items()):
             print(f"join {roster_player_id}: {join_link}")
+        replay_path = run_single_game_acceptance_slice(
+            created_game=created_game,
+            payload=payload,
+            replay_dir=Path(args.replay_dir),
+        )
+        print(f"replay written: {replay_path}")
     return 0
 
 
@@ -112,8 +119,10 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--no-chat-enabled", dest="chat_enabled", action="store_false")
     play.add_argument("--set", dest="set_overrides", action="append", default=[])
     play.add_argument("--write-artifact")
-    play.add_argument("--compose-file")
+    play.add_argument("--replay-dir", default="artifacts/hanabi-live/replays")
+    play.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
     play.add_argument("--control-port", type=int, default=8765)
+    play.add_argument("--no-start-stack", action="store_true")
 
     subparsers.add_parser("doctor")
     return parser
