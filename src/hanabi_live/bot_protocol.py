@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import select
 import subprocess
 import sys
@@ -10,6 +11,18 @@ from typing import Any, TextIO
 
 class BotProtocolError(RuntimeError):
     """Raised when a subprocess bot violates the JSON protocol."""
+
+    def __init__(self, message: str, *, stderr_excerpt: str | None = None) -> None:
+        super().__init__(message)
+        self.stderr_excerpt = stderr_excerpt
+
+
+class BotFailureError(RuntimeError):
+    """Raised when a bot failure must stop the current game."""
+
+    def __init__(self, message: str, *, report: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.report = report or {"failure_type": "bot_failure", "message": message}
 
 
 @dataclass
@@ -30,17 +43,49 @@ class SubprocessBotBridge:
             raise BotProtocolError(
                 "Only builtin://random Bot Model Path is supported in this slice."
             )
+        command = [sys.executable, "-m", "hanabi_live.random_bot"]
+        cwd = Path.cwd()
         process = subprocess.Popen(
-            [sys.executable, "-m", "hanabi_live.random_bot"],
+            command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
         bridge = cls(roster_player_id=roster_player_id, process=process)
-        ready = bridge._read_message()
+        try:
+            ready = bridge._read_message()
+        except BotProtocolError as exc:
+            failure_type = (
+                "readiness_timeout"
+                if "Timed out waiting for bot response" in str(exc)
+                else "startup_failure"
+            )
+            raise BotFailureError(
+                f"Bot {roster_player_id} startup failed: {exc}",
+                report=_startup_failure_report(
+                    failure_type=failure_type,
+                    roster_player_id=roster_player_id,
+                    command=command,
+                    cwd=cwd,
+                    process=process,
+                    message=str(exc),
+                    stderr_excerpt=exc.stderr_excerpt,
+                ),
+            ) from exc
         if ready.get("type") != "ready":
-            raise BotProtocolError(f"Bot {roster_player_id} did not become ready.")
+            raise BotFailureError(
+                f"Bot {roster_player_id} startup failed: did not become ready.",
+                report=_startup_failure_report(
+                    failure_type="startup_failure",
+                    roster_player_id=roster_player_id,
+                    command=command,
+                    cwd=cwd,
+                    process=process,
+                    message="did not become ready",
+                    response=ready,
+                ),
+            )
         return bridge
 
     def start_game(self, payload: dict[str, Any]) -> None:
@@ -64,19 +109,49 @@ class SubprocessBotBridge:
     def request_action(self, legal_actions: list[str]) -> str:
         """Ask the bot to select one legal action."""
 
-        self._write_message(
-            {
-                "type": "action_request",
-                "legal_actions": legal_actions,
-            }
-        )
-        response = self._read_message()
+        request = {
+            "type": "action_request",
+            "legal_actions": legal_actions,
+        }
+        self._write_message(request)
+        try:
+            response = self._read_message()
+        except BotProtocolError as exc:
+            failure_type = (
+                "action_timeout"
+                if "Timed out waiting for bot response" in str(exc)
+                else "invalid_action"
+            )
+            raise BotFailureError(
+                f"Bot {self.roster_player_id} action request failed: {exc}",
+                report={
+                    "failure_type": failure_type,
+                    "roster_player_id": self.roster_player_id,
+                    "action_request": request,
+                    "action_response": None,
+                    "message": str(exc),
+                },
+            ) from exc
         if response.get("type") != "action_response":
-            raise BotProtocolError(f"Bot {self.roster_player_id} did not return action.")
+            raise BotFailureError(
+                f"Bot {self.roster_player_id} did not return action.",
+                report={
+                    "failure_type": "invalid_action",
+                    "roster_player_id": self.roster_player_id,
+                    "action_request": request,
+                    "action_response": response,
+                },
+            )
         action = response.get("action")
         if action not in legal_actions:
-            raise BotProtocolError(
-                f"Bot {self.roster_player_id} selected illegal action {action!r}."
+            raise BotFailureError(
+                f"Bot {self.roster_player_id} selected illegal action {action!r}.",
+                report={
+                    "failure_type": "invalid_action",
+                    "roster_player_id": self.roster_player_id,
+                    "action_request": request,
+                    "action_response": response,
+                },
             )
         return str(action)
 
@@ -119,7 +194,8 @@ class SubprocessBotBridge:
         if not line:
             stderr = self.process.stderr.read() if self.process.stderr else ""
             raise BotProtocolError(
-                f"Bot {self.roster_player_id} closed stdout. stderr: {stderr}"
+                f"Bot {self.roster_player_id} closed stdout. stderr: {stderr}",
+                stderr_excerpt=stderr,
             )
         try:
             message = json.loads(line)
@@ -137,3 +213,38 @@ def _readline_with_timeout(stream: TextIO, timeout_seconds: float) -> str:
     if not ready:
         raise BotProtocolError("Timed out waiting for bot response.")
     return stream.readline()
+
+
+def _startup_failure_report(
+    *,
+    failure_type: str,
+    roster_player_id: str,
+    command: list[str],
+    cwd: Path,
+    process: subprocess.Popen[str],
+    message: str,
+    response: dict[str, Any] | None = None,
+    stderr_excerpt: str | None = None,
+) -> dict[str, Any]:
+    report: dict[str, Any] = {
+        "failure_type": failure_type,
+        "roster_player_id": roster_player_id,
+        "command": command,
+        "cwd": str(cwd),
+        "exit_code": process.poll(),
+        "stderr_excerpt": (
+            stderr_excerpt[:4000]
+            if stderr_excerpt is not None
+            else _stderr_excerpt(process)
+        ),
+        "message": message,
+    }
+    if response is not None:
+        report["response"] = response
+    return report
+
+
+def _stderr_excerpt(process: subprocess.Popen[str], *, limit: int = 4000) -> str:
+    if process.poll() is None or process.stderr is None:
+        return ""
+    return process.stderr.read()[:limit]
