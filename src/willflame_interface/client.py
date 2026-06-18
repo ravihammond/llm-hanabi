@@ -54,7 +54,7 @@ class WillFlameClient:
 
         return self._request(
             {
-                "type": "game_start",
+                "type": "game-start",
                 "deck": deck,
                 "players": players,
                 "botSeat": bot_seat,
@@ -66,7 +66,7 @@ class WillFlameClient:
     def request_action(self) -> dict[str, int]:
         """Ask the adapter for the bot's chosen perform action."""
 
-        response = self._request({"type": "action_request"})
+        response = self._request({"type": "action-request"})
         if response.get("type") != "action":
             raise RuntimeError(f"Expected action response, got {response}.")
         return {
@@ -80,7 +80,7 @@ class WillFlameClient:
 
         return self._request(
             {
-                "type": "action_notify",
+                "type": "action-notify",
                 "actor": actor,
                 "action": action,
             }

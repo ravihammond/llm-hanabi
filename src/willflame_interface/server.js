@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
 import http from 'node:http';
+import { dirname, resolve } from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
-import HGroup from '../../third_party/hanabi-bot/src/conventions/h-group.js';
-import { State } from '../../third_party/hanabi-bot/src/basics/State.js';
-import { ACTION, END_CONDITION, MAX_H_LEVEL } from '../../third_party/hanabi-bot/src/constants.js';
-import * as Utils from '../../third_party/hanabi-bot/src/tools/util.js';
-import logger from '../../third_party/hanabi-bot/src/tools/logger.js';
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BOT_ROOT = resolve(HERE, '../../third_party/hanabi-bot');
+const BOT_HGROUP = resolve(BOT_ROOT, 'src/conventions/h-group.js');
 
 const NO_VARIANT = Object.freeze({
 	id: 0,
@@ -15,10 +16,38 @@ const NO_VARIANT = Object.freeze({
 	shortForms: ['r', 'y', 'g', 'b', 'p']
 });
 
-logger.setLevel(logger.LEVELS.ERROR);
+let botModules;
+let activeSocket;
+
+async function loadBotModules() {
+	if (botModules)
+		return botModules;
+	if (!existsSync(BOT_HGROUP))
+		throw new Error(`WillFlame Bot submodule is not checked out at ${BOT_ROOT}.`);
+
+	const [
+		{ default: HGroup },
+		{ State },
+		{ ACTION, END_CONDITION, MAX_H_LEVEL },
+		Utils,
+		{ default: logger }
+	] = await Promise.all([
+		import('../../third_party/hanabi-bot/src/conventions/h-group.js'),
+		import('../../third_party/hanabi-bot/src/basics/State.js'),
+		import('../../third_party/hanabi-bot/src/constants.js'),
+		import('../../third_party/hanabi-bot/src/tools/util.js'),
+		import('../../third_party/hanabi-bot/src/tools/logger.js')
+	]);
+
+	logger.setLevel(logger.LEVELS.ERROR);
+	botModules = { HGroup, State, ACTION, END_CONDITION, MAX_H_LEVEL, Utils };
+	return botModules;
+}
 
 class BotSeatGame {
-	constructor({ deck, players, botSeat, convention, level }) {
+	constructor({ deck, players, botSeat, convention, level }, modules) {
+		const { HGroup, State, MAX_H_LEVEL, Utils } = modules;
+
 		if (convention !== 'HGroup')
 			throw new Error(`WillFlame adapter supports only HGroup, got ${convention}.`);
 		if (!Number.isInteger(level) || level < 1 || level > MAX_H_LEVEL)
@@ -51,6 +80,7 @@ class BotSeatGame {
 		}
 
 		this.game = game;
+		this.modules = modules;
 	}
 
 	async takeAction() {
@@ -68,6 +98,7 @@ class BotSeatGame {
 
 		const stateBefore = this.game.state;
 		const order = stateBefore.cardOrder + 1;
+		const { END_CONDITION, Utils } = this.modules;
 		const internalAction = Utils.performToAction(stateBefore, action, actor, this.deck);
 		let nextGame = this.game.handle_action(internalAction);
 
@@ -87,7 +118,7 @@ class BotSeatGame {
 		this.turnPrepared = false;
 
 		return {
-			type: 'action_applied',
+			type: 'action-applied',
 			score: this.game.state.score,
 			strikes: this.game.state.strikes,
 			turn: this.turn
@@ -107,6 +138,8 @@ class BotSeatGame {
 }
 
 async function simulateNativeSelfPlay({ deck, players, convention, level }) {
+	const { HGroup, State, ACTION, END_CONDITION, Utils } = await loadBotModules();
+
 	if (convention !== 'HGroup')
 		throw new Error(`WillFlame native parity supports only HGroup, got ${convention}.`);
 	if (!Array.isArray(players) || players.length !== 2)
@@ -223,13 +256,18 @@ async function main() {
 	}
 
 	const server = http.createServer();
-server.on('upgrade', (request, socket) => {
-	try {
-		acceptWebSocket(request, socket);
-	}
-	catch (error) {
-		socket.destroy(error);
-	}
+	server.on('upgrade', (request, socket) => {
+		try {
+			if (activeSocket) {
+				socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
+				socket.destroy();
+				return;
+			}
+			acceptWebSocket(request, socket);
+		}
+		catch (error) {
+			socket.destroy(error);
+		}
 	});
 	server.listen(args.port, args.host, () => {
 		const address = server.address();
@@ -242,24 +280,24 @@ function handleMessageFactory() {
 	return async function handleMessage(message, send) {
 		try {
 			const request = JSON.parse(message);
-			if (request.type === 'game_start') {
+			if (request.type === 'game-start' || request.type === 'game_start') {
 				botGame = new BotSeatGame({
 					deck: request.deck,
 					players: request.players,
 					botSeat: Number(request.botSeat),
 					convention: request.convention,
 					level: Number(request.level)
-				});
-				send({ type: 'game_started', botSeat: botGame.botSeat, level: Number(request.level) });
+				}, await loadBotModules());
+				send({ type: 'game-started', botSeat: botGame.botSeat, level: Number(request.level) });
 			}
-			else if (request.type === 'action_request') {
+			else if (request.type === 'action-request' || request.type === 'action_request') {
 				if (!botGame)
-					throw new Error('Call game_start before action_request.');
+					throw new Error('Call game-start before action-request.');
 				send({ type: 'action', action: await botGame.takeAction() });
 			}
-			else if (request.type === 'action_notify') {
+			else if (request.type === 'action-notify' || request.type === 'action_notify') {
 				if (!botGame)
-					throw new Error('Call game_start before action_notify.');
+					throw new Error('Call game-start before action-notify.');
 				send(botGame.notifyAction(Number(request.actor), request.action));
 			}
 			else {
@@ -289,6 +327,7 @@ function acceptWebSocket(request, socket) {
 		`Sec-WebSocket-Accept: ${accept}`,
 		'\r\n'
 	].join('\r\n'));
+	activeSocket = socket;
 
 	const handleMessage = handleMessageFactory();
 	let buffer = Buffer.alloc(0);
@@ -309,7 +348,13 @@ function acceptWebSocket(request, socket) {
 				void handleMessage(decoded.payload.toString('utf8'), send);
 		}
 	});
-	socket.on('error', () => {});
+	const clearActiveSocket = () => {
+		if (activeSocket === socket)
+			activeSocket = undefined;
+	};
+	socket.on('close', clearActiveSocket);
+	socket.on('end', clearActiveSocket);
+	socket.on('error', clearActiveSocket);
 }
 
 function decodeFrame(buffer) {

@@ -6,15 +6,18 @@ import time
 from pathlib import Path
 
 import pytest
+import jax.numpy as jnp
+from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
 from willflame_interface.bridge import (
     ACTION_END,
     HandOrderTracker,
+    bot_deck_to_pairs,
     bot_action_to_jax,
 )
 from willflame_interface.client import WillFlameClient
 
-pytestmark = pytest.mark.willflame
+pytestmark = [pytest.mark.willflame, pytest.mark.jax]
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "src" / "willflame_interface" / "server.js"
@@ -112,6 +115,8 @@ def _replay_adapter_for_seat(
     native_score: int,
     bot_seat: int,
 ) -> None:
+    env = HanabiEnv(num_agents=2, shuffle_player_order=False)
+    _, state = env.reset_from_deck_of_pairs(jnp.asarray(bot_deck_to_pairs(deck)))
     tracker = HandOrderTracker(deck_size=len(deck))
     last_response = None
     with WillFlameClient(f"ws://127.0.0.1:{port}") as client:
@@ -130,15 +135,23 @@ def _replay_adapter_for_seat(
             if actor == bot_seat:
                 response = client.request_action()
                 assert response == expected
-                assert bot_action_to_jax(response, actor=actor, tracker=tracker) == bot_action_to_jax(
-                    expected, actor=actor, tracker=tracker
-                )
+
+            jax_action = bot_action_to_jax(expected, actor=actor, tracker=tracker)
+            _, state, _, _, _ = env.step_env(
+                None,
+                state,
+                {
+                    "agent_0": jax_action if actor == 0 else env.num_moves - 1,
+                    "agent_1": jax_action if actor == 1 else env.num_moves - 1,
+                },
+            )
 
             last_response = client.notify_action(actor=actor, action=expected)
             tracker.apply_bot_action(actor=actor, action=expected)
 
     assert last_response is not None
     assert last_response["score"] == native_score
+    assert int(state.score) == native_score
 
 
 def test_adapter_reproduces_native_self_play_actions_and_score() -> None:
