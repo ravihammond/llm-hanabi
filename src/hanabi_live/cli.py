@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
+import secrets
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -16,7 +18,9 @@ from hanabi_live.config import (
     parse_override_value,
     resolve_play_config,
 )
+from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
 from hanabi_live.doctor import run_doctor
+from hanabi_live.stack import DockerComposeStack
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -77,6 +81,11 @@ def _run_play(args: argparse.Namespace) -> int:
         artifact_path.write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
+    if args.compose_file:
+        created_game = _start_stack_and_create_single_game(args, payload)
+        print(f"created single_game: {created_game.game_id}")
+        for roster_player_id, join_link in sorted(created_game.join_links.items()):
+            print(f"join {roster_player_id}: {join_link}")
     return 0
 
 
@@ -103,9 +112,42 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--no-chat-enabled", dest="chat_enabled", action="store_false")
     play.add_argument("--set", dest="set_overrides", action="append", default=[])
     play.add_argument("--write-artifact")
+    play.add_argument("--compose-file")
+    play.add_argument("--control-port", type=int, default=8765)
 
     subparsers.add_parser("doctor")
     return parser
+
+
+def _start_stack_and_create_single_game(
+    args: argparse.Namespace, payload: dict
+) -> CreatedSingleGame:
+    admin_token = secrets.token_urlsafe(32)
+    stack = DockerComposeStack(
+        compose_file=Path(args.compose_file),
+        control_port=args.control_port,
+    )
+    prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
+    prior_port = os.environ.get("HANABI_LIVE_CONTROL_PORT")
+    os.environ["HANABI_LIVE_ADMIN_TOKEN"] = admin_token
+    os.environ["HANABI_LIVE_CONTROL_PORT"] = str(args.control_port)
+    try:
+        stack.start()
+    finally:
+        _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
+        _restore_env_var("HANABI_LIVE_CONTROL_PORT", prior_port)
+    client = ResearchControlClient(
+        base_url=stack.control_base_url,
+        admin_token=admin_token,
+    )
+    return client.create_single_game(payload)
+
+
+def _restore_env_var(name: str, prior_value: str | None) -> None:
+    if prior_value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = prior_value
 
 
 def _parse_set_override(raw_override: str) -> tuple[str, object]:

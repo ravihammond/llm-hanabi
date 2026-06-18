@@ -1,0 +1,20 @@
+services:
+  research-control:
+    image: ghcr.io/astral-sh/uv:python3.11-bookworm
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+    environment:
+      HANABI_LIVE_ADMIN_TOKEN: ${HANABI_LIVE_ADMIN_TOKEN:?set by hanabi-live}
+    command:
+      - uv
+      - run
+      - python
+      - -m
+      - hanabi_live.control_api
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8765"
+    ports:
+      - "127.0.0.1:${HANABI_LIVE_CONTROL_PORT:-8765}:8765"
