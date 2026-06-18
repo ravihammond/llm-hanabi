@@ -11,6 +11,7 @@ from willflame_interface.bridge import (
     HandOrderTracker,
     bot_action_to_jax,
     extract_deck_order,
+    fireworks_score,
     jax_action_to_bot,
     pairs_to_bot_deck,
 )
@@ -82,6 +83,20 @@ def test_clue_actions_convert_without_hand_tracker() -> None:
     }
     assert bot_action_to_jax({"type": ACTION_COLOUR, "target": 1, "value": 2}, actor=0) == 12
     assert bot_action_to_jax({"type": ACTION_RANK, "target": 0, "value": 5}, actor=1) == 19
+
+
+def test_fireworks_score_counts_stacked_cards_ignoring_bomb_out() -> None:
+    # JAXMARL zeroes state.score when all lives are lost; the fireworks tensor
+    # still records the cards actually stacked. fireworks_score reads that total
+    # (three colours at rank 1 = 3, plus one colour stacked to rank 3 = 3, total
+    # 6), which is the quantity native WillFlame self-play reports.
+    fireworks = np.zeros((5, 5), dtype=np.int32)
+    fireworks[0, 0] = 1
+    fireworks[1, 0] = 1
+    fireworks[2, 0] = 1
+    fireworks[3, :3] = 1
+
+    assert fireworks_score(fireworks) == 6
 
 
 def test_pairs_to_bot_deck_uses_one_indexed_ranks() -> None:

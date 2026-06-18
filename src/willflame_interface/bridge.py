@@ -75,6 +75,26 @@ def bot_deck_to_pairs(bot_deck: Iterable[Mapping[str, int]]) -> list[CardPair]:
     return [(int(card["suitIndex"]), int(card["rank"]) - 1) for card in bot_deck]
 
 
+def fireworks_score(fireworks: Any) -> int:
+    """Return the Hanabi fireworks total from a JAXMARL ``fireworks`` tensor.
+
+    Each successfully played card sets one cell in JAXMARL's ``(num_colors,
+    num_ranks)`` fireworks tensor, so the total stacked equals the tensor sum.
+    Unlike ``state.score``, this ignores JAXMARL's bomb-out rule that zeroes the
+    score once all life tokens are lost, so it reflects the cards actually
+    stacked -- the quantity the native WillFlame self-play reports.
+
+    Args:
+        fireworks: A JAXMARL fireworks tensor (or any array-like of shape
+            ``(num_colors, num_ranks)``).
+
+    Returns:
+        The number of cards stacked on the fireworks.
+    """
+
+    return int(np.asarray(fireworks).sum())
+
+
 @dataclass
 class HandOrderTracker:
     """Track WillFlame global card orders for JAXMARL hand-position actions."""

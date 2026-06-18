@@ -14,6 +14,7 @@ from willflame_interface.bridge import (
     HandOrderTracker,
     bot_deck_to_pairs,
     bot_action_to_jax,
+    fireworks_score,
 )
 from willflame_interface.client import WillFlameClient
 
@@ -151,7 +152,11 @@ def _replay_adapter_for_seat(
 
     assert last_response is not None
     assert last_response["score"] == native_score
-    assert int(state.score) == native_score
+    # Compare the fireworks total, not state.score: JAXMARL applies a bomb-out
+    # rule that zeroes state.score once all life tokens are lost, whereas native
+    # WillFlame self-play reports the cards actually stacked. The parity gate
+    # checks that the bridge reproduces the same stacked fireworks.
+    assert fireworks_score(state.fireworks) == native_score
 
 
 def test_adapter_reproduces_native_self_play_actions_and_score() -> None:
