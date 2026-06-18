@@ -34,6 +34,7 @@ from willflame_interface.client import WillFlameClient
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "src" / "willflame_interface" / "server.js"
 PROXY_EVAL_DIR = ROOT / "src" / "obl" / "obl_train" / "proxy_eval"
+DEFAULT_RESULTS_DIR = Path("willflame-results")
 
 
 @dataclass(frozen=True)
@@ -198,8 +199,7 @@ def run_eval(
             adapter_pid=adapter_pid,
             crash_count=crashes,
         )
-        if output_path is not None:
-            _write_results(Path(output_path), aggregate)
+        _write_results(_results_artifact_path(output_path, aggregate), aggregate)
         return aggregate
     finally:
         if process is not None:
@@ -545,6 +545,33 @@ def _write_results(path: Path, result: EvalResult) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = asdict(result)
     path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def _results_artifact_path(output_path: str | Path | None, result: EvalResult) -> Path:
+    """Resolve the caller-supplied or default per-run results artifact path."""
+
+    if output_path is not None:
+        return Path(output_path)
+
+    # Prefer the most specific model identity available, then include run
+    # parameters that distinguish otherwise similar result artifacts.
+    model_path = result.seed_file or result.policy_config or result.checkpoint_dir or "policy"
+    model_id = _filename_slug(Path(model_path).stem or Path(model_path).name)
+    seat_id = (
+        f"bot-seat-{result.bot_seat}"
+        if result.bot_seat is not None
+        else "both-seats"
+    )
+    filename = (
+        f"{model_id}-seed-{result.run_seed}-level-{result.level}-"
+        f"{seat_id}-{time.time_ns()}.json"
+    )
+    return DEFAULT_RESULTS_DIR / filename
+
+
+def _filename_slug(value: str) -> str:
+    slug = "".join(character if character.isalnum() or character in ("-", "_", ".") else "_" for character in value)
+    return slug.strip("._") or "policy"
 
 
 def _free_port() -> int:
