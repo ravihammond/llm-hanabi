@@ -99,7 +99,10 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/llm_hanabi", "src/rejax", "src/obl", "src/willflame_interface"]
+packages = ["src/hanabi_live", "src/llm_hanabi", "src/rejax", "src/obl", "src/willflame_interface"]
+
+[project.scripts]
+hanabi-live = "hanabi_live.cli:main"
 
 [tool.hatch.metadata]
 allow-direct-references = true
@@ -148,6 +151,7 @@ readme = "README.md"
 keywords = ["hanabi", "jaxmarl", "llm"]
 
 packages = [
+  { include = "hanabi_live", from = "src" },
   { include = "llm_hanabi", from = "src" },
   { include = "rejax", from = "src" },
   { include = "obl", from = "src" },
