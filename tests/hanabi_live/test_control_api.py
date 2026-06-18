@@ -72,6 +72,159 @@ def test_control_api_creates_layout_injected_single_game(monkeypatch) -> None:
     }
 
 
+def test_join_link_reopens_same_roster_player_game_view(monkeypatch) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
+    client = TestClient(create_control_app(admin_token="secret"))
+    create_response = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+
+    first_open = client.get(f"/join/{join_token}")
+    second_open = client.get(f"/join/{join_token}")
+
+    assert first_open.status_code == 200
+    assert second_open.status_code == 200
+    expected_view = {
+        "game_id": "single_game_102",
+        "mode": "single_game",
+        "view": "game",
+        "roster_player_id": "roster_player_0",
+        "roster_index": 0,
+        "current_seat_id": "seat_1",
+        "seat_order": [1, 0],
+        "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+        "uses_public_lobby": False,
+        "connected": True,
+        "waiting_for_reconnect": None,
+    }
+    assert first_open.json() == expected_view
+    assert second_open.json() == expected_view
+
+
+def test_reused_game_id_invalidates_prior_session_join_link(monkeypatch) -> None:
+    tokens = iter(["first-token", "second-token"])
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: next(tokens))
+    client = TestClient(create_control_app(admin_token="secret"))
+
+    first_create = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    second_create = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    first_join_token = first_create.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+    second_join_token = second_create.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+
+    stale_restore = client.get(f"/join/{first_join_token}")
+    current_restore = client.get(f"/join/{second_join_token}")
+
+    assert stale_restore.status_code == 404
+    assert stale_restore.json()["detail"] == "Join link is not valid."
+    assert current_restore.status_code == 200
+    assert current_restore.json()["game_id"] == "single_game_102"
+
+
+def test_disconnect_on_human_turn_pauses_until_reconnect(monkeypatch) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
+    client = TestClient(create_control_app(admin_token="secret"))
+    create_response = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    game_id = create_response.json()["game_id"]
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+    client.get(f"/join/{join_token}")
+
+    turn_response = client.post(
+        f"/research/sessions/{game_id}/turn",
+        json={"roster_player_id": "roster_player_0"},
+        headers={"Authorization": "Bearer secret"},
+    )
+    disconnect_response = client.post(f"/join/{join_token}/disconnect")
+    paused_status = client.get(
+        f"/research/sessions/{game_id}/status",
+        headers={"Authorization": "Bearer secret"},
+    )
+    reconnect_response = client.get(f"/join/{join_token}")
+    action_response = client.post(
+        f"/join/{join_token}/actions",
+        json={"action": "human_completed_turn"},
+    )
+    resumed_status = client.get(
+        f"/research/sessions/{game_id}/status",
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert turn_response.status_code == 200
+    assert disconnect_response.status_code == 200
+    assert paused_status.json() == {
+        "game_id": "single_game_102",
+        "paused": True,
+        "waiting_for_reconnect": "roster_player_0",
+        "current_turn_roster_player_id": "roster_player_0",
+        "auto_action_taken": False,
+        "timeout_action_taken": False,
+        "last_action": None,
+    }
+    assert reconnect_response.json()["waiting_for_reconnect"] is None
+    assert action_response.status_code == 202
+    assert resumed_status.json() == {
+        "game_id": "single_game_102",
+        "paused": False,
+        "waiting_for_reconnect": None,
+        "current_turn_roster_player_id": None,
+        "auto_action_taken": False,
+        "timeout_action_taken": False,
+        "last_action": {
+            "roster_player_id": "roster_player_0",
+            "action": "human_completed_turn",
+        },
+    }
+
+
+def test_join_link_restores_completed_game_inspection_view(monkeypatch) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
+    client = TestClient(create_control_app(admin_token="secret"))
+    create_response = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    game_id = create_response.json()["game_id"]
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+
+    view_response = client.post(
+        f"/research/sessions/{game_id}/view",
+        json={"view": "completed_game_inspection"},
+        headers={"Authorization": "Bearer secret"},
+    )
+    restored_response = client.get(f"/join/{join_token}")
+
+    assert view_response.status_code == 200
+    assert restored_response.status_code == 200
+    assert restored_response.json()["view"] == "completed_game_inspection"
+    assert restored_response.json()["current_seat_id"] == "seat_1"
+    assert restored_response.json()["uses_public_lobby"] is False
+
+
 def test_control_api_requires_admin_token_and_rejects_invalid_layouts() -> None:
     client = TestClient(create_control_app(admin_token="secret"))
     payload = _single_game_payload()
