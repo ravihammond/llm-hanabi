@@ -1,0 +1,12 @@
+defaults:
+  - ippo_maxent_adaptive_constraint
+  - _self_
+
+# Real experiment config for high-entropy IPPO with resolved adaptive
+# convention constraints. Inherits all six H-Group conventions from
+# ippo_maxent.yaml:
+# play, critical_save, gtp, chop, 2save, 5save.
+
+# Adaptive constraint controller
+"CONSTRAINT_CONTROLLER": "pid"
+"SUFFIX": "_HGROUP_PID"

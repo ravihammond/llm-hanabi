@@ -71,3 +71,11 @@ _Avoid_: Seeded Hanabi.live game, matching server seed
 **Saved Replay**:
 A completed game artifact opened for local step-through inspection, addressed by a replay file path rather than by seed resolution.
 _Avoid_: Live replay, seed replay, replayed game
+
+**WillFlame Bot**:
+An external open-source H-Group convention Hanabi agent (the `will-hanabi-bot`) used as a fixed reference partner for evaluating trained policies. Spelled "WillFlame" (after its author).
+_Avoid_: wilflame, hanabi-bot, the JS bot, the willflame proxy
+
+**WillFlame Cross-play Eval**:
+A headless evaluation in which a trained policy plays live games against the WillFlame Bot to measure cross-play score, with JAXMARL authoritative over game truth rather than Hanabi.live.
+_Avoid_: bot eval, proxy eval, self-play eval
