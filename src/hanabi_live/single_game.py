@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
-from hanabi_live.bot_protocol import SubprocessBotBridge
+from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedSingleGame
 
 BotFactory = Callable[..., SubprocessBotBridge]
@@ -18,6 +18,7 @@ class BotGameMirror:
     roster_player_id: str
     current_seat_id: str
     deck_order: list[dict]
+    known_roster_player_ids: set[str] = field(default_factory=set)
     events: list[dict] = field(default_factory=list)
 
     @classmethod
@@ -28,18 +29,56 @@ class BotGameMirror:
         roster_index = str(start_game["roster_index"])
         current_seat_id = start_game["current_seat_id"]
         if assignment[roster_index] != current_seat_id:
-            raise ValueError("Bot seat assignment does not match start_game payload.")
+            message = "Bot seat assignment does not match start_game payload."
+            raise BotFailureError(
+                message,
+                report={
+                    "failure_type": "mirror_layout_mismatch",
+                    "message": message,
+                    "start_game": start_game,
+                },
+            )
         if not start_game["deck_order"]:
-            raise ValueError("Bot Game Mirror requires a non-empty Deck Order.")
+            message = "Bot Game Mirror requires a non-empty Deck Order."
+            raise BotFailureError(
+                message,
+                report={
+                    "failure_type": "mirror_layout_mismatch",
+                    "message": message,
+                    "start_game": start_game,
+                },
+            )
         return cls(
             roster_player_id=start_game["roster_player_id"],
             current_seat_id=current_seat_id,
             deck_order=start_game["deck_order"],
+            known_roster_player_ids=set(
+                start_game.get("known_roster_player_ids", [])
+            ),
         )
 
     def apply_public_event(self, event: dict) -> None:
         """Apply one Canonical Public Event to the mirror."""
 
+        roster_player_id = event.get("roster_player_id")
+        if (
+            roster_player_id is not None
+            and self.known_roster_player_ids
+            and roster_player_id not in self.known_roster_player_ids
+        ):
+            message = (
+                "Bot Game Mirror received event for an unknown Roster Player "
+                f"{roster_player_id!r}."
+            )
+            raise BotFailureError(
+                message,
+                report={
+                    "failure_type": "mirror_event_mismatch",
+                    "message": message,
+                    "event": event,
+                    "known_roster_player_ids": sorted(self.known_roster_player_ids),
+                },
+            )
         self.events.append(event)
 
 
@@ -58,6 +97,8 @@ def run_single_game_acceptance_slice(
     ]
     bot_records = []
     bridges: list[SubprocessBotBridge] = []
+    actions: list[dict] = []
+    replay_path = replay_dir / f"{created_game.game_id}.json"
     try:
         for player in bot_players:
             bridge = bot_factory(
@@ -71,7 +112,6 @@ def run_single_game_acceptance_slice(
             bot_records.append({"player": player, "bridge": bridge, "mirror": mirror})
 
         actions = _drive_acceptance_smoke_game(bot_records, payload)
-        replay_path = replay_dir / f"{created_game.game_id}.json"
         replay = _replay_payload(
             created_game=created_game,
             payload=payload,
@@ -91,6 +131,28 @@ def run_single_game_acceptance_slice(
             json.dumps(replay, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         return replay_path
+    except BotFailureError as exc:
+        _write_failure_artifact(
+            created_game=created_game,
+            payload=payload,
+            actions=actions,
+            replay_path=replay_path,
+            failure=exc.report,
+        )
+        raise
+    except Exception as exc:
+        failure = {
+            "failure_type": "bot_failure",
+            "message": str(exc),
+        }
+        _write_failure_artifact(
+            created_game=created_game,
+            payload=payload,
+            actions=actions,
+            replay_path=replay_path,
+            failure=failure,
+        )
+        raise BotFailureError(str(exc), report=failure) from exc
     finally:
         for bridge in bridges:
             bridge.shutdown()
@@ -156,6 +218,10 @@ def _start_game_payload(
         "roster_player_id": player["roster_player_id"],
         "roster_index": roster_index,
         "current_seat_id": layout["roster_player_to_seat_id"][str(roster_index)],
+        "known_roster_player_ids": [
+            roster_player["roster_player_id"]
+            for roster_player in payload["roster_players"]
+        ],
     }
 
 
@@ -179,6 +245,34 @@ def _replay_payload(
         "terminal_reason": "acceptance_smoke_complete",
         "replay_path": str(replay_path),
     }
+
+
+def _write_failure_artifact(
+    *,
+    created_game: CreatedSingleGame,
+    payload: dict,
+    actions: list[dict],
+    replay_path: Path,
+    failure: dict[str, Any],
+) -> Path:
+    failure_path = replay_path.with_suffix(".failure.json")
+    partial_replay = _replay_payload(
+        created_game=created_game,
+        payload=payload,
+        actions=actions,
+        replay_path=replay_path,
+    )
+    failure_payload = {
+        "status": "failed",
+        "game_id": created_game.game_id,
+        "failure": failure,
+        "partial_replay": partial_replay,
+    }
+    failure_path.write_text(
+        json.dumps(failure_payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return failure_path
 
 
 def _players_by_seat(payload: dict) -> list[dict]:
