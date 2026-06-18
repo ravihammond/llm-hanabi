@@ -70,6 +70,7 @@ def create_control_app(
 
     app = FastAPI()
     sessions: dict[str, dict[str, Any]] = {}
+    join_tokens: dict[str, tuple[str, str]] = {}
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -84,11 +85,93 @@ def create_control_app(
             created = _create_single_game(payload, public_base_url=public_base_url)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        sessions[created.game_id] = payload
+        sessions[created.game_id] = _session_from_created_game(created, payload)
+        for roster_player_id, join_link in created.join_links.items():
+            join_token = join_link.rsplit("/", 1)[1]
+            join_tokens[join_token] = (created.game_id, roster_player_id)
         return JSONResponse(
             status_code=status.HTTP_201_CREATED,
             content=created.__dict__,
         )
+
+    @app.get("/join/{join_token}")
+    def restore_join_link(join_token: str) -> dict[str, Any]:
+        session, roster_player_id = _session_for_join_token(
+            join_token, sessions=sessions, join_tokens=join_tokens
+        )
+        session["connected_humans"][roster_player_id] = True
+        if session["waiting_for_reconnect"] == roster_player_id:
+            session["waiting_for_reconnect"] = None
+        return _human_game_view(session, roster_player_id)
+
+    @app.post("/join/{join_token}/disconnect")
+    def disconnect_join_link(join_token: str) -> dict[str, Any]:
+        session, roster_player_id = _session_for_join_token(
+            join_token, sessions=sessions, join_tokens=join_tokens
+        )
+        session["connected_humans"][roster_player_id] = False
+        if session["current_turn_roster_player_id"] == roster_player_id:
+            session["waiting_for_reconnect"] = roster_player_id
+        return _session_status(session)
+
+    @app.post("/join/{join_token}/actions", status_code=status.HTTP_202_ACCEPTED)
+    def submit_human_action(join_token: str, payload: dict[str, Any]) -> dict[str, Any]:
+        session, roster_player_id = _session_for_join_token(
+            join_token, sessions=sessions, join_tokens=join_tokens
+        )
+        if session["waiting_for_reconnect"] is not None:
+            raise HTTPException(
+                status_code=409, detail="Session is paused for reconnect."
+            )
+        if session["current_turn_roster_player_id"] != roster_player_id:
+            raise HTTPException(status_code=409, detail="It is not this player's turn.")
+        action = payload.get("action")
+        if not isinstance(action, str) or not action:
+            raise HTTPException(status_code=422, detail="action is required.")
+        session["last_action"] = {
+            "roster_player_id": roster_player_id,
+            "action": action,
+        }
+        session["current_turn_roster_player_id"] = None
+        return _session_status(session)
+
+    @app.post("/research/sessions/{game_id}/turn")
+    def set_current_turn(
+        game_id: str,
+        payload: dict[str, Any],
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_admin_token(authorization, admin_token)
+        session = _session_by_id(game_id, sessions)
+        roster_player_id = payload.get("roster_player_id")
+        _roster_player_by_id(session, str(roster_player_id))
+        session["current_turn_roster_player_id"] = str(roster_player_id)
+        if session["connected_humans"].get(str(roster_player_id)) is False:
+            session["waiting_for_reconnect"] = str(roster_player_id)
+        else:
+            session["waiting_for_reconnect"] = None
+        return _session_status(session)
+
+    @app.get("/research/sessions/{game_id}/status")
+    def session_status(
+        game_id: str, authorization: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        _require_admin_token(authorization, admin_token)
+        return _session_status(_session_by_id(game_id, sessions))
+
+    @app.post("/research/sessions/{game_id}/view")
+    def set_session_view(
+        game_id: str,
+        payload: dict[str, Any],
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_admin_token(authorization, admin_token)
+        session = _session_by_id(game_id, sessions)
+        view = payload.get("view")
+        if view not in {"game", "completed_game_inspection"}:
+            raise HTTPException(status_code=422, detail="Session view is not valid.")
+        session["view"] = view
+        return {"game_id": session["game_id"], "view": session["view"]}
 
     return app
 
@@ -126,6 +209,95 @@ def _create_single_game(
         seat_order=validated_layout.seat_order,
         join_links=_human_join_links(roster_players, public_base_url=public_base_url),
     )
+
+
+def _session_from_created_game(
+    created_game: CreatedSingleGame, payload: dict[str, Any]
+) -> dict[str, Any]:
+    roster_players = payload["roster_players"]
+    human_ids = [
+        player["roster_player_id"]
+        for player in roster_players
+        if player.get("type") == "human"
+    ]
+    return {
+        "game_id": created_game.game_id,
+        "mode": created_game.mode,
+        "view": "game",
+        "roster_players": roster_players,
+        "seat_order": created_game.seat_order,
+        "roster_player_to_seat_id": payload["seeded_initial_layout"][
+            "roster_player_to_seat_id"
+        ],
+        "connected_humans": {roster_player_id: False for roster_player_id in human_ids},
+        "waiting_for_reconnect": None,
+        "current_turn_roster_player_id": None,
+        "auto_action_taken": False,
+        "timeout_action_taken": False,
+        "last_action": None,
+    }
+
+
+def _human_game_view(session: dict[str, Any], roster_player_id: str) -> dict[str, Any]:
+    player = _roster_player_by_id(session, roster_player_id)
+    return {
+        "game_id": session["game_id"],
+        "mode": session["mode"],
+        "view": session["view"],
+        "roster_player_id": roster_player_id,
+        "roster_index": player["roster_index"],
+        "current_seat_id": session["roster_player_to_seat_id"][
+            str(player["roster_index"])
+        ],
+        "seat_order": session["seat_order"],
+        "roster_player_to_seat_id": session["roster_player_to_seat_id"],
+        "uses_public_lobby": False,
+        "connected": session["connected_humans"].get(roster_player_id, False),
+        "waiting_for_reconnect": session["waiting_for_reconnect"],
+    }
+
+
+def _roster_player_by_id(
+    session: dict[str, Any], roster_player_id: str
+) -> dict[str, Any]:
+    for player in session["roster_players"]:
+        if player["roster_player_id"] == roster_player_id:
+            return player
+    raise HTTPException(status_code=404, detail="Roster Player is not in this session.")
+
+
+def _session_for_join_token(
+    join_token: str,
+    *,
+    sessions: dict[str, dict[str, Any]],
+    join_tokens: dict[str, tuple[str, str]],
+) -> tuple[dict[str, Any], str]:
+    credential = join_tokens.get(join_token)
+    if credential is None:
+        raise HTTPException(status_code=404, detail="Join link is not valid.")
+    game_id, roster_player_id = credential
+    return _session_by_id(game_id, sessions), roster_player_id
+
+
+def _session_by_id(
+    game_id: str, sessions: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    try:
+        return sessions[game_id]
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Session is not valid.") from exc
+
+
+def _session_status(session: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "game_id": session["game_id"],
+        "paused": session["waiting_for_reconnect"] is not None,
+        "waiting_for_reconnect": session["waiting_for_reconnect"],
+        "current_turn_roster_player_id": session["current_turn_roster_player_id"],
+        "auto_action_taken": session["auto_action_taken"],
+        "timeout_action_taken": session["timeout_action_taken"],
+        "last_action": session["last_action"],
+    }
 
 
 def _layout_from_payload(raw_layout: Any) -> SeededInitialLayout:
