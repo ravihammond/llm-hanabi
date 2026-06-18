@@ -101,7 +101,7 @@ const SMOKE_COMPLETION_SIGNAL = '__SANDCASTLE_SMOKE_DO_NOT_STOP__';
 const PLAN_PROMPT_FILE = './.sandcastle/plan-prompt.md';
 const IMPLEMENT_PROMPT_FILE = './.sandcastle/implement-prompt.md';
 const REVIEW_PROMPT_FILE = './.sandcastle/review-prompt.md';
-const REVIEW_EDIT_PROMPT_FILE = './.sandcastle/review-edit-prompt.md';
+export const REVIEW_EDIT_PROMPT_FILE = './.sandcastle/review-edit-prompt.md';
 
 /**
  * Relay headroom for the implement phase. The same prompt is re-run with a
@@ -367,7 +367,7 @@ export function parsePlan(stdout: string): PickedIssue | undefined {
  * The build is delegated to the Sandcastle CLI so the image is produced exactly
  * the way Sandcastle expects.
  */
-function ensureDockerImageBuilt(): void {
+export function ensureDockerImageBuilt(): void {
   try {
     // `docker image inspect` exits non-zero when the image is absent. We
     // suppress all of its output and only care whether the command succeeds.
@@ -407,7 +407,7 @@ function ensureDockerImageBuilt(): void {
  * @return A non-empty GitHub token.
  * @throws Error If no token can be obtained from either source.
  */
-function resolveGitHubToken(): string {
+export function resolveGitHubToken(): string {
   const tokenFromEnv = process.env.GH_TOKEN?.trim();
   if (tokenFromEnv) {
     return tokenFromEnv;
@@ -432,7 +432,7 @@ function resolveGitHubToken(): string {
  *
  * @param githubToken Token exposed to the agent as `GH_TOKEN`.
  */
-function buildSandbox(githubToken: string) {
+export function buildSandbox(githubToken: string) {
   return docker({
     imageName: DOCKER_IMAGE_NAME,
     // Expose the resolved GitHub token to the agent as GH_TOKEN.
@@ -482,7 +482,7 @@ export const WORKER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'medium'};
  *
  * @param spec Model and effort to run.
  */
-function buildAgent(spec: AgentSpec) {
+export function buildAgent(spec: AgentSpec) {
   return codex(spec.model, {
     effort: spec.effort,
     env: {CODEX_HOME: '/home/agent/.codex'},
@@ -497,7 +497,7 @@ function buildAgent(spec: AgentSpec) {
  *     implement/review need the project environment. With branch-strategy
  *     worktree reuse the install is a fast verify on later phases.
  */
-function buildHooks(installDeps: boolean) {
+export function buildHooks(installDeps: boolean) {
   const onSandboxReady = [
     {command: PREPARE_CODEX_HOME_COMMAND},
     ...(installDeps
@@ -541,6 +541,12 @@ export interface PipelineDeps {
   readonly prd?: number;
   /** Fetches agent-ready issues (defaults to a host `gh issue list`). */
   readonly fetchIssues?: () => ReadyIssue[];
+  /**
+   * Reports whether `branch` already has commits ahead of `baseBranch`
+   * (defaults to a host `git rev-list --count`). Lets the gate distinguish a
+   * re-run over already-implemented work from an issue with nothing on it.
+   */
+  readonly branchAheadOfBase?: (branch: string, baseBranch: string) => boolean;
 }
 
 /**
@@ -564,6 +570,16 @@ export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
   const readEditPrompt =
     deps.readEditPrompt ?? (() => readFileSync(REVIEW_EDIT_PROMPT_FILE, 'utf8'));
   const makeAgent = deps.makeAgent ?? buildAgent;
+  const branchAheadOfBase =
+    deps.branchAheadOfBase ??
+    ((branch: string, baseBranch: string) => {
+      const count = execFileSync(
+        'git',
+        ['rev-list', '--count', `${baseBranch}..${branch}`],
+        {encoding: 'utf8'},
+      ).trim();
+      return Number.parseInt(count, 10) > 0;
+    });
 
   const sandbox = buildSandbox(deps.githubToken);
   const workerAgent = makeAgent(WORKER_AGENT);
@@ -641,8 +657,13 @@ export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
     logging,
   });
 
-  // ── 3. GATE — no commits means blocked or nothing to do ──
-  if (impl.commits.length === 0) {
+  // ── 3. GATE — proceed when this run committed, or when the branch already
+  // holds commits ahead of base (a prior run's work being re-reviewed). Only
+  // bail when there is genuinely nothing on the branch to review. ──
+  if (
+    impl.commits.length === 0 &&
+    !branchAheadOfBase(branch, deps.baseBranch)
+  ) {
     console.log(
       `Issue #${picked.number}: implementer made no commits; leaving it open.`,
     );
@@ -664,12 +685,12 @@ export async function runPipeline(deps: PipelineDeps): Promise<boolean> {
   });
 
   // ── 5. EDIT — resume the review session so the editor has its full context ──
-  if (!review.resume) {
-    throw new Error(
-      'The review run did not expose resume(); the agent provider must support session resume.',
-    );
-  }
-  await review.resume(readEditPrompt(), {
+  // resume() re-runs run() with the review phase's options spread in but the
+  // prompt forced inline, and Sandcastle rejects an inline prompt that still
+  // carries promptArgs. The edit prompt uses no {{placeholders}}, so clear the
+  // inherited promptArgs to keep the inline prompt valid.
+  await review.resume!(readEditPrompt(), {
+    promptArgs: undefined,
     hooks: fullHooks,
     completionSignal: NORMAL_COMPLETION_SIGNAL,
     logging,

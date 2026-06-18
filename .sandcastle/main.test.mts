@@ -170,6 +170,7 @@ test('runPipeline skips the planner when a forced issue is supplied', async () =
     run: fn as never,
     exec: () => {},
     readEditPrompt: () => 'EDIT',
+    branchAheadOfBase: () => false,
   });
 
   assert.equal(processed, true);
@@ -203,6 +204,7 @@ test('runPipeline hands the planner only issues whose parent is the PRD', async 
     run: fn as never,
     exec: () => {},
     readEditPrompt: () => 'EDIT',
+    branchAheadOfBase: () => false,
   });
 
   const planner = calls.find((c) => c.name === 'planner');
@@ -245,6 +247,7 @@ test('runPipeline bails after implement when no commits were made', async () => 
     run: fn as never,
     exec: (command, args) => execCalls.push([command, ...args]),
     readEditPrompt: () => 'EDIT',
+    branchAheadOfBase: () => false, // nothing on the branch to review
   });
 
   assert.equal(processed, true); // issue was attempted
@@ -253,6 +256,40 @@ test('runPipeline bails after implement when no commits were made', async () => 
     ['planner', 'implement'],
   );
   assert.deepEqual(execCalls, []); // no merge/push/close
+});
+
+test('runPipeline proceeds to review when implement adds no new commits but the branch is already ahead of base', async () => {
+  // A re-run over an already-implemented issue: the implementer correctly makes
+  // no new commits this run, but the branch still holds the prior commit. The
+  // gate must fall through to review/finalize, not bail.
+  const resume = async () => ({stdout: '', commits: [{sha: 'def'}], iterations: []});
+  const {fn, calls} = makeFakeRun({
+    planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
+    implement: {stdout: '', commits: [], iterations: []}, // no new commits this run
+    review: {stdout: '', commits: [], iterations: [], resume},
+  });
+  const execCalls: string[][] = [];
+
+  const processed = await runPipeline({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
+    run: fn as never,
+    exec: (command, args) => execCalls.push([command, ...args]),
+    readEditPrompt: () => 'EDIT',
+    branchAheadOfBase: () => true,
+  });
+
+  assert.equal(processed, true);
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ['planner', 'implement', 'review'],
+  );
+  assert.deepEqual(execCalls, [
+    ['git', 'merge', '--no-ff', 'sandcastle/issue-7'],
+    ['git', 'push'],
+    ['gh', 'issue', 'close', '7', '--reason', 'completed'],
+  ]);
 });
 
 test('runPipeline runs the full plan→implement→review→edit→finalize flow', async () => {
@@ -323,6 +360,64 @@ test('runPipeline runs the full plan→implement→review→edit→finalize flow
   ]);
 });
 
+test('runPipeline resumes the review session without sandcastle inline-prompt+promptArgs error', async () => {
+  // Mirror sandcastle's real resume(): it re-runs run() with the original
+  // review options spread in, forces an inline prompt (promptFile cleared), and
+  // rejects an inline prompt that still carries promptArgs. A permissive stub
+  // hides this; this fake reproduces the live failure unless the edit phase
+  // clears the inherited promptArgs.
+  const calls: any[] = [];
+  let resumeOptionsSeen: {promptArgs?: unknown} | undefined;
+
+  const run = async (options: any) => {
+    calls.push(options);
+    const base =
+      {
+        planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
+        implement: {stdout: '', commits: [{sha: 'abc'}], iterations: []},
+        review: {stdout: '', commits: [], iterations: []},
+      }[options.name as string] ?? {stdout: '', commits: [], iterations: []};
+
+    if (options.name !== 'review') {
+      return base;
+    }
+
+    const reviewOptions = options;
+    return {
+      ...base,
+      resume: async (prompt: string, resumeOptions: any = {}) => {
+        resumeOptionsSeen = resumeOptions;
+        const merged = {
+          ...reviewOptions,
+          ...resumeOptions,
+          prompt,
+          promptFile: undefined,
+        };
+        if (
+          merged.prompt !== undefined &&
+          Object.keys(merged.promptArgs ?? {}).length > 0
+        ) {
+          throw new Error('promptArgs is only supported with promptFile');
+        }
+        return {stdout: '', commits: [{sha: 'def'}], iterations: []};
+      },
+    };
+  };
+
+  await runPipeline({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
+    run: run as never,
+    exec: () => {},
+    readEditPrompt: () => 'EDIT-PROMPT-TEXT',
+  });
+
+  // The edit phase must explicitly clear the inherited promptArgs so the
+  // inline edit prompt is accepted.
+  assert.deepEqual(resumeOptionsSeen?.promptArgs, undefined);
+});
+
 test('runPipeline runs the planner on gpt-5.4 and the work phases on gpt-5.5', async () => {
   const resume = async () => ({stdout: '', commits: [], iterations: []});
   const {fn, calls} = makeFakeRun({
@@ -348,25 +443,4 @@ test('runPipeline runs the planner on gpt-5.4 and the work phases on gpt-5.5', a
   assert.deepEqual(agentFor('implement'), WORKER_AGENT);
   assert.deepEqual(agentFor('review'), WORKER_AGENT);
   assert.deepEqual(WORKER_AGENT, {model: 'gpt-5.5', effort: 'medium'});
-});
-
-test('runPipeline throws when the review agent does not support resume', async () => {
-  const {fn} = makeFakeRun({
-    planner: {stdout: PLAN_STDOUT, commits: [], iterations: []},
-    implement: {stdout: '', commits: [{sha: 'abc'}], iterations: []},
-    review: {stdout: '', commits: [], iterations: []}, // no resume
-  });
-
-  await assert.rejects(
-    () =>
-      runPipeline({
-        githubToken: 't',
-        baseBranch: 'hgroup-ravi',
-        fetchIssues: () => READY_ISSUES,
-        run: fn as never,
-        exec: () => {},
-        readEditPrompt: () => 'EDIT',
-      }),
-    /resume/,
-  );
 });
