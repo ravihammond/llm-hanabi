@@ -319,3 +319,10 @@ def test_control_api_command_defaults_to_localhost(monkeypatch) -> None:
     control_api.main()
 
     assert captured == {"host": "127.0.0.1", "port": 8765}
+
+
+def test_control_api_exposes_websocket_health_check() -> None:
+    client = TestClient(create_control_app(admin_token="secret"))
+
+    with client.websocket_connect("/ws/health") as websocket:
+        assert websocket.receive_text() == "ok"
