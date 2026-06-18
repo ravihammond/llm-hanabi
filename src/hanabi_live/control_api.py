@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 from dataclasses import dataclass
 from typing import Any
 from urllib import error, request
@@ -153,9 +154,16 @@ def _layout_from_payload(raw_layout: Any) -> SeededInitialLayout:
 
 
 def _card_identity(card: Any) -> tuple[int, int]:
-    if isinstance(card, dict):
-        return int(card["color"]), int(card["rank"])
-    return int(card[0]), int(card[1])
+    try:
+        if isinstance(card, dict):
+            color = card["color"]
+            rank = card["rank"]
+        else:
+            color = card[0]
+            rank = card[1]
+    except (KeyError, TypeError, IndexError) as exc:
+        raise ValueError("Deck Order card must include color and rank.") from exc
+    return int(color), int(rank)
 
 
 def _human_join_links(
@@ -166,7 +174,8 @@ def _human_join_links(
         if player.get("type") != "human":
             continue
         roster_player_id = str(player["roster_player_id"])
-        links[roster_player_id] = f"{public_base_url}/join/{roster_player_id}"
+        join_token = secrets.token_urlsafe(32)
+        links[roster_player_id] = f"{public_base_url}/join/{join_token}"
     return links
 
 
@@ -174,7 +183,7 @@ def main() -> None:
     """Run the research control API service."""
 
     parser = argparse.ArgumentParser(prog="hanabi-live-control-api")
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
 

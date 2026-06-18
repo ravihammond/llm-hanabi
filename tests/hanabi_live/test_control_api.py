@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 
+from hanabi_live import control_api
 from hanabi_live.control_api import create_control_app
 from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
 
@@ -47,7 +51,8 @@ def _single_game_payload() -> dict:
     }
 
 
-def test_control_api_creates_layout_injected_single_game() -> None:
+def test_control_api_creates_layout_injected_single_game(monkeypatch) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
     client = TestClient(create_control_app(admin_token="secret"))
 
     response = client.post(
@@ -63,7 +68,7 @@ def test_control_api_creates_layout_injected_single_game() -> None:
     assert body["layout_source"] == "payload"
     assert body["seat_order"] == [1, 0]
     assert body["join_links"] == {
-        "roster_player_0": "http://127.0.0.1:8765/join/roster_player_0"
+        "roster_player_0": "http://127.0.0.1:8765/join/join-token"
     }
 
 
@@ -128,3 +133,36 @@ def test_control_api_rejects_invalid_layout_details(mutate_payload, message) -> 
 
     assert response.status_code == 422
     assert message in response.json()["detail"]
+
+
+def test_control_api_rejects_malformed_card_identity() -> None:
+    client = TestClient(
+        create_control_app(admin_token="secret"), raise_server_exceptions=False
+    )
+    payload = _single_game_payload()
+    payload["seeded_initial_layout"]["deck_order"][0] = {"color": 0}
+
+    response = client.post(
+        "/research/single-game",
+        json=payload,
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert response.status_code == 422
+    assert "Deck Order card must include color and rank" in response.json()["detail"]
+
+
+def test_control_api_command_defaults_to_localhost(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(app, *, host: str, port: int) -> None:
+        captured["host"] = host
+        captured["port"] = port
+
+    monkeypatch.setenv("HANABI_LIVE_ADMIN_TOKEN", "secret")
+    monkeypatch.setattr(sys, "argv", ["hanabi-live-control-api"])
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=fake_run))
+
+    control_api.main()
+
+    assert captured == {"host": "127.0.0.1", "port": 8765}
