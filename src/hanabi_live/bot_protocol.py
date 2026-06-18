@@ -12,6 +12,10 @@ from typing import Any, TextIO
 class BotProtocolError(RuntimeError):
     """Raised when a subprocess bot violates the JSON protocol."""
 
+    def __init__(self, message: str, *, stderr_excerpt: str | None = None) -> None:
+        super().__init__(message)
+        self.stderr_excerpt = stderr_excerpt
+
 
 class BotFailureError(RuntimeError):
     """Raised when a bot failure must stop the current game."""
@@ -66,6 +70,7 @@ class SubprocessBotBridge:
                     cwd=cwd,
                     process=process,
                     message=str(exc),
+                    stderr_excerpt=exc.stderr_excerpt,
                 ),
             ) from exc
         if ready.get("type") != "ready":
@@ -189,7 +194,8 @@ class SubprocessBotBridge:
         if not line:
             stderr = self.process.stderr.read() if self.process.stderr else ""
             raise BotProtocolError(
-                f"Bot {self.roster_player_id} closed stdout. stderr: {stderr}"
+                f"Bot {self.roster_player_id} closed stdout. stderr: {stderr}",
+                stderr_excerpt=stderr,
             )
         try:
             message = json.loads(line)
@@ -218,6 +224,7 @@ def _startup_failure_report(
     process: subprocess.Popen[str],
     message: str,
     response: dict[str, Any] | None = None,
+    stderr_excerpt: str | None = None,
 ) -> dict[str, Any]:
     report: dict[str, Any] = {
         "failure_type": failure_type,
@@ -225,7 +232,11 @@ def _startup_failure_report(
         "command": command,
         "cwd": str(cwd),
         "exit_code": process.poll(),
-        "stderr_excerpt": _stderr_excerpt(process),
+        "stderr_excerpt": (
+            stderr_excerpt[:4000]
+            if stderr_excerpt is not None
+            else _stderr_excerpt(process)
+        ),
         "message": message,
     }
     if response is not None:

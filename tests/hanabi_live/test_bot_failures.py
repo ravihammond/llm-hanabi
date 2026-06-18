@@ -125,7 +125,9 @@ class _LineReader:
         return self._lines.pop(0)
 
     def read(self) -> str:
-        return "".join(self._lines)
+        text = "".join(self._lines)
+        self._lines.clear()
+        return text
 
 
 class _LineWriter:
