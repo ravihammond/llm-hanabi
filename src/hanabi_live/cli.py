@@ -19,9 +19,14 @@ from hanabi_live.config import (
     parse_override_value,
     resolve_play_config,
 )
-from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
+from hanabi_live.control_api import (
+    CreatedPregameTable,
+    CreatedSingleGame,
+    ResearchControlClient,
+)
 from hanabi_live.doctor import run_doctor
 from hanabi_live.ngrok import NgrokTunnel, PublicJoinProxy
+from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.single_game import run_single_game_acceptance_slice
 from hanabi_live.stack import DockerComposeStack
 
@@ -106,7 +111,7 @@ def _run_play(args: argparse.Namespace) -> int:
         artifact_path.write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-    if not args.no_start_stack:
+    if not args.no_start_stack and payload["mode"] == "single_game":
         created_game, tunnel = _start_stack_create_game_and_maybe_tunnel(args, payload)
         print(f"created single_game: {created_game.game_id}")
         try:
@@ -117,6 +122,27 @@ def _run_play(args: argparse.Namespace) -> int:
                 replay_dir=Path(args.replay_dir),
             )
             print(f"replay written: {replay_path}")
+        finally:
+            if tunnel is not None:
+                tunnel.shutdown()
+    elif not args.no_start_stack:
+        if args.pregame_games <= 0:
+            raise ConfigError("--pregame-games must be a positive integer.")
+        created_table, tunnel = _start_stack_create_table_and_maybe_tunnel(
+            args, payload
+        )
+        print(f"created pregame_table: {created_table.table_id}")
+        print(f"current game index: {created_table.current_game_index}")
+        try:
+            _print_join_links(created_table, payload, tunnel=tunnel)
+            manifest_path = run_pregame_table_acceptance_slice(
+                created_table=created_table,
+                payload=payload,
+                replay_dir=Path(args.replay_dir),
+                games_to_complete=args.pregame_games,
+                layout_resolver=resolve_seeded_initial_layout,
+            )
+            print(f"manifest written: {manifest_path}")
         finally:
             if tunnel is not None:
                 tunnel.shutdown()
@@ -147,6 +173,7 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--set", dest="set_overrides", action="append", default=[])
     play.add_argument("--write-artifact")
     play.add_argument("--replay-dir", default="artifacts/hanabi-live/replays")
+    play.add_argument("--pregame-games", type=int, default=2)
     play.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
     play.add_argument("--control-port", type=int, default=8765)
     play.add_argument("--no-start-stack", action="store_true")
@@ -179,6 +206,30 @@ def _start_stack_and_create_single_game(
     return client.create_single_game(payload)
 
 
+def _start_stack_and_create_pregame_table(
+    args: argparse.Namespace, payload: dict
+) -> CreatedPregameTable:
+    admin_token = secrets.token_urlsafe(32)
+    stack = DockerComposeStack(
+        compose_file=Path(args.compose_file),
+        control_port=args.control_port,
+    )
+    prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
+    prior_port = os.environ.get("HANABI_LIVE_CONTROL_PORT")
+    os.environ["HANABI_LIVE_ADMIN_TOKEN"] = admin_token
+    os.environ["HANABI_LIVE_CONTROL_PORT"] = str(args.control_port)
+    try:
+        stack.start()
+    finally:
+        _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
+        _restore_env_var("HANABI_LIVE_CONTROL_PORT", prior_port)
+    client = ResearchControlClient(
+        base_url=stack.control_base_url,
+        admin_token=admin_token,
+    )
+    return client.create_pregame_table(payload)
+
+
 def _start_stack_create_game_and_maybe_tunnel(
     args: argparse.Namespace, payload: dict
 ) -> tuple[CreatedSingleGame, RemoteJoinAccess | None]:
@@ -189,6 +240,18 @@ def _start_stack_create_game_and_maybe_tunnel(
             control_base_url=f"http://127.0.0.1:{args.control_port}"
         )
     return created_game, remote_access
+
+
+def _start_stack_create_table_and_maybe_tunnel(
+    args: argparse.Namespace, payload: dict
+) -> tuple[CreatedPregameTable, RemoteJoinAccess | None]:
+    created_table = _start_stack_and_create_pregame_table(args, payload)
+    remote_access = None
+    if _has_remote_human(payload):
+        remote_access = _start_remote_join_access(
+            control_base_url=f"http://127.0.0.1:{args.control_port}"
+        )
+    return created_table, remote_access
 
 
 def _start_remote_join_access(*, control_base_url: str) -> RemoteJoinAccess:
@@ -213,7 +276,10 @@ def _has_remote_human(payload: dict) -> bool:
 
 
 def _print_join_links(
-    created_game: CreatedSingleGame, payload: dict, *, tunnel: RemoteJoinAccess | None
+    created_game: CreatedSingleGame | CreatedPregameTable,
+    payload: dict,
+    *,
+    tunnel: RemoteJoinAccess | None,
 ) -> None:
     remote_human_ids = {
         player["roster_player_id"]

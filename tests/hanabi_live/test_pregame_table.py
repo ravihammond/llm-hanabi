@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from hanabi_live.control_api import CreatedPregameTable
+from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS, SeededInitialLayout
+from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
+
+
+def _valid_deck() -> list[tuple[int, int]]:
+    deck = []
+    for color in range(NUM_COLORS):
+        for rank, count in enumerate(CARD_COUNTS_BY_RANK):
+            deck.extend((color, rank) for _ in range(count))
+    return deck
+
+
+def _payload() -> dict[str, Any]:
+    return {
+        "mode": "pregame_table",
+        "game": {
+            "seed": 700,
+            "game_index": 0,
+            "game_seed": 700,
+            "identity_display": "anonymous",
+            "chat_enabled": False,
+        },
+        "roster_players": [
+            {
+                "roster_index": 0,
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+                "location": "local",
+            },
+            {
+                "roster_index": 1,
+                "roster_player_id": "roster_player_1",
+                "type": "bot",
+                "model_path": "builtin://random",
+            },
+        ],
+    }
+
+
+class RecordingBridge:
+    instances: list["RecordingBridge"] = []
+
+    def __init__(self, *, roster_player_id: str, model_path: str) -> None:
+        self.roster_player_id = roster_player_id
+        self.model_path = model_path
+        self.start_games: list[dict[str, Any]] = []
+        self.end_games: list[dict[str, Any]] = []
+        self.shutdown_count = 0
+        RecordingBridge.instances.append(self)
+
+    def start_game(self, payload: dict[str, Any]) -> None:
+        self.start_games.append(payload)
+
+    def send_public_event(self, event: dict[str, Any]) -> None:
+        return None
+
+    def request_action(self, legal_actions: list[str]) -> str:
+        return legal_actions[0]
+
+    def end_game(self, payload: dict[str, Any]) -> None:
+        self.end_games.append(payload)
+
+    def shutdown(self) -> None:
+        self.shutdown_count += 1
+
+
+def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
+    tmp_path: Path,
+) -> None:
+    RecordingBridge.instances = []
+    created_table = CreatedPregameTable(
+        table_id="pregame_table_700",
+        mode="pregame_table",
+        seed=700,
+        current_game_index=0,
+        join_links={
+            "roster_player_0": "http://127.0.0.1:8765/join/local-human"
+        },
+        ready_status={"roster_player_0": False, "roster_player_1": True},
+        uses_public_lobby=False,
+    )
+
+    def fake_layout(seed: int, *, num_players: int) -> SeededInitialLayout:
+        assert num_players == 2
+        seat_order = [1, 0] if seed == 700 else [0, 1]
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=seat_order,
+            roster_player_to_seat_id={
+                roster_index: f"seat_{seat_index}"
+                for seat_index, roster_index in enumerate(seat_order)
+            },
+        )
+
+    manifest_path = run_pregame_table_acceptance_slice(
+        created_table=created_table,
+        payload=_payload(),
+        replay_dir=tmp_path,
+        games_to_complete=2,
+        layout_resolver=fake_layout,
+        bot_factory=RecordingBridge,
+    )
+
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["table_id"] == "pregame_table_700"
+    assert manifest["seed"] == 700
+    assert manifest["current_game_index"] == 2
+    assert manifest["completed_games"] == [
+        {
+            "game_id": "pregame_table_700_game_0",
+            "game_index": 0,
+            "game_seed": 700,
+            "score": 0,
+            "replay_path": str(tmp_path / "pregame_table_700_game_0.json"),
+        },
+        {
+            "game_id": "pregame_table_700_game_1",
+            "game_index": 1,
+            "game_seed": 701,
+            "score": 0,
+            "replay_path": str(tmp_path / "pregame_table_700_game_1.json"),
+        },
+    ]
+
+    replay_paths = sorted(tmp_path.glob("pregame_table_700_game_*.json"))
+    assert len(replay_paths) == 2
+    first_replay = json.loads(replay_paths[0].read_text())
+    second_replay = json.loads(replay_paths[1].read_text())
+    assert first_replay["seeded_initial_layout"]["seat_order"] == [1, 0]
+    assert second_replay["seeded_initial_layout"]["seat_order"] == [0, 1]
+
+    assert len(RecordingBridge.instances) == 1
+    bridge = RecordingBridge.instances[0]
+    assert [payload["game_index"] for payload in bridge.start_games] == [0, 1]
+    assert [payload["game_seed"] for payload in bridge.start_games] == [700, 701]
+    assert bridge.start_games[0]["current_seat_id"] == "seat_0"
+    assert bridge.start_games[1]["current_seat_id"] == "seat_1"
+    assert len(bridge.end_games) == 2
+    assert bridge.shutdown_count == 1
