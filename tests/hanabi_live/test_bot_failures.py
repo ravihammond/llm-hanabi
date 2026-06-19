@@ -337,14 +337,28 @@ def test_trained_model_adapter_startup_failure_reports_stderr(
 def test_subprocess_readiness_timeout_reports_timeout_without_fallback(
     monkeypatch,
 ) -> None:
+    processes: list[Any] = []
+
     class HangingProcess:
         def __init__(self, command: list[str], **kwargs: Any) -> None:
             self.stdin = _LineWriter()
             self.stdout = _LineReader([])
             self.stderr = _LineReader([])
+            self.terminated = False
+            self.killed = False
+            processes.append(self)
 
         def poll(self) -> None:
             return None
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 143
 
     def raise_timeout(stream: Any, timeout: float) -> str:
         raise BotProtocolError("Timed out waiting for bot response.")
@@ -366,6 +380,8 @@ def test_subprocess_readiness_timeout_reports_timeout_without_fallback(
     assert report["exit_code"] is None
     assert report["stderr_excerpt"] == ""
     assert "Timed out waiting for bot response" in report["message"]
+    assert processes[0].terminated is True
+    assert processes[0].killed is False
 
 
 def test_subprocess_bridge_action_timeout_includes_action_request(
@@ -397,6 +413,30 @@ def test_subprocess_bridge_action_timeout_includes_action_request(
         "legal_actions": ["discard_slot_0", "clue_color_0"],
     }
     assert report["action_response"] is None
+
+
+def test_subprocess_bridge_action_failure_includes_stderr_excerpt(
+    monkeypatch,
+) -> None:
+    process = _Process([""])
+    process.stderr = _LineReader(["trained bot failed: policy crashed\ntrace\n"])
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        lambda stream, timeout: stream.readline(),
+    )
+    bridge = SubprocessBotBridge(
+        roster_player_id="roster_player_1",
+        process=process,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(BotFailureError) as error:
+        bridge.request_action(["discard_slot_0", "clue_color_0"])
+
+    report = error.value.report
+    assert report["failure_type"] == "invalid_action"
+    assert report["action_request"]["request_id"] == "roster_player_1-action-1"
+    assert report["action_response"] is None
+    assert report["stderr_excerpt"] == "trained bot failed: policy crashed\ntrace\n"
 
 
 class NoopBridge:

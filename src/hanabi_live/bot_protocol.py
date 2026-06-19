@@ -58,7 +58,7 @@ class SubprocessBotBridge:
                 if "Timed out waiting for bot response" in str(exc)
                 else "startup_failure"
             )
-            raise BotFailureError(
+            failure = BotFailureError(
                 f"Bot {roster_player_id} startup failed: {exc}",
                 report=_startup_failure_report(
                     failure_type=failure_type,
@@ -69,9 +69,11 @@ class SubprocessBotBridge:
                     message=str(exc),
                     stderr_excerpt=exc.stderr_excerpt,
                 ),
-            ) from exc
+            )
+            _terminate_process(process, timeout_seconds=bridge.timeout_seconds)
+            raise failure from exc
         if ready.get("type") != "ready":
-            raise BotFailureError(
+            failure = BotFailureError(
                 f"Bot {roster_player_id} startup failed: did not become ready.",
                 report=_startup_failure_report(
                     failure_type="startup_failure",
@@ -83,6 +85,8 @@ class SubprocessBotBridge:
                     response=ready,
                 ),
             )
+            _terminate_process(process, timeout_seconds=bridge.timeout_seconds)
+            raise failure
         return bridge
 
     def start_game(self, payload: dict[str, Any]) -> None:
@@ -124,15 +128,18 @@ class SubprocessBotBridge:
                 if "Timed out waiting for bot response" in str(exc)
                 else "invalid_action"
             )
+            report = {
+                "failure_type": failure_type,
+                "roster_player_id": self.roster_player_id,
+                "action_request": request,
+                "action_response": None,
+                "message": str(exc),
+            }
+            if exc.stderr_excerpt is not None:
+                report["stderr_excerpt"] = exc.stderr_excerpt
             raise BotFailureError(
                 f"Bot {self.roster_player_id} action request failed: {exc}",
-                report={
-                    "failure_type": failure_type,
-                    "roster_player_id": self.roster_player_id,
-                    "action_request": request,
-                    "action_response": None,
-                    "message": str(exc),
-                },
+                report=report,
             ) from exc
         if response.get("type") != "action_response":
             raise BotFailureError(
@@ -237,6 +244,19 @@ def _command_for_model_path(model_path: str) -> list[str]:
         "--model-path",
         model_path,
     ]
+
+
+def _terminate_process(
+    process: subprocess.Popen[str], *, timeout_seconds: float
+) -> None:
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=timeout_seconds)
 
 
 def _startup_failure_report(
