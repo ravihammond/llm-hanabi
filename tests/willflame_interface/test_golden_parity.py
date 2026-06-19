@@ -20,7 +20,7 @@ pytestmark = [pytest.mark.willflame, pytest.mark.jax]
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "src" / "willflame_interface" / "server.js"
-BOT_ENGINE = ROOT / "third_party" / "hanabi-bot" / "src" / "conventions" / "h-group.js"
+BOT_ENGINE = ROOT / "third_party" / "willflame-bot" / "src" / "conventions" / "h-group.js"
 
 
 def _require_toolchain() -> None:

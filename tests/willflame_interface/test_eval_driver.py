@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-BOT_ENGINE = ROOT / "third_party" / "hanabi-bot" / "src" / "conventions" / "h-group.js"
+BOT_ENGINE = ROOT / "third_party" / "willflame-bot" / "src" / "conventions" / "h-group.js"
 
 pytestmark = pytest.mark.jax
 
