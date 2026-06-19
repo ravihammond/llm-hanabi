@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 CARD_COUNTS_BY_RANK = (3, 2, 2, 2, 1)
 NUM_COLORS = 5
@@ -101,3 +101,45 @@ def validate_seeded_initial_layout(
         seat_order=seat_order,
         roster_player_to_seat_id=assignment_map,
     )
+
+
+def seeded_initial_layout_from_mapping(raw_layout: Any) -> SeededInitialLayout:
+    """Parse a Seeded Initial Layout from a JSON-like mapping."""
+
+    if not isinstance(raw_layout, dict):
+        raise ValueError("Payload must include seeded_initial_layout.")
+
+    raw_deck = raw_layout.get("deck_order")
+    if not isinstance(raw_deck, list):
+        raise ValueError("seeded_initial_layout.deck_order must be a list.")
+    deck_order = [_card_identity(card) for card in raw_deck]
+
+    raw_assignment = raw_layout.get("roster_player_to_seat_id")
+    if not isinstance(raw_assignment, dict):
+        raise ValueError(
+            "seeded_initial_layout.roster_player_to_seat_id must be a mapping."
+        )
+    assignment = {
+        int(roster_index): str(seat_id)
+        for roster_index, seat_id in raw_assignment.items()
+    }
+    return SeededInitialLayout(
+        deck_order=deck_order,
+        seat_order=[
+            int(roster_index) for roster_index in raw_layout.get("seat_order", [])
+        ],
+        roster_player_to_seat_id=assignment,
+    )
+
+
+def _card_identity(card: Any) -> CardIdentity:
+    try:
+        if isinstance(card, dict):
+            color = card["color"]
+            rank = card["rank"]
+        else:
+            color = card[0]
+            rank = card[1]
+    except (KeyError, TypeError, IndexError) as exc:
+        raise ValueError("Deck Order card must include color and rank.") from exc
+    return int(color), int(rank)

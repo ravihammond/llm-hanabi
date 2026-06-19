@@ -166,20 +166,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _start_stack_and_create_single_game(
     args: argparse.Namespace, payload: dict
 ) -> CreatedSingleGame:
-    admin_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN") or secrets.token_urlsafe(32)
-    stack = DockerComposeStack(
-        compose_file=Path(args.compose_file),
-        control_port=args.control_port,
-    )
-    prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
-    prior_port = os.environ.get("HANABI_LIVE_CONTROL_PORT")
-    os.environ["HANABI_LIVE_ADMIN_TOKEN"] = admin_token
-    os.environ["HANABI_LIVE_CONTROL_PORT"] = str(args.control_port)
-    try:
-        stack.start()
-    finally:
-        _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
-        _restore_env_var("HANABI_LIVE_CONTROL_PORT", prior_port)
+    stack, admin_token = _prepare_control_api_stack(args)
     client = ResearchControlClient(
         base_url=stack.control_base_url,
         admin_token=admin_token,
@@ -190,11 +177,31 @@ def _start_stack_and_create_single_game(
 def _start_stack_and_open_replay(
     args: argparse.Namespace, replay: dict
 ) -> OpenedReplay:
-    admin_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN") or secrets.token_urlsafe(32)
+    stack, admin_token = _prepare_control_api_stack(args)
+    client = ResearchControlClient(
+        base_url=stack.control_base_url,
+        admin_token=admin_token,
+    )
+    return client.open_replay(replay)
+
+
+def _prepare_control_api_stack(
+    args: argparse.Namespace,
+) -> tuple[DockerComposeStack, str]:
     stack = DockerComposeStack(
         compose_file=Path(args.compose_file),
         control_port=args.control_port,
     )
+    existing_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
+    if _stack_is_running(stack):
+        if not existing_token:
+            raise RuntimeError(
+                "Local Hanabi.live control API is already running; set "
+                "HANABI_LIVE_ADMIN_TOKEN to that stack's admin token before reusing it."
+            )
+        return stack, existing_token
+
+    admin_token = secrets.token_urlsafe(32)
     prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
     prior_port = os.environ.get("HANABI_LIVE_CONTROL_PORT")
     os.environ["HANABI_LIVE_ADMIN_TOKEN"] = admin_token
@@ -204,11 +211,11 @@ def _start_stack_and_open_replay(
     finally:
         _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
         _restore_env_var("HANABI_LIVE_CONTROL_PORT", prior_port)
-    client = ResearchControlClient(
-        base_url=stack.control_base_url,
-        admin_token=admin_token,
-    )
-    return client.open_replay(replay)
+    return stack, admin_token
+
+
+def _stack_is_running(stack: DockerComposeStack) -> bool:
+    return bool(getattr(stack, "is_control_api_running", lambda: False)())
 
 
 def _restore_env_var(name: str, prior_value: str | None) -> None:

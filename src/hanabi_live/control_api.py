@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import secrets
@@ -9,9 +10,13 @@ from typing import Any
 from urllib import error, request
 
 from fastapi import FastAPI, Header, HTTPException, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
-from hanabi_live.layout import SeededInitialLayout, validate_seeded_initial_layout
+from hanabi_live.layout import (
+    SeededInitialLayout,
+    seeded_initial_layout_from_mapping,
+    validate_seeded_initial_layout,
+)
 from hanabi_live.replay import validate_saved_replay
 
 
@@ -141,6 +146,13 @@ def create_control_app(
             content=opened.__dict__,
         )
 
+    @app.get("/replay/{game_id}", response_class=HTMLResponse)
+    def inspect_replay(game_id: str) -> HTMLResponse:
+        replay = sessions.get(game_id)
+        if replay is None:
+            raise HTTPException(status_code=404, detail="Replay not found.")
+        return HTMLResponse(_replay_inspection_html(game_id, replay))
+
     return app
 
 
@@ -197,42 +209,55 @@ def _open_replay(replay: dict[str, Any], *, public_base_url: str) -> OpenedRepla
     )
 
 
-def _layout_from_payload(raw_layout: Any) -> SeededInitialLayout:
-    if not isinstance(raw_layout, dict):
-        raise ValueError("Payload must include seeded_initial_layout.")
-
-    raw_deck = raw_layout.get("deck_order")
-    if not isinstance(raw_deck, list):
-        raise ValueError("seeded_initial_layout.deck_order must be a list.")
-    deck_order = [_card_identity(card) for card in raw_deck]
-
-    raw_assignment = raw_layout.get("roster_player_to_seat_id")
-    if not isinstance(raw_assignment, dict):
-        raise ValueError(
-            "seeded_initial_layout.roster_player_to_seat_id must be a mapping."
-        )
-    assignment = {
-        int(roster_index): str(seat_id)
-        for roster_index, seat_id in raw_assignment.items()
-    }
-    return SeededInitialLayout(
-        deck_order=deck_order,
-        seat_order=list(raw_layout.get("seat_order", [])),
-        roster_player_to_seat_id=assignment,
+def _replay_inspection_html(game_id: str, replay: dict[str, Any]) -> str:
+    title = html.escape(game_id)
+    score = html.escape(str(replay.get("final_score", "unknown")))
+    terminal_reason = html.escape(str(replay.get("terminal_reason", "unknown")))
+    layout = html.escape(
+        json.dumps(replay.get("seeded_initial_layout", {}), indent=2, sort_keys=True)
     )
+    players = html.escape(
+        json.dumps(replay.get("players_by_seat", []), indent=2, sort_keys=True)
+    )
+    actions = html.escape(
+        json.dumps(replay.get("actions", []), indent=2, sort_keys=True)
+    )
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Replay {title}</title>
+</head>
+<body>
+  <main>
+    <h1>Replay {title}</h1>
+    <section>
+      <h2>Final state</h2>
+      <p>Final score: {score}</p>
+      <p>Terminal reason: {terminal_reason}</p>
+    </section>
+    <section>
+      <h2>Players by seat</h2>
+      <pre>{players}</pre>
+    </section>
+    <section>
+      <h2>Actions, clues, and discards</h2>
+      <pre>{actions}</pre>
+    </section>
+    <section>
+      <h2>Seeded Initial Layout</h2>
+      <pre>{layout}</pre>
+    </section>
+  </main>
+</body>
+</html>"""
 
 
-def _card_identity(card: Any) -> tuple[int, int]:
+def _layout_from_payload(raw_layout: Any) -> SeededInitialLayout:
     try:
-        if isinstance(card, dict):
-            color = card["color"]
-            rank = card["rank"]
-        else:
-            color = card[0]
-            rank = card[1]
-    except (KeyError, TypeError, IndexError) as exc:
-        raise ValueError("Deck Order card must include color and rank.") from exc
-    return int(color), int(rank)
+        return seeded_initial_layout_from_mapping(raw_layout)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _human_join_links(

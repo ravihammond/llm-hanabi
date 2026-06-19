@@ -112,10 +112,61 @@ def test_control_api_opens_saved_replay_from_stored_layout() -> None:
     }
 
 
+def test_control_api_serves_imported_saved_replay_for_inspection() -> None:
+    client = TestClient(create_control_app(admin_token="secret"))
+    replay = {
+        "game_id": "single_game_102",
+        "seed": 100,
+        "game_index": 2,
+        "game_seed": 102,
+        "seeded_initial_layout": _single_game_payload()["seeded_initial_layout"],
+        "players_by_seat": [
+            {
+                "seat_id": "seat_0",
+                "roster_player_id": "roster_player_1",
+                "type": "bot",
+            },
+            {
+                "seat_id": "seat_1",
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+            },
+        ],
+        "actions": [
+            {
+                "turn_index": 0,
+                "roster_player_id": "roster_player_1",
+                "seat_id": "seat_0",
+                "action": "discard_slot_0",
+                "legal_actions": ["discard_slot_0"],
+            }
+        ],
+        "final_score": 3,
+        "terminal_reason": "completed",
+    }
+
+    opened = client.post(
+        "/research/replay/open",
+        json=replay,
+        headers={"Authorization": "Bearer secret"},
+    )
+    response = client.get("/replay/single_game_102")
+
+    assert opened.status_code == 201
+    assert response.status_code == 200
+    assert "single_game_102" in response.text
+    assert "Final score" in response.text
+    assert "3" in response.text
+    assert "discard_slot_0" in response.text
+
+
 def test_control_api_rejects_incomplete_saved_replay() -> None:
     client = TestClient(create_control_app(admin_token="secret"))
     replay = {
         "game_id": "single_game_102",
+        "seed": 100,
+        "game_index": 2,
+        "game_seed": 102,
         "seeded_initial_layout": _single_game_payload()["seeded_initial_layout"],
         "players_by_seat": [
             {"seat_id": "seat_0", "roster_player_id": "roster_player_1"},

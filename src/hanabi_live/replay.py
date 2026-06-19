@@ -4,7 +4,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from hanabi_live.layout import SeededInitialLayout, validate_seeded_initial_layout
+from hanabi_live.layout import (
+    seeded_initial_layout_from_mapping,
+    validate_seeded_initial_layout,
+)
 
 
 class ReplayOpenError(ValueError):
@@ -31,7 +34,14 @@ def load_saved_replay(path: Path) -> dict[str, Any]:
 def validate_saved_replay(replay: dict[str, Any]) -> None:
     """Validate the stored layout and minimum completed-game replay fields."""
 
-    layout = _layout_from_replay(replay.get("seeded_initial_layout"))
+    _require_int_field(replay, "seed")
+    _require_int_field(replay, "game_index")
+    _require_int_field(replay, "game_seed")
+    try:
+        layout = seeded_initial_layout_from_mapping(replay.get("seeded_initial_layout"))
+    except ValueError as exc:
+        message = str(exc).replace("Payload", "Saved Replay", 1)
+        raise ReplayOpenError(message) from exc
     players_by_seat = replay.get("players_by_seat")
     if not isinstance(players_by_seat, list) or len(players_by_seat) < 2:
         raise ReplayOpenError("Saved Replay must include players_by_seat.")
@@ -49,45 +59,10 @@ def validate_saved_replay(replay: dict[str, Any]) -> None:
         raise ReplayOpenError("Saved Replay must include final_score.")
 
 
-def _layout_from_replay(raw_layout: Any) -> SeededInitialLayout:
-    if not isinstance(raw_layout, dict):
-        raise ReplayOpenError("Saved Replay must include seeded_initial_layout.")
-    raw_deck = raw_layout.get("deck_order")
-    if not isinstance(raw_deck, list):
-        raise ReplayOpenError("seeded_initial_layout.deck_order must be a list.")
+def _require_int_field(replay: dict[str, Any], field: str) -> None:
+    if field not in replay:
+        raise ReplayOpenError(f"Saved Replay must include {field}.")
     try:
-        deck_order = [_card_identity(card) for card in raw_deck]
-        seat_order = [
-            int(roster_index) for roster_index in raw_layout.get("seat_order", [])
-        ]
-        raw_assignment = raw_layout.get("roster_player_to_seat_id")
-        if not isinstance(raw_assignment, dict):
-            raise ReplayOpenError(
-                "seeded_initial_layout.roster_player_to_seat_id must be a mapping."
-            )
-        assignment = {
-            int(roster_index): str(seat_id)
-            for roster_index, seat_id in raw_assignment.items()
-        }
+        int(replay[field])
     except (TypeError, ValueError) as exc:
-        raise ReplayOpenError(
-            "Saved Replay has malformed Seeded Initial Layout."
-        ) from exc
-    return SeededInitialLayout(
-        deck_order=deck_order,
-        seat_order=seat_order,
-        roster_player_to_seat_id=assignment,
-    )
-
-
-def _card_identity(card: Any) -> tuple[int, int]:
-    try:
-        if isinstance(card, dict):
-            color = card["color"]
-            rank = card["rank"]
-        else:
-            color = card[0]
-            rank = card[1]
-    except (KeyError, TypeError, IndexError) as exc:
-        raise ReplayOpenError("Deck Order card must include color and rank.") from exc
-    return int(color), int(rank)
+        raise ReplayOpenError(f"Saved Replay {field} must be an integer.") from exc

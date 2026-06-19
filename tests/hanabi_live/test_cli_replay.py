@@ -165,6 +165,28 @@ def test_replay_open_reports_missing_seeded_initial_layout_before_stack_start(
     assert "Saved Replay must include seeded_initial_layout" in capsys.readouterr().err
 
 
+def test_replay_open_reports_missing_game_seed_metadata_before_stack_start(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    replay_path = tmp_path / "replay.json"
+    replay = _saved_replay()
+    del replay["game_seed"]
+    original_text = json.dumps(replay)
+    replay_path.write_text(original_text, encoding="utf-8")
+
+    class FailingStack:
+        def __init__(self, **_kwargs):
+            raise AssertionError("invalid replay should not start the stack")
+
+    monkeypatch.setattr(cli, "DockerComposeStack", FailingStack)
+
+    exit_code = cli.main(["replay", "open", str(replay_path)])
+
+    assert exit_code == 2
+    assert replay_path.read_text(encoding="utf-8") == original_text
+    assert "Saved Replay must include game_seed" in capsys.readouterr().err
+
+
 def test_replay_open_reports_import_failure_without_mutating_replay_file(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -199,3 +221,37 @@ def test_replay_open_reports_import_failure_without_mutating_replay_file(
     assert replay_path.read_text(encoding="utf-8") == original_text
     assert opened_urls == []
     assert "failed to import/open Saved Replay" in capsys.readouterr().err
+
+
+def test_replay_open_requires_token_for_already_running_stack(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    replay_path = tmp_path / "replay.json"
+    replay_path.write_text(json.dumps(_saved_replay()), encoding="utf-8")
+    created_clients: list[object] = []
+
+    class AlreadyRunningStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, **_kwargs):
+            pass
+
+        def is_control_api_running(self) -> bool:
+            return True
+
+        def start(self) -> None:
+            raise AssertionError("already-running stack should not be restarted")
+
+    class FailingClient:
+        def __init__(self, **_kwargs):
+            created_clients.append(self)
+
+    monkeypatch.delenv("HANABI_LIVE_ADMIN_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "DockerComposeStack", AlreadyRunningStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FailingClient)
+
+    exit_code = cli.main(["replay", "open", str(replay_path)])
+
+    assert exit_code == 1
+    assert created_clients == []
+    assert "HANABI_LIVE_ADMIN_TOKEN" in capsys.readouterr().err
