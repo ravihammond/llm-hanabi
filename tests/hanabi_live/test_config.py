@@ -27,6 +27,33 @@ def test_single_game_generates_seed_and_defaults_game_settings() -> None:
     }
 
 
+def test_config_preserves_optional_display_names_for_debug_identity_display() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 123, "identity_display": "show_display_names"},
+            "roster": [
+                {"type": "human", "location": "local", "display_name": "Ada"},
+                {"type": "bot", "model_path": "/models/bot"},
+            ],
+        }
+    )
+
+    assert resolved["roster_players"][0] == {
+        "roster_index": 0,
+        "roster_player_id": "roster_player_0",
+        "type": "human",
+        "location": "local",
+        "display_name": "Ada",
+    }
+    assert resolved["roster_players"][1] == {
+        "roster_index": 1,
+        "roster_player_id": "roster_player_1",
+        "type": "bot",
+        "model_path": "/models/bot",
+    }
+
+
 def test_pregame_table_generates_first_seed_and_rejects_game_index() -> None:
     resolved = resolve_play_config(
         {"mode": "pregame_table", "game": {}, "roster": _roster()},
