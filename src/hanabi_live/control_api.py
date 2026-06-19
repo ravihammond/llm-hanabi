@@ -11,6 +11,7 @@ from urllib import error, request
 from fastapi import FastAPI, Header, HTTPException, WebSocket, status
 from fastapi.responses import JSONResponse
 
+from hanabi_live.config import IDENTITY_DISPLAY_MODES
 from hanabi_live.layout import SeededInitialLayout, validate_seeded_initial_layout
 
 
@@ -337,6 +338,7 @@ def _create_single_game(
     game = payload.get("game")
     if not isinstance(game, dict) or "game_seed" not in game:
         raise ValueError("Payload must include game.game_seed metadata.")
+    _session_settings_from_payload(payload)
 
     layout = _layout_from_payload(payload.get("seeded_initial_layout"))
     validated_layout = validate_seeded_initial_layout(
@@ -366,6 +368,7 @@ def _create_pregame_table(
     game = payload.get("game")
     if not isinstance(game, dict) or "seed" not in game:
         raise ValueError("Payload must include game.seed metadata.")
+    _session_settings_from_payload(payload)
     if int(game.get("game_index", 0)) != 0:
         raise ValueError("Pregame Table current game_index must start at zero.")
 
@@ -391,6 +394,7 @@ def _session_from_created_game(
     created_game: CreatedSingleGame, payload: dict[str, Any]
 ) -> dict[str, Any]:
     roster_players = payload["roster_players"]
+    session_settings = _session_settings_from_payload(payload)
     human_ids = [
         player["roster_player_id"]
         for player in roster_players
@@ -411,9 +415,9 @@ def _session_from_created_game(
         "auto_action_taken": False,
         "timeout_action_taken": False,
         "last_action": None,
-        "chat_enabled": bool(payload["game"].get("chat_enabled", False)),
+        "chat_enabled": session_settings["chat_enabled"],
         "chat_messages": [],
-        "identity_display": payload["game"].get("identity_display", "anonymous"),
+        "identity_display": session_settings["identity_display"],
     }
 
 
@@ -421,6 +425,7 @@ def _session_from_created_pregame_table(
     created_table: CreatedPregameTable, payload: dict[str, Any]
 ) -> dict[str, Any]:
     roster_players = payload["roster_players"]
+    session_settings = _session_settings_from_payload(payload)
     human_ids = [
         player["roster_player_id"]
         for player in roster_players
@@ -447,9 +452,9 @@ def _session_from_created_pregame_table(
         "auto_action_taken": False,
         "timeout_action_taken": False,
         "last_action": None,
-        "chat_enabled": bool(payload["game"].get("chat_enabled", False)),
+        "chat_enabled": session_settings["chat_enabled"],
         "chat_messages": [],
-        "identity_display": payload["game"].get("identity_display", "anonymous"),
+        "identity_display": session_settings["identity_display"],
     }
 
 
@@ -482,6 +487,27 @@ def _human_game_view(session: dict[str, Any], roster_player_id: str) -> dict[str
             }
         )
     return view
+
+
+def _session_settings_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    game = payload.get("game")
+    if not isinstance(game, dict):
+        raise ValueError("Payload must include game settings.")
+
+    chat_enabled = game.get("chat_enabled", False)
+    if not isinstance(chat_enabled, bool):
+        raise ValueError("game.chat_enabled must be a boolean.")
+
+    identity_display = game.get("identity_display", "anonymous")
+    if identity_display not in IDENTITY_DISPLAY_MODES:
+        raise ValueError(
+            "game.identity_display must be anonymous or show_display_names."
+        )
+
+    return {
+        "chat_enabled": chat_enabled,
+        "identity_display": identity_display,
+    }
 
 
 def _roster_player_by_id(

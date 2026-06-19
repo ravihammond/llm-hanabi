@@ -438,6 +438,72 @@ def test_enabled_chat_is_visible_and_accepts_session_messages(monkeypatch) -> No
     assert chat_response.json() == {"accepted": True}
 
 
+def test_control_api_rejects_invalid_chat_and_identity_settings() -> None:
+    client = TestClient(create_control_app(admin_token="secret"))
+    invalid_chat_payload = _single_game_payload()
+    invalid_chat_payload["game"] = {
+        **invalid_chat_payload["game"],
+        "chat_enabled": "false",
+    }
+    invalid_pregame_chat_payload = _pregame_table_payload()
+    invalid_pregame_chat_payload["game"] = {
+        **invalid_pregame_chat_payload["game"],
+        "chat_enabled": "false",
+    }
+    invalid_identity_payload = _single_game_payload()
+    invalid_identity_payload["game"] = {
+        **invalid_identity_payload["game"],
+        "identity_display": "debug",
+    }
+    invalid_pregame_identity_payload = _pregame_table_payload()
+    invalid_pregame_identity_payload["game"] = {
+        **invalid_pregame_identity_payload["game"],
+        "identity_display": "debug",
+    }
+
+    invalid_chat_response = client.post(
+        "/research/single-game",
+        json=invalid_chat_payload,
+        headers={"Authorization": "Bearer secret"},
+    )
+    invalid_identity_response = client.post(
+        "/research/single-game",
+        json=invalid_identity_payload,
+        headers={"Authorization": "Bearer secret"},
+    )
+    invalid_pregame_chat_response = client.post(
+        "/research/pregame-table",
+        json=invalid_pregame_chat_payload,
+        headers={"Authorization": "Bearer secret"},
+    )
+    invalid_pregame_identity_response = client.post(
+        "/research/pregame-table",
+        json=invalid_pregame_identity_payload,
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert invalid_chat_response.status_code == 422
+    assert (
+        invalid_chat_response.json()["detail"]
+        == "game.chat_enabled must be a boolean."
+    )
+    assert invalid_pregame_chat_response.status_code == 422
+    assert (
+        invalid_pregame_chat_response.json()["detail"]
+        == "game.chat_enabled must be a boolean."
+    )
+    assert invalid_identity_response.status_code == 422
+    assert (
+        invalid_identity_response.json()["detail"]
+        == "game.identity_display must be anonymous or show_display_names."
+    )
+    assert invalid_pregame_identity_response.status_code == 422
+    assert (
+        invalid_pregame_identity_response.json()["detail"]
+        == "game.identity_display must be anonymous or show_display_names."
+    )
+
+
 def test_anonymous_identity_display_uses_seat_labels_without_controller_details(
     monkeypatch,
 ) -> None:
