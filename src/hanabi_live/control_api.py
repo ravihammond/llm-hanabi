@@ -275,6 +275,11 @@ def create_control_app(
         _require_admin_token(authorization, admin_token)
         session = _session_by_id(game_id, sessions)
         _require_pregame_table(session)
+        if not session["active_game_started"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Pregame Table game has not started.",
+            )
         score = payload.get("score")
         replay_path = payload.get("replay_path")
         if not isinstance(score, int):

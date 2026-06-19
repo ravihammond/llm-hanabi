@@ -154,6 +154,36 @@ def test_control_api_runs_private_pregame_table_ready_flow(monkeypatch) -> None:
     assert returned_response.json()["ready"] is False
 
 
+def test_control_api_rejects_pregame_completion_before_ready_gate(monkeypatch) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
+    client = TestClient(create_control_app(admin_token="secret"))
+
+    create_response = client.post(
+        "/research/pregame-table",
+        json=_pregame_table_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    table_id = create_response.json()["table_id"]
+
+    completion_response = client.post(
+        f"/research/sessions/{table_id}/complete-game",
+        json={
+            "score": 0,
+            "replay_path": "/tmp/pregame_table_700_game_0.json",
+        },
+        headers={"Authorization": "Bearer secret"},
+    )
+    status_response = client.get(
+        f"/research/sessions/{table_id}/status",
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert completion_response.status_code == 409
+    assert "has not started" in completion_response.json()["detail"]
+    assert status_response.json()["current_game_index"] == 0
+    assert status_response.json()["completed_games"] == []
+
+
 def test_join_link_reopens_same_roster_player_game_view(monkeypatch) -> None:
     monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
     client = TestClient(create_control_app(admin_token="secret"))
