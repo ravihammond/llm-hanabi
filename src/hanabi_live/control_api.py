@@ -101,6 +101,32 @@ class ResearchControlClient:
             raise ControlApiError(f"Control API is unavailable: {exc.reason}") from exc
         return CreatedPregameTable(**response_body)
 
+    def update_pregame_table_layout(
+        self, table_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Publish the current Pregame Table game's resolved layout."""
+
+        body = json.dumps(payload).encode("utf-8")
+        http_request = request.Request(
+            f"{self._base_url}/research/sessions/{table_id}/current-game-layout",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {self._admin_token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with request.urlopen(http_request, timeout=10) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:
+            detail = exc.read().decode("utf-8")
+            raise ControlApiError(
+                f"Control API rejected pregame_table layout update: {detail}"
+            ) from exc
+        except error.URLError as exc:
+            raise ControlApiError(f"Control API is unavailable: {exc.reason}") from exc
+
 
 def create_control_app(
     *, admin_token: str, public_base_url: str = "http://127.0.0.1:8765"
@@ -314,6 +340,18 @@ def create_control_app(
         session["view"] = "completed_game_inspection"
         for roster_player_id in session["human_roster_player_ids"]:
             session["ready_status"][roster_player_id] = False
+        return _session_status(session)
+
+    @app.post("/research/sessions/{game_id}/current-game-layout")
+    def update_current_pregame_game_layout(
+        game_id: str,
+        payload: dict[str, Any],
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_admin_token(authorization, admin_token)
+        session = _session_by_id(game_id, sessions)
+        _require_pregame_table(session)
+        _update_pregame_table_layout(session, payload)
         return _session_status(session)
 
     return app
@@ -587,9 +625,7 @@ def _invalidate_session_join_tokens(
         del join_tokens[join_token]
 
 
-def _session_by_id(
-    game_id: str, sessions: dict[str, dict[str, Any]]
-) -> dict[str, Any]:
+def _session_by_id(game_id: str, sessions: dict[str, dict[str, Any]]) -> dict[str, Any]:
     try:
         return sessions[game_id]
     except KeyError as exc:
@@ -616,6 +652,39 @@ def _session_status(session: dict[str, Any]) -> dict[str, Any]:
             }
         )
     return status_payload
+
+
+def _update_pregame_table_layout(
+    session: dict[str, Any], payload: dict[str, Any]
+) -> None:
+    game_index = _required_int(payload, "game_index")
+    game_seed = _required_int(payload, "game_seed")
+    if game_index != session["current_game_index"]:
+        raise HTTPException(
+            status_code=409,
+            detail="Pregame Table layout game_index must match current game index.",
+        )
+    if game_seed != session["seed"] + session["current_game_index"]:
+        raise HTTPException(
+            status_code=409,
+            detail="Pregame Table layout game_seed must match seed + game_index.",
+        )
+    layout = _layout_from_payload(payload.get("seeded_initial_layout"))
+    validated_layout = validate_seeded_initial_layout(
+        layout, num_players=len(session["roster_players"])
+    )
+    session["seat_order"] = validated_layout.seat_order
+    session["roster_player_to_seat_id"] = {
+        str(roster_index): seat_id
+        for roster_index, seat_id in validated_layout.roster_player_to_seat_id.items()
+    }
+
+
+def _required_int(payload: dict[str, Any], key: str) -> int:
+    value = payload.get(key)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise HTTPException(status_code=422, detail=f"{key} is required.")
+    return value
 
 
 def _require_pregame_table(session: dict[str, Any]) -> None:
