@@ -351,7 +351,10 @@ def create_control_app(
         _require_admin_token(authorization, admin_token)
         session = _session_by_id(game_id, sessions)
         _require_pregame_table(session)
-        _update_pregame_table_layout(session, payload)
+        try:
+            _update_pregame_table_layout(session, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return _session_status(session)
 
     return app

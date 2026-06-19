@@ -226,6 +226,48 @@ def test_pregame_table_join_link_restores_new_game_seat_assignment(
     }
 
 
+def test_control_api_rejects_invalid_pregame_table_layout_update(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
+    client = TestClient(
+        create_control_app(admin_token="secret"), raise_server_exceptions=False
+    )
+    create_response = client.post(
+        "/research/pregame-table",
+        json=_pregame_table_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    body = create_response.json()
+    join_token = body["join_links"]["roster_player_0"].rsplit("/", 1)[1]
+    client.post(f"/join/{join_token}/ready")
+    client.post(
+        f"/research/sessions/{body['table_id']}/complete-game",
+        json={
+            "score": 0,
+            "replay_path": "/tmp/pregame_table_700_game_0.json",
+        },
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    response = client.post(
+        f"/research/sessions/{body['table_id']}/current-game-layout",
+        json={
+            "game_index": 1,
+            "game_seed": 701,
+            "seeded_initial_layout": {
+                "deck_order": [{"color": 0}],
+                "seat_order": [0, 1],
+                "roster_player_to_seat_id": {"0": "seat_0", "1": "seat_1"},
+            },
+        },
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert response.status_code == 422
+    assert "Deck Order card must include color and rank" in response.json()["detail"]
+
+
 def test_control_api_rejects_pregame_completion_before_ready_gate(monkeypatch) -> None:
     monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
     client = TestClient(create_control_app(admin_token="secret"))
