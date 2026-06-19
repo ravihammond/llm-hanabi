@@ -3,7 +3,7 @@
 #
 # Usage:
 #   bash wilflame/generate_parallel.sh \
-#       --bot-dir /path/to/hanabi-bot \
+#       --bot-dir /path/to/willflame-bot \
 #       --output  /path/to/bot_games.safetensors \
 #       [--total-games 5000]   # total games across all workers (default: 5000)
 #       [--workers 4]          # parallel workers (default: 4)

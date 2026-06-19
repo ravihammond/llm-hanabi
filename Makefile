@@ -100,7 +100,7 @@ ippo-hdr-detached:
 ippo-hdr-ah2ac2-detached:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) python -u ippo_hdr_ah2ac2.py $(TRAIN_ARGS)
 
-WILFLAME_BOT_DIR  = /home/$(USER)/src/obl/obl_train/hanabi-bot
+WILFLAME_BOT_DIR  = /home/$(USER)/third_party/willflame-bot
 WILFLAME_OUTPUT   = /home/$(USER)/src/obl/obl_train/wilflame/data/bot_games.safetensors
 WILFLAME_JSON_DIR = /home/$(USER)/src/obl/obl_train/wilflame/data/json
 WILFLAME_GEN_LOG  = /home/$(USER)/src/obl/obl_train/wilflame/data/generate.log

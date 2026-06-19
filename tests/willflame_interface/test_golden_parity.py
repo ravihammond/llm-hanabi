@@ -37,7 +37,7 @@ def _require_toolchain() -> None:
     if major < 22:
         pytest.skip(f"WillFlame Bot requires Node >=22, found {version}.")
     if not BOT_ENGINE.exists():
-        pytest.skip("third_party/hanabi-bot is not checked out.")
+        pytest.skip("third_party/willflame-bot is not checked out.")
 
 
 def _free_port() -> int:

@@ -117,16 +117,16 @@ This plan is derived from direct inspection of the repository and relevant refer
   - `env/hanabi.py`
   - `env/hanabi_game.py`
 - WillFlame / hanabi-bot structural references:
-  - `third_party/hanabi-bot/src/basics/Card.js`
-  - `third_party/hanabi-bot/src/conventions/h-group.js`
-  - `third_party/hanabi-bot/src/conventions/h-player.js`
-  - `third_party/hanabi-bot/src/conventions/h-group/hanabi-logic.js`
-  - `third_party/hanabi-bot/src/conventions/h-group/clue-interpretation/interpret-clue.js`
-  - `third_party/hanabi-bot/src/conventions/h-group/interpret-discard.js`
-  - `third_party/hanabi-bot/src/conventions/h-group/interpret-play.js`
-  - `third_party/hanabi-bot/src/conventions/h-group/update-turn.js`
-  - `third_party/hanabi-bot/src/conventions/h-group/update-wcs.js`
-  - selected tests under `third_party/hanabi-bot/test/h-group/`, including level-1 play-clue and Good Touch tests and higher-level hidden / queued / layered finesse tests used as structural scenario references
+  - `third_party/willflame-bot/src/basics/Card.js`
+  - `third_party/willflame-bot/src/conventions/h-group.js`
+  - `third_party/willflame-bot/src/conventions/h-player.js`
+  - `third_party/willflame-bot/src/conventions/h-group/hanabi-logic.js`
+  - `third_party/willflame-bot/src/conventions/h-group/clue-interpretation/interpret-clue.js`
+  - `third_party/willflame-bot/src/conventions/h-group/interpret-discard.js`
+  - `third_party/willflame-bot/src/conventions/h-group/interpret-play.js`
+  - `third_party/willflame-bot/src/conventions/h-group/update-turn.js`
+  - `third_party/willflame-bot/src/conventions/h-group/update-wcs.js`
+  - selected tests under `third_party/willflame-bot/test/h-group/`, including level-1 play-clue and Good Touch tests and higher-level hidden / queued / layered finesse tests used as structural scenario references
 
 The plan also accounts for the concrete repository constraints that emerged from inspection:
 

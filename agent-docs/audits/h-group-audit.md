@@ -6,7 +6,7 @@ This document audits the H-Group convention-injection pipeline in this repositor
 
 1. What the current convention system in `src/obl/obl_train` actually does.
 2. What the H-Group Level 1 docs in `docs/h-group/*.md` say the system should do.
-3. How the `third_party/hanabi-bot` reference implements H-Group Level 1-style reasoning.
+3. How the `third_party/willflame-bot` reference implements H-Group Level 1-style reasoning.
 4. What needs to change to move this repo from the current system to a doc-faithful H-Group Level 1 implementation.
 
 This is intentionally an audit, not an implementation proposal disguised as a summary. The goal is that someone new to this codebase can read this file and understand:
@@ -22,7 +22,7 @@ The scope is deliberately split three ways.
 
 - Current-code truth: `src/obl/obl_train` only. This document treats that folder as the authoritative source for how your code currently works.
 - Desired semantic truth: `docs/h-group/*.md`. These docs are treated as the target behavior, exactly as written, with no intentional simplifications.
-- Reference architecture: `third_party/hanabi-bot`. This is used to understand how a real hand-coded H-Group engine maintains notes, interprets clues, updates state, chooses actions, and tests itself. It is not treated as a code style to copy verbatim.
+- Reference architecture: `third_party/willflame-bot`. This is used to understand how a real hand-coded H-Group engine maintains notes, interprets clues, updates state, chooses actions, and tests itself. It is not treated as a code style to copy verbatim.
 
 Target convention scope is H-Group Level 1 only.
 
@@ -685,7 +685,7 @@ The willflame bot is useful because it shows what an actual H-Group reasoning sy
 
 ### The core architectural shape
 
-The central game object is `third_party/hanabi-bot/src/conventions/h-group.js`.
+The central game object is `third_party/willflame-bot/src/conventions/h-group.js`.
 
 `HGroup` is not a collection of verifier filters. It is a specialized game class with H-Group-specific behavior wired directly into the game lifecycle:
 
@@ -707,7 +707,7 @@ That is already the right high-level shape: the convention semantics live inside
 
 ### Player state is note-aware
 
-`third_party/hanabi-bot/src/conventions/h-player.js` extends the base player model with H-Group helpers such as:
+`third_party/willflame-bot/src/conventions/h-player.js` extends the base player model with H-Group helpers such as:
 
 - `chopIndex`
 - `chop`
@@ -722,7 +722,7 @@ This is important because it means H-Group reasoning is performed from player-pe
 
 ### Card state is persistent and semantic
 
-`third_party/hanabi-bot/src/basics/Card.js` is the strongest single reference point for the missing structure in this repo.
+`third_party/willflame-bot/src/basics/Card.js` is the strongest single reference point for the missing structure in this repo.
 
 Its `Card` object carries persistent reasoning state such as:
 
@@ -747,7 +747,7 @@ This is not identical to the note format in your docs, but it demonstrates the s
 
 ### Clue interpretation is a full subsystem
 
-`third_party/hanabi-bot/src/conventions/h-group/clue-interpretation/interpret-clue.js` shows that clue interpretation is not a small predicate.
+`third_party/willflame-bot/src/conventions/h-group/clue-interpretation/interpret-clue.js` shows that clue interpretation is not a small predicate.
 
 It performs tasks such as:
 
@@ -768,7 +768,7 @@ That is exactly what the current verifier system does not have.
 
 ### Turn update is a full subsystem too
 
-`third_party/hanabi-bot/src/conventions/h-group/update-turn.js` is equally important.
+`third_party/willflame-bot/src/conventions/h-group/update-turn.js` is equally important.
 
 After every turn it:
 
@@ -787,7 +787,7 @@ That concern is correct. A real implementation needs exactly this kind of phase.
 
 ### Clue finding is simulation-based, not static
 
-`third_party/hanabi-bot/src/conventions/h-group/clue-finder/clue-finder.js` evaluates candidate clues by simulating their interpretations and valuing their results.
+`third_party/willflame-bot/src/conventions/h-group/clue-finder/clue-finder.js` evaluates candidate clues by simulating their interpretations and valuing their results.
 
 It reasons about:
 
@@ -803,7 +803,7 @@ That is much closer to the documented H-Group semantics than the current repo’
 
 ### Testing is scenario-driven and multi-player aware
 
-The test structure in `third_party/hanabi-bot/test/h-group/level-1.js` and `third_party/hanabi-bot/test/test-utils.js` is especially relevant.
+The test structure in `third_party/willflame-bot/test/h-group/level-1.js` and `third_party/willflame-bot/test/test-utils.js` is especially relevant.
 
 The test design has three strong properties:
 

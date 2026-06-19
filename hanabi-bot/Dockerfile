@@ -9,10 +9,10 @@ RUN useradd -u $UID --create-home ${MYUSER}
 WORKDIR /home/${MYUSER}/hanabi-bot
 
 # Copy package files and install dependencies
-COPY --chown=${MYUSER} src/obl/obl_train/hanabi-bot/package.json src/obl/obl_train/hanabi-bot/package-lock.json ./
+COPY --chown=${MYUSER} third_party/willflame-bot/package.json third_party/willflame-bot/package-lock.json ./
 RUN npm ci
 
 # Copy the rest of the bot source
-COPY --chown=${MYUSER} src/obl/obl_train/hanabi-bot/ .
+COPY --chown=${MYUSER} third_party/willflame-bot/ .
 
 USER ${MYUSER}

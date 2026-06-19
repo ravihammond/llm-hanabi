@@ -35,7 +35,7 @@ pip install safetensors jax jaxlib
 ## 2. Generate raw replays
 
 ```bash
-cd /path/to/hanabi-bot
+cd /path/to/willflame-bot
 npm install
 npm run self-play -- players=2 games=1000 seed=0 convention=HGroup level=1
 # Bot writes JSON files to seeds/
@@ -60,7 +60,7 @@ Rough timings: ~50–200 ms/game → 1 000 games ≈ 1–3 min.
 
 ```bash
 bash src/obl/obl_train/wilflame/generate_and_convert.sh \
-  --bot-dir  /path/to/hanabi-bot \
+  --bot-dir  /path/to/willflame-bot \
   --output   /path/to/bot_games.safetensors \
   --games    1000 \
   --seeds    "0 1 2 3 4" \

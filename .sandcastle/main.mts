@@ -1,14 +1,11 @@
 /**
- * @fileoverview Entry point for running the Sandcastle agent loop against the
- * llm-hanabi repository.
+ * @fileoverview Run the Sandcastle agent loop against the llm-hanabi repository.
  *
- * Sandcastle launches a Codex coding agent inside a Docker sandbox, points it
- * at a prompt file, and lets it iterate on the repository. This script performs
- * the host-side setup that an agent run needs before delegating to `run()`:
- *
- *   1. Ensures the Docker sandbox image exists (building it on demand).
- *   2. Resolves a GitHub token so the agent can interact with the repo.
- *   3. Parses the command-line flags that select the run mode and cycle cap.
+ * Sandcastle launches a Codex coding agent inside a Docker sandbox, points it at
+ * a prompt file, and lets it iterate on the repository. This single module owns
+ * the whole host side: command-line parsing, the `gh`/Docker host adapters, the
+ * builders that assemble a run, and the parallel-cycle engine that drives the
+ * planner → implement → review → merge pipeline.
  *
  * Usage:
  *
@@ -34,11 +31,11 @@
  *     npm run sandcastle -- --prd 50
  *
  * Normal mode follows Matt Pocock's parallel-cycle model: a planner picks all
- * unblocked issues, each is implemented and reviewed/fixed on its own branch (at
- * most {@link MAX_PARALLEL} at a time), then ONE merge agent merges every
- * completed branch into the current host branch and closes its issue. Nothing is
- * pushed — review the finished PRD and `git push` by hand. Smoke mode remains
- * isolated in Sandcastle's temporary worktree.
+ * unblocked issues, each is implemented and reviewed/fixed on its own branch,
+ * then ONE merge agent merges every completed branch into the current host
+ * branch and closes its issue. Nothing is pushed — review the finished PRD and
+ * `git push` by hand. Smoke mode remains isolated in Sandcastle's temporary
+ * worktree.
  *
  * Codex auth is expected to already be prepared on the host at:
  *   ~/.codex-shared/auth.json
@@ -57,13 +54,6 @@ import {
 
 /** Name (and tag) of the Docker image used for the agent sandbox. */
 const DOCKER_IMAGE_NAME = 'sandcastle:llm-hanabi';
-
-/** Minimal host command runner shape used by the Docker-image guard. */
-type HostCommandRunner = (
-  command: string,
-  args: string[],
-  options: Record<string, unknown>,
-) => unknown;
 
 /**
  * Shell command run inside the sandbox once it becomes ready.
@@ -89,6 +79,13 @@ const INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS = 180_000;
 /** uv may need to build or verify a fresh Linux virtualenv in Docker. */
 const INSTALL_PYTHON_DEPENDENCIES_TIMEOUT_MS = 300_000;
 
+/** Prompt files for each pipeline phase. */
+const PLAN_PROMPT_FILE = './.sandcastle/plan-prompt.md';
+const IMPLEMENT_PROMPT_FILE = './.sandcastle/implement-prompt.md';
+const REVIEW_PROMPT_FILE = './.sandcastle/review-prompt.md';
+const MERGE_PROMPT_FILE = './.sandcastle/merge-prompt.md';
+const SMOKE_PROMPT_FILE = './.sandcastle/prompt.smoke.md';
+
 /** Completion signal the implement/review/merge prompts emit when finished. */
 const NORMAL_COMPLETION_SIGNAL = 'COMPLETE';
 
@@ -97,12 +94,6 @@ const NORMAL_COMPLETION_SIGNAL = 'COMPLETE';
  * `--iterations N` actually runs N smoke iterations.
  */
 const SMOKE_COMPLETION_SIGNAL = '__SANDCASTLE_SMOKE_DO_NOT_STOP__';
-
-/** Prompt files for each pipeline phase. */
-const PLAN_PROMPT_FILE = './.sandcastle/plan-prompt.md';
-const IMPLEMENT_PROMPT_FILE = './.sandcastle/implement-prompt.md';
-const REVIEW_PROMPT_FILE = './.sandcastle/review-prompt.md';
-const MERGE_PROMPT_FILE = './.sandcastle/merge-prompt.md';
 
 /**
  * Maximum number of issues worked concurrently within a cycle. The executor is a
@@ -134,17 +125,18 @@ const IMPLEMENT_MAX_ITERATIONS = 1;
  */
 const MERGE_MAX_ITERATIONS = 5;
 
+// ─────────────────────────────── Command line ───────────────────────────────
+
 /** Parsed command-line options that configure a run. */
-export interface CliOptions {
+interface CliOptions {
   /** Run the lightweight smoke-test loop instead of the real worker. */
   readonly smoke: boolean;
   /** Stream sandbox logs live to stdout. */
   readonly stdout: boolean;
   /**
    * Override for the iteration cap. In normal mode this is the maximum number of
-   * plan → process → merge cycles (defaults to {@link MAX_ITERATIONS}); in smoke
-   * mode it is the number of smoke iterations (defaults to 1). Absent unless the
-   * user passes `--iterations`.
+   * plan → process → merge cycles; in smoke mode it is the number of smoke
+   * iterations (defaults to 1). Absent unless the user passes `--iterations`.
    */
   readonly iterations?: number;
   /** Specific GitHub issue number to run, bypassing planner selection. */
@@ -158,52 +150,17 @@ export interface CliOptions {
 }
 
 /**
- * Commander argument parser for `--iterations`. Validates that the value is a
- * positive integer.
+ * Commander argument parser shared by every numeric flag.
  *
- * @param value The raw flag value as typed on the command line.
- * @return The parsed iteration count.
  * @throws InvalidArgumentError If the value is not a positive integer, so
  *     Commander reports it as a usage error.
  */
-function parseIterations(value: string): number {
-  const iterations = Number.parseInt(value, 10);
-  if (!Number.isFinite(iterations) || iterations < 1) {
+function parsePositiveInteger(value: string): number {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) {
     throw new InvalidArgumentError('Expected a positive integer.');
   }
-  return iterations;
-}
-
-/**
- * Commander argument parser for `--issue`. Validates that the value is a
- * positive integer GitHub issue number.
- *
- * @param value The raw flag value as typed on the command line.
- * @return The parsed issue number.
- * @throws InvalidArgumentError If the value is not a positive integer.
- */
-function parseIssue(value: string): number {
-  const issue = Number.parseInt(value, 10);
-  if (!Number.isFinite(issue) || issue < 1) {
-    throw new InvalidArgumentError('Expected a positive integer.');
-  }
-  return issue;
-}
-
-/**
- * Commander argument parser for `--prd`. Validates that the value is a positive
- * integer GitHub issue number identifying a PRD/parent issue.
- *
- * @param value The raw flag value as typed on the command line.
- * @return The parsed PRD issue number.
- * @throws InvalidArgumentError If the value is not a positive integer.
- */
-function parsePrd(value: string): number {
-  const prd = Number.parseInt(value, 10);
-  if (!Number.isFinite(prd) || prd < 1) {
-    throw new InvalidArgumentError('Expected a positive integer.');
-  }
-  return prd;
+  return parsed;
 }
 
 /**
@@ -228,17 +185,17 @@ export function parseCliOptions(args: readonly string[]): CliOptions {
     .option(
       '--iterations <count>',
       'Override the iteration cap (normal: max cycles; smoke: smoke iterations).',
-      parseIterations,
+      parsePositiveInteger,
     )
     .option(
       '--issue <number>',
       'Run one specific GitHub issue and bypass planner selection.',
-      parseIssue,
+      parsePositiveInteger,
     )
     .option(
       '--prd <number>',
       'Restrict planner selection to issues whose parent is this PRD issue.',
-      parsePrd,
+      parsePositiveInteger,
     )
     // Throw a CommanderError instead of calling process.exit, so callers (and
     // tests) can observe and handle parse failures.
@@ -248,8 +205,10 @@ export function parseCliOptions(args: readonly string[]): CliOptions {
   return program.opts();
 }
 
+// ──────────────────────────── Issue & plan parsing ───────────────────────────
+
 /** A single issue selected by the planner phase. */
-export interface PickedIssue {
+interface PickedIssue {
   /** GitHub issue number to work on. */
   readonly number: number;
   /** Issue title (best-effort; defaults to empty when absent). */
@@ -259,7 +218,7 @@ export interface PickedIssue {
 }
 
 /** An open, agent-ready issue fetched from GitHub as a planner candidate. */
-export interface ReadyIssue {
+interface ReadyIssue {
   /** GitHub issue number. */
   readonly number: number;
   /** Issue title. */
@@ -277,7 +236,6 @@ export interface ReadyIssue {
  * by`), so a slice that lists sibling blockers is not mistaken for a child of
  * those siblings.
  *
- * @param body The issue body Markdown.
  * @return The parent issue number, or `undefined` when there is no `## Parent`
  *     section with an issue reference.
  */
@@ -303,8 +261,6 @@ export function extractParentIssue(body: string): number | undefined {
 /**
  * Keeps only the issues whose parent is the given PRD issue number.
  *
- * @param issues Candidate issues.
- * @param prd The PRD/parent issue number to match.
  * @return The subset of `issues` whose `## Parent` points at `prd`.
  */
 export function filterByParent(
@@ -320,39 +276,13 @@ export function filterByParent(
  * Only number and title are shown; the planner opens each issue itself to read
  * the full body and dependency relationships.
  *
- * @param issues The eligible issues.
  * @return A Markdown bullet list, or `(none)` when empty.
  */
-export function formatEligibleIssues(issues: readonly ReadyIssue[]): string {
+function formatEligibleIssues(issues: readonly ReadyIssue[]): string {
   if (issues.length === 0) {
     return '(none)';
   }
   return issues.map((issue) => `- #${issue.number} — ${issue.title}`).join('\n');
-}
-
-/**
- * Fetches the open, agent-ready issues from GitHub on the host.
- *
- * @return The open issues labelled `ready-for-agent` (number, title, body).
- */
-function fetchReadyIssues(): ReadyIssue[] {
-  const stdout = execFileSync(
-    'gh',
-    [
-      'issue',
-      'list',
-      '--state',
-      'open',
-      '--label',
-      'ready-for-agent',
-      '--limit',
-      '100',
-      '--json',
-      'number,title,body',
-    ],
-    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
-  );
-  return JSON.parse(stdout) as ReadyIssue[];
 }
 
 /**
@@ -365,7 +295,6 @@ function fetchReadyIssues(): ReadyIssue[] {
  * A missing block, malformed JSON, a non-array `issues`, or a missing `issues`
  * key all yield an empty array ("nothing to do").
  *
- * @param stdout Raw stdout from the planner agent run.
  * @return The picked issues, in plan order; empty when no valid plan was emitted.
  */
 export function parsePlan(stdout: string): PickedIssue[] {
@@ -414,10 +343,90 @@ export function parsePlan(stdout: string): PickedIssue[] {
   return picked;
 }
 
+// ─────────────────────────────── Host adapters ───────────────────────────────
+
+/**
+ * Fetches the open, agent-ready issues from GitHub on the host.
+ *
+ * @return The open issues labelled `ready-for-agent` (number, title, body).
+ */
+function fetchReadyIssues(): ReadyIssue[] {
+  const stdout = execFileSync(
+    'gh',
+    [
+      'issue',
+      'list',
+      '--state',
+      'open',
+      '--label',
+      'ready-for-agent',
+      '--limit',
+      '100',
+      '--json',
+      'number,title,body',
+    ],
+    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+  );
+  return JSON.parse(stdout) as ReadyIssue[];
+}
+
+/**
+ * Reads an issue title from GitHub for forced-issue runs.
+ *
+ * @return The issue title, or an empty string when GitHub returns none.
+ */
+function fetchIssueTitle(issue: number): string {
+  return execFileSync(
+    'gh',
+    ['issue', 'view', String(issue), '--json', 'title', '--jq', '.title'],
+    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+  ).trim();
+}
+
+/**
+ * Resolves a GitHub token for the agent to use.
+ *
+ * Prefers the `GH_TOKEN` environment variable and falls back to the token from
+ * the authenticated `gh` CLI.
+ *
+ * @return A non-empty GitHub token.
+ * @throws Error If no token can be obtained from either source.
+ */
+function resolveGitHubToken(): string {
+  const tokenFromEnv = process.env.GH_TOKEN?.trim();
+  if (tokenFromEnv) {
+    return tokenFromEnv;
+  }
+
+  try {
+    // `gh auth token` prints the active token. Capture stdout and forward
+    // stderr so any auth errors surface directly to the user.
+    return execFileSync('gh', ['auth', 'token'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }).trim();
+  } catch {
+    throw new Error(
+      'Could not get a GitHub token. Run `gh auth login`, or set GH_TOKEN before running Sandcastle.',
+    );
+  }
+}
+
+// ──────────────────────── Docker image readiness & retry ─────────────────────
+
+/** Result of a Sandcastle `run`. */
+type RunResult = Awaited<ReturnType<typeof run>>;
+
+/** Minimal host command runner shape used by the Docker-image guard. */
+type HostCommandRunner = (
+  command: string,
+  args: string[],
+  options: Record<string, unknown>,
+) => unknown;
+
 /**
  * Converts an unknown child-process failure into text useful for diagnosis.
  *
- * @param error The value thrown by `execFileSync`.
  * @return stderr/stdout/message text, with empty parts removed.
  */
 function commandFailureText(error: unknown): string {
@@ -445,9 +454,6 @@ function commandFailureText(error: unknown): string {
 /**
  * Detects Docker's ordinary "image absent" error without swallowing daemon
  * connectivity or permission failures.
- *
- * @param error The value thrown by `docker image inspect`.
- * @return Whether the failure means the image tag is absent.
  */
 function isMissingDockerImageError(error: unknown): boolean {
   return /no such (image|object)/i.test(commandFailureText(error));
@@ -459,43 +465,11 @@ function isMissingDockerImageError(error: unknown): boolean {
  * Sandcastle currently reports any provider-side `docker image inspect` error
  * from its UID preflight as "Image ... not found", so this predicate stays
  * deliberately narrow to that exact image and message.
- *
- * @param error The value thrown by Sandcastle's `run`.
- * @return Whether a one-shot image recheck/retry is appropriate.
  */
 function isSandcastleProviderMissingImageError(error: unknown): boolean {
   return commandFailureText(error).includes(
     `Image '${DOCKER_IMAGE_NAME}' not found locally`,
   );
-}
-
-/**
- * Runs one Sandcastle phase, retrying once if the Docker provider claims the
- * already-preflighted sandbox image is missing.
- *
- * @param runFn Sandcastle runner.
- * @param options Phase options.
- * @param ensureImage Host preflight to run before retrying.
- * @return The Sandcastle run result.
- */
-async function runSandcastlePhase(
-  runFn: typeof run,
-  options: Parameters<typeof run>[0],
-  ensureImage: () => void = ensureDockerImageBuilt,
-): Promise<Awaited<ReturnType<typeof run>>> {
-  try {
-    return await runFn(options);
-  } catch (error) {
-    if (!isSandcastleProviderMissingImageError(error)) {
-      throw error;
-    }
-
-    console.warn(
-      `Sandcastle's Docker provider reported ${DOCKER_IMAGE_NAME} as missing after host preflight; rechecking image and retrying once.`,
-    );
-    ensureImage();
-    return await runFn(options);
-  }
 }
 
 /**
@@ -535,56 +509,50 @@ export function ensureDockerImageBuilt(
     // visible to the user.
     exec(
       'npx',
-      [
-        'sandcastle',
-        'docker',
-        'build-image',
-        '--image-name',
-        DOCKER_IMAGE_NAME,
-      ],
+      ['sandcastle', 'docker', 'build-image', '--image-name', DOCKER_IMAGE_NAME],
       {stdio: 'inherit'},
     );
   }
 }
 
 /**
- * Resolves a GitHub token for the agent to use.
+ * Runs one Sandcastle phase, retrying once if the Docker provider claims the
+ * already-preflighted sandbox image is missing.
  *
- * Prefers the `GH_TOKEN` environment variable and falls back to the token from
- * the authenticated `gh` CLI.
- *
- * @return A non-empty GitHub token.
- * @throws Error If no token can be obtained from either source.
+ * @param runFn Sandcastle runner.
+ * @param options Phase options.
+ * @param ensureImage Host preflight to run before retrying.
  */
-export function resolveGitHubToken(): string {
-  const tokenFromEnv = process.env.GH_TOKEN?.trim();
-  if (tokenFromEnv) {
-    return tokenFromEnv;
-  }
-
+async function runWithImageRetry(
+  runFn: typeof run,
+  options: RunOptions,
+  ensureImage: () => void = ensureDockerImageBuilt,
+): Promise<RunResult> {
   try {
-    // `gh auth token` prints the active token. Capture stdout and forward
-    // stderr so any auth errors surface directly to the user.
-    return execFileSync('gh', ['auth', 'token'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'inherit'],
-    }).trim();
-  } catch {
-    throw new Error(
-      'Could not get a GitHub token. Run `gh auth login`, or set GH_TOKEN before running Sandcastle.',
+    return await runFn(options);
+  } catch (error) {
+    if (!isSandcastleProviderMissingImageError(error)) {
+      throw error;
+    }
+
+    console.warn(
+      `Sandcastle's Docker provider reported ${DOCKER_IMAGE_NAME} as missing after host preflight; rechecking image and retrying once.`,
     );
+    ensureImage();
+    return await runFn(options);
   }
 }
+
+// ─────────────────────────────── Run builders ────────────────────────────────
 
 /**
  * Builds the Docker sandbox provider shared by every phase.
  *
  * @param githubToken Token exposed to the agent as `GH_TOKEN`.
  */
-export function buildSandbox(githubToken: string) {
+function buildSandbox(githubToken: string) {
   return docker({
     imageName: DOCKER_IMAGE_NAME,
-    // Expose the resolved GitHub token to the agent as GH_TOKEN.
     env: {GH_TOKEN: githubToken},
     mounts: [
       {
@@ -613,7 +581,7 @@ export function buildSandbox(githubToken: string) {
 }
 
 /** A Codex model plus reasoning effort, named so phases can pick deliberately. */
-export interface AgentSpec {
+interface AgentSpec {
   /** Codex model id (e.g. `gpt-5.4`). */
   readonly model: string;
   /** Reasoning effort level. */
@@ -627,11 +595,9 @@ export const PLANNER_AGENT: AgentSpec = {model: 'gpt-5.4', effort: 'medium'};
 export const WORKER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'medium'};
 
 /**
- * Builds a Codex agent from a {@link AgentSpec}.
- *
- * @param spec Model and effort to run.
+ * Builds a Codex agent from an {@link AgentSpec}.
  */
-export function buildAgent(spec: AgentSpec) {
+function buildAgent(spec: AgentSpec) {
   return codex(spec.model, {
     effort: spec.effort,
     env: {CODEX_HOME: '/home/agent/.codex'},
@@ -646,7 +612,7 @@ export function buildAgent(spec: AgentSpec) {
  *     implement/review need the project environment. With branch-strategy
  *     worktree reuse the install is a fast verify on later phases.
  */
-export function buildHooks(installDeps: boolean) {
+function buildHooks(installDeps: boolean) {
   const onSandboxReady = [
     {command: PREPARE_CODEX_HOME_COMMAND},
     ...(installDeps
@@ -664,6 +630,8 @@ export function buildHooks(installDeps: boolean) {
   ];
   return {sandbox: {onSandboxReady}};
 }
+
+// ─────────────────────────────── Cycle engine ────────────────────────────────
 
 /** Dependencies for {@link runCycle}; seams are injected in tests. */
 export interface CycleDeps {
@@ -695,27 +663,55 @@ export interface CycleDeps {
   readonly maxParallel?: number;
 }
 
-/** Runs one Sandcastle phase with the shared image-missing retry. */
-type RunPhase = (
-  options: Parameters<typeof run>[0],
-) => Promise<Awaited<ReturnType<typeof run>>>;
+/**
+ * One phase's options minus the fields {@link makePhaseRunner} fills in for every
+ * phase: the shared sandbox, logging mode, and normal completion signal.
+ */
+type PhaseSpec = Omit<RunOptions, 'sandbox' | 'logging' | 'completionSignal'>;
+
+/** Launches a single phase with the per-cycle defaults already applied. */
+type RunPhase = (spec: PhaseSpec) => Promise<RunResult>;
+
+/**
+ * Binds the per-cycle constants — sandbox, logging, and the normal completion
+ * signal — so callers describe each phase by only what varies. The image-missing
+ * retry is applied to every phase.
+ */
+function makePhaseRunner(args: {
+  readonly runFn: typeof run;
+  readonly sandbox: ReturnType<typeof buildSandbox>;
+  readonly logging: RunOptions['logging'];
+  readonly ensureImage: () => void;
+}): RunPhase {
+  return (spec) =>
+    runWithImageRetry(
+      args.runFn,
+      // The spread restores every field PhaseSpec omitted; the cast reconciles
+      // RunOptions' prompt/promptFile union, which `Omit` distributes awkwardly.
+      {
+        ...spec,
+        sandbox: args.sandbox,
+        logging: args.logging,
+        completionSignal: NORMAL_COMPLETION_SIGNAL,
+      } as RunOptions,
+      args.ensureImage,
+    );
+}
 
 /** The outcome of working a single issue within a cycle. */
 interface IssueResult {
   /** The issue that was worked. */
   readonly issue: PickedIssue;
   /** Commits produced this run by implement (and review, when it ran). */
-  readonly commits: readonly unknown[];
+  readonly commits: RunResult['commits'];
 }
 
 /** Shared per-cycle context passed to {@link processIssue}. */
 interface CycleContext {
   readonly runPhase: RunPhase;
-  readonly sandbox: ReturnType<typeof buildSandbox>;
   readonly workerAgent: ReturnType<typeof buildAgent>;
   readonly fullHooks: ReturnType<typeof buildHooks>;
   readonly baseBranch: string;
-  readonly logging: RunOptions['logging'];
 }
 
 /**
@@ -761,8 +757,6 @@ function makeLimiter(max: number) {
  * Mirrors Matt's per-issue body: review runs only when there are commits, and
  * the returned commit list decides whether the issue joins the cycle's merge set.
  *
- * @param issue The planned issue.
- * @param ctx Shared per-cycle context.
  * @return The issue plus the commits produced this run.
  */
 async function processIssue(
@@ -780,15 +774,12 @@ async function processIssue(
   // IMPLEMENT — creates/reuses the sandcastle/issue-N worktree.
   const impl = await ctx.runPhase({
     name: 'implement',
-    sandbox: ctx.sandbox,
     agent: ctx.workerAgent,
     hooks: ctx.fullHooks,
     promptArgs,
     promptFile: IMPLEMENT_PROMPT_FILE,
     branchStrategy,
     maxIterations: IMPLEMENT_MAX_ITERATIONS,
-    completionSignal: NORMAL_COMPLETION_SIGNAL,
-    logging: ctx.logging,
   });
   const commits = [...(impl.commits ?? [])];
 
@@ -806,7 +797,6 @@ async function processIssue(
   // "unreferenced prompt arg" warning.
   const review = await ctx.runPhase({
     name: 'review',
-    sandbox: ctx.sandbox,
     agent: ctx.workerAgent,
     hooks: ctx.fullHooks,
     promptArgs: {
@@ -817,8 +807,6 @@ async function processIssue(
     promptFile: REVIEW_PROMPT_FILE,
     branchStrategy,
     maxIterations: 1,
-    completionSignal: NORMAL_COMPLETION_SIGNAL,
-    logging: ctx.logging,
   });
   commits.push(...(review.commits ?? []));
 
@@ -826,73 +814,85 @@ async function processIssue(
 }
 
 /**
+ * Selects the issues to work this cycle: the forced set, or the planner's pick
+ * from the host-filtered candidates.
+ *
+ * @return The picked issues, or `undefined` when there are no eligible
+ *     candidates at all (a stop reason has already been logged).
+ */
+async function selectIssues(
+  deps: CycleDeps,
+  runPhase: RunPhase,
+  makeAgent: (spec: AgentSpec) => ReturnType<typeof buildAgent>,
+  lightHooks: ReturnType<typeof buildHooks>,
+): Promise<readonly PickedIssue[] | undefined> {
+  if (deps.forcedIssues) {
+    return deps.forcedIssues;
+  }
+
+  // Resolve the candidate set on the host so eligibility is a hard guarantee:
+  // fetch agent-ready issues, then narrow to children of the PRD when given.
+  const fetchIssues = deps.fetchIssues ?? fetchReadyIssues;
+  const eligibleIssues =
+    deps.prd === undefined
+      ? fetchIssues()
+      : filterByParent(fetchIssues(), deps.prd);
+
+  if (eligibleIssues.length === 0) {
+    console.log(
+      deps.prd === undefined
+        ? 'No agent-ready issues; stopping.'
+        : `No agent-ready issues with parent PRD #${deps.prd}; stopping.`,
+    );
+    return undefined;
+  }
+
+  const plan = await runPhase({
+    name: 'planner',
+    agent: makeAgent(PLANNER_AGENT),
+    hooks: lightHooks,
+    promptFile: PLAN_PROMPT_FILE,
+    promptArgs: {
+      PRD_CONTEXT:
+        deps.prd === undefined
+          ? ''
+          : `These candidates are the implementation children of PRD #${deps.prd}.`,
+      ELIGIBLE_ISSUES: formatEligibleIssues(eligibleIssues),
+    },
+    maxIterations: 1,
+  });
+  return parsePlan(plan.stdout);
+}
+
+/**
  * Runs one plan → process → merge cycle.
  *
- * Selects issues (the forced set, or the planner's pick from the host-filtered
- * candidates), works each through {@link processIssue} under a concurrency limit,
- * then runs ONE merge agent over every issue that produced commits. The merge
- * agent merges into the local base branch and closes the issues itself; the host
- * never pushes — you review the finished PRD and push by hand.
+ * Works each selected issue through {@link processIssue} under a concurrency
+ * limit, then runs ONE merge agent over every issue that produced commits. The
+ * merge agent merges into the local base branch and closes the issues itself;
+ * the host never pushes — you review the finished PRD and push by hand.
  *
- * @param deps Runtime dependencies and injectable seams.
  * @return The number of issues planned this cycle (0 ⇒ the outer loop stops).
  */
 export async function runCycle(deps: CycleDeps): Promise<number> {
   const runFn = deps.run ?? run;
   const makeAgent = deps.makeAgent ?? buildAgent;
   const ensureImage = deps.ensureImage ?? ensureDockerImageBuilt;
-  const runPhase: RunPhase = (options) =>
-    runSandcastlePhase(runFn, options, ensureImage);
-
   const sandbox = buildSandbox(deps.githubToken);
+  const runPhase = makePhaseRunner({
+    runFn,
+    sandbox,
+    logging: deps.logging,
+    ensureImage,
+  });
   const workerAgent = makeAgent(WORKER_AGENT);
-  const lightHooks = buildHooks(false);
   const fullHooks = buildHooks(true);
-  const {logging} = deps;
 
-  // ── 1. SELECT — forced issues bypass the planner entirely ──
-  let issues: readonly PickedIssue[];
-  if (deps.forcedIssues) {
-    issues = deps.forcedIssues;
-  } else {
-    // Resolve the candidate set on the host so eligibility is a hard guarantee:
-    // fetch agent-ready issues, then narrow to children of the PRD when given.
-    const fetchIssues = deps.fetchIssues ?? fetchReadyIssues;
-    const readyIssues = fetchIssues();
-    const eligibleIssues =
-      deps.prd === undefined
-        ? readyIssues
-        : filterByParent(readyIssues, deps.prd);
-
-    if (eligibleIssues.length === 0) {
-      console.log(
-        deps.prd === undefined
-          ? 'No agent-ready issues; stopping.'
-          : `No agent-ready issues with parent PRD #${deps.prd}; stopping.`,
-      );
-      return 0;
-    }
-
-    const plan = await runPhase({
-      name: 'planner',
-      sandbox,
-      agent: makeAgent(PLANNER_AGENT),
-      hooks: lightHooks,
-      promptFile: PLAN_PROMPT_FILE,
-      promptArgs: {
-        PRD_CONTEXT:
-          deps.prd === undefined
-            ? ''
-            : `These candidates are the implementation children of PRD #${deps.prd}.`,
-        ELIGIBLE_ISSUES: formatEligibleIssues(eligibleIssues),
-      },
-      maxIterations: 1,
-      completionSignal: NORMAL_COMPLETION_SIGNAL,
-      logging,
-    });
-    issues = parsePlan(plan.stdout);
+  // ── 1. SELECT ──
+  const issues = await selectIssues(deps, runPhase, makeAgent, buildHooks(false));
+  if (issues === undefined) {
+    return 0;
   }
-
   if (issues.length === 0) {
     console.log('Planner selected no unblocked issues; stopping.');
     return 0;
@@ -907,11 +907,9 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
   // ── 2. PROCESS — implement + review each issue under the concurrency limit ──
   const ctx: CycleContext = {
     runPhase,
-    sandbox,
     workerAgent,
     fullHooks,
     baseBranch: deps.baseBranch,
-    logging,
   };
   const limit = makeLimiter(deps.maxParallel ?? MAX_PARALLEL);
   const settled = await Promise.allSettled(
@@ -945,7 +943,6 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
 
   await runPhase({
     name: 'merge',
-    sandbox,
     agent: workerAgent,
     hooks: fullHooks,
     promptArgs: {
@@ -957,8 +954,6 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
     promptFile: MERGE_PROMPT_FILE,
     branchStrategy: {type: 'merge-to-head'},
     maxIterations: MERGE_MAX_ITERATIONS,
-    completionSignal: NORMAL_COMPLETION_SIGNAL,
-    logging,
   });
 
   console.log(
@@ -972,7 +967,6 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
  * is reached. Each cycle re-plans, so completed (and now-closed) issues drop out
  * of the candidate set and the loop converges. Mirrors Matt Pocock's outer loop.
  *
- * @param deps Runtime dependencies and injectable seams.
  * @param maxCycles Upper bound on cycles for this invocation.
  */
 export async function runCycles(
@@ -988,28 +982,13 @@ export async function runCycles(
   }
 }
 
-/**
- * Reads an issue title from GitHub for forced-issue runs.
- *
- * @param issue GitHub issue number.
- * @return The issue title, or an empty string when GitHub returns none.
- */
-function fetchIssueTitle(issue: number): string {
-  return execFileSync(
-    'gh',
-    ['issue', 'view', String(issue), '--json', 'title', '--jq', '.title'],
-    {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'inherit'],
-    },
-  ).trim();
-}
+// ──────────────────────────────── Entry point ────────────────────────────────
 
 /**
  * Configures and launches a Sandcastle agent run.
  *
  * Prepares the host (builds the sandbox image if needed, resolves a GitHub
- * token), then hands a fully-assembled options object to Sandcastle's `run()`.
+ * token), then dispatches to the smoke loop or the parallel-cycle engine.
  */
 async function main(): Promise<void> {
   // Parse the command line first so invalid flags fail before any host work.
@@ -1027,11 +1006,11 @@ async function main(): Promise<void> {
     // Smoke mode keeps the original single-run shape: a lightweight prompt in
     // a temporary worktree, with a completion signal the prompt never prints
     // so --iterations N actually runs N smoke iterations (default 1).
-    await runSandcastlePhase(run, {
+    await runWithImageRetry(run, {
       name: 'smoke',
       sandbox: buildSandbox(githubToken),
       agent: buildAgent(WORKER_AGENT),
-      promptFile: './.sandcastle/prompt.smoke.md',
+      promptFile: SMOKE_PROMPT_FILE,
       maxIterations: iterations ?? 1,
       branchStrategy: {type: 'merge-to-head'},
       copyToWorktree: [],
@@ -1066,7 +1045,10 @@ async function main(): Promise<void> {
     return;
   }
 
-  await runCycles({githubToken, baseBranch, logging, prd}, iterations ?? MAX_ITERATIONS);
+  await runCycles(
+    {githubToken, baseBranch, logging, prd},
+    iterations ?? MAX_ITERATIONS,
+  );
 }
 
 // Run only when executed directly (e.g. `tsx main.mts`), not when imported by

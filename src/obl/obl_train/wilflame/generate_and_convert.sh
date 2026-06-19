@@ -3,7 +3,7 @@
 #
 # Usage:
 #   bash wilflame/generate_and_convert.sh \
-#       --bot-dir   /path/to/hanabi-bot \
+#       --bot-dir   /path/to/willflame-bot \
 #       --output    /path/to/bot_games.safetensors \
 #       [--games    1000]          # games per seed (default: 1000)
 #       [--seeds    "0 1 2 3 4"]  # seeds to run (default: 0..4)

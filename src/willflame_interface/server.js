@@ -6,7 +6,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const BOT_ROOT = resolve(HERE, '../../third_party/hanabi-bot');
+const BOT_ROOT = resolve(HERE, '../../third_party/willflame-bot');
 const BOT_HGROUP = resolve(BOT_ROOT, 'src/conventions/h-group.js');
 
 const NO_VARIANT = Object.freeze({
@@ -32,11 +32,11 @@ async function loadBotModules() {
 		Utils,
 		{ default: logger }
 	] = await Promise.all([
-		import('../../third_party/hanabi-bot/src/conventions/h-group.js'),
-		import('../../third_party/hanabi-bot/src/basics/State.js'),
-		import('../../third_party/hanabi-bot/src/constants.js'),
-		import('../../third_party/hanabi-bot/src/tools/util.js'),
-		import('../../third_party/hanabi-bot/src/tools/logger.js')
+		import('../../third_party/willflame-bot/src/conventions/h-group.js'),
+		import('../../third_party/willflame-bot/src/basics/State.js'),
+		import('../../third_party/willflame-bot/src/constants.js'),
+		import('../../third_party/willflame-bot/src/tools/util.js'),
+		import('../../third_party/willflame-bot/src/tools/logger.js')
 	]);
 
 	logger.setLevel(logger.LEVELS.ERROR);

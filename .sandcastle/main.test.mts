@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {
-  parseCliOptions,
-  parsePlan,
   ensureDockerImageBuilt,
-  runCycle,
-  runCycles,
   extractParentIssue,
   filterByParent,
+  parseCliOptions,
+  parsePlan,
   PLANNER_AGENT,
+  runCycle,
+  runCycles,
   WORKER_AGENT,
 } from './main.mts';
 
