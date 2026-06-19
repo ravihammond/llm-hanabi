@@ -1,0 +1,205 @@
+# hanabi-live research workflow
+
+`hanabi-live` launches local Hanabi.live research sessions from this repository.
+It exists so a researcher can inspect a JAXMARL-resolved Hanabi game in the
+Hanabi.live UI while keeping the same seeded layout contract used by training and
+evaluation.
+
+Hanabi.live is authoritative during live play. JAXMARL is authoritative for
+resolving the Seeded Initial Layout before play starts. The CLI resolves the
+layout, starts the local Docker stack, creates the research session through the
+localhost control surface, starts bot subprocesses outside Docker, prints player
+join URLs, and writes replay artifacts.
+
+## Domain Terms
+
+- Game Seed: the public seed used for one concrete game. For play configs, the
+  CLI computes it as `game.seed + game.game_index`.
+- Seeded Initial Layout: the resolved initial game data for a Game Seed.
+- Deck Order: the ordered JAXMARL card identities in deal and draw order.
+- Seat Order: a seat-indexed list where each physical seat points to the Roster
+  Player assigned to that seat for this game.
+- Roster Player: a stable participant slot from the config. It can be a human or
+  a bot, and it keeps the same identity even when Seat Order changes.
+- Seat ID: the physical game seat, such as `seat_0`.
+- Roster-Player Join Link: the bearer link for exactly one Roster Player in the
+  current session. It supports reconnecting without changing assignment.
+- Saved Replay: a completed-game JSON artifact that stores the resolved layout
+  and action summary for later local inspection.
+
+## Modes
+
+`single_game` runs one Seed-Resolved Game. It accepts `game.seed` and optional
+`game.game_index`; if the seed is omitted, the CLI generates one, prints it, and
+stores it in artifacts. After completion, players remain on completed-game
+inspection and bot subprocesses shut down.
+
+`pregame_table` runs a private repeated-game session for a fixed roster. It
+accepts an initial `game.seed` but not a configured `game.game_index`. Game index
+starts at zero, increments after each completed game, and is displayed as
+read-only status. Each game resolves a fresh Seat Order from its Game Seed, and
+bot subprocesses stay alive across games.
+
+## Doctor
+
+Run doctor before play from the repository root:
+
+```bash
+uv run hanabi-live doctor
+```
+
+Doctor checks Seeded Initial Layout resolution before Docker, ports, ngrok, and
+model checks. It also reports the active JAXMARL source so missing Seat Order
+support is caught before starting a session.
+
+## Example Configs
+
+Local Single Game with a built-in random bot:
+
+```yaml
+mode: single_game
+game:
+  seed: 0
+  game_index: 0
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: builtin://random
+```
+
+This is stored at `configs/hanabi_live/single_game_local_random_bot.yaml`.
+
+Pregame Table:
+
+```yaml
+mode: pregame_table
+game:
+  seed: 900
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: builtin://random
+```
+
+This is stored at `configs/hanabi_live/pregame_table_local_random_bot.yaml`.
+
+Remote-human Single Game:
+
+```yaml
+mode: single_game
+game:
+  seed: 1200
+  game_index: 0
+roster:
+  - type: human
+    location: local
+  - type: human
+    location: remote
+  - type: bot
+    model_path: builtin://random
+```
+
+This is stored at `configs/hanabi_live/single_game_remote_human.yaml`.
+
+Trained model path bot:
+
+```yaml
+mode: single_game
+game:
+  seed: 1300
+  game_index: 0
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: /absolute/path/to/model-folder
+```
+
+This is stored at `configs/hanabi_live/single_game_trained_model.yaml`.
+
+## Smoke Tests
+
+First vertical slice command:
+
+```bash
+uv run hanabi-live play --config configs/hanabi_live/single_game_local_random_bot.yaml
+```
+
+Expected result:
+
+- The CLI prints the resolved Game Seed.
+- The local Docker stack starts from `docker-compose.hanabi-live.yml`.
+- The local human gets a Roster-Player Join Link.
+- The built-in random bot runs through the same subprocess protocol used by
+  trained model paths.
+- A Saved Replay is written under `artifacts/hanabi-live/replays`.
+
+Pregame Table smoke:
+
+```bash
+uv run hanabi-live play \
+  --config configs/hanabi_live/pregame_table_local_random_bot.yaml \
+  --pregame-games 2
+```
+
+Expected result: the command prints the current game index, completes two local
+smoke games, writes one Saved Replay per game, and writes a minimal Pregame Table
+manifest.
+
+Remote-human ngrok smoke:
+
+```bash
+uv run hanabi-live play \
+  --config configs/hanabi_live/single_game_remote_human.yaml \
+  --replay-dir artifacts/hanabi-live/replays
+```
+
+Install and authenticate the `ngrok` CLI before this smoke path. Ngrok starts
+only when at least one human Roster Player has `location: remote`. The CLI prints
+the remote link only after HTTP and WebSocket reachability checks pass.
+Remote users must receive only Roster-Player Join Links. Do not send
+control-surface URLs, admin tokens, database ports, Docker access, host model
+paths, or local Saved Replay paths to remote users.
+
+Trained model path smoke:
+
+```bash
+uv run hanabi-live play --config configs/hanabi_live/single_game_trained_model.yaml
+```
+
+Replace `/absolute/path/to/model-folder` with a local model folder before
+running. The bot still runs outside the Hanabi.live containers through
+subprocess JSON.
+
+Replay open smoke:
+
+```bash
+uv run hanabi-live replay open artifacts/hanabi-live/replays/single_game_0.json
+```
+
+Use the actual Saved Replay path printed by `play`. `replay open` imports the
+stored Deck Order and Seat Order from the Saved Replay; it does not recompute the
+layout from the seed.
+
+## Troubleshooting
+
+- Docker: run `docker compose -f docker-compose.hanabi-live.yml up -d` only as a
+  stack check. For normal research runs, let `hanabi-live play` start the stack.
+  If startup fails, confirm Docker is running and the compose file exists.
+- ports: the default control port is `8765`. If it is occupied by an unrelated
+  process, stop that process or pass `--control-port <port>`.
+- missing Seat Order support: run `uv run hanabi-live doctor`. If doctor fails
+  the seeded-layout check, align the active JAXMARL source with the repo
+  dependency configuration before starting play.
+- ngrok: install and authenticate the CLI, then rerun the remote-human smoke.
+  Links are withheld until both HTTP and WebSocket checks pass.
+- bot startup: verify every bot Roster Player has a valid `model_path`. Use
+  `builtin://random` to isolate session wiring from trained model loading.
+- invalid actions: bot invalid actions fail loudly by default. Inspect the
+  failure artifact next to the replay path for request, response, and partial
+  action context.
+- replay import/open failures: confirm the Saved Replay is JSON and includes
+  `seed`, `game_index`, `game_seed`, `seeded_initial_layout`, `players_by_seat`,
+  `actions`, and `final_score`.
