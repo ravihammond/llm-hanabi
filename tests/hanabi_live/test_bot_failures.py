@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -172,12 +173,70 @@ def test_subprocess_bridge_invalid_action_error_includes_request_and_response(
     assert error.value.report["failure_type"] == "invalid_action"
     assert error.value.report["action_request"] == {
         "type": "action_request",
+        "request_id": "roster_player_1-action-1",
+        "timeout": {"seconds": 5.0},
         "legal_actions": ["discard_slot_0"],
     }
     assert error.value.report["action_response"] == {
         "type": "action_response",
         "action": "play_slot_9",
     }
+
+
+def test_subprocess_bridge_action_request_includes_id_and_timeout(
+    monkeypatch,
+) -> None:
+    process = _Process(
+        [
+            '{"type": "action_response", '
+            '"request_id": "roster_player_1-action-1", '
+            '"action": "discard_slot_0"}\n'
+        ]
+    )
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        lambda stream, timeout: stream.readline(),
+    )
+    bridge = SubprocessBotBridge(
+        roster_player_id="roster_player_1",
+        process=process,  # type: ignore[arg-type]
+        timeout_seconds=2.5,
+    )
+
+    action = bridge.request_action(["discard_slot_0", "clue_color_0"])
+
+    assert action == "discard_slot_0"
+    assert process.stdin.messages == [
+        {
+            "type": "action_request",
+            "request_id": "roster_player_1-action-1",
+            "timeout": {"seconds": 2.5},
+            "legal_actions": ["discard_slot_0", "clue_color_0"],
+        }
+    ]
+
+
+def test_subprocess_bridge_rejects_mismatched_action_response_request_id(
+    monkeypatch,
+) -> None:
+    process = _Process(
+        [
+            '{"type": "action_response", '
+            '"request_id": "other-request", '
+            '"action": "discard_slot_0"}\n'
+        ]
+    )
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        lambda stream, timeout: stream.readline(),
+    )
+    bridge = SubprocessBotBridge(
+        roster_player_id="roster_player_1",
+        process=process,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(BotFailureError, match="request ID"):
+        bridge.request_action(["discard_slot_0"])
 
 
 def test_subprocess_startup_failure_reports_command_cwd_exit_and_stderr(
@@ -214,17 +273,92 @@ def test_subprocess_startup_failure_reports_command_cwd_exit_and_stderr(
     assert report["stderr_excerpt"] == "model import failed\nstack line\n"
 
 
+def test_subprocess_bridge_launches_trained_runner_for_model_path(
+    monkeypatch, tmp_path: Path
+) -> None:
+    model_path = tmp_path / "trained-model"
+    model_path.mkdir()
+    launched_commands: list[list[str]] = []
+
+    class ReadyProcess:
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            launched_commands.append(command)
+            self.stdin = _LineWriter()
+            self.stdout = _LineReader(['{"type": "ready"}\n'])
+            self.stderr = _LineReader([])
+
+        def poll(self) -> None:
+            return None
+
+    monkeypatch.setattr("hanabi_live.bot_protocol.subprocess.Popen", ReadyProcess)
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        lambda stream, timeout: stream.readline(),
+    )
+
+    bridge = SubprocessBotBridge.from_model_path(
+        roster_player_id="roster_player_1",
+        model_path=str(model_path),
+    )
+
+    assert bridge.roster_player_id == "roster_player_1"
+    assert launched_commands == [
+        [
+            sys.executable,
+            "-m",
+            "hanabi_live.trained_bot",
+            "--model-path",
+            str(model_path),
+        ]
+    ]
+
+
+def test_trained_model_adapter_startup_failure_reports_stderr(
+    tmp_path: Path,
+) -> None:
+    missing_model_path = tmp_path / "missing-model"
+
+    with pytest.raises(BotFailureError, match="startup failed") as error:
+        SubprocessBotBridge.from_model_path(
+            roster_player_id="roster_player_1",
+            model_path=str(missing_model_path),
+        )
+
+    report = error.value.report
+    assert report["failure_type"] == "startup_failure"
+    assert report["command"][-3:] == [
+        "hanabi_live.trained_bot",
+        "--model-path",
+        str(missing_model_path),
+    ]
+    assert "Bot Model Path does not exist" in report["stderr_excerpt"]
+
+
 def test_subprocess_readiness_timeout_reports_timeout_without_fallback(
     monkeypatch,
 ) -> None:
+    processes: list[Any] = []
+
     class HangingProcess:
         def __init__(self, command: list[str], **kwargs: Any) -> None:
             self.stdin = _LineWriter()
             self.stdout = _LineReader([])
             self.stderr = _LineReader([])
+            self.terminated = False
+            self.killed = False
+            processes.append(self)
 
         def poll(self) -> None:
             return None
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 143
 
     def raise_timeout(stream: Any, timeout: float) -> str:
         raise BotProtocolError("Timed out waiting for bot response.")
@@ -246,6 +380,8 @@ def test_subprocess_readiness_timeout_reports_timeout_without_fallback(
     assert report["exit_code"] is None
     assert report["stderr_excerpt"] == ""
     assert "Timed out waiting for bot response" in report["message"]
+    assert processes[0].terminated is True
+    assert processes[0].killed is False
 
 
 def test_subprocess_bridge_action_timeout_includes_action_request(
@@ -272,9 +408,35 @@ def test_subprocess_bridge_action_timeout_includes_action_request(
     assert report["failure_type"] == "action_timeout"
     assert report["action_request"] == {
         "type": "action_request",
+        "request_id": "roster_player_1-action-1",
+        "timeout": {"seconds": 5.0},
         "legal_actions": ["discard_slot_0", "clue_color_0"],
     }
     assert report["action_response"] is None
+
+
+def test_subprocess_bridge_action_failure_includes_stderr_excerpt(
+    monkeypatch,
+) -> None:
+    process = _Process([""])
+    process.stderr = _LineReader(["trained bot failed: policy crashed\ntrace\n"])
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        lambda stream, timeout: stream.readline(),
+    )
+    bridge = SubprocessBotBridge(
+        roster_player_id="roster_player_1",
+        process=process,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(BotFailureError) as error:
+        bridge.request_action(["discard_slot_0", "clue_color_0"])
+
+    report = error.value.report
+    assert report["failure_type"] == "invalid_action"
+    assert report["action_request"]["request_id"] == "roster_player_1-action-1"
+    assert report["action_response"] is None
+    assert report["stderr_excerpt"] == "trained bot failed: policy crashed\ntrace\n"
 
 
 class NoopBridge:

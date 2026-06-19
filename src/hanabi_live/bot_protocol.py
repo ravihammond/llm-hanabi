@@ -5,7 +5,7 @@ from pathlib import Path
 import select
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TextIO
 
 
@@ -32,6 +32,7 @@ class SubprocessBotBridge:
     roster_player_id: str
     process: subprocess.Popen[str]
     timeout_seconds: float = 5.0
+    _action_request_count: int = field(default=0, init=False)
 
     @classmethod
     def from_model_path(
@@ -39,11 +40,7 @@ class SubprocessBotBridge:
     ) -> "SubprocessBotBridge":
         """Start a bot subprocess for a configured Bot Model Path."""
 
-        if model_path != "builtin://random":
-            raise BotProtocolError(
-                "Only builtin://random Bot Model Path is supported in this slice."
-            )
-        command = [sys.executable, "-m", "hanabi_live.random_bot"]
+        command = _command_for_model_path(model_path)
         cwd = Path.cwd()
         process = subprocess.Popen(
             command,
@@ -61,7 +58,7 @@ class SubprocessBotBridge:
                 if "Timed out waiting for bot response" in str(exc)
                 else "startup_failure"
             )
-            raise BotFailureError(
+            failure = BotFailureError(
                 f"Bot {roster_player_id} startup failed: {exc}",
                 report=_startup_failure_report(
                     failure_type=failure_type,
@@ -72,9 +69,11 @@ class SubprocessBotBridge:
                     message=str(exc),
                     stderr_excerpt=exc.stderr_excerpt,
                 ),
-            ) from exc
+            )
+            _terminate_process(process, timeout_seconds=bridge.timeout_seconds)
+            raise failure from exc
         if ready.get("type") != "ready":
-            raise BotFailureError(
+            failure = BotFailureError(
                 f"Bot {roster_player_id} startup failed: did not become ready.",
                 report=_startup_failure_report(
                     failure_type="startup_failure",
@@ -86,6 +85,8 @@ class SubprocessBotBridge:
                     response=ready,
                 ),
             )
+            _terminate_process(process, timeout_seconds=bridge.timeout_seconds)
+            raise failure
         return bridge
 
     def start_game(self, payload: dict[str, Any]) -> None:
@@ -109,8 +110,13 @@ class SubprocessBotBridge:
     def request_action(self, legal_actions: list[str]) -> str:
         """Ask the bot to select one legal action."""
 
+        self._action_request_count += 1
         request = {
             "type": "action_request",
+            "request_id": (
+                f"{self.roster_player_id}-action-{self._action_request_count}"
+            ),
+            "timeout": {"seconds": self.timeout_seconds},
             "legal_actions": legal_actions,
         }
         self._write_message(request)
@@ -122,19 +128,32 @@ class SubprocessBotBridge:
                 if "Timed out waiting for bot response" in str(exc)
                 else "invalid_action"
             )
+            report = {
+                "failure_type": failure_type,
+                "roster_player_id": self.roster_player_id,
+                "action_request": request,
+                "action_response": None,
+                "message": str(exc),
+            }
+            if exc.stderr_excerpt is not None:
+                report["stderr_excerpt"] = exc.stderr_excerpt
             raise BotFailureError(
                 f"Bot {self.roster_player_id} action request failed: {exc}",
-                report={
-                    "failure_type": failure_type,
-                    "roster_player_id": self.roster_player_id,
-                    "action_request": request,
-                    "action_response": None,
-                    "message": str(exc),
-                },
+                report=report,
             ) from exc
         if response.get("type") != "action_response":
             raise BotFailureError(
                 f"Bot {self.roster_player_id} did not return action.",
+                report={
+                    "failure_type": "invalid_action",
+                    "roster_player_id": self.roster_player_id,
+                    "action_request": request,
+                    "action_response": response,
+                },
+            )
+        if response.get("request_id") != request["request_id"]:
+            raise BotFailureError(
+                f"Bot {self.roster_player_id} returned mismatched action request ID.",
                 report={
                     "failure_type": "invalid_action",
                     "roster_player_id": self.roster_player_id,
@@ -213,6 +232,31 @@ def _readline_with_timeout(stream: TextIO, timeout_seconds: float) -> str:
     if not ready:
         raise BotProtocolError("Timed out waiting for bot response.")
     return stream.readline()
+
+
+def _command_for_model_path(model_path: str) -> list[str]:
+    if model_path == "builtin://random":
+        return [sys.executable, "-m", "hanabi_live.random_bot"]
+    return [
+        sys.executable,
+        "-m",
+        "hanabi_live.trained_bot",
+        "--model-path",
+        model_path,
+    ]
+
+
+def _terminate_process(
+    process: subprocess.Popen[str], *, timeout_seconds: float
+) -> None:
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=timeout_seconds)
 
 
 def _startup_failure_report(
