@@ -30,6 +30,19 @@ class CreatedSingleGame:
     join_links: dict[str, str]
 
 
+@dataclass(frozen=True)
+class CreatedPregameTable:
+    """A created private Pregame Table session."""
+
+    table_id: str
+    mode: str
+    seed: int
+    current_game_index: int
+    join_links: dict[str, str]
+    ready_status: dict[str, bool]
+    uses_public_lobby: bool
+
+
 class ResearchControlClient:
     """HTTP client for the localhost research control API."""
 
@@ -61,6 +74,31 @@ class ResearchControlClient:
         except error.URLError as exc:
             raise ControlApiError(f"Control API is unavailable: {exc.reason}") from exc
         return CreatedSingleGame(**response_body)
+
+    def create_pregame_table(self, payload: dict[str, Any]) -> CreatedPregameTable:
+        """Create a private Pregame Table through the control API."""
+
+        body = json.dumps(payload).encode("utf-8")
+        http_request = request.Request(
+            f"{self._base_url}/research/pregame-table",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {self._admin_token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with request.urlopen(http_request, timeout=10) as response:
+                response_body = json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:
+            detail = exc.read().decode("utf-8")
+            raise ControlApiError(
+                f"Control API rejected pregame_table creation: {detail}"
+            ) from exc
+        except error.URLError as exc:
+            raise ControlApiError(f"Control API is unavailable: {exc.reason}") from exc
+        return CreatedPregameTable(**response_body)
 
 
 def create_control_app(
@@ -96,6 +134,27 @@ def create_control_app(
         for roster_player_id, join_link in created.join_links.items():
             join_token = join_link.rsplit("/", 1)[1]
             join_tokens[join_token] = (created.game_id, roster_player_id)
+        return JSONResponse(
+            status_code=status.HTTP_201_CREATED,
+            content=created.__dict__,
+        )
+
+    @app.post("/research/pregame-table", status_code=status.HTTP_201_CREATED)
+    def create_pregame_table(
+        payload: dict[str, Any], authorization: str | None = Header(default=None)
+    ) -> JSONResponse:
+        _require_admin_token(authorization, admin_token)
+        try:
+            created = _create_pregame_table(payload, public_base_url=public_base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        _invalidate_session_join_tokens(created.table_id, join_tokens=join_tokens)
+        sessions[created.table_id] = _session_from_created_pregame_table(
+            created, payload
+        )
+        for roster_player_id, join_link in created.join_links.items():
+            join_token = join_link.rsplit("/", 1)[1]
+            join_tokens[join_token] = (created.table_id, roster_player_id)
         return JSONResponse(
             status_code=status.HTTP_201_CREATED,
             content=created.__dict__,
@@ -142,6 +201,33 @@ def create_control_app(
         session["current_turn_roster_player_id"] = None
         return _session_status(session)
 
+    @app.post("/join/{join_token}/ready")
+    def mark_pregame_ready(join_token: str) -> dict[str, Any]:
+        session, roster_player_id = _session_for_join_token(
+            join_token, sessions=sessions, join_tokens=join_tokens
+        )
+        _require_pregame_table(session)
+        if session["view"] != "pregame_ready":
+            raise HTTPException(
+                status_code=409,
+                detail="Roster Player must return to the Pregame Ready Screen first.",
+            )
+        session["ready_status"][roster_player_id] = True
+        if all(session["ready_status"].values()):
+            session["active_game_started"] = True
+            session["view"] = "game"
+        return _session_status(session)
+
+    @app.post("/join/{join_token}/return-to-ready")
+    def return_to_pregame_ready(join_token: str) -> dict[str, Any]:
+        session, roster_player_id = _session_for_join_token(
+            join_token, sessions=sessions, join_tokens=join_tokens
+        )
+        _require_pregame_table(session)
+        session["view"] = "pregame_ready"
+        session["ready_status"][roster_player_id] = False
+        return _human_game_view(session, roster_player_id)
+
     @app.post("/research/sessions/{game_id}/turn")
     def set_current_turn(
         game_id: str,
@@ -179,6 +265,35 @@ def create_control_app(
             raise HTTPException(status_code=422, detail="Session view is not valid.")
         session["view"] = view
         return {"game_id": session["game_id"], "view": session["view"]}
+
+    @app.post("/research/sessions/{game_id}/complete-game")
+    def complete_pregame_game(
+        game_id: str,
+        payload: dict[str, Any],
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_admin_token(authorization, admin_token)
+        session = _session_by_id(game_id, sessions)
+        _require_pregame_table(session)
+        score = payload.get("score")
+        replay_path = payload.get("replay_path")
+        if not isinstance(score, int):
+            raise HTTPException(status_code=422, detail="score is required.")
+        if not isinstance(replay_path, str) or not replay_path:
+            raise HTTPException(status_code=422, detail="replay_path is required.")
+        completed_game = {
+            "game_index": session["current_game_index"],
+            "game_seed": session["seed"] + session["current_game_index"],
+            "score": score,
+            "replay_path": replay_path,
+        }
+        session["completed_games"].append(completed_game)
+        session["current_game_index"] += 1
+        session["active_game_started"] = False
+        session["view"] = "completed_game_inspection"
+        for roster_player_id in session["human_roster_player_ids"]:
+            session["ready_status"][roster_player_id] = False
+        return _session_status(session)
 
     return app
 
@@ -218,6 +333,40 @@ def _create_single_game(
     )
 
 
+def _create_pregame_table(
+    payload: dict[str, Any], *, public_base_url: str
+) -> CreatedPregameTable:
+    if payload.get("mode") != "pregame_table":
+        raise ValueError("Control API only creates pregame_table sessions here.")
+
+    roster_players = payload.get("roster_players")
+    if not isinstance(roster_players, list) or len(roster_players) < 2:
+        raise ValueError("Payload must include at least two Roster Players.")
+
+    game = payload.get("game")
+    if not isinstance(game, dict) or "seed" not in game:
+        raise ValueError("Payload must include game.seed metadata.")
+    if int(game.get("game_index", 0)) != 0:
+        raise ValueError("Pregame Table current game_index must start at zero.")
+
+    layout = _layout_from_payload(payload.get("seeded_initial_layout"))
+    validate_seeded_initial_layout(layout, num_players=len(roster_players))
+    ready_status = {
+        player["roster_player_id"]: player.get("type") == "bot"
+        for player in roster_players
+    }
+    seed = int(game["seed"])
+    return CreatedPregameTable(
+        table_id=f"pregame_table_{seed}",
+        mode="pregame_table",
+        seed=seed,
+        current_game_index=0,
+        join_links=_human_join_links(roster_players, public_base_url=public_base_url),
+        ready_status=ready_status,
+        uses_public_lobby=False,
+    )
+
+
 def _session_from_created_game(
     created_game: CreatedSingleGame, payload: dict[str, Any]
 ) -> dict[str, Any]:
@@ -245,9 +394,42 @@ def _session_from_created_game(
     }
 
 
+def _session_from_created_pregame_table(
+    created_table: CreatedPregameTable, payload: dict[str, Any]
+) -> dict[str, Any]:
+    roster_players = payload["roster_players"]
+    human_ids = [
+        player["roster_player_id"]
+        for player in roster_players
+        if player.get("type") == "human"
+    ]
+    return {
+        "game_id": created_table.table_id,
+        "mode": created_table.mode,
+        "seed": created_table.seed,
+        "current_game_index": created_table.current_game_index,
+        "view": "pregame_ready",
+        "roster_players": roster_players,
+        "seat_order": payload["seeded_initial_layout"]["seat_order"],
+        "roster_player_to_seat_id": payload["seeded_initial_layout"][
+            "roster_player_to_seat_id"
+        ],
+        "connected_humans": {roster_player_id: False for roster_player_id in human_ids},
+        "human_roster_player_ids": human_ids,
+        "ready_status": dict(created_table.ready_status),
+        "active_game_started": False,
+        "completed_games": [],
+        "waiting_for_reconnect": None,
+        "current_turn_roster_player_id": None,
+        "auto_action_taken": False,
+        "timeout_action_taken": False,
+        "last_action": None,
+    }
+
+
 def _human_game_view(session: dict[str, Any], roster_player_id: str) -> dict[str, Any]:
     player = _roster_player_by_id(session, roster_player_id)
-    return {
+    view = {
         "game_id": session["game_id"],
         "mode": session["mode"],
         "view": session["view"],
@@ -262,6 +444,14 @@ def _human_game_view(session: dict[str, Any], roster_player_id: str) -> dict[str
         "connected": session["connected_humans"].get(roster_player_id, False),
         "waiting_for_reconnect": session["waiting_for_reconnect"],
     }
+    if session["mode"] == "pregame_table":
+        view.update(
+            {
+                "current_game_index": session["current_game_index"],
+                "ready": session["ready_status"][roster_player_id],
+            }
+        )
+    return view
 
 
 def _roster_player_by_id(
@@ -308,7 +498,7 @@ def _session_by_id(
 
 
 def _session_status(session: dict[str, Any]) -> dict[str, Any]:
-    return {
+    status_payload = {
         "game_id": session["game_id"],
         "paused": session["waiting_for_reconnect"] is not None,
         "waiting_for_reconnect": session["waiting_for_reconnect"],
@@ -317,6 +507,21 @@ def _session_status(session: dict[str, Any]) -> dict[str, Any]:
         "timeout_action_taken": session["timeout_action_taken"],
         "last_action": session["last_action"],
     }
+    if session["mode"] == "pregame_table":
+        status_payload.update(
+            {
+                "current_game_index": session["current_game_index"],
+                "ready_status": session["ready_status"],
+                "active_game_started": session["active_game_started"],
+                "completed_games": session["completed_games"],
+            }
+        )
+    return status_payload
+
+
+def _require_pregame_table(session: dict[str, Any]) -> None:
+    if session["mode"] != "pregame_table":
+        raise HTTPException(status_code=409, detail="Session is not a Pregame Table.")
 
 
 def _layout_from_payload(raw_layout: Any) -> SeededInitialLayout:

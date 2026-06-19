@@ -619,3 +619,94 @@ roster:
     )
     assert replay["final_score"] == 0
     assert replay["terminal_reason"] == "acceptance_smoke_complete"
+
+
+def test_play_creates_pregame_table_and_runs_repeated_slice(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "pregame_table.yaml"
+    replay_dir = tmp_path / "replays"
+    config_path.write_text("""
+mode: pregame_table
+game:
+  seed: 800
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: builtin://random
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 800
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    created_payloads: list[dict] = []
+    repeated_runs: list[dict[str, object]] = []
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, *, compose_file, control_port):
+            assert control_port == 8765
+
+        def start(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8765"
+            assert admin_token
+
+        def create_pregame_table(self, payload: dict) -> object:
+            created_payloads.append(payload)
+            return cli.CreatedPregameTable(
+                table_id="pregame_table_800",
+                mode="pregame_table",
+                seed=800,
+                current_game_index=0,
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8765/join/local-human"
+                },
+                ready_status={"roster_player_0": False, "roster_player_1": True},
+                uses_public_lobby=False,
+            )
+
+    def fake_repeated_slice(**kwargs):
+        repeated_runs.append(kwargs)
+        return tmp_path / "pregame_table_800_manifest.json"
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "run_pregame_table_acceptance_slice", fake_repeated_slice)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--replay-dir",
+            str(replay_dir),
+            "--pregame-games",
+            "2",
+        ]
+    )
+
+    assert exit_code == 0
+    assert created_payloads[0]["mode"] == "pregame_table"
+    assert created_payloads[0]["game"]["game_index"] == 0
+    assert repeated_runs[0]["created_table"].table_id == "pregame_table_800"
+    assert repeated_runs[0]["games_to_complete"] == 2
+    assert repeated_runs[0]["replay_dir"] == replay_dir
+    output = capsys.readouterr().out
+    assert "created pregame_table: pregame_table_800" in output
+    assert "current game index: 0" in output
+    assert "join roster_player_0: http://127.0.0.1:8765/join/local-human" in output
+    assert f"manifest written: {tmp_path / 'pregame_table_800_manifest.json'}" in output
