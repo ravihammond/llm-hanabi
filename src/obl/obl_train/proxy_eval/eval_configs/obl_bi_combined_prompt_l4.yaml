@@ -1,6 +1,4 @@
 ## Policy config for OBL_BI COMBINED_PROMPT level 4 (convention-based RL agent)
-##
-## Used by: make play-web
 
 type: rl_conv
 

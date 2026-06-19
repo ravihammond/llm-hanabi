@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stdout
 import json
 import sys
 from typing import Any, Protocol, Sequence, TextIO
@@ -48,6 +49,9 @@ def run_json_protocol(
                 "timeout": message.get("timeout"),
                 "legal_actions": message.get("legal_actions"),
             }
+            for key in ("observation", "legal_action_mask"):
+                if key in message:
+                    request[key] = message[key]
             action = adapter.choose_action(request)
             _write(
                 stdout,
@@ -76,8 +80,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--model-path", required=True)
     args = parser.parse_args(argv)
     try:
-        adapter = load_model_adapter(args.model_path)
-        run_json_protocol(adapter=adapter)
+        with redirect_stdout(sys.stderr):
+            adapter = load_model_adapter(args.model_path)
+        run_json_protocol(adapter=adapter, stdin=sys.stdin, stdout=sys.stdout)
     except Exception as exc:
         print(f"trained bot failed: {exc}", file=sys.stderr)
         return 1

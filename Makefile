@@ -9,7 +9,7 @@
 # We must filter out *all* real targets; otherwise the target name gets misread as a GPU id
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
-	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game play-web workflow-test clean fetch \
+	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test clean fetch \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
 ,$(MAKECMDGOALS))
@@ -61,7 +61,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game play-web workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
 
 lock:
 	DOCKER_BUILDKIT=1 docker buildx build \
@@ -139,28 +139,6 @@ test-local:
 MANUAL_GAME_ARGS := --player0 obl --player1 obl --weight0 ./pretrained/obl-r2d2-flax/icml_OBL5/OFF_BELIEF1_SHUFFLE_COLOR0_LOAD1_BZA0_BELIEF_a.safetensors --weight1 ./pretrained/obl-r2d2-flax/icml_OBL5/OFF_BELIEF1_SHUFFLE_COLOR0_LOAD1_BZA0_BELIEF_a.safetensors
 play-game:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) /bin/bash -c "python -u manual_game.py $(MANUAL_GAME_ARGS) > debug.log 2>&1"
-
-# ssh -L 8765:localhost:8765 shashank@flair-node-08
-EVAL_CFG_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs
-OBL_BI_CFG              = $(EVAL_CFG_DIR)/obl_bi_combined_prompt_l4.yaml
-OBL_BI_L1RS_CFG         = $(EVAL_CFG_DIR)/obl_bi_l1rs_play_l4.yaml
-IPPO_MAXENT_CFG         = $(EVAL_CFG_DIR)/ippo_maxent_combined_prompt_l4.yaml
-# Uncomment one of these to switch the play-web policy:
-PLAY_WEB_POLICY ?= $(OBL_BI_CFG)
-#PLAY_WEB_POLICY ?= $(OBL_BI_L1RS_CFG)
-# PLAY_WEB_POLICY ?= $(IPPO_MAXENT_CFG)
-#PLAY_WEB_POLICY ?= $(BC1_DIR)
-PLAY_WEB_PORT ?= 8765
-play-web:
-	docker run $(IT_RUN_FLAGS) $(WANDB_FLAGS) --env-file .env \
-		-p $(PLAY_WEB_PORT):$(PLAY_WEB_PORT) \
-		-w $(PROXY_EVAL_DIR) \
-		$(IMAGE) /bin/bash -c \
-		"pip install -q fastapi 'uvicorn[standard]' && python web_game.py \
-		--human-player 1 \
-		--player0-cfg $(PLAY_WEB_POLICY) \
-		--port $(PLAY_WEB_PORT) --host 0.0.0.0 --seed 42"
-
 
 IPPO_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/ippo_full.yaml
 OBL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/obl_full.yaml
