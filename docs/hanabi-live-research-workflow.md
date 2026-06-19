@@ -50,9 +50,53 @@ uv run hanabi-live doctor
 
 Doctor resolves a Seeded Initial Layout first and fails fast if that check does
 not pass, so missing Seat Order support is caught before starting a session. It
-then reports the active JAXMARL source. Broader environment checks (Docker,
-ports, ngrok, and model paths) are planned but currently skipped in this scaffold
-slice; doctor prints `environment-checks: skipped in scaffold slice` for them.
+then reports the active JAXMARL source and checks that the vanilla Hanabi.live
+browser stack is reachable. With the Docker stack already running, healthy output
+includes `hanabi-live-stack: reachable (http://127.0.0.1:1212)`.
+
+## Vanilla Hanabi.live Stack
+
+The forked Hanabi.live server/UI is vendored as a pinned git submodule at
+`third_party/hanabi-live`. Initialize it from a fresh checkout:
+
+```bash
+git submodule update --init third_party/hanabi-live
+```
+
+Start the local vanilla stack:
+
+```bash
+docker compose -f docker-compose.hanabi-live.yml up -d --build
+```
+
+The compose stack builds the server/UI and Postgres images from the vendored
+submodule, starts Postgres with the Hanabi.live schema, and serves the browser UI
+at:
+
+```text
+http://127.0.0.1:1212
+```
+
+After startup, verify the stack through doctor:
+
+```bash
+uv run hanabi-live doctor
+```
+
+Recorded manual playable check:
+
+1. Open `http://127.0.0.1:1212` in a browser.
+2. Create or log in with two local test users in separate browser profiles.
+3. From the first user, create a normal two-player Hanabi table.
+4. Join the table from the second user.
+5. Start the game and confirm both browser sessions can take normal vanilla
+   Hanabi.live game actions.
+
+Clean teardown:
+
+```bash
+docker compose -f docker-compose.hanabi-live.yml down --remove-orphans -v
+```
 
 ## Example Configs
 

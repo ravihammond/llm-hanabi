@@ -27,7 +27,7 @@ from hanabi_live.control_api import (
     OpenedReplay,
     ResearchControlClient,
 )
-from hanabi_live.doctor import run_doctor
+from hanabi_live.doctor import check_hanabi_live_stack, run_doctor
 from hanabi_live.ngrok import NgrokTunnel, PublicJoinProxy
 from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.replay import ReplayOpenError, load_saved_replay
@@ -169,7 +169,7 @@ def _run_play(args: argparse.Namespace) -> int:
 
 
 def _run_doctor() -> int:
-    result = run_doctor()
+    result = run_doctor(stack_checker=check_hanabi_live_stack)
     for line in result.lines:
         print(line)
     return 0 if result.ok else 1

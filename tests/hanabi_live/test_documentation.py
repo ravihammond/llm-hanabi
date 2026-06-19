@@ -53,7 +53,7 @@ def test_research_workflow_docs_cover_issue_49_acceptance_criteria() -> None:
         assert phrase not in text
 
 
-def test_doctor_docs_match_scaffold_behavior() -> None:
+def test_doctor_docs_match_stack_behavior() -> None:
     """Doctor docs must describe only the checks run_doctor actually performs."""
 
     from hanabi_live.doctor import run_doctor
@@ -62,14 +62,28 @@ def test_doctor_docs_match_scaffold_behavior() -> None:
         layout_resolver=lambda seed: object(),
         source_classifier=lambda: ("installed-package", "/tmp/jaxmarl"),
     )
-    assert "environment-checks: skipped in scaffold slice" in result.lines
+    assert "hanabi-live-stack: skipped" in result.lines
 
     text = WORKFLOW_DOC.read_text(encoding="utf-8")
     collapsed = " ".join(text.split())
-    # Doctor only resolves the seeded layout and reports the JAXMARL source today.
+    # Doctor resolves the seeded layout, reports JAXMARL, then checks the stack.
     assert "reports the active JAXMARL source" in collapsed
-    # Environment checks are not yet wired, so the docs must not claim doctor runs them.
-    assert "ports, ngrok, and model checks" not in collapsed
+    assert "hanabi-live-stack: reachable" in collapsed
+
+
+def test_vanilla_stack_manual_check_is_recorded() -> None:
+    text = WORKFLOW_DOC.read_text(encoding="utf-8")
+
+    required_phrases = [
+        "Vanilla Hanabi.live Stack",
+        "git submodule update --init third_party/hanabi-live",
+        "docker compose -f docker-compose.hanabi-live.yml up -d --build",
+        "http://127.0.0.1:1212",
+        "Recorded manual playable check",
+        "docker compose -f docker-compose.hanabi-live.yml down --remove-orphans -v",
+    ]
+    for phrase in required_phrases:
+        assert phrase in text
 
 
 def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:

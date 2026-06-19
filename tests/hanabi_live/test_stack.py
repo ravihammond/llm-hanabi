@@ -4,16 +4,40 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from hanabi_live.stack import DockerComposeStack, DockerHealthError, DockerStackError
 
 
-def test_repo_compose_file_binds_control_api_to_loopback() -> None:
+def test_repo_compose_file_builds_vendored_hanabi_live_stack() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
+    text = compose_file.read_text(encoding="utf-8")
 
-    assert '"127.0.0.1:${HANABI_LIVE_CONTROL_PORT:-8765}:8765"' in (
-        compose_file.read_text()
-    )
+    assert "context: ./third_party/hanabi-live" in text
+    assert "dockerfile: Dockerfile.postgres" in text
+    assert "dockerfile: ../../docker/hanabi-live-server.Dockerfile" in text
+    assert "HANABI_LIVE_COMMIT:" in text
+    assert '"127.0.0.1:${HANABI_LIVE_PORT:-1212}:80"' in text
+    assert '"127.0.0.1:${HANABI_LIVE_CONTROL_PORT:-8765}:8765"' in text
+
+
+def test_repo_compose_file_does_not_require_host_env_for_vanilla_stack() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    text = compose_file.read_text(encoding="utf-8")
+
+    assert "${HANABI_LIVE_ADMIN_TOKEN:?" not in text
+
+
+def test_repo_compose_file_marks_hanabi_live_server_healthy() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    server = compose["services"]["hanabi-live-server"]
+
+    assert server["healthcheck"]["test"] == [
+        "CMD-SHELL",
+        "wget -q --spider http://127.0.0.1:80/",
+    ]
 
 
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:

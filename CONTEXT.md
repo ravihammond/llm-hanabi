@@ -80,6 +80,10 @@ _Avoid_: Seeded Hanabi.live game, matching server seed
 A completed game artifact opened for local step-through inspection, addressed by a replay file path rather than by seed resolution.
 _Avoid_: Live replay, seed replay, replayed game
 
+**Vanilla Hanabi.live Stack**:
+The local Docker Compose stack that runs the forked Hanabi.live server/UI and its Postgres database for ordinary browser play before research control, bot injection, or seed-layout features are involved.
+_Avoid_: Research stack, scaffold server, fake server
+
 **WillFlame Bot**:
 An external open-source H-Group convention Hanabi agent (the `will-hanabi-bot`) used as a fixed reference partner for evaluating trained policies. Spelled "WillFlame" (after its author).
 _Avoid_: wilflame, hanabi-bot, the JS bot, the willflame proxy
