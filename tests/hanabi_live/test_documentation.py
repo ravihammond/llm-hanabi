@@ -53,6 +53,25 @@ def test_research_workflow_docs_cover_issue_49_acceptance_criteria() -> None:
         assert phrase not in text
 
 
+def test_doctor_docs_match_scaffold_behavior() -> None:
+    """Doctor docs must describe only the checks run_doctor actually performs."""
+
+    from hanabi_live.doctor import run_doctor
+
+    result = run_doctor(
+        layout_resolver=lambda seed: object(),
+        source_classifier=lambda: ("installed-package", "/tmp/jaxmarl"),
+    )
+    assert "environment-checks: skipped in scaffold slice" in result.lines
+
+    text = WORKFLOW_DOC.read_text(encoding="utf-8")
+    collapsed = " ".join(text.split())
+    # Doctor only resolves the seeded layout and reports the JAXMARL source today.
+    assert "reports the active JAXMARL source" in collapsed
+    # Environment checks are not yet wired, so the docs must not claim doctor runs them.
+    assert "ports, ngrok, and model checks" not in collapsed
+
+
 def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
     config_paths = [
         REPO_ROOT / "configs" / "hanabi_live" / "single_game_local_random_bot.yaml",

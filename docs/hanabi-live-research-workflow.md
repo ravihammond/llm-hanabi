@@ -48,9 +48,11 @@ Run doctor before play from the repository root:
 uv run hanabi-live doctor
 ```
 
-Doctor checks Seeded Initial Layout resolution before Docker, ports, ngrok, and
-model checks. It also reports the active JAXMARL source so missing Seat Order
-support is caught before starting a session.
+Doctor resolves a Seeded Initial Layout first and fails fast if that check does
+not pass, so missing Seat Order support is caught before starting a session. It
+then reports the active JAXMARL source. Broader environment checks (Docker,
+ports, ngrok, and model paths) are planned but currently skipped in this scaffold
+slice; doctor prints `environment-checks: skipped in scaffold slice` for them.
 
 ## Example Configs
 
