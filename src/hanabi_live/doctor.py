@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable
+from urllib import error, request
 
 from hanabi_live.adapters.jaxmarl_layout import (
     classify_jaxmarl_source,
@@ -21,6 +22,7 @@ def run_doctor(
     *,
     layout_resolver: Callable[[int], object] | None = None,
     source_classifier: Callable[[], tuple[str, str]] = classify_jaxmarl_source,
+    stack_checker: Callable[[], tuple[bool, str]] | None = None,
 ) -> DoctorResult:
     """Run doctor checks in invariant-first order."""
 
@@ -37,5 +39,25 @@ def run_doctor(
     lines.append("seeded-layout: ok")
     source_kind, source_path = source_classifier()
     lines.append(f"jaxmarl-source: {source_kind} ({source_path})")
-    lines.append("environment-checks: skipped in scaffold slice")
+    if stack_checker is None:
+        lines.append("hanabi-live-stack: skipped")
+        return DoctorResult(ok=True, lines=lines)
+
+    stack_ok, stack_url = stack_checker()
+    if not stack_ok:
+        lines.append(f"hanabi-live-stack: unreachable ({stack_url})")
+        return DoctorResult(ok=False, lines=lines)
+
+    lines.append(f"hanabi-live-stack: reachable ({stack_url})")
     return DoctorResult(ok=True, lines=lines)
+
+
+def check_hanabi_live_stack() -> tuple[bool, str]:
+    """Return whether the vanilla Hanabi.live browser stack is reachable."""
+
+    url = "http://127.0.0.1:1212"
+    try:
+        with request.urlopen(url, timeout=10) as response:
+            return response.status == 200, url
+    except (error.URLError, TimeoutError):
+        return False, url
