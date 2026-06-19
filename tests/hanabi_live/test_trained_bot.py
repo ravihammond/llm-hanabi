@@ -4,6 +4,7 @@ import io
 import json
 from typing import Any
 
+from hanabi_live import trained_bot
 from hanabi_live.trained_bot import run_json_protocol
 
 
@@ -105,3 +106,58 @@ def test_trained_bot_runner_lifecycle_uses_adapter_boundary() -> None:
             "summary": {"num_actions": 1},
         }
     ]
+
+
+def test_trained_bot_runner_preserves_optional_inference_payload() -> None:
+    adapter = FakeAdapter()
+    stdin = io.StringIO(
+        json.dumps(
+            {
+                "type": "action_request",
+                "request_id": "req-1",
+                "timeout": {"seconds": 5.0},
+                "legal_actions": ["discard_slot_0", "discard_slot_1"],
+                "observation": [0.0, 1.0],
+                "legal_action_mask": [1, 0],
+            }
+        )
+        + "\n"
+        + json.dumps({"type": "shutdown"})
+        + "\n"
+    )
+    stdout = io.StringIO()
+
+    run_json_protocol(adapter=adapter, stdin=stdin, stdout=stdout)
+
+    assert adapter.action_requests == [
+        {
+            "request_id": "req-1",
+            "timeout": {"seconds": 5.0},
+            "legal_actions": ["discard_slot_0", "discard_slot_1"],
+            "observation": [0.0, 1.0],
+            "legal_action_mask": [1, 0],
+        }
+    ]
+
+
+def test_trained_bot_main_keeps_adapter_startup_logs_off_stdout(
+    monkeypatch,
+) -> None:
+    def load_noisy_adapter(model_path: str) -> FakeAdapter:
+        print(f"loading {model_path}")
+        return FakeAdapter()
+
+    stdin = io.StringIO(json.dumps({"type": "shutdown"}) + "\n")
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    monkeypatch.setattr(trained_bot, "load_model_adapter", load_noisy_adapter)
+    monkeypatch.setattr("sys.stdin", stdin)
+    monkeypatch.setattr("sys.stdout", stdout)
+    monkeypatch.setattr("sys.stderr", stderr)
+
+    assert trained_bot.main(["--model-path", "/models/rcpo"]) == 0
+
+    assert [json.loads(line) for line in stdout.getvalue().splitlines()] == [
+        {"type": "ready"}
+    ]
+    assert "loading /models/rcpo" in stderr.getvalue()
