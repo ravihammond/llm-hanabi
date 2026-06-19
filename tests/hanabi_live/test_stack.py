@@ -47,9 +47,28 @@ def test_stack_reports_unavailable_control_port(tmp_path: Path) -> None:
         compose_file=compose_file,
         control_port=8765,
         command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
-        health_checker=lambda url: True,
+        health_checker=lambda url: False,
         port_checker=lambda host, port: False,
     )
 
     with pytest.raises(DockerStackError, match="127.0.0.1:8765 is unavailable"):
         stack.start()
+
+
+def test_stack_uses_already_running_control_api_when_healthy(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    compose_file.write_text("services: {}\n")
+    calls: list[list[str]] = []
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        control_port=8765,
+        command_runner=lambda command: calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+        health_checker=lambda url: url == "http://127.0.0.1:8765/health",
+        port_checker=lambda host, port: False,
+    )
+
+    stack.start()
+
+    assert calls == []

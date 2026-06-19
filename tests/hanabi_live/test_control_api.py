@@ -612,6 +612,119 @@ def test_show_display_names_identity_display_exposes_debug_identities(
         assert response.json()["players_by_seat"] == expected_players
 
 
+def test_control_api_opens_saved_replay_from_stored_layout() -> None:
+    client = TestClient(create_control_app(admin_token="secret"))
+    replay = {
+        "game_id": "single_game_102",
+        "seed": 100,
+        "game_index": 2,
+        "game_seed": 102,
+        "seeded_initial_layout": _single_game_payload()["seeded_initial_layout"],
+        "players_by_seat": [
+            {
+                "seat_id": "seat_0",
+                "roster_player_id": "roster_player_1",
+                "type": "bot",
+            },
+            {
+                "seat_id": "seat_1",
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+            },
+        ],
+        "actions": [],
+        "final_score": 0,
+    }
+
+    response = client.post(
+        "/research/replay/open",
+        json=replay,
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body == {
+        "game_id": "single_game_102",
+        "replay_url": "http://127.0.0.1:8765/replay/single_game_102",
+        "layout_source": "saved_replay",
+        "seat_order": [1, 0],
+    }
+
+
+def test_control_api_serves_imported_saved_replay_for_inspection() -> None:
+    client = TestClient(create_control_app(admin_token="secret"))
+    replay = {
+        "game_id": "single_game_102",
+        "seed": 100,
+        "game_index": 2,
+        "game_seed": 102,
+        "seeded_initial_layout": _single_game_payload()["seeded_initial_layout"],
+        "players_by_seat": [
+            {
+                "seat_id": "seat_0",
+                "roster_player_id": "roster_player_1",
+                "type": "bot",
+            },
+            {
+                "seat_id": "seat_1",
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+            },
+        ],
+        "actions": [
+            {
+                "turn_index": 0,
+                "roster_player_id": "roster_player_1",
+                "seat_id": "seat_0",
+                "action": "discard_slot_0",
+                "legal_actions": ["discard_slot_0"],
+            }
+        ],
+        "final_score": 3,
+        "terminal_reason": "completed",
+    }
+
+    opened = client.post(
+        "/research/replay/open",
+        json=replay,
+        headers={"Authorization": "Bearer secret"},
+    )
+    response = client.get("/replay/single_game_102")
+
+    assert opened.status_code == 201
+    assert response.status_code == 200
+    assert "single_game_102" in response.text
+    assert "Final score" in response.text
+    assert "3" in response.text
+    assert "discard_slot_0" in response.text
+
+
+def test_control_api_rejects_incomplete_saved_replay() -> None:
+    client = TestClient(create_control_app(admin_token="secret"))
+    replay = {
+        "game_id": "single_game_102",
+        "seed": 100,
+        "game_index": 2,
+        "game_seed": 102,
+        "seeded_initial_layout": _single_game_payload()["seeded_initial_layout"],
+        "players_by_seat": [
+            {"seat_id": "seat_0", "roster_player_id": "roster_player_1"},
+            {"seat_id": "seat_1", "roster_player_id": "roster_player_0"},
+        ],
+        "final_score": 0,
+    }
+
+    response = client.post(
+        "/research/replay/open",
+        json=replay,
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert response.status_code == 422
+    assert "Saved Replay must include an actions list" in response.json()["detail"]
+
+
 def test_control_api_requires_admin_token_and_rejects_invalid_layouts() -> None:
     client = TestClient(create_control_app(admin_token="secret"))
     payload = _single_game_payload()
