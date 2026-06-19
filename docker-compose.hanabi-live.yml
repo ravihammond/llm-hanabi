@@ -27,6 +27,11 @@ services:
       - "127.0.0.1:${HANABI_LIVE_LOCALHOST_PORT:-8081}:8081"
     volumes:
       - ./configs/hanabi_live/hanabi-live.local.env:/root/hanabi-live/.env:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     command: ["-c", "/root/hanabi-live/hanabi-live"]
 
   research-control:
@@ -37,7 +42,7 @@ services:
     volumes:
       - .:/workspace
     environment:
-      HANABI_LIVE_ADMIN_TOKEN: ${HANABI_LIVE_ADMIN_TOKEN:?set by hanabi-live}
+      HANABI_LIVE_ADMIN_TOKEN: ${HANABI_LIVE_ADMIN_TOKEN:-local-dev-admin-token}
     command:
       - uv
       - run

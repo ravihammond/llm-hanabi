@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Callable
 from urllib import error, request
@@ -55,7 +56,8 @@ def run_doctor(
 def check_hanabi_live_stack() -> tuple[bool, str]:
     """Return whether the vanilla Hanabi.live browser stack is reachable."""
 
-    url = "http://127.0.0.1:1212"
+    port = os.environ.get("HANABI_LIVE_PORT") or "1212"
+    url = f"http://127.0.0.1:{port}"
     try:
         with request.urlopen(url, timeout=10) as response:
             return response.status == 200, url

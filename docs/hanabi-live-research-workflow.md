@@ -95,7 +95,7 @@ Recorded manual playable check:
 Clean teardown:
 
 ```bash
-docker compose -f docker-compose.hanabi-live.yml down --remove-orphans
+docker compose -f docker-compose.hanabi-live.yml down --remove-orphans -v
 ```
 
 ## Example Configs

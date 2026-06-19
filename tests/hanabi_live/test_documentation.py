@@ -80,7 +80,7 @@ def test_vanilla_stack_manual_check_is_recorded() -> None:
         "docker compose -f docker-compose.hanabi-live.yml up -d --build",
         "http://127.0.0.1:1212",
         "Recorded manual playable check",
-        "docker compose -f docker-compose.hanabi-live.yml down --remove-orphans",
+        "docker compose -f docker-compose.hanabi-live.yml down --remove-orphans -v",
     ]
     for phrase in required_phrases:
         assert phrase in text
