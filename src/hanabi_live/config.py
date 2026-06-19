@@ -163,8 +163,20 @@ def _resolve_roster_players(raw_roster: Any) -> list[dict[str, Any]]:
             player["model_path"] = model_path
         else:
             raise ConfigError(f"roster.{roster_index}.type must be human or bot.")
+        _attach_optional_display_name(player, raw_player, roster_index)
         roster_players.append(player)
     return roster_players
+
+
+def _attach_optional_display_name(
+    player: dict[str, Any], raw_player: Mapping[str, Any], roster_index: int
+) -> None:
+    display_name = raw_player.get("display_name")
+    if display_name is None:
+        return
+    if not isinstance(display_name, str) or not display_name:
+        raise ConfigError(f"roster.{roster_index}.display_name must be a string.")
+    player["display_name"] = display_name
 
 
 def _coerce_non_negative_int(value: Any, field_name: str) -> int:

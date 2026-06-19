@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from types import SimpleNamespace
 
@@ -35,6 +36,7 @@ def _single_game_payload() -> dict:
                 "roster_player_id": "roster_player_0",
                 "type": "human",
                 "location": "local",
+                "display_name": "Ada",
             },
             {
                 "roster_index": 1,
@@ -60,6 +62,24 @@ def _pregame_table_payload() -> dict:
         "game_seed": 700,
         "identity_display": "anonymous",
         "chat_enabled": False,
+    }
+    return payload
+
+
+def _chat_enabled_payload() -> dict:
+    payload = _single_game_payload()
+    payload["game"] = {
+        **payload["game"],
+        "chat_enabled": True,
+    }
+    return payload
+
+
+def _show_display_names_payload() -> dict:
+    payload = _single_game_payload()
+    payload["game"] = {
+        **payload["game"],
+        "identity_display": "show_display_names",
     }
     return payload
 
@@ -213,6 +233,13 @@ def test_join_link_reopens_same_roster_player_game_view(monkeypatch) -> None:
         "uses_public_lobby": False,
         "connected": True,
         "waiting_for_reconnect": None,
+        "chat_enabled": False,
+        "chat_visible": False,
+        "identity_display": "anonymous",
+        "players_by_seat": [
+            {"seat_id": "seat_0", "label": "Player 1"},
+            {"seat_id": "seat_1", "label": "Player 2"},
+        ],
     }
     assert first_open.json() == expected_view
     assert second_open.json() == expected_view
@@ -335,6 +362,188 @@ def test_join_link_restores_completed_game_inspection_view(monkeypatch) -> None:
     assert restored_response.json()["view"] == "completed_game_inspection"
     assert restored_response.json()["current_seat_id"] == "seat_1"
     assert restored_response.json()["uses_public_lobby"] is False
+
+
+def test_disabled_chat_is_hidden_and_rejected_in_all_session_views(monkeypatch) -> None:
+    tokens = iter(["single-token", "pregame-token"])
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: next(tokens))
+    client = TestClient(create_control_app(admin_token="secret"))
+    single_create = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    single_game_id = single_create.json()["game_id"]
+    single_join_token = single_create.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+    pregame_create = client.post(
+        "/research/pregame-table",
+        json=_pregame_table_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    pregame_join_token = pregame_create.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+
+    live_view = client.get(f"/join/{single_join_token}")
+    live_chat = client.post(
+        f"/join/{single_join_token}/chat", json={"message": "table talk"}
+    )
+    client.post(
+        f"/research/sessions/{single_game_id}/view",
+        json={"view": "completed_game_inspection"},
+        headers={"Authorization": "Bearer secret"},
+    )
+    completed_view = client.get(f"/join/{single_join_token}")
+    completed_chat = client.post(
+        f"/join/{single_join_token}/chat", json={"message": "review talk"}
+    )
+    ready_view = client.get(f"/join/{pregame_join_token}")
+    ready_chat = client.post(
+        f"/join/{pregame_join_token}/chat", json={"message": "ready talk"}
+    )
+
+    assert live_view.json()["chat_enabled"] is False
+    assert live_view.json()["chat_visible"] is False
+    assert live_chat.status_code == 403
+    assert completed_view.json()["chat_enabled"] is False
+    assert completed_view.json()["chat_visible"] is False
+    assert completed_chat.status_code == 403
+    assert ready_view.json()["chat_enabled"] is False
+    assert ready_view.json()["chat_visible"] is False
+    assert ready_chat.status_code == 403
+
+
+def test_enabled_chat_is_visible_and_accepts_session_messages(monkeypatch) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
+    client = TestClient(create_control_app(admin_token="secret"))
+    create_response = client.post(
+        "/research/single-game",
+        json=_chat_enabled_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+
+    view_response = client.get(f"/join/{join_token}")
+    chat_response = client.post(
+        f"/join/{join_token}/chat", json={"message": "intentional chat"}
+    )
+
+    assert view_response.json()["chat_enabled"] is True
+    assert view_response.json()["chat_visible"] is True
+    assert chat_response.status_code == 202
+    assert chat_response.json() == {"accepted": True}
+
+
+def test_anonymous_identity_display_uses_seat_labels_without_controller_details(
+    monkeypatch,
+) -> None:
+    tokens = iter(["single-token", "pregame-token"])
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: next(tokens))
+    client = TestClient(create_control_app(admin_token="secret"))
+    single_create = client.post(
+        "/research/single-game",
+        json=_single_game_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    single_game_id = single_create.json()["game_id"]
+    single_join_token = single_create.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+    pregame_create = client.post(
+        "/research/pregame-table",
+        json=_pregame_table_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    pregame_join_token = pregame_create.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+
+    live_view = client.get(f"/join/{single_join_token}")
+    client.post(
+        f"/research/sessions/{single_game_id}/view",
+        json={"view": "completed_game_inspection"},
+        headers={"Authorization": "Bearer secret"},
+    )
+    completed_view = client.get(f"/join/{single_join_token}")
+    ready_view = client.get(f"/join/{pregame_join_token}")
+
+    expected_players = [
+        {"seat_id": "seat_0", "label": "Player 1"},
+        {"seat_id": "seat_1", "label": "Player 2"},
+    ]
+    for response in [live_view, completed_view, ready_view]:
+        view = response.json()
+        assert view["identity_display"] == "anonymous"
+        assert view["players_by_seat"] == expected_players
+        serialized = json.dumps(view)
+        assert "human" not in serialized
+        assert "bot" not in serialized
+        assert "/models/random" not in serialized
+        assert "Ada" not in serialized
+
+
+def test_show_display_names_identity_display_exposes_debug_identities(
+    monkeypatch,
+) -> None:
+    tokens = iter(["single-token", "pregame-token"])
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: next(tokens))
+    client = TestClient(create_control_app(admin_token="secret"))
+    create_response = client.post(
+        "/research/single-game",
+        json=_show_display_names_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    game_id = create_response.json()["game_id"]
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+    pregame_payload = _show_display_names_payload()
+    pregame_payload["mode"] = "pregame_table"
+    pregame_payload["game"] = {
+        **pregame_payload["game"],
+        "seed": 700,
+        "game_index": 0,
+        "game_seed": 700,
+    }
+    pregame_response = client.post(
+        "/research/pregame-table",
+        json=pregame_payload,
+        headers={"Authorization": "Bearer secret"},
+    )
+    pregame_join_token = pregame_response.json()["join_links"]["roster_player_0"].rsplit(
+        "/", 1
+    )[1]
+
+    live_view = client.get(f"/join/{join_token}")
+    client.post(
+        f"/research/sessions/{game_id}/view",
+        json={"view": "completed_game_inspection"},
+        headers={"Authorization": "Bearer secret"},
+    )
+    completed_view = client.get(f"/join/{join_token}")
+    ready_view = client.get(f"/join/{pregame_join_token}")
+
+    expected_players = [
+        {
+            "seat_id": "seat_0",
+            "label": "/models/random",
+            "roster_player_id": "roster_player_1",
+            "type": "bot",
+        },
+        {
+            "seat_id": "seat_1",
+            "label": "Ada",
+            "roster_player_id": "roster_player_0",
+            "type": "human",
+        },
+    ]
+    for response in [live_view, completed_view, ready_view]:
+        assert response.json()["identity_display"] == "show_display_names"
+        assert response.json()["players_by_seat"] == expected_players
 
 
 def test_control_api_requires_admin_token_and_rejects_invalid_layouts() -> None:

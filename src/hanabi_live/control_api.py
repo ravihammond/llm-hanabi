@@ -201,6 +201,21 @@ def create_control_app(
         session["current_turn_roster_player_id"] = None
         return _session_status(session)
 
+    @app.post("/join/{join_token}/chat", status_code=status.HTTP_202_ACCEPTED)
+    def submit_chat_message(join_token: str, payload: dict[str, Any]) -> dict[str, Any]:
+        session, roster_player_id = _session_for_join_token(
+            join_token, sessions=sessions, join_tokens=join_tokens
+        )
+        if not session["chat_enabled"]:
+            raise HTTPException(status_code=403, detail="Chat is disabled.")
+        message = payload.get("message")
+        if not isinstance(message, str) or not message.strip():
+            raise HTTPException(status_code=422, detail="message is required.")
+        session["chat_messages"].append(
+            {"roster_player_id": roster_player_id, "message": message}
+        )
+        return {"accepted": True}
+
     @app.post("/join/{join_token}/ready")
     def mark_pregame_ready(join_token: str) -> dict[str, Any]:
         session, roster_player_id = _session_for_join_token(
@@ -396,6 +411,9 @@ def _session_from_created_game(
         "auto_action_taken": False,
         "timeout_action_taken": False,
         "last_action": None,
+        "chat_enabled": bool(payload["game"].get("chat_enabled", False)),
+        "chat_messages": [],
+        "identity_display": payload["game"].get("identity_display", "anonymous"),
     }
 
 
@@ -429,6 +447,9 @@ def _session_from_created_pregame_table(
         "auto_action_taken": False,
         "timeout_action_taken": False,
         "last_action": None,
+        "chat_enabled": bool(payload["game"].get("chat_enabled", False)),
+        "chat_messages": [],
+        "identity_display": payload["game"].get("identity_display", "anonymous"),
     }
 
 
@@ -448,6 +469,10 @@ def _human_game_view(session: dict[str, Any], roster_player_id: str) -> dict[str
         "uses_public_lobby": False,
         "connected": session["connected_humans"].get(roster_player_id, False),
         "waiting_for_reconnect": session["waiting_for_reconnect"],
+        "chat_enabled": session["chat_enabled"],
+        "chat_visible": session["chat_enabled"],
+        "identity_display": session["identity_display"],
+        "players_by_seat": _players_by_seat(session),
     }
     if session["mode"] == "pregame_table":
         view.update(
@@ -464,6 +489,49 @@ def _roster_player_by_id(
 ) -> dict[str, Any]:
     for player in session["roster_players"]:
         if player["roster_player_id"] == roster_player_id:
+            return player
+    raise HTTPException(status_code=404, detail="Roster Player is not in this session.")
+
+
+def _players_by_seat(session: dict[str, Any]) -> list[dict[str, Any]]:
+    if session["identity_display"] == "anonymous":
+        return [
+            {"seat_id": f"seat_{seat_index}", "label": f"Player {seat_index + 1}"}
+            for seat_index, _roster_index in enumerate(session["seat_order"])
+        ]
+    return [
+        _debug_player_by_seat(session, seat_index, roster_index)
+        for seat_index, roster_index in enumerate(session["seat_order"])
+    ]
+
+
+def _debug_player_by_seat(
+    session: dict[str, Any], seat_index: int, roster_index: int
+) -> dict[str, Any]:
+    player = _roster_player_by_index(session, roster_index)
+    return {
+        "seat_id": f"seat_{seat_index}",
+        "label": _debug_identity_label(player),
+        "roster_player_id": player["roster_player_id"],
+        "type": player["type"],
+    }
+
+
+def _debug_identity_label(player: dict[str, Any]) -> str:
+    display_name = player.get("display_name")
+    if isinstance(display_name, str) and display_name:
+        return display_name
+    model_path = player.get("model_path")
+    if isinstance(model_path, str) and model_path:
+        return model_path
+    return str(player["roster_player_id"])
+
+
+def _roster_player_by_index(
+    session: dict[str, Any], roster_index: int
+) -> dict[str, Any]:
+    for player in session["roster_players"]:
+        if player["roster_index"] == roster_index:
             return player
     raise HTTPException(status_code=404, detail="Roster Player is not in this session.")
 
