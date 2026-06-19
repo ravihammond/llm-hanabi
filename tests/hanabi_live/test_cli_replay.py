@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from hanabi_live import cli
+from hanabi_live.control_api import ControlApiError
 from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
 
 
@@ -162,3 +163,39 @@ def test_replay_open_reports_missing_seeded_initial_layout_before_stack_start(
     assert exit_code == 2
     assert replay_path.read_text(encoding="utf-8") == original_text
     assert "Saved Replay must include seeded_initial_layout" in capsys.readouterr().err
+
+
+def test_replay_open_reports_import_failure_without_mutating_replay_file(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    replay_path = tmp_path / "replay.json"
+    original_text = json.dumps(_saved_replay())
+    replay_path.write_text(original_text, encoding="utf-8")
+    opened_urls: list[str] = []
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self) -> None:
+            pass
+
+    class RejectingClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def open_replay(self, _replay: dict) -> object:
+            raise ControlApiError("Control API rejected replay open: invalid state")
+
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", RejectingClient)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
+
+    exit_code = cli.main(["replay", "open", str(replay_path)])
+
+    assert exit_code == 1
+    assert replay_path.read_text(encoding="utf-8") == original_text
+    assert opened_urls == []
+    assert "failed to import/open Saved Replay" in capsys.readouterr().err

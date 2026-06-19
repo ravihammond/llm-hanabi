@@ -20,6 +20,7 @@ from hanabi_live.config import (
     resolve_play_config,
 )
 from hanabi_live.control_api import (
+    ControlApiError,
     CreatedSingleGame,
     OpenedReplay,
     ResearchControlClient,
@@ -48,6 +49,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ReplayOpenError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except ControlApiError as exc:
+        print(
+            f"error: failed to import/open Saved Replay via local control API: {exc}",
+            file=sys.stderr,
+        )
+        return 1
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
