@@ -107,7 +107,13 @@ class SubprocessBotBridge:
                 f"Bot {self.roster_player_id} rejected Canonical Public Event."
             )
 
-    def request_action(self, legal_actions: list[str]) -> str:
+    def request_action(
+        self,
+        legal_actions: list[str],
+        *,
+        observation: Any | None = None,
+        legal_action_mask: Any | None = None,
+    ) -> str:
         """Ask the bot to select one legal action."""
 
         self._action_request_count += 1
@@ -119,6 +125,10 @@ class SubprocessBotBridge:
             "timeout": {"seconds": self.timeout_seconds},
             "legal_actions": legal_actions,
         }
+        if observation is not None:
+            request["observation"] = observation
+        if legal_action_mask is not None:
+            request["legal_action_mask"] = legal_action_mask
         self._write_message(request)
         try:
             response = self._read_message()

@@ -35,6 +35,7 @@ class OblModelPathAdapter:
 
             inference = load_eval_inference_policy(
                 checkpoint_dir,
+                config_path=config_path,
                 checkpoint_path=checkpoint_path,
             )
         except Exception as exc:
@@ -92,6 +93,9 @@ class OblModelPathAdapter:
             hidden_state=self.hidden_state,
         )
         self.hidden_state = result.hidden_state
+        canonical_action = self.inference.canonical_action_label(result.action_index)
+        if canonical_action in legal_actions:
+            return canonical_action
         if result.action_label in legal_actions:
             return result.action_label
         if str(result.action_index) in legal_actions:

@@ -80,10 +80,29 @@ class EvalInferencePolicy:
             return str(action_encoding.get(action_index, action_index))
         return str(action_index)
 
+    def canonical_action_label(self, action_index: int) -> str:
+        """Return the live bot protocol label for one eval action index."""
+
+        hand_size = int(self.env.hand_size)
+        action_count = int(self.env.action_space(self.env.agents[0]).n)
+        if action_index == action_count - 1:
+            return "noop"
+        if action_index < hand_size:
+            return f"discard_slot_{action_index}"
+        if action_index < 2 * hand_size:
+            return f"play_slot_{action_index - hand_size}"
+
+        color_count = int(self.env.num_colors)
+        clue_index = action_index - (2 * hand_size)
+        if clue_index < color_count:
+            return f"clue_color_{clue_index}"
+        return f"clue_rank_{clue_index - color_count}"
+
 
 def load_eval_inference_policy(
     checkpoint_dir: str | Path,
     *,
+    config_path: str | Path | None = None,
     checkpoint_path: str | Path | None = None,
 ) -> EvalInferencePolicy:
     """Load a trained policy from a checkpoint folder for headless inference."""
@@ -93,7 +112,7 @@ def load_eval_inference_policy(
     from agent import Agent
 
     model_dir = Path(checkpoint_dir).expanduser().resolve()
-    config = load_saved_config(model_dir)
+    config = load_saved_config(model_dir, config_path=config_path)
     config["GREEDY_EVAL"] = True
     _apply_eval_derived_flags(config)
     resolved_checkpoint_path = resolve_checkpoint_path(
@@ -112,22 +131,36 @@ def load_eval_inference_policy(
     )
 
 
-def load_saved_config(checkpoint_dir: Path) -> dict[str, Any]:
+def load_saved_config(
+    checkpoint_dir: Path,
+    *,
+    config_path: str | Path | None = None,
+) -> dict[str, Any]:
     """Load the saved eval/train config from a model checkpoint folder."""
+
+    if config_path is not None:
+        path = Path(config_path).expanduser().resolve()
+        if not path.exists():
+            raise FileNotFoundError(f"Saved config file does not exist: {path}")
+        return _read_saved_config(path, checkpoint_dir)
 
     for filename in ("config.yaml", "pipeline_config.yaml"):
         path = checkpoint_dir / filename
         if path.exists():
-            data = yaml.safe_load(path.read_text())
-            if not isinstance(data, dict):
-                raise ValueError(f"Saved config must be a mapping: {path}")
-            config = dict(data)
-            config.setdefault("ACTOR_CRITIC_FOLDER", str(checkpoint_dir))
-            return config
+            return _read_saved_config(path, checkpoint_dir)
     raise FileNotFoundError(
         f"Checkpoint folder must contain config.yaml or pipeline_config.yaml: "
         f"{checkpoint_dir}"
     )
+
+
+def _read_saved_config(path: Path, checkpoint_dir: Path) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError(f"Saved config must be a mapping: {path}")
+    config = dict(data)
+    config.setdefault("ACTOR_CRITIC_FOLDER", str(checkpoint_dir))
+    return config
 
 
 def resolve_checkpoint_path(

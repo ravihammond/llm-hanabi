@@ -216,6 +216,45 @@ def test_subprocess_bridge_action_request_includes_id_and_timeout(
     ]
 
 
+def test_subprocess_bridge_action_request_can_include_inference_payload(
+    monkeypatch,
+) -> None:
+    process = _Process(
+        [
+            '{"type": "action_response", '
+            '"request_id": "roster_player_1-action-1", '
+            '"action": "discard_slot_0"}\n'
+        ]
+    )
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        lambda stream, timeout: stream.readline(),
+    )
+    bridge = SubprocessBotBridge(
+        roster_player_id="roster_player_1",
+        process=process,  # type: ignore[arg-type]
+        timeout_seconds=2.5,
+    )
+
+    action = bridge.request_action(
+        ["discard_slot_0", "clue_color_0"],
+        observation=[0.0, 1.0],
+        legal_action_mask=[1, 0],
+    )
+
+    assert action == "discard_slot_0"
+    assert process.stdin.messages == [
+        {
+            "type": "action_request",
+            "request_id": "roster_player_1-action-1",
+            "timeout": {"seconds": 2.5},
+            "legal_actions": ["discard_slot_0", "clue_color_0"],
+            "observation": [0.0, 1.0],
+            "legal_action_mask": [1, 0],
+        }
+    ]
+
+
 def test_subprocess_bridge_rejects_mismatched_action_response_request_id(
     monkeypatch,
 ) -> None:
