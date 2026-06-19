@@ -80,9 +80,7 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
         mode="pregame_table",
         seed=700,
         current_game_index=0,
-        join_links={
-            "roster_player_0": "http://127.0.0.1:8765/join/local-human"
-        },
+        join_links={"roster_player_0": "http://127.0.0.1:8765/join/local-human"},
         ready_status={"roster_player_0": False, "roster_player_1": True},
         uses_public_lobby=False,
     )
@@ -99,6 +97,8 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
             },
         )
 
+    published_layouts: list[dict[str, Any]] = []
+
     manifest_path = run_pregame_table_acceptance_slice(
         created_table=created_table,
         payload=_payload(),
@@ -106,6 +106,7 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
         games_to_complete=2,
         layout_resolver=fake_layout,
         bot_factory=RecordingBridge,
+        layout_publisher=published_layouts.append,
     )
 
     manifest = json.loads(manifest_path.read_text())
@@ -144,3 +145,27 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
     assert bridge.start_games[1]["current_seat_id"] == "seat_1"
     assert len(bridge.end_games) == 2
     assert bridge.shutdown_count == 1
+    assert [
+        {
+            "game_index": payload["game_index"],
+            "game_seed": payload["game_seed"],
+            "seat_order": payload["seeded_initial_layout"]["seat_order"],
+            "roster_player_to_seat_id": payload["seeded_initial_layout"][
+                "roster_player_to_seat_id"
+            ],
+        }
+        for payload in published_layouts
+    ] == [
+        {
+            "game_index": 0,
+            "game_seed": 700,
+            "seat_order": [1, 0],
+            "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+        },
+        {
+            "game_index": 1,
+            "game_seed": 701,
+            "seat_order": [0, 1],
+            "roster_player_to_seat_id": {"0": "seat_0", "1": "seat_1"},
+        },
+    ]

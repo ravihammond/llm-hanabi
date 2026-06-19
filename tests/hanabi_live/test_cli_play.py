@@ -648,6 +648,7 @@ roster:
 
     created_payloads: list[dict] = []
     repeated_runs: list[dict[str, object]] = []
+    published_layouts: list[tuple[str, dict]] = []
 
     class FakeStack:
         control_base_url = "http://127.0.0.1:8765"
@@ -677,8 +678,23 @@ roster:
                 uses_public_lobby=False,
             )
 
+        def update_pregame_table_layout(self, table_id: str, payload: dict) -> dict:
+            published_layouts.append((table_id, payload))
+            return {"current_game_index": payload["game_index"]}
+
     def fake_repeated_slice(**kwargs):
         repeated_runs.append(kwargs)
+        kwargs["layout_publisher"](
+            {
+                "game_index": 0,
+                "game_seed": 800,
+                "seeded_initial_layout": {
+                    "deck_order": [],
+                    "seat_order": [1, 0],
+                    "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+                },
+            }
+        )
         return tmp_path / "pregame_table_800_manifest.json"
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
@@ -705,8 +721,167 @@ roster:
     assert repeated_runs[0]["created_table"].table_id == "pregame_table_800"
     assert repeated_runs[0]["games_to_complete"] == 2
     assert repeated_runs[0]["replay_dir"] == replay_dir
+    assert published_layouts == [
+        (
+            "pregame_table_800",
+            {
+                "game_index": 0,
+                "game_seed": 800,
+                "seeded_initial_layout": {
+                    "deck_order": [],
+                    "seat_order": [1, 0],
+                    "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+                },
+            },
+        )
+    ]
     output = capsys.readouterr().out
     assert "created pregame_table: pregame_table_800" in output
     assert "current game index: 0" in output
     assert "join roster_player_0: http://127.0.0.1:8765/join/local-human" in output
     assert f"manifest written: {tmp_path / 'pregame_table_800_manifest.json'}" in output
+
+
+def test_play_keeps_verified_ngrok_alive_for_remote_pregame_table(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "remote_pregame_table.yaml"
+    replay_dir = tmp_path / "replays"
+    config_path.write_text("""
+mode: pregame_table
+game:
+  seed: 900
+roster:
+  - type: human
+    location: remote
+  - type: bot
+    model_path: builtin://random
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 900
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    lifecycle: list[str] = []
+    published_layouts: list[dict] = []
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8765"
+
+        def __init__(self, *, compose_file, control_port):
+            assert control_port == 8765
+
+        def start(self) -> None:
+            lifecycle.append("stack_started")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8765"
+            assert admin_token
+
+        def create_pregame_table(self, payload: dict) -> object:
+            return cli.CreatedPregameTable(
+                table_id="pregame_table_900",
+                mode="pregame_table",
+                seed=900,
+                current_game_index=0,
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8765/join/remote-human"
+                },
+                ready_status={"roster_player_0": False, "roster_player_1": True},
+                uses_public_lobby=False,
+            )
+
+        def update_pregame_table_layout(self, table_id: str, payload: dict) -> dict:
+            assert table_id == "pregame_table_900"
+            published_layouts.append(payload)
+            return {"current_game_index": payload["game_index"]}
+
+    class FakePublicJoinProxy:
+        local_base_url = "http://127.0.0.1:9123"
+
+        def __init__(self, *, control_base_url: str):
+            assert control_base_url == "http://127.0.0.1:8765"
+
+        def start(self) -> None:
+            lifecycle.append("proxy_started")
+
+        def shutdown(self) -> None:
+            lifecycle.append("proxy_shutdown")
+
+    class FakeTunnel:
+        def __init__(self, *, local_base_url: str):
+            assert local_base_url == "http://127.0.0.1:9123"
+            self.public_base_url = "https://research.ngrok-free.app"
+
+        def start(self) -> None:
+            lifecycle.append("ngrok_started")
+
+        def verify(self) -> None:
+            lifecycle.append("ngrok_verified")
+
+        def shutdown(self) -> None:
+            lifecycle.append("ngrok_shutdown")
+
+    def fake_repeated_slice(**kwargs):
+        lifecycle.append("pregame_slice_started")
+        assert "ngrok_shutdown" not in lifecycle
+        for game_index in range(kwargs["games_to_complete"]):
+            kwargs["layout_publisher"](
+                {
+                    "game_index": game_index,
+                    "game_seed": 900 + game_index,
+                    "seeded_initial_layout": {
+                        "deck_order": [],
+                        "seat_order": [1, 0],
+                        "roster_player_to_seat_id": {
+                            "0": "seat_1",
+                            "1": "seat_0",
+                        },
+                    },
+                }
+            )
+        return tmp_path / "pregame_table_900_manifest.json"
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "PublicJoinProxy", FakePublicJoinProxy)
+    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "run_pregame_table_acceptance_slice", fake_repeated_slice)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--replay-dir",
+            str(replay_dir),
+            "--pregame-games",
+            "2",
+        ]
+    )
+
+    assert exit_code == 0
+    assert lifecycle == [
+        "stack_started",
+        "proxy_started",
+        "ngrok_started",
+        "ngrok_verified",
+        "pregame_slice_started",
+        "ngrok_shutdown",
+        "proxy_shutdown",
+    ]
+    assert [payload["game_seed"] for payload in published_layouts] == [900, 901]
+    output = capsys.readouterr().out
+    assert (
+        "remote join roster_player_0 ready: "
+        "https://research.ngrok-free.app/join/remote-human"
+    ) in output
+    assert "token" not in output

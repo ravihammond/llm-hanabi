@@ -143,8 +143,8 @@ def _run_play(args: argparse.Namespace) -> int:
     elif not args.no_start_stack:
         if args.pregame_games <= 0:
             raise ConfigError("--pregame-games must be a positive integer.")
-        created_table, tunnel = _start_stack_create_table_and_maybe_tunnel(
-            args, payload
+        created_table, control_client, tunnel = (
+            _start_stack_create_table_and_maybe_tunnel(args, payload)
         )
         print(f"created pregame_table: {created_table.table_id}")
         print(f"current game index: {created_table.current_game_index}")
@@ -156,6 +156,10 @@ def _run_play(args: argparse.Namespace) -> int:
                 replay_dir=Path(args.replay_dir),
                 games_to_complete=args.pregame_games,
                 layout_resolver=resolve_seeded_initial_layout,
+                layout_publisher=lambda layout_payload: control_client.update_pregame_table_layout(
+                    created_table.table_id,
+                    layout_payload,
+                ),
             )
             print(f"manifest written: {manifest_path}")
         finally:
@@ -227,13 +231,13 @@ def _start_stack_and_create_single_game(
 
 def _start_stack_and_create_pregame_table(
     args: argparse.Namespace, payload: dict
-) -> CreatedPregameTable:
+) -> tuple[CreatedPregameTable, ResearchControlClient]:
     stack, admin_token = _prepare_control_api_stack(args)
     client = ResearchControlClient(
         base_url=stack.control_base_url,
         admin_token=admin_token,
     )
-    return client.create_pregame_table(payload)
+    return client.create_pregame_table(payload), client
 
 
 def _start_stack_and_open_replay(
@@ -294,14 +298,14 @@ def _start_stack_create_game_and_maybe_tunnel(
 
 def _start_stack_create_table_and_maybe_tunnel(
     args: argparse.Namespace, payload: dict
-) -> tuple[CreatedPregameTable, RemoteJoinAccess | None]:
-    created_table = _start_stack_and_create_pregame_table(args, payload)
+) -> tuple[CreatedPregameTable, ResearchControlClient, RemoteJoinAccess | None]:
+    created_table, control_client = _start_stack_and_create_pregame_table(args, payload)
     remote_access = None
     if _has_remote_human(payload):
         remote_access = _start_remote_join_access(
             control_base_url=f"http://127.0.0.1:{args.control_port}"
         )
-    return created_table, remote_access
+    return created_table, control_client, remote_access
 
 
 def _start_remote_join_access(*, control_base_url: str) -> RemoteJoinAccess:

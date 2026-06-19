@@ -141,9 +141,7 @@ def test_control_api_runs_private_pregame_table_ready_flow(monkeypatch) -> None:
         "mode": "pregame_table",
         "seed": 700,
         "current_game_index": 0,
-        "join_links": {
-            "roster_player_0": "http://127.0.0.1:8765/join/join-token"
-        },
+        "join_links": {"roster_player_0": "http://127.0.0.1:8765/join/join-token"},
         "ready_status": {"roster_player_0": False, "roster_player_1": True},
         "uses_public_lobby": False,
     }
@@ -172,6 +170,102 @@ def test_control_api_runs_private_pregame_table_ready_flow(monkeypatch) -> None:
     assert "Pregame Ready Screen" in premature_ready_response.json()["detail"]
     assert returned_response.json()["view"] == "pregame_ready"
     assert returned_response.json()["ready"] is False
+
+
+def test_pregame_table_join_link_restores_new_game_seat_assignment(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
+    client = TestClient(create_control_app(admin_token="secret"))
+    create_response = client.post(
+        "/research/pregame-table",
+        json=_pregame_table_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    body = create_response.json()
+    join_token = body["join_links"]["roster_player_0"].rsplit("/", 1)[1]
+
+    initial_view = client.get(f"/join/{join_token}")
+    client.post(f"/join/{join_token}/ready")
+    complete_response = client.post(
+        f"/research/sessions/{body['table_id']}/complete-game",
+        json={
+            "score": 0,
+            "replay_path": "/tmp/pregame_table_700_game_0.json",
+        },
+        headers={"Authorization": "Bearer secret"},
+    )
+    next_layout_response = client.post(
+        f"/research/sessions/{body['table_id']}/current-game-layout",
+        json={
+            "game_index": 1,
+            "game_seed": 701,
+            "seeded_initial_layout": {
+                **_pregame_table_payload()["seeded_initial_layout"],
+                "seat_order": [0, 1],
+                "roster_player_to_seat_id": {"0": "seat_0", "1": "seat_1"},
+            },
+        },
+        headers={"Authorization": "Bearer secret"},
+    )
+    ready_view = client.post(f"/join/{join_token}/return-to-ready")
+    ready_response = client.post(f"/join/{join_token}/ready")
+    restored_view = client.get(f"/join/{join_token}")
+
+    assert initial_view.json()["current_seat_id"] == "seat_1"
+    assert complete_response.json()["current_game_index"] == 1
+    assert next_layout_response.status_code == 200
+    assert ready_view.json()["current_seat_id"] == "seat_0"
+    assert ready_response.json()["active_game_started"] is True
+    assert restored_view.json()["current_game_index"] == 1
+    assert restored_view.json()["current_seat_id"] == "seat_0"
+    assert restored_view.json()["seat_order"] == [0, 1]
+    assert restored_view.json()["roster_player_to_seat_id"] == {
+        "0": "seat_0",
+        "1": "seat_1",
+    }
+
+
+def test_control_api_rejects_invalid_pregame_table_layout_update(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(control_api.secrets, "token_urlsafe", lambda _n: "join-token")
+    client = TestClient(
+        create_control_app(admin_token="secret"), raise_server_exceptions=False
+    )
+    create_response = client.post(
+        "/research/pregame-table",
+        json=_pregame_table_payload(),
+        headers={"Authorization": "Bearer secret"},
+    )
+    body = create_response.json()
+    join_token = body["join_links"]["roster_player_0"].rsplit("/", 1)[1]
+    client.post(f"/join/{join_token}/ready")
+    client.post(
+        f"/research/sessions/{body['table_id']}/complete-game",
+        json={
+            "score": 0,
+            "replay_path": "/tmp/pregame_table_700_game_0.json",
+        },
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    response = client.post(
+        f"/research/sessions/{body['table_id']}/current-game-layout",
+        json={
+            "game_index": 1,
+            "game_seed": 701,
+            "seeded_initial_layout": {
+                "deck_order": [{"color": 0}],
+                "seat_order": [0, 1],
+                "roster_player_to_seat_id": {"0": "seat_0", "1": "seat_1"},
+            },
+        },
+        headers={"Authorization": "Bearer secret"},
+    )
+
+    assert response.status_code == 422
+    assert "Deck Order card must include color and rank" in response.json()["detail"]
 
 
 def test_control_api_rejects_pregame_completion_before_ready_gate(monkeypatch) -> None:
@@ -212,9 +306,9 @@ def test_join_link_reopens_same_roster_player_game_view(monkeypatch) -> None:
         json=_single_game_payload(),
         headers={"Authorization": "Bearer secret"},
     )
-    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
-        "/", 1
-    )[1]
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit("/", 1)[
+        1
+    ]
 
     first_open = client.get(f"/join/{join_token}")
     second_open = client.get(f"/join/{join_token}")
@@ -285,9 +379,9 @@ def test_disconnect_on_human_turn_pauses_until_reconnect(monkeypatch) -> None:
         headers={"Authorization": "Bearer secret"},
     )
     game_id = create_response.json()["game_id"]
-    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
-        "/", 1
-    )[1]
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit("/", 1)[
+        1
+    ]
     client.get(f"/join/{join_token}")
 
     turn_response = client.post(
@@ -346,9 +440,9 @@ def test_join_link_restores_completed_game_inspection_view(monkeypatch) -> None:
         headers={"Authorization": "Bearer secret"},
     )
     game_id = create_response.json()["game_id"]
-    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
-        "/", 1
-    )[1]
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit("/", 1)[
+        1
+    ]
 
     view_response = client.post(
         f"/research/sessions/{game_id}/view",
@@ -423,9 +517,9 @@ def test_enabled_chat_is_visible_and_accepts_session_messages(monkeypatch) -> No
         json=_chat_enabled_payload(),
         headers={"Authorization": "Bearer secret"},
     )
-    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
-        "/", 1
-    )[1]
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit("/", 1)[
+        1
+    ]
 
     view_response = client.get(f"/join/{join_token}")
     chat_response = client.post(
@@ -484,8 +578,7 @@ def test_control_api_rejects_invalid_chat_and_identity_settings() -> None:
 
     assert invalid_chat_response.status_code == 422
     assert (
-        invalid_chat_response.json()["detail"]
-        == "game.chat_enabled must be a boolean."
+        invalid_chat_response.json()["detail"] == "game.chat_enabled must be a boolean."
     )
     assert invalid_pregame_chat_response.status_code == 422
     assert (
@@ -564,9 +657,9 @@ def test_show_display_names_identity_display_exposes_debug_identities(
         headers={"Authorization": "Bearer secret"},
     )
     game_id = create_response.json()["game_id"]
-    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit(
-        "/", 1
-    )[1]
+    join_token = create_response.json()["join_links"]["roster_player_0"].rsplit("/", 1)[
+        1
+    ]
     pregame_payload = _show_display_names_payload()
     pregame_payload["mode"] = "pregame_table"
     pregame_payload["game"] = {
@@ -580,9 +673,9 @@ def test_show_display_names_identity_display_exposes_debug_identities(
         json=pregame_payload,
         headers={"Authorization": "Bearer secret"},
     )
-    pregame_join_token = pregame_response.json()["join_links"]["roster_player_0"].rsplit(
-        "/", 1
-    )[1]
+    pregame_join_token = pregame_response.json()["join_links"][
+        "roster_player_0"
+    ].rsplit("/", 1)[1]
 
     live_view = client.get(f"/join/{join_token}")
     client.post(

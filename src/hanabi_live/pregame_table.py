@@ -25,6 +25,7 @@ def run_pregame_table_acceptance_slice(
     games_to_complete: int,
     layout_resolver: Callable[..., SeededInitialLayout],
     bot_factory: BotFactory = SubprocessBotBridge.from_model_path,
+    layout_publisher: Callable[[dict], None] | None = None,
 ) -> Path:
     """Run a local Pregame Table repeated-game smoke path and write artifacts."""
 
@@ -49,6 +50,14 @@ def run_pregame_table_acceptance_slice(
                 game_index=game_index,
                 layout_resolver=layout_resolver,
             )
+            if layout_publisher is not None:
+                layout_publisher(
+                    {
+                        "game_index": game_payload["game"]["game_index"],
+                        "game_seed": game_payload["game"]["game_seed"],
+                        "seeded_initial_layout": game_payload["seeded_initial_layout"],
+                    }
+                )
             bot_records = []
             for player in bot_players:
                 bridge = bridges[player["roster_player_id"]]
