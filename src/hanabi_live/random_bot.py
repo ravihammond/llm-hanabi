@@ -24,7 +24,13 @@ def main() -> None:
             if not isinstance(legal_actions, list) or not legal_actions:
                 _write({"type": "error", "message": "legal_actions must be non-empty"})
                 continue
-            _write({"type": "action_response", "action": rng.choice(legal_actions)})
+            _write(
+                {
+                    "type": "action_response",
+                    "request_id": message.get("request_id"),
+                    "action": rng.choice(legal_actions),
+                }
+            )
         elif message_type == "end_game":
             _write({"type": "ended"})
         elif message_type == "shutdown":
