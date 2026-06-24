@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mutagen_sync.sh — one-way sync for code, two-way sync for poetry.lock
+# mutagen_sync.sh — one-way sync for code, two-way sync for uv.lock
 set -euo pipefail
 
 # --- Usage & args -------------------------------------------------------------
@@ -61,26 +61,26 @@ remote_rm_path() {
   ssh -n "$REMOTE_ALIAS" "rm -rf \"\$HOME/${rel_under_home%/}/$target_rel\""
 }
 
-# --- Session A – code (one-way, poetry.lock ignored) -------------------------
+# --- Session A – code (one-way, uv.lock ignored) -----------------------------
 terminate_session "$CODE_SESSION"
 mutagen sync create \
   --name="$CODE_SESSION" \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,poetry.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/wilflame/data,src/obl/obl_train/pretrained,!/third_party/willflame-bot/.env" \
+  --ignore="$IGNORES,uv.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/wilflame/data,src/obl/obl_train/pretrained,!/third_party/willflame-bot/.env" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \
   "$REMOTE_ALIAS:$REMOTE_ROOT"
 
-# --- Session B – lock file (two-way, *only* poetry.lock) ---------------------
+# --- Session B – lock file (two-way, *only* uv.lock) -------------------------
 terminate_session "$LOCK_SESSION"
 mutagen sync create \
   --name="$LOCK_SESSION" \
   --sync-mode=two-way-safe \
   --ignore-vcs \
-  --ignore="*,!poetry.lock" \
+  --ignore="*,!uv.lock" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \

@@ -84,7 +84,7 @@ fi
 
 echo ""
 echo "=== Converting to safetensors ==="
-python "$SCRIPT_DIR/convert_bot_games.py" \
+uv run python "$SCRIPT_DIR/convert_bot_games.py" \
   --input-dir "$ALL_JSON" \
   --output    "$OUTPUT" \
   --min-score "$MIN_SCORE" \

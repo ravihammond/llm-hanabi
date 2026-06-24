@@ -4,7 +4,7 @@ export CUDA_VISIBLE_DEVICES=-1
 export NVIDIA_VISIBLE_DEVICES=none
 export JAX_PLATFORMS=cpu
 
-python src/llm_hanabi/game_runner/run_ah2ac2_game.py \
+uv run python src/llm_hanabi/game_runner/run_ah2ac2_game.py \
   --agent llm \
   --model deepseek/deepseek-r1 \
   --h_group 1 \

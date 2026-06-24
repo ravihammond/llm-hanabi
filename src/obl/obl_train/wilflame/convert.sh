@@ -47,7 +47,7 @@ CONVERT_ARGS=(
 )
 [[ -n "$MAX_GAMES" ]] && CONVERT_ARGS+=(--max-games "$MAX_GAMES")
 
-python "$SCRIPT_DIR/convert_bot_games.py" "${CONVERT_ARGS[@]}"
+uv run python "$SCRIPT_DIR/convert_bot_games.py" "${CONVERT_ARGS[@]}"
 
 # ---------------------------------------------------------------------------
 if [[ "$VALIDATE_N" -eq 0 ]]; then
@@ -58,6 +58,6 @@ fi
 
 echo ""
 echo "=== Validating $VALIDATE_N games in JAXmarl ==="
-python "$SCRIPT_DIR/validate_dataset.py" \
+uv run python "$SCRIPT_DIR/validate_dataset.py" \
   --dataset "$OUTPUT" \
   --n       "$VALIDATE_N"

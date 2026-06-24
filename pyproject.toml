@@ -1,36 +1,3 @@
-# =============================================================================
-# pyproject.toml — Dual-section dependency configuration
-#
-# SECTION OWNERSHIP
-# -----------------
-# Read by UV (local dev, agents, LSP, future CI):
-#   [project]                            PEP 621 package metadata + runtime deps
-#   [dependency-groups]                  PEP 735 dev dependencies
-#   [build-system]                       hatchling (editable install of src/)
-#   [tool.hatch.build.targets.wheel]     hatchling package discovery
-#   [tool.uv]                            uv-specific settings
-#   [tool.pytest.ini_options]            pytest configuration
-#
-# Read by Poetry (Docker, GPU training — via `make build` / `make test`):
-#   [tool.poetry]                        Poetry package metadata
-#   [tool.poetry.dependencies]           runtime dependencies (Poetry syntax)
-#   [tool.poetry.group.dev.dependencies] dev dependencies (Poetry syntax)
-#
-# KEEPING BOTH SECTIONS IN SYNC
-# ------------------------------
-# [project].dependencies and [tool.poetry.dependencies] express the same
-# constraints in different syntax.  When a dependency changes, update BOTH
-# sections and regenerate both lockfiles:
-#
-#   uv.lock     — run `uv lock`       (used by uv, agents, CI)
-#   poetry.lock — run `make lock`     (used by Docker, GPU training)
-#
-# See docs/autonomous-integration-test-environment-implementation-plan.md
-# for the full rationale and lockfile strategy.
-# =============================================================================
-
-# --- PEP 621 metadata (read by uv) -------------------------------------------
-
 [project]
 name = "llm-hanabi"
 version = "0.1.0"
@@ -38,17 +5,11 @@ description = "Hanabi Coordination with LLMs."
 readme = "README.md"
 license = {file = "LICENSE"}
 authors = [{name = "Ravi Hammond", email = "ravihammond@gmail.com"}]
-# Matches [tool.poetry.dependencies] python = ">=3.10" exactly.
-# The actual Python version is pinned to 3.11 via .python-version (Phase 2),
-# which uv reads to select the venv interpreter.  The upper bound from the
-# implementation plan (<3.12) was removed because jaxlib 0.4.33 ships cp312
-# wheels and Poetry 2.x requires [project].requires-python to be a superset
-# of [tool.poetry.dependencies].python.
 requires-python = ">=3.10"
 dependencies = [
     "jax==0.4.33",
     "jaxlib==0.4.33",
-    "jaxmarl @ git+https://github.com/FLAIROx/JaxMARL.git@hanabi-seat-order",
+    "jaxmarl @ git+https://github.com/FLAIROx/JaxMARL.git@4ac5fbd76f74420341c49ead2fb3ed35e2fde0bc",
     "compact-json",
     "litellm",
     "flax==0.8.5",
@@ -72,12 +33,8 @@ dependencies = [
     "attrs>=23.2,<25",
     "boto3",
     "fastapi",
-    "uvicorn[standard]",           # Poetry: {extras = ["standard"], version = "*"}
+    "uvicorn[standard]",
 ]
-
-# --- PEP 735 dev dependencies (read by uv) -----------------------------------
-# uv sync includes all dependency groups by default; agents get dev tools
-# without any extra flags.
 
 [dependency-groups]
 dev = [
@@ -88,11 +45,6 @@ dev = [
     "isort>=6.0.1",
     "pre-commit>=4.2.0",
 ]
-
-# --- Build system ------------------------------------------------------------
-# hatchling editable-installs src/ packages for both uv (local) and
-# `poetry install` inside Docker.  hatchling is auto-fetched as a PEP 518
-# build dep; no Dockerfile change is required.
 
 [build-system]
 requires = ["hatchling"]
@@ -107,22 +59,10 @@ hanabi-live = "hanabi_live.cli:main"
 [tool.hatch.metadata]
 allow-direct-references = true
 
-# --- UV settings -------------------------------------------------------------
-
 [tool.uv]
-# Build and editable-install the local project packages (src/) into the venv.
-# Makes `import obl`, `import llm_hanabi`, `import rejax` available under
-# `uv run` without a PYTHONPATH workaround for src/ packages.
 package = true
 
-# --- Pytest configuration ----------------------------------------------------
-# Applied by both `uv run pytest` and bare `pytest` when run from the repo root.
-
 [tool.pytest.ini_options]
-# Restrict discovery to tests/ to prevent pytest from walking .local/,
-# src/, or other directories that contain conftest files.  The .local/
-# directory holds Docker-volume-mounted Linux binaries with their own
-# conftest files (flashbax, scipy, matplotlib) that must not be loaded.
 testpaths = ["tests"]
 norecursedirs = [".local", ".venv", "dist", "build", "*.egg-info"]
 markers = [
@@ -133,65 +73,4 @@ markers = [
 filterwarnings = [
     "ignore:JAXopt is no longer maintained.*:DeprecationWarning",
 ]
-# Quiet output by default; override per-invocation with -v.
 addopts = "-q"
-
-# =============================================================================
-# Poetry sections below — DO NOT MODIFY without also updating [project] above.
-# These are read exclusively by Poetry (Docker / GPU training workflow).
-# =============================================================================
-
-[tool.poetry]
-name = "llm-hanabi"
-version = "0.1.0"
-description = "Hanabi Coordination with LLMs."
-license = "LICENSE"
-authors = ["Ravi Hammond <ravihammond@gmail.com>"]
-readme = "README.md"
-keywords = ["hanabi", "jaxmarl", "llm"]
-
-packages = [
-  { include = "hanabi_live", from = "src" },
-  { include = "llm_hanabi", from = "src" },
-  { include = "rejax", from = "src" },
-  { include = "obl", from = "src" },
-  { include = "willflame_interface", from = "src" },
-]
-
-[tool.poetry.dependencies]
-python = ">=3.10"
-jax = "==0.4.33"
-jaxlib = "==0.4.33"
-jaxmarl = {git = "https://github.com/FLAIROx/JaxMARL.git", branch = "hanabi-seat-order"}
-compact-json = "*"
-litellm = "*"
-flax = "==0.8.5"
-safetensors = "*"
-chex = "*"
-brax = "==0.10.3"
-mujoco = "==3.1.3"
-matplotlib = "*"
-pillow = "*"
-scipy = "<=1.12"
-gymnax = "*"
-optax = "*"
-distrax = "*"
-flashbax = "==0.1.0"
-wandb = "*"
-hydra-core = ">=1.3.2"
-omegaconf = ">=2.3.0"
-pettingzoo = ">=1.24.3"
-tqdm = ">=4.66.0"
-rapidfuzz = "*"
-attrs = ">=23.2,<25"
-boto3 = "*"
-fastapi = "*"
-uvicorn = {extras = ["standard"], version = "*"}
-
-[tool.poetry.group.dev.dependencies]
-pytest = "^8.3.5"
-pygame = "^2.6.1"
-black = "^25.1.0"
-flake8 = "^7.2.0"
-isort = "^6.0.1"
-pre-commit = "^4.2.0"

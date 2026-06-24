@@ -4,7 +4,7 @@ export CUDA_VISIBLE_DEVICES=-1
 export NVIDIA_VISIBLE_DEVICES=none
 export JAX_PLATFORMS=cpu
 
-# python src/llm_hanabi/game_runner/run_game.py \
+# uv run python src/llm_hanabi/game_runner/run_game.py \
 #   --agent llm \
 #   --model deepseek/deepseek-r1 \
 #   --h_group 0 \
@@ -17,7 +17,7 @@ export JAX_PLATFORMS=cpu
 
 echo RUNNING!
 
-python src/llm_hanabi/game_runner/run_game.py \
+uv run python src/llm_hanabi/game_runner/run_game.py \
   --agent llm \
   --model deepseek/deepseek-r1-distill-qwen-7b \
   --h_group 0 \

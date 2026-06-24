@@ -28,7 +28,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-python "$SCRIPT_DIR/validate_dataset.py" \
+uv run python "$SCRIPT_DIR/validate_dataset.py" \
   --dataset    "$DATASET" \
   --n          "$N" \
   --batch-size "$BATCH" \

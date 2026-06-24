@@ -9,7 +9,7 @@
 #       [--seeds    "0 1 2 3 4"]  # seeds to run (default: 0..4)
 #       [--min-score 0]            # drop games below this score
 #
-# Requires: node/npm in PATH, python with safetensors installed.
+# Requires: node/npm in PATH, uv-managed Python deps installed.
 
 set -euo pipefail
 
@@ -57,7 +57,7 @@ echo "  Total replay files collected: $TOTAL"
 
 echo ""
 echo "=== Converting to safetensors ==="
-python "$SCRIPT_DIR/convert_bot_games.py" \
+uv run python "$SCRIPT_DIR/convert_bot_games.py" \
   --input-dir "$ALL_JSON" \
   --output    "$OUTPUT" \
   --min-score "$MIN_SCORE"
