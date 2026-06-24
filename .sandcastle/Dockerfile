@@ -14,10 +14,13 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
 ARG AGENT_UID=1000
 ARG AGENT_GID=1000
 
-RUN groupadd -g $AGENT_GID agent \
-  && useradd -u $AGENT_UID -g $AGENT_GID --create-home --shell /bin/bash agent \
-  && mkdir -p /home/agent/.codex \
-  && chown -R $AGENT_UID:$AGENT_GID /home/agent/.codex
+RUN set -eux; \
+  if ! getent group "${AGENT_GID}" > /dev/null; then \
+    groupadd --gid "${AGENT_GID}" agent; \
+  fi; \
+  useradd --uid "${AGENT_UID}" --gid "${AGENT_GID}" --create-home --shell /bin/bash agent; \
+  mkdir -p /home/agent/.codex; \
+  chown -R "${AGENT_UID}:${AGENT_GID}" /home/agent/.codex
 
 # Install Codex CLI (run as root before USER agent)
 RUN npm install -g @openai/codex \

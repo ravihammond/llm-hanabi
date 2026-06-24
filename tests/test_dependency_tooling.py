@@ -180,6 +180,10 @@ def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
     assert f"ARG POSTGRES_MAJOR={postgres_major.group('major')}" in dockerfile
     assert "ARG NODE_MAJOR=22" in dockerfile
     assert "/usr/lib/postgresql/${POSTGRES_MAJOR}/bin" in dockerfile
+    assert "mkdir -p /tmp/postgres-data /var/run/postgresql" in dockerfile
+    assert "chmod 1777 /tmp/postgres-data /var/run/postgresql" in dockerfile
+    assert "PGDATA=/tmp/postgres-data/data" in dockerfile
+    assert "mkdir -p /tmp/postgres-data/data" not in dockerfile
     assert "ENTRYPOINT []" in dockerfile
     assert "playwright install --with-deps chromium" in dockerfile
     assert "npm install -g playwright@" in dockerfile
@@ -209,6 +213,8 @@ def test_sandcastle_image_is_thin_layer_on_test_base() -> None:
     assert re.search(r"apt-get install -y(?: --no-install-recommends)? gh", dockerfile)
     assert "ARG AGENT_UID=1000" in dockerfile
     assert "ARG AGENT_GID=1000" in dockerfile
+    assert 'getent group "${AGENT_GID}"' in dockerfile
+    assert 'groupadd --gid "${AGENT_GID}" agent' in dockerfile
     assert "useradd" in dockerfile
     assert "CODEX_HOME=/home/agent/.codex" in dockerfile
     assert "mkdir -p /home/agent/.codex" in dockerfile

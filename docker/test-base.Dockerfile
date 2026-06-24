@@ -72,7 +72,7 @@ RUN mkdir -p /tmp/postgres-data /var/run/postgresql \
 
 ENV PATH="/usr/local/go/bin:/usr/lib/postgresql/${POSTGRES_MAJOR}/bin:${PATH}" \
     UV_LINK_MODE=copy \
-    PGDATA=/tmp/postgres-data \
+    PGDATA=/tmp/postgres-data/data \
     JAX_PLATFORMS=cpu \
     MUJOCO_GL=osmesa \
     PYGAME_HIDE_SUPPORT_PROMPT=1 \
