@@ -169,7 +169,7 @@ def test_make_build_defaults_to_gpu_and_exposes_runtime_gpu_assertion() -> None:
     assert re.search(r"(?m)^USE_CUDA \?= 1$", makefile)
     assert "--build-arg USE_CUDA=$(USE_CUDA)" in makefile
     assert re.search(
-        r"(?m)^verify-gpu-jax:\n\tuv run --extra gpu python scripts/assert_gpu_jax.py$",
+        r"(?m)^verify-gpu-jax:\n\t\$\(UV_RUN\) --extra gpu python scripts/assert_gpu_jax.py$",
         makefile,
     )
     assert 'devices = jax.devices("gpu")' in assertion_script
@@ -192,14 +192,12 @@ def test_make_and_shell_entrypoints_run_python_through_uv() -> None:
         REPO_ROOT / "scripts" / "test_ah2ac2.sh",
         *sorted((REPO_ROOT / "src" / "obl" / "obl_train" / "wilflame").glob("*.sh")),
     ]
-    bare_python = re.compile(
-        r"(?<!uv run )(?<!uv run --extra gpu )(?<!\$\(UV_RUN\) )\bpython(?:3)?\b"
-    )
+    python_call = re.compile(r"\bpython(?:3)?\b")
     offenders = []
 
     for path in checked_paths:
         for line_number, line in enumerate(path.read_text().splitlines(), start=1):
-            if bare_python.search(line):
+            if python_call.search(line) and "uv run" not in line and "$(UV_RUN)" not in line:
                 offenders.append(f"{path.relative_to(REPO_ROOT)}:{line_number}")
 
     assert offenders == []

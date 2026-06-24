@@ -314,7 +314,7 @@ workflow-test:
 		/bin/bash -c "$(UV_RUN) pytest ./tests/"
 
 verify-gpu-jax:
-	uv run --extra gpu python scripts/assert_gpu_jax.py
+	$(UV_RUN) --extra gpu python scripts/assert_gpu_jax.py
 
 fetch:
 	$(UV_RUN) python scripts/fetch_checkpoint.py $(src) $(out) $(if $(pipeline),--pipeline,) $(if $(dry),--dry-run,)
