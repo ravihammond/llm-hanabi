@@ -589,10 +589,10 @@ interface AgentSpec {
 }
 
 /** Planning is lightweight analysis — a smaller, cheaper model is enough. */
-export const PLANNER_AGENT: AgentSpec = {model: 'gpt-5.4', effort: 'medium'};
+export const PLANNER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'medium'};
 
 /** Implement/review/edit do the real engineering work. */
-export const WORKER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'medium'};
+export const WORKER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'xhigh'};
 
 /**
  * Builds a Codex agent from an {@link AgentSpec}.

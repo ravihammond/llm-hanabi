@@ -13,8 +13,8 @@
 - For narrow changes, start with one of:
   - the changed test file(s)
   - the nearest relevant test module or directory
-  - `uv run pytest tests/ -q -m "not jax"` for non-`env/` changes
   - `uv run pytest tests/obl/obl_train/conventions/h_group/ -q` for h_group-only work
+- Do not use repo-wide test targets as the first validation pass.
 - Run JAX verification only if you will run JAX-marked tests or touch code under `env/`:
   - `uv run python -c "import jax; print('JAX:', jax.__version__)"`
 - Escalate to broader coverage only when:
@@ -23,6 +23,8 @@
   - many modules changed
   - targeted tests suggest wider regression
   - the user explicitly asks for full regression
+- When broader non-JAX coverage is justified, use:
+  - `uv run pytest tests/ -q -m "not jax"`
 - Full-suite command:
   - `uv run pytest tests/ -q`
 - Docker-backed validation is optional:
@@ -85,4 +87,3 @@ Only run nested h_group tests when the task explicitly modifies or asks to valid
 implementation:
 
 - `uv run pytest tests/obl/obl_train/conventions/h_group/ -q`
-
