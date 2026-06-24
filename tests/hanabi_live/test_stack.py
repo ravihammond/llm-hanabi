@@ -124,6 +124,10 @@ def test_repo_compose_control_api_uses_container_owned_uv_state() -> None:
     assert control["depends_on"] == {
         "hanabi-live-server": {"condition": "service_healthy"}
     }
+    assert (
+        control["environment"]["HANABI_LIVE_ADMIN_TOKEN"]
+        == "${HANABI_LIVE_ADMIN_TOKEN:-local-dev-admin-token}"
+    )
     assert control["environment"]["UV_LINK_MODE"] == "copy"
     assert (
         control["environment"]["UV_PROJECT_ENVIRONMENT"]

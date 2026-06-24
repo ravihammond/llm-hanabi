@@ -108,6 +108,62 @@ def _write_vanilla_browser_smoke_script(tmp_path: Path) -> Path:
               }
             }
 
+            async function performRankClueFromActivePlayer(pages) {
+              const playerStates = await Promise.all(pages.map((page) => page.evaluate(() => ({
+                ourPlayerIndex: globalThis.state.metadata.ourPlayerIndex,
+                currentPlayerIndex: globalThis.state.ongoingGame.turn.currentPlayerIndex,
+                playerNames: globalThis.state.metadata.playerNames,
+              }))));
+              const actorIndex = playerStates.findIndex(
+                (state) => state.ourPlayerIndex === state.currentPlayerIndex,
+              );
+              if (actorIndex === -1) {
+                throw new Error(`could not identify active player page: ${JSON.stringify(playerStates)}`);
+              }
+              const actor = pages[actorIndex];
+              const action = await actor.evaluate(() => {
+                const currentPlayerIndex = globalThis.state.ongoingGame.turn.currentPlayerIndex;
+                if (currentPlayerIndex === null) {
+                  throw new Error("game has no current player");
+                }
+                const targetPlayerIndex = globalThis.state.metadata.playerNames.findIndex(
+                  (_name, index) => index !== currentPlayerIndex,
+                );
+                const targetHand = globalThis.state.ongoingGame.hands[targetPlayerIndex];
+                const targetCard = targetHand
+                  .map((order) => globalThis.state.ongoingGame.deck[order])
+                  .find((card) => Number.isInteger(card?.rank));
+                if (targetCard === undefined) {
+                  throw new Error(`target hand has no visible ranked card: ${JSON.stringify(targetHand)}`);
+                }
+                const segmentBefore = globalThis.state.ongoingGame.turn.segment;
+                globalThis.globals2.conn.send("action", {
+                  tableID: globalThis.globals2.tableID,
+                  type: 3,
+                  target: targetPlayerIndex,
+                  value: targetCard.rank,
+                });
+                return {
+                  actorName: globalThis.state.metadata.ourUsername,
+                  targetName: globalThis.state.metadata.playerNames[targetPlayerIndex],
+                  rank: targetCard.rank,
+                  segmentBefore,
+                };
+              });
+              await Promise.all(pages.map((page) => page.waitForFunction(
+                ({ segmentBefore }) => globalThis.state.ongoingGame.turn.segment !== segmentBefore,
+                { segmentBefore: action.segmentBefore },
+                { timeout: 15000 },
+              )));
+              const observed = await pages[0].evaluate(() => ({
+                clueCount: globalThis.state.ongoingGame.clues.length,
+                lastLogEntry: globalThis.state.ongoingGame.log.at(-1),
+              }));
+              if (observed.clueCount < 1) {
+                throw new Error(`rank clue was not observed after ${JSON.stringify(action)}: ${JSON.stringify(observed)}`);
+              }
+            }
+
             try {
               const ownerContext = await browser.newContext();
               const joinerContext = await browser.newContext();
@@ -163,6 +219,7 @@ def _write_vanilla_browser_smoke_script(tmp_path: Path) -> Path:
               await owner.locator("#nav-buttons-pregame-start").click();
               await expectGameObservable(owner, [ownerName, joinerName], true);
               await expectGameObservable(joiner, [ownerName, joinerName], true);
+              await performRankClueFromActivePlayer([owner, joiner]);
 
               await login(spectator, spectatorName);
               await spectator.evaluate((tableID) => {

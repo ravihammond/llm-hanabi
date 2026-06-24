@@ -49,6 +49,7 @@ services:
     env_file:
       - ./configs/hanabi_live/hanabi-live.local.env
     environment:
+      HANABI_LIVE_ADMIN_TOKEN: ${HANABI_LIVE_ADMIN_TOKEN:-local-dev-admin-token}
       UV_LINK_MODE: copy
       UV_PROJECT_ENVIRONMENT: /opt/hanabi-live-control-venv
     volumes:
