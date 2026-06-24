@@ -3,7 +3,7 @@
 FROM ghcr.io/astral-sh/uv:python3.11-bookworm AS base
 ARG UID
 ARG MYUSER
-ARG USE_CUDA=false
+ARG USE_CUDA=1
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git tmux \
@@ -27,10 +27,19 @@ USER root
 WORKDIR /home/${MYUSER}
 
 COPY --chown=root pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project
+RUN if [ "$USE_CUDA" = "0" ] || [ "$USE_CUDA" = "false" ]; then \
+      uv sync --frozen --no-install-project; \
+    else \
+      uv sync --frozen --extra gpu --no-install-project; \
+    fi
 
 COPY --chown=root . .
-RUN uv sync --frozen \
+RUN if [ "$USE_CUDA" = "0" ] || [ "$USE_CUDA" = "false" ]; then \
+      uv sync --frozen; \
+    else \
+      uv sync --frozen --extra gpu \
+      && "${UV_PROJECT_ENVIRONMENT}/bin/python" -c "import jax, jax_cuda12_plugin"; \
+    fi \
   && rm -rf /root/.cache/uv
 
 # jax/tf memory-management tweaks

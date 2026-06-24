@@ -9,7 +9,7 @@
 # We must filter out *all* real targets; otherwise the target name gets misread as a GPU id
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
-	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test clean fetch \
+	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
 ,$(MAKECMDGOALS))
@@ -46,7 +46,7 @@ ID := $(shell id -u)
 # Avoid echoing secrets into `make` output. Prefer putting WANDB_* in `.env`
 # and letting `--env-file .env` populate them.
 WANDB_FLAGS =
-USE_CUDA = $(if $(GPUS),true,false)
+USE_CUDA ?= 1
 WORKDIR = /home/$(USER)/src/obl/obl_train/
 PROXY_EVAL_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval
 
@@ -62,7 +62,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
 
 lock:
 	uv lock
@@ -312,6 +312,9 @@ workflow-test:
 		--shm-size 20G \
 		$(IMAGE) \
 		/bin/bash -c "$(UV_RUN) pytest ./tests/"
+
+verify-gpu-jax:
+	uv run --extra gpu python scripts/assert_gpu_jax.py
 
 fetch:
 	$(UV_RUN) python scripts/fetch_checkpoint.py $(src) $(out) $(if $(pipeline),--pipeline,) $(if $(dry),--dry-run,)

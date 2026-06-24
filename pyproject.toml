@@ -36,6 +36,9 @@ dependencies = [
     "uvicorn[standard]",
 ]
 
+[project.optional-dependencies]
+gpu = ["jax[cuda12]==0.4.33"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3.5",

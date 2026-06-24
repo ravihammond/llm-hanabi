@@ -70,6 +70,24 @@ def test_project_metadata_uses_one_uv_dependency_model() -> None:
     ]
 
 
+def test_project_metadata_exposes_gpu_extra_without_cuda_in_default_deps() -> None:
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    dependencies = pyproject["project"]["dependencies"]
+    optional_dependencies = pyproject["project"]["optional-dependencies"]
+    default_cuda_dependencies = [
+        dependency
+        for dependency in dependencies
+        if "cuda" in dependency.lower()
+        or "pjrt" in dependency.lower()
+        or dependency.lower().startswith("nvidia-")
+    ]
+
+    assert "jax==0.4.33" in dependencies
+    assert "jaxlib==0.4.33" in dependencies
+    assert optional_dependencies["gpu"] == ["jax[cuda12]==0.4.33"]
+    assert default_cuda_dependencies == []
+
+
 def test_jaxmarl_lock_uses_explicit_commit_not_mutable_branch() -> None:
     lock_text = (REPO_ROOT / "uv.lock").read_text()
 
@@ -82,6 +100,40 @@ def test_jaxmarl_lock_uses_explicit_commit_not_mutable_branch() -> None:
     )
 
 
+def test_uv_lock_captures_cuda_jax_extra_without_changing_default_jax() -> None:
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
+    packages_by_name = {package["name"]: package for package in lock["package"]}
+    root_package = packages_by_name["llm-hanabi"]
+    gpu_dependencies = root_package["optional-dependencies"]["gpu"]
+    package_names = packages_by_name.keys()
+
+    assert any(
+        dependency.get("name") == "jax"
+        and (
+            dependency.get("extra") == ["cuda12"]
+            or dependency.get("extras") == ["cuda12"]
+        )
+        for dependency in gpu_dependencies
+    )
+    assert "jax-cuda12-plugin" in package_names
+    assert "jax-cuda12-pjrt" in package_names
+    assert "nvidia-cuda-runtime-cu12" in package_names
+    assert {
+        "name": "jax",
+        "specifier": "==0.4.33",
+    } in root_package["metadata"]["requires-dist"]
+    assert {
+        "name": "jaxlib",
+        "specifier": "==0.4.33",
+    } in root_package["metadata"]["requires-dist"]
+    assert {
+        "name": "jax",
+        "extras": ["cuda12"],
+        "marker": "extra == 'gpu'",
+        "specifier": "==0.4.33",
+    } in root_package["metadata"]["requires-dist"]
+
+
 def test_training_dockerfile_installs_with_uv() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text()
 
@@ -92,12 +144,36 @@ def test_training_dockerfile_installs_with_uv() -> None:
     assert LEGACY_TOOL not in dockerfile.lower()
 
 
+def test_training_dockerfile_selects_gpu_extra_with_use_cuda_build_arg() -> None:
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text()
+
+    assert "ARG USE_CUDA=1" in dockerfile
+    assert "uv sync --frozen --extra gpu --no-install-project" in dockerfile
+    assert "uv sync --frozen --extra gpu" in dockerfile
+    assert 'if [ "$USE_CUDA" = "0" ]' in dockerfile
+    assert "import jax, jax_cuda12_plugin" in dockerfile
+
+
 def test_make_lock_target_uses_uv_lock() -> None:
     makefile = (REPO_ROOT / "Makefile").read_text()
 
     assert re.search(r"(?m)^lock:\n\tuv lock$", makefile)
     assert "export-lock" not in makefile
     assert LEGACY_TOOL not in makefile.lower()
+
+
+def test_make_build_defaults_to_gpu_and_exposes_runtime_gpu_assertion() -> None:
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    assertion_script = (REPO_ROOT / "scripts" / "assert_gpu_jax.py").read_text()
+
+    assert re.search(r"(?m)^USE_CUDA \?= 1$", makefile)
+    assert "--build-arg USE_CUDA=$(USE_CUDA)" in makefile
+    assert re.search(
+        r"(?m)^verify-gpu-jax:\n\tuv run --extra gpu python scripts/assert_gpu_jax.py$",
+        makefile,
+    )
+    assert 'devices = jax.devices("gpu")' in assertion_script
+    assert "assert devices" in assertion_script
 
 
 def test_mutagen_sync_tracks_uv_lock_bidirectionally() -> None:
@@ -116,7 +192,9 @@ def test_make_and_shell_entrypoints_run_python_through_uv() -> None:
         REPO_ROOT / "scripts" / "test_ah2ac2.sh",
         *sorted((REPO_ROOT / "src" / "obl" / "obl_train" / "wilflame").glob("*.sh")),
     ]
-    bare_python = re.compile(r"(?<!uv run )(?<!\$\(UV_RUN\) )\bpython(?:3)?\b")
+    bare_python = re.compile(
+        r"(?<!uv run )(?<!uv run --extra gpu )(?<!\$\(UV_RUN\) )\bpython(?:3)?\b"
+    )
     offenders = []
 
     for path in checked_paths:
