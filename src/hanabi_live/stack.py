@@ -26,6 +26,7 @@ class DockerComposeStack:
     """Start the local Hanabi.live fork through Docker Compose."""
 
     compose_file: Path
+    env_file: Path = Path("configs/hanabi_live/hanabi-live.local.env")
     control_port: int = 8765
     control_host: str = "127.0.0.1"
     command_runner: CommandRunner = subprocess.run
@@ -45,6 +46,8 @@ class DockerComposeStack:
             raise DockerStackError(
                 f"Docker Compose file not found: {self.compose_file}"
             )
+        if not self.env_file.exists():
+            raise DockerStackError(f"Docker Compose env file not found: {self.env_file}")
         if not self._control_port_is_available():
             if self.is_control_api_running():
                 return
@@ -52,7 +55,16 @@ class DockerComposeStack:
                 f"Port {self.control_host}:{self.control_port} is unavailable."
             )
 
-        command = ["docker", "compose", "-f", str(self.compose_file), "up", "-d"]
+        command = [
+            "docker",
+            "compose",
+            "--env-file",
+            str(self.env_file),
+            "-f",
+            str(self.compose_file),
+            "up",
+            "-d",
+        ]
         completed = self.command_runner(command)
         if completed.returncode != 0:
             stderr = _completed_text(completed.stderr)

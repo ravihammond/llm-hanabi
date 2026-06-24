@@ -28,6 +28,36 @@ def test_repo_compose_file_does_not_require_host_env_for_vanilla_stack() -> None
     assert "${HANABI_LIVE_ADMIN_TOKEN:?" not in text
 
 
+def test_makefile_exposes_native_hanabi_live_runner_targets() -> None:
+    makefile = Path("Makefile").read_text(encoding="utf-8")
+
+    assert ".PHONY:" in makefile
+    assert "hanabi-live-native-up" in makefile
+    assert "hanabi-live-native-api" in makefile
+    assert "hanabi-live-native-down" in makefile
+    assert (
+        "scripts/hanabi_live_native.sh up configs/hanabi_live/hanabi-live.local.env"
+        in makefile
+    )
+    assert (
+        "scripts/hanabi_live_native.sh api configs/hanabi_live/hanabi-live.local.env"
+        in makefile
+    )
+    assert "scripts/hanabi_live_native.sh down" in makefile
+
+
+def test_native_runner_delegates_build_and_migration_to_hanabi_live_fork() -> None:
+    runner = Path("scripts/hanabi_live_native.sh").read_text(encoding="utf-8")
+
+    assert "third_party/hanabi-live/packages/client/build_client.sh" in runner
+    assert "third_party/hanabi-live/server/build_server.sh" in runner
+    assert "third_party/hanabi-live/install/install_database_schema.sh" in runner
+    assert "initdb" in runner
+    assert "pg_ctl" in runner
+    assert "createdb" in runner
+    assert "HANABI_LIVE_SKIP_CLIENT_BUILD" in runner
+
+
 def test_repo_compose_file_marks_hanabi_live_server_healthy() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
     compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
@@ -42,7 +72,9 @@ def test_repo_compose_file_marks_hanabi_live_server_healthy() -> None:
 
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
     compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
     compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
     calls: list[list[str]] = []
 
     def runner(command: list[str]) -> subprocess.CompletedProcess:
@@ -51,6 +83,7 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
 
     stack = DockerComposeStack(
         compose_file=compose_file,
+        env_file=env_file,
         control_port=8765,
         command_runner=runner,
         health_checker=lambda url: False,
@@ -60,15 +93,29 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
     with pytest.raises(DockerHealthError, match="Health check failed"):
         stack.start()
 
-    assert calls == [["docker", "compose", "-f", str(compose_file), "up", "-d"]]
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
+        ]
+    ]
 
 
 def test_stack_reports_unavailable_control_port(tmp_path: Path) -> None:
     compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
     compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
 
     stack = DockerComposeStack(
         compose_file=compose_file,
+        env_file=env_file,
         control_port=8765,
         command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
         health_checker=lambda url: False,
@@ -81,11 +128,14 @@ def test_stack_reports_unavailable_control_port(tmp_path: Path) -> None:
 
 def test_stack_uses_already_running_control_api_when_healthy(tmp_path: Path) -> None:
     compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
     compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
     calls: list[list[str]] = []
 
     stack = DockerComposeStack(
         compose_file=compose_file,
+        env_file=env_file,
         control_port=8765,
         command_runner=lambda command: calls.append(command)
         or subprocess.CompletedProcess(command, 0, "", ""),
