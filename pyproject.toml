@@ -9,7 +9,7 @@ requires-python = ">=3.10"
 dependencies = [
     "jax==0.4.33",
     "jaxlib==0.4.33",
-    "jaxmarl @ git+https://github.com/FLAIROx/JaxMARL.git@4ac5fbd76f74420341c49ead2fb3ed35e2fde0bc",
+    "jaxmarl @ git+https://github.com/ravihammond/JaxMARL.git@hanabi-seat-order-v1",
     "compact-json",
     "litellm",
     "flax==0.8.5",

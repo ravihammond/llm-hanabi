@@ -65,17 +65,18 @@ def test_project_metadata_uses_one_uv_dependency_model() -> None:
     assert "dependency-groups" in pyproject
     assert LEGACY_TOOL not in pyproject.get("tool", {})
     assert jaxmarl_dependencies == [
-        "jaxmarl @ git+https://github.com/FLAIROx/JaxMARL.git@"
-        "4ac5fbd76f74420341c49ead2fb3ed35e2fde0bc"
+        "jaxmarl @ git+https://github.com/ravihammond/JaxMARL.git@"
+        "hanabi-seat-order-v1"
     ]
 
 
 def test_jaxmarl_lock_uses_explicit_commit_not_mutable_branch() -> None:
     lock_text = (REPO_ROOT / "uv.lock").read_text()
 
-    assert "hanabi-seat-order" not in lock_text
+    assert "rev=hanabi-seat-order#" not in lock_text
+    assert "FLAIROx/JaxMARL" not in lock_text
     assert re.search(
-        r"JaxMARL\.git\?rev=4ac5fbd76f74420341c49ead2fb3ed35e2fde0bc"
+        r"ravihammond/JaxMARL\.git\?rev=hanabi-seat-order-v1"
         r"#4ac5fbd76f74420341c49ead2fb3ed35e2fde0bc",
         lock_text,
     )
