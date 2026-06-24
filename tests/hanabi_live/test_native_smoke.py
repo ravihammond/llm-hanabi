@@ -22,17 +22,55 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
     script.write_text(
         textwrap.dedent(
             """
-            import { chromium } from "playwright";
+            import { createRequire } from "node:module";
 
-            const baseURL = "http://127.0.0.1:1212";
+            const require = createRequire(import.meta.url);
+            const { chromium } = require("playwright");
+
+            const baseURL = "http://localhost:1212";
             const runID = Date.now();
+            const suffix = String(runID).slice(-8);
             const browser = await chromium.launch({ headless: true });
 
+            function recordPageDiagnostics(page, label) {
+              page.on("console", (message) => {
+                console.log(`[${label}:console:${message.type()}] ${message.text()}`);
+              });
+              page.on("pageerror", (error) => {
+                console.log(`[${label}:pageerror] ${error.message}`);
+              });
+              page.on("requestfailed", (request) => {
+                console.log(
+                  `[${label}:requestfailed] ${request.method()} ${request.url()} `
+                  + `${request.failure()?.errorText ?? "unknown error"}`,
+                );
+              });
+            }
+
+            async function describeLoginState(page, username) {
+              const state = await page.evaluate(() => ({
+                url: window.location.href,
+                title: document.title,
+                readyState: document.readyState,
+                loadingVisible: $("#loading").is(":visible"),
+                signInVisible: $("#sign-in").is(":visible"),
+                tutorialVisible: $("#tutorial").is(":visible"),
+                lobbyVisible: $("#lobby").is(":visible"),
+                loginAlert: $("#login-alert").text().trim(),
+                bodyText: document.body.innerText.slice(0, 1200),
+              }));
+              return `login did not finish for ${username}: ${JSON.stringify(state, null, 2)}`;
+            }
+
             async function login(page, username) {
-              await page.goto(baseURL, { waitUntil: "networkidle" });
-              await page.locator("#login-username").fill(username);
-              await page.locator("#login-password").fill(`pw-${runID}`);
-              await page.locator("#login-button").click();
+              await page.goto(`${baseURL}/?login=${username}`, { waitUntil: "domcontentloaded" });
+              await page.waitForFunction(
+                () => $("#lobby").is(":visible") || $("#tutorial").is(":visible"),
+                null,
+                { timeout: 30000 },
+              ).catch(async (error) => {
+                throw new Error(`${error.message}\n${await describeLoginState(page, username)}`);
+              });
               const tutorialNo = page.locator("#tutorial-no");
               if (await tutorialNo.isVisible({ timeout: 5000 }).catch(() => false)) {
                 await tutorialNo.click();
@@ -40,11 +78,32 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
               await page.locator("#lobby").waitFor({ state: "visible" });
             }
 
-            async function expectGameVisible(page) {
+            async function expectGameObservable(page, expectedPlayers, expectedPlaying) {
               await page.locator("#game").waitFor({ state: "visible", timeout: 15000 });
-              const bodyText = await page.locator("body").innerText();
-              if (!/clue|discard|play/i.test(bodyText)) {
-                throw new Error(`started game UI did not render expected controls: ${bodyText}`);
+              await page.waitForFunction(
+                () => (
+                  globalThis.globals2?.currentScreen === 3
+                  && globalThis.globals2?.ui !== null
+                  && globalThis.globals?.store !== null
+                  && globalThis.state?.metadata?.playerNames?.length > 0
+                  && document.querySelectorAll("#game canvas").length > 0
+                ),
+                null,
+                { timeout: 15000 },
+              );
+              const state = await page.evaluate(() => ({
+                tableID: globalThis.globals2.tableID,
+                playerNames: globalThis.state.metadata.playerNames,
+                playing: globalThis.state.playing,
+                canvasCount: document.querySelectorAll("#game canvas").length,
+              }));
+              for (const playerName of expectedPlayers) {
+                if (!state.playerNames.includes(playerName)) {
+                  throw new Error(`started game did not include ${playerName}: ${JSON.stringify(state)}`);
+                }
+              }
+              if (state.playing !== expectedPlaying) {
+                throw new Error(`started game playing flag mismatch: ${JSON.stringify(state)}`);
               }
             }
 
@@ -55,8 +114,14 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
               const owner = await ownerContext.newPage();
               const joiner = await joinerContext.newPage();
               const spectator = await spectatorContext.newPage();
+              const ownerName = `own${suffix}`;
+              const joinerName = `join${suffix}`;
+              const spectatorName = `spec${suffix}`;
+              recordPageDiagnostics(owner, "owner");
+              recordPageDiagnostics(joiner, "joiner");
+              recordPageDiagnostics(spectator, "spectator");
 
-              await login(owner, `native-owner-${runID}`);
+              await login(owner, ownerName);
               await owner.evaluate((name) => {
                 globalThis.globals2.conn.send("tableCreate", {
                   name,
@@ -84,7 +149,7 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
                 throw new Error(`created table did not expose a valid table ID: ${tableID}`);
               }
 
-              await login(joiner, `native-joiner-${runID}`);
+              await login(joiner, joinerName);
               await joiner.evaluate((tableID) => {
                 globalThis.globals2.conn.send("tableJoin", { tableID, password: null });
               }, tableID);
@@ -95,17 +160,17 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
                 timeout: 15000,
               });
               await owner.locator("#nav-buttons-pregame-start").click();
-              await expectGameVisible(owner);
-              await expectGameVisible(joiner);
+              await expectGameObservable(owner, [ownerName, joinerName], true);
+              await expectGameObservable(joiner, [ownerName, joinerName], true);
 
-              await login(spectator, `native-spectator-${runID}`);
+              await login(spectator, spectatorName);
               await spectator.evaluate((tableID) => {
                 globalThis.globals2.conn.send("tableSpectate", {
                   tableID,
                   shadowingPlayerIndex: -1,
                 });
               }, tableID);
-              await expectGameVisible(spectator);
+              await expectGameObservable(spectator, [ownerName, joinerName], false);
             } finally {
               await browser.close();
             }

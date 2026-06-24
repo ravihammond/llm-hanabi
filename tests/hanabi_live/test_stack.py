@@ -49,6 +49,20 @@ def test_makefile_exposes_native_hanabi_live_runner_targets() -> None:
 def test_native_runner_delegates_build_and_migration_to_hanabi_live_fork() -> None:
     runner = Path("scripts/hanabi_live_native.sh").read_text(encoding="utf-8")
 
+    assert "set -Eeuo pipefail" in runner
+    assert 'SOCKET_DIR="${HANABI_LIVE_NATIVE_SOCKET_DIR:-/tmp/' in runner
+    assert 'CACHE_DIR="${HANABI_LIVE_NATIVE_CACHE_DIR:-$ROOT_DIR/.local/hanabi-live-native-cache}"' in runner
+    assert 'export GOMODCACHE="$CACHE_DIR/go-mod"' in runner
+    assert 'export GOCACHE="$CACHE_DIR/go-build"' in runner
+    assert 'export PORT="$HANABI_LIVE_PORT"' in runner
+    assert 'export LOCALHOST_PORT="$HANABI_LIVE_LOCALHOST_PORT"' in runner
+    assert "prepare_client_metadata" in runner
+    assert "prepare_dev_client_bundle" in runner
+    assert "main.min.js" in runner
+    assert "cleanup_failed_startup" in runner
+    assert "trap cleanup_failed_startup EXIT INT TERM" in runner
+    assert "npm install --ignore-scripts" in runner
+    assert "return 1" in runner
     assert "third_party/hanabi-live/packages/client/build_client.sh" in runner
     assert "third_party/hanabi-live/server/build_server.sh" in runner
     assert "third_party/hanabi-live/install/install_database_schema.sh" in runner

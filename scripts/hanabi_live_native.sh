@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 
-set -euo pipefail
+set -Eeuo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &> /dev/null && pwd)"
 FORK_DIR="$ROOT_DIR/third_party/hanabi-live"
 STATE_DIR="${HANABI_LIVE_NATIVE_STATE_DIR:-$ROOT_DIR/.local/hanabi-live-native}"
+CACHE_DIR="${HANABI_LIVE_NATIVE_CACHE_DIR:-$ROOT_DIR/.local/hanabi-live-native-cache}"
 RUN_DIR="$STATE_DIR/run"
 PGDATA="$STATE_DIR/postgres"
-SOCKET_DIR="$STATE_DIR/socket"
+SOCKET_DIR="${HANABI_LIVE_NATIVE_SOCKET_DIR:-/tmp/hanabi-live-native-socket-${UID:-$(id -u)}}"
 LOG_DIR="$STATE_DIR/logs"
 SERVER_PID_FILE="$RUN_DIR/server.pid"
 POSTGRES_PID_FILE="$RUN_DIR/postgres.pid"
 ENV_FILE="${2:-$ROOT_DIR/configs/hanabi_live/hanabi-live.local.env}"
 
 mode="${1:-}"
+STARTUP_COMPLETE=0
 
 usage() {
   echo "usage: $0 {up|api|down} [env-file]" >&2
@@ -37,9 +39,10 @@ load_env() {
   set +a
 
   export DOMAIN="${DOMAIN:-localhost}"
-  export PORT="${PORT:-80}"
   export HANABI_LIVE_PORT="${HANABI_LIVE_PORT:-1212}"
   export HANABI_LIVE_LOCALHOST_PORT="${HANABI_LIVE_LOCALHOST_PORT:-${LOCALHOST_PORT:-8081}}"
+  export PORT="$HANABI_LIVE_PORT"
+  export LOCALHOST_PORT="$HANABI_LIVE_LOCALHOST_PORT"
   export DB_HOST="127.0.0.1"
   export DB_PORT="${HANABI_LIVE_NATIVE_DB_PORT:-${DB_PORT:-5432}}"
   export DB_USER="${DB_USER:-hanabiuser}"
@@ -109,6 +112,7 @@ down() {
     pg_ctl -D "$PGDATA" -m fast stop >/dev/null 2>&1 || true
   fi
   rm -rf "$STATE_DIR"
+  rm -rf "$SOCKET_DIR"
   rm -f "$FORK_DIR/.env"
 }
 
@@ -147,11 +151,36 @@ start_postgres() {
 build_fork() {
   require_command go
   require_command npm
+  mkdir -p "$CACHE_DIR/go-mod" "$CACHE_DIR/go-build"
+  export GOMODCACHE="$CACHE_DIR/go-mod"
+  export GOCACHE="$CACHE_DIR/go-build"
   if [[ "${HANABI_LIVE_SKIP_CLIENT_BUILD:-0}" != "1" ]]; then
-    (cd "$FORK_DIR" && npm install)
+    (cd "$FORK_DIR" && npm install --ignore-scripts)
     "$ROOT_DIR/third_party/hanabi-live/packages/client/build_client.sh"
+    prepare_dev_client_bundle
+  else
+    prepare_client_metadata
   fi
   "$ROOT_DIR/third_party/hanabi-live/server/build_server.sh"
+}
+
+prepare_client_metadata() {
+  local bundles_dir="$FORK_DIR/public/js/bundles"
+  local version
+  version="$(git -C "$FORK_DIR" rev-list --count HEAD)"
+  mkdir -p "$bundles_dir"
+  echo "$version" > "$bundles_dir/version.txt"
+  git -C "$FORK_DIR" rev-parse HEAD > "$bundles_dir/git_revision.txt"
+  date > "$bundles_dir/date_compiled.txt"
+}
+
+prepare_dev_client_bundle() {
+  local bundles_dir="$FORK_DIR/public/js/bundles"
+  local version
+  version="$(<"$bundles_dir/version.txt")"
+  if [[ -f "$bundles_dir/main.$version.min.js" ]]; then
+    cp "$bundles_dir/main.$version.min.js" "$bundles_dir/main.min.js"
+  fi
 }
 
 install_schema() {
@@ -181,18 +210,28 @@ health_gate() {
     if ! pid_is_alive "$SERVER_PID_FILE"; then
       echo "error: Hanabi.live server exited before health gate passed" >&2
       tail -n 80 "$LOG_DIR/server.log" >&2 || true
-      exit 1
+      return 1
     fi
     sleep 0.5
   done
   echo "error: Hanabi.live native stack failed health gate: $url" >&2
   tail -n 80 "$LOG_DIR/server.log" >&2 || true
-  exit 1
+  return 1
+}
+
+cleanup_failed_startup() {
+  local status=$?
+  if [[ "$status" -ne 0 && "$STARTUP_COMPLETE" -eq 0 ]]; then
+    echo "error: native startup failed; tearing down" >&2
+    down
+  fi
+  exit "$status"
 }
 
 up() {
   load_env
-  trap 'echo "error: native startup failed; tearing down" >&2; down' ERR INT TERM
+  STARTUP_COMPLETE=0
+  trap cleanup_failed_startup EXIT INT TERM
   down
   mkdir -p "$RUN_DIR" "$LOG_DIR"
   write_fork_env
@@ -201,7 +240,8 @@ up() {
   build_fork
   start_server
   health_gate
-  trap - ERR INT TERM
+  STARTUP_COMPLETE=1
+  trap - EXIT INT TERM
 }
 
 case "$mode" in

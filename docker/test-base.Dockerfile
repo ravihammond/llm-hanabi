@@ -5,7 +5,7 @@ FROM ghcr.io/astral-sh/uv:python3.11-bookworm AS uv-python
 FROM node:${NODE_MAJOR}-bookworm AS node
 FROM postgres:${POSTGRES_MAJOR}-bookworm
 
-ARG GO_VERSION=1.13.15
+ARG GO_VERSION=1.17.13
 ARG NODE_MAJOR=22
 ARG POSTGRES_MAJOR=12
 ARG PLAYWRIGHT_VERSION=1.49.1
