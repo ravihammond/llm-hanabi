@@ -27,7 +27,7 @@ class DockerComposeStack:
 
     compose_file: Path
     env_file: Path = Path("configs/hanabi_live/hanabi-live.local.env")
-    control_port: int = 8765
+    control_port: int = 8081
     control_host: str = "127.0.0.1"
     command_runner: CommandRunner = subprocess.run
     health_checker: HealthChecker | None = None

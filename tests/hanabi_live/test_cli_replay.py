@@ -62,25 +62,25 @@ def test_replay_open_imports_saved_replay_and_prints_local_url(
         raise AssertionError("replay open must not recompute layout from Game Seed")
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
             assert compose_file == Path("docker-compose.hanabi-live.yml")
-            assert control_port == 8765
+            assert control_port == 8081
 
         def start(self) -> None:
             started.append(self)
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
-            assert base_url == "http://127.0.0.1:8765"
+            assert base_url == "http://127.0.0.1:8081"
             assert admin_token
 
         def open_replay(self, replay: dict) -> object:
             imported_replays.append(replay)
             return cli.OpenedReplay(
                 game_id="single_game_407",
-                replay_url="http://127.0.0.1:8765/replay/single_game_407",
+                replay_url="http://127.0.0.1:8081/replay/single_game_407",
                 layout_source="saved_replay",
                 seat_order=[1, 0],
             )
@@ -96,9 +96,9 @@ def test_replay_open_imports_saved_replay_and_prints_local_url(
     assert exit_code == 0
     assert len(started) == 1
     assert imported_replays == [_saved_replay()]
-    assert opened_urls == ["http://127.0.0.1:8765/replay/single_game_407"]
+    assert opened_urls == ["http://127.0.0.1:8081/replay/single_game_407"]
     assert (
-        "replay url: http://127.0.0.1:8765/replay/single_game_407"
+        "replay url: http://127.0.0.1:8081/replay/single_game_407"
         in capsys.readouterr().out
     )
 
@@ -196,7 +196,7 @@ def test_replay_open_reports_import_failure_without_mutating_replay_file(
     opened_urls: list[str] = []
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, **_kwargs):
             pass
@@ -231,7 +231,7 @@ def test_replay_open_requires_token_for_already_running_stack(
     created_clients: list[object] = []
 
     class AlreadyRunningStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, **_kwargs):
             pass

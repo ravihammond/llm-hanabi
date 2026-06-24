@@ -55,7 +55,7 @@ def _created_game() -> CreatedSingleGame:
         game_seed=407,
         layout_source="payload",
         seat_order=[1, 0],
-        join_links={"roster_player_0": "http://127.0.0.1:8765/join/local-human"},
+        join_links={"roster_player_0": "http://127.0.0.1:8081/join/local-human"},
     )
 
 

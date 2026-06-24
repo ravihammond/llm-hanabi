@@ -34,7 +34,7 @@ Fork changes needed: (a) localhost-only research control API that creates a tabl
 
 ## Delete / keep / rebuild
 
-- **Delete:** `proxy_eval/web_game.py` + `static/game.html`; `src/hanabi_live/control_api.py` (the FastAPI emulation); the synthetic `_drive_acceptance_smoke_game` path; the replay-inspection HTML; `src/hanabi_live/ngrok.py` + its test + `docs/hanabi-live-ngrok-smoke.md`.
+- **Delete:** `proxy_eval/web_game.py` + `static/game.html`; the FastAPI emulation server from `src/hanabi_live/control_api.py` while keeping a thin client wrapper; the synthetic `_drive_acceptance_smoke_game` path; the replay-inspection HTML; `src/hanabi_live/ngrok.py` + its test + `docs/hanabi-live-ngrok-smoke.md`.
 - **Keep / reuse:** inference primitives in `proxy_eval/manual_game.py` (`RLConvPolicy`, `build_policy_from_cfg`, `get_action_encoding`, `init_hidden`) and `sample_crossplay.py`; plus `config.py`, `layout.py` / `adapters/jaxmarl_layout.py`, `bot_protocol.py`, `doctor.py`, `replay.py`.
 - **Rebuild:** `cli.py` and `stack.py` around the real fork + new Compose.
 

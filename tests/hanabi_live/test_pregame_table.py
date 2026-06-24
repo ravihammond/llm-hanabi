@@ -80,7 +80,7 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
         mode="pregame_table",
         seed=700,
         current_game_index=0,
-        join_links={"roster_player_0": "http://127.0.0.1:8765/join/local-human"},
+        join_links={"roster_player_0": "http://127.0.0.1:8081/join/local-human"},
         ready_status={"roster_player_0": False, "roster_player_1": True},
         uses_public_lobby=False,
     )

@@ -79,8 +79,8 @@ docker compose --env-file configs/hanabi_live/hanabi-live.local.env -f docker-co
 ```
 
 The compose stack builds the server/UI and Postgres images from the vendored
-submodule, starts Postgres with the Hanabi.live schema, starts the research
-control API with a container-owned uv environment, and serves the browser UI at:
+submodule, starts Postgres with the Hanabi.live schema, exposes the fork-owned
+localhost research control API, and serves the browser UI at:
 
 ```text
 http://127.0.0.1:1212
@@ -249,7 +249,7 @@ layout from the seed.
 - Docker: run `make hanabi-live-compose-up` only as a stack check. For normal
   research runs, let `hanabi-live play` start the stack. If startup fails,
   confirm Docker is running and the compose file exists.
-- ports: the default control port is `8765`. If it is occupied by an unrelated
+- ports: the default control port is `8081`. If it is occupied by an unrelated
   process, stop that process or pass `--control-port <port>`.
 - missing Seat Order support: run `uv run hanabi-live doctor`. If doctor fails
   the seeded-layout check, align the active JAXMARL source with the repo

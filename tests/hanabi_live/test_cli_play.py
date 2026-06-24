@@ -170,18 +170,18 @@ roster:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
             assert compose_file == compose_path
-            assert control_port == 8765
+            assert control_port == 8081
 
         def start(self) -> None:
             started.append(self)
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
-            assert base_url == "http://127.0.0.1:8765"
+            assert base_url == "http://127.0.0.1:8081"
             assert admin_token
 
         def create_single_game(self, payload: dict) -> object:
@@ -193,7 +193,7 @@ roster:
                 layout_source="payload",
                 seat_order=[1, 0],
                 join_links={
-                    "roster_player_0": "http://127.0.0.1:8765/join/roster_player_0"
+                    "roster_player_0": "http://127.0.0.1:8081/join/roster_player_0"
                 },
             )
 
@@ -222,7 +222,7 @@ roster:
     assert created_payloads[0]["seeded_initial_layout"]["seat_order"] == [1, 0]
     output = capsys.readouterr().out
     assert "created single_game: single_game_300" in output
-    assert "join roster_player_0: http://127.0.0.1:8765/join/roster_player_0" in output
+    assert "join roster_player_0: http://127.0.0.1:8081/join/roster_player_0" in output
     assert f"replay written: {tmp_path / 'replay.json'}" in output
 
 
@@ -258,18 +258,18 @@ roster:
     created_payloads: list[dict] = []
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
             assert compose_file == compose_path
-            assert control_port == 8765
+            assert control_port == 8081
 
         def start(self) -> None:
             lifecycle.append("stack_started")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
-            assert base_url == "http://127.0.0.1:8765"
+            assert base_url == "http://127.0.0.1:8081"
             assert admin_token
 
         def create_single_game(self, payload: dict) -> object:
@@ -281,8 +281,8 @@ roster:
                 layout_source="payload",
                 seat_order=[2, 1, 0],
                 join_links={
-                    "roster_player_0": "http://127.0.0.1:8765/join/local-human",
-                    "roster_player_1": "http://127.0.0.1:8765/join/remote-human",
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human",
+                    "roster_player_1": "http://127.0.0.1:8081/join/remote-human",
                 },
             )
 
@@ -290,7 +290,7 @@ roster:
         local_base_url = "http://127.0.0.1:9123"
 
         def __init__(self, *, control_base_url: str):
-            assert control_base_url == "http://127.0.0.1:8765"
+            assert control_base_url == "http://127.0.0.1:8081"
 
         def start(self) -> None:
             lifecycle.append("proxy_started")
@@ -345,7 +345,7 @@ roster:
         "proxy_shutdown",
     ]
     output = capsys.readouterr().out
-    assert "join roster_player_0: http://127.0.0.1:8765/join/local-human" in output
+    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
     assert (
         "remote join roster_player_1 ready: "
         "https://research.ngrok-free.app/join/remote-human"
@@ -379,7 +379,7 @@ roster:
     lifecycle: list[str] = []
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
             return None
@@ -399,7 +399,7 @@ roster:
                 layout_source="payload",
                 seat_order=[1, 0],
                 join_links={
-                    "roster_player_0": "http://127.0.0.1:8765/join/remote-human"
+                    "roster_player_0": "http://127.0.0.1:8081/join/remote-human"
                 },
             )
 
@@ -407,7 +407,7 @@ roster:
         local_base_url = "http://127.0.0.1:9123"
 
         def __init__(self, *, control_base_url: str):
-            assert control_base_url == "http://127.0.0.1:8765"
+            assert control_base_url == "http://127.0.0.1:8081"
 
         def start(self) -> None:
             lifecycle.append("proxy_started")
@@ -480,7 +480,7 @@ roster:
         )
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
             return None
@@ -551,18 +551,18 @@ roster:
         )
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
             assert compose_file == Path("docker-compose.hanabi-live.yml")
-            assert control_port == 8765
+            assert control_port == 8081
 
         def start(self) -> None:
             return None
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
-            assert base_url == "http://127.0.0.1:8765"
+            assert base_url == "http://127.0.0.1:8081"
             assert admin_token
 
         def create_single_game(self, payload: dict) -> object:
@@ -573,7 +573,7 @@ roster:
                 layout_source="payload",
                 seat_order=[1, 0],
                 join_links={
-                    "roster_player_0": "http://127.0.0.1:8765/join/local-human"
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
                 },
             )
 
@@ -594,7 +594,7 @@ roster:
 
     assert exit_code == 0
     output = capsys.readouterr().out
-    assert "join roster_player_0: http://127.0.0.1:8765/join/local-human" in output
+    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
     assert "replay written:" in output
 
     replay_paths = list(replay_dir.glob("*.json"))
@@ -651,17 +651,17 @@ roster:
     published_layouts: list[tuple[str, dict]] = []
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
-            assert control_port == 8765
+            assert control_port == 8081
 
         def start(self) -> None:
             return None
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
-            assert base_url == "http://127.0.0.1:8765"
+            assert base_url == "http://127.0.0.1:8081"
             assert admin_token
 
         def create_pregame_table(self, payload: dict) -> object:
@@ -672,7 +672,7 @@ roster:
                 seed=800,
                 current_game_index=0,
                 join_links={
-                    "roster_player_0": "http://127.0.0.1:8765/join/local-human"
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
                 },
                 ready_status={"roster_player_0": False, "roster_player_1": True},
                 uses_public_lobby=False,
@@ -738,7 +738,7 @@ roster:
     output = capsys.readouterr().out
     assert "created pregame_table: pregame_table_800" in output
     assert "current game index: 0" in output
-    assert "join roster_player_0: http://127.0.0.1:8765/join/local-human" in output
+    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
     assert f"manifest written: {tmp_path / 'pregame_table_800_manifest.json'}" in output
 
 
@@ -771,17 +771,17 @@ roster:
     published_layouts: list[dict] = []
 
     class FakeStack:
-        control_base_url = "http://127.0.0.1:8765"
+        control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
-            assert control_port == 8765
+            assert control_port == 8081
 
         def start(self) -> None:
             lifecycle.append("stack_started")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
-            assert base_url == "http://127.0.0.1:8765"
+            assert base_url == "http://127.0.0.1:8081"
             assert admin_token
 
         def create_pregame_table(self, payload: dict) -> object:
@@ -791,7 +791,7 @@ roster:
                 seed=900,
                 current_game_index=0,
                 join_links={
-                    "roster_player_0": "http://127.0.0.1:8765/join/remote-human"
+                    "roster_player_0": "http://127.0.0.1:8081/join/remote-human"
                 },
                 ready_status={"roster_player_0": False, "roster_player_1": True},
                 uses_public_lobby=False,
@@ -806,7 +806,7 @@ roster:
         local_base_url = "http://127.0.0.1:9123"
 
         def __init__(self, *, control_base_url: str):
-            assert control_base_url == "http://127.0.0.1:8765"
+            assert control_base_url == "http://127.0.0.1:8081"
 
         def start(self) -> None:
             lifecycle.append("proxy_started")

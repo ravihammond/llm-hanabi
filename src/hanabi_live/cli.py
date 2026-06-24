@@ -203,7 +203,7 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--replay-dir", default="artifacts/hanabi-live/replays")
     play.add_argument("--pregame-games", type=int, default=2)
     play.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
-    play.add_argument("--control-port", type=int, default=8765)
+    play.add_argument("--control-port", type=int, default=8081)
     play.add_argument("--no-start-stack", action="store_true")
 
     replay = subparsers.add_parser("replay")
@@ -211,7 +211,7 @@ def _build_parser() -> argparse.ArgumentParser:
     replay_open = replay_subparsers.add_parser("open")
     replay_open.add_argument("path")
     replay_open.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
-    replay_open.add_argument("--control-port", type=int, default=8765)
+    replay_open.add_argument("--control-port", type=int, default=8081)
     replay_open.add_argument("--no-browser", action="store_true")
 
     subparsers.add_parser("doctor")
@@ -269,14 +269,17 @@ def _prepare_control_api_stack(
 
     admin_token = secrets.token_urlsafe(32)
     prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
-    prior_port = os.environ.get("HANABI_LIVE_CONTROL_PORT")
+    prior_localhost_port = os.environ.get("HANABI_LIVE_LOCALHOST_PORT")
+    prior_fork_localhost_port = os.environ.get("LOCALHOST_PORT")
     os.environ["HANABI_LIVE_ADMIN_TOKEN"] = admin_token
-    os.environ["HANABI_LIVE_CONTROL_PORT"] = str(args.control_port)
+    os.environ["HANABI_LIVE_LOCALHOST_PORT"] = str(args.control_port)
+    os.environ["LOCALHOST_PORT"] = str(args.control_port)
     try:
         stack.start()
     finally:
         _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
-        _restore_env_var("HANABI_LIVE_CONTROL_PORT", prior_port)
+        _restore_env_var("HANABI_LIVE_LOCALHOST_PORT", prior_localhost_port)
+        _restore_env_var("LOCALHOST_PORT", prior_fork_localhost_port)
     return stack, admin_token
 
 

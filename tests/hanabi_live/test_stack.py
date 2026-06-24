@@ -18,7 +18,8 @@ def test_repo_compose_file_builds_vendored_hanabi_live_stack() -> None:
     assert "dockerfile: ../../docker/hanabi-live-server.Dockerfile" in text
     assert "HANABI_LIVE_COMMIT:" in text
     assert '"127.0.0.1:${HANABI_LIVE_PORT:-1212}:80"' in text
-    assert '"127.0.0.1:${HANABI_LIVE_CONTROL_PORT:-8765}:8765"' in text
+    assert '"127.0.0.1:${HANABI_LIVE_LOCALHOST_PORT:-8081}:8081"' in text
+    assert "research-control:" not in text
 
 
 def test_compose_server_image_matches_native_runtime_assumptions() -> None:
@@ -53,6 +54,11 @@ def test_makefile_exposes_native_hanabi_live_runner_targets() -> None:
     assert "hanabi-live-native-up" in makefile
     assert "hanabi-live-native-api" in makefile
     assert "hanabi-live-native-down" in makefile
+    assert "hanabi-live-go-test" in makefile
+    assert (
+        "cd third_party/hanabi-live/server/src && ../../../../scripts/hanabi_live_go.sh test . -run TestResearchControlAPI -count=1"
+        in makefile
+    )
     assert (
         "scripts/hanabi_live_native.sh up configs/hanabi_live/hanabi-live.local.env"
         in makefile
@@ -100,7 +106,26 @@ def test_native_runner_delegates_build_and_migration_to_hanabi_live_fork() -> No
     assert "initdb" in runner
     assert "pg_ctl" in runner
     assert "createdb" in runner
+    assert "start_docker_postgres" in runner
+    assert "build_server_with_docker" in runner
+    assert "python3 -" in runner
+    assert "os.setsid()" in runner
+    assert 'GO_IMAGE="${HANABI_LIVE_GO_IMAGE:-golang:1.17-buster}"' in runner
+    assert 'POSTGRES_IMAGE="${HANABI_LIVE_POSTGRES_IMAGE:-postgres:12}"' in runner
+    assert 'docker exec -i "$DB_CONTAINER_NAME"' in runner
+    assert 'go build -o "$FORK_DIR/hanabi-live" .' in runner
     assert "HANABI_LIVE_SKIP_CLIENT_BUILD" in runner
+
+
+def test_hanabi_live_go_wrapper_runs_go_inside_docker() -> None:
+    wrapper = Path("scripts/hanabi_live_go.sh").read_text(encoding="utf-8")
+
+    assert "set -Eeuo pipefail" in wrapper
+    assert 'GO_IMAGE="${HANABI_LIVE_GO_IMAGE:-golang:1.17-buster}"' in wrapper
+    assert 'CACHE_DIR="${HANABI_LIVE_GO_CACHE_DIR:-$ROOT_DIR/.local/hanabi-live-go-cache}"' in wrapper
+    assert "docker run" in wrapper
+    assert "--workdir \"$CONTAINER_WORKDIR\"" in wrapper
+    assert 'go "$@"' in wrapper
 
 
 def test_repo_compose_file_marks_hanabi_live_server_healthy() -> None:
@@ -115,33 +140,16 @@ def test_repo_compose_file_marks_hanabi_live_server_healthy() -> None:
     ]
 
 
-def test_repo_compose_control_api_uses_container_owned_uv_state() -> None:
+def test_repo_compose_control_api_lives_in_hanabi_live_server() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
     compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
 
-    control = compose["services"]["research-control"]
-
-    assert control["depends_on"] == {
-        "hanabi-live-server": {"condition": "service_healthy"}
-    }
-    assert (
-        control["environment"]["HANABI_LIVE_ADMIN_TOKEN"]
-        == "${HANABI_LIVE_ADMIN_TOKEN:-local-dev-admin-token}"
+    assert "research-control" not in compose["services"]
+    server = compose["services"]["hanabi-live-server"]
+    assert "./configs/hanabi_live/hanabi-live.local.env:/root/hanabi-live/.env:ro" in (
+        server["volumes"]
     )
-    assert control["environment"]["UV_LINK_MODE"] == "copy"
-    assert (
-        control["environment"]["UV_PROJECT_ENVIRONMENT"]
-        == "/opt/hanabi-live-control-venv"
-    )
-    assert control["command"][:3] == ["uv", "run", "--frozen"]
-    assert ".:/workspace" in control["volumes"]
-    assert (
-        "hanabi_live_control_venv:/opt/hanabi-live-control-venv"
-        in control["volumes"]
-    )
-    assert "hanabi_live_uv_cache:/root/.cache/uv" in control["volumes"]
-    assert "hanabi_live_control_venv" in compose["volumes"]
-    assert "hanabi_live_uv_cache" in compose["volumes"]
+    assert compose["volumes"] == {"hanabi_live_pgdata": None}
 
 
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
@@ -158,7 +166,7 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
-        control_port=8765,
+        control_port=8081,
         command_runner=runner,
         health_checker=lambda url: False,
         port_checker=lambda host, port: True,
@@ -190,13 +198,13 @@ def test_stack_reports_unavailable_control_port(tmp_path: Path) -> None:
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
-        control_port=8765,
+        control_port=8081,
         command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
         health_checker=lambda url: False,
         port_checker=lambda host, port: False,
     )
 
-    with pytest.raises(DockerStackError, match="127.0.0.1:8765 is unavailable"):
+    with pytest.raises(DockerStackError, match="127.0.0.1:8081 is unavailable"):
         stack.start()
 
 
@@ -210,10 +218,10 @@ def test_stack_uses_already_running_control_api_when_healthy(tmp_path: Path) -> 
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
-        control_port=8765,
+        control_port=8081,
         command_runner=lambda command: calls.append(command)
         or subprocess.CompletedProcess(command, 0, "", ""),
-        health_checker=lambda url: url == "http://127.0.0.1:8765/health",
+        health_checker=lambda url: url == "http://127.0.0.1:8081/health",
         port_checker=lambda host, port: False,
     )
 
