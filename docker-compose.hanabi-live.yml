@@ -34,7 +34,7 @@ services:
     volumes:
       - ./configs/hanabi_live/hanabi-live.local.env:/root/hanabi-live/.env:ro
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/public/js/bundles/main.min.js"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -44,14 +44,21 @@ services:
     image: ghcr.io/astral-sh/uv:python3.11-bookworm
     working_dir: /workspace
     depends_on:
-      - hanabi-live-server
+      hanabi-live-server:
+        condition: service_healthy
     env_file:
       - ./configs/hanabi_live/hanabi-live.local.env
+    environment:
+      UV_LINK_MODE: copy
+      UV_PROJECT_ENVIRONMENT: /opt/hanabi-live-control-venv
     volumes:
       - .:/workspace
+      - hanabi_live_control_venv:/opt/hanabi-live-control-venv
+      - hanabi_live_uv_cache:/root/.cache/uv
     command:
       - uv
       - run
+      - --frozen
       - python
       - -m
       - hanabi_live.control_api
@@ -64,3 +71,5 @@ services:
 
 volumes:
   hanabi_live_pgdata:
+  hanabi_live_control_venv:
+  hanabi_live_uv_cache:

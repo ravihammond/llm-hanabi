@@ -11,13 +11,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.hanabi_live_native
-def test_native_runner_starts_observable_vanilla_hanabi_live_game(
-    tmp_path: Path,
-) -> None:
-    if os.environ.get("RUN_HANABI_LIVE_NATIVE_SMOKE") != "1":
-        pytest.skip("set RUN_HANABI_LIVE_NATIVE_SMOKE=1 to run native browser smoke")
-
+def _write_vanilla_browser_smoke_script(tmp_path: Path) -> Path:
     script = tmp_path / "hanabi-live-smoke.mjs"
     script.write_text(
         textwrap.dedent(
@@ -27,10 +21,17 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
             const require = createRequire(import.meta.url);
             const { chromium } = require("playwright");
 
-            const baseURL = "http://localhost:1212";
+            const baseURL = process.env.HANABI_LIVE_SMOKE_BASE_URL ?? "http://localhost:1212";
             const runID = Date.now();
             const suffix = String(runID).slice(-8);
-            const browser = await chromium.launch({ headless: true });
+            const launchOptions = { headless: true };
+            if (process.env.HANABI_LIVE_SMOKE_BROWSER_CHANNEL) {
+              launchOptions.channel = process.env.HANABI_LIVE_SMOKE_BROWSER_CHANNEL;
+            }
+            if (process.env.HANABI_LIVE_SMOKE_EXECUTABLE_PATH) {
+              launchOptions.executablePath = process.env.HANABI_LIVE_SMOKE_EXECUTABLE_PATH;
+            }
+            const browser = await chromium.launch(launchOptions);
 
             function recordPageDiagnostics(page, label) {
               page.on("console", (message) => {
@@ -69,7 +70,7 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
                 null,
                 { timeout: 30000 },
               ).catch(async (error) => {
-                throw new Error(`${error.message}\n${await describeLoginState(page, username)}`);
+                throw new Error(`${error.message}\\n${await describeLoginState(page, username)}`);
               });
               const tutorialNo = page.locator("#tutorial-no");
               if (await tutorialNo.isVisible({ timeout: 5000 }).catch(() => false)) {
@@ -142,7 +143,7 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
                   password: "",
                   maxPlayers: 2,
                 });
-              }, `native-smoke-${runID}`);
+              }, `vanilla-smoke-${runID}`);
               await owner.locator("#lobby-pregame").waitFor({ state: "visible" });
               const tableID = await owner.evaluate(() => globalThis.globals2.tableID);
               if (!Number.isInteger(tableID) || tableID <= 0) {
@@ -179,6 +180,36 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
         + "\n",
         encoding="utf-8",
     )
+    return script
+
+
+def _run_vanilla_browser_smoke(script: Path) -> None:
+    npm_root = subprocess.check_output(
+        ["npm", "root", "-g"],
+        cwd=REPO_ROOT,
+        text=True,
+    ).strip()
+    node_paths = [str(REPO_ROOT / "node_modules"), npm_root]
+    if os.environ.get("NODE_PATH"):
+        node_paths.append(os.environ["NODE_PATH"])
+    env = os.environ | {"NODE_PATH": os.pathsep.join(node_paths)}
+    subprocess.run(
+        ["node", str(script)],
+        cwd=REPO_ROOT,
+        check=True,
+        env=env,
+        text=True,
+    )
+
+
+@pytest.mark.hanabi_live_native
+def test_native_runner_starts_observable_vanilla_hanabi_live_game(
+    tmp_path: Path,
+) -> None:
+    if os.environ.get("RUN_HANABI_LIVE_NATIVE_SMOKE") != "1":
+        pytest.skip("set RUN_HANABI_LIVE_NATIVE_SMOKE=1 to run native browser smoke")
+
+    script = _write_vanilla_browser_smoke_script(tmp_path)
 
     try:
         subprocess.run(
@@ -187,22 +218,35 @@ def test_native_runner_starts_observable_vanilla_hanabi_live_game(
             check=True,
             text=True,
         )
-        npm_root = subprocess.check_output(
-            ["npm", "root", "-g"],
-            cwd=REPO_ROOT,
-            text=True,
-        ).strip()
-        env = os.environ | {"NODE_PATH": npm_root}
-        subprocess.run(
-            ["node", str(script)],
-            cwd=REPO_ROOT,
-            check=True,
-            env=env,
-            text=True,
-        )
+        _run_vanilla_browser_smoke(script)
     finally:
         subprocess.run(
             ["make", "hanabi-live-native-down"],
+            cwd=REPO_ROOT,
+            check=False,
+            text=True,
+        )
+
+
+def test_compose_stack_starts_observable_vanilla_hanabi_live_game(
+    tmp_path: Path,
+) -> None:
+    if os.environ.get("RUN_HANABI_LIVE_COMPOSE_SMOKE") != "1":
+        pytest.skip("set RUN_HANABI_LIVE_COMPOSE_SMOKE=1 to run Compose browser smoke")
+
+    script = _write_vanilla_browser_smoke_script(tmp_path)
+
+    try:
+        subprocess.run(
+            ["make", "hanabi-live-compose-up"],
+            cwd=REPO_ROOT,
+            check=True,
+            text=True,
+        )
+        _run_vanilla_browser_smoke(script)
+    finally:
+        subprocess.run(
+            ["make", "hanabi-live-compose-down"],
             cwd=REPO_ROOT,
             check=False,
             text=True,

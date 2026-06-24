@@ -1,4 +1,6 @@
-FROM node:16-buster AS client
+ARG NODE_MAJOR=22
+
+FROM node:${NODE_MAJOR}-bookworm AS client
 
 ARG HANABI_LIVE_COMMIT
 
@@ -13,7 +15,11 @@ RUN rm -f .git \
     && git add . \
     && git commit --quiet -m "Local container build for ${HANABI_LIVE_COMMIT}"
 
-RUN cp .env.example .env && npm install && packages/client/build_client.sh
+RUN cp .env.example .env \
+    && npm install --ignore-scripts \
+    && packages/client/build_client.sh \
+    && version="$(cat public/js/bundles/version.txt)" \
+    && cp "public/js/bundles/main.${version}.min.js" public/js/bundles/main.min.js
 
 FROM golang:1.17-buster AS server
 
@@ -32,14 +38,16 @@ RUN rm -f .git \
 
 RUN cp .env.example .env && server/build_server.sh
 
-FROM alpine
+FROM debian:bookworm-slim
 
 ARG HANABI_LIVE_COMMIT
 LABEL org.opencontainers.image.revision="${HANABI_LIVE_COMMIT}"
 
 ENTRYPOINT ["/bin/sh"]
 
-RUN apk update && apk add --no-cache libc6-compat git
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git wget \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /root/hanabi-live
 WORKDIR /root/hanabi-live

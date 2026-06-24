@@ -77,10 +77,12 @@ def test_vanilla_stack_manual_check_is_recorded() -> None:
     required_phrases = [
         "Vanilla Hanabi.live Stack",
         "git submodule update --init third_party/hanabi-live",
-        "docker compose -f docker-compose.hanabi-live.yml up -d --build",
+        "make hanabi-live-compose-up",
+        "docker compose --env-file configs/hanabi_live/hanabi-live.local.env -f docker-compose.hanabi-live.yml up -d --build",
         "http://127.0.0.1:1212",
         "Recorded manual playable check",
-        "docker compose -f docker-compose.hanabi-live.yml down --remove-orphans -v",
+        "make hanabi-live-compose-down",
+        "docker compose --env-file configs/hanabi_live/hanabi-live.local.env -f docker-compose.hanabi-live.yml down --remove-orphans -v",
     ]
     for phrase in required_phrases:
         assert phrase in text

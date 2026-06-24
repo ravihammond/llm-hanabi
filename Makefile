@@ -10,6 +10,7 @@
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
 	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch hanabi-live-native-up hanabi-live-native-api hanabi-live-native-down \
+	hanabi-live-compose-up hanabi-live-compose-down \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
 ,$(MAKECMDGOALS))
@@ -42,6 +43,7 @@ endif
 
 # ---------- Docker flags & common vars ----------
 ID := $(shell id -u)
+DOCKER ?= docker
 
 # Avoid echoing secrets into `make` output. Prefer putting WANDB_* in `.env`
 # and letting `--env-file .env` populate them.
@@ -62,9 +64,10 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch hanabi-live-native-up hanabi-live-native-api hanabi-live-native-down pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch hanabi-live-native-up hanabi-live-native-api hanabi-live-native-down hanabi-live-compose-up hanabi-live-compose-down pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
 
 HANABI_LIVE_ENV = configs/hanabi_live/hanabi-live.local.env
+HANABI_LIVE_COMPOSE = $(DOCKER) compose --env-file $(HANABI_LIVE_ENV) -f docker-compose.hanabi-live.yml
 
 hanabi-live-native-up:
 	scripts/hanabi_live_native.sh up configs/hanabi_live/hanabi-live.local.env
@@ -74,6 +77,12 @@ hanabi-live-native-api:
 
 hanabi-live-native-down:
 	scripts/hanabi_live_native.sh down
+
+hanabi-live-compose-up:
+	$(HANABI_LIVE_COMPOSE) up -d --build
+
+hanabi-live-compose-down:
+	$(HANABI_LIVE_COMPOSE) down --remove-orphans -v
 
 lock:
 	uv lock

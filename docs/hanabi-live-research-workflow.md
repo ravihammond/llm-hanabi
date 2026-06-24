@@ -66,12 +66,21 @@ git submodule update --init third_party/hanabi-live
 Start the local vanilla stack:
 
 ```bash
-docker compose -f docker-compose.hanabi-live.yml up -d --build
+make hanabi-live-compose-up
+```
+
+That target runs Compose with
+`--env-file configs/hanabi_live/hanabi-live.local.env`, so port interpolation,
+container environment, and the mounted Hanabi.live `.env` all use the shared
+local stack env file. The equivalent raw command is:
+
+```bash
+docker compose --env-file configs/hanabi_live/hanabi-live.local.env -f docker-compose.hanabi-live.yml up -d --build
 ```
 
 The compose stack builds the server/UI and Postgres images from the vendored
-submodule, starts Postgres with the Hanabi.live schema, and serves the browser UI
-at:
+submodule, starts Postgres with the Hanabi.live schema, starts the research
+control API with a container-owned uv environment, and serves the browser UI at:
 
 ```text
 http://127.0.0.1:1212
@@ -95,7 +104,13 @@ Recorded manual playable check:
 Clean teardown:
 
 ```bash
-docker compose -f docker-compose.hanabi-live.yml down --remove-orphans -v
+make hanabi-live-compose-down
+```
+
+The equivalent raw command is:
+
+```bash
+docker compose --env-file configs/hanabi_live/hanabi-live.local.env -f docker-compose.hanabi-live.yml down --remove-orphans -v
 ```
 
 ## Example Configs
@@ -231,9 +246,9 @@ layout from the seed.
 
 ## Troubleshooting
 
-- Docker: run `docker compose -f docker-compose.hanabi-live.yml up -d` only as a
-  stack check. For normal research runs, let `hanabi-live play` start the stack.
-  If startup fails, confirm Docker is running and the compose file exists.
+- Docker: run `make hanabi-live-compose-up` only as a stack check. For normal
+  research runs, let `hanabi-live play` start the stack. If startup fails,
+  confirm Docker is running and the compose file exists.
 - ports: the default control port is `8765`. If it is occupied by an unrelated
   process, stop that process or pass `--control-port <port>`.
 - missing Seat Order support: run `uv run hanabi-live doctor`. If doctor fails

@@ -21,6 +21,24 @@ def test_repo_compose_file_builds_vendored_hanabi_live_stack() -> None:
     assert '"127.0.0.1:${HANABI_LIVE_CONTROL_PORT:-8765}:8765"' in text
 
 
+def test_compose_server_image_matches_native_runtime_assumptions() -> None:
+    dockerfile = Path("docker/hanabi-live-server.Dockerfile").read_text(
+        encoding="utf-8"
+    )
+
+    assert "ARG NODE_MAJOR=22" in dockerfile
+    assert "FROM node:${NODE_MAJOR}-bookworm AS client" in dockerfile
+    assert "npm install --ignore-scripts" in dockerfile
+    assert "packages/client/build_client.sh" in dockerfile
+    assert 'cat public/js/bundles/version.txt' in dockerfile
+    assert 'public/js/bundles/main.${version}.min.js' in dockerfile
+    assert "public/js/bundles/main.min.js" in dockerfile
+    assert "FROM debian:bookworm-slim" in dockerfile
+    assert "ca-certificates git wget" in dockerfile
+    assert "FROM alpine" not in dockerfile
+    assert "libc6-compat" not in dockerfile
+
+
 def test_repo_compose_file_does_not_require_host_env_for_vanilla_stack() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
     text = compose_file.read_text(encoding="utf-8")
@@ -44,6 +62,19 @@ def test_makefile_exposes_native_hanabi_live_runner_targets() -> None:
         in makefile
     )
     assert "scripts/hanabi_live_native.sh down" in makefile
+
+
+def test_makefile_exposes_compose_hanabi_live_runner_targets() -> None:
+    makefile = Path("Makefile").read_text(encoding="utf-8")
+
+    assert "hanabi-live-compose-up" in makefile
+    assert "hanabi-live-compose-down" in makefile
+    assert (
+        "$(DOCKER) compose --env-file $(HANABI_LIVE_ENV) -f docker-compose.hanabi-live.yml"
+        in makefile
+    )
+    assert "$(HANABI_LIVE_COMPOSE) up -d --build" in makefile
+    assert "$(HANABI_LIVE_COMPOSE) down --remove-orphans -v" in makefile
 
 
 def test_native_runner_delegates_build_and_migration_to_hanabi_live_fork() -> None:
@@ -80,8 +111,33 @@ def test_repo_compose_file_marks_hanabi_live_server_healthy() -> None:
 
     assert server["healthcheck"]["test"] == [
         "CMD-SHELL",
-        "wget -q --spider http://127.0.0.1:80/",
+        "wget -q --spider http://127.0.0.1:80/public/js/bundles/main.min.js",
     ]
+
+
+def test_repo_compose_control_api_uses_container_owned_uv_state() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    control = compose["services"]["research-control"]
+
+    assert control["depends_on"] == {
+        "hanabi-live-server": {"condition": "service_healthy"}
+    }
+    assert control["environment"]["UV_LINK_MODE"] == "copy"
+    assert (
+        control["environment"]["UV_PROJECT_ENVIRONMENT"]
+        == "/opt/hanabi-live-control-venv"
+    )
+    assert control["command"][:3] == ["uv", "run", "--frozen"]
+    assert ".:/workspace" in control["volumes"]
+    assert (
+        "hanabi_live_control_venv:/opt/hanabi-live-control-venv"
+        in control["volumes"]
+    )
+    assert "hanabi_live_uv_cache:/root/.cache/uv" in control["volumes"]
+    assert "hanabi_live_control_venv" in compose["volumes"]
+    assert "hanabi_live_uv_cache" in compose["volumes"]
 
 
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
