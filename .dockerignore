@@ -5,9 +5,14 @@
 
 .DS_Store
 
+.cache/
+.codex-runs/
+.local/
 .venv
+**/.venv
 venv
 */activate
+node_modules/
 
 dist/
 build/
@@ -15,7 +20,9 @@ build/
 
 wandb/
 tmp/
-outputs/
+**/outputs/
 results
-models/
+**/models/
 data_output/
+.sandcastle/logs/
+.sandcastle/worktrees/

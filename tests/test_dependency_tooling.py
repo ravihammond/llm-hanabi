@@ -154,6 +154,81 @@ def test_training_dockerfile_selects_gpu_extra_with_use_cuda_build_arg() -> None
     assert "import jax, jax_cuda12_plugin" in dockerfile
 
 
+def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
+    dockerfile_path = REPO_ROOT / "docker" / "test-base.Dockerfile"
+    hanabi_go_mod = (
+        REPO_ROOT / "third_party" / "hanabi-live" / "server" / "src" / "go.mod"
+    ).read_text()
+    hanabi_postgres_dockerfile = (
+        REPO_ROOT / "third_party" / "hanabi-live" / "Dockerfile.postgres"
+    ).read_text()
+    go_version = re.search(r"(?m)^go (?P<version>\d+\.\d+)$", hanabi_go_mod)
+    postgres_major = re.search(r"FROM postgres:(?P<major>\d+)", hanabi_postgres_dockerfile)
+
+    assert go_version is not None
+    assert postgres_major is not None
+    assert dockerfile_path.exists()
+
+    dockerfile = dockerfile_path.read_text()
+
+    assert "FROM ghcr.io/astral-sh/uv:python3.11-bookworm" in dockerfile
+    assert f"FROM postgres:${{POSTGRES_MAJOR}}-bookworm" in dockerfile
+    assert re.search(
+        rf"(?m)^ARG GO_VERSION={re.escape(go_version.group('version'))}\.\d+$",
+        dockerfile,
+    )
+    assert f"ARG POSTGRES_MAJOR={postgres_major.group('major')}" in dockerfile
+    assert "ARG NODE_MAJOR=22" in dockerfile
+    assert "/usr/lib/postgresql/${POSTGRES_MAJOR}/bin" in dockerfile
+    assert "ENTRYPOINT []" in dockerfile
+    assert "playwright install --with-deps chromium" in dockerfile
+    assert "npm install -g playwright@" in dockerfile
+    assert "libosmesa6" in dockerfile
+    assert "libglx-mesa0" in dockerfile
+    assert "JAX_PLATFORMS=cpu" in dockerfile
+    assert "MUJOCO_GL=osmesa" in dockerfile
+    assert "PYGAME_HIDE_SUPPORT_PROMPT=1" in dockerfile
+    assert "WANDB_MODE=disabled" in dockerfile
+
+
+def test_sandcastle_image_is_thin_layer_on_test_base() -> None:
+    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
+    duplicated_toolchain_fragments = [
+        "ghcr.io/astral-sh/uv",
+        "node:",
+        "libosmesa6",
+        "libglx-mesa0",
+        "postgresql-",
+        "golang",
+        "playwright install",
+        "uv python install",
+    ]
+
+    assert re.search(r"(?m)^FROM test-base(?::latest)?$", dockerfile)
+    assert "npm install -g @openai/codex" in dockerfile
+    assert re.search(r"apt-get install -y(?: --no-install-recommends)? gh", dockerfile)
+    assert "ARG AGENT_UID=1000" in dockerfile
+    assert "ARG AGENT_GID=1000" in dockerfile
+    assert "useradd" in dockerfile
+    assert "CODEX_HOME=/home/agent/.codex" in dockerfile
+    assert "mkdir -p /home/agent/.codex" in dockerfile
+    assert 'ENTRYPOINT ["sleep", "infinity"]' in dockerfile
+    assert all(fragment not in dockerfile for fragment in duplicated_toolchain_fragments)
+
+
+def test_dockerignore_excludes_generated_local_build_contexts() -> None:
+    dockerignore = (REPO_ROOT / ".dockerignore").read_text().splitlines()
+
+    assert ".cache/" in dockerignore
+    assert ".local/" in dockerignore
+    assert "**/.venv" in dockerignore
+    assert "node_modules/" in dockerignore
+    assert "**/outputs/" in dockerignore
+    assert "**/models/" in dockerignore
+    assert ".sandcastle/worktrees/" in dockerignore
+    assert ".sandcastle/logs/" in dockerignore
+
+
 def test_make_lock_target_uses_uv_lock() -> None:
     makefile = (REPO_ROOT / "Makefile").read_text()
 
