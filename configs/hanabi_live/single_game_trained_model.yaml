@@ -6,4 +6,5 @@ roster:
   - type: human
     location: local
   - type: bot
-    model_path: /absolute/path/to/model-folder
+    model_path: /Users/ravi/Documents/research/llm-hanabi/src/obl/obl_train/outputs/2026-06-16/06-16-12
+
