@@ -20,6 +20,7 @@ class CreatedSingleGame:
     layout_source: str
     seat_order: list[int]
     join_links: dict[str, str]
+    table_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -86,10 +87,44 @@ class ResearchControlClient:
             "pregame_table layout update",
         )
 
+    def get_session_status(self, game_id: str) -> dict[str, Any]:
+        """Fetch live research session status from the control API."""
+
+        return self._request_json(
+            "GET",
+            f"/research/sessions/{game_id}/status",
+            None,
+            "session status",
+        )
+
+    def submit_bot_action(
+        self, game_id: str, *, roster_player_id: str, action: str
+    ) -> dict[str, Any]:
+        """Submit one validated bot action to a live research session."""
+
+        return self._request_json(
+            "POST",
+            f"/research/sessions/{game_id}/bot-action",
+            {
+                "roster_player_id": roster_player_id,
+                "action": action,
+            },
+            "bot action",
+        )
+
     def _post_json(
         self, path: str, payload: dict[str, Any], operation: str
     ) -> dict[str, Any]:
-        body = json.dumps(payload).encode("utf-8")
+        return self._request_json("POST", path, payload, operation)
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None,
+        operation: str,
+    ) -> dict[str, Any]:
+        body = None if payload is None else json.dumps(payload).encode("utf-8")
         http_request = request.Request(
             f"{self._base_url}{path}",
             data=body,
@@ -97,7 +132,7 @@ class ResearchControlClient:
                 "Authorization": f"Bearer {self._admin_token}",
                 "Content-Type": "application/json",
             },
-            method="POST",
+            method=method,
         )
         try:
             with request.urlopen(http_request, timeout=10) as response:

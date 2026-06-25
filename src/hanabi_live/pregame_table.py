@@ -11,7 +11,6 @@ from hanabi_live.layout import SeededInitialLayout
 from hanabi_live.single_game import (
     BotFactory,
     BotGameMirror,
-    _drive_acceptance_smoke_game,
     _replay_payload,
     _start_game_payload,
 )
@@ -68,12 +67,13 @@ def run_pregame_table_acceptance_slice(
                     {"player": player, "bridge": bridge, "mirror": mirror}
                 )
 
-            actions = _drive_acceptance_smoke_game(bot_records, game_payload)
+            actions = _drive_pregame_smoke_game(bot_records, game_payload)
             replay = _replay_payload(
                 created_game=created_game,
                 payload=game_payload,
                 actions=actions,
                 replay_path=replay_path,
+                terminal_reason="pregame_smoke_complete",
             )
             for record in bot_records:
                 record["bridge"].end_game(
@@ -138,6 +138,65 @@ def _resolve_table_game(
         join_links=created_table.join_links,
     )
     return game_payload, created_game, replay_dir / f"{game_id}.json"
+
+
+def _drive_pregame_smoke_game(bot_records: list[dict], payload: dict) -> list[dict]:
+    actions = []
+    for turn_index, roster_index in enumerate(
+        payload["seeded_initial_layout"]["seat_order"]
+    ):
+        roster_player = payload["roster_players"][roster_index]
+        event = {
+            "type": "turn_started",
+            "turn_index": turn_index,
+            "roster_player_id": roster_player["roster_player_id"],
+        }
+        for record in bot_records:
+            record["mirror"].apply_public_event(event)
+            record["bridge"].send_public_event(event)
+
+        legal_actions = _pregame_legal_actions_for_player(roster_player)
+        if roster_player["type"] == "bot":
+            bridge = _pregame_bridge_for_player(
+                bot_records, roster_player["roster_player_id"]
+            )
+            action = bridge.request_action(legal_actions)
+        else:
+            action = legal_actions[0]
+        actions.append(
+            {
+                "turn_index": turn_index,
+                "roster_player_id": roster_player["roster_player_id"],
+                "seat_id": payload["seeded_initial_layout"][
+                    "roster_player_to_seat_id"
+                ][str(roster_index)],
+                "legal_actions": legal_actions,
+                "action": action,
+            }
+        )
+    terminal_event = {
+        "type": "game_finished",
+        "terminal_reason": "pregame_smoke_complete",
+    }
+    for record in bot_records:
+        record["mirror"].apply_public_event(terminal_event)
+        record["bridge"].send_public_event(terminal_event)
+    return actions
+
+
+def _pregame_legal_actions_for_player(roster_player: dict) -> list[str]:
+    if roster_player["type"] == "bot":
+        return ["discard_slot_0", "discard_slot_1", "clue_color_0"]
+    return ["human_completed_turn"]
+
+
+def _pregame_bridge_for_player(
+    bot_records: list[dict], roster_player_id: str
+) -> SubprocessBotBridge:
+    for record in bot_records:
+        if record["player"]["roster_player_id"] == roster_player_id:
+            return record["bridge"]
+    raise ValueError(f"No bot bridge for {roster_player_id}.")
 
 
 def _write_manifest(

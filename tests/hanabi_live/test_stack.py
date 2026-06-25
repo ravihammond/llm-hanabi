@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hanabi_live.stack import DockerComposeStack, DockerHealthError, DockerStackError
+from hanabi_live.stack import (
+    DockerComposeStack,
+    DockerHealthError,
+    DockerStackError,
+    NativeHanabiLiveStack,
+)
 
 
 def test_repo_compose_file_builds_vendored_hanabi_live_stack() -> None:
@@ -231,3 +236,23 @@ def test_stack_uses_already_running_control_api_when_healthy(tmp_path: Path) -> 
     stack.start()
 
     assert calls == []
+
+
+def test_native_stack_invokes_native_runner_and_checks_health(tmp_path: Path) -> None:
+    env_file = tmp_path / "hanabi-live.env"
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    calls: list[list[str]] = []
+    port_results = [True, False]
+
+    stack = NativeHanabiLiveStack(
+        env_file=env_file,
+        control_port=8081,
+        command_runner=lambda command: calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+        health_checker=lambda url: url == "http://127.0.0.1:8081/health",
+        port_checker=lambda host, port: port_results.pop(0),
+    )
+
+    stack.start()
+
+    assert calls == [["make", "hanabi-live-native-up"]]

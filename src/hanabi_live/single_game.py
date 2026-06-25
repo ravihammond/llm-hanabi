@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
-from hanabi_live.control_api import CreatedSingleGame
+from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
 
 BotFactory = Callable[..., SubprocessBotBridge]
 
@@ -82,126 +83,6 @@ class BotGameMirror:
         self.events.append(event)
 
 
-def run_single_game_acceptance_slice(
-    *,
-    created_game: CreatedSingleGame,
-    payload: dict,
-    replay_dir: Path,
-    bot_factory: BotFactory = SubprocessBotBridge.from_model_path,
-) -> Path:
-    """Run the local Single Game random-bot acceptance path and write a replay."""
-
-    replay_dir.mkdir(parents=True, exist_ok=True)
-    bot_players = [
-        player for player in payload["roster_players"] if player.get("type") == "bot"
-    ]
-    bot_records = []
-    bridges: list[SubprocessBotBridge] = []
-    actions: list[dict] = []
-    replay_path = replay_dir / f"{created_game.game_id}.json"
-    try:
-        for player in bot_players:
-            bridge = bot_factory(
-                roster_player_id=player["roster_player_id"],
-                model_path=player["model_path"],
-            )
-            start_game = _start_game_payload(created_game, payload, player)
-            mirror = BotGameMirror.from_start_game(start_game)
-            bridge.start_game(start_game)
-            bridges.append(bridge)
-            bot_records.append({"player": player, "bridge": bridge, "mirror": mirror})
-
-        actions = _drive_acceptance_smoke_game(bot_records, payload)
-        replay = _replay_payload(
-            created_game=created_game,
-            payload=payload,
-            actions=actions,
-            replay_path=replay_path,
-        )
-        for record in bot_records:
-            record["bridge"].end_game(
-                {
-                    "final_score": replay["final_score"],
-                    "terminal_reason": replay["terminal_reason"],
-                    "replay_path": str(replay_path),
-                    "summary": {"num_actions": len(actions)},
-                }
-            )
-        replay_path.write_text(
-            json.dumps(replay, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-        return replay_path
-    except BotFailureError as exc:
-        _write_failure_artifact(
-            created_game=created_game,
-            payload=payload,
-            actions=actions,
-            replay_path=replay_path,
-            failure=exc.report,
-        )
-        raise
-    except Exception as exc:
-        failure = {
-            "failure_type": "bot_failure",
-            "message": str(exc),
-        }
-        _write_failure_artifact(
-            created_game=created_game,
-            payload=payload,
-            actions=actions,
-            replay_path=replay_path,
-            failure=failure,
-        )
-        raise BotFailureError(str(exc), report=failure) from exc
-    finally:
-        for bridge in bridges:
-            bridge.shutdown()
-
-
-def _drive_acceptance_smoke_game(
-    bot_records: list[dict], payload: dict
-) -> list[dict]:
-    actions = []
-    for turn_index, roster_index in enumerate(
-        payload["seeded_initial_layout"]["seat_order"]
-    ):
-        roster_player = payload["roster_players"][roster_index]
-        event = {
-            "type": "turn_started",
-            "turn_index": turn_index,
-            "roster_player_id": roster_player["roster_player_id"],
-        }
-        for record in bot_records:
-            record["mirror"].apply_public_event(event)
-            record["bridge"].send_public_event(event)
-
-        legal_actions = _legal_actions_for_player(roster_player)
-        if roster_player["type"] == "bot":
-            bridge = _bridge_for_player(bot_records, roster_player["roster_player_id"])
-            action = bridge.request_action(legal_actions)
-        else:
-            action = legal_actions[0]
-        actions.append(
-            {
-                "turn_index": turn_index,
-                "roster_player_id": roster_player["roster_player_id"],
-                "seat_id": payload["seeded_initial_layout"][
-                    "roster_player_to_seat_id"
-                ][str(roster_index)],
-                "legal_actions": legal_actions,
-                "action": action,
-            }
-        )
-    terminal_event = {
-        "type": "game_finished",
-        "terminal_reason": "acceptance_smoke_complete",
-    }
-    for record in bot_records:
-        record["mirror"].apply_public_event(terminal_event)
-        record["bridge"].send_public_event(terminal_event)
-    return actions
-
-
 def _start_game_payload(
     created_game: CreatedSingleGame, payload: dict, player: dict
 ) -> dict:
@@ -231,6 +112,8 @@ def _replay_payload(
     payload: dict,
     actions: list[dict],
     replay_path: Path,
+    final_score: int = 0,
+    terminal_reason: str = "completed",
 ) -> dict:
     game = payload["game"]
     return {
@@ -241,8 +124,8 @@ def _replay_payload(
         "seeded_initial_layout": payload["seeded_initial_layout"],
         "players_by_seat": _players_by_seat(payload),
         "actions": actions,
-        "final_score": 0,
-        "terminal_reason": "acceptance_smoke_complete",
+        "final_score": final_score,
+        "terminal_reason": terminal_reason,
         "replay_path": str(replay_path),
     }
 
@@ -290,16 +173,135 @@ def _players_by_seat(payload: dict) -> list[dict]:
     return players
 
 
-def _legal_actions_for_player(roster_player: dict) -> list[str]:
-    if roster_player["type"] == "bot":
-        return ["discard_slot_0", "discard_slot_1", "clue_color_0"]
-    return ["human_completed_turn"]
+def run_single_game_live_slice(
+    *,
+    created_game: CreatedSingleGame,
+    payload: dict,
+    replay_dir: Path,
+    control_client: ResearchControlClient,
+    bot_factory: BotFactory = SubprocessBotBridge.from_model_path,
+    poll_interval_seconds: float = 0.25,
+    timeout_seconds: float = 300.0,
+) -> Path:
+    """Run one live Single Game through Hanabi.live and write its Saved Replay."""
 
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    bot_players = [
+        player for player in payload["roster_players"] if player.get("type") == "bot"
+    ]
+    bot_records: dict[str, dict[str, Any]] = {}
+    bridges: list[SubprocessBotBridge] = []
+    replay_path = replay_dir / f"{created_game.game_id}.json"
+    last_event_count = 0
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        for player in bot_players:
+            bridge = bot_factory(
+                roster_player_id=player["roster_player_id"],
+                model_path=player["model_path"],
+            )
+            start_game = _start_game_payload(created_game, payload, player)
+            mirror = BotGameMirror.from_start_game(start_game)
+            bridge.start_game(start_game)
+            bridges.append(bridge)
+            bot_records[player["roster_player_id"]] = {
+                "player": player,
+                "bridge": bridge,
+                "mirror": mirror,
+            }
 
-def _bridge_for_player(
-    bot_records: list[dict], roster_player_id: str
-) -> SubprocessBotBridge:
-    for record in bot_records:
-        if record["player"]["roster_player_id"] == roster_player_id:
-            return record["bridge"]
-    raise ValueError(f"No bot bridge for {roster_player_id}.")
+        while time.monotonic() < deadline:
+            status = control_client.get_session_status(created_game.game_id)
+            events = list(status.get("canonical_public_events") or [])
+            for event in events[last_event_count:]:
+                for record in bot_records.values():
+                    record["mirror"].apply_public_event(event)
+                    record["bridge"].send_public_event(event)
+            last_event_count = len(events)
+
+            if status.get("game_finished"):
+                replay = _replay_payload(
+                    created_game=created_game,
+                    payload=payload,
+                    actions=list(status.get("actions") or []),
+                    replay_path=replay_path,
+                    final_score=int(status.get("final_score") or 0),
+                    terminal_reason=str(
+                        status.get("terminal_reason") or "completed"
+                    ),
+                )
+                for record in bot_records.values():
+                    record["bridge"].end_game(
+                        {
+                            "final_score": replay["final_score"],
+                            "terminal_reason": replay["terminal_reason"],
+                            "replay_path": str(replay_path),
+                            "summary": {"num_actions": len(replay["actions"])},
+                        }
+                    )
+                replay_path.write_text(
+                    json.dumps(replay, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                return replay_path
+
+            raw_roster_player_id = status.get("current_turn_roster_player_id")
+            roster_player_id = (
+                None if raw_roster_player_id is None else str(raw_roster_player_id)
+            )
+            if roster_player_id in bot_records:
+                legal_actions = list(status.get("legal_actions") or [])
+                if not legal_actions:
+                    raise BotFailureError(
+                        f"Bot {roster_player_id} turn had no legal actions.",
+                        report={
+                            "failure_type": "mirror_event_mismatch",
+                            "message": "Bot turn had no legal actions.",
+                            "status": status,
+                        },
+                    )
+                bridge = bot_records[roster_player_id]["bridge"]
+                action = bridge.request_action(legal_actions)
+                control_client.submit_bot_action(
+                    created_game.game_id,
+                    roster_player_id=roster_player_id,
+                    action=action,
+                )
+                continue
+
+            time.sleep(poll_interval_seconds)
+
+        raise BotFailureError(
+            "Timed out waiting for live Single Game completion.",
+            report={
+                "failure_type": "live_game_timeout",
+                "message": "Timed out waiting for live Single Game completion.",
+                "game_id": created_game.game_id,
+                "timeout_seconds": timeout_seconds,
+            },
+        )
+    except BotFailureError as exc:
+        _write_failure_artifact(
+            created_game=created_game,
+            payload=payload,
+            actions=[],
+            replay_path=replay_path,
+            failure=exc.report,
+        )
+        raise
+    except Exception as exc:
+        failure = {
+            "failure_type": "bot_failure",
+            "message": str(exc),
+        }
+        _write_failure_artifact(
+            created_game=created_game,
+            payload=payload,
+            actions=[],
+            replay_path=replay_path,
+            failure=failure,
+        )
+        raise BotFailureError(str(exc), report=failure) from exc
+    finally:
+        for bridge in bridges:
+            bridge.shutdown()

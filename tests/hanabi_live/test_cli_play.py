@@ -202,8 +202,9 @@ roster:
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr(
         cli,
-        "run_single_game_acceptance_slice",
-        lambda *, created_game, payload, replay_dir: tmp_path / "replay.json",
+        "run_single_game_live_slice",
+        lambda *, created_game, payload, replay_dir, control_client, timeout_seconds: tmp_path
+        / "replay.json",
     )
 
     exit_code = cli.main(
@@ -213,6 +214,9 @@ roster:
             str(config_path),
             "--compose-file",
             str(compose_path),
+            "--runner",
+            "compose",
+            "--no-browser",
         ]
     )
 
@@ -224,6 +228,41 @@ roster:
     assert "created single_game: single_game_300" in output
     assert "join roster_player_0: http://127.0.0.1:8081/join/roster_player_0" in output
     assert f"replay written: {tmp_path / 'replay.json'}" in output
+
+
+def test_play_opens_local_human_magic_join_link(monkeypatch) -> None:
+    opened_urls: list[str] = []
+    created_game = cli.CreatedSingleGame(
+        game_id="single_game_300",
+        mode="single_game",
+        game_seed=300,
+        layout_source="payload",
+        seat_order=[1, 0, 2],
+        join_links={
+            "roster_player_0": "http://127.0.0.1:1212/join/local-human",
+            "roster_player_1": "http://127.0.0.1:1212/join/remote-human",
+        },
+    )
+    payload = {
+        "roster_players": [
+            {
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+                "location": "local",
+            },
+            {
+                "roster_player_id": "roster_player_1",
+                "type": "human",
+                "location": "remote",
+            },
+            {"roster_player_id": "roster_player_2", "type": "bot"},
+        ]
+    }
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
+
+    cli._open_local_human_links(created_game, payload)
+
+    assert opened_urls == ["http://127.0.0.1:1212/join/local-human"]
 
 
 def test_play_rewrites_only_remote_human_links_through_verified_ngrok(
@@ -320,8 +359,9 @@ roster:
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr(
         cli,
-        "run_single_game_acceptance_slice",
-        lambda *, created_game, payload, replay_dir: tmp_path / "replay.json",
+        "run_single_game_live_slice",
+        lambda *, created_game, payload, replay_dir, control_client, timeout_seconds: tmp_path
+        / "replay.json",
     )
 
     exit_code = cli.main(
@@ -331,6 +371,9 @@ roster:
             str(config_path),
             "--compose-file",
             str(compose_path),
+            "--runner",
+            "compose",
+            "--no-browser",
         ]
     )
 
@@ -439,9 +482,11 @@ roster:
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "PublicJoinProxy", FakePublicJoinProxy)
     monkeypatch.setattr(cli, "NgrokTunnel", FailingTunnel)
-    monkeypatch.setattr(cli, "run_single_game_acceptance_slice", fail_if_called)
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_called)
 
-    exit_code = cli.main(["play", "--config", str(config_path)])
+    exit_code = cli.main(
+        ["play", "--config", str(config_path), "--runner", "compose", "--no-browser"]
+    )
 
     assert exit_code == 1
     assert lifecycle == [
@@ -512,11 +557,14 @@ roster:
     monkeypatch.setattr(cli, "NgrokTunnel", UnexpectedTunnel)
     monkeypatch.setattr(
         cli,
-        "run_single_game_acceptance_slice",
-        lambda *, created_game, payload, replay_dir: tmp_path / "replay.json",
+        "run_single_game_live_slice",
+        lambda *, created_game, payload, replay_dir, control_client, timeout_seconds: tmp_path
+        / "replay.json",
     )
 
-    exit_code = cli.main(["play", "--config", str(config_path)])
+    exit_code = cli.main(
+        ["play", "--config", str(config_path), "--runner", "compose", "--no-browser"]
+    )
 
     assert exit_code == 0
     output = capsys.readouterr().out
@@ -524,7 +572,7 @@ roster:
     assert "join roster_player" not in output
 
 
-def test_play_runs_random_bot_acceptance_slice_and_writes_replay(
+def test_play_runs_random_bot_live_slice_and_writes_replay(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "single_game_local_random_bot.yaml"
@@ -561,6 +609,9 @@ roster:
             return None
 
     class FakeClient:
+        submitted_actions: list[dict] = []
+        status_calls = 0
+
         def __init__(self, *, base_url: str, admin_token: str):
             assert base_url == "http://127.0.0.1:8081"
             assert admin_token
@@ -577,6 +628,53 @@ roster:
                 },
             )
 
+        def get_session_status(self, game_id: str) -> dict:
+            assert game_id == "single_game_407"
+            self.status_calls += 1
+            if not self.submitted_actions:
+                return {
+                    "game_id": game_id,
+                    "active_game_started": True,
+                    "game_finished": False,
+                    "current_turn_roster_player_id": "roster_player_1",
+                    "legal_actions": ['{"type":0,"target":0,"value":0}'],
+                    "canonical_public_events": [],
+                    "actions": [],
+                }
+            return {
+                "game_id": game_id,
+                "active_game_started": True,
+                "game_finished": True,
+                "current_turn_roster_player_id": None,
+                "legal_actions": [],
+                "canonical_public_events": [
+                    {
+                        "type": "action_applied",
+                        "turn_index": 0,
+                        "action": {"type": 0, "target": 0, "value": 0},
+                    },
+                    {
+                        "type": "game_finished",
+                        "terminal_reason": "normal",
+                        "final_score": 1,
+                    },
+                ],
+                "actions": [{"turn_index": 0, "type": 0, "target": 0, "value": 0}],
+                "final_score": 1,
+                "terminal_reason": "normal",
+            }
+
+        def submit_bot_action(
+            self, game_id: str, *, roster_player_id: str, action: str
+        ) -> dict:
+            assert game_id == "single_game_407"
+            assert roster_player_id == "roster_player_1"
+            assert action == '{"type":0,"target":0,"value":0}'
+            self.submitted_actions.append(
+                {"roster_player_id": roster_player_id, "action": action}
+            )
+            return {"ok": True}
+
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
@@ -589,6 +687,9 @@ roster:
             str(config_path),
             "--replay-dir",
             str(replay_dir),
+            "--runner",
+            "compose",
+            "--no-browser",
         ]
     )
 
@@ -613,12 +714,9 @@ roster:
         {"seat_id": "seat_0", "roster_player_id": "roster_player_1", "type": "bot"},
         {"seat_id": "seat_1", "roster_player_id": "roster_player_0", "type": "human"},
     ]
-    assert replay["actions"]
-    assert all(
-        action["action"] in action["legal_actions"] for action in replay["actions"]
-    )
-    assert replay["final_score"] == 0
-    assert replay["terminal_reason"] == "acceptance_smoke_complete"
+    assert replay["actions"] == [{"turn_index": 0, "type": 0, "target": 0, "value": 0}]
+    assert replay["final_score"] == 1
+    assert replay["terminal_reason"] == "normal"
 
 
 def test_play_creates_pregame_table_and_runs_repeated_slice(
@@ -712,6 +810,8 @@ roster:
             str(replay_dir),
             "--pregame-games",
             "2",
+            "--runner",
+            "compose",
         ]
     )
 
@@ -865,6 +965,8 @@ roster:
             str(replay_dir),
             "--pregame-games",
             "2",
+            "--runner",
+            "compose",
         ]
     )
 

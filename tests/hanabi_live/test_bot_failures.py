@@ -12,7 +12,7 @@ from hanabi_live.control_api import CreatedSingleGame
 from hanabi_live.single_game import (
     BotFailureError,
     BotGameMirror,
-    run_single_game_acceptance_slice,
+    run_single_game_live_slice,
 )
 
 
@@ -88,15 +88,37 @@ class IllegalActionBridge:
         return None
 
 
+class BotTurnControlClient:
+    def get_session_status(self, game_id: str) -> dict[str, Any]:
+        assert game_id == "single_game_407"
+        return {
+            "game_id": game_id,
+            "active_game_started": True,
+            "game_finished": False,
+            "current_turn_roster_player_id": "roster_player_1",
+            "legal_actions": ['{"type":0,"target":0,"value":0}'],
+            "canonical_public_events": [],
+            "actions": [],
+        }
+
+    def submit_bot_action(
+        self, game_id: str, *, roster_player_id: str, action: str
+    ) -> dict[str, Any]:
+        raise AssertionError("invalid bot action should fail before submission")
+
+
 def test_invalid_bot_action_fails_loudly_and_preserves_failure_artifact(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(BotFailureError, match="illegal action"):
-        run_single_game_acceptance_slice(
+        run_single_game_live_slice(
             created_game=_created_game(),
             payload=_payload(),
             replay_dir=tmp_path,
+            control_client=BotTurnControlClient(),  # type: ignore[arg-type]
             bot_factory=IllegalActionBridge,
+            poll_interval_seconds=0,
+            timeout_seconds=1,
         )
 
     artifacts = list(tmp_path.glob("*.failure.json"))
@@ -106,7 +128,7 @@ def test_invalid_bot_action_fails_loudly_and_preserves_failure_artifact(
     assert failure["game_id"] == "single_game_407"
     assert failure["failure"]["failure_type"] == "invalid_action"
     assert failure["failure"]["action_request"] == {
-        "legal_actions": ["discard_slot_0", "discard_slot_1", "clue_color_0"]
+        "legal_actions": ['{"type":0,"target":0,"value":0}']
     }
     assert failure["failure"]["action_response"] == {
         "type": "action_response",
@@ -503,11 +525,14 @@ def test_bot_game_mirror_layout_mismatch_fails_loudly_and_preserves_artifact(
     payload["seeded_initial_layout"]["deck_order"] = []
 
     with pytest.raises(BotFailureError, match="Bot Game Mirror"):
-        run_single_game_acceptance_slice(
+        run_single_game_live_slice(
             created_game=_created_game(),
             payload=payload,
             replay_dir=tmp_path,
+            control_client=BotTurnControlClient(),  # type: ignore[arg-type]
             bot_factory=NoopBridge,
+            poll_interval_seconds=0,
+            timeout_seconds=1,
         )
 
     failure = json.loads(next(tmp_path.glob("*.failure.json")).read_text())
