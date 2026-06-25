@@ -22,12 +22,14 @@ services:
       context: ./third_party/hanabi-live
       dockerfile: ../../docker/hanabi-live-server.Dockerfile
       args:
-        HANABI_LIVE_COMMIT: bb59845251ed7224b9ca39b17930ed8807525353
+        HANABI_LIVE_COMMIT: 0733ec6180d541e1bfbb2f33cc53d28e71b80f59
     depends_on:
       hanabi-live-db:
         condition: service_healthy
     env_file:
       - ./configs/hanabi_live/hanabi-live.local.env
+    environment:
+      HANABI_LIVE_ADMIN_TOKEN: ${HANABI_LIVE_ADMIN_TOKEN:-local-dev-admin-token}
     ports:
       - "127.0.0.1:${HANABI_LIVE_PORT:-1212}:80"
       - "127.0.0.1:${HANABI_LIVE_LOCALHOST_PORT:-8081}:8081"

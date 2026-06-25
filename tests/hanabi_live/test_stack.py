@@ -146,6 +146,9 @@ def test_repo_compose_control_api_lives_in_hanabi_live_server() -> None:
 
     assert "research-control" not in compose["services"]
     server = compose["services"]["hanabi-live-server"]
+    assert server["environment"]["HANABI_LIVE_ADMIN_TOKEN"] == (
+        "${HANABI_LIVE_ADMIN_TOKEN:-local-dev-admin-token}"
+    )
     assert "./configs/hanabi_live/hanabi-live.local.env:/root/hanabi-live/.env:ro" in (
         server["volumes"]
     )
