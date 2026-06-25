@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def test_native_runner_delegates_build_and_migration_to_hanabi_live_fork() -> No
     assert "main.min.js" in runner
     assert "cleanup_failed_startup" in runner
     assert "trap cleanup_failed_startup EXIT INT TERM" in runner
-    assert "npm install --ignore-scripts" in runner
+    assert "npm install --ignore-scripts --omit=dev" in runner
     assert "return 1" in runner
     assert "third_party/hanabi-live/packages/client/build_client.sh" in runner
     assert "third_party/hanabi-live/server/build_server.sh" in runner
@@ -120,6 +121,99 @@ def test_native_runner_delegates_build_and_migration_to_hanabi_live_fork() -> No
     assert 'docker exec -i "$DB_CONTAINER_NAME"' in runner
     assert 'go build -o "$FORK_DIR/hanabi-live" .' in runner
     assert "HANABI_LIVE_SKIP_CLIENT_BUILD" in runner
+
+
+def test_native_runner_preserves_cli_control_api_overrides() -> None:
+    runner = Path("scripts/hanabi_live_native.sh").read_text(encoding="utf-8")
+
+    assert 'local inherited_admin_token="${HANABI_LIVE_ADMIN_TOKEN:-}"' in runner
+    assert (
+        'local inherited_localhost_port="${HANABI_LIVE_LOCALHOST_PORT:-}"'
+        in runner
+    )
+    assert 'local inherited_fork_localhost_port="${LOCALHOST_PORT:-}"' in runner
+    assert 'HANABI_LIVE_ADMIN_TOKEN="$inherited_admin_token"' in runner
+    assert 'HANABI_LIVE_LOCALHOST_PORT="$inherited_localhost_port"' in runner
+    assert 'HANABI_LIVE_LOCALHOST_PORT="$inherited_fork_localhost_port"' in runner
+
+
+def test_client_build_dependencies_exclude_legacy_criticalcss_chain() -> None:
+    package_json = json.loads(
+        Path("third_party/hanabi-live/package.json").read_text(encoding="utf-8")
+    )
+    client_package_json = json.loads(
+        Path("third_party/hanabi-live/packages/client/package.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    build_script = Path(
+        "third_party/hanabi-live/packages/client/build_client.sh"
+    ).read_text(encoding="utf-8")
+    css_builder = Path("third_party/hanabi-live/packages/client/build_css.cjs").read_text(
+        encoding="utf-8"
+    )
+
+    legacy_css_packages = {
+        "grunt",
+        "grunt-contrib-concat",
+        "grunt-contrib-cssmin",
+        "grunt-criticalcss",
+    }
+    assert legacy_css_packages.isdisjoint(package_json["dependencies"])
+    assert legacy_css_packages.isdisjoint(client_package_json["devDependencies"])
+    assert package_json["dependencies"]["clean-css"] == "5.3.3"
+    assert client_package_json["devDependencies"]["clean-css"] == "5.3.3"
+    assert "node \"$DIR/build_css.cjs\"" in build_script
+    assert "npx grunt" not in build_script
+    assert "grunt-criticalcss" not in build_script
+    assert "clean-css" in css_builder
+
+
+def test_hanabi_live_defaults_to_keldon_mode_everywhere() -> None:
+    shared_settings = Path(
+        "third_party/hanabi-live/packages/data/src/interfaces/Settings.ts"
+    ).read_text(encoding="utf-8")
+    go_settings = Path(
+        "third_party/hanabi-live/server/src/models_user_settings.go"
+    ).read_text(encoding="utf-8")
+    websocket_connect = Path(
+        "third_party/hanabi-live/server/src/websocket_connect.go"
+    ).read_text(encoding="utf-8")
+    drizzle_schema = Path(
+        "third_party/hanabi-live/packages/server/src/databaseSchema.ts"
+    ).read_text(encoding="utf-8")
+    sql_schema = Path("third_party/hanabi-live/install/database_schema.sql").read_text(
+        encoding="utf-8"
+    )
+
+    assert "keldonMode: z.boolean().default(true)" in shared_settings
+    assert "KeldonMode:                    true" in go_settings
+    assert "Settings:        defaultSettings" in websocket_connect
+    assert 'keldonMode: boolean("keldon_mode").notNull().default(true)' in (
+        drizzle_schema
+    )
+    assert "keldon_mode                          BOOLEAN   NOT NULL  DEFAULT TRUE" in (
+        sql_schema
+    )
+
+
+def test_research_magic_join_token_is_tab_scoped_through_websocket() -> None:
+    websocket_init = Path(
+        "third_party/hanabi-live/packages/client/src/websocketInit.ts"
+    ).read_text(encoding="utf-8")
+    login = Path("third_party/hanabi-live/packages/client/src/lobby/login.ts").read_text(
+        encoding="utf-8"
+    )
+    url_parser = Path(
+        "third_party/hanabi-live/packages/client/src/lobby/url.ts"
+    ).read_text(encoding="utf-8")
+
+    assert 'urlParams.get("researchMagicJoin")' in websocket_init
+    assert 'researchMagicJoin=${encodeURIComponent(researchMagicJoin)}' in (
+        websocket_init
+    )
+    assert 'urlParams.has("researchMagicJoin")' in login
+    assert 'urlParams.has("researchMagicJoin")' in url_parser
 
 
 def test_hanabi_live_go_wrapper_runs_go_inside_docker() -> None:
@@ -256,3 +350,51 @@ def test_native_stack_invokes_native_runner_and_checks_health(tmp_path: Path) ->
     stack.start()
 
     assert calls == [["make", "hanabi-live-native-up"]]
+
+
+def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    calls: list[list[str]] = []
+
+    def runner(command: list[str]) -> subprocess.CompletedProcess:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=runner,
+    )
+
+    stack.stop()
+
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "down",
+            "--remove-orphans",
+            "-v",
+        ]
+    ]
+
+
+def test_native_stack_stop_runs_native_down_target() -> None:
+    calls: list[list[str]] = []
+
+    def runner(command: list[str]) -> subprocess.CompletedProcess:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    stack = NativeHanabiLiveStack(command_runner=runner)
+
+    stack.stop()
+
+    assert calls == [["make", "hanabi-live-native-down"]]

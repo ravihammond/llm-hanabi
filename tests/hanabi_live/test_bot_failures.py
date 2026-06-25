@@ -10,6 +10,7 @@ import pytest
 from hanabi_live.bot_protocol import BotProtocolError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedSingleGame
 from hanabi_live.single_game import (
+    DEFAULT_BOT_ACTION_DELAY_SECONDS,
     BotFailureError,
     BotGameMirror,
     run_single_game_live_slice,
@@ -105,6 +106,86 @@ class BotTurnControlClient:
         self, game_id: str, *, roster_player_id: str, action: str
     ) -> dict[str, Any]:
         raise AssertionError("invalid bot action should fail before submission")
+
+
+def test_bot_action_uses_two_second_default_delay_before_submission(
+    tmp_path: Path,
+) -> None:
+    events: list[object] = []
+
+    class DelayedActionBridge:
+        def __init__(self, *, roster_player_id: str, model_path: str) -> None:
+            self.roster_player_id = roster_player_id
+            self.model_path = model_path
+
+        def start_game(self, payload: dict[str, Any]) -> None:
+            events.append("start_game")
+
+        def send_public_event(self, event: dict[str, Any]) -> None:
+            events.append(("public_event", event["type"]))
+
+        def request_action(self, legal_actions: list[str]) -> str:
+            events.append("request_action")
+            return legal_actions[0]
+
+        def end_game(self, payload: dict[str, Any]) -> None:
+            events.append("end_game")
+
+        def shutdown(self) -> None:
+            events.append("shutdown")
+
+    class CompletingControlClient:
+        submitted = False
+
+        def get_session_status(self, game_id: str) -> dict[str, Any]:
+            if not self.submitted:
+                return {
+                    "game_id": game_id,
+                    "active_game_started": True,
+                    "game_finished": False,
+                    "current_turn_roster_player_id": "roster_player_1",
+                    "legal_actions": ['{"type":0,"target":0,"value":0}'],
+                    "canonical_public_events": [],
+                    "actions": [],
+                }
+            return {
+                "game_id": game_id,
+                "active_game_started": True,
+                "game_finished": True,
+                "current_turn_roster_player_id": None,
+                "legal_actions": [],
+                "canonical_public_events": [],
+                "actions": [{"turn_index": 0, "type": 0, "target": 0, "value": 0}],
+                "final_score": 1,
+                "terminal_reason": "normal",
+            }
+
+        def submit_bot_action(
+            self, game_id: str, *, roster_player_id: str, action: str
+        ) -> dict[str, Any]:
+            events.append(("submit", roster_player_id, action))
+            self.submitted = True
+            return {"ok": True}
+
+    replay_path = run_single_game_live_slice(
+        created_game=_created_game(),
+        payload=_payload(),
+        replay_dir=tmp_path,
+        control_client=CompletingControlClient(),  # type: ignore[arg-type]
+        bot_factory=DelayedActionBridge,
+        poll_interval_seconds=0,
+        timeout_seconds=1,
+        sleeper=lambda seconds: events.append(("sleep", seconds)),
+    )
+
+    assert replay_path.exists()
+    assert ("sleep", DEFAULT_BOT_ACTION_DELAY_SECONDS) in events
+    assert events.index("request_action") < events.index(
+        ("sleep", DEFAULT_BOT_ACTION_DELAY_SECONDS)
+    )
+    assert events.index(("sleep", DEFAULT_BOT_ACTION_DELAY_SECONDS)) < events.index(
+        ("submit", "roster_player_1", '{"type":0,"target":0,"value":0}')
+    )
 
 
 def test_invalid_bot_action_fails_loudly_and_preserves_failure_artifact(

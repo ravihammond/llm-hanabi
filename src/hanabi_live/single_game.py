@@ -10,6 +10,7 @@ from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
 
 BotFactory = Callable[..., SubprocessBotBridge]
+DEFAULT_BOT_ACTION_DELAY_SECONDS = 2.0
 
 
 @dataclass
@@ -182,6 +183,8 @@ def run_single_game_live_slice(
     bot_factory: BotFactory = SubprocessBotBridge.from_model_path,
     poll_interval_seconds: float = 0.25,
     timeout_seconds: float = 300.0,
+    bot_action_delay_seconds: float = DEFAULT_BOT_ACTION_DELAY_SECONDS,
+    sleeper: Callable[[float], None] = time.sleep,
 ) -> Path:
     """Run one live Single Game through Hanabi.live and write its Saved Replay."""
 
@@ -262,6 +265,8 @@ def run_single_game_live_slice(
                     )
                 bridge = bot_records[roster_player_id]["bridge"]
                 action = bridge.request_action(legal_actions)
+                if bot_action_delay_seconds > 0:
+                    sleeper(bot_action_delay_seconds)
                 control_client.submit_bot_action(
                     created_game.game_id,
                     roster_player_id=roster_player_id,

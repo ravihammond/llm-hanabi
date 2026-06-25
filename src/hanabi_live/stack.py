@@ -74,6 +74,25 @@ class DockerComposeStack:
             health_url = f"{self.control_base_url}/health"
             raise DockerHealthError(f"Health check failed for {health_url}.")
 
+    def stop(self) -> None:
+        """Stop Docker Compose and remove session volumes."""
+
+        command = [
+            "docker",
+            "compose",
+            "--env-file",
+            str(self.env_file),
+            "-f",
+            str(self.compose_file),
+            "down",
+            "--remove-orphans",
+            "-v",
+        ]
+        completed = self.command_runner(command)
+        if completed.returncode != 0:
+            stderr = _completed_text(completed.stderr)
+            raise DockerStackError(f"Docker Compose shutdown failed: {stderr}")
+
     def is_control_api_running(self) -> bool:
         """Return whether the localhost control API is already healthy."""
 
@@ -120,6 +139,14 @@ class NativeHanabiLiveStack:
         if not self.is_control_api_running():
             health_url = f"{self.control_base_url}/health"
             raise DockerHealthError(f"Health check failed for {health_url}.")
+
+    def stop(self) -> None:
+        """Stop the native Hanabi.live runner."""
+
+        completed = self.command_runner(["make", "hanabi-live-native-down"])
+        if completed.returncode != 0:
+            stderr = _completed_text(completed.stderr)
+            raise DockerStackError(f"Native Hanabi.live shutdown failed: {stderr}")
 
     def is_control_api_running(self) -> bool:
         """Return whether the localhost control API is already healthy."""

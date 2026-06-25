@@ -5,7 +5,9 @@ import copy
 import json
 import os
 import secrets
+import signal
 import sys
+import time
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +33,10 @@ from hanabi_live.doctor import check_hanabi_live_stack, run_doctor
 from hanabi_live.ngrok import NgrokTunnel, PublicJoinProxy
 from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.replay import ReplayOpenError, load_saved_replay
-from hanabi_live.single_game import run_single_game_live_slice
+from hanabi_live.single_game import (
+    DEFAULT_BOT_ACTION_DELAY_SECONDS,
+    run_single_game_live_slice,
+)
 from hanabi_live.stack import DockerComposeStack, NativeHanabiLiveStack
 
 
@@ -81,6 +86,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -114,6 +122,8 @@ def _run_play(args: argparse.Namespace) -> int:
     if seed_was_generated:
         print(f"generated seed: {game['seed']}")
     print(f"resolved Game Seed: {game['game_seed']}")
+    if args.bot_action_delay < 0:
+        raise ConfigError("--bot-action-delay must be non-negative.")
 
     layout = resolve_seeded_initial_layout(
         game["game_seed"],
@@ -127,33 +137,44 @@ def _run_play(args: argparse.Namespace) -> int:
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
     if not args.no_start_stack and payload["mode"] == "single_game":
-        created_game, control_client, tunnel = _start_stack_create_game_and_maybe_tunnel(
-            args, payload
+        created_game, control_client, tunnel, stack, owns_stack = (
+            _start_stack_create_game_and_maybe_tunnel(args, payload)
         )
         print(f"created single_game: {created_game.game_id}")
+        interrupted = False
         try:
             _print_join_links(created_game, payload, tunnel=tunnel)
             if not args.no_browser:
                 _open_local_human_links(created_game, payload)
+            if not _has_bot_player(payload):
+                _wait_for_manual_single_game()
+                return 0
             replay_path = run_single_game_live_slice(
                 created_game=created_game,
                 payload=payload,
                 replay_dir=Path(args.replay_dir),
                 control_client=control_client,
                 timeout_seconds=args.game_timeout,
+                bot_action_delay_seconds=args.bot_action_delay,
             )
             print(f"replay written: {replay_path}")
+        except KeyboardInterrupt:
+            interrupted = True
+            raise
         finally:
             if tunnel is not None:
                 tunnel.shutdown()
+            if interrupted and owns_stack:
+                _stop_stack_after_interrupt(stack)
     elif not args.no_start_stack:
         if args.pregame_games <= 0:
             raise ConfigError("--pregame-games must be a positive integer.")
-        created_table, control_client, tunnel = (
+        created_table, control_client, tunnel, stack, owns_stack = (
             _start_stack_create_table_and_maybe_tunnel(args, payload)
         )
         print(f"created pregame_table: {created_table.table_id}")
         print(f"current game index: {created_table.current_game_index}")
+        interrupted = False
         try:
             _print_join_links(created_table, payload, tunnel=tunnel)
             manifest_path = run_pregame_table_acceptance_slice(
@@ -168,9 +189,14 @@ def _run_play(args: argparse.Namespace) -> int:
                 ),
             )
             print(f"manifest written: {manifest_path}")
+        except KeyboardInterrupt:
+            interrupted = True
+            raise
         finally:
             if tunnel is not None:
                 tunnel.shutdown()
+            if interrupted and owns_stack:
+                _stop_stack_after_interrupt(stack)
     return 0
 
 
@@ -214,6 +240,11 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--no-start-stack", action="store_true")
     play.add_argument("--no-browser", action="store_true")
     play.add_argument("--game-timeout", type=float, default=300.0)
+    play.add_argument(
+        "--bot-action-delay",
+        type=float,
+        default=DEFAULT_BOT_ACTION_DELAY_SECONDS,
+    )
 
     replay = subparsers.add_parser("replay")
     replay_subparsers = replay.add_subparsers(dest="replay_command")
@@ -229,30 +260,40 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _start_stack_and_create_single_game(
     args: argparse.Namespace, payload: dict
-) -> tuple[CreatedSingleGame, ResearchControlClient]:
-    stack, admin_token = _prepare_control_api_stack(args)
+) -> tuple[
+    CreatedSingleGame,
+    ResearchControlClient,
+    DockerComposeStack | NativeHanabiLiveStack,
+    bool,
+]:
+    stack, admin_token, owns_stack = _prepare_control_api_stack(args)
     client = ResearchControlClient(
         base_url=stack.control_base_url,
         admin_token=admin_token,
     )
-    return client.create_single_game(payload), client
+    return client.create_single_game(payload), client, stack, owns_stack
 
 
 def _start_stack_and_create_pregame_table(
     args: argparse.Namespace, payload: dict
-) -> tuple[CreatedPregameTable, ResearchControlClient]:
-    stack, admin_token = _prepare_control_api_stack(args)
+) -> tuple[
+    CreatedPregameTable,
+    ResearchControlClient,
+    DockerComposeStack | NativeHanabiLiveStack,
+    bool,
+]:
+    stack, admin_token, owns_stack = _prepare_control_api_stack(args)
     client = ResearchControlClient(
         base_url=stack.control_base_url,
         admin_token=admin_token,
     )
-    return client.create_pregame_table(payload), client
+    return client.create_pregame_table(payload), client, stack, owns_stack
 
 
 def _start_stack_and_open_replay(
     args: argparse.Namespace, replay: dict
 ) -> OpenedReplay:
-    stack, admin_token = _prepare_control_api_stack(args)
+    stack, admin_token, _owns_stack = _prepare_control_api_stack(args)
     client = ResearchControlClient(
         base_url=stack.control_base_url,
         admin_token=admin_token,
@@ -262,7 +303,7 @@ def _start_stack_and_open_replay(
 
 def _prepare_control_api_stack(
     args: argparse.Namespace,
-) -> tuple[DockerComposeStack | NativeHanabiLiveStack, str]:
+) -> tuple[DockerComposeStack | NativeHanabiLiveStack, str, bool]:
     stack = _build_stack(args)
     existing_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
     if _stack_is_running(stack):
@@ -271,7 +312,7 @@ def _prepare_control_api_stack(
                 "Local Hanabi.live control API is already running; set "
                 "HANABI_LIVE_ADMIN_TOKEN to that stack's admin token before reusing it."
             )
-        return stack, existing_token
+        return stack, existing_token, False
 
     admin_token = secrets.token_urlsafe(32)
     prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
@@ -281,12 +322,16 @@ def _prepare_control_api_stack(
     os.environ["HANABI_LIVE_LOCALHOST_PORT"] = str(args.control_port)
     os.environ["LOCALHOST_PORT"] = str(args.control_port)
     try:
-        stack.start()
+        try:
+            stack.start()
+        except KeyboardInterrupt:
+            _stop_stack_after_interrupt(stack)
+            raise
     finally:
         _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
         _restore_env_var("HANABI_LIVE_LOCALHOST_PORT", prior_localhost_port)
         _restore_env_var("LOCALHOST_PORT", prior_fork_localhost_port)
-    return stack, admin_token
+    return stack, admin_token, True
 
 
 def _build_stack(args: argparse.Namespace) -> DockerComposeStack | NativeHanabiLiveStack:
@@ -298,32 +343,62 @@ def _build_stack(args: argparse.Namespace) -> DockerComposeStack | NativeHanabiL
     )
 
 
-def _stack_is_running(stack: DockerComposeStack) -> bool:
+def _stack_is_running(stack: DockerComposeStack | NativeHanabiLiveStack) -> bool:
     return bool(getattr(stack, "is_control_api_running", lambda: False)())
 
 
 def _start_stack_create_game_and_maybe_tunnel(
     args: argparse.Namespace, payload: dict
-) -> tuple[CreatedSingleGame, ResearchControlClient, RemoteJoinAccess | None]:
-    created_game, control_client = _start_stack_and_create_single_game(args, payload)
+) -> tuple[
+    CreatedSingleGame,
+    ResearchControlClient,
+    RemoteJoinAccess | None,
+    DockerComposeStack | NativeHanabiLiveStack,
+    bool,
+]:
+    created_game, control_client, stack, owns_stack = _start_stack_and_create_single_game(
+        args, payload
+    )
     remote_access = None
     if _has_remote_human(payload):
         remote_access = _start_remote_join_access(
             control_base_url=f"http://127.0.0.1:{args.control_port}"
         )
-    return created_game, control_client, remote_access
+    return created_game, control_client, remote_access, stack, owns_stack
 
 
 def _start_stack_create_table_and_maybe_tunnel(
     args: argparse.Namespace, payload: dict
-) -> tuple[CreatedPregameTable, ResearchControlClient, RemoteJoinAccess | None]:
-    created_table, control_client = _start_stack_and_create_pregame_table(args, payload)
+) -> tuple[
+    CreatedPregameTable,
+    ResearchControlClient,
+    RemoteJoinAccess | None,
+    DockerComposeStack | NativeHanabiLiveStack,
+    bool,
+]:
+    created_table, control_client, stack, owns_stack = (
+        _start_stack_and_create_pregame_table(args, payload)
+    )
     remote_access = None
     if _has_remote_human(payload):
         remote_access = _start_remote_join_access(
             control_base_url=f"http://127.0.0.1:{args.control_port}"
         )
-    return created_table, control_client, remote_access
+    return created_table, control_client, remote_access, stack, owns_stack
+
+
+def _stop_stack_after_interrupt(
+    stack: DockerComposeStack | NativeHanabiLiveStack,
+) -> None:
+    print("interrupted; stopping local Hanabi.live stack...", file=sys.stderr)
+    prior_sigint_handler = signal.getsignal(signal.SIGINT)
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        stack.stop()
+    except Exception as exc:
+        print(f"warning: failed to stop local Hanabi.live stack: {exc}", file=sys.stderr)
+    finally:
+        signal.signal(signal.SIGINT, prior_sigint_handler)
 
 
 def _start_remote_join_access(*, control_base_url: str) -> RemoteJoinAccess:
@@ -345,6 +420,16 @@ def _has_remote_human(payload: dict) -> bool:
         player.get("type") == "human" and player.get("location") == "remote"
         for player in payload["roster_players"]
     )
+
+
+def _has_bot_player(payload: dict) -> bool:
+    return any(player.get("type") == "bot" for player in payload["roster_players"])
+
+
+def _wait_for_manual_single_game() -> None:
+    print("human-only game is open; press Ctrl-C to stop the local stack.")
+    while True:
+        time.sleep(3600)
 
 
 def _print_join_links(

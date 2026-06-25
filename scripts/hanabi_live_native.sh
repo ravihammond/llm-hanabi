@@ -44,10 +44,22 @@ load_env() {
     echo "error: Hanabi.live env file not found: $ENV_FILE" >&2
     exit 1
   fi
+  local inherited_admin_token="${HANABI_LIVE_ADMIN_TOKEN:-}"
+  local inherited_localhost_port="${HANABI_LIVE_LOCALHOST_PORT:-}"
+  local inherited_fork_localhost_port="${LOCALHOST_PORT:-}"
   set -a
   # shellcheck source=/dev/null
   source "$ENV_FILE"
   set +a
+
+  if [[ -n "$inherited_admin_token" ]]; then
+    HANABI_LIVE_ADMIN_TOKEN="$inherited_admin_token"
+  fi
+  if [[ -n "$inherited_localhost_port" ]]; then
+    HANABI_LIVE_LOCALHOST_PORT="$inherited_localhost_port"
+  elif [[ -n "$inherited_fork_localhost_port" ]]; then
+    HANABI_LIVE_LOCALHOST_PORT="$inherited_fork_localhost_port"
+  fi
 
   export DOMAIN="${DOMAIN:-localhost}"
   export HANABI_LIVE_PORT="${HANABI_LIVE_PORT:-1212}"
@@ -236,7 +248,7 @@ build_fork() {
   mkdir -p "$CACHE_DIR/go-mod" "$CACHE_DIR/go-build"
   if [[ "${HANABI_LIVE_SKIP_CLIENT_BUILD:-0}" != "1" ]]; then
     require_command npm
-    (cd "$FORK_DIR" && npm install --ignore-scripts)
+    (cd "$FORK_DIR" && npm install --ignore-scripts --omit=dev)
     "$ROOT_DIR/third_party/hanabi-live/packages/client/build_client.sh"
     prepare_dev_client_bundle
   else

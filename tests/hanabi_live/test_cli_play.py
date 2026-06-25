@@ -197,15 +197,24 @@ roster:
                 },
             )
 
+    live_slice_delays: list[float] = []
+
+    def fake_live_slice(
+        *,
+        created_game,
+        payload,
+        replay_dir,
+        control_client,
+        timeout_seconds,
+        bot_action_delay_seconds,
+    ) -> Path:
+        live_slice_delays.append(bot_action_delay_seconds)
+        return tmp_path / "replay.json"
+
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setattr(
-        cli,
-        "run_single_game_live_slice",
-        lambda *, created_game, payload, replay_dir, control_client, timeout_seconds: tmp_path
-        / "replay.json",
-    )
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -222,6 +231,7 @@ roster:
 
     assert exit_code == 0
     assert len(started) == 1
+    assert live_slice_delays == [cli.DEFAULT_BOT_ACTION_DELAY_SECONDS]
     assert created_payloads[0]["game"]["game_seed"] == 300
     assert created_payloads[0]["seeded_initial_layout"]["seat_order"] == [1, 0]
     output = capsys.readouterr().out
@@ -263,6 +273,144 @@ def test_play_opens_local_human_magic_join_link(monkeypatch) -> None:
     cli._open_local_human_links(created_game, payload)
 
     assert opened_urls == ["http://127.0.0.1:1212/join/local-human"]
+
+
+def test_play_opens_every_local_human_magic_join_link(monkeypatch) -> None:
+    opened_urls: list[str] = []
+    created_game = cli.CreatedSingleGame(
+        game_id="single_game_300",
+        mode="single_game",
+        game_seed=300,
+        layout_source="payload",
+        seat_order=[1, 0],
+        join_links={
+            "roster_player_0": "http://127.0.0.1:1212/join/local-human-0",
+            "roster_player_1": "http://127.0.0.1:1212/join/local-human-1",
+        },
+    )
+    payload = {
+        "roster_players": [
+            {
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+                "location": "local",
+            },
+            {
+                "roster_player_id": "roster_player_1",
+                "type": "human",
+                "location": "local",
+            },
+        ]
+    }
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
+
+    cli._open_local_human_links(created_game, payload)
+
+    assert opened_urls == [
+        "http://127.0.0.1:1212/join/local-human-0",
+        "http://127.0.0.1:1212/join/local-human-1",
+    ]
+
+
+def test_play_local_human_only_single_game_opens_two_links_and_waits(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "single_game_local_humans.yaml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 500
+  game_index: 0
+roster:
+  - type: human
+    location: local
+  - type: human
+    location: local
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 500
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    opened_urls: list[str] = []
+    stack_instances: list[FakeStack] = []
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, compose_file, control_port):
+            assert control_port == 8081
+            self.started = False
+            self.stopped = False
+            stack_instances.append(self)
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            self.started = True
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            assert [player["type"] for player in payload["roster_players"]] == [
+                "human",
+                "human",
+            ]
+            return cli.CreatedSingleGame(
+                game_id="single_game_500",
+                mode="single_game",
+                game_seed=500,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human-0",
+                    "roster_player_1": "http://127.0.0.1:8081/join/local-human-1",
+                },
+            )
+
+    def fail_if_bot_runner_called(**_kwargs) -> Path:
+        raise AssertionError("human-only games should not use the bot replay runner")
+
+    def interrupt_after_manual_wait() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_bot_runner_called)
+    monkeypatch.setattr(cli, "_wait_for_manual_single_game", interrupt_after_manual_wait)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        ["play", "--config", str(config_path), "--runner", "compose"]
+    )
+
+    assert exit_code == 130
+    assert opened_urls == [
+        "http://127.0.0.1:8081/join/local-human-0",
+        "http://127.0.0.1:8081/join/local-human-1",
+    ]
+    assert len(stack_instances) == 1
+    assert stack_instances[0].started
+    assert stack_instances[0].stopped
+    output = capsys.readouterr()
+    assert "created single_game: single_game_500" in output.out
+    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human-0" in output.out
+    assert "join roster_player_1: http://127.0.0.1:8081/join/local-human-1" in output.out
+    assert "replay written:" not in output.out
 
 
 def test_play_rewrites_only_remote_human_links_through_verified_ngrok(
@@ -351,18 +499,24 @@ roster:
         def shutdown(self) -> None:
             lifecycle.append("ngrok_shutdown")
 
+    def fake_live_slice(
+        *,
+        created_game,
+        payload,
+        replay_dir,
+        control_client,
+        timeout_seconds,
+        bot_action_delay_seconds,
+    ) -> Path:
+        return tmp_path / "replay.json"
+
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "PublicJoinProxy", FakePublicJoinProxy)
     monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setattr(
-        cli,
-        "run_single_game_live_slice",
-        lambda *, created_game, payload, replay_dir, control_client, timeout_seconds: tmp_path
-        / "replay.json",
-    )
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -551,16 +705,22 @@ roster:
         def __init__(self, *, local_base_url: str):
             raise AssertionError("ngrok should not start without remote humans")
 
+    def fake_live_slice(
+        *,
+        created_game,
+        payload,
+        replay_dir,
+        control_client,
+        timeout_seconds,
+        bot_action_delay_seconds,
+    ) -> Path:
+        return tmp_path / "replay.json"
+
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "NgrokTunnel", UnexpectedTunnel)
-    monkeypatch.setattr(
-        cli,
-        "run_single_game_live_slice",
-        lambda *, created_game, payload, replay_dir, control_client, timeout_seconds: tmp_path
-        / "replay.json",
-    )
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
         ["play", "--config", str(config_path), "--runner", "compose", "--no-browser"]
@@ -690,6 +850,8 @@ roster:
             "--runner",
             "compose",
             "--no-browser",
+            "--bot-action-delay",
+            "0",
         ]
     )
 
@@ -717,6 +879,88 @@ roster:
     assert replay["actions"] == [{"turn_index": 0, "type": 0, "target": 0, "value": 0}]
     assert replay["final_score"] == 1
     assert replay["terminal_reason"] == "normal"
+
+
+def test_play_interrupt_stops_stack_started_by_this_invocation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path = tmp_path / "single_game_local_random_bot.yaml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 400
+  game_index: 7
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: builtin://random
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 407
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    stack_instances: list[FakeStack] = []
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, compose_file, control_port):
+            assert control_port == 8081
+            self.started = False
+            self.stopped = False
+            stack_instances.append(self)
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            self.started = True
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            return cli.CreatedSingleGame(
+                game_id="single_game_407",
+                mode="single_game",
+                game_seed=407,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
+                },
+            )
+
+    def interrupting_live_slice(**_kwargs) -> Path:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "run_single_game_live_slice", interrupting_live_slice)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda _url: None)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        ["play", "--config", str(config_path), "--runner", "compose"]
+    )
+
+    assert exit_code == 130
+    assert len(stack_instances) == 1
+    assert stack_instances[0].started
+    assert stack_instances[0].stopped
 
 
 def test_play_creates_pregame_table_and_runs_repeated_slice(
