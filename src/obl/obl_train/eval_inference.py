@@ -181,7 +181,20 @@ def resolve_checkpoint_path(
         raise FileNotFoundError(
             f"Checkpoint folder contains no .safetensors files: {checkpoint_dir}"
         )
+    seed_zero_checkpoint = _seed_zero_checkpoint(checkpoints)
+    if seed_zero_checkpoint is not None:
+        return seed_zero_checkpoint
     return checkpoints[0]
+
+
+def _seed_zero_checkpoint(checkpoints: list[Path]) -> Path | None:
+    for checkpoint in checkpoints:
+        stem = checkpoint.stem.lower()
+        if stem in {"seed_0", "seed0"}:
+            return checkpoint
+        if stem.endswith("_seed_0") or stem.endswith("_seed0"):
+            return checkpoint
+    return None
 
 
 def _apply_eval_derived_flags(config: dict[str, Any]) -> None:

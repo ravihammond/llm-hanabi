@@ -1,0 +1,9 @@
+mode: single_game
+game:
+  seed: 1300
+  game_index: 0
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: src/obl/obl_train/outputs/2026-06-16/06-16-12

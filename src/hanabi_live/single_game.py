@@ -22,9 +22,17 @@ class BotGameMirror:
     deck_order: list[dict]
     known_roster_player_ids: set[str] = field(default_factory=set)
     events: list[dict] = field(default_factory=list)
+    policy_env: Any | None = None
+    policy_state: Any | None = None
+    policy_observation: dict[str, Any] | None = None
+    hand_order_by_seat: list[list[int | None]] | None = None
+    next_draw_order: int = 0
+    rng_counter: int = 0
 
     @classmethod
-    def from_start_game(cls, start_game: dict) -> "BotGameMirror":
+    def from_start_game(
+        cls, start_game: dict, *, enable_policy_inputs: bool = False
+    ) -> "BotGameMirror":
         """Initialize a mirror from explicit start_game metadata."""
 
         assignment = start_game["roster_player_to_seat_id"]
@@ -50,7 +58,7 @@ class BotGameMirror:
                     "start_game": start_game,
                 },
             )
-        return cls(
+        mirror = cls(
             roster_player_id=start_game["roster_player_id"],
             current_seat_id=current_seat_id,
             deck_order=start_game["deck_order"],
@@ -58,6 +66,9 @@ class BotGameMirror:
                 start_game.get("known_roster_player_ids", [])
             ),
         )
+        if enable_policy_inputs:
+            mirror._initialize_policy_inputs(start_game)
+        return mirror
 
     def apply_public_event(self, event: dict) -> None:
         """Apply one Canonical Public Event to the mirror."""
@@ -81,7 +92,194 @@ class BotGameMirror:
                     "known_roster_player_ids": sorted(self.known_roster_player_ids),
                 },
             )
+        if event.get("type") == "action_applied":
+            self._apply_policy_action(event)
         self.events.append(event)
+
+    def policy_action_request_payload(self, *, roster_index: int) -> dict[str, Any]:
+        """Return the current eval observation and legal-action mask."""
+
+        if (
+            self.policy_env is None
+            or self.policy_state is None
+            or self.policy_observation is None
+        ):
+            raise BotFailureError(
+                "Bot Game Mirror policy inputs are not initialized.",
+                report={
+                    "failure_type": "mirror_layout_mismatch",
+                    "message": "Bot Game Mirror policy inputs are not initialized.",
+                },
+            )
+        agent_id = self.policy_env.agents[roster_index]
+        legal_moves = self.policy_env.get_legal_moves(self.policy_state)[agent_id]
+        return {
+            "observation": _json_array(self.policy_observation[agent_id]),
+            "legal_action_mask": _json_array(legal_moves),
+        }
+
+    def _initialize_policy_inputs(self, start_game: dict) -> None:
+        import contextlib
+        import io
+
+        import jax.numpy as jnp
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            from jaxmarl.environments.hanabi import Hanabi
+
+        deck_pairs = _deck_pairs(start_game["deck_order"])
+        seat_order = [int(roster_index) for roster_index in start_game["seat_order"]]
+        self.policy_env = Hanabi(
+            num_agents=len(seat_order),
+            shuffle_player_order=True,
+        )
+        deck = self.policy_env._one_hot_encode_deck(
+            jnp.asarray(deck_pairs, dtype=jnp.int32)
+        )
+        self.policy_state = self.policy_env.get_first_state(
+            deck,
+            jnp.asarray(seat_order, dtype=jnp.int32),
+        )
+        self.policy_observation = self.policy_env.get_obs(
+            self.policy_state,
+            self.policy_state,
+            self.policy_env.num_moves - 1,
+        )
+        hand_size = int(self.policy_env.hand_size)
+        self.hand_order_by_seat = [
+            [
+                seat_index * hand_size + slot_index
+                for slot_index in range(hand_size)
+            ]
+            for seat_index in range(len(seat_order))
+        ]
+        self.next_draw_order = len(seat_order) * hand_size
+
+    def _apply_policy_action(self, event: dict) -> None:
+        if self.policy_env is None or self.policy_state is None:
+            return
+        action = event.get("action")
+        if not isinstance(action, dict):
+            raise BotFailureError(
+                "Canonical Public Event action_applied must include an action object.",
+                report={
+                    "failure_type": "mirror_event_mismatch",
+                    "message": "Canonical Public Event action_applied must include an action object.",
+                    "event": event,
+                },
+            )
+
+        import jax
+        import numpy as np
+
+        seat_index = int(np.nonzero(np.asarray(self.policy_state.cur_player_idx))[0][0])
+        action_index = self._policy_action_index(action, seat_index=seat_index)
+        roster_index = int(np.asarray(self.policy_state.seat_order)[seat_index])
+        actions = {
+            agent_id: self.policy_env.num_moves - 1
+            for agent_id in self.policy_env.agents
+        }
+        actions[self.policy_env.agents[roster_index]] = action_index
+        self.rng_counter += 1
+        (
+            self.policy_observation,
+            self.policy_state,
+            _rewards,
+            _dones,
+            _info,
+        ) = self.policy_env.step(
+            jax.random.PRNGKey(self.rng_counter),
+            self.policy_state,
+            actions,
+        )
+        self._update_hand_order(action, seat_index=seat_index)
+
+    def _policy_action_index(self, action: dict, *, seat_index: int) -> int:
+        action_type = int(action["type"])
+        if action_type in {0, 1}:
+            slot = self._slot_for_card_order(seat_index, int(action["target"]))
+            return int(self.policy_env.hand_size) + slot if action_type == 0 else slot
+        if action_type == 2:
+            relative_target = self._relative_target_index(
+                seat_index, int(action["target"])
+            )
+            return (
+                2 * int(self.policy_env.hand_size)
+                + relative_target * int(self.policy_env.num_colors)
+                + int(action["value"])
+            )
+        if action_type == 3:
+            relative_target = self._relative_target_index(
+                seat_index, int(action["target"])
+            )
+            return (
+                2 * int(self.policy_env.hand_size)
+                + (int(self.policy_env.num_agents) - 1)
+                * int(self.policy_env.num_colors)
+                + relative_target * int(self.policy_env.num_ranks)
+                + int(action["value"])
+            )
+        raise BotFailureError(
+            f"Unsupported Canonical Public Event action type {action_type}.",
+            report={
+                "failure_type": "mirror_event_mismatch",
+                "message": f"Unsupported Canonical Public Event action type {action_type}.",
+                "action": action,
+            },
+        )
+
+    def _slot_for_card_order(self, seat_index: int, card_order: int) -> int:
+        if self.hand_order_by_seat is None:
+            raise BotFailureError("Bot Game Mirror hand order is not initialized.")
+        hand = self.hand_order_by_seat[seat_index]
+        if card_order not in hand:
+            raise BotFailureError(
+                "Bot Game Mirror received play/discard for an unknown card order.",
+                report={
+                    "failure_type": "mirror_event_mismatch",
+                    "message": "Bot Game Mirror received play/discard for an unknown card order.",
+                    "seat_index": seat_index,
+                    "card_order": card_order,
+                    "hand_order": hand,
+                },
+            )
+        return hand.index(card_order)
+
+    def _relative_target_index(self, seat_index: int, target_seat_index: int) -> int:
+        if self.hand_order_by_seat is None:
+            raise BotFailureError("Bot Game Mirror hand order is not initialized.")
+        return (target_seat_index - seat_index - 1) % len(self.hand_order_by_seat)
+
+    def _update_hand_order(self, action: dict, *, seat_index: int) -> None:
+        action_type = int(action["type"])
+        if action_type not in {0, 1}:
+            return
+        if self.hand_order_by_seat is None:
+            raise BotFailureError("Bot Game Mirror hand order is not initialized.")
+        hand = self.hand_order_by_seat[seat_index]
+        slot = self._slot_for_card_order(seat_index, int(action["target"]))
+        hand.pop(slot)
+        if self.next_draw_order < len(self.deck_order):
+            hand.append(self.next_draw_order)
+            self.next_draw_order += 1
+        else:
+            hand.append(None)
+
+
+def _deck_pairs(deck_order: list) -> list[tuple[int, int]]:
+    pairs = []
+    for card in deck_order:
+        if isinstance(card, dict):
+            pairs.append((int(card["color"]), int(card["rank"])))
+        else:
+            pairs.append((int(card[0]), int(card[1])))
+    return pairs
+
+
+def _json_array(value: Any) -> list:
+    import numpy as np
+
+    return np.asarray(value).tolist()
 
 
 def _start_game_payload(
@@ -196,23 +394,28 @@ def run_single_game_live_slice(
     bridges: list[SubprocessBotBridge] = []
     replay_path = replay_dir / f"{created_game.game_id}.json"
     last_event_count = 0
-    deadline = time.monotonic() + timeout_seconds
     try:
         for player in bot_players:
+            requires_policy_inputs = player["model_path"] != "builtin://random"
             bridge = bot_factory(
                 roster_player_id=player["roster_player_id"],
                 model_path=player["model_path"],
             )
             start_game = _start_game_payload(created_game, payload, player)
-            mirror = BotGameMirror.from_start_game(start_game)
+            mirror = BotGameMirror.from_start_game(
+                start_game,
+                enable_policy_inputs=requires_policy_inputs,
+            )
             bridge.start_game(start_game)
             bridges.append(bridge)
             bot_records[player["roster_player_id"]] = {
                 "player": player,
                 "bridge": bridge,
                 "mirror": mirror,
+                "requires_policy_inputs": requires_policy_inputs,
             }
 
+        deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             status = control_client.get_session_status(created_game.game_id)
             events = list(status.get("canonical_public_events") or [])
@@ -263,8 +466,21 @@ def run_single_game_live_slice(
                             "status": status,
                         },
                     )
-                bridge = bot_records[roster_player_id]["bridge"]
-                action = bridge.request_action(legal_actions)
+                record = bot_records[roster_player_id]
+                bridge = record["bridge"]
+                action_request_payload: dict[str, Any] = {}
+                if "observation" in status and "legal_action_mask" in status:
+                    action_request_payload["observation"] = status["observation"]
+                    action_request_payload["legal_action_mask"] = status[
+                        "legal_action_mask"
+                    ]
+                elif record["requires_policy_inputs"]:
+                    action_request_payload.update(
+                        record["mirror"].policy_action_request_payload(
+                            roster_index=record["player"]["roster_index"],
+                        )
+                    )
+                action = bridge.request_action(legal_actions, **action_request_payload)
                 if bot_action_delay_seconds > 0:
                     sleeper(bot_action_delay_seconds)
                 control_client.submit_bot_action(

@@ -13,6 +13,7 @@ from safetensors.flax import save_file
 
 ROOT = Path(__file__).resolve().parents[3]
 OBL_TRAIN_DIR = ROOT / "src" / "obl" / "obl_train"
+FIXTURE_CHECKPOINT_DIR = ROOT / "tests" / "fixtures" / "rcpo_eval_checkpoint"
 
 
 def test_rcpo_checkpoint_folder_runs_headless_greedy_inference(
@@ -38,6 +39,125 @@ def test_rcpo_checkpoint_folder_runs_headless_greedy_inference(
     assert result.action_index in legal_indices
     assert result.action_label == inference.encode_action(result.action_index)
     assert result.hidden_state is not None
+
+
+def test_live_obl_adapter_matches_eval_action_with_committed_fixture() -> None:
+    from hanabi_live.adapters.obl_model import load_model_adapter
+    from obl.obl_train.eval_inference import load_eval_inference_policy
+
+    adapter = load_model_adapter(str(FIXTURE_CHECKPOINT_DIR))
+    adapter.start_game(_start_game_payload())
+
+    inference = load_eval_inference_policy(FIXTURE_CHECKPOINT_DIR)
+    obs, state = inference.env.reset(jax.random.PRNGKey(0))
+    legal_moves = inference.env.get_legal_moves(state)
+    agent_id = _agent_with_live_legal_actions(inference, legal_moves)
+
+    hidden_state = inference.initial_hidden_state(batch_size=1)
+    result = inference.greedy_action(
+        observation=obs[agent_id],
+        legal_actions=legal_moves[agent_id],
+        hidden_state=hidden_state,
+    )
+    legal_indices = np.where(np.asarray(legal_moves[agent_id]) == 1)[0].tolist()
+    legal_labels = [
+        inference.canonical_action_label(index) for index in legal_indices
+    ]
+
+    action = adapter.choose_action(
+        {
+            "observation": np.asarray(obs[agent_id]).tolist(),
+            "legal_action_mask": np.asarray(legal_moves[agent_id]).tolist(),
+            "legal_actions": legal_labels,
+        }
+    )
+
+    assert action == inference.canonical_action_label(result.action_index)
+
+
+def test_model_folder_defaults_to_seed_zero_checkpoint(
+    monkeypatch, tmp_path: Path
+) -> None:
+    checkpoint_dir = tmp_path / "rcpo-checkpoint"
+    checkpoint_dir.mkdir()
+    config_path = checkpoint_dir / "config.yaml"
+    config_path.write_text("{}\n")
+    (checkpoint_dir / "AAA_seed_1.safetensors").write_bytes(b"")
+    seed_zero_checkpoint = checkpoint_dir / "IPPO_2P_seed_0.safetensors"
+    seed_zero_checkpoint.write_bytes(b"")
+    captured: dict[str, Path | None] = {}
+
+    import obl.obl_train.eval_inference as eval_inference
+
+    def fake_load_eval_inference_policy(
+        checkpoint_dir_arg,
+        *,
+        config_path=None,
+        checkpoint_path=None,
+    ):
+        captured["checkpoint_dir"] = Path(checkpoint_dir_arg)
+        captured["config_path"] = Path(config_path) if config_path is not None else None
+        captured["checkpoint_path"] = (
+            Path(checkpoint_path) if checkpoint_path is not None else None
+        )
+        return object()
+
+    monkeypatch.setattr(
+        eval_inference,
+        "load_eval_inference_policy",
+        fake_load_eval_inference_policy,
+    )
+
+    from hanabi_live.adapters.obl_model import load_model_adapter
+
+    adapter = load_model_adapter(str(checkpoint_dir))
+
+    assert adapter.checkpoint_path == seed_zero_checkpoint
+    assert captured == {
+        "checkpoint_dir": checkpoint_dir,
+        "config_path": config_path,
+        "checkpoint_path": seed_zero_checkpoint,
+    }
+
+
+def test_live_obl_adapter_translates_eval_slot_to_hanabi_live_action() -> None:
+    from hanabi_live.adapters.obl_model import OblModelPathAdapter
+    from obl.obl_train.eval_inference import GreedyAction
+
+    hidden_state = object()
+
+    class FakeInference:
+        def greedy_action(self, **_kwargs):
+            return GreedyAction(
+                action_index=6,
+                action_label="P1",
+                hidden_state=hidden_state,
+            )
+
+        def canonical_action_label(self, action_index: int) -> str:
+            assert action_index == 6
+            return "play_slot_1"
+
+    adapter = OblModelPathAdapter(
+        model_path=Path("/models/rcpo"),
+        checkpoint_path=Path("/models/rcpo/seed_0.safetensors"),
+        config_path=Path("/models/rcpo/config.yaml"),
+        inference=FakeInference(),
+        hidden_state=hidden_state,
+    )
+
+    action = adapter.choose_action(
+        {
+            "observation": [0.0],
+            "legal_action_mask": [1],
+            "legal_actions": [
+                '{"type":0,"target":40,"value":0}',
+                '{"type":0,"target":41,"value":0}',
+            ],
+        }
+    )
+
+    assert action == '{"type":0,"target":41,"value":0}'
 
 
 def test_live_obl_adapter_reuses_eval_inference_seam(tmp_path: Path) -> None:

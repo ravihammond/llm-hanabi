@@ -7,6 +7,8 @@ from hanabi_live import cli
 from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
 from hanabi_live.layout import SeededInitialLayout
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 
 def _valid_deck() -> list[tuple[int, int]]:
     deck = []
@@ -14,6 +16,110 @@ def _valid_deck() -> list[tuple[int, int]]:
         for rank, count in enumerate(CARD_COUNTS_BY_RANK):
             deck.extend((color, rank) for _ in range(count))
     return deck
+
+
+def test_local_model_bot_configs_run_through_native_runner(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_paths = [
+        REPO_ROOT
+        / "configs"
+        / "hanabi_live"
+        / "single_game_local_human_local_model_bot.yaml",
+        REPO_ROOT
+        / "configs"
+        / "hanabi_live"
+        / "single_game_local_human_local_model_bot_seeded.yaml",
+    ]
+    layout_seeds: list[int] = []
+    created_payloads: list[dict] = []
+    started_ports: list[int] = []
+
+    def fake_layout(seed: int, *, num_players: int):
+        layout_seeds.append(seed)
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    class FakeNativeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            self.control_port = control_port
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            started_ports.append(self.control_port)
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            created_payloads.append(payload)
+            return cli.CreatedSingleGame(
+                game_id=f"single_game_{len(created_payloads)}",
+                mode="single_game",
+                game_seed=payload["game"]["game_seed"],
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
+                },
+            )
+
+    def fake_live_slice(
+        *,
+        created_game,
+        payload,
+        replay_dir,
+        control_client,
+        timeout_seconds,
+        bot_action_delay_seconds,
+    ) -> Path:
+        return tmp_path / f"{created_game.game_id}.json"
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeNativeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+
+    for config_path in config_paths:
+        exit_code = cli.main(
+            [
+                "play",
+                "--config",
+                str(config_path),
+                "--replay-dir",
+                str(tmp_path),
+                "--no-browser",
+                "--bot-action-delay",
+                "0",
+            ]
+        )
+        assert exit_code == 0
+
+    output = capsys.readouterr().out
+    assert "generated seed:" in output
+    assert started_ports == [8081, 8081]
+    assert len(layout_seeds) == 2
+    assert created_payloads[0]["game"]["seed"] == layout_seeds[0]
+    assert created_payloads[0]["game"]["game_index"] == 0
+    assert created_payloads[1]["game"]["seed"] == 1300
+    assert created_payloads[1]["game"]["game_seed"] == layout_seeds[1]
+    assert [
+        payload["roster_players"][1]["model_path"] for payload in created_payloads
+    ] == [
+        "src/obl/obl_train/outputs/2026-06-16/06-16-12",
+        "src/obl/obl_train/outputs/2026-06-16/06-16-12",
+    ]
 
 
 def test_play_resolves_overrides_and_writes_artifact(

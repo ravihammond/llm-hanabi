@@ -180,6 +180,37 @@ roster:
 
 This is stored at `configs/hanabi_live/single_game_trained_model.yaml`.
 
+Local human vs local RCPO model bot, generated seed:
+
+```yaml
+mode: single_game
+game:
+  game_index: 0
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: src/obl/obl_train/outputs/2026-06-16/06-16-12
+```
+
+This is stored at `configs/hanabi_live/single_game_local_human_local_model_bot.yaml`.
+
+Local human vs local RCPO model bot, fixed seed:
+
+```yaml
+mode: single_game
+game:
+  seed: 1300
+  game_index: 0
+roster:
+  - type: human
+    location: local
+  - type: bot
+    model_path: src/obl/obl_train/outputs/2026-06-16/06-16-12
+```
+
+This is stored at `configs/hanabi_live/single_game_local_human_local_model_bot_seeded.yaml`.
+
 ## Smoke Tests
 
 First vertical slice command:
@@ -233,6 +264,22 @@ uv run hanabi-live play --config configs/hanabi_live/single_game_trained_model.y
 Replace `/absolute/path/to/model-folder` with a local model folder before
 running. The bot still runs outside the Hanabi.live containers through
 subprocess JSON.
+
+Local RCPO model smoke, generated seed:
+
+```bash
+uv run hanabi-live play --config configs/hanabi_live/single_game_local_human_local_model_bot.yaml
+```
+
+Local RCPO model smoke, fixed seed:
+
+```bash
+uv run hanabi-live play --config configs/hanabi_live/single_game_local_human_local_model_bot_seeded.yaml
+```
+
+Both configs point at `src/obl/obl_train/outputs/2026-06-16/06-16-12`,
+default to that folder's `seed_0` checkpoint when multiple checkpoints exist,
+and read architecture plus conventions from its saved config.
 
 Replay open smoke:
 

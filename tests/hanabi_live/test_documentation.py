@@ -29,6 +29,8 @@ def test_research_workflow_docs_cover_issue_49_acceptance_criteria() -> None:
         "configs/hanabi_live/pregame_table_local_random_bot.yaml",
         "configs/hanabi_live/single_game_remote_human.yaml",
         "configs/hanabi_live/single_game_trained_model.yaml",
+        "configs/hanabi_live/single_game_local_human_local_model_bot.yaml",
+        "configs/hanabi_live/single_game_local_human_local_model_bot_seeded.yaml",
         "uv run hanabi-live replay open artifacts/hanabi-live/replays/single_game_0.json",
         "Docker",
         "ports",
@@ -94,6 +96,14 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
         REPO_ROOT / "configs" / "hanabi_live" / "pregame_table_local_random_bot.yaml",
         REPO_ROOT / "configs" / "hanabi_live" / "single_game_remote_human.yaml",
         REPO_ROOT / "configs" / "hanabi_live" / "single_game_trained_model.yaml",
+        REPO_ROOT
+        / "configs"
+        / "hanabi_live"
+        / "single_game_local_human_local_model_bot.yaml",
+        REPO_ROOT
+        / "configs"
+        / "hanabi_live"
+        / "single_game_local_human_local_model_bot_seeded.yaml",
     ]
 
     for path in config_paths:
@@ -115,6 +125,26 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
     trained = yaml.safe_load(config_paths[3].read_text(encoding="utf-8"))
     assert any(
         player.get("type") == "bot"
-        and player.get("model_path") == "/absolute/path/to/model-folder"
+        and str(player.get("model_path")).endswith(
+            "src/obl/obl_train/outputs/2026-06-16/06-16-12"
+        )
         for player in trained["roster"]
+    )
+
+    local_model = yaml.safe_load(config_paths[4].read_text(encoding="utf-8"))
+    assert "seed" not in local_model["game"]
+    assert any(
+        player.get("type") == "bot"
+        and player.get("model_path")
+        == "src/obl/obl_train/outputs/2026-06-16/06-16-12"
+        for player in local_model["roster"]
+    )
+
+    seeded_local_model = yaml.safe_load(config_paths[5].read_text(encoding="utf-8"))
+    assert seeded_local_model["game"]["seed"] == 1300
+    assert any(
+        player.get("type") == "bot"
+        and player.get("model_path")
+        == "src/obl/obl_train/outputs/2026-06-16/06-16-12"
+        for player in seeded_local_model["roster"]
     )

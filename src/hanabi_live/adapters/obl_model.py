@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,9 @@ class OblModelPathAdapter:
         canonical_action = self.inference.canonical_action_label(result.action_index)
         if canonical_action in legal_actions:
             return canonical_action
+        live_action = _live_action_for_canonical_label(canonical_action, legal_actions)
+        if live_action is not None:
+            return live_action
         if result.action_label in legal_actions:
             return result.action_label
         if str(result.action_index) in legal_actions:
@@ -132,6 +136,9 @@ def _resolve_checkpoint_path(path: Path) -> Path:
         raise OblModelAdapterError(
             f"Bot Model Path directory contains no .safetensors checkpoints: {path}"
         )
+    seed_zero_checkpoint = _seed_zero_checkpoint(checkpoints)
+    if seed_zero_checkpoint is not None:
+        return seed_zero_checkpoint
     return checkpoints[0]
 
 
@@ -144,4 +151,78 @@ def _resolve_config_path(path: Path, checkpoint_path: Path) -> Path | None:
     for candidate in candidates:
         if candidate.exists():
             return candidate
+    return None
+
+
+def _live_action_for_canonical_label(
+    canonical_action: str, legal_actions: list[str]
+) -> str | None:
+    if canonical_action == "noop":
+        return None
+
+    parsed_actions = []
+    for action in legal_actions:
+        try:
+            parsed = json.loads(action)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            parsed_actions.append((action, parsed))
+
+    if canonical_action.startswith("play_slot_"):
+        return _nth_action_of_type(
+            parsed_actions, action_type=0, slot=_slot_index(canonical_action)
+        )
+    if canonical_action.startswith("discard_slot_"):
+        return _nth_action_of_type(
+            parsed_actions, action_type=1, slot=_slot_index(canonical_action)
+        )
+    if canonical_action.startswith("clue_color_"):
+        return _matching_clue_action(
+            parsed_actions, action_type=2, value=_slot_index(canonical_action)
+        )
+    if canonical_action.startswith("clue_rank_"):
+        return _matching_clue_action(
+            parsed_actions, action_type=3, value=_slot_index(canonical_action)
+        )
+    return None
+
+
+def _slot_index(label: str) -> int:
+    return int(label.rsplit("_", 1)[1])
+
+
+def _nth_action_of_type(
+    parsed_actions: list[tuple[str, dict[str, Any]]],
+    *,
+    action_type: int,
+    slot: int,
+) -> str | None:
+    matching_actions = [
+        raw for raw, parsed in parsed_actions if parsed.get("type") == action_type
+    ]
+    if 0 <= slot < len(matching_actions):
+        return matching_actions[slot]
+    return None
+
+
+def _matching_clue_action(
+    parsed_actions: list[tuple[str, dict[str, Any]]],
+    *,
+    action_type: int,
+    value: int,
+) -> str | None:
+    for raw, parsed in parsed_actions:
+        if parsed.get("type") == action_type and parsed.get("value") == value:
+            return raw
+    return None
+
+
+def _seed_zero_checkpoint(checkpoints: list[Path]) -> Path | None:
+    for checkpoint in checkpoints:
+        stem = checkpoint.stem.lower()
+        if stem in {"seed_0", "seed0"}:
+            return checkpoint
+        if stem.endswith("_seed_0") or stem.endswith("_seed0"):
+            return checkpoint
     return None
