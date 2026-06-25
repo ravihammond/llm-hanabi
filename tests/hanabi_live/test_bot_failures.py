@@ -818,6 +818,45 @@ def test_bot_game_mirror_layout_mismatch_fails_loudly_and_preserves_artifact(
     assert failure["partial_replay"]["seeded_initial_layout"]["deck_order"] == []
 
 
+def test_started_model_bridge_shuts_down_when_mirror_initialization_fails(
+    tmp_path: Path,
+) -> None:
+    payload = _payload()
+    payload["roster_players"][1]["model_path"] = "/models/rcpo"
+    payload["seeded_initial_layout"]["deck_order"] = []
+    shutdowns: list[str] = []
+
+    class TrackedBridge:
+        def __init__(self, *, roster_player_id: str, model_path: str) -> None:
+            self.roster_player_id = roster_player_id
+            self.model_path = model_path
+
+        def start_game(self, payload: dict[str, Any]) -> None:
+            return None
+
+        def send_public_event(self, event: dict[str, Any]) -> None:
+            return None
+
+        def request_action(self, legal_actions: list[str]) -> str:
+            return legal_actions[0]
+
+        def shutdown(self) -> None:
+            shutdowns.append(self.roster_player_id)
+
+    with pytest.raises(BotFailureError, match="Bot Game Mirror"):
+        run_single_game_live_slice(
+            created_game=_created_game(),
+            payload=payload,
+            replay_dir=tmp_path,
+            control_client=BotTurnControlClient(),  # type: ignore[arg-type]
+            bot_factory=TrackedBridge,
+            poll_interval_seconds=0,
+            timeout_seconds=1,
+        )
+
+    assert shutdowns == ["roster_player_1"]
+
+
 def test_bot_game_mirror_event_mismatch_fails_loudly() -> None:
     start_game = {
         "roster_player_id": "roster_player_1",

@@ -401,13 +401,13 @@ def run_single_game_live_slice(
                 roster_player_id=player["roster_player_id"],
                 model_path=player["model_path"],
             )
+            bridges.append(bridge)
             start_game = _start_game_payload(created_game, payload, player)
             mirror = BotGameMirror.from_start_game(
                 start_game,
                 enable_policy_inputs=requires_policy_inputs,
             )
             bridge.start_game(start_game)
-            bridges.append(bridge)
             bot_records[player["roster_player_id"]] = {
                 "player": player,
                 "bridge": bridge,
