@@ -18,6 +18,7 @@ from jaxmarl import make
 from jaxmarl.wrappers.baselines import LogWrapper, load_params
 from omegaconf import OmegaConf
 from ah2ac2.nn.multi_layer_lstm import LstmCellWithHiddenStateReset
+from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 
 
 class ActorLstm(nn.Module):
@@ -201,8 +202,9 @@ def make_train(config):
         )
 
         # INIT ENV
-        rng, _rng = jax.random.split(rng)
-        reset_rng = jax.random.split(_rng, config.num_envs)
+        reset_seed_key = rng
+        rng = runtime_key_from_game_seed_key(reset_seed_key)
+        reset_rng = jax.random.split(reset_seed_key, config.num_envs)
         obsv, env_state = jax.vmap(env.reset, in_axes=0)(reset_rng)
         init_hstate = network.initialize_carry(config.num_actors)
 
@@ -241,8 +243,9 @@ def make_train(config):
                 runner_state = (train_state, env_state, obsv, done_batch, hstate, rng)
                 return runner_state, (step_infos, step_rewards, step_dones)
 
-            rng, _rng = jax.random.split(rng)
-            test_reset_rng = jax.random.split(_rng, config.num_test_envs)
+            test_seed_key = rng
+            rng = runtime_key_from_game_seed_key(test_seed_key)
+            test_reset_rng = jax.random.split(test_seed_key, config.num_test_envs)
             test_obsv, test_env_state = jax.vmap(env.reset, in_axes=0)(test_reset_rng)
             test_init_hstate = network.initialize_carry(config.num_test_actors)
 

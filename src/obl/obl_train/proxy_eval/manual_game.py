@@ -36,6 +36,8 @@ import numpy as np
 from jaxmarl import make
 from jaxmarl.wrappers.baselines import LogWrapper
 
+from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
+
 # Reuse policy-building code from sample_crossplay to avoid divergence.
 from sample_crossplay import (  # noqa: E402
     Agent as BcVaeAgent,
@@ -348,9 +350,8 @@ def main():
     # Run game
     use_jit = bool(args.use_jit)
     with jax.disable_jit(not use_jit):
-        rng = jax.random.PRNGKey(seed)
-        rng, _rng = jax.random.split(rng)
-        obs, env_state = env.reset(_rng)
+        rng = runtime_key_from_game_seed(seed)
+        obs, env_state = env.reset(key_from_game_seed(seed))
         legal_moves = env.get_legal_moves(unwrap_state(env_state))
 
         done = False

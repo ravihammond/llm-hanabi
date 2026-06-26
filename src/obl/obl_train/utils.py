@@ -1,7 +1,8 @@
-from typing import Dict, Union
+from typing import Any, Dict, Union
 import os
 import inspect
 import shutil
+import sys
 from safetensors.flax import save_file, load_file
 from flax.traverse_util import flatten_dict
 import wandb
@@ -26,6 +27,13 @@ from omegaconf import OmegaConf
 from conventions.base import BaseConventionRewardWrapper
 from conventions.utils import get_verifier
 from jaxmarl.wrappers.baselines import LogWrapper
+from llm_hanabi.game_seed import (
+    key_from_game_seed,
+    keys_from_game_seed_range,
+    runtime_key_from_game_seed_key,
+)
+
+_RENDER_WIDTH = 88
 
 def batchify(x_E_: dict, agent_list, num_actors):
     x_PE_ = jnp.stack([x_E_[a] for a in agent_list])
@@ -103,26 +111,56 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     xp_joint_policy_index_tuples = list(itertools.permutations(range(n), env.num_agents))
     joint_policy_index_tuples = sp_joint_policy_index_tuples + xp_joint_policy_index_tuples
 
-    num_rollouts = 5000
+    num_rollouts = int(config.get("EVAL_NUM_GAMES", 5000))
     if config.get("DEBUG_EVAL", False):
         # Small debug run to see progress quickly.
         num_rollouts = int(config.get("DEBUG_EVAL_NUM_ROLLOUTS", 10))
         print(f"[eval][debug] overriding num_rollouts={num_rollouts}", flush=True)
-    rng, _rng = jax.random.split(rng)
-    rngs = jax.random.split(_rng, len(joint_policy_index_tuples) * num_rollouts)
-    rngs = rngs.reshape((len(joint_policy_index_tuples), num_rollouts, 2))
+    use_explicit_game_seed = (
+        "EVAL_GAME_SEED" in config or "EVAL_GAME_INDEX" in config
+    )
+    if use_explicit_game_seed:
+        game_seed = int(config.get("EVAL_GAME_SEED", 0))
+        game_index = int(config.get("EVAL_GAME_INDEX", 0))
+        concrete_game_seed = game_seed + game_index
+        game_seed_keys = keys_from_game_seed_range(concrete_game_seed, num_rollouts)
+        rngs = jnp.broadcast_to(
+            game_seed_keys[None, :, :],
+            (len(joint_policy_index_tuples), num_rollouts, 2),
+        )
+    else:
+        rng, _rng = jax.random.split(rng)
+        rngs = jax.random.split(_rng, len(joint_policy_index_tuples) * num_rollouts)
+        rngs = rngs.reshape((len(joint_policy_index_tuples), num_rollouts, 2))
 
+    theme = _console_theme()
+    print(theme.style("[eval] Joint policies", "bold", "cyan"), flush=True)
     print(
-        f"[eval] get_cross_play_scores: n={n} joint_policies={len(joint_policy_index_tuples)} "
-        f"num_rollouts={num_rollouts} conv_idx={conv_idx} verifier={config.get('VERIFIER_TYPE')}",
+        f"  {theme.muted('Models:')} {n} | "
+        f"{theme.muted('policies:')} {len(joint_policy_index_tuples)} "
+        f"(SP {len(sp_joint_policy_index_tuples)}, XP {len(xp_joint_policy_index_tuples)}) "
+        f"| {theme.muted('games/policy:')} {num_rollouts}",
         flush=True,
     )
+    print(
+        f"  {theme.muted('Verifier:')} {config.get('VERIFIER_TYPE')} | "
+        f"{theme.muted('conv_idx:')} {_format_conv_idx(conv_idx)}",
+        flush=True,
+    )
+    if use_explicit_game_seed:
+        last_game_seed = concrete_game_seed + max(num_rollouts - 1, 0)
+        print(
+            f"  {theme.muted('Game seeds:')} {concrete_game_seed}..{last_game_seed} "
+            f"(base {game_seed}, index {game_index})",
+            flush=True,
+        )
 
     agent = Agent(config, env)
 
     def play_game(rng, agents_params):
-        rng, _rng = jax.random.split(rng)
-        obs_O_, env_state = env.reset(_rng)
+        game_seed_key = rng
+        rng = runtime_key_from_game_seed_key(game_seed_key)
+        obs_O_, env_state = env.reset(game_seed_key)
         hidden_states_L1W_ = [agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], 1, config["LAYER_WIDTH"]) for _ in agents_params]
         cum_reward = 0.0
         done = False
@@ -283,6 +321,7 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     percent_convention_played_batch_outs = []
     percent_convention_broken_batch_outs = []
     cum_convention_action_taken_batch_outs = []
+    print(f"  {theme.muted('Progress:')}", flush=True)
     for start in range(0, J, joint_policy_batch_size):
         time_before_batch = time.time()
         stop = min(start + joint_policy_batch_size, J)
@@ -307,8 +346,14 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         percent_convention_broken_batch_outs.append(percent_convention_broken)
         cum_convention_action_taken_batch_outs.append(cum_convention_action_taken)
         time_after_batch = time.time()
-        time_per_joint_policy = (time_after_batch - time_before_batch) / joint_policy_batch_size
-        print("Time per joint_policy: ", time_per_joint_policy)
+        elapsed = time_after_batch - time_before_batch
+        print(
+            "    "
+            f"{theme.muted(f'{stop:>2}/{J:<2}')} "
+            f"{_format_joint_policy_batch(joint_policy_index_tuples_batch):<24} "
+            f"{elapsed:>7.2f}s",
+            flush=True,
+        )
 
     scores = jnp.concatenate(scores_batch_outs, axis=0)
     percent_neither_known = jnp.concatenate(percent_neither_known_batch_outs, axis=0)
@@ -328,8 +373,9 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     # Split back into SP / XP and average over rollouts
     sp_len = len(sp_joint_policy_index_tuples)
     sp_scores_raw = scores[:sp_len]  # shape (sp_len, num_rollouts) — per-rollout scores
+    xp_scores_raw = scores[sp_len:]
     sp_scores = sp_scores_raw.mean(axis=-1)
-    xp_scores = scores[sp_len:].mean(axis=-1)
+    xp_scores = xp_scores_raw.mean(axis=-1)
     
     sp_percent_neither_known = percent_neither_known[:sp_len].mean(axis=-1)
     xp_percent_neither_known = percent_neither_known[sp_len:].mean(axis=-1)
@@ -367,13 +413,595 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     sp_cum_convention_action_taken = cum_convention_action_taken[:sp_len].mean(axis=1)
     xp_cum_convention_action_taken = cum_convention_action_taken[sp_len:].mean(axis=1)
 
-    return sp_scores, xp_scores, (sp_percent_neither_known, sp_percent_color_known, sp_percent_rank_known, sp_percent_both_known, sp_percent_conv_slot_neither_known, sp_percent_conv_slot_color_known, sp_percent_conv_slot_rank_known, sp_percent_conv_slot_both_known), (xp_percent_neither_known, xp_percent_color_known, xp_percent_rank_known, xp_percent_both_known, xp_percent_conv_slot_rank_known, xp_percent_conv_slot_color_known, xp_percent_conv_slot_both_known, xp_percent_conv_slot_neither_known), sp_action_matrices, xp_action_matrices, (sp_percent_convention_applies, sp_percent_convention_played, sp_percent_convention_broken, sp_cum_convention_action_taken), (xp_percent_convention_applies, xp_percent_convention_played, xp_percent_convention_broken, xp_cum_convention_action_taken), sp_scores_raw
+    result = (
+        sp_scores,
+        xp_scores,
+        (
+            sp_percent_neither_known,
+            sp_percent_color_known,
+            sp_percent_rank_known,
+            sp_percent_both_known,
+            sp_percent_conv_slot_neither_known,
+            sp_percent_conv_slot_color_known,
+            sp_percent_conv_slot_rank_known,
+            sp_percent_conv_slot_both_known,
+        ),
+        (
+            xp_percent_neither_known,
+            xp_percent_color_known,
+            xp_percent_rank_known,
+            xp_percent_both_known,
+            xp_percent_conv_slot_rank_known,
+            xp_percent_conv_slot_color_known,
+            xp_percent_conv_slot_both_known,
+            xp_percent_conv_slot_neither_known,
+        ),
+        sp_action_matrices,
+        xp_action_matrices,
+        (
+            sp_percent_convention_applies,
+            sp_percent_convention_played,
+            sp_percent_convention_broken,
+            sp_cum_convention_action_taken,
+        ),
+        (
+            xp_percent_convention_applies,
+            xp_percent_convention_played,
+            xp_percent_convention_broken,
+            xp_cum_convention_action_taken,
+        ),
+        sp_scores_raw,
+    )
+    if config.get("EVAL_RETURN_SCORE_RAWS", False):
+        return (*result, xp_scores_raw)
+    return result
+
+
+def _format_conv_idx(conv_idx: int) -> str:
+    return "all" if int(conv_idx) < 0 else str(conv_idx)
+
+
+def _format_joint_policy_batch(policy_tuples: list[tuple[int, ...]]) -> str:
+    if len(policy_tuples) != 1:
+        return f"batch x{len(policy_tuples)}"
+    policy_tuple = policy_tuples[0]
+    if len(set(policy_tuple)) == 1:
+        return f"SP model {policy_tuple[0]}"
+    return "XP " + " -> ".join(f"model {index}" for index in policy_tuple)
+
+
+def render_self_play_game(
+    actor_critic_params: Any,
+    config: dict[str, Any],
+    *,
+    checkpoint_path: Any = None,
+    model_seed: str | int | None = None,
+    print_fn=print,
+) -> float:
+    """Render one greedy self-play game through the folder-eval path.
+
+    Args:
+        actor_critic_params: Parameters for the single selected checkpoint.
+        config: Eval config containing the environment and resolved game seed.
+        checkpoint_path: Optional checkpoint path shown in the trace header.
+        model_seed: Optional model-seed selector shown in the trace header.
+        print_fn: Output callable used for tests and console rendering.
+
+    Returns:
+        The final unshaped environment score for the rendered game.
+    """
+
+    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    verifier, _ = get_verifier(config)
+    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
+    agent = Agent(config, env)
+
+    resolved_game_seed = int(config["EVAL_GAME_SEED"]) + int(config["EVAL_GAME_INDEX"])
+    game_seed_key = key_from_game_seed(resolved_game_seed)
+    rng = runtime_key_from_game_seed_key(game_seed_key)
+    obs_O_, env_state = env.reset(game_seed_key)
+    agents_params = [actor_critic_params for _ in range(env.num_agents)]
+    hidden_states_L1W_ = [
+        agent.initialize_hidden_state(
+            config["RNN"],
+            config["NUM_RNN_LAYERS"],
+            1,
+            config["LAYER_WIDTH"],
+        )
+        for _ in agents_params
+    ]
+    done = False
+    turn = 0
+    cum_reward = 0.0
+    theme = _render_theme(config, print_fn)
+
+    print_fn("")
+    print_fn(_render_rule(theme, "="))
+    print_fn(theme.style("HANABI SELF-PLAY RENDER", "bold", "cyan"))
+    print_fn(_render_meta_line("Checkpoint", checkpoint_path if checkpoint_path is not None else "<in-memory>", theme))
+    print_fn(_render_meta_line("Model seed", model_seed if model_seed is not None else "<unknown>", theme))
+    print_fn(_render_meta_line("Game seed", config["EVAL_GAME_SEED"], theme))
+    print_fn(_render_meta_line("Game index", config["EVAL_GAME_INDEX"], theme))
+    print_fn(_render_meta_line("Resolved Game Seed", resolved_game_seed, theme))
+    print_fn(_render_rule(theme, "="))
+
+    while not done:
+        raw_state = env_state.env_state
+        actor_seat = _current_seat(raw_state)
+        actor_player = _player_index_for_seat(raw_state, actor_seat)
+
+        print_fn("")
+        print_fn(_format_turn_header(turn, actor_player, actor_seat, theme))
+        for line in _format_board_lines(env, raw_state, theme):
+            print_fn(line)
+        for line in _format_visible_hand_lines(env, raw_state, theme):
+            print_fn(line)
+
+        avail_actions_A_ = env.get_legal_moves(raw_state)
+        avail_actions_A_ = verifier.get_available_actions(
+            env.agents,
+            raw_state,
+            avail_actions_A_,
+            config["CONV_PI_INJECTION"],
+        )
+
+        actions = {}
+        for i, agent_id in enumerate(env.agents):
+            rng, _rng = jax.random.split(rng)
+            hidden_states_L1W_[i], action = agent.act(
+                agents_params[i],
+                obs_O_[agent_id][None],
+                jnp.array([done]),
+                avail_actions_A_[agent_id][None],
+                hidden_states_L1W_[i],
+                _rng,
+            )
+            actions[agent_id] = jnp.asarray(action).reshape(-1)[0]
+
+        acting_agent_id = env.agents[actor_player]
+        chosen_action = _to_int(actions[acting_agent_id])
+        print_fn(
+            f"{theme.label('Action')} "
+            f"{format_render_action(env, raw_state, actor_seat, chosen_action, theme=theme)}"
+        )
+
+        rng, _rng = jax.random.split(rng)
+        obs_O_, env_state, reward, dones, _ = env.step(_rng, env_state, actions)
+        step_reward = _to_float(reward["__all__"])
+        cum_reward += step_reward
+        post_snapshot = _board_snapshot(env_state.env_state)
+        print_fn(
+            f"{theme.label('Result')} "
+            f"{_format_step_result(env, post_snapshot, step_reward, theme)}"
+        )
+
+        done = bool(np.asarray(dones["__all__"]))
+        turn += 1
+
+    print_fn("")
+    print_fn(_render_rule(theme, "="))
+    print_fn(f"{theme.label('Final Score')} {theme.score(_format_number(cum_reward))}")
+    print_fn(_render_rule(theme, "="))
+    return cum_reward
+
+
+def format_render_action(
+    env: Any,
+    state: Any,
+    actor_seat: int,
+    action: int,
+    *,
+    color: bool = False,
+    theme: Any | None = None,
+) -> str:
+    """Return a plain-English description of one JAXMARL Hanabi action."""
+
+    if theme is None:
+        theme = _RenderTheme(enabled=color)
+    action = int(action)
+    hand_size = int(env.hand_size)
+    actor_player = _player_index_for_seat(state, actor_seat)
+    actor_label = theme.player(f"Player {actor_player}")
+    action_count = int(env.action_space(env.agents[0]).n)
+
+    if action == action_count - 1:
+        return f"{actor_label} -> {theme.muted('No-op')}"
+    if 0 <= action < hand_size:
+        card = np.asarray(state.player_hands)[actor_seat, action]
+        return (
+            f"{actor_label} -> {theme.discard('Discard')} "
+            f"{theme.slot(action)} ({_card_identity(env, card, theme)})"
+        )
+    if hand_size <= action < 2 * hand_size:
+        slot = action - hand_size
+        card = np.asarray(state.player_hands)[actor_seat, slot]
+        return (
+            f"{actor_label} -> {theme.play('Play')} "
+            f"{theme.slot(slot)} ({_card_identity(env, card, theme)})"
+        )
+
+    color_count = int(env.num_colors)
+    rank_count = int(env.num_ranks)
+    color_clue_end = 2 * hand_size + (int(env.num_agents) - 1) * color_count
+    rank_clue_end = color_clue_end + (int(env.num_agents) - 1) * rank_count
+    if 2 * hand_size <= action < color_clue_end:
+        clue_index = action - 2 * hand_size
+        color = clue_index % color_count
+        return f"{actor_label} -> {theme.value('Hint')} {_color_name(env, color, theme)}"
+    if color_clue_end <= action < rank_clue_end:
+        clue_index = action - color_clue_end
+        rank = clue_index % rank_count
+        return f"{actor_label} -> {theme.value('Hint')} {theme.rank(rank + 1)}"
+
+    return f"{actor_label} -> {theme.muted(f'Unknown action {action}')}"
+
+
+def _format_board_lines(env: Any, state: Any, theme: Any) -> list[str]:
+    snapshot = _board_snapshot(state)
+    score = snapshot["score"]
+    clues = snapshot["clues"]
+    lives = snapshot["lives"]
+    deck = snapshot["deck"]
+    max_clues = int(env.max_info_tokens)
+    max_lives = int(env.max_life_tokens)
+    return [
+        (
+            f"{theme.label('Board')} "
+            f"score {theme.score(f'{score}/25')}, "
+            f"clues {theme.value(f'{clues}/{max_clues}')}, "
+            f"lives {theme.value(f'{lives}/{max_lives}')}, "
+            f"deck {theme.deck(str(deck))}"
+        ),
+        f"{theme.label('Fireworks')} {_format_fireworks(env, state, theme)}",
+        f"{theme.label('Discards')} {_format_discards(env, state, theme)}",
+    ]
+
+
+def _format_visible_hand_lines(env: Any, state: Any, theme: Any) -> list[str]:
+    lines = []
+    hands = np.asarray(state.player_hands)
+    current_seat = _current_seat(state)
+    for seat in range(int(env.num_agents)):
+        player = _player_index_for_seat(state, seat)
+        suffix = f" {theme.play('<- current player')}" if seat == current_seat else ""
+        lines.append(f"{theme.player(f'Player {player}')} seat {seat}{suffix}")
+        for slot in range(int(env.hand_size)):
+            card = hands[seat, slot]
+            lines.append(f"  {_format_hand_card_line(env, state, seat, slot, card, theme)}")
+    return lines
+
+
+def _format_hand_card_line(
+    env: Any,
+    state: Any,
+    seat: int,
+    slot: int,
+    card: Any,
+    theme: Any,
+) -> str:
+    return (
+        f"{theme.slot(slot)} "
+        f"{_card_identity(env, card, theme)} "
+        f"|| {_format_card_knowledge(env, state, seat, slot, theme)}"
+    )
+
+
+def _format_card_knowledge(env: Any, state: Any, seat: int, slot: int, theme: Any) -> str:
+    colors_revealed = np.asarray(state.colors_revealed)[seat, slot]
+    ranks_revealed = np.asarray(state.ranks_revealed)[seat, slot]
+    knowledge = np.asarray(state.card_knowledge)[seat, slot].reshape(
+        int(env.num_colors),
+        int(env.num_ranks),
+    )
+
+    color_hint = theme.muted("X")
+    if colors_revealed.any():
+        color_hint = _color_symbol(env, int(np.argmax(colors_revealed)), theme)
+    rank_hint = theme.muted("X")
+    if ranks_revealed.any():
+        rank_hint = theme.rank(int(np.argmax(ranks_revealed)) + 1)
+
+    if not knowledge.any():
+        possible = ""
+    elif int(knowledge.sum()) == 1:
+        possible = _card_identity(env, knowledge, theme)
+    else:
+        possible_colors = "".join(
+            _color_symbol(env, color, theme)
+            for color in range(int(env.num_colors))
+            if knowledge[color].any()
+        )
+        possible_ranks = "".join(
+            theme.rank(rank + 1)
+            for rank in range(int(env.num_ranks))
+            if knowledge[:, rank].any()
+        )
+        possible = f"{possible_colors}{possible_ranks}"
+
+    return f"{color_hint}{rank_hint}|{possible}"
+
+
+def _format_fireworks(env: Any, state: Any, theme: Any) -> str:
+    fireworks = np.asarray(state.fireworks)
+    stacks = [
+        _style_card_text(
+            env,
+            color,
+            f"{_color_symbol(env, color)}{int(fireworks[color].sum())}",
+            theme,
+        )
+        for color in range(int(env.num_colors))
+    ]
+    return " ".join(stacks)
+
+
+def _format_discards(env: Any, state: Any, theme: Any) -> str:
+    discard_count = _to_int(state.num_cards_discarded)
+    if discard_count == 0:
+        return theme.muted("none")
+    cards = [
+        _card_identity(env, card, theme)
+        for card in np.asarray(state.discard_pile)[:discard_count]
+        if np.asarray(card).any()
+    ]
+    return " ".join(cards) if cards else theme.muted("none")
+
+
+def _format_step_result(
+    env: Any,
+    post_snapshot: dict[str, int],
+    reward: float,
+    theme: Any,
+) -> str:
+    score = post_snapshot["score"]
+    clues = post_snapshot["clues"]
+    lives = post_snapshot["lives"]
+    deck = post_snapshot["deck"]
+    max_clues = int(env.max_info_tokens)
+    max_lives = int(env.max_life_tokens)
+    return (
+        f"reward {theme.reward(_format_signed_number(reward), reward)}, "
+        f"score {theme.score(f'{score}/25')}, "
+        f"clues {theme.value(f'{clues}/{max_clues}')}, "
+        f"lives {theme.value(f'{lives}/{max_lives}')}, "
+        f"deck {theme.deck(str(deck))}"
+    )
+
+
+def _board_snapshot(state: Any) -> dict[str, int]:
+    return {
+        "score": _to_int(state.score),
+        "clues": _to_int(np.asarray(state.info_tokens).sum()),
+        "lives": _to_int(np.asarray(state.life_tokens).sum()),
+        "deck": _to_int(np.asarray(state.deck).sum()),
+    }
+
+
+def _card_identity(env: Any, card: Any, theme: Any | None = None) -> str:
+    if theme is None:
+        theme = _RenderTheme(enabled=False)
+    card_array = np.asarray(card)
+    if not card_array.any():
+        return theme.muted("empty")
+    flat_index = int(np.argmax(card_array))
+    color, rank = np.unravel_index(flat_index, card_array.shape)
+    return _style_card_text(
+        env,
+        int(color),
+        f"{_color_symbol(env, int(color))}{int(rank) + 1}",
+        theme,
+    )
+
+
+def _target_player_for_relative_seat(state: Any, actor_seat: int, relative_target: int) -> int:
+    target_seat = (int(actor_seat) + int(relative_target) + 1) % len(np.asarray(state.seat_order))
+    return _player_index_for_seat(state, target_seat)
+
+
+def _player_index_for_seat(state: Any, seat: int) -> int:
+    return int(np.asarray(state.seat_order)[int(seat)])
+
+
+def _current_seat(state: Any) -> int:
+    return int(np.nonzero(np.asarray(state.cur_player_idx))[0][0])
+
+
+def _color_symbol(env: Any, color: int, theme: Any | None = None) -> str:
+    color_map = getattr(env, "color_map", None)
+    if color_map is None:
+        symbol = str(color)
+    else:
+        symbol = str(color_map[int(color)])
+    if theme is None:
+        return symbol
+    return _style_card_text(env, int(color), symbol, theme)
+
+
+def _color_name(env: Any, color: int, theme: Any | None = None) -> str:
+    names = {
+        "R": "red",
+        "Y": "yellow",
+        "G": "green",
+        "W": "white",
+        "B": "blue",
+    }
+    symbol = _color_symbol(env, color, None)
+    name = names.get(symbol, symbol)
+    if theme is None:
+        return name
+    return _style_card_text(env, int(color), name, theme)
+
+
+def _format_delta(before: int, after: int, theme: Any, *, neutral: bool = False) -> str:
+    diff = after - before
+    text = f"{diff:+d} ({before} -> {after})"
+    if neutral:
+        return theme.value(text)
+    if diff > 0:
+        return theme.good(text)
+    if diff < 0:
+        return theme.bad(text)
+    return theme.muted(text)
+
+
+def _format_signed_number(value: float) -> str:
+    formatted = _format_number(abs(value))
+    sign = "+" if value >= 0 else "-"
+    return f"{sign}{formatted}"
+
+
+def _format_number(value: float) -> str:
+    value = float(value)
+    if value.is_integer():
+        return str(int(value))
+    return f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def _to_int(value: Any) -> int:
+    return int(np.asarray(value).reshape(-1)[0])
+
+
+def _to_float(value: Any) -> float:
+    return float(np.asarray(value).reshape(-1)[0])
+
+
+class _RenderTheme:
+    codes = {
+        "reset": "\033[0m",
+        "bold": "\033[1m",
+        "dim": "\033[2m",
+        "red": "\033[31m",
+        "green": "\033[32m",
+        "yellow": "\033[33m",
+        "blue": "\033[34m",
+        "magenta": "\033[35m",
+        "cyan": "\033[36m",
+        "white": "\033[37m",
+        "bright_white": "\033[97m",
+    }
+
+    card_codes = {
+        "R": ("red", "bold"),
+        "Y": ("yellow", "bold"),
+        "G": ("green", "bold"),
+        "W": ("bright_white", "bold"),
+        "B": ("blue", "bold"),
+    }
+
+    def __init__(self, *, enabled: bool) -> None:
+        self.enabled = enabled
+
+    def style(self, text: Any, *styles: str) -> str:
+        text = str(text)
+        if not self.enabled or not styles:
+            return text
+        prefix = "".join(self.codes[style] for style in styles if style in self.codes)
+        return f"{prefix}{text}{self.codes['reset']}" if prefix else text
+
+    def label(self, text: Any) -> str:
+        return self.style(f"{text}:", "bold", "cyan")
+
+    def muted(self, text: Any) -> str:
+        return self.style(text, "dim")
+
+    def value(self, text: Any) -> str:
+        return self.style(text, "bright_white")
+
+    def player(self, text: Any) -> str:
+        return self.style(text, "bold", "magenta")
+
+    def slot(self, value: Any) -> str:
+        return self.style(value, "bold", "white")
+
+    def rank(self, value: Any) -> str:
+        return self.style(value, "bold", "white")
+
+    def score(self, value: Any) -> str:
+        return self.style(value, "bold", "green")
+
+    def deck(self, value: Any) -> str:
+        return self.style(value, "bold", "blue")
+
+    def play(self, value: Any) -> str:
+        return self.style(value, "bold", "green")
+
+    def discard(self, value: Any) -> str:
+        return self.style(value, "bold", "yellow")
+
+    def reward(self, value: Any, raw_value: float) -> str:
+        if raw_value > 0:
+            return self.good(value)
+        if raw_value < 0:
+            return self.bad(value)
+        return self.muted(value)
+
+    def good(self, value: Any) -> str:
+        return self.style(value, "bold", "green")
+
+    def bad(self, value: Any) -> str:
+        return self.style(value, "bold", "red")
+
+
+def _render_theme(config: dict[str, Any], print_fn: Any) -> _RenderTheme:
+    forced = config.get("RENDER_COLOR")
+    if forced is not None:
+        return _RenderTheme(enabled=bool(forced))
+    if os.environ.get("NO_COLOR"):
+        return _RenderTheme(enabled=False)
+    if os.environ.get("FORCE_COLOR"):
+        return _RenderTheme(enabled=True)
+    if print_fn is not print:
+        return _RenderTheme(enabled=False)
+    return _RenderTheme(enabled=sys.stdout.isatty())
+
+
+def _console_theme() -> _RenderTheme:
+    if os.environ.get("NO_COLOR"):
+        return _RenderTheme(enabled=False)
+    if os.environ.get("FORCE_COLOR"):
+        return _RenderTheme(enabled=True)
+    return _RenderTheme(enabled=sys.stdout.isatty())
+
+
+def _render_rule(theme: _RenderTheme, char: str = "-") -> str:
+    return theme.muted(char * _RENDER_WIDTH)
+
+
+def _render_meta_line(label: str, value: Any, theme: _RenderTheme) -> str:
+    return f"{theme.muted(label + ':'):<20} {theme.value(value)}"
+
+
+def _format_turn_header(
+    turn: int,
+    actor_player: int,
+    actor_seat: int,
+    theme: _RenderTheme,
+) -> str:
+    title = f"TURN {turn}"
+    return f"{_render_rule(theme)}\n{theme.style(title, 'bold')}"
+
+
+def _token_bar(value: int, maximum: int, theme: _RenderTheme, color: str) -> str:
+    filled = "|" * max(0, min(value, maximum))
+    empty = "." * max(0, maximum - value)
+    return (
+        "["
+        f"{theme.style(filled, 'bold', color)}"
+        f"{theme.muted(empty)}"
+        "]"
+    )
+
+
+def _style_card_text(env: Any, color: int, text: Any, theme: _RenderTheme) -> str:
+    symbol = _color_symbol(env, color, None)
+    return theme.style(text, *theme.card_codes.get(symbol, ("bright_white",)))
 
 def play_game_render(rng, agents_params, config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     agent = Agent(config, env)
-    rng, _rng = jax.random.split(rng)
-    obs_O_, env_state = env.reset(_rng)
+    game_seed_key = rng
+    rng = runtime_key_from_game_seed_key(game_seed_key)
+    obs_O_, env_state = env.reset(game_seed_key)
     hidden_states_L1W_ = [agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], 1, config["LAYER_WIDTH"]) for _ in agents_params]
     cum_reward = 0.0
     done = False
@@ -488,8 +1116,9 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
     def rollout(belief_model_params, agent_params):
         
         rng = jax.random.PRNGKey(42)
-        rng, _rng = jax.random.split(rng)
-        rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
+        reset_seed_key = rng
+        rng = runtime_key_from_game_seed_key(reset_seed_key)
+        rng_E_ = jax.random.split(reset_seed_key, config["NUM_ENVS"])
         obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
         hidden_state_LBW_ = agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"])
         bm_hidden_state_LBW_ = LSTMEncoder.initialize_hidden_state(

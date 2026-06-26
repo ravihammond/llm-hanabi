@@ -18,7 +18,7 @@ act_fn: 'gelu'
 # Data Config
 # train_data_path: "../datasets/data/2_player_games_train_1k.safetensors"
 # val_data_path: "../datasets/data/2_player_games_val.safetensors"
-data_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/data/bot_games.safetensors" # Use this if you want to specify a glob pattern instead of individual paths.
+data_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/willflame/data/bot_games.safetensors" # Use this if you want to specify a glob pattern instead of individual paths.
 should_augment_data: True  # Color permutations
 batch_size: 128
 min_score: 20 # min score of games to be included in the dataset. Set to 0 to include all games.
@@ -36,7 +36,7 @@ limited_data_ratio: null # null for NO limited data regime.
 limited_data_regime_games: null # null for NO limited data regime.
 
 # Checkpointing
-# save_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/bc1/sp/"
-# save_best_val_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/models/bc1/val/"
+# save_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/willflame/models/bc1/sp/"
+# save_best_val_path: "/home/shashank/src/obl/obl_train/models/pipeline_v2/willflame/models/bc1/val/"
 save_path: null
 save_best_val_path: null

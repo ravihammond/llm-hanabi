@@ -34,6 +34,7 @@ def test_local_model_bot_configs_run_through_native_runner(
     layout_seeds: list[int] = []
     created_payloads: list[dict] = []
     started_ports: list[int] = []
+    live_slice_timeouts: list[float | None] = []
 
     def fake_layout(seed: int, *, num_players: int):
         layout_seeds.append(seed)
@@ -83,6 +84,7 @@ def test_local_model_bot_configs_run_through_native_runner(
         timeout_seconds,
         bot_action_delay_seconds,
     ) -> Path:
+        live_slice_timeouts.append(timeout_seconds)
         return tmp_path / f"{created_game.game_id}.json"
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
@@ -109,10 +111,12 @@ def test_local_model_bot_configs_run_through_native_runner(
     output = capsys.readouterr().out
     assert "generated seed:" in output
     assert started_ports == [8081, 8081]
+    assert live_slice_timeouts == [None, None]
     assert len(layout_seeds) == 2
     assert created_payloads[0]["game"]["seed"] == layout_seeds[0]
     assert created_payloads[0]["game"]["game_index"] == 0
-    assert created_payloads[1]["game"]["seed"] == 1300
+    assert created_payloads[1]["game"]["seed"] == layout_seeds[1]
+    assert created_payloads[1]["game"]["game_index"] == 0
     assert created_payloads[1]["game"]["game_seed"] == layout_seeds[1]
     assert [
         payload["roster_players"][1]["runtime"]["path"]
@@ -121,6 +125,92 @@ def test_local_model_bot_configs_run_through_native_runner(
         "src/obl/obl_train/outputs/2026-06-16/06-16-12",
         "src/obl/obl_train/outputs/2026-06-16/06-16-12",
     ]
+
+
+def test_play_replaces_existing_stack_when_no_admin_token(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 1300
+players:
+  - human
+  - random
+""".strip())
+    lifecycle: list[str] = []
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 1300
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    class ExistingStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            assert control_port == 8081
+            self.running = True
+
+        def is_control_api_running(self) -> bool:
+            return self.running
+
+        def stop(self) -> None:
+            lifecycle.append("stopped")
+            self.running = False
+
+        def start(self) -> None:
+            lifecycle.append("started")
+            self.running = True
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token == "fresh-token"
+
+        def create_single_game(self, payload: dict) -> object:
+            return cli.CreatedSingleGame(
+                game_id="single_game_1300",
+                mode="single_game",
+                game_seed=payload["game"]["game_seed"],
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
+                },
+            )
+
+    def fake_live_slice(**_kwargs) -> Path:
+        return tmp_path / "replay.json"
+
+    monkeypatch.delenv("HANABI_LIVE_ADMIN_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", ExistingStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "fresh-token")
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--no-browser",
+            "--bot-action-delay",
+            "0",
+        ]
+    )
+
+    assert exit_code == 0
+    assert lifecycle == ["stopped", "started"]
+    output = capsys.readouterr()
+    assert "stopping existing local Hanabi.live stack" in output.err
+    assert "created single_game: single_game_1300" in output.out
 
 
 def test_play_resolves_overrides_and_writes_artifact(
@@ -158,8 +248,7 @@ players:
             "200",
             "--game-index",
             "5",
-            "--identity-display",
-            "show_display_names",
+            "--no-anonymous",
             "--set",
             "game.chat_enabled=true",
             "--player2",
@@ -204,6 +293,113 @@ players:
         "0": "seat_1",
         "1": "seat_0",
     }
+
+
+def test_play_player_flags_extend_contiguously_and_reject_gaps(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    artifact_path = tmp_path / "resolved.json"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 100
+players:
+  - human
+  - random
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 100
+        assert num_players == 3
+        return SeededInitialLayout(
+            deck_order=[],
+            seat_order=[],
+            roster_player_to_seat_id={},
+        )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--player3",
+            "model=/models/extra",
+            "--write-artifact",
+            str(artifact_path),
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(artifact_path.read_text())
+    assert [player["runtime"] for player in payload["roster_players"]] == [
+        {"kind": "human", "location": "local"},
+        {"kind": "random"},
+        {"kind": "model", "path": "/models/extra"},
+    ]
+
+    gap_exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--player5",
+            "random",
+            "--no-start-stack",
+        ]
+    )
+
+    assert gap_exit_code == 2
+    assert "cannot skip missing slots" in capsys.readouterr().err
+
+
+def test_play_anonymous_flag_overrides_yaml_identity_setting(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    artifact_path = tmp_path / "resolved.json"
+    config_path.write_text("""
+mode: single_game
+anonymous: false
+game:
+  seed: 100
+players:
+  - human
+  - random
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 100
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=[],
+            seat_order=[],
+            roster_player_to_seat_id={},
+        )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--anonymous",
+            "--write-artifact",
+            str(artifact_path),
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(artifact_path.read_text())
+    assert payload["game"]["identity_display"] == "anonymous"
+    assert payload["game"]["anonymous"] is True
+    assert "display_name" not in payload["roster_players"][0]
+    assert "display_name" not in payload["roster_players"][1]
 
 
 def test_play_does_not_report_cli_seed_override_as_generated(

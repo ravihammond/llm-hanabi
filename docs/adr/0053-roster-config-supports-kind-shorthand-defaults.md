@@ -1,0 +1,3 @@
+# Player Config Supports Kind Shorthand Defaults
+
+`hanabi-live play` config uses a `players` list whose entries may use player-kind shorthands when a kind has complete defaults or a single obvious scalar value. Bare `human` resolves to a local human, `human: local` and `human: remote` select the human location, bare `random` resolves to the built-in random bot, bare `willflame` resolves to `willflame: { convention: h-group, level: 1 }`, scalar `willflame: h-group` also resolves to H-Group level 1, scalar `willflame: ref-sieve` and `willflame: playful-sieve` select those non-levelled conventions, and `model: <path>` resolves to a trained model bot at that path; this keeps common research rosters concise while retaining mapping forms for explicit settings.

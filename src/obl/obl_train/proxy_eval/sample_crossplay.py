@@ -16,6 +16,10 @@ from flax.traverse_util import unflatten_dict
 from jaxmarl import make
 from jaxmarl.wrappers.baselines import LogWrapper
 
+from llm_hanabi.game_seed import (
+    keys_from_game_seed_range,
+    runtime_key_from_game_seed_key,
+)
 from multi_layer_lstm import LstmCellWithHiddenStateReset
 
 """
@@ -932,8 +936,9 @@ def play_game(rng, args, env):
 
     use_jit = bool(args.use_jit)
     with jax.disable_jit(not use_jit):
-        rng, _rng = jax.random.split(rng)
-        obs, env_state = env.reset(_rng)
+        game_seed_key = rng
+        rng = runtime_key_from_game_seed_key(game_seed_key)
+        obs, env_state = env.reset(game_seed_key)
         legal_moves = env.get_legal_moves(unwrap_state(env_state))
 
         @jax.jit
@@ -1098,8 +1103,9 @@ def play_game_parameterized(rng, pol1_params, pol2_params, pol1_skeleton, pol2_s
         else:
             hidden_states.append(agent.initialize_hidden_state(len(env.agents)))
 
-    rng, _rng = jax.random.split(rng)
-    obs, env_state = env.reset(_rng)
+    game_seed_key = rng
+    rng = runtime_key_from_game_seed_key(game_seed_key)
+    obs, env_state = env.reset(game_seed_key)
     legal_moves = env.get_legal_moves(unwrap_state(env_state))
 
     @jax.jit
@@ -1490,8 +1496,7 @@ def main():
     args.action_dim = int(legal0[first_agent].shape[-1])
 
     # Rollouts
-    rng = jax.random.PRNGKey(args.seed)
-    rng_keys = jax.random.split(rng, args.num_rollouts)
+    rng_keys = keys_from_game_seed_range(args.seed, args.num_rollouts)
     mean, sem, bomb_out_rate, metrics = play_games(rng_keys, args, env)
     print(f"Cross-play result over {args.num_rollouts} rollouts: {float(mean):.3f} ± {float(sem):.3f}")
     print(f"Bomb-out rate: {float(bomb_out_rate):.4f}")

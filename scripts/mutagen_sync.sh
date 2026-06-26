@@ -68,7 +68,7 @@ mutagen sync create \
   --sync-mode=one-way-replica \
   --ignore-vcs \
   --max-staging-file-size="10 MB" \
-  --ignore="$IGNORES,uv.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/wilflame/data,src/obl/obl_train/pretrained,!/third_party/willflame-bot/.env" \
+  --ignore="$IGNORES,uv.lock,*.safetensors,!/.env,!/.aws,.config,wandb,pipeline_models,pipeline_models_final,.sandcastle/logs,.sandcastle/worktrees,.sandcastle/artifacts,src/obl/obl_train/proxy_eval/p,src/obl/obl_train/willflame/data,src/obl/obl_train/pretrained,!/third_party/willflame-bot/.env" \
   --default-file-mode=664 \
   --default-directory-mode=775 \
   "$LOCAL_ROOT" \

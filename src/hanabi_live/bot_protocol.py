@@ -8,6 +8,9 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, TextIO
 
+DEFAULT_ACTION_TIMEOUT_SECONDS = 5.0
+DEFAULT_STARTUP_TIMEOUT_SECONDS = 60.0
+
 
 class BotProtocolError(RuntimeError):
     """Raised when a subprocess bot violates the JSON protocol."""
@@ -31,12 +34,16 @@ class SubprocessBotBridge:
 
     roster_player_id: str
     process: subprocess.Popen[str]
-    timeout_seconds: float = 5.0
+    timeout_seconds: float = DEFAULT_ACTION_TIMEOUT_SECONDS
     _action_request_count: int = field(default=0, init=False)
 
     @classmethod
     def from_model_path(
-        cls, *, roster_player_id: str, model_path: str
+        cls,
+        *,
+        roster_player_id: str,
+        model_path: str,
+        startup_timeout_seconds: float = DEFAULT_STARTUP_TIMEOUT_SECONDS,
     ) -> "SubprocessBotBridge":
         """Start a bot subprocess for a configured Bot Model Path."""
 
@@ -51,7 +58,7 @@ class SubprocessBotBridge:
         )
         bridge = cls(roster_player_id=roster_player_id, process=process)
         try:
-            ready = bridge._read_message()
+            ready = bridge._read_message(timeout_seconds=startup_timeout_seconds)
         except BotProtocolError as exc:
             failure_type = (
                 "readiness_timeout"
@@ -105,6 +112,27 @@ class SubprocessBotBridge:
         if response.get("type") != "event_received":
             raise BotProtocolError(
                 f"Bot {self.roster_player_id} rejected Canonical Public Event."
+            )
+
+    def send_policy_observation(
+        self,
+        *,
+        observation: Any,
+        legal_action_mask: Any,
+    ) -> None:
+        """Advance a trained bot's policy state without requesting an action."""
+
+        self._write_message(
+            {
+                "type": "policy_observation",
+                "observation": observation,
+                "legal_action_mask": legal_action_mask,
+            }
+        )
+        response = self._read_message()
+        if response.get("type") != "policy_observed":
+            raise BotProtocolError(
+                f"Bot {self.roster_player_id} rejected policy_observation."
             )
 
     def request_action(
@@ -215,11 +243,14 @@ class SubprocessBotBridge:
         stdin.write(json.dumps(message, sort_keys=True) + "\n")
         stdin.flush()
 
-    def _read_message(self) -> dict[str, Any]:
+    def _read_message(self, *, timeout_seconds: float | None = None) -> dict[str, Any]:
         stdout = self.process.stdout
         if stdout is None:
             raise BotProtocolError(f"Bot {self.roster_player_id} stdout is closed.")
-        line = _readline_with_timeout(stdout, self.timeout_seconds)
+        line = _readline_with_timeout(
+            stdout,
+            self.timeout_seconds if timeout_seconds is None else timeout_seconds,
+        )
         if not line:
             stderr = self.process.stderr.read() if self.process.stderr else ""
             raise BotProtocolError(

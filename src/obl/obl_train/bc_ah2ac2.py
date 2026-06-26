@@ -24,6 +24,7 @@ from jaxmarl.wrappers.baselines import save_params
 from ah2ac2.nn.multi_layer_lstm import MultiLayerLstm
 from ah2ac2.datasets.dataset import HanabiLiveGamesDataset
 from ah2ac2.datasets.dataloader import HanabiLiveGamesDataloader
+from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 
 
 def batchify(x, agent_list):
@@ -288,8 +289,8 @@ def make_evaluate_in_self_play(num_players: int, config):
 
         initial_agent_carry = make_model(config).initialize_carry(env.num_agents)
 
-        rng, reset_rng = jax.random.split(key)
-        init_obs, init_env_state = env.reset(reset_rng)
+        rng = runtime_key_from_game_seed_key(key)
+        init_obs, init_env_state = env.reset(key)
 
         rng, scan_rng = jax.random.split(rng)
         _, (final_infos, final_rewards, final_dones) = jax.lax.scan(

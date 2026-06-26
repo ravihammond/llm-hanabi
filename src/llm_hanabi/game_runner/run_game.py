@@ -25,6 +25,7 @@ from game_core import (
     run_single_game,
     short_name,
 )
+from llm_hanabi.game_seed import key_from_game_seed
 from llm_hanabi.persistence import GameRecorder, RunMetadata
 from llm_hanabi.utils.logging_utils import (
     setup_logging,
@@ -245,6 +246,7 @@ def prepare_run(
         else int(args.seed)
     )
     logging.getLogger(__name__).info("Base seed: %d", base_seed)
+    args.resolved_base_seed = base_seed
     base_rng = jax.random.PRNGKey(base_seed)
 
     # Build run_id from timestamp, optionally appending user’s --run_id
@@ -399,7 +401,12 @@ def _run_game(
     logger.info(f"Starting Game: {game_idx:04d}")
 
     try:
-        game_rng = jax.random.fold_in(base_rng, game_idx)
+        base_seed = getattr(args, "resolved_base_seed", None)
+        game_rng = (
+            key_from_game_seed(base_seed + game_idx)
+            if base_seed is not None
+            else jax.random.fold_in(base_rng, game_idx)
+        )
 
         if recorder is None:
             recorder = GameRecorder(

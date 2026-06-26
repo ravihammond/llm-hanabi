@@ -9,7 +9,7 @@
 # We must filter out *all* real targets; otherwise the target name gets misread as a GPU id
 # (e.g. `--gpus "device=proxy-eval-ippo"`), and make will generate a dummy no-op target rule.
 EXTRA_GOALS := $(filter-out \
-	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch hanabi-live-go-test hanabi-live-native-up hanabi-live-native-api hanabi-live-native-down \
+	lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached willflame-generate willflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch hanabi-live-go-test hanabi-live-native-up hanabi-live-native-api hanabi-live-native-down \
 	hanabi-live-compose-up hanabi-live-compose-down \
 	proxy-eval-ippo proxy-eval-obl proxy-eval-obl-conv proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp \
 	pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc \
@@ -64,7 +64,7 @@ DOCKER_RUN_DETACHED_PROXY_EVAL = docker run $(DET_RUN_FLAGS) $(WANDB_FLAGS) --en
 DOCKER_IMAGE_NAME = $(USER)_llm-hanabi
 IMAGE = $(DOCKER_IMAGE_NAME):latest
 
-.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached wilflame-generate wilflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch hanabi-live-go-test hanabi-live-native-up hanabi-live-native-api hanabi-live-native-down hanabi-live-compose-up hanabi-live-compose-down pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
+.PHONY: lock build run run-detached eval-detached bc-detached bc-ah2ac2-detached ippo-hdr-detached ippo-hdr-ah2ac2-detached willflame-generate willflame-convert test test-local play-game workflow-test verify-gpu-jax clean fetch hanabi-live-go-test hanabi-live-native-up hanabi-live-native-api hanabi-live-native-down hanabi-live-compose-up hanabi-live-compose-down pipeline pipeline-obl pipeline-conv-obl pipeline-ippo-maxent pipeline-obl-rs pipeline-conv-obl-bc proxy-eval-bot-sp-xp plot-bot-xp-matrix proxy-eval-pipeline plot-pipeline-xp setup-completions aws-sync aws-sync-dry
 
 HANABI_LIVE_ENV = configs/hanabi_live/hanabi-live.local.env
 HANABI_LIVE_COMPOSE = $(DOCKER) compose --env-file $(HANABI_LIVE_ENV) -f docker-compose.hanabi-live.yml
@@ -119,33 +119,33 @@ ippo-hdr-detached:
 ippo-hdr-ah2ac2-detached:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) $(UV_RUN) python -u ippo_hdr_ah2ac2.py $(TRAIN_ARGS)
 
-WILFLAME_BOT_DIR  = /home/$(USER)/third_party/willflame-bot
-WILFLAME_OUTPUT   = /home/$(USER)/src/obl/obl_train/wilflame/data/bot_games.safetensors
-WILFLAME_JSON_DIR = /home/$(USER)/src/obl/obl_train/wilflame/data/json
-WILFLAME_GEN_LOG  = /home/$(USER)/src/obl/obl_train/wilflame/data/generate.log
-WILFLAME_CONV_LOG = /home/$(USER)/src/obl/obl_train/wilflame/data/convert.log
-WILFLAME_IMAGE    = hanabi-bot:latest
+WILLFLAME_BOT_DIR  = /home/$(USER)/third_party/willflame-bot
+WILLFLAME_OUTPUT   = /home/$(USER)/src/obl/obl_train/willflame/data/bot_games.safetensors
+WILLFLAME_JSON_DIR = /home/$(USER)/src/obl/obl_train/willflame/data/json
+WILLFLAME_GEN_LOG  = /home/$(USER)/src/obl/obl_train/willflame/data/generate.log
+WILLFLAME_CONV_LOG = /home/$(USER)/src/obl/obl_train/willflame/data/convert.log
+WILLFLAME_IMAGE    = hanabi-bot:latest
 
 # Step 1: generate JSON replays using the node-only hanabi-bot image
-wilflame-generate:
+willflame-generate:
 	docker run -d \
 		-v ${PWD}:/home/$(USER) \
 		--user $(ID) \
 		-w /home/$(USER) \
-		$(WILFLAME_IMAGE) \
-		/bin/bash -c "mkdir -p src/obl/obl_train/wilflame/data && bash src/obl/obl_train/wilflame/generate_parallel.sh \
-			--bot-dir $(WILFLAME_BOT_DIR) \
+		$(WILLFLAME_IMAGE) \
+		/bin/bash -c "mkdir -p src/obl/obl_train/willflame/data && bash src/obl/obl_train/willflame/generate_parallel.sh \
+			--bot-dir $(WILLFLAME_BOT_DIR) \
 			--no-convert \
-			> $(WILFLAME_GEN_LOG) 2>&1"
+			> $(WILLFLAME_GEN_LOG) 2>&1"
 
 # Step 2: convert JSON replays to safetensors using the main Python image
-wilflame-convert:
+willflame-convert:
 	$(DOCKER_RUN_DETACHED) $(IMAGE) \
-		/bin/bash -c "$(UV_RUN) python src/obl/obl_train/wilflame/convert_bot_games.py \
-			--input-dir $(WILFLAME_JSON_DIR) \
-			--output    $(WILFLAME_OUTPUT) \
+		/bin/bash -c "$(UV_RUN) python src/obl/obl_train/willflame/convert_bot_games.py \
+			--input-dir $(WILLFLAME_JSON_DIR) \
+			--output    $(WILLFLAME_OUTPUT) \
 			--recursive \
-			> $(WILFLAME_CONV_LOG) 2>&1"
+			> $(WILLFLAME_CONV_LOG) 2>&1"
 
 # Docker-backed test — requires Docker and a built image. For local/agent use: make test-local
 test:
@@ -167,7 +167,7 @@ BC2_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/bc2.yaml
 VAE1_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae1.yaml
 VAE2_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae2.yaml
 VAE3_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/vae3.yaml
-WILFLAME_L1_CFG = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/wilflame_l1.yaml
+WILLFLAME_L1_CFG = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/willflame_l1.yaml
 CONV_DIR = /home/$(USER)/src/obl/obl_train/proxy_eval/eval_configs/conv.yaml
 
 GRU_RESULTS_DIR = p
@@ -191,7 +191,7 @@ proxy-eval-ippo:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(VAE1_DIR) > $(IPPO_LOG_DIR)/vae1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(VAE2_DIR) > $(IPPO_LOG_DIR)/vae2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(VAE3_DIR) > $(IPPO_LOG_DIR)/vae3.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(WILFLAME_L1_CFG) > $(IPPO_LOG_DIR)/wilflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_IPPO) --pol2_cfg $(WILLFLAME_L1_CFG) > $(IPPO_LOG_DIR)/willflame_l1.log 2>&1"
 
 proxy-eval-obl:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(OBL_DIR) > $(OBL_LOG_DIR)/sp.log 2>&1"
@@ -200,7 +200,7 @@ proxy-eval-obl:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(VAE1_DIR) > $(OBL_LOG_DIR)/vae1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(VAE2_DIR) > $(OBL_LOG_DIR)/vae2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(VAE3_DIR) > $(OBL_LOG_DIR)/vae3.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(WILFLAME_L1_CFG) > $(OBL_LOG_DIR)/wilflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL) --pol2_cfg $(WILLFLAME_L1_CFG) > $(OBL_LOG_DIR)/willflame_l1.log 2>&1"
 
 proxy-eval-obl-conv:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(OBL_CONV_DIR) > $(OBL_CONV_LOG_DIR)/sp.log 2>&1"
@@ -209,7 +209,7 @@ proxy-eval-obl-conv:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE1_DIR) > $(OBL_CONV_LOG_DIR)/vae1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE2_DIR) > $(OBL_CONV_LOG_DIR)/vae2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(VAE3_DIR) > $(OBL_CONV_LOG_DIR)/vae3.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(WILFLAME_L1_CFG) > $(OBL_CONV_LOG_DIR)/wilflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_OBL_CONV) --pol2_cfg $(WILLFLAME_L1_CFG) > $(OBL_CONV_LOG_DIR)/willflame_l1.log 2>&1"
 
 
 PROXY_EVAL_ARGS_BOT_SP := --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy --convention_metrics --convention_cfg $(CONV_DIR)
@@ -222,7 +222,7 @@ proxy-eval-bot-sp-xp:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE1_DIR) --pol2_cfg $(VAE1_DIR) > $(BOT_SP_LOG_DIR)/vae1_vae1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(VAE2_DIR) > $(BOT_SP_LOG_DIR)/vae2_vae2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/vae3_vae3.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILFLAME_L1_CFG) --pol2_cfg $(WILFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/wilflame_l1_wilflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILLFLAME_L1_CFG) --pol2_cfg $(WILLFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/willflame_l1_willflame_l1.log 2>&1"
 	# --- cross-play (both directions for each off-diagonal pair) ---
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC1_DIR) --pol2_cfg $(BC2_DIR) > $(BOT_SP_LOG_DIR)/bc1_bc2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC2_DIR) --pol2_cfg $(BC1_DIR) > $(BOT_SP_LOG_DIR)/bc2_bc1.log 2>&1"
@@ -232,28 +232,28 @@ proxy-eval-bot-sp-xp:
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(BC1_DIR) > $(BOT_SP_LOG_DIR)/vae2_bc1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC1_DIR) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/bc1_vae3.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(BC1_DIR) > $(BOT_SP_LOG_DIR)/vae3_bc1.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC1_DIR) --pol2_cfg $(WILFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/bc1_wilflame_l1.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILFLAME_L1_CFG) --pol2_cfg $(BC1_DIR) > $(BOT_SP_LOG_DIR)/wilflame_l1_bc1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC1_DIR) --pol2_cfg $(WILLFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/bc1_willflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILLFLAME_L1_CFG) --pol2_cfg $(BC1_DIR) > $(BOT_SP_LOG_DIR)/willflame_l1_bc1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC2_DIR) --pol2_cfg $(VAE1_DIR) > $(BOT_SP_LOG_DIR)/bc2_vae1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE1_DIR) --pol2_cfg $(BC2_DIR) > $(BOT_SP_LOG_DIR)/vae1_bc2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC2_DIR) --pol2_cfg $(VAE2_DIR) > $(BOT_SP_LOG_DIR)/bc2_vae2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(BC2_DIR) > $(BOT_SP_LOG_DIR)/vae2_bc2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC2_DIR) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/bc2_vae3.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(BC2_DIR) > $(BOT_SP_LOG_DIR)/vae3_bc2.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC2_DIR) --pol2_cfg $(WILFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/bc2_wilflame_l1.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILFLAME_L1_CFG) --pol2_cfg $(BC2_DIR) > $(BOT_SP_LOG_DIR)/wilflame_l1_bc2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(BC2_DIR) --pol2_cfg $(WILLFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/bc2_willflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILLFLAME_L1_CFG) --pol2_cfg $(BC2_DIR) > $(BOT_SP_LOG_DIR)/willflame_l1_bc2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE1_DIR) --pol2_cfg $(VAE2_DIR) > $(BOT_SP_LOG_DIR)/vae1_vae2.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(VAE1_DIR) > $(BOT_SP_LOG_DIR)/vae2_vae1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE1_DIR) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/vae1_vae3.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(VAE1_DIR) > $(BOT_SP_LOG_DIR)/vae3_vae1.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE1_DIR) --pol2_cfg $(WILFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/vae1_wilflame_l1.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILFLAME_L1_CFG) --pol2_cfg $(VAE1_DIR) > $(BOT_SP_LOG_DIR)/wilflame_l1_vae1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE1_DIR) --pol2_cfg $(WILLFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/vae1_willflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILLFLAME_L1_CFG) --pol2_cfg $(VAE1_DIR) > $(BOT_SP_LOG_DIR)/willflame_l1_vae1.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/vae2_vae3.log 2>&1"
 	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(VAE2_DIR) > $(BOT_SP_LOG_DIR)/vae3_vae2.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(WILFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/vae2_wilflame_l1.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILFLAME_L1_CFG) --pol2_cfg $(VAE2_DIR) > $(BOT_SP_LOG_DIR)/wilflame_l1_vae2.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(WILFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/vae3_wilflame_l1.log 2>&1"
-	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILFLAME_L1_CFG) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/wilflame_l1_vae3.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE2_DIR) --pol2_cfg $(WILLFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/vae2_willflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILLFLAME_L1_CFG) --pol2_cfg $(VAE2_DIR) > $(BOT_SP_LOG_DIR)/willflame_l1_vae2.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(VAE3_DIR) --pol2_cfg $(WILLFLAME_L1_CFG) > $(BOT_SP_LOG_DIR)/vae3_willflame_l1.log 2>&1"
+	$(DOCKER_RUN_DETACHED_PROXY_EVAL) $(IMAGE) /bin/bash -c "$(UV_RUN) python -u sample_crossplay.py $(PROXY_EVAL_ARGS_BOT_SP) --pol1_cfg $(WILLFLAME_L1_CFG) --pol2_cfg $(VAE3_DIR) > $(BOT_SP_LOG_DIR)/willflame_l1_vae3.log 2>&1"
 
 
 # Parse bot XP log files and save matrix (JSON + CSV) + heatmap PNG

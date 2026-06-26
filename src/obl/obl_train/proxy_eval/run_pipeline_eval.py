@@ -33,7 +33,7 @@ BOT_CONFIGS = {
     "vae1":        "eval_configs/vae1.yaml",
     "vae2":        "eval_configs/vae2.yaml",
     "vae3":        "eval_configs/vae3.yaml",
-    "wilflame_l1": "eval_configs/wilflame_l1.yaml",
+    "willflame_l1": "eval_configs/willflame_l1.yaml",
 }
 
 
@@ -853,11 +853,11 @@ def main():
     parser.add_argument("--dry-run", action="store_true", default=None)
     parser.add_argument("--resume", action="store_true", default=None)
     parser.add_argument("--only-bots", nargs="+", default=None, metavar="BOT",
-                        help="Only run evals against these bots (e.g. --only-bots wilflame_l1). "
+                        help="Only run evals against these bots (e.g. --only-bots willflame_l1). "
                              "All others are skipped unconditionally (existing results preserved).")
     parser.add_argument("--force-bots", nargs="+", default=None, metavar="BOT",
                         help="Always re-run evals against these bots, even if --resume is set "
-                             "(e.g. --force-bots wilflame_l1).")
+                             "(e.g. --force-bots willflame_l1).")
     parser.add_argument("--ignore-algos", nargs="+", default=None, metavar="TOKEN",
                         help="Skip model directories whose path contains any of these tokens "
                              "(e.g. --ignore-algos IPPO).")

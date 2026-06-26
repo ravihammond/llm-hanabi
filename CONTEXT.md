@@ -48,9 +48,13 @@ _Avoid_: Player shuffle, controller order, agent list, player-indexed order
 A stable participant slot in the configured game roster, controlled by either a human or a bot, identified by roster position, and mapped to a Seat ID for each Seeded Initial Layout.
 _Avoid_: Seat, username, display name, explicit player ID
 
-**Bot Model Path**:
-A filesystem path on the host that identifies the model folder used by a bot Roster Player.
-_Avoid_: Bot model profile, bot runtime, player runtime
+**Roster Player Type**:
+The kind of participant configured for a Roster Player, such as a local human, remote human, random bot, Willflame Bot, or trained model bot.
+_Avoid_: Bot runtime, model selector, player profile
+
+**Trained Model Bot**:
+A bot Roster Player controlled by a trained policy loaded from a filesystem path on the host.
+_Avoid_: Bot model profile, generic bot, model path player
 
 **Identity Display Mode**:
 The session setting that controls whether the UI uses anonymous seat labels such as `Player 1` or shows player/model display names.
@@ -68,6 +72,10 @@ _Avoid_: Seat-scoped link, shared room link, table link, lobby link
 The concrete realization of a Roster-Player Join Link in the fork: a research-mode URL that auto-provisions a guest session bound to one Roster Player, skips the login screen and public lobby, and redirects straight into the game table. Opened in the local browser for local humans; carried over the Cloudflare Quick Tunnel for remote humans.
 _Avoid_: Login link, lobby invite, account link
 
+**Research Bot Join Session**:
+A research-mode authenticated session that binds an external bot client to one Roster Player without requiring a public account login, lobby invite, or private-message command flow.
+_Avoid_: Bot account, PM invite, credentialed bot login
+
 **Cloudflare Quick Tunnel**:
 The anonymous, account-free `cloudflared` tunnel that exposes only the Hanabi.live UI port to the public internet for a remote-human session, printing a random `*.trycloudflare.com` URL. It runs as a containerized service and never exposes the localhost research control API. Replaces the earlier ngrok approach.
 _Avoid_: ngrok, public tunnel, port forward, reverse proxy
@@ -84,10 +92,10 @@ _Avoid_: Live replay, seed replay, replayed game
 The local Docker Compose stack that runs the forked Hanabi.live server/UI and its Postgres database for ordinary browser play before research control, bot injection, or seed-layout features are involved.
 _Avoid_: Research stack, scaffold server, fake server
 
-**WillFlame Bot**:
-An external open-source H-Group convention Hanabi agent (the `will-hanabi-bot`) used as a fixed reference partner for evaluating trained policies. Spelled "WillFlame" (after its author).
-_Avoid_: wilflame, hanabi-bot, the JS bot, the willflame proxy
+**Willflame Bot**:
+An external open-source Hanabi convention agent (the `will-hanabi-bot`) used as a fixed reference partner and live bot runtime. Spelled "Willflame" in user-facing repo language.
+_Avoid_: WillFlame, lowercase names, hanabi-bot, the JS bot, the proxy
 
-**WillFlame Cross-play Eval**:
-A headless evaluation in which a trained policy plays live games against the WillFlame Bot to measure cross-play score, with JAXMARL authoritative over game truth rather than Hanabi.live.
+**Willflame Cross-play Eval**:
+A headless evaluation in which a trained policy plays live games against the Willflame Bot to measure cross-play score, with JAXMARL authoritative over game truth rather than Hanabi.live.
 _Avoid_: bot eval, proxy eval, self-play eval

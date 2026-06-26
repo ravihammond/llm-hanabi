@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import jaxmarl
 import numpy as np
+import pytest
 import yaml
 from flax.traverse_util import flatten_dict
 from safetensors.flax import save_file
@@ -158,6 +159,148 @@ def test_live_obl_adapter_translates_eval_slot_to_hanabi_live_action() -> None:
     )
 
     assert action == '{"type":0,"target":41,"value":0}'
+
+
+def test_live_obl_adapter_uses_cached_policy_observation_for_action() -> None:
+    from hanabi_live.adapters.obl_model import OblModelPathAdapter
+    from obl.obl_train.eval_inference import GreedyAction
+
+    hidden_state = object()
+    calls: list[dict] = []
+
+    class FakeInference:
+        def greedy_action(self, **kwargs):
+            calls.append(kwargs)
+            return GreedyAction(
+                action_index=6,
+                action_label="P1",
+                hidden_state=hidden_state,
+            )
+
+        def canonical_action_label(self, action_index: int) -> str:
+            assert action_index == 6
+            return "play_slot_1"
+
+    adapter = OblModelPathAdapter(
+        model_path=Path("/models/rcpo"),
+        checkpoint_path=Path("/models/rcpo/seed_0.safetensors"),
+        config_path=Path("/models/rcpo/config.yaml"),
+        inference=FakeInference(),
+        hidden_state=hidden_state,
+    )
+
+    adapter.observe_policy_state(
+        {
+            "observation": [0.0, 1.0],
+            "legal_action_mask": [1, 0],
+        }
+    )
+    action = adapter.choose_action(
+        {
+            "observation": [0.0, 1.0],
+            "legal_action_mask": [1, 0],
+            "legal_actions": ["play_slot_1"],
+        }
+    )
+
+    assert action == "play_slot_1"
+    assert len(calls) == 1
+
+
+def test_live_obl_adapter_translates_eval_rank_clue_to_hanabi_live_value() -> None:
+    from hanabi_live.adapters.obl_model import OblModelPathAdapter
+    from obl.obl_train.eval_inference import GreedyAction
+
+    hidden_state = object()
+
+    class FakeInference:
+        def greedy_action(self, **_kwargs):
+            return GreedyAction(
+                action_index=19,
+                action_label="H5 to P1 relative",
+                hidden_state=hidden_state,
+            )
+
+        def canonical_action_label(self, action_index: int) -> str:
+            assert action_index == 19
+            return "clue_rank_4"
+
+    adapter = OblModelPathAdapter(
+        model_path=Path("/models/rcpo"),
+        checkpoint_path=Path("/models/rcpo/seed_0.safetensors"),
+        config_path=Path("/models/rcpo/config.yaml"),
+        inference=FakeInference(),
+        hidden_state=hidden_state,
+    )
+
+    action = adapter.choose_action(
+        {
+            "observation": [0.0],
+            "legal_action_mask": [1],
+            "legal_actions": [
+                '{"type":3,"target":1,"value":4}',
+                '{"type":3,"target":1,"value":5}',
+            ],
+        }
+    )
+
+    assert action == '{"type":3,"target":1,"value":5}'
+
+
+@pytest.mark.parametrize(
+    ("canonical_action", "legal_actions", "expected_action"),
+    [
+        (
+            "clue_color_4",
+            ['{"type":2,"target":1,"value":4}', '{"type":2,"target":1,"value":3}'],
+            '{"type":2,"target":1,"value":3}',
+        ),
+        (
+            "clue_color_3",
+            ['{"type":2,"target":1,"value":3}', '{"type":2,"target":1,"value":4}'],
+            '{"type":2,"target":1,"value":4}',
+        ),
+    ],
+)
+def test_live_obl_adapter_translates_eval_color_clue_to_hanabi_live_suit(
+    canonical_action: str,
+    legal_actions: list[str],
+    expected_action: str,
+) -> None:
+    from hanabi_live.adapters.obl_model import OblModelPathAdapter
+    from obl.obl_train.eval_inference import GreedyAction
+
+    hidden_state = object()
+
+    class FakeInference:
+        def greedy_action(self, **_kwargs):
+            return GreedyAction(
+                action_index=18,
+                action_label=canonical_action,
+                hidden_state=hidden_state,
+            )
+
+        def canonical_action_label(self, action_index: int) -> str:
+            assert action_index == 18
+            return canonical_action
+
+    adapter = OblModelPathAdapter(
+        model_path=Path("/models/rcpo"),
+        checkpoint_path=Path("/models/rcpo/seed_0.safetensors"),
+        config_path=Path("/models/rcpo/config.yaml"),
+        inference=FakeInference(),
+        hidden_state=hidden_state,
+    )
+
+    action = adapter.choose_action(
+        {
+            "observation": [0.0],
+            "legal_action_mask": [1],
+            "legal_actions": legal_actions,
+        }
+    )
+
+    assert action == expected_action
 
 
 def test_live_obl_adapter_reuses_eval_inference_seam(tmp_path: Path) -> None:

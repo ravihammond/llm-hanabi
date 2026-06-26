@@ -267,13 +267,21 @@ def test_mutagen_sync_tracks_uv_lock_bidirectionally() -> None:
     assert LEGACY_LOCK not in sync_script
 
 
+def test_mutagen_sync_ignores_sandcastle_runtime_dirs() -> None:
+    sync_script = (REPO_ROOT / "scripts" / "mutagen_sync.sh").read_text()
+
+    assert ".sandcastle/logs" in sync_script
+    assert ".sandcastle/worktrees" in sync_script
+    assert ".sandcastle/artifacts" in sync_script
+
+
 def test_make_and_shell_entrypoints_run_python_through_uv() -> None:
     checked_paths = [
         REPO_ROOT / "Makefile",
         *sorted((REPO_ROOT / "scripts").glob("run_*.sh")),
         REPO_ROOT / "scripts" / "test.sh",
         REPO_ROOT / "scripts" / "test_ah2ac2.sh",
-        *sorted((REPO_ROOT / "src" / "obl" / "obl_train" / "wilflame").glob("*.sh")),
+        *sorted((REPO_ROOT / "src" / "obl" / "obl_train" / "willflame").glob("*.sh")),
     ]
     python_call = re.compile(r"\bpython(?:3)?\b")
     offenders = []

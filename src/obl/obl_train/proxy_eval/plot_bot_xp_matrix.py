@@ -16,7 +16,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-BOTS = ["bc1", "bc2", "vae1", "vae2", "vae3", "wilflame_l1"]
+BOTS = ["bc1", "bc2", "vae1", "vae2", "vae3", "willflame_l1"]
 
 
 def parse_score(text: str):

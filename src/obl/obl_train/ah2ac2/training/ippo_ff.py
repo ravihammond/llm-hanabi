@@ -18,6 +18,8 @@ import hydra
 import os
 from omegaconf import OmegaConf
 
+from llm_hanabi.game_seed import runtime_key_from_game_seed_key
+
 
 class ActorCritic(nn.Module):
     action_dim: Sequence[int]
@@ -115,8 +117,9 @@ def make_train(config):
         )
 
         # INIT ENV
-        rng, _rng = jax.random.split(rng)
-        reset_rng = jax.random.split(_rng, config["NUM_ENVS"])
+        reset_seed_key = rng
+        rng = runtime_key_from_game_seed_key(reset_seed_key)
+        reset_rng = jax.random.split(reset_seed_key, config["NUM_ENVS"])
         obsv, env_state = jax.vmap(env.reset, in_axes=(0))(reset_rng)
 
         # TRAIN LOOP

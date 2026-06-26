@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from typing import Any
+
+from hanabi_live.layout import hanabi_live_suit_from_jaxmarl_color
 
 
 class OblModelAdapterError(RuntimeError):
@@ -20,6 +22,8 @@ class OblModelPathAdapter:
     inference: Any
     hidden_state: Any | None = None
     start_games: int = 0
+    _pending_policy_result: Any | None = field(default=None, init=False, repr=False)
+    _pending_policy_signature: str | None = field(default=None, init=False, repr=False)
 
     @classmethod
     def load(cls, model_path: str) -> "OblModelPathAdapter":
@@ -67,12 +71,35 @@ class OblModelPathAdapter:
                 f"start_game missing required fields: {', '.join(missing)}"
             )
         self.hidden_state = self.inference.initial_hidden_state(batch_size=1)
+        self._pending_policy_result = None
+        self._pending_policy_signature = None
 
     def observe_public_event(self, event: dict[str, Any]) -> None:
         """Receive one Canonical Public Event from the live bridge."""
 
         if not isinstance(event.get("type"), str):
             raise OblModelAdapterError("Canonical Public Event must include type.")
+
+    def observe_policy_state(self, request: dict[str, Any]) -> None:
+        """Advance model state for one policy observation without acting."""
+
+        if self.hidden_state is None:
+            raise OblModelAdapterError("start_game must run before policy_observation.")
+        observation, legal_action_mask = _policy_inputs_from_request(
+            request,
+            context="policy_observation",
+        )
+        result = self.inference.greedy_action(
+            observation=observation,
+            legal_actions=legal_action_mask,
+            hidden_state=self.hidden_state,
+        )
+        self.hidden_state = result.hidden_state
+        self._pending_policy_result = result
+        self._pending_policy_signature = _policy_signature(
+            observation,
+            legal_action_mask,
+        )
 
     def choose_action(self, request: dict[str, Any]) -> str:
         """Choose a canonical action for a legal action request."""
@@ -82,18 +109,43 @@ class OblModelPathAdapter:
             raise OblModelAdapterError("action_request legal_actions must be non-empty.")
         if self.hidden_state is None:
             raise OblModelAdapterError("start_game must run before action_request.")
-        if "observation" not in request or "legal_action_mask" not in request:
-            raise OblModelAdapterError(
-                "action_request requires observation and legal_action_mask for "
-                "trained-model inference."
-            )
 
-        result = self.inference.greedy_action(
-            observation=request["observation"],
-            legal_actions=request["legal_action_mask"],
-            hidden_state=self.hidden_state,
+        result = self._policy_result_for_action_request(request)
+        return self._live_action_from_policy_result(result, legal_actions)
+
+    def _policy_result_for_action_request(self, request: dict[str, Any]) -> Any:
+        if "observation" in request and "legal_action_mask" in request:
+            observation, legal_action_mask = _policy_inputs_from_request(
+                request,
+                context="action_request",
+            )
+            signature = _policy_signature(observation, legal_action_mask)
+            if (
+                self._pending_policy_result is not None
+                and self._pending_policy_signature == signature
+            ):
+                return self._pending_policy_result
+            result = self.inference.greedy_action(
+                observation=observation,
+                legal_actions=legal_action_mask,
+                hidden_state=self.hidden_state,
+            )
+            self.hidden_state = result.hidden_state
+            self._pending_policy_result = result
+            self._pending_policy_signature = signature
+            return result
+        if self._pending_policy_result is not None:
+            return self._pending_policy_result
+        raise OblModelAdapterError(
+            "action_request requires observation and legal_action_mask for "
+            "trained-model inference unless policy_observation already ran."
         )
-        self.hidden_state = result.hidden_state
+
+    def _live_action_from_policy_result(
+        self,
+        result: Any,
+        legal_actions: list[str],
+    ) -> str:
         canonical_action = self.inference.canonical_action_label(result.action_index)
         if canonical_action in legal_actions:
             return canonical_action
@@ -154,6 +206,36 @@ def _resolve_config_path(path: Path, checkpoint_path: Path) -> Path | None:
     return None
 
 
+def _policy_inputs_from_request(
+    request: dict[str, Any],
+    *,
+    context: str,
+) -> tuple[Any, Any]:
+    if "observation" not in request or "legal_action_mask" not in request:
+        raise OblModelAdapterError(
+            f"{context} requires observation and legal_action_mask for "
+            "trained-model inference."
+        )
+    return request["observation"], request["legal_action_mask"]
+
+
+def _policy_signature(observation: Any, legal_action_mask: Any) -> str:
+    return json.dumps(
+        {
+            "observation": _json_safe(observation),
+            "legal_action_mask": _json_safe(legal_action_mask),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _json_safe(value: Any) -> Any:
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    return value
+
+
 def _live_action_for_canonical_label(
     canonical_action: str, legal_actions: list[str]
 ) -> str | None:
@@ -178,12 +260,15 @@ def _live_action_for_canonical_label(
             parsed_actions, action_type=1, slot=_slot_index(canonical_action)
         )
     if canonical_action.startswith("clue_color_"):
+        jaxmarl_color = _slot_index(canonical_action)
         return _matching_clue_action(
-            parsed_actions, action_type=2, value=_slot_index(canonical_action)
+            parsed_actions,
+            action_type=2,
+            value=hanabi_live_suit_from_jaxmarl_color(jaxmarl_color),
         )
     if canonical_action.startswith("clue_rank_"):
         return _matching_clue_action(
-            parsed_actions, action_type=3, value=_slot_index(canonical_action)
+            parsed_actions, action_type=3, value=_slot_index(canonical_action) + 1
         )
     return None
 

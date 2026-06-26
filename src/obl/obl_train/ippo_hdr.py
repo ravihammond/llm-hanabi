@@ -32,6 +32,7 @@ from constraints.adaptive import (
     update_adaptive_constraints_from_rollout,
     reward_shaping_mode,
 )
+from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 from conventions.utils import get_verifier
 import copy
 from functools import partial
@@ -171,8 +172,9 @@ def make_train(config, run_name, wandb_run_name):
             tx=ac_tx,
         )
 
-        rng, _rng = jax.random.split(rng)
-        rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
+        reset_seed_key = rng
+        rng = runtime_key_from_game_seed_key(reset_seed_key)
+        rng_E_ = jax.random.split(reset_seed_key, config["NUM_ENVS"])
         obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
         done_B = jnp.ones((config["NUM_ACTORS"]), dtype=bool)
         init_hidden_state_LBW_ = ActorCritic.initialize_hidden_state(

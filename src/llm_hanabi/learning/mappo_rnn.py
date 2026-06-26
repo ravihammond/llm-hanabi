@@ -26,6 +26,8 @@ import wandb
 import functools
 import matplotlib.pyplot as plt
 
+from llm_hanabi.game_seed import runtime_key_from_game_seed_key
+
     
 class HanabiWorldStateWrapper(JaxMARLWrapper):
     
@@ -241,8 +243,9 @@ def make_train(config):
         )
 
         # INIT ENV
-        rng, _rng = jax.random.split(rng)
-        reset_rng = jax.random.split(_rng, config["NUM_ENVS"])
+        reset_seed_key = rng
+        rng = runtime_key_from_game_seed_key(reset_seed_key)
+        reset_rng = jax.random.split(reset_seed_key, config["NUM_ENVS"])
         obsv, env_state = jax.vmap(env.reset, in_axes=(0,))(reset_rng)
         ac_init_hstate = ScannedRNN.initialize_carry(config["NUM_ACTORS"], config["GRU_HIDDEN_DIM"])
         cr_init_hstate = ScannedRNN.initialize_carry(config["NUM_ACTORS"], config["GRU_HIDDEN_DIM"])

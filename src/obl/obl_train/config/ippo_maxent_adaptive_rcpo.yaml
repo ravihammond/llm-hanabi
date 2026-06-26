@@ -9,4 +9,4 @@ defaults:
 
 # Adaptive constraint controller
 "CONSTRAINT_CONTROLLER": "rcpo"
-"SUFFIX": "_HGROUP_RCPO"
+# "SUFFIX": "_HGROUP_RCPO"

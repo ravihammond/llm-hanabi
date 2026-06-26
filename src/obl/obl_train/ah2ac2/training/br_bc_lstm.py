@@ -19,6 +19,7 @@ import functools
 import hydra
 from omegaconf import OmegaConf
 from ah2ac2.nn.multi_layer_lstm import LstmCellWithHiddenStateReset
+from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 
 class ActorLstm(nn.Module):
     preprocessing_features: List[int]
@@ -284,8 +285,9 @@ def make_train(config):
         bc_anneal_schedule = bc_annealing_schedule(config)
 
         # INIT ENV
-        rng, _rng = jax.random.split(rng)
-        reset_rng = jax.random.split(_rng, config.num_envs)
+        reset_seed_key = rng
+        rng = runtime_key_from_game_seed_key(reset_seed_key)
+        reset_rng = jax.random.split(reset_seed_key, config.num_envs)
         obsv, env_state = jax.vmap(env.reset, in_axes=(0,))(reset_rng)
         init_hstate = ScannedRNN.initialize_carry(config.num_actors, config.gru_hidden_dim)
         bc_init_hstate = bc_network.initialize_carry(batch_size=config.num_actors)

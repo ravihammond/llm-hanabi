@@ -10,6 +10,8 @@ from hanabi_live.layout import (
     NUM_COLORS,
     SeededInitialLayout,
     assignment_map_from_seat_order,
+    hanabi_live_suit_from_jaxmarl_color,
+    jaxmarl_color_from_hanabi_live_suit,
     validate_seeded_initial_layout,
 )
 
@@ -46,6 +48,17 @@ def test_layout_validation_checks_deck_counts_and_seat_permutation() -> None:
     )
     with pytest.raises(ValueError, match="Seat Order must be a permutation"):
         validate_seeded_initial_layout(invalid_seat_order, num_players=2)
+
+
+def test_jaxmarl_white_blue_map_to_hanabi_live_purple_blue() -> None:
+    assert hanabi_live_suit_from_jaxmarl_color(0) == 0
+    assert hanabi_live_suit_from_jaxmarl_color(1) == 1
+    assert hanabi_live_suit_from_jaxmarl_color(2) == 2
+    assert hanabi_live_suit_from_jaxmarl_color(3) == 4
+    assert hanabi_live_suit_from_jaxmarl_color(4) == 3
+
+    assert jaxmarl_color_from_hanabi_live_suit(3) == 4
+    assert jaxmarl_color_from_hanabi_live_suit(4) == 3
 
 
 @pytest.mark.jax

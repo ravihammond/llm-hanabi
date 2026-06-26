@@ -7,8 +7,28 @@ from typing import Any, Iterable, Sequence
 CARD_COUNTS_BY_RANK = (3, 2, 2, 2, 1)
 NUM_COLORS = 5
 NUM_RANKS = 5
+JAXMARL_COLOR_TO_HANABI_LIVE_SUIT = (0, 1, 2, 4, 3)
+HANABI_LIVE_SUIT_TO_JAXMARL_COLOR = (0, 1, 2, 4, 3)
 
 CardIdentity = tuple[int, int]
+
+
+def hanabi_live_suit_from_jaxmarl_color(color: int) -> int:
+    """Translate a zero-based JAXMARL color index to a Hanabi.live suit index."""
+
+    color = int(color)
+    if not 0 <= color < NUM_COLORS:
+        raise ValueError(f"JAXMARL color {color} is outside card ranges.")
+    return JAXMARL_COLOR_TO_HANABI_LIVE_SUIT[color]
+
+
+def jaxmarl_color_from_hanabi_live_suit(suit_index: int) -> int:
+    """Translate a Hanabi.live suit index to a zero-based JAXMARL color index."""
+
+    suit_index = int(suit_index)
+    if not 0 <= suit_index < NUM_COLORS:
+        raise ValueError(f"Hanabi.live suit index {suit_index} is outside card ranges.")
+    return HANABI_LIVE_SUIT_TO_JAXMARL_COLOR[suit_index]
 
 
 @dataclass(frozen=True)

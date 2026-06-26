@@ -18,6 +18,9 @@ class TrainedBotAdapter(Protocol):
     def observe_public_event(self, event: dict[str, Any]) -> None:
         """Apply one Canonical Public Event."""
 
+    def observe_policy_state(self, request: dict[str, Any]) -> None:
+        """Advance recurrent policy state without returning an action."""
+
     def choose_action(self, request: dict[str, Any]) -> str:
         """Return one canonical action from a legal action request."""
 
@@ -43,6 +46,14 @@ def run_json_protocol(
         elif message_type == "public_event":
             adapter.observe_public_event(message["event"])
             _write(stdout, {"type": "event_received"})
+        elif message_type == "policy_observation":
+            adapter.observe_policy_state(
+                {
+                    "observation": message.get("observation"),
+                    "legal_action_mask": message.get("legal_action_mask"),
+                }
+            )
+            _write(stdout, {"type": "policy_observed"})
         elif message_type == "action_request":
             request = {
                 "request_id": message.get("request_id"),

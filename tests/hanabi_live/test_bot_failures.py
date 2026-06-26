@@ -197,6 +197,81 @@ def test_bot_action_uses_two_second_default_delay_before_submission(
     )
 
 
+def test_live_slice_without_timeout_waits_through_human_turns(
+    tmp_path: Path,
+) -> None:
+    events: list[object] = []
+
+    class RecordingBridge:
+        def __init__(self, *, roster_player_id: str, model_path: str) -> None:
+            self.roster_player_id = roster_player_id
+            self.model_path = model_path
+
+        def start_game(self, payload: dict[str, Any]) -> None:
+            events.append("start_game")
+
+        def send_public_event(self, event: dict[str, Any]) -> None:
+            events.append(("public_event", event["type"]))
+
+        def request_action(self, legal_actions: list[str]) -> str:
+            raise AssertionError("human turn should not request a bot action")
+
+        def end_game(self, payload: dict[str, Any]) -> None:
+            events.append(("end_game", payload["final_score"]))
+
+        def shutdown(self) -> None:
+            events.append("shutdown")
+
+    class SlowHumanControlClient:
+        def __init__(self) -> None:
+            self.polls = 0
+
+        def get_session_status(self, game_id: str) -> dict[str, Any]:
+            self.polls += 1
+            if self.polls < 5:
+                return {
+                    "game_id": game_id,
+                    "active_game_started": True,
+                    "game_finished": False,
+                    "current_turn_roster_player_id": "roster_player_0",
+                    "legal_actions": [],
+                    "canonical_public_events": [],
+                    "actions": [],
+                }
+            return {
+                "game_id": game_id,
+                "active_game_started": True,
+                "game_finished": True,
+                "current_turn_roster_player_id": None,
+                "legal_actions": [],
+                "canonical_public_events": [],
+                "actions": [],
+                "final_score": 0,
+                "terminal_reason": "normal",
+            }
+
+        def submit_bot_action(
+            self, game_id: str, *, roster_player_id: str, action: str
+        ) -> dict[str, Any]:
+            raise AssertionError("human turn should not submit a bot action")
+
+    control_client = SlowHumanControlClient()
+
+    replay_path = run_single_game_live_slice(
+        created_game=_created_game(),
+        payload=_payload(),
+        replay_dir=tmp_path,
+        control_client=control_client,  # type: ignore[arg-type]
+        bot_factory=RecordingBridge,
+        poll_interval_seconds=0,
+        timeout_seconds=None,
+    )
+
+    assert control_client.polls == 5
+    assert replay_path.exists()
+    assert ("end_game", 0) in events
+
+
 def test_live_slice_forwards_inference_payload_to_bot_bridge(
     tmp_path: Path,
 ) -> None:
@@ -384,6 +459,175 @@ def test_trained_live_slice_uses_mirror_policy_payload_for_live_actions(
     assert len(action_requests[0]["legal_action_mask"]) == 21
 
 
+def test_trained_live_slice_advances_policy_state_on_human_turn_once(
+    tmp_path: Path,
+) -> None:
+    payload = _payload()
+    payload["roster_players"][1]["model_path"] = "/models/rcpo"
+    payload["seeded_initial_layout"]["deck_order"] = _valid_deck_order()
+    policy_observations: list[dict[str, Any]] = []
+    action_requests: list[dict[str, Any]] = []
+
+    class TrainedBridge:
+        def __init__(self, *, roster_player_id: str, model_path: str) -> None:
+            self.roster_player_id = roster_player_id
+            self.model_path = model_path
+
+        def start_game(self, payload: dict[str, Any]) -> None:
+            return None
+
+        def send_public_event(self, event: dict[str, Any]) -> None:
+            return None
+
+        def send_policy_observation(
+            self,
+            *,
+            observation,
+            legal_action_mask,
+        ) -> None:
+            policy_observations.append(
+                {
+                    "observation": observation,
+                    "legal_action_mask": legal_action_mask,
+                }
+            )
+
+        def request_action(
+            self,
+            legal_actions: list[str],
+            *,
+            observation=None,
+            legal_action_mask=None,
+        ) -> str:
+            action_requests.append(
+                {
+                    "legal_actions": legal_actions,
+                    "observation": observation,
+                    "legal_action_mask": legal_action_mask,
+                }
+            )
+            return legal_actions[0]
+
+        def end_game(self, payload: dict[str, Any]) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            return None
+
+    class HumanTurnAfterBotActionControlClient:
+        submitted = False
+        status_calls = 0
+
+        def get_session_status(self, game_id: str) -> dict[str, Any]:
+            self.status_calls += 1
+            if not self.submitted:
+                return {
+                    "game_id": game_id,
+                    "active_game_started": True,
+                    "game_finished": False,
+                    "current_turn_roster_player_id": "roster_player_1",
+                    "legal_actions": ['{"type":0,"target":0,"value":0}'],
+                    "canonical_public_events": [],
+                    "actions": [],
+                }
+            if self.status_calls <= 3:
+                return {
+                    "game_id": game_id,
+                    "active_game_started": True,
+                    "game_finished": False,
+                    "current_turn_roster_player_id": "roster_player_0",
+                    "legal_actions": ['{"type":1,"target":5,"value":0}'],
+                    "canonical_public_events": [
+                        {
+                            "type": "action_applied",
+                            "turn_index": 0,
+                            "roster_player_id": "roster_player_1",
+                            "action": {"type": 0, "target": 0, "value": 0},
+                        }
+                    ],
+                    "actions": [
+                        {"turn_index": 0, "type": 0, "target": 0, "value": 0}
+                    ],
+                }
+            return {
+                "game_id": game_id,
+                "active_game_started": True,
+                "game_finished": True,
+                "current_turn_roster_player_id": None,
+                "legal_actions": [],
+                "canonical_public_events": [
+                    {
+                        "type": "action_applied",
+                        "turn_index": 0,
+                        "roster_player_id": "roster_player_1",
+                        "action": {"type": 0, "target": 0, "value": 0},
+                    }
+                ],
+                "actions": [{"turn_index": 0, "type": 0, "target": 0, "value": 0}],
+                "final_score": 1,
+                "terminal_reason": "normal",
+            }
+
+        def submit_bot_action(
+            self, game_id: str, *, roster_player_id: str, action: str
+        ) -> dict[str, Any]:
+            self.submitted = True
+            return {"ok": True}
+
+    run_single_game_live_slice(
+        created_game=_created_game(),
+        payload=payload,
+        replay_dir=tmp_path,
+        control_client=HumanTurnAfterBotActionControlClient(),  # type: ignore[arg-type]
+        bot_factory=TrainedBridge,
+        poll_interval_seconds=0,
+        timeout_seconds=10,
+        bot_action_delay_seconds=0,
+    )
+
+    assert len(policy_observations) == 2
+    assert all(len(update["observation"]) > 0 for update in policy_observations)
+    assert all(len(update["legal_action_mask"]) == 21 for update in policy_observations)
+    assert len(action_requests) == 1
+
+
+@pytest.mark.jax
+def test_bot_game_mirror_translates_live_color_clues_to_jaxmarl_policy_indices() -> None:
+    payload = _payload()
+    payload["seeded_initial_layout"]["deck_order"] = _valid_deck_order()
+    layout = payload["seeded_initial_layout"]
+    start_game = {
+        "game_id": "single_game_407",
+        "seed": payload["game"]["seed"],
+        "game_index": payload["game"]["game_index"],
+        "game_seed": payload["game"]["game_seed"],
+        "deck_order": layout["deck_order"],
+        "seat_order": layout["seat_order"],
+        "roster_player_to_seat_id": layout["roster_player_to_seat_id"],
+        "roster_player_id": "roster_player_1",
+        "roster_index": 1,
+        "current_seat_id": "seat_0",
+        "known_roster_player_ids": [
+            player["roster_player_id"] for player in payload["roster_players"]
+        ],
+    }
+    mirror = BotGameMirror.from_start_game(start_game, enable_policy_inputs=True)
+    assert mirror.policy_env is not None
+
+    hand_size = int(mirror.policy_env.hand_size)
+    num_colors = int(mirror.policy_env.num_colors)
+    first_relative_target = 0
+
+    assert mirror._policy_action_index(
+        {"type": 2, "target": 1, "value": 3},
+        seat_index=0,
+    ) == 2 * hand_size + first_relative_target * num_colors + 4
+    assert mirror._policy_action_index(
+        {"type": 2, "target": 1, "value": 4},
+        seat_index=0,
+    ) == 2 * hand_size + first_relative_target * num_colors + 3
+
+
 def test_invalid_bot_action_fails_loudly_and_preserves_failure_artifact(
     tmp_path: Path,
 ) -> None:
@@ -554,6 +798,33 @@ def test_subprocess_bridge_action_request_can_include_inference_payload(
     ]
 
 
+def test_subprocess_bridge_can_send_policy_observation_without_action_request(
+    monkeypatch,
+) -> None:
+    process = _Process(['{"type": "policy_observed"}\n'])
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        lambda stream, timeout: stream.readline(),
+    )
+    bridge = SubprocessBotBridge(
+        roster_player_id="roster_player_1",
+        process=process,  # type: ignore[arg-type]
+    )
+
+    bridge.send_policy_observation(
+        observation=[0.0, 1.0],
+        legal_action_mask=[1, 0],
+    )
+
+    assert process.stdin.messages == [
+        {
+            "type": "policy_observation",
+            "observation": [0.0, 1.0],
+            "legal_action_mask": [1, 0],
+        }
+    ]
+
+
 def test_subprocess_bridge_rejects_mismatched_action_response_request_id(
     monkeypatch,
 ) -> None:
@@ -649,6 +920,41 @@ def test_subprocess_bridge_launches_trained_runner_for_model_path(
             str(model_path),
         ]
     ]
+
+
+def test_subprocess_bridge_allows_slow_trained_model_readiness(
+    monkeypatch, tmp_path: Path
+) -> None:
+    model_path = tmp_path / "trained-model"
+    model_path.mkdir()
+    readiness_timeouts: list[float] = []
+
+    class ReadyProcess:
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            self.stdin = _LineWriter()
+            self.stdout = _LineReader(['{"type": "ready"}\n'])
+            self.stderr = _LineReader([])
+
+        def poll(self) -> None:
+            return None
+
+    def read_ready_line(stream: Any, timeout: float) -> str:
+        readiness_timeouts.append(timeout)
+        return stream.readline()
+
+    monkeypatch.setattr("hanabi_live.bot_protocol.subprocess.Popen", ReadyProcess)
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        read_ready_line,
+    )
+
+    bridge = SubprocessBotBridge.from_model_path(
+        roster_player_id="roster_player_1",
+        model_path=str(model_path),
+    )
+
+    assert bridge.timeout_seconds == 5.0
+    assert readiness_timeouts == [60.0]
 
 
 def test_trained_model_adapter_startup_failure_reports_stderr(
@@ -880,3 +1186,24 @@ def test_bot_game_mirror_event_mismatch_fails_loudly() -> None:
 
     assert error.value.report["failure_type"] == "mirror_event_mismatch"
     assert error.value.report["event"]["roster_player_id"] == "roster_player_99"
+
+
+def test_bot_game_mirror_treats_live_rank_clues_as_one_based() -> None:
+    class FakePolicyEnv:
+        hand_size = 5
+        num_agents = 2
+        num_colors = 5
+        num_ranks = 5
+
+    mirror = BotGameMirror(
+        roster_player_id="roster_player_1",
+        current_seat_id="seat_0",
+        deck_order=_valid_deck_order(),
+        policy_env=FakePolicyEnv(),
+        hand_order_by_seat=[[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]],
+    )
+
+    assert mirror._policy_action_index(
+        {"type": 3, "target": 1, "value": 5},
+        seat_index=0,
+    ) == 19

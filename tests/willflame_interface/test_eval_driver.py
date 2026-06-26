@@ -885,6 +885,118 @@ def test_run_eval_excludes_adapter_notify_error_and_continues(monkeypatch, tmp_p
     assert result.mean == 1.0
 
 
+def test_play_one_game_ticks_policy_hidden_state_on_bot_and_policy_turns(monkeypatch) -> None:
+    from willflame_interface import eval_driver
+
+    class FakeState:
+        def __init__(self, *, actor: int, terminal: bool = False) -> None:
+            self.terminal = terminal
+            self.cur_player_idx = np.asarray([1 if seat == actor else 0 for seat in range(2)])
+            self.fireworks = [[1, 1]]
+            self.out_of_lives = False
+
+    class FakeEnv:
+        agents = ["agent_0", "agent_1"]
+        num_moves = 21
+
+        def __init__(self) -> None:
+            self.step_calls = 0
+            self.actions = []
+
+        def reset(self, rng):
+            return self._obs(0), FakeState(actor=1)
+
+        def get_legal_moves(self, state):
+            return {
+                "agent_0": np.ones(self.num_moves, dtype=np.int32),
+                "agent_1": np.ones(self.num_moves, dtype=np.int32),
+            }
+
+        def step_env(self, key, state, actions):
+            self.actions.append(actions)
+            self.step_calls += 1
+            if self.step_calls == 1:
+                return self._obs(1), FakeState(actor=0), {}, {"__all__": False}, {}
+            return self._obs(2), FakeState(actor=0, terminal=True), {}, {"__all__": True}, {}
+
+        def _obs(self, turn: int):
+            return {
+                "agent_0": np.asarray([turn], dtype=np.int32),
+                "agent_1": np.asarray([turn], dtype=np.int32),
+            }
+
+    class FakePolicy:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def initialize_hidden_state(self):
+            return 0
+
+        def act(self, obs, done, legal_moves, rng, hidden_state, eval_mode):
+            self.calls.append(
+                {
+                    "turn": int(np.asarray(obs["agent_0"])[0]),
+                    "done": done,
+                    "hidden_state": hidden_state,
+                    "eval_mode": eval_mode,
+                }
+            )
+            return [10, 10], hidden_state + 1
+
+    request_actors = []
+    notified_actors = []
+
+    class FakeClient:
+        def __init__(self, url):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def start_game(self, **kwargs):
+            pass
+
+        def request_action(self):
+            request_actors.append(1)
+            return {"type": 2, "target": 0, "value": 0}
+
+        def notify_action(self, *, actor, action):
+            notified_actors.append(actor)
+            return {"type": "action-applied"}
+
+    env = FakeEnv()
+    policy = FakePolicy()
+
+    monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
+    monkeypatch.setattr(eval_driver, "extract_deck_order", lambda state: [(0, 0)] * 50)
+
+    result = eval_driver._play_one_game(
+        game_index=0,
+        rng=eval_driver.jax.random.PRNGKey(0),
+        env=env,
+        policy=policy,
+        bot_url="ws://127.0.0.1:12345",
+        policy_seat=0,
+        level=1,
+        action_selection="greedy",
+        verbose=False,
+    )
+
+    assert [call["turn"] for call in policy.calls] == [0, 1]
+    assert [call["hidden_state"] for call in policy.calls] == [0, 1]
+    assert request_actors == [1]
+    assert notified_actors == [1, 0]
+    assert env.actions == [
+        {"agent_0": 20, "agent_1": 10},
+        {"agent_0": 10, "agent_1": 20},
+    ]
+    assert result.turns == 2
+    assert result.score == 2
+
+
 def test_run_eval_writes_model_and_seed_identity_to_results(monkeypatch, tmp_path) -> None:
     from willflame_interface import eval_driver
 

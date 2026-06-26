@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
+from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
 
 BotFactory = Callable[..., SubprocessBotBridge]
 DEFAULT_BOT_ACTION_DELAY_SECONDS = 2.0
@@ -204,21 +205,23 @@ class BotGameMirror:
             relative_target = self._relative_target_index(
                 seat_index, int(action["target"])
             )
+            jaxmarl_color = jaxmarl_color_from_hanabi_live_suit(int(action["value"]))
             return (
                 2 * int(self.policy_env.hand_size)
                 + relative_target * int(self.policy_env.num_colors)
-                + int(action["value"])
+                + jaxmarl_color
             )
         if action_type == 3:
             relative_target = self._relative_target_index(
                 seat_index, int(action["target"])
             )
+            rank_index = int(action["value"]) - 1
             return (
                 2 * int(self.policy_env.hand_size)
                 + (int(self.policy_env.num_agents) - 1)
                 * int(self.policy_env.num_colors)
                 + relative_target * int(self.policy_env.num_ranks)
-                + int(action["value"])
+                + rank_index
             )
         raise BotFailureError(
             f"Unsupported Canonical Public Event action type {action_type}.",
@@ -428,7 +431,7 @@ def run_single_game_live_slice(
     control_client: ResearchControlClient,
     bot_factory: BotFactory = SubprocessBotBridge.from_model_path,
     poll_interval_seconds: float = 0.25,
-    timeout_seconds: float = 300.0,
+    timeout_seconds: float | None = None,
     bot_action_delay_seconds: float = DEFAULT_BOT_ACTION_DELAY_SECONDS,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> Path:
@@ -462,10 +465,13 @@ def run_single_game_live_slice(
                 "bridge": bridge,
                 "mirror": mirror,
                 "requires_policy_inputs": requires_policy_inputs,
+                "last_policy_tick_key": None,
             }
 
-        deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
+        deadline = (
+            None if timeout_seconds is None else time.monotonic() + timeout_seconds
+        )
+        while deadline is None or time.monotonic() < deadline:
             status = control_client.get_session_status(created_game.game_id)
             events = list(status.get("canonical_public_events") or [])
             for event in events[last_event_count:]:
@@ -503,6 +509,11 @@ def run_single_game_live_slice(
             raw_roster_player_id = status.get("current_turn_roster_player_id")
             roster_player_id = (
                 None if raw_roster_player_id is None else str(raw_roster_player_id)
+            )
+            _advance_trained_bot_policy_state_for_turn(
+                bot_records,
+                current_turn_roster_player_id=roster_player_id,
+                event_count=last_event_count,
             )
             if roster_player_id in bot_records:
                 legal_actions = list(status.get("legal_actions") or [])
@@ -575,3 +586,30 @@ def run_single_game_live_slice(
     finally:
         for bridge in bridges:
             bridge.shutdown()
+
+
+def _advance_trained_bot_policy_state_for_turn(
+    bot_records: dict[str, dict[str, Any]],
+    *,
+    current_turn_roster_player_id: str | None,
+    event_count: int,
+) -> None:
+    """Advance trained bot policy state once for the current public turn."""
+
+    if current_turn_roster_player_id is None:
+        return
+    tick_key = (event_count, current_turn_roster_player_id)
+    for record in bot_records.values():
+        if not record["requires_policy_inputs"]:
+            continue
+        if record.get("last_policy_tick_key") == tick_key:
+            continue
+        bridge = record["bridge"]
+        send_policy_observation = getattr(bridge, "send_policy_observation", None)
+        if send_policy_observation is None:
+            continue
+        policy_payload = record["mirror"].policy_action_request_payload(
+            roster_index=record["player"]["roster_index"],
+        )
+        send_policy_observation(**policy_payload)
+        record["last_policy_tick_key"] = tick_key

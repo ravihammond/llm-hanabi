@@ -19,6 +19,7 @@ from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
 from llm_hanabi.agent import AgentFactory
 from llm_hanabi.agent.agent import Agent
+from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 from llm_hanabi.persistence import GameRecorder
 
 PRNGKey = jax.Array
@@ -156,7 +157,7 @@ def run_single_game(
     env, env_params = setup_environment(args, rng=game_rng)
     agents = create_agents(args, env, recorder)
 
-    rng, reset_rng = jax.random.split(game_rng)
+    rng = runtime_key_from_game_seed_key(game_rng)
 
     game_id = recorder.start_game(
         game_index_in_run=game_index,
@@ -164,7 +165,7 @@ def run_single_game(
         agent_names=agent_names,
     )
 
-    obs_dict, state = env.reset(reset_rng)
+    obs_dict, state = env.reset(game_rng)
     last_obs_dict = None
     last_state = None
     game_start_time = datetime.datetime.now(datetime.timezone.utc)
@@ -359,4 +360,3 @@ def run_single_game(
     logger.info("--- Game %d (%s) Finished. Final Score: %d, Nonzero Score: %d ---", game_index, game_id, final_score, best_score)
 
     return game_index, final_score, best_score, game_end_time - game_start_time
-

@@ -17,7 +17,7 @@ Usage:
         [--labels OBL IPPO_MAXENT PLAY PLAY_L1RS] \\
         [--groups play:IPPO_MAXENT,PLAY,PLAY_L1RS] \\
         [--out heatmap.png] \\
-        [--columns sp bc1 bc2 vae1 vae2 vae3 wilflame_l1]
+        [--columns sp bc1 bc2 vae1 vae2 vae3 willflame_l1]
 """
 
 import argparse
@@ -30,7 +30,7 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import numpy as np
 
-DEFAULT_COLUMNS = ["sp", "bc1", "bc2", "vae1", "vae2", "vae3", "wilflame_l1"]
+DEFAULT_COLUMNS = ["sp", "bc1", "bc2", "vae1", "vae2", "vae3", "willflame_l1"]
 
 
 def _read_r_mix(model_dir: Path):

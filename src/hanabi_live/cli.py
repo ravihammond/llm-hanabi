@@ -101,6 +101,7 @@ def _run_play(args: argparse.Namespace) -> int:
     config = load_config(Path(args.config))
     named_overrides = {
         "mode": args.mode,
+        "anonymous": args.anonymous,
         "game.seed": args.seed,
         "game.game_index": args.game_index,
         "game.identity_display": args.identity_display,
@@ -228,7 +229,15 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--mode", choices=["single_game", "pregame_table"])
     play.add_argument("--seed", type=int)
     play.add_argument("--game-index", type=int)
-    play.add_argument("--identity-display", choices=["anonymous", "show_display_names"])
+    play.add_argument(
+        "--identity-display",
+        choices=["anonymous", "show_display_names"],
+    )
+    play.add_argument(
+        "--anonymous",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
     play.add_argument(
         "--chat-enabled", dest="chat_enabled", action="store_true", default=None
     )
@@ -244,7 +253,7 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--control-port", type=int, default=8081)
     play.add_argument("--no-start-stack", action="store_true")
     play.add_argument("--no-browser", action="store_true")
-    play.add_argument("--game-timeout", type=float, default=300.0)
+    play.add_argument("--game-timeout", type=float)
     play.add_argument(
         "--bot-action-delay",
         type=float,
@@ -271,7 +280,10 @@ def _start_stack_and_create_single_game(
     DockerComposeStack | NativeHanabiLiveStack,
     bool,
 ]:
-    stack, admin_token, owns_stack = _prepare_control_api_stack(args)
+    stack, admin_token, owns_stack = _prepare_control_api_stack(
+        args,
+        replace_existing=True,
+    )
     client = ResearchControlClient(
         base_url=stack.control_base_url,
         admin_token=admin_token,
@@ -287,7 +299,10 @@ def _start_stack_and_create_pregame_table(
     DockerComposeStack | NativeHanabiLiveStack,
     bool,
 ]:
-    stack, admin_token, owns_stack = _prepare_control_api_stack(args)
+    stack, admin_token, owns_stack = _prepare_control_api_stack(
+        args,
+        replace_existing=True,
+    )
     client = ResearchControlClient(
         base_url=stack.control_base_url,
         admin_token=admin_token,
@@ -308,16 +323,20 @@ def _start_stack_and_open_replay(
 
 def _prepare_control_api_stack(
     args: argparse.Namespace,
+    *,
+    replace_existing: bool = False,
 ) -> tuple[DockerComposeStack | NativeHanabiLiveStack, str, bool]:
     stack = _build_stack(args)
     existing_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
     if _stack_is_running(stack):
-        if not existing_token:
+        if existing_token:
+            return stack, existing_token, False
+        if not replace_existing:
             raise RuntimeError(
                 "Local Hanabi.live control API is already running; set "
                 "HANABI_LIVE_ADMIN_TOKEN to that stack's admin token before reusing it."
             )
-        return stack, existing_token, False
+        _replace_existing_control_api_stack(stack)
 
     admin_token = secrets.token_urlsafe(32)
     prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
@@ -337,6 +356,21 @@ def _prepare_control_api_stack(
         _restore_env_var("HANABI_LIVE_LOCALHOST_PORT", prior_localhost_port)
         _restore_env_var("LOCALHOST_PORT", prior_fork_localhost_port)
     return stack, admin_token, True
+
+
+def _replace_existing_control_api_stack(
+    stack: DockerComposeStack | NativeHanabiLiveStack,
+) -> None:
+    print(
+        "stopping existing local Hanabi.live stack before starting a fresh session...",
+        file=sys.stderr,
+    )
+    stack.stop()
+    if _stack_is_running(stack):
+        raise RuntimeError(
+            "Local Hanabi.live control API is still running after stop; "
+            "stop it manually or set HANABI_LIVE_ADMIN_TOKEN to reuse it."
+        )
 
 
 def _build_stack(args: argparse.Namespace) -> DockerComposeStack | NativeHanabiLiveStack:

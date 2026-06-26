@@ -5,7 +5,7 @@ defaults:
 # Dataset
 # "DATASET_PATH_TRAIN": "/home/shashank/hf/data/2_player_games_train_1k.safetensors"
 # "DATASET_PATH_VAL": "/home/shashank/hf/data/2_player_games_val.safetensors"
-"DATASET_PATH": "/home/shashank/src/obl/obl_train/models/pipeline_v2/wilflame/data/bot_games.safetensors"
+"DATASET_PATH": "/home/shashank/src/obl/obl_train/models/pipeline_v2/willflame/data/bot_games.safetensors"
 
 # Force private obs (PUBLIC_RNN inherits False from base, but be explicit)
 "PUBLIC_RNN": False

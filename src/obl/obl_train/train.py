@@ -36,6 +36,7 @@ from constraints.adaptive import (
     reward_shaping_mode,
 )
 from conventions.utils import get_verifier
+from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 import copy
 from functools import partial
 # ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
@@ -387,8 +388,9 @@ def make_train(config, run_name, wandb_run_name):
 
         # INIT ENV
         # Reset NUM_ENVS independent environments.
-        rng, _rng = jax.random.split(rng)
-        rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
+        reset_seed_key = rng
+        rng = runtime_key_from_game_seed_key(reset_seed_key)
+        rng_E_ = jax.random.split(reset_seed_key, config["NUM_ENVS"])
         obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
         # All actors start as "done" to ensure RNN/reset behaviour is correct.
         done_B = jnp.ones((config["NUM_ACTORS"]), dtype=bool)

@@ -12,6 +12,7 @@ class FakeAdapter:
     def __init__(self) -> None:
         self.start_games: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
+        self.policy_observations: list[dict[str, Any]] = []
         self.action_requests: list[dict[str, Any]] = []
         self.end_games: list[dict[str, Any]] = []
 
@@ -20,6 +21,9 @@ class FakeAdapter:
 
     def observe_public_event(self, event: dict[str, Any]) -> None:
         self.events.append(event)
+
+    def observe_policy_state(self, request: dict[str, Any]) -> None:
+        self.policy_observations.append(request)
 
     def choose_action(self, request: dict[str, Any]) -> str:
         self.action_requests.append(request)
@@ -161,3 +165,29 @@ def test_trained_bot_main_keeps_adapter_startup_logs_off_stdout(
         {"type": "ready"}
     ]
     assert "loading /models/rcpo" in stderr.getvalue()
+
+
+def test_trained_bot_runner_advances_policy_state_without_action_response() -> None:
+    adapter = FakeAdapter()
+    stdin = io.StringIO(
+        json.dumps(
+            {
+                "type": "policy_observation",
+                "observation": [0.0, 1.0],
+                "legal_action_mask": [1, 0],
+            }
+        )
+        + "\n"
+        + json.dumps({"type": "shutdown"})
+        + "\n"
+    )
+    stdout = io.StringIO()
+
+    run_json_protocol(adapter=adapter, stdin=stdin, stdout=stdout)
+
+    responses = [json.loads(line) for line in stdout.getvalue().splitlines()]
+    assert responses == [{"type": "ready"}, {"type": "policy_observed"}]
+    assert adapter.policy_observations == [
+        {"observation": [0.0, 1.0], "legal_action_mask": [1, 0]}
+    ]
+    assert adapter.action_requests == []
