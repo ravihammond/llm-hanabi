@@ -22,7 +22,7 @@ services:
       context: ./third_party/hanabi-live
       dockerfile: ../../docker/hanabi-live-server.Dockerfile
       args:
-        HANABI_LIVE_COMMIT: 0733ec6180d541e1bfbb2f33cc53d28e71b80f59
+        HANABI_LIVE_COMMIT: 066b5bca96b1bae264c7f2073d2d6fb1565a9e8d
     depends_on:
       hanabi-live-db:
         condition: service_healthy
@@ -56,6 +56,18 @@ services:
       - node
       - --experimental-strip-types
       - src/hanabi_live/willflame_client.ts
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles:
+      - remote
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --url
+      - http://host.docker.internal:${HANABI_LIVE_PORT:-1212}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 volumes:
   hanabi_live_pgdata:

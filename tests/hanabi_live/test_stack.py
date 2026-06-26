@@ -279,6 +279,25 @@ def test_repo_compose_file_defines_shared_willflame_runtime_template() -> None:
     )
 
 
+def test_repo_compose_file_defines_cloudflare_remote_sidecar() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    service = compose["services"]["cloudflared"]
+
+    assert service["profiles"] == ["remote"]
+    assert service["image"].startswith("cloudflare/cloudflared:")
+    assert service["command"] == [
+        "tunnel",
+        "--no-autoupdate",
+        "--url",
+        "http://host.docker.internal:${HANABI_LIVE_PORT:-1212}",
+    ]
+    assert "ports" not in service
+    assert "8081" not in yaml.safe_dump(service)
+    assert "host.docker.internal:host-gateway" in service["extra_hosts"]
+
+
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
     compose_file = tmp_path / "compose.yml"
     env_file = tmp_path / "hanabi-live.env"

@@ -964,7 +964,7 @@ players:
     assert "replay written:" not in output.out
 
 
-def test_play_rewrites_only_remote_human_links_through_verified_ngrok(
+def test_play_rewrites_only_remote_human_links_through_verified_cloudflare(
     tmp_path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1021,31 +1021,19 @@ players:
                 },
             )
 
-    class FakePublicJoinProxy:
-        local_base_url = "http://127.0.0.1:9123"
-
-        def __init__(self, *, control_base_url: str):
-            assert control_base_url == "http://127.0.0.1:8081"
-
-        def start(self) -> None:
-            lifecycle.append("proxy_started")
-
-        def shutdown(self) -> None:
-            lifecycle.append("proxy_shutdown")
-
     class FakeTunnel:
-        def __init__(self, *, local_base_url: str):
-            assert local_base_url == "http://127.0.0.1:9123"
-            self.public_base_url = "https://research.ngrok-free.app"
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == compose_path
+            self.public_base_url = "https://quiet-river-123.trycloudflare.com"
 
         def start(self) -> None:
-            lifecycle.append("ngrok_started")
+            lifecycle.append("cloudflare_started")
 
         def verify(self) -> None:
-            lifecycle.append("ngrok_verified")
+            lifecycle.append("cloudflare_verified")
 
         def shutdown(self) -> None:
-            lifecycle.append("ngrok_shutdown")
+            lifecycle.append("cloudflare_shutdown")
 
     def fake_live_slice(
         *,
@@ -1061,8 +1049,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "PublicJoinProxy", FakePublicJoinProxy)
-    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
@@ -1083,23 +1070,21 @@ players:
     assert created_payloads[0]["roster_players"][1]["location"] == "remote"
     assert lifecycle == [
         "stack_started",
-        "proxy_started",
-        "ngrok_started",
-        "ngrok_verified",
-        "ngrok_shutdown",
-        "proxy_shutdown",
+        "cloudflare_started",
+        "cloudflare_verified",
+        "cloudflare_shutdown",
     ]
     output = capsys.readouterr().out
     assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
     assert (
-        "remote join roster_player_1 ready: "
-        "https://research.ngrok-free.app/join/remote-human"
+        "Remote Human URL: "
+        "https://quiet-river-123.trycloudflare.com/join/remote-human"
     ) in output
     assert "/models/random" not in output
     assert "token" not in output
 
 
-def test_play_fails_before_ready_remote_links_when_ngrok_verification_fails(
+def test_play_fails_before_remote_human_url_when_cloudflare_verification_fails(
     tmp_path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1146,42 +1131,31 @@ players:
                 },
             )
 
-    class FakePublicJoinProxy:
-        local_base_url = "http://127.0.0.1:9123"
-
-        def __init__(self, *, control_base_url: str):
-            assert control_base_url == "http://127.0.0.1:8081"
-
-        def start(self) -> None:
-            lifecycle.append("proxy_started")
-
-        def shutdown(self) -> None:
-            lifecycle.append("proxy_shutdown")
-
     class FailingTunnel:
-        public_base_url = "https://broken.ngrok-free.app"
+        public_base_url = "https://broken-tunnel.trycloudflare.com"
 
-        def __init__(self, *, local_base_url: str):
-            assert local_base_url == "http://127.0.0.1:9123"
+        def __init__(self, *, compose_file: Path):
+            return None
 
         def start(self) -> None:
-            lifecycle.append("ngrok_started")
+            lifecycle.append("cloudflare_started")
 
         def verify(self) -> None:
-            lifecycle.append("ngrok_verify_failed")
+            lifecycle.append("cloudflare_verify_failed")
             raise RuntimeError("HTTP reachability check failed")
 
         def shutdown(self) -> None:
-            lifecycle.append("ngrok_shutdown")
+            lifecycle.append("cloudflare_shutdown")
 
     def fail_if_called(**_kwargs):
-        raise AssertionError("single game should not run when ngrok verification fails")
+        raise AssertionError(
+            "single game should not run when Cloudflare verification fails"
+        )
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "PublicJoinProxy", FakePublicJoinProxy)
-    monkeypatch.setattr(cli, "NgrokTunnel", FailingTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FailingTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_called)
 
     exit_code = cli.main(
@@ -1191,18 +1165,16 @@ players:
     assert exit_code == 1
     assert lifecycle == [
         "stack_started",
-        "proxy_started",
-        "ngrok_started",
-        "ngrok_verify_failed",
-        "ngrok_shutdown",
-        "proxy_shutdown",
+        "cloudflare_started",
+        "cloudflare_verify_failed",
+        "cloudflare_shutdown",
     ]
     output = capsys.readouterr()
-    assert "remote join roster_player_0 ready" not in output.out
+    assert "Remote Human URL:" not in output.out
     assert "HTTP reachability check failed" in output.err
 
 
-def test_play_does_not_start_ngrok_for_bot_only_single_game(
+def test_play_does_not_start_cloudflare_for_bot_only_single_game(
     tmp_path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1246,8 +1218,8 @@ players:
             )
 
     class UnexpectedTunnel:
-        def __init__(self, *, local_base_url: str):
-            raise AssertionError("ngrok should not start without remote humans")
+        def __init__(self, *, compose_file: Path):
+            raise AssertionError("Cloudflare should not start without remote humans")
 
     def fake_live_slice(
         *,
@@ -1263,7 +1235,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NgrokTunnel", UnexpectedTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", UnexpectedTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
@@ -1634,7 +1606,7 @@ players:
     assert f"manifest written: {tmp_path / 'pregame_table_800_manifest.json'}" in output
 
 
-def test_play_keeps_verified_ngrok_alive_for_remote_pregame_table(
+def test_play_keeps_verified_cloudflare_alive_for_remote_pregame_table(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "remote_pregame_table.yaml"
@@ -1692,35 +1664,24 @@ players:
             published_layouts.append(payload)
             return {"current_game_index": payload["game_index"]}
 
-    class FakePublicJoinProxy:
-        local_base_url = "http://127.0.0.1:9123"
-
-        def __init__(self, *, control_base_url: str):
-            assert control_base_url == "http://127.0.0.1:8081"
-
-        def start(self) -> None:
-            lifecycle.append("proxy_started")
-
-        def shutdown(self) -> None:
-            lifecycle.append("proxy_shutdown")
-
     class FakeTunnel:
-        def __init__(self, *, local_base_url: str):
-            assert local_base_url == "http://127.0.0.1:9123"
-            self.public_base_url = "https://research.ngrok-free.app"
+        def __init__(self, *, compose_file: Path):
+            return None
+
+        public_base_url = "https://quiet-river-123.trycloudflare.com"
 
         def start(self) -> None:
-            lifecycle.append("ngrok_started")
+            lifecycle.append("cloudflare_started")
 
         def verify(self) -> None:
-            lifecycle.append("ngrok_verified")
+            lifecycle.append("cloudflare_verified")
 
         def shutdown(self) -> None:
-            lifecycle.append("ngrok_shutdown")
+            lifecycle.append("cloudflare_shutdown")
 
     def fake_repeated_slice(**kwargs):
         lifecycle.append("pregame_slice_started")
-        assert "ngrok_shutdown" not in lifecycle
+        assert "cloudflare_shutdown" not in lifecycle
         for game_index in range(kwargs["games_to_complete"]):
             kwargs["layout_publisher"](
                 {
@@ -1741,8 +1702,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "PublicJoinProxy", FakePublicJoinProxy)
-    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli, "run_pregame_table_acceptance_slice", fake_repeated_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
@@ -1763,17 +1723,15 @@ players:
     assert exit_code == 0
     assert lifecycle == [
         "stack_started",
-        "proxy_started",
-        "ngrok_started",
-        "ngrok_verified",
+        "cloudflare_started",
+        "cloudflare_verified",
         "pregame_slice_started",
-        "ngrok_shutdown",
-        "proxy_shutdown",
+        "cloudflare_shutdown",
     ]
     assert [payload["game_seed"] for payload in published_layouts] == [900, 901]
     output = capsys.readouterr().out
     assert (
-        "remote join roster_player_0 ready: "
-        "https://research.ngrok-free.app/join/remote-human"
+        "Remote Human URL: "
+        "https://quiet-river-123.trycloudflare.com/join/remote-human"
     ) in output
     assert "token" not in output

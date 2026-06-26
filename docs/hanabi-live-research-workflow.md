@@ -157,6 +157,32 @@ players:
 
 This is stored at `configs/hanabi_live/single_game_remote_human.yaml`.
 
+Remote human vs local RCPO model bot, generated seed:
+
+```yaml
+mode: single_game
+players:
+  - human: remote
+  - model:
+      path: src/obl/obl_train/outputs/2026-06-16/06-16-12
+```
+
+This is stored at `configs/hanabi_live/single_game_remote_human_local_model_bot.yaml`.
+
+Remote human vs local RCPO model bot, fixed seed:
+
+```yaml
+mode: single_game
+game:
+  seed: 1300
+players:
+  - human: remote
+  - model:
+      path: src/obl/obl_train/outputs/2026-06-16/06-16-12
+```
+
+This is stored at `configs/hanabi_live/single_game_remote_human_local_model_bot_seeded.yaml`.
+
 Trained model path bot:
 
 ```yaml
@@ -285,20 +311,20 @@ Expected result: the command prints the current game index, completes two local
 smoke games, writes one Saved Replay per game, and writes a minimal Pregame Table
 manifest.
 
-Remote-human ngrok smoke:
+Remote-human Cloudflare Quick Tunnel smoke:
 
 ```bash
 uv run hanabi-live play \
-  --config configs/hanabi_live/single_game_remote_human.yaml \
+  --config configs/hanabi_live/single_game_remote_human_local_model_bot.yaml \
   --replay-dir artifacts/hanabi-live/replays
 ```
 
-Install and authenticate the `ngrok` CLI before this smoke path. Ngrok starts
-only when at least one human Roster Player has `location: remote`. The CLI prints
-the remote link only after HTTP and WebSocket reachability checks pass.
-Remote users must receive only Roster-Player Join Links. Do not send
-control-surface URLs, admin tokens, database ports, Docker access, host model
-paths, or local Saved Replay paths to remote users.
+The CLI starts the containerized Cloudflare Quick Tunnel sidecar only when at
+least one human Roster Player has `location: remote`. It prints
+`Remote Human URL: https://<random>.trycloudflare.com/...` only after HTTP and WebSocket
+reachability checks pass. Remote users must receive only Roster-Player Join Links.
+Do not send control-surface URLs, admin tokens, database ports, Docker
+access, host model paths, or local Saved Replay paths to remote users.
 
 Trained model path smoke:
 
@@ -322,7 +348,20 @@ Local RCPO model smoke, fixed seed:
 uv run hanabi-live play --config configs/hanabi_live/single_game_local_human_local_model_bot_seeded.yaml
 ```
 
-Both configs point at `src/obl/obl_train/outputs/2026-06-16/06-16-12`,
+Remote RCPO model smoke, generated seed:
+
+```bash
+uv run hanabi-live play --config configs/hanabi_live/single_game_remote_human_local_model_bot.yaml
+```
+
+Remote RCPO model smoke, fixed seed:
+
+```bash
+uv run hanabi-live play --config configs/hanabi_live/single_game_remote_human_local_model_bot_seeded.yaml
+```
+
+The local and remote RCPO model configs point at
+`src/obl/obl_train/outputs/2026-06-16/06-16-12`,
 default to that folder's `seed_0` checkpoint when multiple checkpoints exist,
 and read architecture plus conventions from its saved config.
 
@@ -346,8 +385,9 @@ layout from the seed.
 - missing Seat Order support: run `uv run hanabi-live doctor`. If doctor fails
   the seeded-layout check, align the active JAXMARL source with the repo
   dependency configuration before starting play.
-- ngrok: install and authenticate the CLI, then rerun the remote-human smoke.
-  Links are withheld until both HTTP and WebSocket checks pass.
+- Cloudflare Quick Tunnel: confirm Docker can start the `cloudflared` sidecar
+  from `docker-compose.hanabi-live.yml`. Links are withheld until both HTTP and
+  WebSocket checks pass.
 - bot startup: verify every model Roster Player has a valid `model.path`. Use
   `random` to isolate session wiring from trained model loading.
 - invalid actions: bot invalid actions fail loudly by default. Inspect the

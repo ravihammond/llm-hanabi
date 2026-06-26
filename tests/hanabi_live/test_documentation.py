@@ -31,11 +31,14 @@ def test_research_workflow_docs_cover_issue_49_acceptance_criteria() -> None:
         "configs/hanabi_live/single_game_trained_model.yaml",
         "configs/hanabi_live/single_game_local_human_local_model_bot.yaml",
         "configs/hanabi_live/single_game_local_human_local_model_bot_seeded.yaml",
+        "configs/hanabi_live/single_game_remote_human_local_model_bot.yaml",
+        "configs/hanabi_live/single_game_remote_human_local_model_bot_seeded.yaml",
         "uv run hanabi-live replay open artifacts/hanabi-live/replays/single_game_0.json",
         "Docker",
         "ports",
         "missing Seat Order support",
-        "ngrok",
+        "Cloudflare Quick Tunnel",
+        "Remote Human URL",
         "bot startup",
         "invalid actions",
         "replay import/open failures",
@@ -104,6 +107,14 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
         / "configs"
         / "hanabi_live"
         / "single_game_local_human_local_model_bot_seeded.yaml",
+        REPO_ROOT
+        / "configs"
+        / "hanabi_live"
+        / "single_game_remote_human_local_model_bot.yaml",
+        REPO_ROOT
+        / "configs"
+        / "hanabi_live"
+        / "single_game_remote_human_local_model_bot_seeded.yaml",
     ]
 
     for path in config_paths:
@@ -142,6 +153,20 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
         for player in seeded_local_model["players"]
     )
 
+    remote_model = yaml.safe_load(config_paths[6].read_text(encoding="utf-8"))
+    assert "game" not in remote_model or "seed" not in remote_model["game"]
+    assert remote_model["players"] == [
+        {"human": "remote"},
+        {"model": {"path": "src/obl/obl_train/outputs/2026-06-16/06-16-12"}},
+    ]
+
+    seeded_remote_model = yaml.safe_load(config_paths[7].read_text(encoding="utf-8"))
+    assert seeded_remote_model["game"]["seed"] == 1300
+    assert seeded_remote_model["players"] == [
+        {"human": "remote"},
+        {"model": {"path": "src/obl/obl_train/outputs/2026-06-16/06-16-12"}},
+    ]
+
 
 def test_hanabi_live_docs_and_configs_do_not_show_legacy_player_forms() -> None:
     checked_paths = [
@@ -149,7 +174,13 @@ def test_hanabi_live_docs_and_configs_do_not_show_legacy_player_forms() -> None:
         REPO_ROOT / "docs" / "hanabi-live-rcpo-play-plan.md",
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
-    forbidden_phrases = ["roster:", "type: bot", "model_path", "builtin://random"]
+    forbidden_phrases = [
+        "roster:",
+        "type: bot",
+        "model_path",
+        "builtin://random",
+        "n" + "grok",
+    ]
 
     for path in checked_paths:
         text = path.read_text(encoding="utf-8")

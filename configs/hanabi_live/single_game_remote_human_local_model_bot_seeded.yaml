@@ -1,0 +1,7 @@
+mode: single_game
+game:
+  seed: 1300
+players:
+  - human: remote
+  - model:
+      path: src/obl/obl_train/outputs/2026-06-16/06-16-12

@@ -23,6 +23,7 @@ from hanabi_live.config import (
     parse_override_value,
     resolve_play_config,
 )
+from hanabi_live.cloudflare import CloudflareQuickTunnel
 from hanabi_live.control_api import (
     CreatedBotJoinSession,
     ControlApiError,
@@ -32,7 +33,6 @@ from hanabi_live.control_api import (
     ResearchControlClient,
 )
 from hanabi_live.doctor import check_hanabi_live_stack, run_doctor
-from hanabi_live.ngrok import NgrokTunnel, PublicJoinProxy
 from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.replay import ReplayOpenError, load_saved_replay
 from hanabi_live.single_game import (
@@ -51,8 +51,7 @@ from hanabi_live.willflame import (
 class RemoteJoinAccess:
     """Remote join access resources for one play session."""
 
-    proxy: PublicJoinProxy
-    tunnel: NgrokTunnel
+    tunnel: CloudflareQuickTunnel
 
     @property
     def public_base_url(self) -> str | None:
@@ -63,10 +62,7 @@ class RemoteJoinAccess:
     def shutdown(self) -> None:
         """Stop remote join resources."""
 
-        try:
-            self.tunnel.shutdown()
-        finally:
-            self.proxy.shutdown()
+        self.tunnel.shutdown()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -431,7 +427,7 @@ def _start_stack_create_game_and_maybe_tunnel(
     remote_access = None
     if _has_remote_human(payload):
         remote_access = _start_remote_join_access(
-            control_base_url=f"http://127.0.0.1:{args.control_port}"
+            compose_file=Path(args.compose_file),
         )
     return created_game, control_client, remote_access, stack, owns_stack
 
@@ -451,7 +447,7 @@ def _start_stack_create_table_and_maybe_tunnel(
     remote_access = None
     if _has_remote_human(payload):
         remote_access = _start_remote_join_access(
-            control_base_url=f"http://127.0.0.1:{args.control_port}"
+            compose_file=Path(args.compose_file),
         )
     return created_table, control_client, remote_access, stack, owns_stack
 
@@ -470,11 +466,9 @@ def _stop_stack_after_interrupt(
         signal.signal(signal.SIGINT, prior_sigint_handler)
 
 
-def _start_remote_join_access(*, control_base_url: str) -> RemoteJoinAccess:
-    proxy = PublicJoinProxy(control_base_url=control_base_url)
-    proxy.start()
-    tunnel = NgrokTunnel(local_base_url=proxy.local_base_url)
-    remote_access = RemoteJoinAccess(proxy=proxy, tunnel=tunnel)
+def _start_remote_join_access(*, compose_file: Path) -> RemoteJoinAccess:
+    tunnel = CloudflareQuickTunnel(compose_file=compose_file)
+    remote_access = RemoteJoinAccess(tunnel=tunnel)
     try:
         tunnel.start()
         tunnel.verify()
@@ -557,10 +551,10 @@ def _print_join_links(
         if roster_player_id in remote_human_ids:
             if tunnel is None or tunnel.public_base_url is None:
                 raise RuntimeError(
-                    "remote human join links require a verified ngrok tunnel."
+                    "remote human join links require a verified Cloudflare Quick Tunnel."
                 )
             remote_link = _rewrite_join_link(join_link, tunnel.public_base_url)
-            print(f"remote join {roster_player_id} ready: {remote_link}")
+            print(f"Remote Human URL: {remote_link}")
         else:
             print(f"join {roster_player_id}: {join_link}")
 
