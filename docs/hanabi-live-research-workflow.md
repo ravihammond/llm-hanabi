@@ -198,6 +198,43 @@ players:
 
 This is stored at `configs/hanabi_live/single_game_local_human_local_model_bot_seeded.yaml`.
 
+## Player CLI Overrides
+
+Use numbered `--playerN` flags to replace one complete player entry without
+editing the YAML file:
+
+```bash
+uv run hanabi-live play \
+  --config configs/hanabi_live/single_game_local_random_bot.yaml \
+  --player2 random
+```
+
+The override can also extend a player list contiguously:
+
+```bash
+uv run hanabi-live play \
+  --config configs/hanabi_live/single_game_local_random_bot.yaml \
+  --player3 model.path=/models/override
+```
+
+`model=/models/override` is accepted as a shorthand alias for
+`model.path=/models/override`:
+
+```bash
+uv run hanabi-live play \
+  --config configs/hanabi_live/single_game_local_random_bot.yaml \
+  --player3 model=/models/override
+```
+
+Human and Willflame shorthands are supported as complete replacements:
+
+```bash
+uv run hanabi-live play \
+  --config configs/hanabi_live/single_game_remote_human.yaml \
+  --player2 human.remote \
+  --player3 willflame.ref-sieve
+```
+
 ## Smoke Tests
 
 First vertical slice command:

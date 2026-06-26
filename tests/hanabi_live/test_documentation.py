@@ -157,6 +157,19 @@ def test_hanabi_live_docs_and_configs_do_not_show_legacy_player_forms() -> None:
             assert phrase not in text
 
 
+def test_hanabi_live_docs_show_player_override_forms() -> None:
+    text = WORKFLOW_DOC.read_text(encoding="utf-8")
+
+    required_phrases = [
+        "--player2 random",
+        "--player3 model.path=/models/override",
+        "--player3 model=/models/override",
+        "--player2 human.remote",
+    ]
+    for phrase in required_phrases:
+        assert phrase in text
+
+
 def _model_path(player: object) -> str:
     if isinstance(player, dict) and "model" in player:
         model = player["model"]

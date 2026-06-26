@@ -344,6 +344,16 @@ def test_config_rejects_legacy_forms_with_yaml_help() -> None:
             "game": {"seed": 1},
             "players": ["human", "builtin://random"],
         },
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": ["human", {"model": "builtin://random"}],
+        },
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": ["human", {"model": {"path": "builtin://random"}}],
+        },
     ]
 
     for config in legacy_configs:
@@ -353,6 +363,34 @@ def test_config_rejects_legacy_forms_with_yaml_help() -> None:
         assert "Allowed player config forms:" in message
         assert "players:" in message
         assert "model:" in message
+
+
+def test_config_rejects_unsupported_player_settings_with_yaml_help() -> None:
+    invalid_configs = [
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": [
+                {"human": {"location": "local", "seat": "left"}},
+                "random",
+            ],
+        },
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": [
+                "human",
+                {"model": {"path": "/models/bot", "checkpoint": "seed_1"}},
+            ],
+        },
+    ]
+
+    for config in invalid_configs:
+        with pytest.raises(ConfigError) as exc_info:
+            resolve_play_config(config)
+        message = str(exc_info.value)
+        assert "unsupported settings" in message
+        assert "Allowed player config forms:" in message
 
 
 def test_player_overrides_replace_entries_and_extend_contiguously() -> None:

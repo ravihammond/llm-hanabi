@@ -372,6 +372,11 @@ def _resolve_human_player(
     elif isinstance(raw_settings, str):
         location = raw_settings
     elif isinstance(raw_settings, Mapping):
+        _reject_unknown_player_settings(
+            raw_settings,
+            allowed={"location"},
+            field_name=f"players.{roster_index}.human",
+        )
         location = raw_settings.get("location", "local")
     else:
         raise _players_config_error(
@@ -413,12 +418,21 @@ def _resolve_model_player(
             raise _players_config_error(
                 "Legacy player field `model_path` is not supported; use `model.path`."
             )
+        _reject_unknown_player_settings(
+            raw_settings,
+            allowed={"path"},
+            field_name=f"players.{roster_index}.model",
+        )
         path = raw_settings.get("path")
     else:
         path = None
     if not isinstance(path, str) or not path:
         raise _players_config_error(
             f"players.{roster_index}.model.path is required for model players."
+        )
+    if path == "builtin://random":
+        raise _players_config_error(
+            "Legacy builtin://random is not supported; use `random`."
         )
     return {
         **base_player,
@@ -553,6 +567,19 @@ def _default_model_display_name(model_path: str) -> str:
 
 def _players_config_error(message: str) -> ConfigError:
     return ConfigError(f"{message}\n\n{PLAYERS_CONFIG_HELP}")
+
+
+def _reject_unknown_player_settings(
+    raw_settings: Mapping[str, Any],
+    *,
+    allowed: set[str],
+    field_name: str,
+) -> None:
+    unknown = set(raw_settings) - allowed
+    if unknown:
+        raise _players_config_error(
+            f"{field_name} has unsupported settings: {sorted(unknown)}."
+        )
 
 
 def _display_checkpoint_path(path: Path) -> Path | None:
