@@ -77,8 +77,8 @@ A research-mode authenticated session that binds an external bot client to one R
 _Avoid_: Bot account, PM invite, credentialed bot login
 
 **Cloudflare Quick Tunnel**:
-The anonymous, account-free `cloudflared` tunnel that exposes only the Hanabi.live UI port to the public internet for a remote-human session, printing a random `*.trycloudflare.com` URL. It runs as a containerized service and never exposes the localhost research control API. Replaces the earlier ngrok approach.
-_Avoid_: ngrok, public tunnel, port forward, reverse proxy
+The anonymous, account-free `cloudflared` tunnel that exposes only the Hanabi.live UI port to the public internet for a remote-human session, printing a random `*.trycloudflare.com` URL. It runs as a containerized service and never exposes the localhost research control API. Replaces the earlier account-based tunnel approach.
+_Avoid_: account-based tunnel, public tunnel, port forward, reverse proxy
 
 **Seed-Resolved Game**:
 A game whose Seeded Initial Layout has already been resolved from its Game Seed.

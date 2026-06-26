@@ -174,17 +174,30 @@ def test_hanabi_live_docs_and_configs_do_not_show_legacy_player_forms() -> None:
         REPO_ROOT / "docs" / "hanabi-live-rcpo-play-plan.md",
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
-    forbidden_phrases = [
+    legacy_player_phrases = [
         "roster:",
         "type: bot",
         "model_path",
         "builtin://random",
+    ]
+    legacy_tunnel_paths = [
+        REPO_ROOT / "CONTEXT.md",
+        *sorted((REPO_ROOT / "docs").rglob("*.md")),
+        *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
+    ]
+    legacy_tunnel_phrases = [
         "n" + "grok",
     ]
 
     for path in checked_paths:
         text = path.read_text(encoding="utf-8")
-        for phrase in forbidden_phrases:
+        for phrase in legacy_player_phrases:
+            assert phrase not in text
+
+    for path in legacy_tunnel_paths:
+        assert "n" + "grok" not in path.as_posix()
+        text = path.read_text(encoding="utf-8")
+        for phrase in legacy_tunnel_phrases:
             assert phrase not in text
 
 
