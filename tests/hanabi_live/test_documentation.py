@@ -170,6 +170,22 @@ def test_hanabi_live_docs_show_player_override_forms() -> None:
         assert phrase in text
 
 
+def test_hanabi_live_docs_explain_willflame_runtime_placement() -> None:
+    text = WORKFLOW_DOC.read_text(encoding="utf-8")
+
+    required_phrases = [
+        "Willflame live play",
+        "--runner native",
+        "host-side Node subprocess",
+        "--runner compose",
+        "generated Compose override",
+        "Research Bot Join Sessions",
+        "admin token",
+    ]
+    for phrase in required_phrases:
+        assert phrase in text
+
+
 def _model_path(player: object) -> str:
     if isinstance(player, dict) and "model" in player:
         model = player["model"]

@@ -42,5 +42,20 @@ services:
       retries: 20
     command: ["-c", "/root/hanabi-live/hanabi-live"]
 
+  willflame-runtime:
+    image: node:22-bookworm
+    profiles:
+      - willflame-runtime-template
+    depends_on:
+      hanabi-live-server:
+        condition: service_healthy
+    working_dir: /workspace
+    volumes:
+      - .:/workspace:ro
+    entrypoint:
+      - node
+      - --experimental-strip-types
+      - src/hanabi_live/willflame_client.ts
+
 volumes:
   hanabi_live_pgdata:

@@ -169,3 +169,65 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
             "roster_player_to_seat_id": {"0": "seat_0", "1": "seat_1"},
         },
     ]
+
+
+def test_pregame_table_keeps_willflame_runtime_alive_for_session(
+    tmp_path: Path,
+) -> None:
+    payload = _payload()
+    payload["roster_players"][1].pop("model_path")
+    payload["roster_players"][1]["runtime"] = {
+        "kind": "willflame",
+        "convention": "h-group",
+        "level": 1,
+    }
+    created_table = CreatedPregameTable(
+        table_id="pregame_table_700",
+        mode="pregame_table",
+        seed=700,
+        current_game_index=0,
+        join_links={"roster_player_0": "http://127.0.0.1:8081/join/local-human"},
+        ready_status={"roster_player_0": False, "roster_player_1": True},
+        uses_public_lobby=False,
+    )
+
+    def fake_layout(seed: int, *, num_players: int) -> SeededInitialLayout:
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    lifecycle: list[object] = []
+
+    class RecordingWillflameRuntime:
+        def start(self, specs: list[object]) -> None:
+            lifecycle.append(("start", specs))
+
+        def assert_healthy(self) -> None:
+            lifecycle.append("healthy")
+
+        def shutdown(self) -> None:
+            lifecycle.append("shutdown")
+
+    def fail_if_json_bot_bridge_starts(**_kwargs):
+        raise AssertionError("Willflame should not use the JSON bot bridge")
+
+    run_pregame_table_acceptance_slice(
+        created_table=created_table,
+        payload=payload,
+        replay_dir=tmp_path,
+        games_to_complete=2,
+        layout_resolver=fake_layout,
+        bot_factory=fail_if_json_bot_bridge_starts,
+        willflame_runtime=RecordingWillflameRuntime(),
+        willflame_specs=["willflame-spec"],
+    )
+
+    assert lifecycle == [
+        ("start", ["willflame-spec"]),
+        "healthy",
+        "healthy",
+        "shutdown",
+    ]

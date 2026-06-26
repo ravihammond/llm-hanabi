@@ -434,18 +434,40 @@ def run_single_game_live_slice(
     timeout_seconds: float | None = None,
     bot_action_delay_seconds: float = DEFAULT_BOT_ACTION_DELAY_SECONDS,
     sleeper: Callable[[float], None] = time.sleep,
+    willflame_runtime: Any | None = None,
+    willflame_specs: list[Any] | None = None,
 ) -> Path:
     """Run one live Single Game through Hanabi.live and write its Saved Replay."""
 
     replay_dir.mkdir(parents=True, exist_ok=True)
-    bot_players = [
+    all_bot_players = [
         player for player in payload["roster_players"] if player.get("type") == "bot"
+    ]
+    willflame_players = [
+        player for player in all_bot_players if _bot_runtime_kind(player) == "willflame"
+    ]
+    bot_players = [
+        player for player in all_bot_players if _bot_runtime_kind(player) != "willflame"
     ]
     bot_records: dict[str, dict[str, Any]] = {}
     bridges: list[SubprocessBotBridge] = []
     replay_path = replay_dir / f"{created_game.game_id}.json"
     last_event_count = 0
     try:
+        if willflame_players:
+            if willflame_runtime is None:
+                raise BotFailureError(
+                    "Willflame live runtime orchestration is required.",
+                    report={
+                        "failure_type": "unsupported_bot_runtime",
+                        "roster_player_ids": [
+                            player["roster_player_id"] for player in willflame_players
+                        ],
+                        "message": "Willflame live runtime orchestration is required.",
+                    },
+                )
+            willflame_runtime.start(willflame_specs or [])
+
         for player in bot_players:
             model_path = _bot_bridge_model_path(player)
             requires_policy_inputs = _bot_runtime_kind(player) == "model"
@@ -472,6 +494,8 @@ def run_single_game_live_slice(
             None if timeout_seconds is None else time.monotonic() + timeout_seconds
         )
         while deadline is None or time.monotonic() < deadline:
+            if willflame_runtime is not None:
+                willflame_runtime.assert_healthy()
             status = control_client.get_session_status(created_game.game_id)
             events = list(status.get("canonical_public_events") or [])
             for event in events[last_event_count:]:
@@ -586,6 +610,8 @@ def run_single_game_live_slice(
     finally:
         for bridge in bridges:
             bridge.shutdown()
+        if willflame_runtime is not None:
+            willflame_runtime.shutdown()
 
 
 def _advance_trained_bot_policy_state_for_turn(

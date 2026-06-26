@@ -62,6 +62,53 @@ def test_research_control_client_posts_authorized_single_game_payload(
     assert captured["timeout"] == 10
 
 
+def test_research_control_client_mints_bot_join_session(monkeypatch) -> None:
+    captured = {}
+
+    def fake_urlopen(request, *, timeout):
+        captured["url"] = request.full_url
+        captured["method"] = request.get_method()
+        captured["headers"] = dict(request.header_items())
+        captured["body"] = request.data
+        captured["timeout"] = timeout
+        return _FakeResponse(
+            b"""
+            {
+              "game_id": "single_game_102",
+              "roster_player_id": "roster_player_1",
+              "join_credential": "bot-token",
+              "server_url": "http://127.0.0.1:1212",
+              "our_player_index": 0
+            }
+            """
+        )
+
+    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
+    client = ResearchControlClient(
+        base_url="http://127.0.0.1:8081", admin_token="secret"
+    )
+
+    created = client.create_bot_join_session(
+        "single_game_102",
+        roster_player_id="roster_player_1",
+    )
+
+    assert created.game_id == "single_game_102"
+    assert created.roster_player_id == "roster_player_1"
+    assert created.join_credential == "bot-token"
+    assert created.server_url == "http://127.0.0.1:1212"
+    assert created.our_player_index == 0
+    assert (
+        captured["url"]
+        == "http://127.0.0.1:8081/research/sessions/single_game_102/bot-join-session"
+    )
+    assert captured["method"] == "POST"
+    assert captured["headers"]["Authorization"] == "Bearer secret"
+    assert captured["headers"]["Content-type"] == "application/json"
+    assert captured["body"] == b'{"roster_player_id": "roster_player_1"}'
+    assert captured["timeout"] == 10
+
+
 def test_research_control_client_reports_rejected_payload(monkeypatch) -> None:
     def fake_urlopen(_request, *, timeout):
         raise error.HTTPError(

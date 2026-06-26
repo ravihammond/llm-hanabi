@@ -24,6 +24,7 @@ from hanabi_live.config import (
     resolve_play_config,
 )
 from hanabi_live.control_api import (
+    CreatedBotJoinSession,
     ControlApiError,
     CreatedPregameTable,
     CreatedSingleGame,
@@ -39,6 +40,11 @@ from hanabi_live.single_game import (
     run_single_game_live_slice,
 )
 from hanabi_live.stack import DockerComposeStack, NativeHanabiLiveStack
+from hanabi_live.willflame import (
+    DockerComposeWillflameRuntime,
+    NativeWillflameRuntime,
+    WillflameRuntimeSpec,
+)
 
 
 @dataclass
@@ -153,14 +159,26 @@ def _run_play(args: argparse.Namespace) -> int:
             if not _has_bot_player(payload):
                 _wait_for_manual_single_game()
                 return 0
-            replay_path = run_single_game_live_slice(
-                created_game=created_game,
+            willflame_specs = _mint_willflame_specs(
+                control_client,
+                session_id=created_game.game_id,
                 payload=payload,
-                replay_dir=Path(args.replay_dir),
-                control_client=control_client,
-                timeout_seconds=args.game_timeout,
-                bot_action_delay_seconds=args.bot_action_delay,
             )
+            live_slice_kwargs = {
+                "created_game": created_game,
+                "payload": payload,
+                "replay_dir": Path(args.replay_dir),
+                "control_client": control_client,
+                "timeout_seconds": args.game_timeout,
+                "bot_action_delay_seconds": args.bot_action_delay,
+            }
+            if willflame_specs:
+                live_slice_kwargs["willflame_runtime"] = _build_willflame_runtime(
+                    args,
+                    replay_dir=Path(args.replay_dir),
+                )
+                live_slice_kwargs["willflame_specs"] = willflame_specs
+            replay_path = run_single_game_live_slice(**live_slice_kwargs)
             print(f"replay written: {replay_path}")
         except KeyboardInterrupt:
             interrupted = True
@@ -181,17 +199,29 @@ def _run_play(args: argparse.Namespace) -> int:
         interrupted = False
         try:
             _print_join_links(created_table, payload, tunnel=tunnel)
-            manifest_path = run_pregame_table_acceptance_slice(
-                created_table=created_table,
+            willflame_specs = _mint_willflame_specs(
+                control_client,
+                session_id=created_table.table_id,
                 payload=payload,
-                replay_dir=Path(args.replay_dir),
-                games_to_complete=args.pregame_games,
-                layout_resolver=resolve_seeded_initial_layout,
-                layout_publisher=lambda layout_payload: control_client.update_pregame_table_layout(
+            )
+            pregame_kwargs = {
+                "created_table": created_table,
+                "payload": payload,
+                "replay_dir": Path(args.replay_dir),
+                "games_to_complete": args.pregame_games,
+                "layout_resolver": resolve_seeded_initial_layout,
+                "layout_publisher": lambda layout_payload: control_client.update_pregame_table_layout(
                     created_table.table_id,
                     layout_payload,
                 ),
-            )
+            }
+            if willflame_specs:
+                pregame_kwargs["willflame_runtime"] = _build_willflame_runtime(
+                    args,
+                    replay_dir=Path(args.replay_dir),
+                )
+                pregame_kwargs["willflame_specs"] = willflame_specs
+            manifest_path = run_pregame_table_acceptance_slice(**pregame_kwargs)
             print(f"manifest written: {manifest_path}")
         except KeyboardInterrupt:
             interrupted = True
@@ -463,6 +493,51 @@ def _has_remote_human(payload: dict) -> bool:
 
 def _has_bot_player(payload: dict) -> bool:
     return any(player.get("type") == "bot" for player in payload["roster_players"])
+
+
+def _willflame_players(payload: dict) -> list[dict]:
+    return [
+        player
+        for player in payload["roster_players"]
+        if player.get("runtime", {}).get("kind") == "willflame"
+    ]
+
+
+def _mint_willflame_specs(
+    control_client: ResearchControlClient,
+    *,
+    session_id: str,
+    payload: dict,
+) -> list[WillflameRuntimeSpec]:
+    specs = []
+    for player in _willflame_players(payload):
+        join_session = control_client.create_bot_join_session(
+            session_id,
+            roster_player_id=player["roster_player_id"],
+        )
+        specs.append(
+            WillflameRuntimeSpec(
+                roster_player_id=player["roster_player_id"],
+                runtime=copy.deepcopy(player["runtime"]),
+                join_session=join_session,
+            )
+        )
+    return specs
+
+
+def _build_willflame_runtime(
+    args: argparse.Namespace, *, replay_dir: Path
+) -> NativeWillflameRuntime | DockerComposeWillflameRuntime:
+    if getattr(args, "runner", "native") == "native":
+        return NativeWillflameRuntime(server_url=_host_willflame_server_url())
+    return DockerComposeWillflameRuntime(
+        compose_file=Path(args.compose_file),
+        override_dir=replay_dir,
+    )
+
+
+def _host_willflame_server_url() -> str:
+    return f"http://127.0.0.1:{os.environ.get('HANABI_LIVE_PORT', '1212')}"
 
 
 def _wait_for_manual_single_game() -> None:

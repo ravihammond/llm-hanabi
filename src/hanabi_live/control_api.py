@@ -37,6 +37,17 @@ class CreatedPregameTable:
 
 
 @dataclass(frozen=True)
+class CreatedBotJoinSession:
+    """A non-admin join credential for one bot Roster Player."""
+
+    game_id: str
+    roster_player_id: str
+    join_credential: str
+    server_url: str
+    our_player_index: int
+
+
+@dataclass(frozen=True)
 class OpenedReplay:
     """A local Saved Replay inspection session."""
 
@@ -66,6 +77,19 @@ class ResearchControlClient:
         return CreatedPregameTable(
             **self._post_json(
                 "/research/pregame-table", payload, "pregame_table creation"
+            )
+        )
+
+    def create_bot_join_session(
+        self, game_id: str, *, roster_player_id: str
+    ) -> CreatedBotJoinSession:
+        """Mint a non-admin join credential for one bot Roster Player."""
+
+        return CreatedBotJoinSession(
+            **self._post_json(
+                f"/research/sessions/{game_id}/bot-join-session",
+                {"roster_player_id": roster_player_id},
+                "bot join-session creation",
             )
         )
 

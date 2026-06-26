@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from hanabi_live.bot_protocol import SubprocessBotBridge
 from hanabi_live.control_api import CreatedPregameTable, CreatedSingleGame
@@ -12,6 +12,7 @@ from hanabi_live.single_game import (
     BotFactory,
     BotGameMirror,
     _bot_bridge_model_path,
+    _bot_runtime_kind,
     _replay_payload,
     _start_game_payload,
 )
@@ -26,12 +27,16 @@ def run_pregame_table_acceptance_slice(
     layout_resolver: Callable[..., SeededInitialLayout],
     bot_factory: BotFactory = SubprocessBotBridge.from_model_path,
     layout_publisher: Callable[[dict], None] | None = None,
+    willflame_runtime: Any | None = None,
+    willflame_specs: list[Any] | None = None,
 ) -> Path:
     """Run a local Pregame Table repeated-game smoke path and write artifacts."""
 
     replay_dir.mkdir(parents=True, exist_ok=True)
     bot_players = [
-        player for player in payload["roster_players"] if player.get("type") == "bot"
+        player
+        for player in payload["roster_players"]
+        if player.get("type") == "bot" and _bot_runtime_kind(player) != "willflame"
     ]
     bridges = {
         player["roster_player_id"]: bot_factory(
@@ -42,7 +47,11 @@ def run_pregame_table_acceptance_slice(
     }
     completed_games: list[dict] = []
     try:
+        if willflame_runtime is not None:
+            willflame_runtime.start(willflame_specs or [])
         for game_index in range(games_to_complete):
+            if willflame_runtime is not None:
+                willflame_runtime.assert_healthy()
             game_payload, created_game, replay_path = _resolve_table_game(
                 created_table=created_table,
                 payload=payload,
@@ -107,6 +116,8 @@ def run_pregame_table_acceptance_slice(
     finally:
         for bridge in bridges.values():
             bridge.shutdown()
+        if willflame_runtime is not None:
+            willflame_runtime.shutdown()
 
 
 def _resolve_table_game(
@@ -157,7 +168,10 @@ def _drive_pregame_smoke_game(bot_records: list[dict], payload: dict) -> list[di
             record["bridge"].send_public_event(event)
 
         legal_actions = _pregame_legal_actions_for_player(roster_player)
-        if roster_player["type"] == "bot":
+        if (
+            roster_player["type"] == "bot"
+            and _bot_runtime_kind(roster_player) != "willflame"
+        ):
             bridge = _pregame_bridge_for_player(
                 bot_records, roster_player["roster_player_id"]
             )

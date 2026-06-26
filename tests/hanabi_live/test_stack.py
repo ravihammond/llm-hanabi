@@ -254,6 +254,31 @@ def test_repo_compose_control_api_lives_in_hanabi_live_server() -> None:
     assert compose["volumes"] == {"hanabi_live_pgdata": None}
 
 
+def test_repo_compose_file_defines_shared_willflame_runtime_template() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    service_names = set(compose["services"])
+    assert "willflame-runtime" in service_names
+    assert not any(
+        name.startswith("willflame-roster-player-") for name in service_names
+    )
+
+    service = compose["services"]["willflame-runtime"]
+    assert service["profiles"] == ["willflame-runtime-template"]
+    assert service["image"] == "node:22-bookworm"
+    assert service["working_dir"] == "/workspace"
+    assert ".:/workspace:ro" in service["volumes"]
+    assert service["entrypoint"] == [
+        "node",
+        "--experimental-strip-types",
+        "src/hanabi_live/willflame_client.ts",
+    ]
+    assert service["depends_on"]["hanabi-live-server"]["condition"] == (
+        "service_healthy"
+    )
+
+
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
     compose_file = tmp_path / "compose.yml"
     env_file = tmp_path / "hanabi-live.env"

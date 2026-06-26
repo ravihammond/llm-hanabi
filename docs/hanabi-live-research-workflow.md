@@ -235,6 +235,27 @@ uv run hanabi-live play \
   --player3 willflame.ref-sieve
 ```
 
+## Willflame Live Play
+
+Willflame live play uses the vendored native Willflame Hanabi.live client instead
+of the headless evaluation oracle adapter. After `hanabi-live play` creates the
+research Single Game or Pregame Table, the Python CLI mints one Research Bot
+Join Session for each Willflame Roster Player and passes only the server URL,
+join credential, convention, and optional H-Group level to the Willflame runtime.
+The Willflame client never receives the research control admin token.
+
+With the default `--runner native`, each Willflame Roster Player runs as one
+host-side Node subprocess from this checkout. This keeps the default no-compose
+path usable in local agent/test environments while still exercising the native
+Willflame websocket client.
+
+With `--runner compose`, the CLI starts the base Hanabi.live server/database
+stack first, creates the research session, mints the Research Bot Join Sessions,
+then writes a generated Compose override and starts one Willflame service per
+Willflame Roster Player. The checked-in compose file contains only the shared
+runtime template; the per-player services are generated for the current session
+so logs and startup failures remain player-specific.
+
 ## Smoke Tests
 
 First vertical slice command:

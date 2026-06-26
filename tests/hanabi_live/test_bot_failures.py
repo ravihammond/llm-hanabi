@@ -658,6 +658,61 @@ def test_invalid_bot_action_fails_loudly_and_preserves_failure_artifact(
     assert failure["partial_replay"]["actions"] == []
 
 
+def test_willflame_startup_failure_preserves_failure_artifact(
+    tmp_path: Path,
+) -> None:
+    payload = _payload()
+    payload["roster_players"][1].pop("model_path")
+    payload["roster_players"][1]["runtime"] = {
+        "kind": "willflame",
+        "convention": "h-group",
+        "level": 1,
+    }
+    shutdowns = []
+
+    class FailingWillflameRuntime:
+        def start(self, specs: list[object]) -> None:
+            assert specs == ["willflame-spec"]
+            raise BotFailureError(
+                "Willflame roster_player_1 startup failed.",
+                report={
+                    "failure_type": "willflame_startup_failure",
+                    "roster_player_id": "roster_player_1",
+                    "stderr_excerpt": "native client crashed",
+                },
+            )
+
+        def assert_healthy(self) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            shutdowns.append("shutdown")
+
+    with pytest.raises(BotFailureError, match="Willflame"):
+        run_single_game_live_slice(
+            created_game=_created_game(),
+            payload=payload,
+            replay_dir=tmp_path,
+            control_client=BotTurnControlClient(),  # type: ignore[arg-type]
+            poll_interval_seconds=0,
+            timeout_seconds=1,
+            willflame_runtime=FailingWillflameRuntime(),
+            willflame_specs=["willflame-spec"],
+        )
+
+    failure = json.loads(next(tmp_path.glob("*.failure.json")).read_text())
+    assert failure["status"] == "failed"
+    assert failure["game_id"] == "single_game_407"
+    assert failure["failure"]["failure_type"] == "willflame_startup_failure"
+    assert failure["failure"]["stderr_excerpt"] == "native client crashed"
+    assert failure["partial_replay"]["players_by_seat"][0]["runtime"] == {
+        "kind": "willflame",
+        "convention": "h-group",
+        "level": 1,
+    }
+    assert shutdowns == ["shutdown"]
+
+
 class _LineReader:
     def __init__(self, lines: list[str]) -> None:
         self._lines = lines

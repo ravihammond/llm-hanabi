@@ -541,6 +541,258 @@ players:
     assert f"replay written: {tmp_path / 'replay.json'}" in output
 
 
+def test_play_native_mints_willflame_join_sessions_after_game_creation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 310
+players:
+  - human
+  - willflame
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 310
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    sequence: list[str] = []
+
+    class FakeNativeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            assert control_port == 8081
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            sequence.append("stack_start")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            sequence.append("create_game")
+            return cli.CreatedSingleGame(
+                game_id="single_game_310",
+                mode="single_game",
+                game_seed=310,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
+                },
+            )
+
+        def create_bot_join_session(
+            self, game_id: str, *, roster_player_id: str
+        ) -> object:
+            assert game_id == "single_game_310"
+            sequence.append(f"mint_{roster_player_id}")
+            return cli.CreatedBotJoinSession(
+                game_id=game_id,
+                roster_player_id=roster_player_id,
+                join_credential="bot-token",
+                server_url="http://127.0.0.1:1212",
+                our_player_index=0,
+            )
+
+    class FakeWillflameRuntime:
+        def __init__(self, *, server_url: str):
+            assert server_url == "http://127.0.0.1:1212"
+            sequence.append("runtime_built")
+
+    def fake_live_slice(
+        *,
+        created_game,
+        payload,
+        replay_dir,
+        control_client,
+        timeout_seconds,
+        bot_action_delay_seconds,
+        willflame_runtime,
+        willflame_specs,
+    ) -> Path:
+        sequence.append("live_slice")
+        assert created_game.game_id == "single_game_310"
+        assert isinstance(willflame_runtime, FakeWillflameRuntime)
+        assert len(willflame_specs) == 1
+        spec = willflame_specs[0]
+        assert spec.roster_player_id == "roster_player_1"
+        assert spec.runtime == {
+            "kind": "willflame",
+            "convention": "h-group",
+            "level": 1,
+        }
+        assert spec.join_session.join_credential == "bot-token"
+        return tmp_path / "replay.json"
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeNativeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "NativeWillflameRuntime", FakeWillflameRuntime)
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        ["play", "--config", str(config_path), "--no-browser"]
+    )
+
+    assert exit_code == 0
+    assert sequence == [
+        "stack_start",
+        "create_game",
+        "mint_roster_player_1",
+        "runtime_built",
+        "live_slice",
+    ]
+
+
+def test_play_compose_starts_willflame_after_join_sessions_are_minted(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    compose_path = tmp_path / "compose.yml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 311
+players:
+  - human
+  - willflame: ref-sieve
+""".strip())
+    compose_path.write_text("services: {}\n", encoding="utf-8")
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 311
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    sequence: list[str] = []
+
+    class FakeComposeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == compose_path
+            assert control_port == 8081
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            sequence.append("base_stack_start")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            sequence.append("create_game")
+            return cli.CreatedSingleGame(
+                game_id="single_game_311",
+                mode="single_game",
+                game_seed=311,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
+                },
+            )
+
+        def create_bot_join_session(
+            self, game_id: str, *, roster_player_id: str
+        ) -> object:
+            assert game_id == "single_game_311"
+            sequence.append(f"mint_{roster_player_id}")
+            return cli.CreatedBotJoinSession(
+                game_id=game_id,
+                roster_player_id=roster_player_id,
+                join_credential="bot-token",
+                server_url="http://127.0.0.1:1212",
+                our_player_index=0,
+            )
+
+    class FakeComposeWillflameRuntime:
+        def __init__(self, *, compose_file: Path, override_dir: Path):
+            assert compose_file == compose_path
+            assert override_dir == tmp_path
+            sequence.append("runtime_built")
+
+        def start(self, specs: list[object]) -> None:
+            assert len(specs) == 1
+            sequence.append("willflame_services_start")
+
+    def fake_live_slice(
+        *,
+        created_game,
+        payload,
+        replay_dir,
+        control_client,
+        timeout_seconds,
+        bot_action_delay_seconds,
+        willflame_runtime,
+        willflame_specs,
+    ) -> Path:
+        sequence.append("live_slice")
+        assert willflame_specs[0].runtime == {
+            "kind": "willflame",
+            "convention": "ref-sieve",
+        }
+        willflame_runtime.start(willflame_specs)
+        return tmp_path / "replay.json"
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeComposeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(
+        cli, "DockerComposeWillflameRuntime", FakeComposeWillflameRuntime
+    )
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--compose-file",
+            str(compose_path),
+            "--runner",
+            "compose",
+            "--replay-dir",
+            str(tmp_path),
+            "--no-browser",
+        ]
+    )
+
+    assert exit_code == 0
+    assert sequence == [
+        "base_stack_start",
+        "create_game",
+        "mint_roster_player_1",
+        "runtime_built",
+        "live_slice",
+        "willflame_services_start",
+    ]
+
+
 def test_play_opens_local_human_magic_join_link(monkeypatch) -> None:
     opened_urls: list[str] = []
     created_game = cli.CreatedSingleGame(
