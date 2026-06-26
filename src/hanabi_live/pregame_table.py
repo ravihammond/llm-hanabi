@@ -11,6 +11,7 @@ from hanabi_live.layout import SeededInitialLayout
 from hanabi_live.single_game import (
     BotFactory,
     BotGameMirror,
+    _bot_bridge_model_path,
     _replay_payload,
     _start_game_payload,
 )
@@ -35,7 +36,7 @@ def run_pregame_table_acceptance_slice(
     bridges = {
         player["roster_player_id"]: bot_factory(
             roster_player_id=player["roster_player_id"],
-            model_path=player["model_path"],
+            model_path=_bot_bridge_model_path(player),
         )
         for player in bot_players
     }

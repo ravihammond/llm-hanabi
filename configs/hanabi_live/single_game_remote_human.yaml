@@ -2,10 +2,7 @@ mode: single_game
 game:
   seed: 1200
   game_index: 0
-roster:
-  - type: human
-    location: local
-  - type: human
-    location: remote
-  - type: bot
-    model_path: builtin://random
+players:
+  - human
+  - human: remote
+  - random

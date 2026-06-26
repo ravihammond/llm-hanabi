@@ -19,6 +19,7 @@ from hanabi_live.config import (
     apply_dot_path_override,
     attach_layout,
     load_config,
+    parse_player_override,
     parse_override_value,
     resolve_play_config,
 )
@@ -108,6 +109,7 @@ def _run_play(args: argparse.Namespace) -> int:
     dot_path_overrides = [
         _parse_set_override(raw_override) for raw_override in args.set_overrides
     ]
+    player_overrides = _parse_player_overrides(args)
     seed_was_generated = not _has_explicit_seed_after_overrides(
         config,
         named_overrides=named_overrides,
@@ -117,6 +119,7 @@ def _run_play(args: argparse.Namespace) -> int:
         config,
         named_overrides=named_overrides,
         dot_path_overrides=dot_path_overrides,
+        player_overrides=player_overrides,
     )
     game = resolved["game"]
     if seed_was_generated:
@@ -231,6 +234,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     play.add_argument("--no-chat-enabled", dest="chat_enabled", action="store_false")
     play.add_argument("--set", dest="set_overrides", action="append", default=[])
+    for player_number in range(1, 7):
+        play.add_argument(f"--player{player_number}")
     play.add_argument("--write-artifact")
     play.add_argument("--replay-dir", default="artifacts/hanabi-live/replays")
     play.add_argument("--pregame-games", type=int, default=2)
@@ -487,6 +492,15 @@ def _parse_set_override(raw_override: str) -> tuple[str, object]:
         raise ConfigError("--set overrides must use dot.path=value syntax.")
     path, raw_value = raw_override.split("=", 1)
     return path, parse_override_value(raw_value)
+
+
+def _parse_player_overrides(args: argparse.Namespace) -> dict[int, object]:
+    overrides = {}
+    for player_number in range(1, 7):
+        raw_value = getattr(args, f"player{player_number}", None)
+        if raw_value is not None:
+            overrides[player_number - 1] = parse_player_override(raw_value)
+    return overrides
 
 
 def _has_explicit_seed_after_overrides(

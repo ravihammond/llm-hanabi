@@ -1,8 +1,6 @@
 mode: pregame_table
 game:
   seed: 900
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: builtin://random
+players:
+  - human
+  - random

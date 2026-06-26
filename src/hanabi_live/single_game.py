@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import time
 from dataclasses import dataclass, field
@@ -298,6 +299,7 @@ def _start_game_payload(
         "roster_player_id": player["roster_player_id"],
         "roster_index": roster_index,
         "current_seat_id": layout["roster_player_to_seat_id"][str(roster_index)],
+        "runtime": copy.deepcopy(player.get("runtime")),
         "known_roster_player_ids": [
             roster_player["roster_player_id"]
             for roster_player in payload["roster_players"]
@@ -362,14 +364,60 @@ def _players_by_seat(payload: dict) -> list[dict]:
     players = []
     for seat_index, roster_index in enumerate(layout["seat_order"]):
         roster_player = payload["roster_players"][roster_index]
-        players.append(
-            {
-                "seat_id": f"seat_{seat_index}",
-                "roster_player_id": roster_player["roster_player_id"],
-                "type": roster_player["type"],
-            }
-        )
+        player = {
+            "seat_id": f"seat_{seat_index}",
+            "roster_player_id": roster_player["roster_player_id"],
+            "type": roster_player["type"],
+        }
+        if "runtime" in roster_player:
+            player["runtime"] = copy.deepcopy(roster_player["runtime"])
+        players.append(player)
     return players
+
+
+def _bot_runtime_kind(player: dict) -> str:
+    runtime = player.get("runtime")
+    if isinstance(runtime, dict) and isinstance(runtime.get("kind"), str):
+        return str(runtime["kind"])
+    model_path = player.get("model_path")
+    if model_path == "builtin://random":
+        return "random"
+    if isinstance(model_path, str):
+        return "model"
+    return "unknown"
+
+
+def _bot_bridge_model_path(player: dict) -> str:
+    runtime = player.get("runtime")
+    if isinstance(runtime, dict):
+        kind = runtime.get("kind")
+        if kind == "random":
+            return "builtin://random"
+        if kind == "model":
+            path = runtime.get("path")
+            if isinstance(path, str) and path:
+                return path
+        if kind == "willflame":
+            raise BotFailureError(
+                "Willflame live runtime orchestration is not implemented in this slice.",
+                report={
+                    "failure_type": "unsupported_bot_runtime",
+                    "roster_player_id": player.get("roster_player_id"),
+                    "runtime": copy.deepcopy(runtime),
+                    "message": "Willflame live runtime orchestration is not implemented in this slice.",
+                },
+            )
+    model_path = player.get("model_path")
+    if isinstance(model_path, str) and model_path:
+        return model_path
+    raise BotFailureError(
+        "Bot player has no supported runtime metadata.",
+        report={
+            "failure_type": "unsupported_bot_runtime",
+            "roster_player_id": player.get("roster_player_id"),
+            "player": player,
+        },
+    )
 
 
 def run_single_game_live_slice(
@@ -396,10 +444,11 @@ def run_single_game_live_slice(
     last_event_count = 0
     try:
         for player in bot_players:
-            requires_policy_inputs = player["model_path"] != "builtin://random"
+            model_path = _bot_bridge_model_path(player)
+            requires_policy_inputs = _bot_runtime_kind(player) == "model"
             bridge = bot_factory(
                 roster_player_id=player["roster_player_id"],
-                model_path=player["model_path"],
+                model_path=model_path,
             )
             bridges.append(bridge)
             start_game = _start_game_payload(created_game, payload, player)

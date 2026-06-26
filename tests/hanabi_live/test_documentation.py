@@ -108,43 +108,59 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
 
     for path in config_paths:
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert set(config) == {"mode", "game", "roster"}
+        assert {"mode", "players"} <= set(config)
+        assert set(config) <= {"mode", "game", "players"}
         assert config["mode"] in {"single_game", "pregame_table"}
-        assert len(config["roster"]) >= 2
+        assert len(config["players"]) >= 2
 
     pregame = yaml.safe_load(config_paths[1].read_text(encoding="utf-8"))
     assert pregame["mode"] == "pregame_table"
     assert "game_index" not in pregame["game"]
 
     remote = yaml.safe_load(config_paths[2].read_text(encoding="utf-8"))
-    assert any(
-        player.get("type") == "human" and player.get("location") == "remote"
-        for player in remote["roster"]
-    )
+    assert {"human": "remote"} in remote["players"]
 
     trained = yaml.safe_load(config_paths[3].read_text(encoding="utf-8"))
     assert any(
-        player.get("type") == "bot"
-        and str(player.get("model_path")).endswith(
+        _model_path(player).endswith(
             "src/obl/obl_train/outputs/2026-06-16/06-16-12"
         )
-        for player in trained["roster"]
+        for player in trained["players"]
     )
 
     local_model = yaml.safe_load(config_paths[4].read_text(encoding="utf-8"))
-    assert "seed" not in local_model["game"]
+    assert "game" not in local_model or "seed" not in local_model["game"]
     assert any(
-        player.get("type") == "bot"
-        and player.get("model_path")
-        == "src/obl/obl_train/outputs/2026-06-16/06-16-12"
-        for player in local_model["roster"]
+        _model_path(player) == "src/obl/obl_train/outputs/2026-06-16/06-16-12"
+        for player in local_model["players"]
     )
 
     seeded_local_model = yaml.safe_load(config_paths[5].read_text(encoding="utf-8"))
     assert seeded_local_model["game"]["seed"] == 1300
     assert any(
-        player.get("type") == "bot"
-        and player.get("model_path")
-        == "src/obl/obl_train/outputs/2026-06-16/06-16-12"
-        for player in seeded_local_model["roster"]
+        _model_path(player) == "src/obl/obl_train/outputs/2026-06-16/06-16-12"
+        for player in seeded_local_model["players"]
     )
+
+
+def test_hanabi_live_docs_and_configs_do_not_show_legacy_player_forms() -> None:
+    checked_paths = [
+        WORKFLOW_DOC,
+        REPO_ROOT / "docs" / "hanabi-live-rcpo-play-plan.md",
+        *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
+    ]
+    forbidden_phrases = ["roster:", "type: bot", "model_path", "builtin://random"]
+
+    for path in checked_paths:
+        text = path.read_text(encoding="utf-8")
+        for phrase in forbidden_phrases:
+            assert phrase not in text
+
+
+def _model_path(player: object) -> str:
+    if isinstance(player, dict) and "model" in player:
+        model = player["model"]
+        if isinstance(model, dict):
+            return str(model.get("path", ""))
+        return str(model)
+    return ""

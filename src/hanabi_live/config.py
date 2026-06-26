@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import copy
+import re
 import secrets
+from collections import Counter, defaultdict
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import yaml
 
@@ -12,6 +15,28 @@ from hanabi_live.layout import SeededInitialLayout
 SUPPORTED_MODES = {"single_game", "pregame_table"}
 IDENTITY_DISPLAY_MODES = {"anonymous", "show_display_names"}
 HUMAN_LOCATIONS = {"local", "remote"}
+PLAYER_KINDS = {"human", "random", "model", "willflame"}
+WILLFLAME_CONVENTIONS = {"h-group", "ref-sieve", "playful-sieve"}
+WILLFLAME_H_GROUP_LEVELS = {*range(1, 12), 13}
+MIN_PLAYERS = 2
+MAX_PLAYERS = 6
+PLAYERS_CONFIG_HELP = """Allowed player config forms:
+players:
+  - human
+  - human: local
+  - human: remote
+  - random
+  - model: /path/to/model-folder
+  - model:
+      path: /path/to/model-folder
+  - willflame
+  - willflame: h-group
+  - willflame: ref-sieve
+  - willflame: playful-sieve
+  - willflame:
+      convention: h-group
+      level: 1
+"""
 
 
 class ConfigError(ValueError):
@@ -52,6 +77,7 @@ def resolve_play_config(
     *,
     named_overrides: Mapping[str, Any] | None = None,
     dot_path_overrides: list[tuple[str, Any]] | None = None,
+    player_overrides: Mapping[int, Any] | None = None,
     generated_seed: int | None = None,
 ) -> dict[str, Any]:
     """Validate and resolve a play config after CLI overrides."""
@@ -62,6 +88,12 @@ def resolve_play_config(
             apply_dot_path_override(mutable_config, path, value)
     for path, value in dot_path_overrides or []:
         apply_dot_path_override(mutable_config, path, value)
+    _apply_player_overrides(mutable_config, player_overrides or {})
+
+    if "roster" in mutable_config:
+        raise _players_config_error(
+            "Legacy play config key `roster` is not supported; use `players`."
+        )
 
     mode = mutable_config.get("mode")
     if mode not in SUPPORTED_MODES:
@@ -73,8 +105,16 @@ def resolve_play_config(
     if not isinstance(raw_game, dict):
         raise ConfigError("game must be a mapping.")
 
-    game = _resolve_game(mode, raw_game, generated_seed=generated_seed)
-    roster_players = _resolve_roster_players(mutable_config.get("roster"))
+    game = _resolve_game(
+        mode,
+        raw_game,
+        anonymous=mutable_config.get("anonymous"),
+        generated_seed=generated_seed,
+    )
+    roster_players = _resolve_players(
+        mutable_config.get("players"),
+        reveal_identities=not game["anonymous"],
+    )
     return {
         "mode": mode,
         "game": game,
@@ -98,8 +138,64 @@ def generate_seed() -> int:
     return secrets.randbelow(2**31 - 1)
 
 
+def parse_player_override(raw_value: str) -> Any:
+    """Parse a numbered --playerN replacement value."""
+
+    value = raw_value.strip()
+    if not value:
+        raise _players_config_error("--playerN override value must not be empty.")
+    if value in {"human", "random", "willflame"}:
+        return value
+    if value in {"human.local", "human.remote"}:
+        return {"human": value.split(".", 1)[1]}
+    if value.startswith("willflame."):
+        convention = value.split(".", 1)[1]
+        return {"willflame": convention}
+    if "=" in value:
+        key, path = value.split("=", 1)
+        if key == "model.path":
+            return {"model": {"path": path}}
+        if key == "model":
+            return {"model": path}
+    raise _players_config_error(
+        f"Unsupported --playerN override value {raw_value!r}."
+    )
+
+
+def _apply_player_overrides(
+    mutable_config: dict[str, Any], player_overrides: Mapping[int, Any]
+) -> None:
+    if not player_overrides:
+        return
+
+    raw_players = mutable_config.get("players")
+    if raw_players is None:
+        raw_players = []
+        mutable_config["players"] = raw_players
+    if not isinstance(raw_players, list):
+        raise _players_config_error("players must be a YAML list.")
+
+    for index, raw_player in sorted(player_overrides.items()):
+        if index < 0:
+            raise _players_config_error("--playerN indexes are 1-based.")
+        if index < len(raw_players):
+            raw_players[index] = raw_player
+        elif index == len(raw_players):
+            raw_players.append(raw_player)
+        else:
+            next_player = len(raw_players) + 1
+            raise _players_config_error(
+                f"--player{index + 1} cannot skip missing slots; "
+                f"define --player{next_player} first."
+            )
+
+
 def _resolve_game(
-    mode: str, raw_game: Mapping[str, Any], *, generated_seed: int | None
+    mode: str,
+    raw_game: Mapping[str, Any],
+    *,
+    anonymous: Any = None,
+    generated_seed: int | None,
 ) -> dict[str, Any]:
     seed = raw_game.get("seed")
     if seed is None:
@@ -112,12 +208,10 @@ def _resolve_game(
     game_index = raw_game.get("game_index", 0)
     game_index = _coerce_non_negative_int(game_index, "game.game_index")
 
-    identity_display = raw_game.get("identity_display", "anonymous")
-    if identity_display not in IDENTITY_DISPLAY_MODES:
-        raise ConfigError(
-            "game.identity_display must be one of "
-            f"{sorted(IDENTITY_DISPLAY_MODES)}, got {identity_display!r}."
-        )
+    identity_display, anonymous = _resolve_identity_display(
+        raw_game,
+        root_anonymous=anonymous,
+    )
 
     chat_enabled = raw_game.get("chat_enabled", False)
     if not isinstance(chat_enabled, bool):
@@ -129,54 +223,400 @@ def _resolve_game(
         "game_index": game_index,
         "game_seed": game_seed,
         "identity_display": identity_display,
+        "anonymous": anonymous,
         "chat_enabled": chat_enabled,
     }
 
 
-def _resolve_roster_players(raw_roster: Any) -> list[dict[str, Any]]:
-    if not isinstance(raw_roster, list) or len(raw_roster) < 2:
-        raise ConfigError("roster must contain at least two Roster Players.")
+def _resolve_identity_display(
+    raw_game: Mapping[str, Any], *, root_anonymous: Any = None
+) -> tuple[str, bool]:
+    identity_display = raw_game.get("identity_display")
+    game_anonymous = raw_game.get("anonymous")
+    if root_anonymous is not None and not isinstance(root_anonymous, bool):
+        raise ConfigError("anonymous must be a boolean.")
+    if game_anonymous is not None and not isinstance(game_anonymous, bool):
+        raise ConfigError("game.anonymous must be a boolean.")
+    if (
+        root_anonymous is not None
+        and game_anonymous is not None
+        and root_anonymous != game_anonymous
+    ):
+        raise ConfigError("anonymous conflicts with game.anonymous.")
+    anonymous = root_anonymous if root_anonymous is not None else game_anonymous
+
+    if identity_display is None:
+        identity_display = (
+            "anonymous" if anonymous is True else "show_display_names"
+        )
+    if identity_display not in IDENTITY_DISPLAY_MODES:
+        raise ConfigError(
+            "game.identity_display must be one of "
+            f"{sorted(IDENTITY_DISPLAY_MODES)}, got {identity_display!r}."
+        )
+
+    display_is_anonymous = identity_display == "anonymous"
+    if anonymous is not None and anonymous != display_is_anonymous:
+        raise ConfigError("anonymous conflicts with game.identity_display.")
+    return identity_display, display_is_anonymous
+
+
+def _resolve_players(
+    raw_players: Any, *, reveal_identities: bool = False
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_players, list):
+        raise _players_config_error("players must be a YAML list.")
+    if not MIN_PLAYERS <= len(raw_players) <= MAX_PLAYERS:
+        raise _players_config_error(
+            f"players must contain {MIN_PLAYERS} through {MAX_PLAYERS} entries."
+        )
 
     roster_players = []
-    for roster_index, raw_player in enumerate(raw_roster):
-        if not isinstance(raw_player, dict):
-            raise ConfigError(f"roster.{roster_index} must be a mapping.")
-        player_type = raw_player.get("type")
-        player: dict[str, Any] = {
-            "roster_index": roster_index,
-            "roster_player_id": f"roster_player_{roster_index}",
-            "type": player_type,
-        }
-        if player_type == "human":
-            location = raw_player.get("location")
-            if location not in HUMAN_LOCATIONS:
-                raise ConfigError(
-                    f"roster.{roster_index}.location must be local or remote for human players."
-                )
-            player["location"] = location
-        elif player_type == "bot":
-            model_path = raw_player.get("model_path")
-            if not isinstance(model_path, str) or not model_path:
-                raise ConfigError(
-                    f"roster.{roster_index}.model_path is required for bot players."
-                )
-            player["model_path"] = model_path
-        else:
-            raise ConfigError(f"roster.{roster_index}.type must be human or bot.")
-        _attach_optional_display_name(player, raw_player, roster_index)
+    generated_bases: list[str] = []
+    for roster_index, raw_player in enumerate(raw_players):
+        player, explicit_display_name, display_base = _resolve_player_entry(
+            raw_player,
+            roster_index,
+        )
+        if reveal_identities:
+            if explicit_display_name is None:
+                player["_generated_display_base"] = display_base
+                generated_bases.append(display_base)
+            else:
+                player["display_name"] = explicit_display_name
         roster_players.append(player)
+
+    if reveal_identities:
+        _attach_generated_display_names(roster_players, generated_bases)
     return roster_players
 
 
-def _attach_optional_display_name(
-    player: dict[str, Any], raw_player: Mapping[str, Any], roster_index: int
-) -> None:
+def _resolve_player_entry(
+    raw_player: Any, roster_index: int
+) -> tuple[dict[str, Any], str | None, str]:
+    kind, raw_settings, explicit_display_name = _extract_player_kind(
+        raw_player,
+        roster_index,
+    )
+    base_player = {
+        "roster_index": roster_index,
+        "roster_player_id": f"roster_player_{roster_index}",
+    }
+    if kind == "human":
+        player = _resolve_human_player(base_player, raw_settings, roster_index)
+    elif kind == "random":
+        player = _resolve_random_player(base_player, raw_settings, roster_index)
+    elif kind == "model":
+        player = _resolve_model_player(base_player, raw_settings, roster_index)
+    elif kind == "willflame":
+        player = _resolve_willflame_player(base_player, raw_settings, roster_index)
+    else:
+        raise _players_config_error(
+            f"players.{roster_index} kind must be one of {sorted(PLAYER_KINDS)}."
+        )
+    return player, explicit_display_name, _generated_display_base(player)
+
+
+def _extract_player_kind(
+    raw_player: Any, roster_index: int
+) -> tuple[str, Any, str | None]:
+    if isinstance(raw_player, str):
+        if raw_player == "builtin://random":
+            raise _players_config_error(
+                "Legacy builtin://random is not supported; use `random`."
+            )
+        if raw_player not in {"human", "random", "willflame"}:
+            raise _players_config_error(
+                f"players.{roster_index} string form must be human, random, or willflame."
+            )
+        return raw_player, None, None
+
+    if not isinstance(raw_player, Mapping):
+        raise _players_config_error(
+            f"players.{roster_index} must be a string or single-key mapping."
+        )
+    if "type" in raw_player:
+        raise _players_config_error(
+            "Legacy player field `type` is not supported; use a player kind key."
+        )
+    if "model_path" in raw_player:
+        raise _players_config_error(
+            "Legacy player field `model_path` is not supported; use `model.path`."
+        )
+
+    explicit_display_name = _optional_display_name(raw_player, roster_index)
+    player_items = [
+        (key, value) for key, value in raw_player.items() if key != "display_name"
+    ]
+    if len(player_items) != 1:
+        raise _players_config_error(
+            f"players.{roster_index} must contain exactly one player kind key."
+        )
+    kind, settings = player_items[0]
+    if kind == "builtin://random":
+        raise _players_config_error(
+            "Legacy builtin://random is not supported; use `random`."
+        )
+    if kind not in PLAYER_KINDS:
+        raise _players_config_error(
+            f"players.{roster_index} kind must be one of {sorted(PLAYER_KINDS)}."
+        )
+    return str(kind), settings, explicit_display_name
+
+
+def _resolve_human_player(
+    base_player: dict[str, Any], raw_settings: Any, roster_index: int
+) -> dict[str, Any]:
+    if raw_settings is None:
+        location = "local"
+    elif isinstance(raw_settings, str):
+        location = raw_settings
+    elif isinstance(raw_settings, Mapping):
+        location = raw_settings.get("location", "local")
+    else:
+        raise _players_config_error(
+            f"players.{roster_index}.human must be local or remote."
+        )
+    if location not in HUMAN_LOCATIONS:
+        raise _players_config_error(
+            f"players.{roster_index}.human must be local or remote."
+        )
+    return {
+        **base_player,
+        "type": "human",
+        "location": location,
+        "runtime": {"kind": "human", "location": location},
+    }
+
+
+def _resolve_random_player(
+    base_player: dict[str, Any], raw_settings: Any, roster_index: int
+) -> dict[str, Any]:
+    if raw_settings not in (None, "") and raw_settings != {}:
+        raise _players_config_error(
+            f"players.{roster_index}.random does not accept settings."
+        )
+    return {
+        **base_player,
+        "type": "bot",
+        "runtime": {"kind": "random"},
+    }
+
+
+def _resolve_model_player(
+    base_player: dict[str, Any], raw_settings: Any, roster_index: int
+) -> dict[str, Any]:
+    if isinstance(raw_settings, str):
+        path = raw_settings
+    elif isinstance(raw_settings, Mapping):
+        if "model_path" in raw_settings:
+            raise _players_config_error(
+                "Legacy player field `model_path` is not supported; use `model.path`."
+            )
+        path = raw_settings.get("path")
+    else:
+        path = None
+    if not isinstance(path, str) or not path:
+        raise _players_config_error(
+            f"players.{roster_index}.model.path is required for model players."
+        )
+    return {
+        **base_player,
+        "type": "bot",
+        "runtime": {"kind": "model", "path": path},
+    }
+
+
+def _resolve_willflame_player(
+    base_player: dict[str, Any], raw_settings: Any, roster_index: int
+) -> dict[str, Any]:
+    settings = _resolve_willflame_settings(raw_settings, roster_index)
+    return {
+        **base_player,
+        "type": "bot",
+        "runtime": {"kind": "willflame", **settings},
+    }
+
+
+def _resolve_willflame_settings(
+    raw_settings: Any, roster_index: int
+) -> dict[str, Any]:
+    level_was_configured = False
+    if raw_settings is None:
+        convention = "h-group"
+        level: Any = 1
+    elif isinstance(raw_settings, str):
+        convention = raw_settings
+        level = 1 if convention == "h-group" else None
+    elif isinstance(raw_settings, Mapping):
+        allowed = {"convention", "level"}
+        unknown = set(raw_settings) - allowed
+        if unknown:
+            raise _players_config_error(
+                f"players.{roster_index}.willflame has unsupported settings: {sorted(unknown)}."
+            )
+        convention = raw_settings.get("convention", "h-group")
+        level_was_configured = "level" in raw_settings
+        level = raw_settings.get("level", 1 if convention == "h-group" else None)
+    else:
+        raise _players_config_error(
+            f"players.{roster_index}.willflame must be a convention name or mapping."
+        )
+
+    if convention not in WILLFLAME_CONVENTIONS:
+        raise _players_config_error(
+            "willflame.convention must be h-group, ref-sieve, or playful-sieve."
+        )
+    if convention != "h-group":
+        if level_was_configured and level is not None:
+            raise _players_config_error(
+                "willflame.level is only supported for convention h-group."
+            )
+        return {"convention": convention}
+
+    normalized_level = _coerce_non_negative_int(level, "willflame.level")
+    if normalized_level not in WILLFLAME_H_GROUP_LEVELS:
+        raise _players_config_error(
+            "willflame.level must be one of 1 through 11 or 13 for h-group."
+        )
+    return {"convention": "h-group", "level": normalized_level}
+
+
+def _optional_display_name(
+    raw_player: Mapping[str, Any], roster_index: int
+) -> str | None:
     display_name = raw_player.get("display_name")
     if display_name is None:
-        return
+        return None
     if not isinstance(display_name, str) or not display_name:
-        raise ConfigError(f"roster.{roster_index}.display_name must be a string.")
-    player["display_name"] = display_name
+        raise _players_config_error(
+            f"players.{roster_index}.display_name must be a non-empty string."
+        )
+    return display_name
+
+
+def _attach_generated_display_names(
+    roster_players: list[dict[str, Any]], generated_bases: list[str]
+) -> None:
+    counts = Counter(generated_bases)
+    ordinals: defaultdict[str, int] = defaultdict(int)
+    for player in roster_players:
+        base = player.pop("_generated_display_base", None)
+        if base is None:
+            continue
+        if counts[base] > 1:
+            ordinals[base] += 1
+            player["display_name"] = f"{base} {ordinals[base]}"
+        else:
+            player["display_name"] = base
+
+
+def _generated_display_base(player: Mapping[str, Any]) -> str:
+    runtime = player["runtime"]
+    kind = runtime["kind"]
+    if kind == "human":
+        location = runtime["location"]
+        return "Local Human" if location == "local" else "Remote Human"
+    if kind == "random":
+        return "Random"
+    if kind == "model":
+        return _default_model_display_name(runtime["path"])
+    if kind == "willflame":
+        convention = runtime["convention"]
+        if convention == "h-group":
+            return f"Willflame H-Group Level-{runtime['level']}"
+        return f"Willflame {_display_convention_name(convention)}"
+    return "Player"
+
+
+def _display_convention_name(convention: str) -> str:
+    return {
+        "h-group": "H-Group",
+        "ref-sieve": "Ref-Sieve",
+        "playful-sieve": "Playful-Sieve",
+    }[convention]
+
+
+def _default_model_display_name(model_path: str) -> str:
+    path = Path(model_path).expanduser()
+    checkpoint = _display_checkpoint_path(path)
+    config = _load_model_display_config(path, checkpoint)
+    metadata_name = _metadata_display_name(config)
+    if metadata_name is not None:
+        return metadata_name
+
+    checkpoint_name = _display_name_from_checkpoint(checkpoint, config)
+    if checkpoint_name is not None:
+        return checkpoint_name
+    return path.name or "Bot"
+
+
+def _players_config_error(message: str) -> ConfigError:
+    return ConfigError(f"{message}\n\n{PLAYERS_CONFIG_HELP}")
+
+
+def _display_checkpoint_path(path: Path) -> Path | None:
+    if path.is_file():
+        return path if path.suffix == ".safetensors" else None
+    if not path.is_dir():
+        return None
+
+    checkpoints = sorted(path.glob("*.safetensors"))
+    if not checkpoints:
+        return None
+    for checkpoint in checkpoints:
+        if checkpoint.stem.endswith("_seed_0") or checkpoint.stem == "seed_0":
+            return checkpoint
+    return checkpoints[0]
+
+
+def _load_model_display_config(
+    path: Path, checkpoint: Path | None
+) -> Mapping[str, Any] | None:
+    base_dir = path if path.is_dir() else path.parent
+    candidates = [
+        checkpoint.with_suffix(".yaml") if checkpoint is not None else None,
+        base_dir / "pipeline_config.yaml",
+        base_dir / "config.yaml",
+    ]
+    for candidate in candidates:
+        if candidate is None or not candidate.exists():
+            continue
+        with candidate.open("r", encoding="utf-8") as stream:
+            loaded = yaml.safe_load(stream) or {}
+        if isinstance(loaded, Mapping):
+            return loaded
+    return None
+
+
+def _metadata_display_name(config: Mapping[str, Any] | None) -> str | None:
+    if config is None:
+        return None
+    for key in (
+        "display_name",
+        "wandb_run_name",
+        "WANDB_RUN_NAME",
+        "run_name",
+        "RUN_NAME",
+        "wandb_name",
+        "WANDB_NAME",
+    ):
+        value = config.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _display_name_from_checkpoint(
+    checkpoint: Path | None, config: Mapping[str, Any] | None
+) -> str | None:
+    if checkpoint is None:
+        return None
+    name = re.sub(r"_seed_\d+$", "", checkpoint.stem)
+    suffix = "" if config is None else config.get("SUFFIX", "")
+    if isinstance(suffix, str):
+        name += suffix
+    return name
 
 
 def _coerce_non_negative_int(value: Any, field_name: str) -> int:

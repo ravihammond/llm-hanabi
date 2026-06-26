@@ -1,20 +1,97 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from hanabi_live.config import ConfigError, resolve_play_config
+from hanabi_live.config import ConfigError, parse_player_override, resolve_play_config
 
 
-def _roster() -> list[dict[str, str]]:
-    return [
-        {"type": "human", "location": "local"},
-        {"type": "bot", "model_path": "/models/bot"},
+def _players() -> list[object]:
+    return ["human", {"model": "/models/bot"}]
+
+
+def test_players_forms_resolve_to_runtime_metadata_and_control_player_shape() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 123, "identity_display": "show_display_names"},
+            "players": [
+                "human",
+                {"human": "remote"},
+                "random",
+                {"model": "/models/scalar"},
+                {"model": {"path": "/models/mapping"}},
+                {"willflame": {"convention": "h-group", "level": 13}},
+            ],
+        }
+    )
+
+    assert [player["type"] for player in resolved["roster_players"]] == [
+        "human",
+        "human",
+        "bot",
+        "bot",
+        "bot",
+        "bot",
     ]
+    assert [player["runtime"] for player in resolved["roster_players"]] == [
+        {"kind": "human", "location": "local"},
+        {"kind": "human", "location": "remote"},
+        {"kind": "random"},
+        {"kind": "model", "path": "/models/scalar"},
+        {"kind": "model", "path": "/models/mapping"},
+        {"kind": "willflame", "convention": "h-group", "level": 13},
+    ]
+
+
+def test_willflame_shorthands_and_validation_rules() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 123},
+            "players": [
+                "human",
+                "willflame",
+                {"willflame": "h-group"},
+                {"willflame": "ref-sieve"},
+                {"willflame": "playful-sieve"},
+            ],
+        }
+    )
+
+    assert [player["runtime"] for player in resolved["roster_players"][1:]] == [
+        {"kind": "willflame", "convention": "h-group", "level": 1},
+        {"kind": "willflame", "convention": "h-group", "level": 1},
+        {"kind": "willflame", "convention": "ref-sieve"},
+        {"kind": "willflame", "convention": "playful-sieve"},
+    ]
+
+    with pytest.raises(ConfigError, match="1 through 11 or 13"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 123},
+                "players": ["human", {"willflame": {"level": 12}}],
+            }
+        )
+
+    with pytest.raises(ConfigError, match="only supported for convention h-group"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 123},
+                "players": [
+                    "human",
+                    {"willflame": {"convention": "ref-sieve", "level": 1}},
+                ],
+            }
+        )
 
 
 def test_single_game_generates_seed_and_defaults_game_settings() -> None:
     resolved = resolve_play_config(
-        {"mode": "single_game", "game": {}, "roster": _roster()},
+        {"mode": "single_game", "game": {}, "players": _players()},
         generated_seed=1234,
     )
 
@@ -22,9 +99,25 @@ def test_single_game_generates_seed_and_defaults_game_settings() -> None:
         "seed": 1234,
         "game_index": 0,
         "game_seed": 1234,
-        "identity_display": "anonymous",
+        "identity_display": "show_display_names",
+        "anonymous": False,
         "chat_enabled": False,
     }
+    assert [player["display_name"] for player in resolved["roster_players"]] == [
+        "Local Human",
+        "bot",
+    ]
+
+
+def test_single_game_omitted_game_block_generates_seed_and_defaults_index() -> None:
+    resolved = resolve_play_config(
+        {"mode": "single_game", "players": _players()},
+        generated_seed=4321,
+    )
+
+    assert resolved["game"]["seed"] == 4321
+    assert resolved["game"]["game_index"] == 0
+    assert resolved["game"]["game_seed"] == 4321
 
 
 def test_config_preserves_optional_display_names_for_debug_identity_display() -> None:
@@ -32,9 +125,9 @@ def test_config_preserves_optional_display_names_for_debug_identity_display() ->
         {
             "mode": "single_game",
             "game": {"seed": 123, "identity_display": "show_display_names"},
-            "roster": [
-                {"type": "human", "location": "local", "display_name": "Ada"},
-                {"type": "bot", "model_path": "/models/bot"},
+            "players": [
+                {"human": "local", "display_name": "Ada"},
+                {"model": "/models/bot"},
             ],
         }
     )
@@ -44,19 +137,155 @@ def test_config_preserves_optional_display_names_for_debug_identity_display() ->
         "roster_player_id": "roster_player_0",
         "type": "human",
         "location": "local",
+        "runtime": {"kind": "human", "location": "local"},
         "display_name": "Ada",
     }
     assert resolved["roster_players"][1] == {
         "roster_index": 1,
         "roster_player_id": "roster_player_1",
         "type": "bot",
-        "model_path": "/models/bot",
+        "runtime": {"kind": "model", "path": "/models/bot"},
+        "display_name": "bot",
     }
+
+
+def test_top_level_anonymous_false_uses_runtime_display_names() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "anonymous": False,
+            "game": {"seed": 123},
+            "players": [
+                "human",
+                {"human": "remote"},
+                "random",
+                {"willflame": {"convention": "h-group", "level": 1}},
+            ],
+        }
+    )
+
+    assert resolved["game"]["identity_display"] == "show_display_names"
+    assert resolved["game"]["anonymous"] is False
+    assert [player["display_name"] for player in resolved["roster_players"]] == [
+        "Local Human",
+        "Remote Human",
+        "Random",
+        "Willflame H-Group Level-1",
+    ]
+
+
+def test_generated_display_names_append_ordinals_only_for_duplicate_bases() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "anonymous": False,
+            "game": {"seed": 123},
+            "players": [
+                "random",
+                "random",
+                {"willflame": {"convention": "h-group", "level": 1}},
+                {"willflame": {"convention": "h-group", "level": 1}},
+                {"willflame": {"convention": "h-group", "level": 2}},
+            ],
+        }
+    )
+
+    assert [player["display_name"] for player in resolved["roster_players"]] == [
+        "Random 1",
+        "Random 2",
+        "Willflame H-Group Level-1 1",
+        "Willflame H-Group Level-1 2",
+        "Willflame H-Group Level-2",
+    ]
+
+
+def test_top_level_anonymous_true_hides_display_names() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "anonymous": True,
+            "game": {"seed": 123},
+            "players": ["human", "random"],
+        }
+    )
+
+    assert resolved["game"]["identity_display"] == "anonymous"
+    assert resolved["game"]["anonymous"] is True
+    assert "display_name" not in resolved["roster_players"][0]
+    assert "display_name" not in resolved["roster_players"][1]
+
+
+def test_anonymous_false_derives_trained_bot_display_name_from_checkpoint(
+    tmp_path: Path,
+) -> None:
+    model_path = tmp_path / "model"
+    model_path.mkdir()
+    (model_path / "IPPO_2P_seed_0.safetensors").write_text("", encoding="utf-8")
+    (model_path / "IPPO_2P_seed_1.safetensors").write_text("", encoding="utf-8")
+    (model_path / "config.yaml").write_text("SUFFIX: _debug\n", encoding="utf-8")
+
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "anonymous": False,
+            "game": {"seed": 123},
+            "players": ["human", {"model": str(model_path)}],
+        }
+    )
+
+    assert resolved["roster_players"][1]["display_name"] == "IPPO_2P_debug"
+
+
+def test_explicit_model_display_metadata_takes_precedence(tmp_path: Path) -> None:
+    model_path = tmp_path / "model"
+    model_path.mkdir()
+    (model_path / "IPPO_2P_seed_0.safetensors").write_text("", encoding="utf-8")
+    (model_path / "config.yaml").write_text(
+        "wandb_run_name: WANDB Saved Name\n", encoding="utf-8"
+    )
+
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "anonymous": False,
+            "game": {"seed": 123},
+            "players": ["human", {"model": str(model_path)}],
+        }
+    )
+
+    assert resolved["roster_players"][1]["display_name"] == "WANDB Saved Name"
+
+
+def test_config_rejects_conflicting_anonymous_identity_display() -> None:
+    with pytest.raises(ConfigError, match="anonymous conflicts"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "anonymous": True,
+                "game": {
+                    "seed": 123,
+                    "identity_display": "show_display_names",
+                },
+                "players": _players(),
+            }
+        )
+
+
+def test_config_rejects_conflicting_top_level_and_game_anonymous() -> None:
+    with pytest.raises(ConfigError, match="anonymous conflicts with game.anonymous"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "anonymous": True,
+                "game": {"seed": 123, "anonymous": False},
+                "players": _players(),
+            }
+        )
 
 
 def test_pregame_table_generates_first_seed_and_rejects_game_index() -> None:
     resolved = resolve_play_config(
-        {"mode": "pregame_table", "game": {}, "roster": _roster()},
+        {"mode": "pregame_table", "game": {}, "players": _players()},
         generated_seed=500,
     )
 
@@ -69,31 +298,103 @@ def test_pregame_table_generates_first_seed_and_rejects_game_index() -> None:
             {
                 "mode": "pregame_table",
                 "game": {"seed": 500, "game_index": 2},
-                "roster": _roster(),
+                "players": _players(),
             }
         )
 
 
 def test_config_rejects_unsupported_modes_and_player_shapes() -> None:
     with pytest.raises(ConfigError, match="mode must be one of"):
-        resolve_play_config({"mode": "practice", "game": {}, "roster": _roster()})
+        resolve_play_config({"mode": "practice", "game": {}, "players": _players()})
 
-    with pytest.raises(ConfigError, match="location must be local or remote"):
+    with pytest.raises(ConfigError, match="human must be local or remote"):
         resolve_play_config(
             {
                 "mode": "single_game",
                 "game": {"seed": 1},
-                "roster": [{"type": "human", "location": "couch"}, _roster()[1]],
+                "players": [{"human": "couch"}, {"model": "/models/bot"}],
             }
         )
 
-    with pytest.raises(ConfigError, match="model_path is required"):
+    with pytest.raises(ConfigError, match="model.path is required"):
         resolve_play_config(
             {
                 "mode": "single_game",
                 "game": {"seed": 1},
-                "roster": [_roster()[0], {"type": "bot"}],
+                "players": ["human", {"model": {}}],
             }
+        )
+
+
+def test_config_rejects_legacy_forms_with_yaml_help() -> None:
+    legacy_configs = [
+        {"mode": "single_game", "game": {"seed": 1}, "roster": _players()},
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": [{"type": "bot", "model_path": "/models/bot"}, "human"],
+        },
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": [{"model_path": "/models/bot"}, "human"],
+        },
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": ["human", "builtin://random"],
+        },
+    ]
+
+    for config in legacy_configs:
+        with pytest.raises(ConfigError) as exc_info:
+            resolve_play_config(config)
+        message = str(exc_info.value)
+        assert "Allowed player config forms:" in message
+        assert "players:" in message
+        assert "model:" in message
+
+
+def test_player_overrides_replace_entries_and_extend_contiguously() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": ["human", {"model": "/models/original"}],
+        },
+        player_overrides={
+            1: parse_player_override("random"),
+            2: parse_player_override("model.path=/models/extra"),
+        },
+    )
+
+    assert [player["runtime"] for player in resolved["roster_players"]] == [
+        {"kind": "human", "location": "local"},
+        {"kind": "random"},
+        {"kind": "model", "path": "/models/extra"},
+    ]
+
+    alias = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "players": ["human", "random"],
+        },
+        player_overrides={1: parse_player_override("model=/models/alias")},
+    )
+    assert alias["roster_players"][1]["runtime"] == {
+        "kind": "model",
+        "path": "/models/alias",
+    }
+
+    with pytest.raises(ConfigError, match="cannot skip missing slots"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 1},
+                "players": ["human", "random"],
+            },
+            player_overrides={4: parse_player_override("random")},
         )
 
 
@@ -103,7 +404,7 @@ def test_config_rejects_float_seed_and_game_index() -> None:
             {
                 "mode": "single_game",
                 "game": {"seed": 1.9},
-                "roster": _roster(),
+                "players": _players(),
             }
         )
 
@@ -114,6 +415,6 @@ def test_config_rejects_float_seed_and_game_index() -> None:
             {
                 "mode": "single_game",
                 "game": {"seed": 1, "game_index": 2.2},
-                "roster": _roster(),
+                "players": _players(),
             }
         )

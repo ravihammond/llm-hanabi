@@ -122,11 +122,9 @@ mode: single_game
 game:
   seed: 0
   game_index: 0
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: builtin://random
+players:
+  - human
+  - random
 ```
 
 This is stored at `configs/hanabi_live/single_game_local_random_bot.yaml`.
@@ -137,11 +135,9 @@ Pregame Table:
 mode: pregame_table
 game:
   seed: 900
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: builtin://random
+players:
+  - human
+  - random
 ```
 
 This is stored at `configs/hanabi_live/pregame_table_local_random_bot.yaml`.
@@ -153,13 +149,10 @@ mode: single_game
 game:
   seed: 1200
   game_index: 0
-roster:
-  - type: human
-    location: local
-  - type: human
-    location: remote
-  - type: bot
-    model_path: builtin://random
+players:
+  - human
+  - human: remote
+  - random
 ```
 
 This is stored at `configs/hanabi_live/single_game_remote_human.yaml`.
@@ -171,11 +164,9 @@ mode: single_game
 game:
   seed: 1300
   game_index: 0
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: /absolute/path/to/model-folder
+players:
+  - human
+  - model: /absolute/path/to/model-folder
 ```
 
 This is stored at `configs/hanabi_live/single_game_trained_model.yaml`.
@@ -186,11 +177,9 @@ Local human vs local RCPO model bot, generated seed:
 mode: single_game
 game:
   game_index: 0
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: src/obl/obl_train/outputs/2026-06-16/06-16-12
+players:
+  - human
+  - model: src/obl/obl_train/outputs/2026-06-16/06-16-12
 ```
 
 This is stored at `configs/hanabi_live/single_game_local_human_local_model_bot.yaml`.
@@ -202,11 +191,9 @@ mode: single_game
 game:
   seed: 1300
   game_index: 0
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: src/obl/obl_train/outputs/2026-06-16/06-16-12
+players:
+  - human
+  - model: src/obl/obl_train/outputs/2026-06-16/06-16-12
 ```
 
 This is stored at `configs/hanabi_live/single_game_local_human_local_model_bot_seeded.yaml`.
@@ -303,8 +290,8 @@ layout from the seed.
   dependency configuration before starting play.
 - ngrok: install and authenticate the CLI, then rerun the remote-human smoke.
   Links are withheld until both HTTP and WebSocket checks pass.
-- bot startup: verify every bot Roster Player has a valid `model_path`. Use
-  `builtin://random` to isolate session wiring from trained model loading.
+- bot startup: verify every model Roster Player has a valid `model.path`. Use
+  `random` to isolate session wiring from trained model loading.
 - invalid actions: bot invalid actions fail loudly by default. Inspect the
   failure artifact next to the replay path for request, response, and partial
   action context.

@@ -4,7 +4,7 @@ Outcome of a `grill-with-docs` session. Goal: make four `hanabi-live play` confi
 
 ## Target configs
 
-All four are 2-player `single_game`, bot = the RCPO model. `model_path` points at the **folder** containing the checkpoint; the bot defaults to `IPPO_2P_seed_0.safetensors` and reads architecture + conventions from that folder's `config.yaml`.
+All four are 2-player `single_game`, bot = the RCPO model. The `players` entry uses `model.path` to point at the **folder** containing the checkpoint; the bot defaults to `IPPO_2P_seed_0.safetensors` and reads architecture + conventions from that folder's `config.yaml`.
 
 RCPO model folder: `src/obl/obl_train/outputs/2026-06-16/06-16-12` (train `config.yaml` has `CONSTRAINT_CONTROLLER: rcpo`).
 

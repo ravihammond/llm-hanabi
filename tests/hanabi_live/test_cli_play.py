@@ -115,7 +115,8 @@ def test_local_model_bot_configs_run_through_native_runner(
     assert created_payloads[1]["game"]["seed"] == 1300
     assert created_payloads[1]["game"]["game_seed"] == layout_seeds[1]
     assert [
-        payload["roster_players"][1]["model_path"] for payload in created_payloads
+        payload["roster_players"][1]["runtime"]["path"]
+        for payload in created_payloads
     ] == [
         "src/obl/obl_train/outputs/2026-06-16/06-16-12",
         "src/obl/obl_train/outputs/2026-06-16/06-16-12",
@@ -132,11 +133,9 @@ mode: single_game
 game:
   seed: 100
   game_index: 1
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: /models/original
+players:
+  - human
+  - model: /models/original
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
@@ -163,8 +162,8 @@ roster:
             "show_display_names",
             "--set",
             "game.chat_enabled=true",
-            "--set",
-            "roster.1.model_path=/models/override",
+            "--player2",
+            "model.path=/models/override",
             "--write-artifact",
             str(artifact_path),
             "--no-start-stack",
@@ -182,18 +181,22 @@ roster:
     assert payload["game"]["game_seed"] == 205
     assert payload["game"]["chat_enabled"] is True
     assert payload["game"]["identity_display"] == "show_display_names"
+    assert payload["game"]["anonymous"] is False
     assert payload["roster_players"] == [
         {
             "roster_index": 0,
             "roster_player_id": "roster_player_0",
             "type": "human",
             "location": "local",
+            "runtime": {"kind": "human", "location": "local"},
+            "display_name": "Local Human",
         },
         {
             "roster_index": 1,
             "roster_player_id": "roster_player_1",
             "type": "bot",
-            "model_path": "/models/override",
+            "runtime": {"kind": "model", "path": "/models/override"},
+            "display_name": "override",
         },
     ]
     assert payload["seeded_initial_layout"]["seat_order"] == [1, 0]
@@ -210,11 +213,9 @@ def test_play_does_not_report_cli_seed_override_as_generated(
     config_path.write_text("""
 mode: single_game
 game: {}
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: /models/original
+players:
+  - human
+  - model: /models/original
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
@@ -254,11 +255,9 @@ def test_play_starts_stack_and_creates_single_game(
 mode: single_game
 game:
   seed: 300
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: /models/random
+players:
+  - human
+  - model: /models/random
 """.strip())
     compose_path.write_text("services: {}\n")
 
@@ -427,11 +426,9 @@ mode: single_game
 game:
   seed: 500
   game_index: 0
-roster:
-  - type: human
-    location: local
-  - type: human
-    location: local
+players:
+  - human
+  - human
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
@@ -528,13 +525,10 @@ def test_play_rewrites_only_remote_human_links_through_verified_ngrok(
 mode: single_game
 game:
   seed: 301
-roster:
-  - type: human
-    location: local
-  - type: human
-    location: remote
-  - type: bot
-    model_path: /models/random
+players:
+  - human
+  - human: remote
+  - model: /models/random
 """.strip())
     compose_path.write_text("services: {}\n")
 
@@ -665,11 +659,9 @@ def test_play_fails_before_ready_remote_links_when_ngrok_verification_fails(
 mode: single_game
 game:
   seed: 302
-roster:
-  - type: human
-    location: remote
-  - type: bot
-    model_path: /models/random
+players:
+  - human: remote
+  - model: /models/random
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
@@ -770,11 +762,9 @@ def test_play_does_not_start_ngrok_for_bot_only_single_game(
 mode: single_game
 game:
   seed: 303
-roster:
-  - type: bot
-    model_path: /models/a
-  - type: bot
-    model_path: /models/b
+players:
+  - model: /models/a
+  - model: /models/b
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
@@ -848,11 +838,9 @@ mode: single_game
 game:
   seed: 400
   game_index: 7
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: builtin://random
+players:
+  - human
+  - random
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
@@ -979,8 +967,18 @@ roster:
         "1": "seat_0",
     }
     assert replay["players_by_seat"] == [
-        {"seat_id": "seat_0", "roster_player_id": "roster_player_1", "type": "bot"},
-        {"seat_id": "seat_1", "roster_player_id": "roster_player_0", "type": "human"},
+        {
+            "seat_id": "seat_0",
+            "roster_player_id": "roster_player_1",
+            "type": "bot",
+            "runtime": {"kind": "random"},
+        },
+        {
+            "seat_id": "seat_1",
+            "roster_player_id": "roster_player_0",
+            "type": "human",
+            "runtime": {"kind": "human", "location": "local"},
+        },
     ]
     assert replay["actions"] == [{"turn_index": 0, "type": 0, "target": 0, "value": 0}]
     assert replay["final_score"] == 1
@@ -996,11 +994,9 @@ mode: single_game
 game:
   seed: 400
   game_index: 7
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: builtin://random
+players:
+  - human
+  - random
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
@@ -1078,11 +1074,9 @@ def test_play_creates_pregame_table_and_runs_repeated_slice(
 mode: pregame_table
 game:
   seed: 800
-roster:
-  - type: human
-    location: local
-  - type: bot
-    model_path: builtin://random
+players:
+  - human
+  - random
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
@@ -1201,11 +1195,9 @@ def test_play_keeps_verified_ngrok_alive_for_remote_pregame_table(
 mode: pregame_table
 game:
   seed: 900
-roster:
-  - type: human
-    location: remote
-  - type: bot
-    model_path: builtin://random
+players:
+  - human: remote
+  - random
 """.strip())
 
     def fake_layout(seed: int, *, num_players: int):
