@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from hanabi_live.bot_protocol import SubprocessBotBridge
+from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedPregameTable, CreatedSingleGame
 from hanabi_live.layout import SeededInitialLayout
 from hanabi_live.single_game import (
@@ -15,6 +15,7 @@ from hanabi_live.single_game import (
     _bot_runtime_kind,
     _replay_payload,
     _start_game_payload,
+    _write_failure_artifact,
 )
 
 
@@ -46,12 +47,10 @@ def run_pregame_table_acceptance_slice(
         for player in bot_players
     }
     completed_games: list[dict] = []
+    willflame_started = False
+    active_failure_context: tuple[dict, CreatedSingleGame, Path] | None = None
     try:
-        if willflame_runtime is not None:
-            willflame_runtime.start(willflame_specs or [])
         for game_index in range(games_to_complete):
-            if willflame_runtime is not None:
-                willflame_runtime.assert_healthy()
             game_payload, created_game, replay_path = _resolve_table_game(
                 created_table=created_table,
                 payload=payload,
@@ -59,6 +58,7 @@ def run_pregame_table_acceptance_slice(
                 game_index=game_index,
                 layout_resolver=layout_resolver,
             )
+            active_failure_context = (game_payload, created_game, replay_path)
             if layout_publisher is not None:
                 layout_publisher(
                     {
@@ -67,6 +67,11 @@ def run_pregame_table_acceptance_slice(
                         "seeded_initial_layout": game_payload["seeded_initial_layout"],
                     }
                 )
+            if willflame_runtime is not None and not willflame_started:
+                willflame_runtime.start(willflame_specs or [])
+                willflame_started = True
+            if willflame_runtime is not None:
+                willflame_runtime.assert_healthy()
             bot_records = []
             for player in bot_players:
                 bridge = bridges[player["roster_player_id"]]
@@ -107,12 +112,24 @@ def run_pregame_table_acceptance_slice(
                     "replay_path": str(replay_path),
                 }
             )
+            active_failure_context = None
         return _write_manifest(
             created_table=created_table,
             replay_dir=replay_dir,
             current_game_index=created_table.current_game_index + games_to_complete,
             completed_games=completed_games,
         )
+    except BotFailureError as exc:
+        if active_failure_context is not None:
+            game_payload, created_game, replay_path = active_failure_context
+            _write_failure_artifact(
+                created_game=created_game,
+                payload=game_payload,
+                actions=[],
+                replay_path=replay_path,
+                failure=exc.report,
+            )
+        raise
     finally:
         for bridge in bridges.values():
             bridge.shutdown()

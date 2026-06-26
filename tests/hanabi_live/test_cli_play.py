@@ -609,8 +609,7 @@ players:
             )
 
     class FakeWillflameRuntime:
-        def __init__(self, *, server_url: str):
-            assert server_url == "http://127.0.0.1:1212"
+        def __init__(self):
             sequence.append("runtime_built")
 
     def fake_live_slice(
@@ -636,6 +635,7 @@ players:
             "level": 1,
         }
         assert spec.join_session.join_credential == "bot-token"
+        assert spec.join_session.server_url == "http://127.0.0.1:1212"
         return tmp_path / "replay.json"
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)

@@ -529,15 +529,11 @@ def _build_willflame_runtime(
     args: argparse.Namespace, *, replay_dir: Path
 ) -> NativeWillflameRuntime | DockerComposeWillflameRuntime:
     if getattr(args, "runner", "native") == "native":
-        return NativeWillflameRuntime(server_url=_host_willflame_server_url())
+        return NativeWillflameRuntime()
     return DockerComposeWillflameRuntime(
         compose_file=Path(args.compose_file),
         override_dir=replay_dir,
     )
-
-
-def _host_willflame_server_url() -> str:
-    return f"http://127.0.0.1:{os.environ.get('HANABI_LIVE_PORT', '1212')}"
 
 
 def _wait_for_manual_single_game() -> None:

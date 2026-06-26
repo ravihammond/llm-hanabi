@@ -6,6 +6,7 @@ from typing import Any
 
 import yaml
 
+from hanabi_live.bot_protocol import BotFailureError
 from hanabi_live.control_api import CreatedBotJoinSession
 from hanabi_live.willflame import (
     DockerComposeWillflameRuntime,
@@ -17,12 +18,13 @@ from hanabi_live.willflame import (
 def _join_session(
     roster_player_id: str = "roster_player_1",
     join_credential: str = "bot-token",
+    server_url: str = "http://127.0.0.1:1212",
 ) -> CreatedBotJoinSession:
     return CreatedBotJoinSession(
         game_id="single_game_102",
         roster_player_id=roster_player_id,
         join_credential=join_credential,
-        server_url="http://127.0.0.1:1212",
+        server_url=server_url,
         our_player_index=0,
     )
 
@@ -125,6 +127,36 @@ def test_native_willflame_runtime_reports_process_crashes(tmp_path: Path) -> Non
     assert failure.report["exit_code"] == 7
     assert failure.report["stdout_excerpt"] == "connected\n"
     assert failure.report["stderr_excerpt"] == "boom\n"
+
+
+def test_native_willflame_runtime_uses_join_session_server_url(
+    tmp_path: Path,
+) -> None:
+    launched: list[list[str]] = []
+
+    class FakeProcess:
+        stdout = None
+        stderr = None
+
+        def poll(self) -> None:
+            return None
+
+    runtime = NativeWillflameRuntime(
+        client_entry=tmp_path / "willflame_client.ts",
+        popen=lambda command, **_kwargs: launched.append(command) or FakeProcess(),
+    )
+
+    runtime.start(
+        [
+            WillflameRuntimeSpec(
+                roster_player_id="roster_player_1",
+                runtime={"kind": "willflame", "convention": "ref-sieve"},
+                join_session=_join_session(server_url="http://127.0.0.1:1777"),
+            )
+        ]
+    )
+
+    assert "server_url=http://127.0.0.1:1777" in launched[0]
 
 
 def test_compose_willflame_runtime_writes_session_override_and_starts_services(
@@ -238,6 +270,64 @@ def test_compose_willflame_runtime_reports_startup_failures(tmp_path: Path) -> N
     assert failure.report["failure_type"] == "willflame_compose_startup_failure"
     assert failure.report["services"] == ["willflame-roster-player-1"]
     assert failure.report["stderr_excerpt"] == "willflame service failed"
+
+
+def test_compose_willflame_runtime_reports_exited_services(tmp_path: Path) -> None:
+    base_compose = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    base_compose.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def fake_runner(command: list[str]) -> subprocess.CompletedProcess:
+        calls.append(command)
+        if "up" in command:
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if "ps" in command:
+            return subprocess.CompletedProcess(command, 0, "deadbeef\n", "")
+        raise AssertionError(f"unexpected compose command: {command}")
+
+    runtime = DockerComposeWillflameRuntime(
+        compose_file=base_compose,
+        env_file=env_file,
+        override_dir=tmp_path,
+        command_runner=fake_runner,
+    )
+    runtime.start(
+        [
+            WillflameRuntimeSpec(
+                roster_player_id="roster_player_1",
+                runtime={"kind": "willflame", "convention": "h-group", "level": 1},
+                join_session=_join_session(),
+            )
+        ]
+    )
+
+    try:
+        runtime.assert_healthy()
+    except BotFailureError as exc:
+        failure = exc
+    else:
+        raise AssertionError("expected compose process crash")
+
+    assert failure.report["failure_type"] == "willflame_compose_process_crash"
+    assert failure.report["services"] == ["willflame-roster-player-1"]
+    assert failure.report["exited_containers"] == ["deadbeef"]
+    assert calls[-1] == [
+        "docker",
+        "compose",
+        "--env-file",
+        str(env_file),
+        "-f",
+        str(base_compose),
+        "-f",
+        str(sorted(tmp_path.glob("willflame-*.compose.yml"))[0]),
+        "ps",
+        "--status",
+        "exited",
+        "-q",
+        "willflame-roster-player-1",
+    ]
 
 
 def test_willflame_client_uses_research_join_credential_websocket() -> None:

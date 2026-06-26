@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from hanabi_live.bot_protocol import BotFailureError
 from hanabi_live.control_api import CreatedPregameTable
 from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS, SeededInitialLayout
 from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
@@ -231,3 +234,77 @@ def test_pregame_table_keeps_willflame_runtime_alive_for_session(
         "healthy",
         "shutdown",
     ]
+
+
+def test_pregame_table_writes_willflame_failure_artifact(tmp_path: Path) -> None:
+    payload = _payload()
+    payload["roster_players"][1].pop("model_path")
+    payload["roster_players"][1]["runtime"] = {
+        "kind": "willflame",
+        "convention": "h-group",
+        "level": 1,
+    }
+    created_table = CreatedPregameTable(
+        table_id="pregame_table_700",
+        mode="pregame_table",
+        seed=700,
+        current_game_index=0,
+        join_links={"roster_player_0": "http://127.0.0.1:8081/join/local-human"},
+        ready_status={"roster_player_0": False, "roster_player_1": True},
+        uses_public_lobby=False,
+    )
+
+    def fake_layout(seed: int, *, num_players: int) -> SeededInitialLayout:
+        assert seed == 700
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    shutdowns: list[str] = []
+
+    class FailingWillflameRuntime:
+        def start(self, specs: list[object]) -> None:
+            assert specs == ["willflame-spec"]
+            raise BotFailureError(
+                "Willflame roster_player_1 startup failed.",
+                report={
+                    "failure_type": "willflame_startup_failure",
+                    "roster_player_id": "roster_player_1",
+                    "stderr_excerpt": "native client crashed",
+                },
+            )
+
+        def assert_healthy(self) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            shutdowns.append("shutdown")
+
+    with pytest.raises(BotFailureError, match="Willflame"):
+        run_pregame_table_acceptance_slice(
+            created_table=created_table,
+            payload=payload,
+            replay_dir=tmp_path,
+            games_to_complete=2,
+            layout_resolver=fake_layout,
+            bot_factory=lambda **_kwargs: object(),
+            willflame_runtime=FailingWillflameRuntime(),
+            willflame_specs=["willflame-spec"],
+        )
+
+    failure = json.loads(
+        (tmp_path / "pregame_table_700_game_0.failure.json").read_text()
+    )
+    assert failure["status"] == "failed"
+    assert failure["game_id"] == "pregame_table_700_game_0"
+    assert failure["failure"]["failure_type"] == "willflame_startup_failure"
+    assert failure["failure"]["stderr_excerpt"] == "native client crashed"
+    assert failure["partial_replay"]["players_by_seat"][0]["runtime"] == {
+        "kind": "willflame",
+        "convention": "h-group",
+        "level": 1,
+    }
+    assert shutdowns == ["shutdown"]

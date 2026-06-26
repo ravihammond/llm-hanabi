@@ -58,7 +58,7 @@ CommandRunner = Callable[[list[str]], subprocess.CompletedProcess]
 class NativeWillflameRuntime:
     """Run live Willflame clients as host-side Node subprocesses."""
 
-    server_url: str
+    server_url: str | None = None
     client_entry: Path = DEFAULT_WILLFLAME_CLIENT_ENTRY
     cwd: Path = field(default_factory=Path.cwd)
     popen: PopenFactory = subprocess.Popen
@@ -73,7 +73,10 @@ class NativeWillflameRuntime:
                 "node",
                 "--experimental-strip-types",
                 str(self.client_entry),
-                *_willflame_client_args(spec, server_url=self.server_url),
+                *_willflame_client_args(
+                    spec,
+                    server_url=self.server_url or spec.join_session.server_url,
+                ),
             ]
             try:
                 process = self.popen(
@@ -206,14 +209,57 @@ class DockerComposeWillflameRuntime:
             )
 
     def assert_healthy(self) -> None:
-        """Compose health is checked at startup by Docker Compose."""
+        """Raise if any generated Compose Willflame service has exited."""
+
+        if self._override_file is None or not self._services:
+            return
+        command = [
+            *self._compose_base_command(),
+            "ps",
+            "--status",
+            "exited",
+            "-q",
+            *self._services,
+        ]
+        completed = self.command_runner(command)
+        if completed.returncode != 0:
+            raise BotFailureError(
+                "Willflame Compose health check failed.",
+                report={
+                    "failure_type": "willflame_compose_health_check_failure",
+                    "services": self._services,
+                    "command": command,
+                    "stderr_excerpt": _completed_text(completed.stderr),
+                },
+            )
+        exited_containers = [
+            line.strip()
+            for line in _completed_text(completed.stdout).splitlines()
+            if line.strip()
+        ]
+        if exited_containers:
+            raise BotFailureError(
+                "Willflame Compose service exited.",
+                report={
+                    "failure_type": "willflame_compose_process_crash",
+                    "services": self._services,
+                    "command": command,
+                    "exited_containers": exited_containers,
+                    "stderr_excerpt": _completed_text(completed.stderr),
+                },
+            )
 
     def shutdown(self) -> None:
         """Stop generated Willflame services without tearing down the base stack."""
 
         if self._override_file is None or not self._services:
             return
-        base_command = [
+        base_command = self._compose_base_command()
+        self.command_runner([*base_command, "stop", *self._services])
+        self.command_runner([*base_command, "rm", "-f", *self._services])
+
+    def _compose_base_command(self) -> list[str]:
+        return [
             "docker",
             "compose",
             "--env-file",
@@ -223,8 +269,6 @@ class DockerComposeWillflameRuntime:
             "-f",
             str(self._override_file),
         ]
-        self.command_runner([*base_command, "stop", *self._services])
-        self.command_runner([*base_command, "rm", "-f", *self._services])
 
 
 def _willflame_client_args(
