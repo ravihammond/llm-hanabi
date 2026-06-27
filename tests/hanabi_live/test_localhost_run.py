@@ -64,7 +64,6 @@ def test_localhost_run_tunnel_starts_noninteractive_ssh_and_discovers_url() -> N
         "ssh",
         "-n",
         "-T",
-        "-N",
         "-o",
         "BatchMode=yes",
         "-o",
@@ -77,7 +76,7 @@ def test_localhost_run_tunnel_starts_noninteractive_ssh_and_discovers_url() -> N
         "ServerAliveCountMax=2",
         "-R",
         "80:127.0.0.1:4242",
-        "localhost.run",
+        "nokey@localhost.run",
     ]
     assert "8081" not in " ".join(command)
     assert kwargs["stdin"] is subprocess.DEVNULL
@@ -96,6 +95,12 @@ def test_extract_localhost_run_url_normalizes_and_rejects_unrelated_urls() -> No
     )
     assert (
         localhost_run.extract_localhost_run_url(
+            "bcfd51e5a7ff02.lhr.life tunneled, https://bcfd51e5a7ff02.lhr.life"
+        )
+        == "https://bcfd51e5a7ff02.lhr.life"
+    )
+    assert (
+        localhost_run.extract_localhost_run_url(
             "ignore https://example.com and https://localhost.run"
         )
         is None
@@ -108,7 +113,19 @@ def test_extract_localhost_run_url_normalizes_and_rejects_unrelated_urls() -> No
     )
     assert (
         localhost_run.extract_localhost_run_url(
+            "ignore https://bcfd51e5a7ff02.lhr.life.evil.example"
+        )
+        is None
+    )
+    assert (
+        localhost_run.extract_localhost_run_url(
             "ignore https://quiet-river-123.localhost.run@evil.example"
+        )
+        is None
+    )
+    assert (
+        localhost_run.extract_localhost_run_url(
+            "ignore https://admin.localhost.run"
         )
         is None
     )
@@ -117,10 +134,10 @@ def test_extract_localhost_run_url_normalizes_and_rejects_unrelated_urls() -> No
 def test_extract_localhost_run_url_finds_valid_url_after_unrelated_url() -> None:
     assert (
         localhost_run.extract_localhost_run_url(
-            "ignore https://example.com then use "
-            "https://quiet-river-123.localhost.run/research"
+            "ignore https://example.com and https://admin.localhost.run then use "
+            "https://bcfd51e5a7ff02.lhr.life/research"
         )
-        == "https://quiet-river-123.localhost.run"
+        == "https://bcfd51e5a7ff02.lhr.life"
     )
 
 

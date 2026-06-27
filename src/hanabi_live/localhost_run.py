@@ -24,10 +24,12 @@ MonotonicClock = Callable[[], float]
 _DEFAULT_ENV_FILE = Path("configs/hanabi_live/hanabi-live.local.env")
 _DEFAULT_LOCAL_UI_PORT = 1212
 _HTTPS_URL_CANDIDATE = re.compile(r"https://[^\s'\"<>]+")
+_GENERATED_URL_SUFFIXES = (".localhost.run", ".lhr.life")
 _LOCALHOST_RUN_SUFFIX = ".localhost.run"
 _LOCALHOST_RUN_GENERATED_LABEL = re.compile(
     r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
 )
+_LOCALHOST_RUN_RESERVED_LABELS = {"admin", "www"}
 _HTTP_HEALTH_PATH = "/public/js/bundles/main.min.js"
 _VERIFY_TIMEOUT_SECONDS = 180.0
 _VERIFY_POLL_INTERVAL_SECONDS = 0.5
@@ -118,7 +120,6 @@ class LocalhostRunTunnel:
             self.ssh_binary,
             "-n",
             "-T",
-            "-N",
             "-o",
             "BatchMode=yes",
             "-o",
@@ -131,7 +132,7 @@ class LocalhostRunTunnel:
             "ServerAliveCountMax=2",
             "-R",
             f"80:{self.local_ui_host}:{self.local_ui_port}",
-            "localhost.run",
+            "nokey@localhost.run",
         ]
 
     def _wait_for_public_url(self) -> str:
@@ -208,10 +209,23 @@ def extract_localhost_run_url(log_text: str) -> str | None:
 
 
 def _is_generated_localhost_run_hostname(hostname: str) -> bool:
-    if not hostname.endswith(_LOCALHOST_RUN_SUFFIX):
+    suffix = next(
+        (
+            candidate
+            for candidate in _GENERATED_URL_SUFFIXES
+            if hostname.endswith(candidate)
+        ),
+        None,
+    )
+    if suffix is None:
         return False
-    generated_label = hostname[: -len(_LOCALHOST_RUN_SUFFIX)]
+    generated_label = hostname[: -len(suffix)]
     if "." in generated_label:
+        return False
+    if (
+        suffix == _LOCALHOST_RUN_SUFFIX
+        and generated_label in _LOCALHOST_RUN_RESERVED_LABELS
+    ):
         return False
     return bool(_LOCALHOST_RUN_GENERATED_LABEL.fullmatch(generated_label))
 
