@@ -100,6 +100,28 @@ def test_extract_localhost_run_url_normalizes_and_rejects_unrelated_urls() -> No
         )
         is None
     )
+    assert (
+        localhost_run.extract_localhost_run_url(
+            "ignore https://quiet-river-123.localhost.run.evil.example"
+        )
+        is None
+    )
+    assert (
+        localhost_run.extract_localhost_run_url(
+            "ignore https://quiet-river-123.localhost.run@evil.example"
+        )
+        is None
+    )
+
+
+def test_extract_localhost_run_url_finds_valid_url_after_unrelated_url() -> None:
+    assert (
+        localhost_run.extract_localhost_run_url(
+            "ignore https://example.com then use "
+            "https://quiet-river-123.localhost.run/research"
+        )
+        == "https://quiet-river-123.localhost.run"
+    )
 
 
 def test_resolve_local_ui_port_uses_environment_then_env_file(tmp_path: Path) -> None:
@@ -142,6 +164,20 @@ def test_localhost_run_reachability_verifies_http_and_websocket(monkeypatch) -> 
         "https://quiet-river-123.localhost.run/public/js/bundles/main.min.js",
         "wss://quiet-river-123.localhost.run/research/tunnel-ws-health",
     ]
+
+
+def test_localhost_run_reachability_reports_websocket_failure(monkeypatch) -> None:
+    monkeypatch.setattr(localhost_run, "_http_reachable", lambda _url: True)
+    monkeypatch.setattr(localhost_run, "_websocket_reachable", lambda _url: False)
+
+    with pytest.raises(
+        localhost_run.LocalhostRunTunnelError,
+        match="WebSocket reachability check failed",
+    ):
+        localhost_run.verify_localhost_run_reachability(
+            "https://quiet-river-123.localhost.run",
+            timeout_seconds=0,
+        )
 
 
 def test_tunnel_process_is_terminated_when_url_discovery_fails() -> None:

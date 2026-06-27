@@ -23,8 +23,10 @@ MonotonicClock = Callable[[], float]
 
 _DEFAULT_ENV_FILE = Path("configs/hanabi_live/hanabi-live.local.env")
 _DEFAULT_LOCAL_UI_PORT = 1212
-_LOCALHOST_RUN_URL = re.compile(
-    r"https://[a-zA-Z0-9][a-zA-Z0-9-]*\.localhost\.run(?:/[^\s'\"<>]*)?"
+_HTTPS_URL_CANDIDATE = re.compile(r"https://[^\s'\"<>]+")
+_LOCALHOST_RUN_SUFFIX = ".localhost.run"
+_LOCALHOST_RUN_GENERATED_LABEL = re.compile(
+    r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
 )
 _HTTP_HEALTH_PATH = "/public/js/bundles/main.min.js"
 _VERIFY_TIMEOUT_SECONDS = 180.0
@@ -190,13 +192,28 @@ def resolve_local_ui_port(
 def extract_localhost_run_url(log_text: str) -> str | None:
     """Return the first generated localhost.run public URL in SSH output."""
 
-    match = _LOCALHOST_RUN_URL.search(log_text)
-    if match is None:
-        return None
-    parsed = urlparse(match.group(0).rstrip("/"))
-    if parsed.scheme != "https" or not parsed.netloc.endswith(".localhost.run"):
-        return None
-    return urlunparse(("https", parsed.netloc, "", "", "", ""))
+    for match in _HTTPS_URL_CANDIDATE.finditer(log_text):
+        raw_url = match.group(0).rstrip(".,)]}")
+        parsed = urlparse(raw_url)
+        hostname = parsed.hostname
+        if parsed.scheme != "https" or hostname is None:
+            continue
+        hostname = hostname.lower().rstrip(".")
+        if parsed.netloc.lower().rstrip(".") != hostname:
+            continue
+        if not _is_generated_localhost_run_hostname(hostname):
+            continue
+        return urlunparse(("https", hostname, "", "", "", ""))
+    return None
+
+
+def _is_generated_localhost_run_hostname(hostname: str) -> bool:
+    if not hostname.endswith(_LOCALHOST_RUN_SUFFIX):
+        return False
+    generated_label = hostname[: -len(_LOCALHOST_RUN_SUFFIX)]
+    if "." in generated_label:
+        return False
+    return bool(_LOCALHOST_RUN_GENERATED_LABEL.fullmatch(generated_label))
 
 
 def verify_localhost_run_reachability(
