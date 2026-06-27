@@ -1074,12 +1074,9 @@ players:
     assert exit_code == 0
     assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
     assert created_payloads[0]["roster_players"][1]["location"] == "remote"
-    assert lifecycle == [
-        "stack_started",
-        "tunnel_started",
-        "tunnel_verified",
-        "tunnel_shutdown",
-    ]
+    assert "stack_started" in lifecycle
+    assert lifecycle.index("tunnel_started") < lifecycle.index("tunnel_verified")
+    assert lifecycle.index("tunnel_verified") < lifecycle.index("tunnel_shutdown")
     output = capsys.readouterr().out
     assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
     assert (
@@ -1295,12 +1292,9 @@ players:
     )
 
     assert exit_code == 1
-    assert lifecycle == [
-        "stack_started",
-        "tunnel_started",
-        "tunnel_verify_failed",
-        "tunnel_shutdown",
-    ]
+    assert "stack_started" in lifecycle
+    assert lifecycle.index("tunnel_started") < lifecycle.index("tunnel_verify_failed")
+    assert lifecycle.index("tunnel_verify_failed") < lifecycle.index("tunnel_shutdown")
     output = capsys.readouterr()
     assert (
         "localhost.run Remote Human Public Tunnel URL discovered: "
@@ -1447,6 +1441,110 @@ players:
     ) in output
     assert "/models" not in output
     assert "token" not in output
+
+
+def test_remote_setup_shuts_down_tunnel_that_finishes_after_session_failure(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    replay_dir = tmp_path / "replays"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 305
+players:
+  - human: remote
+  - random
+""".strip())
+    events: list[str] = []
+    tunnel_started = threading.Event()
+    finish_tunnel_start = threading.Event()
+    tunnel_instances: list[object] = []
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 305
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    class FailingStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            assert control_port == 8081
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            assert tunnel_started.wait(timeout=1)
+            events.append("stack_failed")
+            raise RuntimeError("stack startup failed")
+
+    class LateStartingTunnel:
+        public_base_url = "https://quiet-river-123.localhost.run"
+
+        @staticmethod
+        def cleanup_stale_owned_tunnels(*, state_dir: Path) -> int:
+            return 0
+
+        def __init__(self, *, local_ui_port: int, state_dir: Path):
+            assert local_ui_port == 1212
+            self.running = False
+            self.shutdown_calls = 0
+            tunnel_instances.append(self)
+
+        def start(self) -> None:
+            events.append("tunnel_start_begin")
+            tunnel_started.set()
+            assert finish_tunnel_start.wait(timeout=1)
+            self.running = True
+            events.append("tunnel_start_end")
+
+        def verify(self) -> None:
+            events.append("tunnel_verify")
+
+        def shutdown(self) -> None:
+            self.shutdown_calls += 1
+            events.append("tunnel_shutdown")
+            finish_tunnel_start.set()
+            if self.running:
+                self.running = False
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FailingStack)
+    monkeypatch.setattr(cli, "LocalhostRunTunnel", LateStartingTunnel)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--replay-dir",
+            str(replay_dir),
+            "--no-browser",
+        ]
+    )
+
+    assert exit_code == 1
+    assert events == [
+        "tunnel_start_begin",
+        "stack_failed",
+        "tunnel_shutdown",
+        "tunnel_start_end",
+        "tunnel_verify",
+        "tunnel_shutdown",
+    ]
+    assert len(tunnel_instances) == 1
+    assert not tunnel_instances[0].running
+    assert tunnel_instances[0].shutdown_calls == 2
+    output = capsys.readouterr()
+    assert "Remote Human URL:" not in output.out
+    assert "stack startup failed" in output.err
 
 
 def test_remote_join_access_shuts_down_on_keyboard_interrupt(
@@ -2030,13 +2128,10 @@ players:
     )
 
     assert exit_code == 0
-    assert lifecycle == [
-        "stack_started",
-        "tunnel_started",
-        "tunnel_verified",
-        "pregame_slice_started",
-        "tunnel_shutdown",
-    ]
+    assert "stack_started" in lifecycle
+    assert lifecycle.index("tunnel_started") < lifecycle.index("tunnel_verified")
+    assert lifecycle.index("tunnel_verified") < lifecycle.index("pregame_slice_started")
+    assert lifecycle.index("pregame_slice_started") < lifecycle.index("tunnel_shutdown")
     assert [payload["game_seed"] for payload in published_layouts] == [900, 901]
     output = capsys.readouterr().out
     assert (

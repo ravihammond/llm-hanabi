@@ -328,3 +328,43 @@ def test_stale_cleanup_kills_only_identifiable_hanabi_live_tunnels(
     assert not (state_dir / "localhost-run-owned.json").exists()
     assert not (state_dir / "localhost-run-reused-pid.json").exists()
     assert not (state_dir / "localhost-run-ended.json").exists()
+
+
+def test_stale_cleanup_does_not_match_similar_command_substrings(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "tunnels"
+    state_dir.mkdir()
+    recorded_command = [
+        "ssh",
+        "-n",
+        "-T",
+        "-R",
+        "80:127.0.0.1:1212",
+        "nokey@localhost.run",
+    ]
+    state_file = state_dir / "localhost-run-reused-pid.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "owner": "hanabi-live",
+                "provider": "localhost.run",
+                "pid": 500,
+                "command": recorded_command,
+            }
+        ),
+        encoding="utf-8",
+    )
+    killed: list[int] = []
+
+    cleaned = localhost_run.cleanup_stale_owned_tunnels(
+        state_dir=state_dir,
+        process_command_reader=(
+            lambda _pid: "ssh -n -T -R 80:127.0.0.1:12122 nokey@localhost.run"
+        ),
+        process_terminator=lambda pid: killed.append(pid),
+    )
+
+    assert cleaned == 0
+    assert killed == []
+    assert not state_file.exists()

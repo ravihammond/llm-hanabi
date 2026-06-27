@@ -506,15 +506,7 @@ def _start_remote_human_setup(
             created_session, control_client, stack, owns_stack = session_future.result()
             remote_access = tunnel_future.result()
         except BaseException:
-            if tunnel_future.done():
-                try:
-                    remote_access = tunnel_future.result()
-                except BaseException:
-                    pass
-                else:
-                    remote_access.shutdown()
-            else:
-                tunnel.shutdown()
+            _shutdown_remote_tunnel_future(tunnel_future, tunnel)
             raise
 
     print(f"created {session_kind}: {_created_session_id(created_session)}", flush=True)
@@ -527,6 +519,20 @@ def _start_remote_human_setup(
     if not args.no_browser:
         _open_local_human_links(created_session, payload)
     return created_session, control_client, remote_access, stack, owns_stack
+
+
+def _shutdown_remote_tunnel_future(
+    tunnel_future,
+    tunnel: LocalhostRunTunnel,
+) -> None:
+    if tunnel_future.cancel():
+        return
+    tunnel.shutdown()
+    try:
+        remote_access = tunnel_future.result()
+    except BaseException:
+        return
+    remote_access.shutdown()
 
 
 def _cleanup_stale_remote_tunnels(state_dir: Path) -> int:

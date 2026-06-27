@@ -5,6 +5,7 @@ import json
 import os
 import re
 import signal
+import shlex
 import subprocess
 import threading
 import time
@@ -327,9 +328,13 @@ def _recorded_command_is_localhost_run_tunnel(command: list[str]) -> bool:
 def _process_matches_recorded_tunnel(
     current_command: str, recorded_command: list[str]
 ) -> bool:
-    if "nokey@localhost.run" not in current_command:
+    try:
+        current_parts = shlex.split(current_command)
+    except ValueError:
         return False
-    return all(part in current_command for part in recorded_command[1:])
+    if not current_parts:
+        return False
+    return current_parts[1:] == recorded_command[1:]
 
 
 def _read_process_command(pid: int) -> str | None:
