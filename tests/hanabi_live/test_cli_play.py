@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import builtins
 import json
 from pathlib import Path
+
+import pytest
 
 from hanabi_live import cli
 from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
@@ -964,7 +967,7 @@ players:
     assert "replay written:" not in output.out
 
 
-def test_play_rewrites_only_remote_human_links_through_verified_cloudflare(
+def test_play_rewrites_only_remote_human_links_through_verified_localhost_run(
     tmp_path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -991,6 +994,7 @@ players:
 
     lifecycle: list[str] = []
     created_payloads: list[dict] = []
+    opened_urls: list[str] = []
 
     class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
@@ -1022,18 +1026,18 @@ players:
             )
 
     class FakeTunnel:
-        def __init__(self, *, compose_file: Path):
-            assert compose_file == compose_path
-            self.public_base_url = "https://quiet-river-123.trycloudflare.com"
+        def __init__(self, *, local_ui_port: int):
+            assert local_ui_port == 1212
+            self.public_base_url = "https://quiet-river-123.localhost.run"
 
         def start(self) -> None:
-            lifecycle.append("cloudflare_started")
+            lifecycle.append("tunnel_started")
 
         def verify(self) -> None:
-            lifecycle.append("cloudflare_verified")
+            lifecycle.append("tunnel_verified")
 
         def shutdown(self) -> None:
-            lifecycle.append("cloudflare_shutdown")
+            lifecycle.append("tunnel_shutdown")
 
     def fake_live_slice(
         *,
@@ -1049,7 +1053,8 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "LocalhostRunTunnel", FakeTunnel)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
@@ -1062,29 +1067,156 @@ players:
             str(compose_path),
             "--runner",
             "compose",
-            "--no-browser",
         ]
     )
 
     assert exit_code == 0
+    assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
     assert created_payloads[0]["roster_players"][1]["location"] == "remote"
     assert lifecycle == [
         "stack_started",
-        "cloudflare_started",
-        "cloudflare_verified",
-        "cloudflare_shutdown",
+        "tunnel_started",
+        "tunnel_verified",
+        "tunnel_shutdown",
     ]
     output = capsys.readouterr().out
     assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
     assert (
+        "join roster_player_1: "
+        "https://quiet-river-123.localhost.run/join/remote-human"
+    ) in output
+    assert (
         "Remote Human URL: "
-        "https://quiet-river-123.trycloudflare.com/join/remote-human"
+        "https://quiet-river-123.localhost.run/join/remote-human"
     ) in output
     assert "/models/random" not in output
     assert "token" not in output
 
 
-def test_play_fails_before_remote_human_url_when_cloudflare_verification_fails(
+def test_play_prints_and_opens_local_human_before_remote_tunnel_verification(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    compose_path = tmp_path / "compose.yml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 303
+players:
+  - human
+  - human: remote
+""".strip())
+    compose_path.write_text("services: {}\n")
+    events: list[str] = []
+    opened_urls: list[str] = []
+    original_print = builtins.print
+
+    def recording_print(*args: object, **kwargs: object) -> None:
+        text = " ".join(str(arg) for arg in args)
+        if text.startswith("join roster_player_0:"):
+            events.append("print_local")
+        elif text.startswith("join roster_player_1:"):
+            events.append("print_remote")
+        original_print(*args, **kwargs)
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 303
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == compose_path
+            assert control_port == 8081
+
+        def start(self) -> None:
+            events.append("stack_started")
+
+        def stop(self) -> None:
+            events.append("stack_stopped")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            events.append("game_created")
+            return cli.CreatedSingleGame(
+                game_id="single_game_303",
+                mode="single_game",
+                game_seed=303,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human",
+                    "roster_player_1": "http://127.0.0.1:8081/join/remote-human",
+                },
+            )
+
+    class FakeTunnel:
+        def __init__(self, *, local_ui_port: int):
+            assert local_ui_port == 1212
+            self.public_base_url = "https://quiet-river-123.localhost.run"
+
+        def start(self) -> None:
+            events.append("tunnel_started")
+
+        def verify(self) -> None:
+            events.append("tunnel_verified")
+
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+
+    def open_browser(url: str) -> None:
+        opened_urls.append(url)
+        events.append("open_local")
+
+    def interrupt_after_manual_wait() -> None:
+        events.append("manual_wait")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(builtins, "print", recording_print)
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "LocalhostRunTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "_wait_for_manual_single_game", interrupt_after_manual_wait)
+    monkeypatch.setattr(cli.webbrowser, "open", open_browser)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--compose-file",
+            str(compose_path),
+            "--runner",
+            "compose",
+        ]
+    )
+
+    assert exit_code == 130
+    assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
+    assert events.index("print_local") < events.index("tunnel_verified")
+    assert events.index("open_local") < events.index("tunnel_verified")
+    assert events.index("print_remote") > events.index("tunnel_verified")
+    output = capsys.readouterr().out
+    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
+    assert (
+        "join roster_player_1: "
+        "https://quiet-river-123.localhost.run/join/remote-human"
+    ) in output
+
+
+def test_play_fails_before_remote_human_url_when_tunnel_verification_fails(
     tmp_path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1132,30 +1264,29 @@ players:
             )
 
     class FailingTunnel:
-        public_base_url = "https://broken-tunnel.trycloudflare.com"
+        public_base_url = "https://broken-tunnel.localhost.run"
 
-        def __init__(self, *, compose_file: Path):
+        def __init__(self, *, local_ui_port: int):
+            assert local_ui_port == 1212
             return None
 
         def start(self) -> None:
-            lifecycle.append("cloudflare_started")
+            lifecycle.append("tunnel_started")
 
         def verify(self) -> None:
-            lifecycle.append("cloudflare_verify_failed")
+            lifecycle.append("tunnel_verify_failed")
             raise RuntimeError("HTTP reachability check failed")
 
         def shutdown(self) -> None:
-            lifecycle.append("cloudflare_shutdown")
+            lifecycle.append("tunnel_shutdown")
 
     def fail_if_called(**_kwargs):
-        raise AssertionError(
-            "single game should not run when Cloudflare verification fails"
-        )
+        raise AssertionError("single game should not run when tunnel verification fails")
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FailingTunnel)
+    monkeypatch.setattr(cli, "LocalhostRunTunnel", FailingTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_called)
 
     exit_code = cli.main(
@@ -1165,16 +1296,57 @@ players:
     assert exit_code == 1
     assert lifecycle == [
         "stack_started",
-        "cloudflare_started",
-        "cloudflare_verify_failed",
-        "cloudflare_shutdown",
+        "tunnel_started",
+        "tunnel_verify_failed",
+        "tunnel_shutdown",
     ]
     output = capsys.readouterr()
+    assert (
+        "localhost.run Remote Human Public Tunnel URL discovered: "
+        "https://broken-tunnel.localhost.run"
+    ) in output.out
+    assert (
+        "verifying localhost.run Remote Human Public Tunnel reachability..."
+        in output.out
+    )
     assert "Remote Human URL:" not in output.out
     assert "HTTP reachability check failed" in output.err
 
 
-def test_play_does_not_start_cloudflare_for_bot_only_single_game(
+def test_remote_join_access_shuts_down_on_keyboard_interrupt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    events: list[str] = []
+
+    class InterruptingTunnel:
+        public_base_url = "https://quiet-river-123.localhost.run"
+
+        def __init__(self, *, local_ui_port: int):
+            assert local_ui_port == 1212
+
+        def start(self) -> None:
+            events.append("tunnel_started")
+
+        def verify(self) -> None:
+            events.append("tunnel_verify_interrupted")
+            raise KeyboardInterrupt
+
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+
+    monkeypatch.setattr(cli, "LocalhostRunTunnel", InterruptingTunnel)
+
+    with pytest.raises(KeyboardInterrupt):
+        cli._start_remote_join_access()
+
+    assert events == [
+        "tunnel_started",
+        "tunnel_verify_interrupted",
+        "tunnel_shutdown",
+    ]
+
+
+def test_play_does_not_start_tunnel_for_bot_only_single_game(
     tmp_path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1218,8 +1390,8 @@ players:
             )
 
     class UnexpectedTunnel:
-        def __init__(self, *, compose_file: Path):
-            raise AssertionError("Cloudflare should not start without remote humans")
+        def __init__(self, *, local_ui_port: int):
+            raise AssertionError("tunnel should not start without remote humans")
 
     def fake_live_slice(
         *,
@@ -1235,7 +1407,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "CloudflareQuickTunnel", UnexpectedTunnel)
+    monkeypatch.setattr(cli, "LocalhostRunTunnel", UnexpectedTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
@@ -1606,7 +1778,7 @@ players:
     assert f"manifest written: {tmp_path / 'pregame_table_800_manifest.json'}" in output
 
 
-def test_play_keeps_verified_cloudflare_alive_for_remote_pregame_table(
+def test_play_keeps_verified_tunnel_alive_for_remote_pregame_table(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "remote_pregame_table.yaml"
@@ -1665,23 +1837,24 @@ players:
             return {"current_game_index": payload["game_index"]}
 
     class FakeTunnel:
-        def __init__(self, *, compose_file: Path):
+        def __init__(self, *, local_ui_port: int):
+            assert local_ui_port == 1212
             return None
 
-        public_base_url = "https://quiet-river-123.trycloudflare.com"
+        public_base_url = "https://quiet-river-123.localhost.run"
 
         def start(self) -> None:
-            lifecycle.append("cloudflare_started")
+            lifecycle.append("tunnel_started")
 
         def verify(self) -> None:
-            lifecycle.append("cloudflare_verified")
+            lifecycle.append("tunnel_verified")
 
         def shutdown(self) -> None:
-            lifecycle.append("cloudflare_shutdown")
+            lifecycle.append("tunnel_shutdown")
 
     def fake_repeated_slice(**kwargs):
         lifecycle.append("pregame_slice_started")
-        assert "cloudflare_shutdown" not in lifecycle
+        assert "tunnel_shutdown" not in lifecycle
         for game_index in range(kwargs["games_to_complete"]):
             kwargs["layout_publisher"](
                 {
@@ -1702,7 +1875,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "LocalhostRunTunnel", FakeTunnel)
     monkeypatch.setattr(cli, "run_pregame_table_acceptance_slice", fake_repeated_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
@@ -1723,15 +1896,15 @@ players:
     assert exit_code == 0
     assert lifecycle == [
         "stack_started",
-        "cloudflare_started",
-        "cloudflare_verified",
+        "tunnel_started",
+        "tunnel_verified",
         "pregame_slice_started",
-        "cloudflare_shutdown",
+        "tunnel_shutdown",
     ]
     assert [payload["game_seed"] for payload in published_layouts] == [900, 901]
     output = capsys.readouterr().out
     assert (
         "Remote Human URL: "
-        "https://quiet-river-123.trycloudflare.com/join/remote-human"
+        "https://quiet-river-123.localhost.run/join/remote-human"
     ) in output
     assert "token" not in output

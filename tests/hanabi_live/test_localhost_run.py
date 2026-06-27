@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import io
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hanabi_live import localhost_run
+
+
+class FakeProcess:
+    def __init__(self, *, stdout: str = "", stderr: str = "") -> None:
+        self.stdout = io.StringIO(stdout)
+        self.stderr = io.StringIO(stderr)
+        self.returncode: int | None = None
+        self.terminated = False
+        self.killed = False
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.returncode = -15
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+
+def test_localhost_run_tunnel_starts_noninteractive_ssh_and_discovers_url() -> None:
+    process = FakeProcess(
+        stdout=(
+            "Connect to your tunnel at:\n"
+            "https://quiet-river-123.localhost.run/\n"
+        )
+    )
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def process_factory(
+        command: list[str], **kwargs: object
+    ) -> FakeProcess:
+        calls.append((command, kwargs))
+        return process
+
+    tunnel = localhost_run.LocalhostRunTunnel(
+        local_ui_port=4242,
+        process_factory=process_factory,
+        url_timeout_seconds=1,
+    )
+
+    tunnel.start()
+    tunnel.shutdown()
+
+    assert tunnel.public_base_url == "https://quiet-river-123.localhost.run"
+    command, kwargs = calls[0]
+    assert command == [
+        "ssh",
+        "-n",
+        "-T",
+        "-N",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=2",
+        "-R",
+        "80:127.0.0.1:4242",
+        "localhost.run",
+    ]
+    assert "8081" not in " ".join(command)
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert kwargs["stdout"] is subprocess.PIPE
+    assert kwargs["stderr"] is subprocess.PIPE
+    assert kwargs["text"] is True
+    assert process.terminated
+
+
+def test_extract_localhost_run_url_normalizes_and_rejects_unrelated_urls() -> None:
+    assert (
+        localhost_run.extract_localhost_run_url(
+            "visit https://quiet-river-123.localhost.run/ now"
+        )
+        == "https://quiet-river-123.localhost.run"
+    )
+    assert (
+        localhost_run.extract_localhost_run_url(
+            "ignore https://example.com and https://localhost.run"
+        )
+        is None
+    )
+
+
+def test_resolve_local_ui_port_uses_environment_then_env_file(tmp_path: Path) -> None:
+    env_file = tmp_path / "hanabi-live.local.env"
+    env_file.write_text('HANABI_LIVE_PORT="1300"\n', encoding="utf-8")
+
+    assert localhost_run.resolve_local_ui_port(
+        env_file=env_file,
+        environ={},
+    ) == 1300
+    assert localhost_run.resolve_local_ui_port(
+        env_file=env_file,
+        environ={"HANABI_LIVE_PORT": "4242"},
+    ) == 4242
+    assert localhost_run.resolve_local_ui_port(
+        env_file=tmp_path / "missing.env",
+        environ={},
+    ) == 1212
+
+
+def test_localhost_run_reachability_verifies_http_and_websocket(monkeypatch) -> None:
+    checked: list[str] = []
+
+    def http_reachable(url: str) -> bool:
+        checked.append(url)
+        return True
+
+    def websocket_reachable(url: str) -> bool:
+        checked.append(url)
+        return True
+
+    monkeypatch.setattr(localhost_run, "_http_reachable", http_reachable)
+    monkeypatch.setattr(localhost_run, "_websocket_reachable", websocket_reachable)
+
+    localhost_run.verify_localhost_run_reachability(
+        "https://quiet-river-123.localhost.run"
+    )
+
+    assert checked == [
+        "https://quiet-river-123.localhost.run/public/js/bundles/main.min.js",
+        "wss://quiet-river-123.localhost.run/research/tunnel-ws-health",
+    ]
+
+
+def test_tunnel_process_is_terminated_when_url_discovery_fails() -> None:
+    process = FakeProcess(stdout="see https://example.com instead\n")
+
+    def process_factory(command: list[str], **kwargs: object) -> FakeProcess:
+        return process
+
+    tunnel = localhost_run.LocalhostRunTunnel(
+        process_factory=process_factory,
+        url_timeout_seconds=0.05,
+        poll_interval_seconds=0.01,
+    )
+
+    with pytest.raises(
+        localhost_run.LocalhostRunTunnelError,
+        match="Could not discover localhost.run public URL",
+    ):
+        tunnel.start()
+
+    assert process.terminated
