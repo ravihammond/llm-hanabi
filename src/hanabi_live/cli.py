@@ -9,6 +9,7 @@ import signal
 import sys
 import time
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -143,24 +144,24 @@ def _run_play(args: argparse.Namespace) -> int:
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
     if not args.no_start_stack and payload["mode"] == "single_game":
-        created_game, control_client, stack, owns_stack = _start_stack_and_create_single_game(
-            args, payload
-        )
-        tunnel = None
-        print(f"created single_game: {created_game.game_id}", flush=True)
+        has_remote_human = _has_remote_human(payload)
+        if has_remote_human:
+            created_game, control_client, tunnel, stack, owns_stack = (
+                _start_stack_create_game_and_maybe_tunnel(args, payload)
+            )
+        else:
+            created_game, control_client, stack, owns_stack = (
+                _start_stack_and_create_single_game(args, payload)
+            )
+            tunnel = None
+        if not has_remote_human:
+            print(f"created single_game: {created_game.game_id}", flush=True)
         interrupted = False
         try:
-            _print_join_links(created_game, payload, tunnel=None, locations={"local"})
-            if not args.no_browser:
-                _open_local_human_links(created_game, payload)
-            if _has_remote_human(payload):
-                tunnel = _start_remote_join_access()
-                _print_join_links(
-                    created_game,
-                    payload,
-                    tunnel=tunnel,
-                    locations={"remote"},
-                )
+            if not has_remote_human:
+                _print_join_links(created_game, payload, tunnel=None, locations={"local"})
+                if not args.no_browser:
+                    _open_local_human_links(created_game, payload)
             if not _has_bot_player(payload):
                 _wait_for_manual_single_game()
                 return 0
@@ -196,25 +197,25 @@ def _run_play(args: argparse.Namespace) -> int:
     elif not args.no_start_stack:
         if args.pregame_games <= 0:
             raise ConfigError("--pregame-games must be a positive integer.")
-        created_table, control_client, stack, owns_stack = (
-            _start_stack_and_create_pregame_table(args, payload)
-        )
-        tunnel = None
-        print(f"created pregame_table: {created_table.table_id}", flush=True)
-        print(f"current game index: {created_table.current_game_index}", flush=True)
+        has_remote_human = _has_remote_human(payload)
+        if has_remote_human:
+            created_table, control_client, tunnel, stack, owns_stack = (
+                _start_stack_create_table_and_maybe_tunnel(args, payload)
+            )
+        else:
+            created_table, control_client, stack, owns_stack = (
+                _start_stack_and_create_pregame_table(args, payload)
+            )
+            tunnel = None
+        if not has_remote_human:
+            print(f"created pregame_table: {created_table.table_id}", flush=True)
+            print(f"current game index: {created_table.current_game_index}", flush=True)
         interrupted = False
         try:
-            _print_join_links(created_table, payload, tunnel=None, locations={"local"})
-            if not args.no_browser:
-                _open_local_human_links(created_table, payload)
-            if _has_remote_human(payload):
-                tunnel = _start_remote_join_access()
-                _print_join_links(
-                    created_table,
-                    payload,
-                    tunnel=tunnel,
-                    locations={"remote"},
-                )
+            if not has_remote_human:
+                _print_join_links(created_table, payload, tunnel=None, locations={"local"})
+                if not args.no_browser:
+                    _open_local_human_links(created_table, payload)
             willflame_specs = _mint_willflame_specs(
                 control_client,
                 session_id=created_table.table_id,
@@ -441,13 +442,17 @@ def _start_stack_create_game_and_maybe_tunnel(
     DockerComposeStack | NativeHanabiLiveStack,
     bool,
 ]:
-    created_game, control_client, stack, owns_stack = _start_stack_and_create_single_game(
-        args, payload
+    if not _has_remote_human(payload):
+        created_game, control_client, stack, owns_stack = (
+            _start_stack_and_create_single_game(args, payload)
+        )
+        return created_game, control_client, None, stack, owns_stack
+    return _start_remote_human_setup(
+        args,
+        payload,
+        session_kind="single_game",
+        session_starter=_start_stack_and_create_single_game,
     )
-    remote_access = None
-    if _has_remote_human(payload):
-        remote_access = _start_remote_join_access()
-    return created_game, control_client, remote_access, stack, owns_stack
 
 
 def _start_stack_create_table_and_maybe_tunnel(
@@ -459,13 +464,93 @@ def _start_stack_create_table_and_maybe_tunnel(
     DockerComposeStack | NativeHanabiLiveStack,
     bool,
 ]:
-    created_table, control_client, stack, owns_stack = (
-        _start_stack_and_create_pregame_table(args, payload)
+    if not _has_remote_human(payload):
+        created_table, control_client, stack, owns_stack = (
+            _start_stack_and_create_pregame_table(args, payload)
+        )
+        return created_table, control_client, None, stack, owns_stack
+    return _start_remote_human_setup(
+        args,
+        payload,
+        session_kind="pregame_table",
+        session_starter=_start_stack_and_create_pregame_table,
     )
-    remote_access = None
-    if _has_remote_human(payload):
-        remote_access = _start_remote_join_access()
-    return created_table, control_client, remote_access, stack, owns_stack
+
+
+def _start_remote_human_setup(
+    args: argparse.Namespace,
+    payload: dict,
+    *,
+    session_kind: str,
+    session_starter,
+):
+    state_dir = _remote_tunnel_state_dir(args)
+    print(
+        "cleaning stale localhost.run Remote Human Public Tunnel state...",
+        flush=True,
+    )
+    cleaned = _cleanup_stale_remote_tunnels(state_dir)
+    if cleaned:
+        print(f"cleaned {cleaned} stale localhost.run tunnel process.", flush=True)
+
+    tunnel = _build_remote_join_tunnel(args)
+    print(
+        f"starting {session_kind} setup: local stack, session creation, and "
+        "localhost.run tunnel...",
+        flush=True,
+    )
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        session_future = executor.submit(session_starter, args, payload)
+        tunnel_future = executor.submit(_start_remote_join_access, tunnel)
+        try:
+            created_session, control_client, stack, owns_stack = session_future.result()
+            remote_access = tunnel_future.result()
+        except BaseException:
+            if tunnel_future.done():
+                try:
+                    remote_access = tunnel_future.result()
+                except BaseException:
+                    pass
+                else:
+                    remote_access.shutdown()
+            else:
+                tunnel.shutdown()
+            raise
+
+    print(f"created {session_kind}: {_created_session_id(created_session)}", flush=True)
+    if session_kind == "pregame_table":
+        print(
+            f"current game index: {created_session.current_game_index}",
+            flush=True,
+        )
+    _print_remote_setup_summary(created_session, payload, remote_access)
+    if not args.no_browser:
+        _open_local_human_links(created_session, payload)
+    return created_session, control_client, remote_access, stack, owns_stack
+
+
+def _cleanup_stale_remote_tunnels(state_dir: Path) -> int:
+    cleanup = getattr(LocalhostRunTunnel, "cleanup_stale_owned_tunnels", None)
+    if cleanup is None:
+        return 0
+    return cleanup(state_dir=state_dir)
+
+
+def _build_remote_join_tunnel(args: argparse.Namespace) -> LocalhostRunTunnel:
+    return LocalhostRunTunnel(
+        local_ui_port=resolve_local_ui_port(),
+        state_dir=_remote_tunnel_state_dir(args),
+    )
+
+
+def _remote_tunnel_state_dir(args: argparse.Namespace) -> Path:
+    return Path(args.replay_dir).parent / "tunnels"
+
+
+def _created_session_id(created_session: CreatedSingleGame | CreatedPregameTable) -> str:
+    if isinstance(created_session, CreatedSingleGame):
+        return created_session.game_id
+    return created_session.table_id
 
 
 def _stop_stack_after_interrupt(
@@ -482,8 +567,11 @@ def _stop_stack_after_interrupt(
         signal.signal(signal.SIGINT, prior_sigint_handler)
 
 
-def _start_remote_join_access() -> RemoteJoinAccess:
-    tunnel = LocalhostRunTunnel(local_ui_port=resolve_local_ui_port())
+def _start_remote_join_access(
+    tunnel: LocalhostRunTunnel | None = None,
+) -> RemoteJoinAccess:
+    if tunnel is None:
+        tunnel = LocalhostRunTunnel(local_ui_port=resolve_local_ui_port())
     remote_access = RemoteJoinAccess(tunnel=tunnel)
     try:
         print(
@@ -566,6 +654,36 @@ def _wait_for_manual_single_game() -> None:
         time.sleep(3600)
 
 
+def _print_remote_setup_summary(
+    created_game: CreatedSingleGame | CreatedPregameTable,
+    payload: dict,
+    remote_access: RemoteJoinAccess,
+) -> None:
+    print("Setup complete: remote human session ready", flush=True)
+    print(f"Status: ready ({payload['mode']} {_created_session_id(created_game)})")
+    local_links = _join_link_rows(
+        created_game,
+        payload,
+        tunnel=None,
+        locations={"local"},
+    )
+    remote_links = _join_link_rows(
+        created_game,
+        payload,
+        tunnel=remote_access,
+        locations={"remote"},
+    )
+    if local_links:
+        print("Local human links:", flush=True)
+        for roster_player_id, join_link in local_links:
+            print(f"join {roster_player_id}: {join_link}", flush=True)
+    if remote_links:
+        print("Remote human links:", flush=True)
+        for roster_player_id, join_link in remote_links:
+            print(f"join {roster_player_id}: {join_link}", flush=True)
+            print(f"Remote Human URL: {join_link}", flush=True)
+
+
 def _print_join_links(
     created_game: CreatedSingleGame | CreatedPregameTable,
     payload: dict,
@@ -573,11 +691,30 @@ def _print_join_links(
     tunnel: RemoteJoinAccess | None,
     locations: set[str] | None = None,
 ) -> None:
+    for roster_player_id, join_link in _join_link_rows(
+        created_game,
+        payload,
+        tunnel=tunnel,
+        locations=locations,
+    ):
+        print(f"join {roster_player_id}: {join_link}", flush=True)
+        if tunnel is not None:
+            print(f"Remote Human URL: {join_link}", flush=True)
+
+
+def _join_link_rows(
+    created_game: CreatedSingleGame | CreatedPregameTable,
+    payload: dict,
+    *,
+    tunnel: RemoteJoinAccess | None,
+    locations: set[str] | None = None,
+) -> list[tuple[str, str]]:
     human_locations = {
         player["roster_player_id"]: player.get("location")
         for player in payload["roster_players"]
         if player.get("type") == "human"
     }
+    rows = []
     for roster_player_id, join_link in sorted(created_game.join_links.items()):
         location = human_locations.get(roster_player_id)
         if location is None:
@@ -591,10 +728,10 @@ def _print_join_links(
                     "Remote Human Public Tunnel."
                 )
             remote_link = _rewrite_join_link(join_link, tunnel.public_base_url)
-            print(f"join {roster_player_id}: {remote_link}", flush=True)
-            print(f"Remote Human URL: {remote_link}", flush=True)
+            rows.append((roster_player_id, remote_link))
         else:
-            print(f"join {roster_player_id}: {join_link}", flush=True)
+            rows.append((roster_player_id, join_link))
+    return rows
 
 
 def _open_local_human_links(

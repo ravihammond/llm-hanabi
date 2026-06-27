@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 from pathlib import Path
 
@@ -10,9 +11,10 @@ from hanabi_live import localhost_run
 
 
 class FakeProcess:
-    def __init__(self, *, stdout: str = "", stderr: str = "") -> None:
+    def __init__(self, *, stdout: str = "", stderr: str = "", pid: int = 4242) -> None:
         self.stdout = io.StringIO(stdout)
         self.stderr = io.StringIO(stderr)
+        self.pid = pid
         self.returncode: int | None = None
         self.terminated = False
         self.killed = False
@@ -216,3 +218,113 @@ def test_tunnel_process_is_terminated_when_url_discovery_fails() -> None:
         tunnel.start()
 
     assert process.terminated
+
+
+def test_tunnel_persists_owned_process_state_until_shutdown(tmp_path: Path) -> None:
+    state_dir = tmp_path / "tunnels"
+    process = FakeProcess(
+        stdout="Connect to https://quiet-river-123.localhost.run/\n",
+        pid=777,
+    )
+
+    tunnel = localhost_run.LocalhostRunTunnel(
+        local_ui_port=4242,
+        process_factory=lambda command, **kwargs: process,
+        state_dir=state_dir,
+        url_timeout_seconds=1,
+    )
+
+    tunnel.start()
+
+    state_files = list(state_dir.glob("localhost-run-*.json"))
+    assert len(state_files) == 1
+    state = json.loads(state_files[0].read_text(encoding="utf-8"))
+    assert state["owner"] == "hanabi-live"
+    assert state["provider"] == "localhost.run"
+    assert state["pid"] == 777
+    assert state["local_ui_port"] == 4242
+    assert "nokey@localhost.run" in state["command"]
+    assert "8081" not in " ".join(state["command"])
+
+    tunnel.shutdown()
+
+    assert list(state_dir.glob("localhost-run-*.json")) == []
+
+
+def test_stale_cleanup_kills_only_identifiable_hanabi_live_tunnels(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "tunnels"
+    state_dir.mkdir()
+    owned_command = [
+        "ssh",
+        "-n",
+        "-T",
+        "-R",
+        "80:127.0.0.1:1212",
+        "nokey@localhost.run",
+    ]
+    (state_dir / "localhost-run-owned.json").write_text(
+        json.dumps(
+            {
+                "owner": "hanabi-live",
+                "provider": "localhost.run",
+                "pid": 100,
+                "command": owned_command,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (state_dir / "localhost-run-reused-pid.json").write_text(
+        json.dumps(
+            {
+                "owner": "hanabi-live",
+                "provider": "localhost.run",
+                "pid": 200,
+                "command": owned_command,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (state_dir / "localhost-run-unowned.json").write_text(
+        json.dumps(
+            {
+                "owner": "other-tool",
+                "provider": "localhost.run",
+                "pid": 300,
+                "command": owned_command,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (state_dir / "localhost-run-ended.json").write_text(
+        json.dumps(
+            {
+                "owner": "hanabi-live",
+                "provider": "localhost.run",
+                "pid": 400,
+                "command": owned_command,
+            }
+        ),
+        encoding="utf-8",
+    )
+    killed: list[int] = []
+    commands = {
+        100: "ssh -n -T -R 80:127.0.0.1:1212 nokey@localhost.run",
+        200: "ssh git@github.com",
+        300: "ssh -n -T -R 80:127.0.0.1:1212 nokey@localhost.run",
+        400: None,
+    }
+
+    cleaned = localhost_run.cleanup_stale_owned_tunnels(
+        state_dir=state_dir,
+        process_command_reader=lambda pid: commands[pid],
+        process_terminator=lambda pid: killed.append(pid),
+    )
+
+    assert cleaned == 1
+    assert killed == [100]
+    assert (state_dir / "localhost-run-unowned.json").exists()
+    assert not (state_dir / "localhost-run-owned.json").exists()
+    assert not (state_dir / "localhost-run-reused-pid.json").exists()
+    assert not (state_dir / "localhost-run-ended.json").exists()

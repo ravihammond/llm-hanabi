@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -1026,7 +1027,7 @@ players:
             )
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int):
+        def __init__(self, *, local_ui_port: int, state_dir: Path | None = None):
             assert local_ui_port == 1212
             self.public_base_url = "https://quiet-river-123.localhost.run"
 
@@ -1093,7 +1094,7 @@ players:
     assert "token" not in output
 
 
-def test_play_prints_and_opens_local_human_before_remote_tunnel_verification(
+def test_play_prints_summary_and_opens_local_human_after_remote_verification(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1161,7 +1162,7 @@ players:
             )
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int):
+        def __init__(self, *, local_ui_port: int, state_dir: Path | None = None):
             assert local_ui_port == 1212
             self.public_base_url = "https://quiet-river-123.localhost.run"
 
@@ -1205,8 +1206,8 @@ players:
 
     assert exit_code == 130
     assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
-    assert events.index("print_local") < events.index("tunnel_verified")
-    assert events.index("open_local") < events.index("tunnel_verified")
+    assert events.index("print_local") > events.index("tunnel_verified")
+    assert events.index("open_local") > events.index("tunnel_verified")
     assert events.index("print_remote") > events.index("tunnel_verified")
     output = capsys.readouterr().out
     assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
@@ -1266,7 +1267,7 @@ players:
     class FailingTunnel:
         public_base_url = "https://broken-tunnel.localhost.run"
 
-        def __init__(self, *, local_ui_port: int):
+        def __init__(self, *, local_ui_port: int, state_dir: Path | None = None):
             assert local_ui_port == 1212
             return None
 
@@ -1311,6 +1312,141 @@ players:
     )
     assert "Remote Human URL:" not in output.out
     assert "HTTP reachability check failed" in output.err
+
+
+def test_remote_setup_cleans_stale_tunnels_runs_concurrently_and_prints_summary(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    replay_dir = tmp_path / "replays"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 304
+players:
+  - human
+  - human: remote
+  - random
+""".strip())
+    events: list[str] = []
+    opened_urls: list[str] = []
+    tunnel_started = threading.Event()
+    original_print = builtins.print
+
+    def recording_print(*args: object, **kwargs: object) -> None:
+        text = " ".join(str(arg) for arg in args)
+        if text.startswith("Remote Human URL:"):
+            events.append("summary_remote_link")
+        original_print(*args, **kwargs)
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 304
+        assert num_players == 3
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[2, 1, 0],
+            roster_player_to_seat_id={0: "seat_2", 1: "seat_1", 2: "seat_0"},
+        )
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            assert control_port == 8081
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            events.append("stack_start_begin")
+            if not tunnel_started.wait(timeout=1):
+                events.append("stack_waited_without_tunnel")
+            events.append("stack_start_end")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            events.append("create_game")
+            return cli.CreatedSingleGame(
+                game_id="single_game_304",
+                mode="single_game",
+                game_seed=304,
+                layout_source="payload",
+                seat_order=[2, 1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human",
+                    "roster_player_1": "http://127.0.0.1:8081/join/remote-human",
+                },
+            )
+
+    class FakeTunnel:
+        public_base_url = "https://quiet-river-123.localhost.run"
+
+        @staticmethod
+        def cleanup_stale_owned_tunnels(*, state_dir: Path) -> int:
+            assert state_dir == tmp_path / "tunnels"
+            events.append("cleanup")
+            return 1
+
+        def __init__(self, *, local_ui_port: int, state_dir: Path):
+            assert local_ui_port == 1212
+            assert state_dir == tmp_path / "tunnels"
+
+        def start(self) -> None:
+            events.append("tunnel_start")
+            tunnel_started.set()
+
+        def verify(self) -> None:
+            events.append("tunnel_verify")
+
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+
+    def fake_live_slice(**_kwargs) -> Path:
+        events.append("live_slice")
+        return replay_dir / "replay.json"
+
+    monkeypatch.setattr(builtins, "print", recording_print)
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "LocalhostRunTunnel", FakeTunnel)
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--replay-dir",
+            str(replay_dir),
+        ]
+    )
+
+    assert exit_code == 0
+    assert "stack_waited_without_tunnel" not in events
+    assert events.index("cleanup") < events.index("stack_start_begin")
+    assert events.index("cleanup") < events.index("tunnel_start")
+    assert events.index("tunnel_start") < events.index("stack_start_end")
+    assert events.index("summary_remote_link") > events.index("create_game")
+    assert events.index("summary_remote_link") > events.index("tunnel_verify")
+    assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
+    output = capsys.readouterr().out
+    assert "Setup complete: remote human session ready" in output
+    assert "Local human links:" in output
+    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
+    assert "Remote human links:" in output
+    assert (
+        "Remote Human URL: "
+        "https://quiet-river-123.localhost.run/join/remote-human"
+    ) in output
+    assert "/models" not in output
+    assert "token" not in output
 
 
 def test_remote_join_access_shuts_down_on_keyboard_interrupt(
@@ -1837,7 +1973,7 @@ players:
             return {"current_game_index": payload["game_index"]}
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int):
+        def __init__(self, *, local_ui_port: int, state_dir: Path | None = None):
             assert local_ui_port == 1212
             return None
 

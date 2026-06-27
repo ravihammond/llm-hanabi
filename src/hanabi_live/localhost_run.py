@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -18,10 +20,13 @@ class LocalhostRunTunnelError(RuntimeError):
 
 
 ProcessFactory = Callable[..., subprocess.Popen]
+ProcessCommandReader = Callable[[int], str | None]
+ProcessTerminator = Callable[[int], None]
 Sleeper = Callable[[float], None]
 MonotonicClock = Callable[[], float]
 
 _DEFAULT_ENV_FILE = Path("configs/hanabi_live/hanabi-live.local.env")
+_DEFAULT_STATE_DIR = Path("artifacts/hanabi-live/tunnels")
 _DEFAULT_LOCAL_UI_PORT = 1212
 _HTTPS_URL_CANDIDATE = re.compile(r"https://[^\s'\"<>]+")
 _GENERATED_URL_SUFFIXES = (".localhost.run", ".lhr.life")
@@ -41,6 +46,7 @@ class LocalhostRunTunnel:
 
     local_ui_port: int = _DEFAULT_LOCAL_UI_PORT
     local_ui_host: str = "127.0.0.1"
+    state_dir: Path = _DEFAULT_STATE_DIR
     ssh_binary: str = "ssh"
     process_factory: ProcessFactory = subprocess.Popen
     sleep: Sleeper = time.sleep
@@ -51,15 +57,23 @@ class LocalhostRunTunnel:
     public_base_url: str | None = None
     _process: object | None = field(default=None, init=False, repr=False)
     _output_capture: _OutputCapture | None = field(default=None, init=False, repr=False)
+    _state_file: Path | None = field(default=None, init=False, repr=False)
+
+    @staticmethod
+    def cleanup_stale_owned_tunnels(*, state_dir: Path = _DEFAULT_STATE_DIR) -> int:
+        """Terminate stale localhost.run tunnels previously started by hanabi-live."""
+
+        return cleanup_stale_owned_tunnels(state_dir=state_dir)
 
     def start(self) -> None:
         """Start SSH and discover the generated localhost.run URL."""
 
         if self._process is not None:
             raise LocalhostRunTunnelError("localhost.run SSH tunnel already started.")
+        command = self._ssh_command()
         try:
             process = self.process_factory(
-                self._ssh_command(),
+                command,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -72,6 +86,7 @@ class LocalhostRunTunnel:
             ) from exc
 
         self._process = process
+        self._write_process_state(process, command)
         self._output_capture = _OutputCapture(
             stream
             for stream in (
@@ -114,6 +129,7 @@ class LocalhostRunTunnel:
                 self._output_capture.join()
             self._process = None
             self._output_capture = None
+            self._remove_process_state()
 
     def _ssh_command(self) -> list[str]:
         return [
@@ -168,6 +184,34 @@ class LocalhostRunTunnel:
             return ""
         return self._output_capture.text()
 
+    def _write_process_state(self, process: object, command: list[str]) -> None:
+        pid = getattr(process, "pid", None)
+        if not isinstance(pid, int):
+            return
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self._state_file = self.state_dir / f"localhost-run-{pid}.json"
+        state = {
+            "owner": "hanabi-live",
+            "provider": "localhost.run",
+            "pid": pid,
+            "command": command,
+            "local_ui_host": self.local_ui_host,
+            "local_ui_port": self.local_ui_port,
+            "started_at": time.time(),
+        }
+        self._state_file.write_text(
+            json.dumps(state, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+    def _remove_process_state(self) -> None:
+        if self._state_file is None:
+            return
+        try:
+            self._state_file.unlink(missing_ok=True)
+        finally:
+            self._state_file = None
+
 
 def resolve_local_ui_port(
     *,
@@ -190,6 +234,44 @@ def resolve_local_ui_port(
         ) from exc
 
 
+def cleanup_stale_owned_tunnels(
+    *,
+    state_dir: Path = _DEFAULT_STATE_DIR,
+    process_command_reader: ProcessCommandReader | None = None,
+    process_terminator: ProcessTerminator | None = None,
+) -> int:
+    """Clean stale localhost.run SSH processes recorded as hanabi-live-owned.
+
+    Cleanup is intentionally state-driven: without a hanabi-live state file and a
+    current process command that still matches the recorded tunnel command, the
+    process is left alone.
+    """
+
+    if process_command_reader is None:
+        process_command_reader = _read_process_command
+    if process_terminator is None:
+        process_terminator = _terminate_process
+    if not state_dir.exists():
+        return 0
+
+    cleaned = 0
+    for state_file in sorted(state_dir.glob("localhost-run-*.json")):
+        state = _read_process_state(state_file)
+        if not _is_hanabi_live_tunnel_state(state):
+            continue
+        pid = state["pid"]
+        recorded_command = state["command"]
+        current_command = process_command_reader(pid)
+        if current_command is None:
+            _unlink_state_file(state_file)
+            continue
+        if _process_matches_recorded_tunnel(current_command, recorded_command):
+            process_terminator(pid)
+            cleaned += 1
+        _unlink_state_file(state_file)
+    return cleaned
+
+
 def extract_localhost_run_url(log_text: str) -> str | None:
     """Return the first generated localhost.run public URL in SSH output."""
 
@@ -206,6 +288,72 @@ def extract_localhost_run_url(log_text: str) -> str | None:
             continue
         return urlunparse(("https", hostname, "", "", "", ""))
     return None
+
+
+def _read_process_state(state_file: Path) -> dict | None:
+    try:
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        _unlink_state_file(state_file)
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def _is_hanabi_live_tunnel_state(state: dict | None) -> bool:
+    if state is None:
+        return False
+    if state.get("owner") != "hanabi-live":
+        return False
+    if state.get("provider") != "localhost.run":
+        return False
+    if not isinstance(state.get("pid"), int):
+        return False
+    command = state.get("command")
+    if not isinstance(command, list) or not all(
+        isinstance(part, str) for part in command
+    ):
+        return False
+    return _recorded_command_is_localhost_run_tunnel(command)
+
+
+def _recorded_command_is_localhost_run_tunnel(command: list[str]) -> bool:
+    return (
+        "nokey@localhost.run" in command
+        and "-R" in command
+        and any(part.startswith("80:") for part in command)
+    )
+
+
+def _process_matches_recorded_tunnel(
+    current_command: str, recorded_command: list[str]
+) -> bool:
+    if "nokey@localhost.run" not in current_command:
+        return False
+    return all(part in current_command for part in recorded_command[1:])
+
+
+def _read_process_command(pid: int) -> str | None:
+    completed = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "command="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        return None
+    command = completed.stdout.strip()
+    return command or None
+
+
+def _terminate_process(pid: int) -> None:
+    os.kill(pid, signal.SIGTERM)
+
+
+def _unlink_state_file(state_file: Path) -> None:
+    try:
+        state_file.unlink(missing_ok=True)
+    except OSError:
+        return
 
 
 def _is_generated_localhost_run_hostname(hostname: str) -> bool:
