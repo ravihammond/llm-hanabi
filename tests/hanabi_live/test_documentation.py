@@ -133,6 +133,16 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
     assert "sidecar" in adr
 
 
+def test_hanabi_live_has_no_active_retired_tunnel_provider_artifacts() -> None:
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+    assert '"ngrok"' not in pyproject
+    assert not (REPO_ROOT / "src" / "hanabi_live" / "ngrok_tunnel.py").exists()
+    assert not (
+        REPO_ROOT / "tests" / "hanabi_live" / "test_ngrok_tunnel.py"
+    ).exists()
+
+
 def _model_path(player: object) -> str:
     if isinstance(player, dict) and "model" in player:
         model = player["model"]

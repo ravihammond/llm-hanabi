@@ -64,12 +64,17 @@ class CloudflareQuickTunnel:
             ]
         )
         if completed.returncode != 0:
+            self._cleanup_after_failed_start()
             raise CloudflareTunnelError(
                 "Cloudflare Quick Tunnel startup failed: "
                 f"{_completed_text(completed.stderr)}"
             )
         self._started = True
-        self.public_base_url = self._wait_for_public_url()
+        try:
+            self.public_base_url = self._wait_for_public_url()
+        except BaseException:
+            self._cleanup_after_failed_start()
+            raise
 
     def verify(self) -> None:
         """Verify HTTP and WebSocket reachability through the public URL."""
@@ -100,6 +105,18 @@ class CloudflareQuickTunnel:
         self._started = False
         self.public_base_url = None
 
+    def _cleanup_after_failed_start(self) -> None:
+        for command in (
+            [*self._compose_prefix(), "stop", self.service_name],
+            [*self._compose_prefix(), "rm", "-f", self.service_name],
+        ):
+            try:
+                self._run(command)
+            except Exception:
+                pass
+        self._started = False
+        self.public_base_url = None
+
     def _wait_for_public_url(self) -> str:
         deadline = self.monotonic() + self.log_timeout_seconds
         last_error = ""
@@ -124,7 +141,7 @@ class CloudflareQuickTunnel:
             if self.monotonic() >= deadline:
                 break
             self.sleep(self.poll_interval_seconds)
-        detail = f": {last_error}" if last_error else ""
+        detail = f": {_redact_public_urls(last_error)}" if last_error else ""
         raise CloudflareTunnelError(
             f"Could not discover Cloudflare Quick Tunnel URL{detail}."
         )
@@ -172,11 +189,11 @@ def verify_cloudflare_reachability(public_base_url: str) -> None:
     websocket_url = _websocket_health_url(public_base_url)
     if not _http_reachable(http_url):
         raise CloudflareTunnelError(
-            f"HTTP reachability check failed for {public_base_url}."
+            "HTTP reachability check failed for Cloudflare Quick Tunnel."
         )
     if not _websocket_reachable(websocket_url):
         raise CloudflareTunnelError(
-            f"WebSocket reachability check failed for {public_base_url}."
+            "WebSocket reachability check failed for Cloudflare Quick Tunnel."
         )
 
 
@@ -237,3 +254,7 @@ def _completed_text(value: object) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace").strip()
     return str(value or "").strip()
+
+
+def _redact_public_urls(text: str) -> str:
+    return _TRYCLOUDFLARE_URL.sub("[redacted trycloudflare URL]", text)

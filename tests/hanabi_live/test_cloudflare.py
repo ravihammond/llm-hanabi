@@ -92,6 +92,70 @@ def test_quick_tunnel_extracts_trycloudflare_url_from_sidecar_logs(
     ]
 
 
+def test_quick_tunnel_cleans_up_sidecar_when_startup_fails(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def runner(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(command)
+        if "up" in command:
+            return subprocess.CompletedProcess(command, 1, "", "container failed")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    tunnel = cloudflare.CloudflareQuickTunnel(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=runner,
+        log_timeout_seconds=0,
+    )
+
+    with pytest.raises(
+        cloudflare.CloudflareTunnelError,
+        match="Cloudflare Quick Tunnel startup failed",
+    ):
+        tunnel.start()
+
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "--profile",
+            "remote",
+            "up",
+            "-d",
+            "cloudflared",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "stop",
+            "cloudflared",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "rm",
+            "-f",
+            "cloudflared",
+        ],
+    ]
+
+
 def test_extract_quick_tunnel_url_normalizes_trailing_slash() -> None:
     assert (
         cloudflare.extract_quick_tunnel_url(
@@ -138,3 +202,18 @@ def test_cloudflare_reachability_fails_on_websocket_failure(monkeypatch) -> None
         cloudflare.verify_cloudflare_reachability(
             "https://quiet-river-123.trycloudflare.com"
         )
+
+
+def test_cloudflare_reachability_error_does_not_print_public_url(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(cloudflare, "_http_reachable", lambda url: False)
+
+    with pytest.raises(cloudflare.CloudflareTunnelError) as excinfo:
+        cloudflare.verify_cloudflare_reachability(
+            "https://broken-tunnel.trycloudflare.com"
+        )
+
+    message = str(excinfo.value)
+    assert "HTTP reachability check failed" in message
+    assert "broken-tunnel.trycloudflare.com" not in message

@@ -33,7 +33,6 @@ dependencies = [
     "attrs>=23.2,<25",
     "boto3",
     "fastapi",
-    "ngrok",
     "uvicorn[standard]",
 ]
 
