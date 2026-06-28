@@ -241,6 +241,19 @@ def test_research_magic_join_token_is_tab_scoped_through_websocket() -> None:
     assert 'urlParams.has("researchMagicJoin")' in url_parser
 
 
+def test_hanabi_live_fork_exposes_cloudflare_tunnel_websocket_health() -> None:
+    research_http = Path(
+        "third_party/hanabi-live/server/src/http_research.go"
+    ).read_text(encoding="utf-8")
+
+    assert (
+        'router.GET("/research/tunnel-ws-health", researchTunnelWebSocketHealth)'
+        in research_http
+    )
+    assert '[]byte("ok")' in research_http
+    assert 'strings.HasSuffix(host, ".trycloudflare.com")' in research_http
+
+
 def test_hanabi_live_go_wrapper_runs_go_inside_docker() -> None:
     wrapper = Path("scripts/hanabi_live_go.sh").read_text(encoding="utf-8")
 
@@ -304,15 +317,23 @@ def test_repo_compose_file_defines_shared_willflame_runtime_template() -> None:
     )
 
 
-def test_repo_compose_file_does_not_define_remote_tunnel_sidecar() -> None:
+def test_repo_compose_file_defines_cloudflare_remote_sidecar() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
     compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
 
-    service_text = yaml.safe_dump(compose["services"]).lower()
-    assert "cloudflared" not in compose["services"]
-    assert "cloudflare" not in service_text
-    assert "localhost.run" not in service_text
-    assert "ngrok" not in service_text
+    service = compose["services"]["cloudflared"]
+
+    assert service["profiles"] == ["remote"]
+    assert service["image"].startswith("cloudflare/cloudflared:")
+    assert service["command"] == [
+        "tunnel",
+        "--no-autoupdate",
+        "--url",
+        "http://host.docker.internal:${HANABI_LIVE_PORT:-1212}",
+    ]
+    assert "ports" not in service
+    assert "8081" not in yaml.safe_dump(service)
+    assert "host.docker.internal:host-gateway" in service["extra_hosts"]
 
 
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:

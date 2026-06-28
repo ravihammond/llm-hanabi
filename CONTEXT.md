@@ -81,8 +81,8 @@ A research-mode authenticated session that binds an external bot client to one R
 _Avoid_: Bot account, PM invite, credentialed bot login
 
 **Remote Human Public Tunnel**:
-The session-scoped ngrok Agent SDK tunnel that exposes only the Hanabi.live UI port to the public internet for a remote-human session, using an authenticated generated HTTPS/WSS URL each run. It never exposes the localhost research control API.
-_Avoid_: custom domain, public tunnel, port forward, reverse proxy
+The session-scoped Cloudflare Quick Tunnel that exposes only the Hanabi.live UI port to the public internet for a remote-human session, using a generated HTTPS/WSS URL each run. It never exposes the localhost research control API.
+_Avoid_: retired provider names, custom domain, public tunnel, port forward, reverse proxy
 
 **Seed-Resolved Game**:
 A game whose Seeded Initial Layout has already been resolved from its Game Seed.

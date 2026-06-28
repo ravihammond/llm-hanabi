@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Sequence
 
 from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
+from hanabi_live.cloudflare import CloudflareQuickTunnel
 from hanabi_live.config import (
     ConfigError,
     apply_dot_path_override,
@@ -34,12 +35,6 @@ from hanabi_live.control_api import (
     ResearchControlClient,
 )
 from hanabi_live.doctor import check_hanabi_live_stack, run_doctor
-from hanabi_live.ngrok_tunnel import (
-    DEFAULT_NGROK_ENV_FILE,
-    NgrokTunnel,
-    resolve_local_ui_port,
-    resolve_ngrok_authtoken,
-)
 from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.replay import ReplayOpenError, load_saved_replay
 from hanabi_live.single_game import (
@@ -59,14 +54,13 @@ _ACTIVE_SETUP_REPORTER = None
 _ACTIVE_SETUP_REPORTER_LOCK = threading.RLock()
 _SETUP_RUNNING_FRAMES = (": ", "..", " :", "\u02d9\u02d9")
 _SETUP_ANIMATION_INTERVAL_SECONDS = 0.16
-NGROK_ENV_FILE = DEFAULT_NGROK_ENV_FILE
 
 
 @dataclass
 class RemoteJoinAccess:
     """Remote join access resources for one play session."""
 
-    tunnel: NgrokTunnel
+    tunnel: CloudflareQuickTunnel
 
     @property
     def public_base_url(self) -> str | None:
@@ -151,6 +145,7 @@ def _run_play(args: argparse.Namespace) -> int:
     )
     payload = attach_layout(resolved, layout)
     _print_play_overview(payload, seed_was_generated=seed_was_generated)
+    has_remote_human = _has_remote_human(payload)
     if args.write_artifact:
         artifact_path = Path(args.write_artifact)
         artifact_path.parent.mkdir(parents=True, exist_ok=True)
@@ -161,10 +156,12 @@ def _run_play(args: argparse.Namespace) -> int:
     if not args.no_start_stack and payload["mode"] == "single_game":
         _print_section("Setup")
         with _setup_reporter_for_payload(payload):
-            has_remote_human = _has_remote_human(payload)
             if has_remote_human:
                 created_game, control_client, tunnel, stack, owns_stack = (
-                    _start_stack_create_game_and_maybe_tunnel(args, payload)
+                    _start_stack_create_game_and_maybe_tunnel(
+                        args,
+                        payload,
+                    )
                 )
             else:
                 created_game, control_client, stack, owns_stack = (
@@ -220,10 +217,12 @@ def _run_play(args: argparse.Namespace) -> int:
         if args.pregame_games <= 0:
             raise ConfigError("--pregame-games must be a positive integer.")
         with _setup_reporter_for_payload(payload):
-            has_remote_human = _has_remote_human(payload)
             if has_remote_human:
                 created_table, control_client, tunnel, stack, owns_stack = (
-                    _start_stack_create_table_and_maybe_tunnel(args, payload)
+                    _start_stack_create_table_and_maybe_tunnel(
+                        args,
+                        payload,
+                    )
                 )
             else:
                 created_table, control_client, stack, owns_stack = (
@@ -409,13 +408,11 @@ def _setup_reporter_for_payload(payload: dict) -> _SetupReporter:
 
 def _setup_tasks_for_payload(payload: dict) -> list[_SetupTask]:
     tasks = []
-    if _has_remote_human(payload):
-        tasks.append(_SetupTask("token", "Resolve ngrok auth"))
     tasks.append(_SetupTask("stack", "Start local stack"))
     if _has_remote_human(payload):
         tasks.extend(
             [
-                _SetupTask("tunnel", "Start ngrok tunnel"),
+                _SetupTask("tunnel", "Start Cloudflare tunnel"),
                 _SetupTask("verify_tunnel", "Verify public tunnel"),
             ]
         )
@@ -848,14 +845,14 @@ def _start_remote_human_setup(
     session_kind: str,
     session_starter,
 ):
-    authtoken = _resolve_remote_ngrok_authtoken()
-    tunnel = _build_remote_join_tunnel(authtoken=authtoken)
+    tunnel = _build_remote_join_tunnel(args)
     with ThreadPoolExecutor(max_workers=2) as executor:
         session_future = executor.submit(session_starter, args, payload)
-        tunnel_future = executor.submit(_start_remote_join_access, tunnel)
+        tunnel_future = executor.submit(_start_remote_join_tunnel, tunnel)
         try:
             created_session, control_client, stack, owns_stack = session_future.result()
             remote_access = tunnel_future.result()
+            _verify_remote_join_access(remote_access)
         except BaseException:
             _shutdown_remote_tunnel_future(tunnel_future, tunnel)
             _stop_remote_setup_stack_after_failure(session_future)
@@ -866,7 +863,7 @@ def _start_remote_human_setup(
 
 def _shutdown_remote_tunnel_future(
     tunnel_future,
-    tunnel: NgrokTunnel,
+    tunnel: CloudflareQuickTunnel,
 ) -> None:
     if tunnel_future.cancel():
         return
@@ -889,25 +886,11 @@ def _stop_remote_setup_stack_after_failure(session_future) -> None:
         _stop_stack_after_setup_failure(stack)
 
 
-def _resolve_remote_ngrok_authtoken() -> str:
-    try:
-        _setup_update("token", "running", "checking NGROK_AUTHTOKEN")
-        authtoken = resolve_ngrok_authtoken(
-            env_file=NGROK_ENV_FILE,
-            stdin=sys.stdin,
-        )
-        _setup_update("token", "done", "configured")
-        return authtoken
-    except BaseException:
-        _setup_update("token", "failed", "not configured")
-        raise
-
-
-def _build_remote_join_tunnel(*, authtoken: str) -> NgrokTunnel:
-    return NgrokTunnel(
-        local_ui_port=resolve_local_ui_port(),
-        authtoken=authtoken,
-    )
+def _build_remote_join_tunnel(
+    args: argparse.Namespace | None = None,
+) -> CloudflareQuickTunnel:
+    compose_file = Path(getattr(args, "compose_file", "docker-compose.hanabi-live.yml"))
+    return CloudflareQuickTunnel(compose_file=compose_file)
 
 
 def _created_session_id(created_session: CreatedSingleGame | CreatedPregameTable) -> str:
@@ -962,16 +945,21 @@ def _stop_stack_with_shutdown_reporter(
 
 
 def _start_remote_join_access(
-    tunnel: NgrokTunnel | None = None,
+    tunnel: CloudflareQuickTunnel | None = None,
+) -> RemoteJoinAccess:
+    remote_access = _start_remote_join_tunnel(tunnel)
+    _verify_remote_join_access(remote_access)
+    return remote_access
+
+
+def _start_remote_join_tunnel(
+    tunnel: CloudflareQuickTunnel | None = None,
 ) -> RemoteJoinAccess:
     if tunnel is None:
-        tunnel = _build_remote_join_tunnel(
-            authtoken=_resolve_remote_ngrok_authtoken(),
-        )
+        tunnel = _build_remote_join_tunnel()
     remote_access = RemoteJoinAccess(tunnel=tunnel)
-    verifying = False
     try:
-        _setup_update("tunnel", "running", "waiting for ngrok")
+        _setup_update("tunnel", "running", "waiting for Cloudflare")
         tunnel.start()
         if remote_access.public_base_url is not None:
             _setup_update(
@@ -979,18 +967,22 @@ def _start_remote_join_access(
                 "done",
                 "URL discovered",
             )
-            _setup_update("verify_tunnel", "running", "checking HTTP/WebSocket")
-            verifying = True
-        tunnel.verify()
-        _setup_update("verify_tunnel", "done", "reachable")
     except BaseException:
-        if verifying:
-            _setup_update("verify_tunnel", "failed", "not reachable")
-        else:
-            _setup_update("tunnel", "failed", "not available")
+        _setup_update("tunnel", "failed", "not available")
         remote_access.shutdown()
         raise
     return remote_access
+
+
+def _verify_remote_join_access(remote_access: RemoteJoinAccess) -> None:
+    try:
+        _setup_update("verify_tunnel", "running", "checking HTTP/WebSocket")
+        remote_access.tunnel.verify()
+        _setup_update("verify_tunnel", "done", "reachable")
+    except BaseException:
+        _setup_update("verify_tunnel", "failed", "not reachable")
+        remote_access.shutdown()
+        raise
 
 
 def _has_remote_human(payload: dict) -> bool:
@@ -1181,7 +1173,7 @@ def _join_link_rows(
         if location == "remote":
             if tunnel is None or tunnel.public_base_url is None:
                 raise RuntimeError(
-                    "remote human join links require a verified ngrok "
+                    "remote human join links require a verified Cloudflare "
                     "Remote Human Public Tunnel."
                 )
             remote_link = _rewrite_join_link(join_link, tunnel.public_base_url)

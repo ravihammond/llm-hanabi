@@ -1517,7 +1517,7 @@ players:
     assert "replay written:" not in output.out
 
 
-def test_play_rewrites_only_remote_human_links_through_verified_ngrok(
+def test_play_rewrites_only_remote_human_links_through_verified_cloudflare(
     tmp_path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1579,10 +1579,9 @@ players:
             )
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int, authtoken: str):
-            assert local_ui_port == 1212
-            assert authtoken == "secret-ngrok-token"
-            self.public_base_url = "https://quiet-river-123.ngrok-free.app"
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == compose_path
+            self.public_base_url = "https://quiet-river-123.trycloudflare.com"
 
         def start(self) -> None:
             lifecycle.append("tunnel_started")
@@ -1607,10 +1606,9 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
@@ -1635,11 +1633,10 @@ players:
     assert f"{'Ravi':<16} http://127.0.0.1:8081/join/local-human" in output
     assert (
         f"{'Alicia':<16} "
-        "https://quiet-river-123.ngrok-free.app/join/remote-human"
+        "https://quiet-river-123.trycloudflare.com/join/remote-human"
     ) in output
     assert "Remote Human URL:" not in output
     assert "/models/random" not in output
-    assert "secret-ngrok-token" not in output
 
 
 def test_play_prints_summary_and_opens_local_human_after_remote_verification(
@@ -1710,10 +1707,9 @@ players:
             )
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int, authtoken: str):
-            assert local_ui_port == 1212
-            assert authtoken == "secret-ngrok-token"
-            self.public_base_url = "https://quiet-river-123.ngrok-free.app"
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == compose_path
+            self.public_base_url = "https://quiet-river-123.trycloudflare.com"
 
         def start(self) -> None:
             events.append("tunnel_started")
@@ -1736,11 +1732,12 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
-    monkeypatch.setattr(cli, "_wait_for_manual_single_game", interrupt_after_manual_wait)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
+    monkeypatch.setattr(
+        cli, "_wait_for_manual_single_game", interrupt_after_manual_wait
+    )
     monkeypatch.setattr(cli.webbrowser, "open", open_browser)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     exit_code = cli.main(
         [
@@ -1763,7 +1760,7 @@ players:
     assert f"{'Local Human':<16} http://127.0.0.1:8081/join/local-human" in output
     assert (
         f"{'Remote Human':<16} "
-        "https://quiet-river-123.ngrok-free.app/join/remote-human"
+        "https://quiet-river-123.trycloudflare.com/join/remote-human"
     ) in output
 
 
@@ -1820,11 +1817,10 @@ players:
             )
 
     class FailingTunnel:
-        public_base_url = "https://broken-tunnel.ngrok-free.app"
+        public_base_url = "https://broken-tunnel.trycloudflare.com"
 
-        def __init__(self, *, local_ui_port: int, authtoken: str):
-            assert local_ui_port == 1212
-            assert authtoken == "secret-ngrok-token"
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             return None
 
         def start(self) -> None:
@@ -1838,14 +1834,15 @@ players:
             lifecycle.append("tunnel_shutdown")
 
     def fail_if_called(**_kwargs):
-        raise AssertionError("single game should not run when tunnel verification fails")
+        raise AssertionError(
+            "single game should not run when tunnel verification fails"
+        )
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NgrokTunnel", FailingTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FailingTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_called)
-    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     exit_code = cli.main(
         ["play", "--config", str(config_path), "--runner", "compose", "--no-browser"]
@@ -1858,22 +1855,22 @@ players:
     assert lifecycle.index("tunnel_shutdown") < lifecycle.index("stack_stopped")
     assert len(stack_instances) == 1
     output = capsys.readouterr()
-    assert "Start ngrok tunnel" in output.out
-    assert "https://broken-tunnel.ngrok-free.app" not in output.out
+    assert "Start Cloudflare tunnel" in output.out
+    assert "https://broken-tunnel.trycloudflare.com" not in output.out
     assert "Verify public tunnel" in output.out
     assert "Remote Human URL:" not in output.out
     assert "HTTP reachability check failed" in output.err
 
 
-def test_play_remote_human_missing_ngrok_token_fails_before_startup(
+def test_play_remote_human_uses_cloudflare_tunnel_without_ngrok_token_by_default(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
-    env_file = tmp_path / ".env"
+    replay_dir = tmp_path / "replays"
     config_path.write_text("""
 mode: single_game
 game:
-  seed: 307
+  seed: 309
 players:
   - human: remote
   - random
@@ -1881,7 +1878,8 @@ players:
     events: list[str] = []
 
     def fake_layout(seed: int, *, num_players: int):
-        assert seed == 307
+        events.append("layout")
+        assert seed == 309
         assert num_players == 2
         return SeededInitialLayout(
             deck_order=_valid_deck(),
@@ -1889,39 +1887,65 @@ players:
             roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
         )
 
-    class UnexpectedStack:
+    class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, control_port):
-            events.append("stack_constructed")
+            assert control_port == 8081
 
         def is_control_api_running(self) -> bool:
             return False
 
         def start(self) -> None:
-            events.append("stack_started")
+            events.append("stack_start")
 
-    class UnexpectedTunnel:
-        public_base_url = "https://quiet-river-123.ngrok-free.app"
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
 
-        def __init__(self, **_kwargs):
-            events.append("tunnel_constructed")
+        def create_single_game(self, payload: dict) -> object:
+            events.append("create_game")
+            return cli.CreatedSingleGame(
+                game_id="single_game_309",
+                mode="single_game",
+                game_seed=309,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/remote-human",
+                },
+            )
+
+    class FakeCloudflareTunnel:
+        public_base_url = "https://quiet-river-123.trycloudflare.com"
+
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
 
         def start(self) -> None:
-            events.append("tunnel_started")
+            events.append("tunnel_start")
 
         def verify(self) -> None:
-            events.append("tunnel_verified")
+            events.append("tunnel_verify")
 
         def shutdown(self) -> None:
             events.append("tunnel_shutdown")
 
-    monkeypatch.delenv("NGROK_AUTHTOKEN", raising=False)
-    monkeypatch.setattr(cli, "NGROK_ENV_FILE", env_file, raising=False)
+    def fake_live_slice(**_kwargs) -> Path:
+        events.append("live_slice")
+        return replay_dir / "replay.json"
+
+    monkeypatch.delenv("HANABI_LIVE_TUNNEL_PROVIDER", raising=False)
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", UnexpectedStack)
-    monkeypatch.setattr(cli, "NgrokTunnel", UnexpectedTunnel, raising=False)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(
+        cli, "CloudflareQuickTunnel", FakeCloudflareTunnel, raising=False
+    )
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -1929,21 +1953,21 @@ players:
             "--config",
             str(config_path),
             "--replay-dir",
-            str(tmp_path / "replays"),
+            str(replay_dir),
             "--no-browser",
         ]
     )
 
     output = capsys.readouterr()
-    assert exit_code == 1
-    assert events == []
-    assert not env_file.exists()
-    assert "NGROK_AUTHTOKEN" in output.err
-    assert ".env" in output.err
-    assert "Remote Human URL:" not in output.out
+    assert exit_code == 0
+    assert events.index("tunnel_start") < events.index("tunnel_verify")
+    assert "https://quiet-river-123.trycloudflare.com/join/remote-human" in output.out
+    assert "NGROK_AUTHTOKEN" not in output.out
+    assert "NGROK_AUTHTOKEN" not in output.err
+    assert "ngrok" not in output.out.lower()
 
 
-def test_remote_setup_runs_ngrok_concurrently_and_prints_summary(
+def test_remote_setup_runs_cloudflare_concurrently_and_prints_summary(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -2012,11 +2036,10 @@ players:
             )
 
     class FakeTunnel:
-        public_base_url = "https://quiet-river-123.ngrok-free.app"
+        public_base_url = "https://quiet-river-123.trycloudflare.com"
 
-        def __init__(self, *, local_ui_port: int, authtoken: str):
-            assert local_ui_port == 1212
-            assert authtoken == "secret-ngrok-token"
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
 
         def start(self) -> None:
             events.append("tunnel_start")
@@ -2036,10 +2059,9 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
@@ -2055,6 +2077,7 @@ players:
     assert exit_code == 0
     assert "stack_waited_without_tunnel" not in events
     assert events.index("tunnel_start") < events.index("stack_start_end")
+    assert events.index("tunnel_verify") > events.index("create_game")
     assert events.index("summary_remote_link") > events.index("create_game")
     assert events.index("summary_remote_link") > events.index("tunnel_verify")
     assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
@@ -2069,15 +2092,16 @@ players:
     assert "Remote human links" not in output
     assert (
         f"{'Remote Human':<16} "
-        "https://quiet-river-123.ngrok-free.app/join/remote-human"
+        "https://quiet-river-123.trycloudflare.com/join/remote-human"
     ) in output
-    assert output.count("https://quiet-river-123.ngrok-free.app/join/remote-human") == 1
+    assert (
+        output.count("https://quiet-river-123.trycloudflare.com/join/remote-human") == 1
+    )
     assert "Remote Human URL:" not in output
     assert "Next steps" not in output
     assert "Keep this terminal open while the session is active." in output
     assert "Press Ctrl-C when finished to shut down the game." in output
     assert "/models" not in output
-    assert "secret-ngrok-token" not in output
 
 
 def test_remote_setup_shuts_down_tunnel_that_finishes_after_session_failure(
@@ -2122,11 +2146,10 @@ players:
             raise RuntimeError("stack startup failed")
 
     class LateStartingTunnel:
-        public_base_url = "https://quiet-river-123.ngrok-free.app"
+        public_base_url = "https://quiet-river-123.trycloudflare.com"
 
-        def __init__(self, *, local_ui_port: int, authtoken: str):
-            assert local_ui_port == 1212
-            assert authtoken == "secret-ngrok-token"
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             self.running = False
             self.shutdown_calls = 0
             tunnel_instances.append(self)
@@ -2150,9 +2173,8 @@ players:
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "NativeHanabiLiveStack", FailingStack)
-    monkeypatch.setattr(cli, "NgrokTunnel", LateStartingTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", LateStartingTunnel)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     exit_code = cli.main(
         [
@@ -2171,7 +2193,6 @@ players:
         "stack_failed",
         "tunnel_shutdown",
         "tunnel_start_end",
-        "tunnel_verify",
         "tunnel_shutdown",
     ]
     assert len(tunnel_instances) == 1
@@ -2188,11 +2209,12 @@ def test_remote_join_access_shuts_down_on_keyboard_interrupt(
     events: list[str] = []
 
     class InterruptingTunnel:
-        public_base_url = "https://quiet-river-123.ngrok-free.app"
+        public_base_url = "https://quiet-river-123.trycloudflare.com"
 
-        def __init__(self, *, local_ui_port: int, authtoken: str):
-            assert local_ui_port == 1212
-            assert authtoken == "secret-ngrok-token"
+        def __init__(
+            self, *, compose_file: Path = Path("docker-compose.hanabi-live.yml")
+        ):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
 
         def start(self) -> None:
             events.append("tunnel_started")
@@ -2204,8 +2226,7 @@ def test_remote_join_access_shuts_down_on_keyboard_interrupt(
         def shutdown(self) -> None:
             events.append("tunnel_shutdown")
 
-    monkeypatch.setattr(cli, "NgrokTunnel", InterruptingTunnel)
-    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", InterruptingTunnel)
 
     with pytest.raises(KeyboardInterrupt):
         cli._start_remote_join_access()
@@ -2278,7 +2299,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NgrokTunnel", UnexpectedTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", UnexpectedTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
@@ -2710,12 +2731,11 @@ players:
             return {"current_game_index": payload["game_index"]}
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int, authtoken: str):
-            assert local_ui_port == 1212
-            assert authtoken == "secret-ngrok-token"
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             return None
 
-        public_base_url = "https://quiet-river-123.ngrok-free.app"
+        public_base_url = "https://quiet-river-123.trycloudflare.com"
 
         def start(self) -> None:
             lifecycle.append("tunnel_started")
@@ -2749,10 +2769,9 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli, "run_pregame_table_acceptance_slice", fake_repeated_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     exit_code = cli.main(
         [
@@ -2779,8 +2798,7 @@ players:
     assert "Remote human links" not in output
     assert (
         f"{'Remote Human':<16} "
-        "https://quiet-river-123.ngrok-free.app/join/remote-human"
+        "https://quiet-river-123.trycloudflare.com/join/remote-human"
     ) in output
     assert "Remote Human URL:" not in output
     assert "Press Ctrl-C when finished to shut down the game." in output
-    assert "secret-ngrok-token" not in output

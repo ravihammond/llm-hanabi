@@ -99,9 +99,9 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
     legacy_tunnel_phrases = [
-        "cloud" + "flare",
-        "cloud" + "flared",
-        "try" + "cloudflare",
+        "ngrok agent sdk",
+        "ngrok authtoken",
+        "ngrok_authtoken",
         "localhost" + ".run",
         "lhr" + ".life",
     ]
@@ -118,10 +118,19 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
 
     context = (REPO_ROOT / "CONTEXT.md").read_text(encoding="utf-8").lower()
     adr = (
-        REPO_ROOT / "docs" / "adr" / "0046-ngrok-agent-sdk-is-remote-exposure.md"
-    ).read_text(encoding="utf-8")
-    assert "ngrok agent sdk" in context
-    assert "NGROK_AUTHTOKEN" in adr
+        (
+            REPO_ROOT
+            / "docs"
+            / "adr"
+            / "0067-remote-human-tunnel-uses-cloudflare-quick-tunnel.md"
+        )
+        .read_text(encoding="utf-8")
+        .lower()
+    )
+    assert "cloudflare quick tunnel" in context
+    assert "cloudflare quick tunnel" in adr
+    assert "cloudflared" in adr
+    assert "sidecar" in adr
 
 
 def _model_path(player: object) -> str:
