@@ -66,12 +66,16 @@ class NgrokTunnel:
         self._listener = listener
         try:
             raw_url = _resolve_maybe_await(listener.url())
+            public_base_url = normalize_public_base_url(str(raw_url))
+        except NgrokTunnelError:
+            self.shutdown()
+            raise
         except Exception as exc:
             self.shutdown()
             raise NgrokTunnelError(
                 "ngrok started but did not provide a public listener URL."
             ) from exc
-        self.public_base_url = normalize_public_base_url(str(raw_url))
+        self.public_base_url = public_base_url
 
     def verify(self) -> None:
         """Verify HTTP and WebSocket reachability through the public URL."""

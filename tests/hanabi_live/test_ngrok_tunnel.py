@@ -155,6 +155,35 @@ def test_ngrok_tunnel_uses_sdk_token_and_normalizes_listener_url() -> None:
     assert listener.closed
 
 
+def test_ngrok_start_shuts_down_listener_when_listener_url_is_invalid() -> None:
+    class FakeListener:
+        def __init__(self):
+            self.closed = False
+
+        def url(self) -> str:
+            return "not-a-public-url"
+
+        def close(self) -> None:
+            self.closed = True
+
+    listener = FakeListener()
+
+    class FakeNgrok:
+        def forward(self, target: str, *, authtoken: str):
+            return listener
+
+    tunnel = ngrok_tunnel.NgrokTunnel(
+        authtoken="secret-ngrok-token",
+        ngrok_module=FakeNgrok(),
+    )
+
+    with pytest.raises(ngrok_tunnel.NgrokTunnelError, match="HTTP"):
+        tunnel.start()
+
+    assert listener.closed
+    assert tunnel.public_base_url is None
+
+
 def test_ngrok_start_failure_message_does_not_disclose_token() -> None:
     class FailingNgrok:
         def forward(self, target: str, *, authtoken: str):
