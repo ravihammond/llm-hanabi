@@ -1,5 +1,5 @@
 # Remote Tunnel Starts Only for Remote Human Seats
 
-> **Status: superseded by [ADR-0046](0046-cloudflare-quick-tunnel-is-remote-exposure.md).** Remote-human exposure now uses a Cloudflare Quick Tunnel. The "start only when a remote human is rostered, stable for the session, verify HTTP+WS reachability, tear down on game end" lifecycle still applies.
+> **Status: superseded by [ADR-0046](0046-ngrok-agent-sdk-is-remote-exposure.md).** Remote-human exposure now uses an ngrok Agent SDK Remote Human Public Tunnel. The "start only when a remote human is rostered, stable for the session, verify HTTP+WS reachability, tear down on game end" lifecycle still applies.
 
 The `hanabi-live` orchestrator starts the remote tunnel once per `play` session only when at least one configured human player has `location: remote`. Bot-only games, local-only human games, local Pregame Tables, replay inspection, and spectator-style workflows do not start the tunnel unless they include a remote human player; because Roster-Player Join Links are session-scoped, the public URL must remain stable for the session, shut down after `single_game` ends, and stay alive across `pregame_table` games until that table session ends. Before printing remote join links as ready, the CLI must verify both HTTP and WebSocket reachability through the public URL and fail early if either check fails.

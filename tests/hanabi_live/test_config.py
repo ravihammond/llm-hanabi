@@ -149,6 +149,83 @@ def test_config_preserves_optional_display_names_for_debug_identity_display() ->
     }
 
 
+def test_player_name_alias_resolves_nested_yaml_shape() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 123, "identity_display": "show_display_names"},
+            "players": [
+                {"human": {"name": "Ravi"}},
+                "random",
+            ],
+        }
+    )
+
+    assert resolved["roster_players"][0] == {
+        "roster_index": 0,
+        "roster_player_id": "roster_player_0",
+        "type": "human",
+        "location": "local",
+        "runtime": {"kind": "human", "location": "local"},
+        "display_name": "Ravi",
+    }
+
+
+def test_nested_player_name_aliases_resolve_for_all_player_kinds() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 123, "identity_display": "show_display_names"},
+            "players": [
+                {"human": {"location": "local", "name": "Local Human Name"}},
+                {"human": {"location": "remote", "name": "Remote Human Name"}},
+                {"model": {"path": "/models/bot", "name": "Model Name"}},
+                {"random": {"name": "Random Name"}},
+                {
+                    "willflame": {
+                        "convention": "h-group",
+                        "level": 1,
+                        "name": "Willflame Name",
+                    }
+                },
+            ],
+        }
+    )
+
+    assert [player["runtime"] for player in resolved["roster_players"]] == [
+        {"kind": "human", "location": "local"},
+        {"kind": "human", "location": "remote"},
+        {"kind": "model", "path": "/models/bot"},
+        {"kind": "random"},
+        {"kind": "willflame", "convention": "h-group", "level": 1},
+    ]
+    assert [player["display_name"] for player in resolved["roster_players"]] == [
+        "Local Human Name",
+        "Remote Human Name",
+        "Model Name",
+        "Random Name",
+        "Willflame Name",
+    ]
+
+
+def test_anonymous_mode_hides_explicit_player_names() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "anonymous": True,
+            "game": {"seed": 123},
+            "players": [
+                {"human": {"name": "Ravi"}},
+                {"random": {"name": "Random Name"}},
+            ],
+        }
+    )
+
+    assert resolved["game"]["identity_display"] == "anonymous"
+    assert "display_name" not in resolved["roster_players"][0]
+    assert "display_name" not in resolved["roster_players"][1]
+
+
 def test_top_level_anonymous_false_uses_runtime_display_names() -> None:
     resolved = resolve_play_config(
         {
@@ -390,6 +467,42 @@ def test_config_rejects_unsupported_player_settings_with_yaml_help() -> None:
             resolve_play_config(config)
         message = str(exc_info.value)
         assert "unsupported settings" in message
+        assert "Allowed player config forms:" in message
+
+
+def test_config_rejects_invalid_or_conflicting_player_name_fields() -> None:
+    invalid_players = [
+        ({"human": {"name": ""}}, "players.0.human.name"),
+        ({"human": {"name": 123}}, "players.0.human.name"),
+        (
+            {"human": "local", "name": "Ravi"},
+            "must contain exactly one player kind key",
+        ),
+        (
+            {"human": {"name": "Ravi"}, "display_name": "Ada"},
+            "only one player name field",
+        ),
+        (
+            {"human": {"location": "remote", "name": "Alicia"}, "name": "Ravi"},
+            "must contain exactly one player kind key",
+        ),
+        (
+            {"random": {"name": "Random", "display_name": "Legacy"}},
+            "only one player name field",
+        ),
+    ]
+
+    for player, expected in invalid_players:
+        with pytest.raises(ConfigError) as exc_info:
+            resolve_play_config(
+                {
+                    "mode": "single_game",
+                    "game": {"seed": 1},
+                    "players": [player, "random"],
+                }
+            )
+        message = str(exc_info.value)
+        assert expected in message
         assert "Allowed player config forms:" in message
 
 

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import builtins
+import io
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -14,12 +16,162 @@ from hanabi_live.layout import SeededInitialLayout
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
 def _valid_deck() -> list[tuple[int, int]]:
     deck = []
     for color in range(NUM_COLORS):
         for rank, count in enumerate(CARD_COUNTS_BY_RANK):
             deck.extend((color, rank) for _ in range(count))
     return deck
+
+
+def test_setup_status_formatter_uses_two_character_indicators() -> None:
+    output = io.StringIO()
+
+    assert cli._format_setup_indicator("wait", file=output) == "--"
+    assert [
+        cli._format_setup_indicator("running", file=output, running_frame=frame)
+        for frame in range(4)
+    ] == [": ", "..", " :", "\u02d9\u02d9"]
+    assert cli._format_setup_indicator("done", file=output) == "OK"
+    assert cli._format_setup_indicator("failed", file=output) == "!!"
+    assert (
+        cli._format_setup_status(
+            "running",
+            "Start local stack",
+            "building local server",
+            file=output,
+            running_frame=0,
+        )
+        == "  :  Start local stack        building local server"
+    )
+
+    combined = "\n".join(
+        cli._format_setup_status(status, "Start local stack", file=output)
+        for status in ["wait", "running", "done", "failed"]
+    )
+    for old_status in ["[WAIT]", "[RUN ]", "[DONE]", "[FAIL]"]:
+        assert old_status not in combined
+
+
+def test_setup_indicator_color_ignores_no_color_in_interactive_terminal(
+    monkeypatch,
+) -> None:
+    output = _TtyStringIO()
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    assert cli._format_setup_indicator("done", file=output) == "\033[32mOK\033[0m"
+    assert cli._style("OK", "32", file=output) == "OK"
+
+
+def test_setup_reporter_noninteractive_output_is_append_only() -> None:
+    output = io.StringIO()
+    reporter = cli._SetupReporter(
+        [cli._SetupTask("stack", "Start local stack")],
+        file=output,
+        animation_interval_seconds=0.001,
+    )
+
+    with reporter:
+        reporter.update("stack", "running", "building local server")
+        reporter.update("stack", "done", "http://127.0.0.1:8081")
+
+    text = output.getvalue()
+    assert "\033[" not in text
+    assert "  :  Start local stack        building local server\n" in text
+    assert "  OK Start local stack        http://127.0.0.1:8081\n" in text
+
+
+def test_setup_reporter_animates_running_rows_in_interactive_terminal(
+    monkeypatch,
+) -> None:
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+    reporter = cli._SetupReporter(
+        [cli._SetupTask("stack", "Start local stack")],
+        file=output,
+        animation_interval_seconds=0.001,
+    )
+
+    with reporter:
+        reporter.update("stack", "running", "building local server")
+        deadline = time.monotonic() + 1.0
+        while "\033[34m..\033[0m" not in output.getvalue():
+            if time.monotonic() > deadline:
+                raise AssertionError("setup reporter did not animate running row")
+            time.sleep(0.01)
+        reporter.update("stack", "done", "http://127.0.0.1:8081")
+
+    text = output.getvalue()
+    assert "\033[1F" in text
+    assert "\033[32mOK\033[0m Start local stack" in text
+    assert reporter._animation_thread is not None
+    assert not reporter._animation_thread.is_alive()
+
+
+def test_cli_links_are_clickable_and_colored_in_interactive_terminal(
+    monkeypatch,
+) -> None:
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    link = cli._format_cli_link("https://example.test/join/player", file=output)
+
+    assert link == (
+        "\033]8;;https://example.test/join/player\033\\"
+        "\033[34;4mhttps://example.test/join/player\033[0m"
+        "\033]8;;\033\\"
+    )
+
+
+def test_shutdown_reporter_uses_setup_style(monkeypatch) -> None:
+    output = io.StringIO()
+    stopped = []
+
+    class FakeStack:
+        def stop(self) -> None:
+            stopped.append(True)
+
+    monkeypatch.setattr(cli.sys, "stderr", output)
+
+    cli._stop_stack_with_shutdown_reporter(
+        FakeStack(),
+        running_detail="Ctrl-C received",
+    )
+
+    text = output.getvalue()
+    assert stopped == [True]
+    assert "Shutdown" in text
+    assert "  :  Stop local stack         Ctrl-C received" in text
+    assert "  OK Stop local stack         stopped" in text
+
+
+def test_join_link_section_pluralizes_only_for_multiple_rows() -> None:
+    output = io.StringIO()
+
+    cli._print_join_link_section(
+        "Local human link",
+        [
+            ("roster_player_0", "http://localhost:1212/join/a"),
+            ("roster_player_1", "http://localhost:1212/join/b"),
+        ],
+        file=output,
+    )
+    cli._print_join_link_section(
+        "Remote human link",
+        [("roster_player_2", "https://example.test/join/c")],
+        file=output,
+    )
+
+    text = output.getvalue()
+    assert "Local human links" in text
+    assert "Remote human link\n" in text
+    assert "Remote human links" not in text
 
 
 def test_local_model_bot_configs_run_through_native_runner(
@@ -213,8 +365,96 @@ players:
     assert exit_code == 0
     assert lifecycle == ["stopped", "started"]
     output = capsys.readouterr()
-    assert "stopping existing local Hanabi.live stack" in output.err
-    assert "created single_game: single_game_1300" in output.out
+    assert "stopping existing stack" in output.out
+    assert "Create single game" in output.out
+    assert "single_game_1300" in output.out
+
+
+def test_play_replaces_existing_stack_even_with_admin_token(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 1301
+players:
+  - human
+  - random
+""".strip())
+    lifecycle: list[str] = []
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 1301
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    class ExistingStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            assert control_port == 8081
+            self.running = True
+
+        def is_control_api_running(self) -> bool:
+            return self.running
+
+        def stop(self) -> None:
+            lifecycle.append("stopped")
+            self.running = False
+
+        def start(self) -> None:
+            lifecycle.append("started")
+            self.running = True
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token == "fresh-token"
+
+        def create_single_game(self, payload: dict) -> object:
+            return cli.CreatedSingleGame(
+                game_id="single_game_1301",
+                mode="single_game",
+                game_seed=payload["game"]["game_seed"],
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
+                },
+            )
+
+    def fake_live_slice(**_kwargs) -> Path:
+        return tmp_path / "replay.json"
+
+    monkeypatch.setenv("HANABI_LIVE_ADMIN_TOKEN", "stale-token")
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", ExistingStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "fresh-token")
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--no-browser",
+            "--bot-action-delay",
+            "0",
+        ]
+    )
+
+    assert exit_code == 0
+    assert lifecycle == ["stopped", "started"]
+    output = capsys.readouterr()
+    assert "stopping existing stack" in output.out
+    assert "Create single game" in output.out
+    assert "single_game_1301" in output.out
 
 
 def test_play_resolves_overrides_and_writes_artifact(
@@ -297,6 +537,66 @@ players:
         "0": "seat_1",
         "1": "seat_0",
     }
+
+
+def test_play_write_artifact_preserves_player_name_aliases(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    artifact_path = tmp_path / "resolved.json"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 120
+players:
+  - human:
+      name: Ravi
+  - human:
+      location: remote
+      name: Alicia
+  - human:
+      location: remote
+      name: Zach
+  - willflame:
+      name: Willflame
+""".strip())
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 120
+        assert num_players == 4
+        return SeededInitialLayout(
+            deck_order=[],
+            seat_order=[],
+            roster_player_to_seat_id={},
+        )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--write-artifact",
+            str(artifact_path),
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(artifact_path.read_text())
+    assert [player["display_name"] for player in payload["roster_players"]] == [
+        "Ravi",
+        "Alicia",
+        "Zach",
+        "Willflame",
+    ]
+    assert [player["runtime"] for player in payload["roster_players"]] == [
+        {"kind": "human", "location": "local"},
+        {"kind": "human", "location": "remote"},
+        {"kind": "human", "location": "remote"},
+        {"kind": "willflame", "convention": "h-group", "level": 1},
+    ]
 
 
 def test_play_player_flags_extend_contiguously_and_reject_gaps(
@@ -540,8 +840,9 @@ players:
     assert created_payloads[0]["game"]["game_seed"] == 300
     assert created_payloads[0]["seeded_initial_layout"]["seat_order"] == [1, 0]
     output = capsys.readouterr().out
-    assert "created single_game: single_game_300" in output
-    assert "join roster_player_0: http://127.0.0.1:8081/join/roster_player_0" in output
+    assert "Create single game" in output
+    assert "single_game_300" in output
+    assert "join Local Human: http://127.0.0.1:8081/join/roster_player_0" in output
     assert f"replay written: {tmp_path / 'replay.json'}" in output
 
 
@@ -661,6 +962,253 @@ players:
         "runtime_built",
         "live_slice",
     ]
+
+
+def test_top_level_player_flags_default_to_single_game_with_generated_seed(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 4242
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    sequence: list[str] = []
+
+    class FakeNativeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            assert control_port == 8081
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            sequence.append("stack_start")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            sequence.append("create_game")
+            assert payload["mode"] == "single_game"
+            assert payload["game"]["seed"] == 4242
+            assert payload["game"]["game_index"] == 0
+            assert payload["game"]["game_seed"] == 4242
+            assert payload["roster_players"][0]["runtime"] == {
+                "kind": "human",
+                "location": "local",
+            }
+            assert payload["roster_players"][1]["runtime"] == {
+                "kind": "willflame",
+                "convention": "h-group",
+                "level": 1,
+            }
+            return cli.CreatedSingleGame(
+                game_id="single_game_4242",
+                mode="single_game",
+                game_seed=4242,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/local-human"
+                },
+            )
+
+        def create_bot_join_session(
+            self, game_id: str, *, roster_player_id: str
+        ) -> object:
+            assert game_id == "single_game_4242"
+            sequence.append(f"mint_{roster_player_id}")
+            return cli.CreatedBotJoinSession(
+                game_id=game_id,
+                roster_player_id=roster_player_id,
+                join_credential="bot-token",
+                server_url="http://127.0.0.1:1212",
+                our_player_index=0,
+            )
+
+    class FakeWillflameRuntime:
+        def __init__(self):
+            sequence.append("runtime_built")
+
+    def fake_live_slice(
+        *,
+        created_game,
+        payload,
+        replay_dir,
+        control_client,
+        timeout_seconds,
+        bot_action_delay_seconds,
+        willflame_runtime,
+        willflame_specs,
+    ) -> Path:
+        sequence.append("live_slice")
+        assert created_game.game_id == "single_game_4242"
+        assert replay_dir == tmp_path
+        assert isinstance(willflame_runtime, FakeWillflameRuntime)
+        assert len(willflame_specs) == 1
+        assert willflame_specs[0].roster_player_id == "roster_player_1"
+        return tmp_path / "replay.json"
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeNativeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "NativeWillflameRuntime", FakeWillflameRuntime)
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr("hanabi_live.config.secrets.randbelow", lambda _n: 4242)
+
+    exit_code = cli.main(
+        [
+            "--player1",
+            "human",
+            "--player2",
+            "willflame",
+            "--replay-dir",
+            str(tmp_path),
+            "--no-browser",
+        ]
+    )
+
+    assert exit_code == 0
+    assert sequence == [
+        "stack_start",
+        "create_game",
+        "mint_roster_player_1",
+        "runtime_built",
+        "live_slice",
+    ]
+    assert "generated seed: 4242" in capsys.readouterr().out
+
+
+def test_explicit_play_player_flags_work_without_config(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    artifact_path = tmp_path / "resolved.json"
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 5150
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr("hanabi_live.config.secrets.randbelow", lambda _n: 5150)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--player1",
+            "human",
+            "--player2",
+            "willflame",
+            "--write-artifact",
+            str(artifact_path),
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["mode"] == "single_game"
+    assert payload["game"]["seed"] == 5150
+    assert payload["game"]["game_index"] == 0
+    assert payload["game"]["game_seed"] == 5150
+    assert payload["roster_players"][0]["runtime"] == {
+        "kind": "human",
+        "location": "local",
+    }
+    assert payload["roster_players"][1]["runtime"] == {
+        "kind": "willflame",
+        "convention": "h-group",
+        "level": 1,
+    }
+    assert "generated seed: 5150" in capsys.readouterr().out
+
+
+def test_no_config_player_flags_fill_omitted_lower_slots_with_local_humans(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    artifact_path = tmp_path / "resolved.json"
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 6160
+        assert num_players == 3
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[2, 1, 0],
+            roster_player_to_seat_id={
+                0: "seat_2",
+                1: "seat_1",
+                2: "seat_0",
+            },
+        )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr("hanabi_live.config.secrets.randbelow", lambda _n: 6160)
+
+    exit_code = cli.main(
+        [
+            "--player2",
+            "human.remote",
+            "--player3",
+            "willflame",
+            "--write-artifact",
+            str(artifact_path),
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["mode"] == "single_game"
+    assert payload["game"]["seed"] == 6160
+    assert [player["runtime"] for player in payload["roster_players"]] == [
+        {"kind": "human", "location": "local"},
+        {"kind": "human", "location": "remote"},
+        {"kind": "willflame", "convention": "h-group", "level": 1},
+    ]
+    output = capsys.readouterr().out
+    assert "Hanabi Live" in output
+    assert "Configuration" in output
+    assert "generated seed: 6160" in output
+    assert "players: human.local, human.remote, willflame.h-group.level1" in output
+
+
+def test_pregame_lobby_flag_is_not_supported(monkeypatch, capsys) -> None:
+    def fake_layout(seed: int, *, num_players: int):
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(
+            [
+                "--pregame-lobby",
+                "--player1",
+                "human",
+                "--player2",
+                "random",
+                "--no-start-stack",
+            ]
+        )
+
+    assert excinfo.value.code == 2
+    assert "unrecognized arguments: --pregame-lobby" in capsys.readouterr().err
 
 
 def test_play_compose_starts_willflame_after_join_sessions_are_minted(
@@ -962,13 +1510,14 @@ players:
     assert stack_instances[0].started
     assert stack_instances[0].stopped
     output = capsys.readouterr()
-    assert "created single_game: single_game_500" in output.out
-    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human-0" in output.out
-    assert "join roster_player_1: http://127.0.0.1:8081/join/local-human-1" in output.out
+    assert "Create single game" in output.out
+    assert "single_game_500" in output.out
+    assert "join Local Human 1: http://127.0.0.1:8081/join/local-human-0" in output.out
+    assert "join Local Human 2: http://127.0.0.1:8081/join/local-human-1" in output.out
     assert "replay written:" not in output.out
 
 
-def test_play_rewrites_only_remote_human_links_through_verified_localhost_run(
+def test_play_rewrites_only_remote_human_links_through_verified_ngrok(
     tmp_path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -978,8 +1527,11 @@ mode: single_game
 game:
   seed: 301
 players:
-  - human
-  - human: remote
+  - human:
+      name: Ravi
+  - human:
+      location: remote
+      name: Alicia
   - model: /models/random
 """.strip())
     compose_path.write_text("services: {}\n")
@@ -1027,9 +1579,10 @@ players:
             )
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int, state_dir: Path | None = None):
+        def __init__(self, *, local_ui_port: int, authtoken: str):
             assert local_ui_port == 1212
-            self.public_base_url = "https://quiet-river-123.localhost.run"
+            assert authtoken == "secret-ngrok-token"
+            self.public_base_url = "https://quiet-river-123.ngrok-free.app"
 
         def start(self) -> None:
             lifecycle.append("tunnel_started")
@@ -1054,9 +1607,10 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "LocalhostRunTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
@@ -1078,17 +1632,14 @@ players:
     assert lifecycle.index("tunnel_started") < lifecycle.index("tunnel_verified")
     assert lifecycle.index("tunnel_verified") < lifecycle.index("tunnel_shutdown")
     output = capsys.readouterr().out
-    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
+    assert f"{'Ravi':<16} http://127.0.0.1:8081/join/local-human" in output
     assert (
-        "join roster_player_1: "
-        "https://quiet-river-123.localhost.run/join/remote-human"
+        f"{'Alicia':<16} "
+        "https://quiet-river-123.ngrok-free.app/join/remote-human"
     ) in output
-    assert (
-        "Remote Human URL: "
-        "https://quiet-river-123.localhost.run/join/remote-human"
-    ) in output
+    assert "Remote Human URL:" not in output
     assert "/models/random" not in output
-    assert "token" not in output
+    assert "secret-ngrok-token" not in output
 
 
 def test_play_prints_summary_and_opens_local_human_after_remote_verification(
@@ -1111,9 +1662,9 @@ players:
 
     def recording_print(*args: object, **kwargs: object) -> None:
         text = " ".join(str(arg) for arg in args)
-        if text.startswith("join roster_player_0:"):
+        if text.strip().startswith("Local Human"):
             events.append("print_local")
-        elif text.startswith("join roster_player_1:"):
+        elif text.strip().startswith("Remote Human"):
             events.append("print_remote")
         original_print(*args, **kwargs)
 
@@ -1159,9 +1710,10 @@ players:
             )
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int, state_dir: Path | None = None):
+        def __init__(self, *, local_ui_port: int, authtoken: str):
             assert local_ui_port == 1212
-            self.public_base_url = "https://quiet-river-123.localhost.run"
+            assert authtoken == "secret-ngrok-token"
+            self.public_base_url = "https://quiet-river-123.ngrok-free.app"
 
         def start(self) -> None:
             events.append("tunnel_started")
@@ -1184,10 +1736,11 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "LocalhostRunTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
     monkeypatch.setattr(cli, "_wait_for_manual_single_game", interrupt_after_manual_wait)
     monkeypatch.setattr(cli.webbrowser, "open", open_browser)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     exit_code = cli.main(
         [
@@ -1207,10 +1760,10 @@ players:
     assert events.index("open_local") > events.index("tunnel_verified")
     assert events.index("print_remote") > events.index("tunnel_verified")
     output = capsys.readouterr().out
-    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
+    assert f"{'Local Human':<16} http://127.0.0.1:8081/join/local-human" in output
     assert (
-        "join roster_player_1: "
-        "https://quiet-river-123.localhost.run/join/remote-human"
+        f"{'Remote Human':<16} "
+        "https://quiet-river-123.ngrok-free.app/join/remote-human"
     ) in output
 
 
@@ -1235,15 +1788,20 @@ players:
         )
 
     lifecycle: list[str] = []
+    stack_instances: list[FakeStack] = []
 
     class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
 
         def __init__(self, *, compose_file, control_port):
+            stack_instances.append(self)
             return None
 
         def start(self) -> None:
             lifecycle.append("stack_started")
+
+        def stop(self) -> None:
+            lifecycle.append("stack_stopped")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -1262,10 +1820,11 @@ players:
             )
 
     class FailingTunnel:
-        public_base_url = "https://broken-tunnel.localhost.run"
+        public_base_url = "https://broken-tunnel.ngrok-free.app"
 
-        def __init__(self, *, local_ui_port: int, state_dir: Path | None = None):
+        def __init__(self, *, local_ui_port: int, authtoken: str):
             assert local_ui_port == 1212
+            assert authtoken == "secret-ngrok-token"
             return None
 
         def start(self) -> None:
@@ -1284,8 +1843,9 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "LocalhostRunTunnel", FailingTunnel)
+    monkeypatch.setattr(cli, "NgrokTunnel", FailingTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_called)
+    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     exit_code = cli.main(
         ["play", "--config", str(config_path), "--runner", "compose", "--no-browser"]
@@ -1295,20 +1855,95 @@ players:
     assert "stack_started" in lifecycle
     assert lifecycle.index("tunnel_started") < lifecycle.index("tunnel_verify_failed")
     assert lifecycle.index("tunnel_verify_failed") < lifecycle.index("tunnel_shutdown")
+    assert lifecycle.index("tunnel_shutdown") < lifecycle.index("stack_stopped")
+    assert len(stack_instances) == 1
     output = capsys.readouterr()
-    assert (
-        "localhost.run Remote Human Public Tunnel URL discovered: "
-        "https://broken-tunnel.localhost.run"
-    ) in output.out
-    assert (
-        "verifying localhost.run Remote Human Public Tunnel reachability..."
-        in output.out
-    )
+    assert "Start ngrok tunnel" in output.out
+    assert "https://broken-tunnel.ngrok-free.app" not in output.out
+    assert "Verify public tunnel" in output.out
     assert "Remote Human URL:" not in output.out
     assert "HTTP reachability check failed" in output.err
 
 
-def test_remote_setup_cleans_stale_tunnels_runs_concurrently_and_prints_summary(
+def test_play_remote_human_missing_ngrok_token_fails_before_startup(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    env_file = tmp_path / ".env"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 307
+players:
+  - human: remote
+  - random
+""".strip())
+    events: list[str] = []
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 307
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    class UnexpectedStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            events.append("stack_constructed")
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            events.append("stack_started")
+
+    class UnexpectedTunnel:
+        public_base_url = "https://quiet-river-123.ngrok-free.app"
+
+        def __init__(self, **_kwargs):
+            events.append("tunnel_constructed")
+
+        def start(self) -> None:
+            events.append("tunnel_started")
+
+        def verify(self) -> None:
+            events.append("tunnel_verified")
+
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+
+    monkeypatch.delenv("NGROK_AUTHTOKEN", raising=False)
+    monkeypatch.setattr(cli, "NGROK_ENV_FILE", env_file, raising=False)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", UnexpectedStack)
+    monkeypatch.setattr(cli, "NgrokTunnel", UnexpectedTunnel, raising=False)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--replay-dir",
+            str(tmp_path / "replays"),
+            "--no-browser",
+        ]
+    )
+
+    output = capsys.readouterr()
+    assert exit_code == 1
+    assert events == []
+    assert not env_file.exists()
+    assert "NGROK_AUTHTOKEN" in output.err
+    assert ".env" in output.err
+    assert "Remote Human URL:" not in output.out
+
+
+def test_remote_setup_runs_ngrok_concurrently_and_prints_summary(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1329,7 +1964,7 @@ players:
 
     def recording_print(*args: object, **kwargs: object) -> None:
         text = " ".join(str(arg) for arg in args)
-        if text.startswith("Remote Human URL:"):
+        if text.strip().startswith("Remote Human"):
             events.append("summary_remote_link")
         original_print(*args, **kwargs)
 
@@ -1377,17 +2012,11 @@ players:
             )
 
     class FakeTunnel:
-        public_base_url = "https://quiet-river-123.localhost.run"
+        public_base_url = "https://quiet-river-123.ngrok-free.app"
 
-        @staticmethod
-        def cleanup_stale_owned_tunnels(*, state_dir: Path) -> int:
-            assert state_dir == tmp_path / "tunnels"
-            events.append("cleanup")
-            return 1
-
-        def __init__(self, *, local_ui_port: int, state_dir: Path):
+        def __init__(self, *, local_ui_port: int, authtoken: str):
             assert local_ui_port == 1212
-            assert state_dir == tmp_path / "tunnels"
+            assert authtoken == "secret-ngrok-token"
 
         def start(self) -> None:
             events.append("tunnel_start")
@@ -1407,9 +2036,10 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "LocalhostRunTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
@@ -1424,23 +2054,30 @@ players:
 
     assert exit_code == 0
     assert "stack_waited_without_tunnel" not in events
-    assert events.index("cleanup") < events.index("stack_start_begin")
-    assert events.index("cleanup") < events.index("tunnel_start")
     assert events.index("tunnel_start") < events.index("stack_start_end")
     assert events.index("summary_remote_link") > events.index("create_game")
     assert events.index("summary_remote_link") > events.index("tunnel_verify")
     assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
     output = capsys.readouterr().out
-    assert "Setup complete: remote human session ready" in output
-    assert "Local human links:" in output
-    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
-    assert "Remote human links:" in output
+    assert "Status: ready" in output
+    assert "Setup complete" not in output
+    assert "single_game single_game_304" not in output
+    assert "Local human link" in output
+    assert "Local human links" not in output
+    assert f"{'Local Human':<16} http://127.0.0.1:8081/join/local-human" in output
+    assert "Remote human link" in output
+    assert "Remote human links" not in output
     assert (
-        "Remote Human URL: "
-        "https://quiet-river-123.localhost.run/join/remote-human"
+        f"{'Remote Human':<16} "
+        "https://quiet-river-123.ngrok-free.app/join/remote-human"
     ) in output
+    assert output.count("https://quiet-river-123.ngrok-free.app/join/remote-human") == 1
+    assert "Remote Human URL:" not in output
+    assert "Next steps" not in output
+    assert "Keep this terminal open while the session is active." in output
+    assert "Press Ctrl-C when finished to shut down the game." in output
     assert "/models" not in output
-    assert "token" not in output
+    assert "secret-ngrok-token" not in output
 
 
 def test_remote_setup_shuts_down_tunnel_that_finishes_after_session_failure(
@@ -1485,14 +2122,11 @@ players:
             raise RuntimeError("stack startup failed")
 
     class LateStartingTunnel:
-        public_base_url = "https://quiet-river-123.localhost.run"
+        public_base_url = "https://quiet-river-123.ngrok-free.app"
 
-        @staticmethod
-        def cleanup_stale_owned_tunnels(*, state_dir: Path) -> int:
-            return 0
-
-        def __init__(self, *, local_ui_port: int, state_dir: Path):
+        def __init__(self, *, local_ui_port: int, authtoken: str):
             assert local_ui_port == 1212
+            assert authtoken == "secret-ngrok-token"
             self.running = False
             self.shutdown_calls = 0
             tunnel_instances.append(self)
@@ -1516,8 +2150,9 @@ players:
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "NativeHanabiLiveStack", FailingStack)
-    monkeypatch.setattr(cli, "LocalhostRunTunnel", LateStartingTunnel)
+    monkeypatch.setattr(cli, "NgrokTunnel", LateStartingTunnel)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     exit_code = cli.main(
         [
@@ -1553,10 +2188,11 @@ def test_remote_join_access_shuts_down_on_keyboard_interrupt(
     events: list[str] = []
 
     class InterruptingTunnel:
-        public_base_url = "https://quiet-river-123.localhost.run"
+        public_base_url = "https://quiet-river-123.ngrok-free.app"
 
-        def __init__(self, *, local_ui_port: int):
+        def __init__(self, *, local_ui_port: int, authtoken: str):
             assert local_ui_port == 1212
+            assert authtoken == "secret-ngrok-token"
 
         def start(self) -> None:
             events.append("tunnel_started")
@@ -1568,7 +2204,8 @@ def test_remote_join_access_shuts_down_on_keyboard_interrupt(
         def shutdown(self) -> None:
             events.append("tunnel_shutdown")
 
-    monkeypatch.setattr(cli, "LocalhostRunTunnel", InterruptingTunnel)
+    monkeypatch.setattr(cli, "NgrokTunnel", InterruptingTunnel)
+    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     with pytest.raises(KeyboardInterrupt):
         cli._start_remote_join_access()
@@ -1624,7 +2261,7 @@ players:
             )
 
     class UnexpectedTunnel:
-        def __init__(self, *, local_ui_port: int):
+        def __init__(self, **_kwargs):
             raise AssertionError("tunnel should not start without remote humans")
 
     def fake_live_slice(
@@ -1641,7 +2278,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "LocalhostRunTunnel", UnexpectedTunnel)
+    monkeypatch.setattr(cli, "NgrokTunnel", UnexpectedTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
     exit_code = cli.main(
@@ -1650,7 +2287,8 @@ players:
 
     assert exit_code == 0
     output = capsys.readouterr().out
-    assert "created single_game: single_game_303" in output
+    assert "Create single game" in output
+    assert "single_game_303" in output
     assert "join roster_player" not in output
 
 
@@ -1777,7 +2415,7 @@ players:
 
     assert exit_code == 0
     output = capsys.readouterr().out
-    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
+    assert "join Local Human: http://127.0.0.1:8081/join/local-human" in output
     assert "replay written:" in output
 
     replay_paths = list(replay_dir.glob("*.json"))
@@ -2006,9 +2644,10 @@ players:
         )
     ]
     output = capsys.readouterr().out
-    assert "created pregame_table: pregame_table_800" in output
+    assert "Create pregame table" in output
+    assert "pregame_table_800" in output
     assert "current game index: 0" in output
-    assert "join roster_player_0: http://127.0.0.1:8081/join/local-human" in output
+    assert "join Local Human: http://127.0.0.1:8081/join/local-human" in output
     assert f"manifest written: {tmp_path / 'pregame_table_800_manifest.json'}" in output
 
 
@@ -2071,11 +2710,12 @@ players:
             return {"current_game_index": payload["game_index"]}
 
     class FakeTunnel:
-        def __init__(self, *, local_ui_port: int, state_dir: Path | None = None):
+        def __init__(self, *, local_ui_port: int, authtoken: str):
             assert local_ui_port == 1212
+            assert authtoken == "secret-ngrok-token"
             return None
 
-        public_base_url = "https://quiet-river-123.localhost.run"
+        public_base_url = "https://quiet-river-123.ngrok-free.app"
 
         def start(self) -> None:
             lifecycle.append("tunnel_started")
@@ -2109,9 +2749,10 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "LocalhostRunTunnel", FakeTunnel)
+    monkeypatch.setattr(cli, "NgrokTunnel", FakeTunnel)
     monkeypatch.setattr(cli, "run_pregame_table_acceptance_slice", fake_repeated_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setenv("NGROK_AUTHTOKEN", "secret-ngrok-token")
 
     exit_code = cli.main(
         [
@@ -2134,8 +2775,12 @@ players:
     assert lifecycle.index("pregame_slice_started") < lifecycle.index("tunnel_shutdown")
     assert [payload["game_seed"] for payload in published_layouts] == [900, 901]
     output = capsys.readouterr().out
+    assert "Remote human link" in output
+    assert "Remote human links" not in output
     assert (
-        "Remote Human URL: "
-        "https://quiet-river-123.localhost.run/join/remote-human"
+        f"{'Remote Human':<16} "
+        "https://quiet-river-123.ngrok-free.app/join/remote-human"
     ) in output
-    assert "token" not in output
+    assert "Remote Human URL:" not in output
+    assert "Press Ctrl-C when finished to shut down the game." in output
+    assert "secret-ngrok-token" not in output

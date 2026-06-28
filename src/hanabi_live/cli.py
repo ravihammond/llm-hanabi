@@ -7,6 +7,7 @@ import os
 import secrets
 import signal
 import sys
+import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -33,7 +34,12 @@ from hanabi_live.control_api import (
     ResearchControlClient,
 )
 from hanabi_live.doctor import check_hanabi_live_stack, run_doctor
-from hanabi_live.localhost_run import LocalhostRunTunnel, resolve_local_ui_port
+from hanabi_live.ngrok_tunnel import (
+    DEFAULT_NGROK_ENV_FILE,
+    NgrokTunnel,
+    resolve_local_ui_port,
+    resolve_ngrok_authtoken,
+)
 from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.replay import ReplayOpenError, load_saved_replay
 from hanabi_live.single_game import (
@@ -47,12 +53,20 @@ from hanabi_live.willflame import (
     WillflameRuntimeSpec,
 )
 
+_PLAY_DEFAULT_COMMANDS = {"play", "replay", "doctor"}
+_DEFAULT_PLAY_CONFIG = {"mode": "single_game", "game": {}}
+_ACTIVE_SETUP_REPORTER = None
+_ACTIVE_SETUP_REPORTER_LOCK = threading.RLock()
+_SETUP_RUNNING_FRAMES = (": ", "..", " :", "\u02d9\u02d9")
+_SETUP_ANIMATION_INTERVAL_SECONDS = 0.16
+NGROK_ENV_FILE = DEFAULT_NGROK_ENV_FILE
+
 
 @dataclass
 class RemoteJoinAccess:
     """Remote join access resources for one play session."""
 
-    tunnel: LocalhostRunTunnel
+    tunnel: NgrokTunnel
 
     @property
     def public_base_url(self) -> str | None:
@@ -70,7 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the hanabi-live command."""
 
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_normalize_argv(argv))
     try:
         if args.command == "play":
             return _run_play(args)
@@ -91,7 +105,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
     except KeyboardInterrupt:
-        print("interrupted", file=sys.stderr)
         return 130
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -101,7 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run_play(args: argparse.Namespace) -> int:
-    config = load_config(Path(args.config))
+    config = _load_play_config(args.config)
     named_overrides = {
         "mode": args.mode,
         "anonymous": args.anonymous,
@@ -113,7 +126,10 @@ def _run_play(args: argparse.Namespace) -> int:
     dot_path_overrides = [
         _parse_set_override(raw_override) for raw_override in args.set_overrides
     ]
-    player_overrides = _parse_player_overrides(args)
+    player_overrides = _parse_player_overrides(
+        args,
+        fill_missing_defaults=args.config is None,
+    )
     seed_was_generated = not _has_explicit_seed_after_overrides(
         config,
         named_overrides=named_overrides,
@@ -126,9 +142,6 @@ def _run_play(args: argparse.Namespace) -> int:
         player_overrides=player_overrides,
     )
     game = resolved["game"]
-    if seed_was_generated:
-        print(f"generated seed: {game['seed']}")
-    print(f"resolved Game Seed: {game['game_seed']}")
     if args.bot_action_delay < 0:
         raise ConfigError("--bot-action-delay must be non-negative.")
 
@@ -137,28 +150,36 @@ def _run_play(args: argparse.Namespace) -> int:
         num_players=len(resolved["roster_players"]),
     )
     payload = attach_layout(resolved, layout)
+    _print_play_overview(payload, seed_was_generated=seed_was_generated)
     if args.write_artifact:
         artifact_path = Path(args.write_artifact)
         artifact_path.parent.mkdir(parents=True, exist_ok=True)
         artifact_path.write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
+        _print_done("Wrote resolved play artifact", str(artifact_path))
     if not args.no_start_stack and payload["mode"] == "single_game":
-        has_remote_human = _has_remote_human(payload)
-        if has_remote_human:
-            created_game, control_client, tunnel, stack, owns_stack = (
-                _start_stack_create_game_and_maybe_tunnel(args, payload)
-            )
-        else:
-            created_game, control_client, stack, owns_stack = (
-                _start_stack_and_create_single_game(args, payload)
-            )
-            tunnel = None
-        if not has_remote_human:
-            print(f"created single_game: {created_game.game_id}", flush=True)
+        _print_section("Setup")
+        with _setup_reporter_for_payload(payload):
+            has_remote_human = _has_remote_human(payload)
+            if has_remote_human:
+                created_game, control_client, tunnel, stack, owns_stack = (
+                    _start_stack_create_game_and_maybe_tunnel(args, payload)
+                )
+            else:
+                created_game, control_client, stack, owns_stack = (
+                    _start_stack_and_create_single_game(args, payload)
+                )
+                tunnel = None
         interrupted = False
         try:
-            if not has_remote_human:
+            if has_remote_human:
+                assert tunnel is not None
+                _print_remote_setup_summary(created_game, payload, tunnel)
+                if not args.no_browser:
+                    _open_local_human_links(created_game, payload)
+            else:
+                _print_section("Ready")
                 _print_join_links(created_game, payload, tunnel=None, locations={"local"})
                 if not args.no_browser:
                     _open_local_human_links(created_game, payload)
@@ -185,7 +206,7 @@ def _run_play(args: argparse.Namespace) -> int:
                 )
                 live_slice_kwargs["willflame_specs"] = willflame_specs
             replay_path = run_single_game_live_slice(**live_slice_kwargs)
-            print(f"replay written: {replay_path}")
+            _print_done("replay written", str(replay_path))
         except KeyboardInterrupt:
             interrupted = True
             raise
@@ -195,24 +216,32 @@ def _run_play(args: argparse.Namespace) -> int:
             if interrupted and owns_stack:
                 _stop_stack_after_interrupt(stack)
     elif not args.no_start_stack:
+        _print_section("Setup")
         if args.pregame_games <= 0:
             raise ConfigError("--pregame-games must be a positive integer.")
-        has_remote_human = _has_remote_human(payload)
-        if has_remote_human:
-            created_table, control_client, tunnel, stack, owns_stack = (
-                _start_stack_create_table_and_maybe_tunnel(args, payload)
-            )
-        else:
-            created_table, control_client, stack, owns_stack = (
-                _start_stack_and_create_pregame_table(args, payload)
-            )
-            tunnel = None
-        if not has_remote_human:
-            print(f"created pregame_table: {created_table.table_id}", flush=True)
-            print(f"current game index: {created_table.current_game_index}", flush=True)
+        with _setup_reporter_for_payload(payload):
+            has_remote_human = _has_remote_human(payload)
+            if has_remote_human:
+                created_table, control_client, tunnel, stack, owns_stack = (
+                    _start_stack_create_table_and_maybe_tunnel(args, payload)
+                )
+            else:
+                created_table, control_client, stack, owns_stack = (
+                    _start_stack_and_create_pregame_table(args, payload)
+                )
+                tunnel = None
         interrupted = False
         try:
-            if not has_remote_human:
+            if has_remote_human:
+                assert tunnel is not None
+                _print_remote_setup_summary(created_table, payload, tunnel)
+                if not args.no_browser:
+                    _open_local_human_links(created_table, payload)
+            else:
+                _print_section("Ready")
+                _print_key_value(
+                    "current game index", str(created_table.current_game_index)
+                )
                 _print_join_links(created_table, payload, tunnel=None, locations={"local"})
                 if not args.no_browser:
                     _open_local_human_links(created_table, payload)
@@ -239,7 +268,7 @@ def _run_play(args: argparse.Namespace) -> int:
                 )
                 pregame_kwargs["willflame_specs"] = willflame_specs
             manifest_path = run_pregame_table_acceptance_slice(**pregame_kwargs)
-            print(f"manifest written: {manifest_path}")
+            _print_done("manifest written", str(manifest_path))
         except KeyboardInterrupt:
             interrupted = True
             raise
@@ -258,6 +287,332 @@ def _run_doctor() -> int:
     return 0 if result.ok else 1
 
 
+@dataclass
+class _SetupTask:
+    task_id: str
+    label: str
+    status: str = "wait"
+    detail: str | None = None
+
+
+class _SetupReporter:
+    def __init__(
+        self,
+        tasks: list[_SetupTask],
+        *,
+        file=None,
+        animation_interval_seconds: float = _SETUP_ANIMATION_INTERVAL_SECONDS,
+    ) -> None:
+        self._tasks = tasks
+        self._task_by_id = {task.task_id: task for task in tasks}
+        self._file = file if file is not None else sys.stdout
+        self._interactive = _supports_ansi_control(self._file)
+        self._rendered = False
+        self._running_frame_index = 0
+        self._animation_interval_seconds = animation_interval_seconds
+        self._animation_stop = threading.Event()
+        self._animation_thread: threading.Thread | None = None
+        self._lock = threading.RLock()
+
+    def __enter__(self):
+        self.start()
+        with _ACTIVE_SETUP_REPORTER_LOCK:
+            global _ACTIVE_SETUP_REPORTER
+            _ACTIVE_SETUP_REPORTER = self
+        return self
+
+    def __exit__(self, _exc_type, _exc, _traceback) -> None:
+        with _ACTIVE_SETUP_REPORTER_LOCK:
+            global _ACTIVE_SETUP_REPORTER
+            if _ACTIVE_SETUP_REPORTER is self:
+                _ACTIVE_SETUP_REPORTER = None
+        self.finish()
+
+    def start(self) -> None:
+        if self._interactive:
+            self._render()
+            self._start_animation_loop()
+
+    def finish(self) -> None:
+        self._stop_animation_loop()
+        if self._interactive and self._rendered:
+            self._file.flush()
+
+    def update(
+        self, task_id: str, status: str, detail: str | None = None
+    ) -> None:
+        with self._lock:
+            task = self._task_by_id.get(task_id)
+            if task is None:
+                _print_setup_status(status, task_id, detail, file=self._file)
+                return
+            if task.status != "running" and status == "running":
+                self._running_frame_index = 0
+            task.status = status
+            task.detail = detail
+            if self._interactive:
+                self._render()
+            else:
+                _print_setup_status(status, task.label, detail, file=self._file)
+
+    def _render(self) -> None:
+        with self._lock:
+            self._render_locked()
+
+    def _render_locked(self) -> None:
+        if self._rendered:
+            print(f"\033[{len(self._tasks)}F", end="", file=self._file)
+        for task in self._tasks:
+            print("\033[2K" + self._format_task(task), file=self._file)
+        self._rendered = True
+        self._file.flush()
+
+    def _format_task(self, task: _SetupTask) -> str:
+        return _format_setup_status(
+            task.status,
+            task.label,
+            task.detail,
+            file=self._file,
+            running_frame=self._running_frame_index,
+        )
+
+    def _start_animation_loop(self) -> None:
+        if self._animation_thread is not None:
+            return
+        self._animation_thread = threading.Thread(
+            target=self._animation_loop,
+            name="hanabi-live-setup-reporter",
+            daemon=True,
+        )
+        self._animation_thread.start()
+
+    def _stop_animation_loop(self) -> None:
+        self._animation_stop.set()
+        thread = self._animation_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
+
+    def _animation_loop(self) -> None:
+        while not self._animation_stop.wait(self._animation_interval_seconds):
+            with self._lock:
+                if not any(task.status == "running" for task in self._tasks):
+                    continue
+                self._running_frame_index = (
+                    self._running_frame_index + 1
+                ) % len(_SETUP_RUNNING_FRAMES)
+                self._render_locked()
+
+
+def _setup_reporter_for_payload(payload: dict) -> _SetupReporter:
+    return _SetupReporter(_setup_tasks_for_payload(payload))
+
+
+def _setup_tasks_for_payload(payload: dict) -> list[_SetupTask]:
+    tasks = []
+    if _has_remote_human(payload):
+        tasks.append(_SetupTask("token", "Resolve ngrok auth"))
+    tasks.append(_SetupTask("stack", "Start local stack"))
+    if _has_remote_human(payload):
+        tasks.extend(
+            [
+                _SetupTask("tunnel", "Start ngrok tunnel"),
+                _SetupTask("verify_tunnel", "Verify public tunnel"),
+            ]
+        )
+    if payload["mode"] == "single_game":
+        tasks.append(_SetupTask("session", "Create single game"))
+    else:
+        tasks.append(_SetupTask("session", "Create pregame table"))
+    return tasks
+
+
+def _setup_update(task_id: str, status: str, detail: str | None = None) -> None:
+    with _ACTIVE_SETUP_REPORTER_LOCK:
+        reporter = _ACTIVE_SETUP_REPORTER
+    if reporter is None:
+        _print_setup_status(status, task_id, detail)
+        return
+    reporter.update(task_id, status, detail)
+
+
+def _print_setup_status(
+    status: str, label: str, detail: str | None = None, *, file=None
+) -> None:
+    if file is None:
+        file = sys.stdout
+    print(_format_setup_status(status, label, detail, file=file), file=file, flush=True)
+
+
+def _format_setup_status(
+    status: str,
+    label: str,
+    detail: str | None = None,
+    *,
+    file=None,
+    running_frame: int = 0,
+) -> str:
+    if file is None:
+        file = sys.stdout
+    status_text = _format_setup_indicator(
+        status,
+        file=file,
+        running_frame=running_frame,
+    )
+    detail_text = detail or ""
+    return f"  {status_text} {label:<24} {detail_text}".rstrip()
+
+
+def _format_setup_indicator(
+    status: str,
+    *,
+    file=None,
+    running_frame: int = 0,
+) -> str:
+    if file is None:
+        file = sys.stdout
+    indicator_texts = {
+        "wait": "--",
+        "done": "OK",
+        "failed": "!!",
+    }
+    colors = {
+        "wait": "2",
+        "running": "34",
+        "done": "32",
+        "failed": "31",
+    }
+    if status == "running":
+        raw_status = _SETUP_RUNNING_FRAMES[
+            running_frame % len(_SETUP_RUNNING_FRAMES)
+        ]
+    else:
+        raw_status = indicator_texts.get(status, status.upper()[:2].ljust(2))
+    return _style_setup_indicator(raw_status, colors.get(status, "0"), file=file)
+
+
+def _print_play_overview(payload: dict, *, seed_was_generated: bool) -> None:
+    game = payload["game"]
+    print(_style("Hanabi Live", "1"))
+    _print_section("Configuration")
+    _print_key_value("mode", payload["mode"])
+    if seed_was_generated:
+        _print_key_value("generated seed", str(game["seed"]))
+    _print_key_value("resolved Game Seed", str(game["game_seed"]))
+    _print_key_value("players", _player_summary(payload))
+
+
+def _player_summary(payload: dict) -> str:
+    labels = [
+        _player_label(player)
+        for player in payload["roster_players"]
+    ]
+    return ", ".join(labels)
+
+
+def _player_label(player: dict) -> str:
+    runtime = player.get("runtime", {})
+    kind = runtime.get("kind")
+    if kind == "human":
+        location = player.get("location", runtime.get("location", "local"))
+        return f"human.{location}"
+    if kind == "willflame":
+        convention = runtime.get("convention", "h-group")
+        level = runtime.get("level", 1)
+        return f"willflame.{convention}.level{level}"
+    if kind == "model":
+        return "model"
+    if kind == "random":
+        return "random"
+    return str(kind or player.get("type", "unknown"))
+
+
+def _print_section(title: str, *, file=None) -> None:
+    if file is None:
+        file = sys.stdout
+    print("", file=file)
+    print(_style(title, "1", file=file), file=file, flush=True)
+
+
+def _print_key_value(key: str, value: str, *, file=None) -> None:
+    if file is None:
+        file = sys.stdout
+    print(f"  {key}: {value}", file=file, flush=True)
+
+
+def _print_step(label: str, detail: str | None = None, *, file=None) -> None:
+    if file is None:
+        file = sys.stdout
+    suffix = f" ({detail})" if detail else ""
+    print(f"  .. {label}{suffix}", file=file, flush=True)
+
+
+def _print_done(label: str, detail: str | None = None, *, file=None) -> None:
+    if file is None:
+        file = sys.stdout
+    suffix = f": {detail}" if detail else ""
+    print(f"  {_style('OK', '32', file=file)} {label}{suffix}", file=file, flush=True)
+
+
+def _style(text: str, code: str, *, file=None) -> str:
+    if file is None:
+        file = sys.stdout
+    if not _supports_color(file):
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _style_setup_indicator(text: str, code: str, *, file=None) -> str:
+    if file is None:
+        file = sys.stdout
+    if not _supports_setup_indicator_color(file):
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _supports_color(file) -> bool:
+    return bool(
+        os.environ.get("NO_COLOR") is None
+        and hasattr(file, "isatty")
+        and file.isatty()
+    )
+
+
+def _supports_setup_indicator_color(file) -> bool:
+    return bool(
+        hasattr(file, "isatty")
+        and file.isatty()
+        and os.environ.get("TERM") not in {None, "dumb"}
+    )
+
+
+def _supports_ansi_control(file) -> bool:
+    return bool(
+        hasattr(file, "isatty")
+        and file.isatty()
+        and os.environ.get("TERM") not in {None, "dumb"}
+    )
+
+
+def _normalize_argv(argv: Sequence[str] | None) -> list[str] | None:
+    if argv is None:
+        raw_args = sys.argv[1:]
+    else:
+        raw_args = list(argv)
+    if not raw_args:
+        return raw_args
+    if raw_args[0] in _PLAY_DEFAULT_COMMANDS or raw_args[0] in {"-h", "--help"}:
+        return raw_args
+    if raw_args[0].startswith("-"):
+        return ["play", *raw_args]
+    return raw_args
+
+
+def _load_play_config(config_path: str | None) -> dict:
+    if config_path is None:
+        return copy.deepcopy(_DEFAULT_PLAY_CONFIG)
+    return load_config(Path(config_path))
+
+
 def _run_replay_open(args: argparse.Namespace) -> int:
     replay = load_saved_replay(Path(args.path))
     opened = _start_stack_and_open_replay(args, replay)
@@ -272,7 +627,7 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
 
     play = subparsers.add_parser("play")
-    play.add_argument("--config", required=True)
+    play.add_argument("--config")
     play.add_argument("--mode", choices=["single_game", "pregame_table"])
     play.add_argument("--seed", type=int)
     play.add_argument("--game-index", type=int)
@@ -335,7 +690,9 @@ def _start_stack_and_create_single_game(
         base_url=stack.control_base_url,
         admin_token=admin_token,
     )
-    return client.create_single_game(payload), client, stack, owns_stack
+    created_game = client.create_single_game(payload)
+    _setup_update("session", "done", created_game.game_id)
+    return created_game, client, stack, owns_stack
 
 
 def _start_stack_and_create_pregame_table(
@@ -354,7 +711,9 @@ def _start_stack_and_create_pregame_table(
         base_url=stack.control_base_url,
         admin_token=admin_token,
     )
-    return client.create_pregame_table(payload), client, stack, owns_stack
+    created_table = client.create_pregame_table(payload)
+    _setup_update("session", "done", created_table.table_id)
+    return created_table, client, stack, owns_stack
 
 
 def _start_stack_and_open_replay(
@@ -376,14 +735,16 @@ def _prepare_control_api_stack(
     stack = _build_stack(args)
     existing_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
     if _stack_is_running(stack):
-        if existing_token:
+        if replace_existing:
+            _replace_existing_control_api_stack(stack)
+        elif existing_token:
+            _setup_update("stack", "done", f"reusing {stack.control_base_url}")
             return stack, existing_token, False
-        if not replace_existing:
+        else:
             raise RuntimeError(
                 "Local Hanabi.live control API is already running; set "
                 "HANABI_LIVE_ADMIN_TOKEN to that stack's admin token before reusing it."
             )
-        _replace_existing_control_api_stack(stack)
 
     admin_token = secrets.token_urlsafe(32)
     prior_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
@@ -394,9 +755,15 @@ def _prepare_control_api_stack(
     os.environ["LOCALHOST_PORT"] = str(args.control_port)
     try:
         try:
+            _setup_update("stack", "running", "building local server")
             stack.start()
+            _setup_update("stack", "done", stack.control_base_url)
         except KeyboardInterrupt:
             _stop_stack_after_interrupt(stack)
+            raise
+        except Exception:
+            _setup_update("stack", "failed", "startup failed")
+            _stop_stack_after_setup_failure(stack)
             raise
     finally:
         _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
@@ -408,10 +775,7 @@ def _prepare_control_api_stack(
 def _replace_existing_control_api_stack(
     stack: DockerComposeStack | NativeHanabiLiveStack,
 ) -> None:
-    print(
-        "stopping existing local Hanabi.live stack before starting a fresh session...",
-        file=sys.stderr,
-    )
+    _setup_update("stack", "running", "stopping existing stack")
     stack.stop()
     if _stack_is_running(stack):
         raise RuntimeError(
@@ -484,21 +848,8 @@ def _start_remote_human_setup(
     session_kind: str,
     session_starter,
 ):
-    state_dir = _remote_tunnel_state_dir(args)
-    print(
-        "cleaning stale localhost.run Remote Human Public Tunnel state...",
-        flush=True,
-    )
-    cleaned = _cleanup_stale_remote_tunnels(state_dir)
-    if cleaned:
-        print(f"cleaned {cleaned} stale localhost.run tunnel process.", flush=True)
-
-    tunnel = _build_remote_join_tunnel(args)
-    print(
-        f"starting {session_kind} setup: local stack, session creation, and "
-        "localhost.run tunnel...",
-        flush=True,
-    )
+    authtoken = _resolve_remote_ngrok_authtoken()
+    tunnel = _build_remote_join_tunnel(authtoken=authtoken)
     with ThreadPoolExecutor(max_workers=2) as executor:
         session_future = executor.submit(session_starter, args, payload)
         tunnel_future = executor.submit(_start_remote_join_access, tunnel)
@@ -507,23 +858,15 @@ def _start_remote_human_setup(
             remote_access = tunnel_future.result()
         except BaseException:
             _shutdown_remote_tunnel_future(tunnel_future, tunnel)
+            _stop_remote_setup_stack_after_failure(session_future)
             raise
 
-    print(f"created {session_kind}: {_created_session_id(created_session)}", flush=True)
-    if session_kind == "pregame_table":
-        print(
-            f"current game index: {created_session.current_game_index}",
-            flush=True,
-        )
-    _print_remote_setup_summary(created_session, payload, remote_access)
-    if not args.no_browser:
-        _open_local_human_links(created_session, payload)
     return created_session, control_client, remote_access, stack, owns_stack
 
 
 def _shutdown_remote_tunnel_future(
     tunnel_future,
-    tunnel: LocalhostRunTunnel,
+    tunnel: NgrokTunnel,
 ) -> None:
     if tunnel_future.cancel():
         return
@@ -535,22 +878,36 @@ def _shutdown_remote_tunnel_future(
     remote_access.shutdown()
 
 
-def _cleanup_stale_remote_tunnels(state_dir: Path) -> int:
-    cleanup = getattr(LocalhostRunTunnel, "cleanup_stale_owned_tunnels", None)
-    if cleanup is None:
-        return 0
-    return cleanup(state_dir=state_dir)
+def _stop_remote_setup_stack_after_failure(session_future) -> None:
+    if session_future.cancel():
+        return
+    try:
+        _created_session, _control_client, stack, owns_stack = session_future.result()
+    except BaseException:
+        return
+    if owns_stack:
+        _stop_stack_after_setup_failure(stack)
 
 
-def _build_remote_join_tunnel(args: argparse.Namespace) -> LocalhostRunTunnel:
-    return LocalhostRunTunnel(
+def _resolve_remote_ngrok_authtoken() -> str:
+    try:
+        _setup_update("token", "running", "checking NGROK_AUTHTOKEN")
+        authtoken = resolve_ngrok_authtoken(
+            env_file=NGROK_ENV_FILE,
+            stdin=sys.stdin,
+        )
+        _setup_update("token", "done", "configured")
+        return authtoken
+    except BaseException:
+        _setup_update("token", "failed", "not configured")
+        raise
+
+
+def _build_remote_join_tunnel(*, authtoken: str) -> NgrokTunnel:
+    return NgrokTunnel(
         local_ui_port=resolve_local_ui_port(),
-        state_dir=_remote_tunnel_state_dir(args),
+        authtoken=authtoken,
     )
-
-
-def _remote_tunnel_state_dir(args: argparse.Namespace) -> Path:
-    return Path(args.replay_dir).parent / "tunnels"
 
 
 def _created_session_id(created_session: CreatedSingleGame | CreatedPregameTable) -> str:
@@ -562,41 +919,75 @@ def _created_session_id(created_session: CreatedSingleGame | CreatedPregameTable
 def _stop_stack_after_interrupt(
     stack: DockerComposeStack | NativeHanabiLiveStack,
 ) -> None:
-    print("interrupted; stopping local Hanabi.live stack...", file=sys.stderr)
     prior_sigint_handler = signal.getsignal(signal.SIGINT)
     try:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        stack.stop()
-    except Exception as exc:
-        print(f"warning: failed to stop local Hanabi.live stack: {exc}", file=sys.stderr)
+        _stop_stack_with_shutdown_reporter(
+            stack,
+            running_detail="Ctrl-C received",
+        )
     finally:
         signal.signal(signal.SIGINT, prior_sigint_handler)
 
 
+def _stop_stack_after_setup_failure(
+    stack: DockerComposeStack | NativeHanabiLiveStack,
+) -> None:
+    _stop_stack_with_shutdown_reporter(
+        stack,
+        running_detail="setup failed",
+    )
+
+
+def _stop_stack_with_shutdown_reporter(
+    stack: DockerComposeStack | NativeHanabiLiveStack,
+    *,
+    running_detail: str,
+) -> None:
+    _print_section("Shutdown", file=sys.stderr)
+    reporter = _SetupReporter(
+        [_SetupTask("stack", "Stop local stack")],
+        file=sys.stderr,
+    )
+    reporter.start()
+    try:
+        reporter.update("stack", "running", running_detail)
+        stack.stop()
+        reporter.update("stack", "done", "stopped")
+    except Exception as exc:
+        reporter.update("stack", "failed", "cleanup failed")
+        print(f"warning: failed to stop local Hanabi.live stack: {exc}", file=sys.stderr)
+    finally:
+        reporter.finish()
+
+
 def _start_remote_join_access(
-    tunnel: LocalhostRunTunnel | None = None,
+    tunnel: NgrokTunnel | None = None,
 ) -> RemoteJoinAccess:
     if tunnel is None:
-        tunnel = LocalhostRunTunnel(local_ui_port=resolve_local_ui_port())
-    remote_access = RemoteJoinAccess(tunnel=tunnel)
-    try:
-        print(
-            "starting localhost.run Remote Human Public Tunnel for remote human...",
-            flush=True,
+        tunnel = _build_remote_join_tunnel(
+            authtoken=_resolve_remote_ngrok_authtoken(),
         )
+    remote_access = RemoteJoinAccess(tunnel=tunnel)
+    verifying = False
+    try:
+        _setup_update("tunnel", "running", "waiting for ngrok")
         tunnel.start()
         if remote_access.public_base_url is not None:
-            print(
-                "localhost.run Remote Human Public Tunnel URL discovered: "
-                f"{remote_access.public_base_url}",
-                flush=True,
+            _setup_update(
+                "tunnel",
+                "done",
+                "URL discovered",
             )
-            print(
-                "verifying localhost.run Remote Human Public Tunnel reachability...",
-                flush=True,
-            )
+            _setup_update("verify_tunnel", "running", "checking HTTP/WebSocket")
+            verifying = True
         tunnel.verify()
+        _setup_update("verify_tunnel", "done", "reachable")
     except BaseException:
+        if verifying:
+            _setup_update("verify_tunnel", "failed", "not reachable")
+        else:
+            _setup_update("tunnel", "failed", "not available")
         remote_access.shutdown()
         raise
     return remote_access
@@ -655,7 +1046,8 @@ def _build_willflame_runtime(
 
 
 def _wait_for_manual_single_game() -> None:
-    print("human-only game is open; press Ctrl-C to stop the local stack.")
+    _print_section("Next steps")
+    print("  Press Ctrl-C to stop the local stack when finished.", flush=True)
     while True:
         time.sleep(3600)
 
@@ -664,9 +1056,17 @@ def _print_remote_setup_summary(
     created_game: CreatedSingleGame | CreatedPregameTable,
     payload: dict,
     remote_access: RemoteJoinAccess,
+    *,
+    file=None,
 ) -> None:
-    print("Setup complete: remote human session ready", flush=True)
-    print(f"Status: ready ({payload['mode']} {_created_session_id(created_game)})")
+    if file is None:
+        file = sys.stdout
+    _print_section("Ready", file=file)
+    print(
+        f"  Status: {_style_cli_accent('ready', '32', file=file)}",
+        file=file,
+        flush=True,
+    )
     local_links = _join_link_rows(
         created_game,
         payload,
@@ -679,15 +1079,9 @@ def _print_remote_setup_summary(
         tunnel=remote_access,
         locations={"remote"},
     )
-    if local_links:
-        print("Local human links:", flush=True)
-        for roster_player_id, join_link in local_links:
-            print(f"join {roster_player_id}: {join_link}", flush=True)
-    if remote_links:
-        print("Remote human links:", flush=True)
-        for roster_player_id, join_link in remote_links:
-            print(f"join {roster_player_id}: {join_link}", flush=True)
-            print(f"Remote Human URL: {join_link}", flush=True)
+    _print_join_link_section("Local human link", local_links, file=file)
+    _print_join_link_section("Remote human link", remote_links, file=file)
+    _print_remote_next_steps(file=file)
 
 
 def _print_join_links(
@@ -696,16 +1090,71 @@ def _print_join_links(
     *,
     tunnel: RemoteJoinAccess | None,
     locations: set[str] | None = None,
+    file=None,
 ) -> None:
-    for roster_player_id, join_link in _join_link_rows(
+    if file is None:
+        file = sys.stdout
+    for player_label, join_link in _join_link_rows(
         created_game,
         payload,
         tunnel=tunnel,
         locations=locations,
     ):
-        print(f"join {roster_player_id}: {join_link}", flush=True)
-        if tunnel is not None:
-            print(f"Remote Human URL: {join_link}", flush=True)
+        print(
+            f"join {player_label}: {_format_cli_link(join_link, file=file)}",
+            file=file,
+            flush=True,
+        )
+
+
+def _print_join_link_section(
+    title: str,
+    rows: list[tuple[str, str]],
+    *,
+    file=None,
+) -> None:
+    if file is None:
+        file = sys.stdout
+    if not rows:
+        return
+    section_title = title + ("s" if len(rows) > 1 else "")
+    print("", file=file)
+    print(f"  {_style(section_title, '1', file=file)}", file=file, flush=True)
+    for player_label, join_link in rows:
+        print(
+            f"    {player_label:<16} {_format_cli_link(join_link, file=file)}",
+            file=file,
+            flush=True,
+        )
+
+
+def _print_remote_next_steps(*, file=None) -> None:
+    if file is None:
+        file = sys.stdout
+    print("", file=file)
+    print("Keep this terminal open while the session is active.", file=file, flush=True)
+    print(
+        "Press Ctrl-C when finished to shut down the game.",
+        file=file,
+        flush=True,
+    )
+
+
+def _format_cli_link(url: str, *, file=None) -> str:
+    if file is None:
+        file = sys.stdout
+    display_url = _style_cli_accent(url, "34;4", file=file)
+    if not _supports_ansi_control(file):
+        return display_url
+    return f"\033]8;;{url}\033\\{display_url}\033]8;;\033\\"
+
+
+def _style_cli_accent(text: str, code: str, *, file=None) -> str:
+    if file is None:
+        file = sys.stdout
+    if not _supports_ansi_control(file):
+        return text
+    return f"\033[{code}m{text}\033[0m"
 
 
 def _join_link_rows(
@@ -715,29 +1164,38 @@ def _join_link_rows(
     tunnel: RemoteJoinAccess | None,
     locations: set[str] | None = None,
 ) -> list[tuple[str, str]]:
-    human_locations = {
-        player["roster_player_id"]: player.get("location")
+    human_players = {
+        player["roster_player_id"]: player
         for player in payload["roster_players"]
         if player.get("type") == "human"
     }
     rows = []
     for roster_player_id, join_link in sorted(created_game.join_links.items()):
-        location = human_locations.get(roster_player_id)
-        if location is None:
+        player = human_players.get(roster_player_id)
+        if player is None:
             continue
+        location = player.get("location")
         if locations is not None and location not in locations:
             continue
+        player_label = _join_link_player_label(player)
         if location == "remote":
             if tunnel is None or tunnel.public_base_url is None:
                 raise RuntimeError(
-                    "remote human join links require a verified localhost.run "
+                    "remote human join links require a verified ngrok "
                     "Remote Human Public Tunnel."
                 )
             remote_link = _rewrite_join_link(join_link, tunnel.public_base_url)
-            rows.append((roster_player_id, remote_link))
+            rows.append((player_label, remote_link))
         else:
-            rows.append((roster_player_id, join_link))
+            rows.append((player_label, join_link))
     return rows
+
+
+def _join_link_player_label(player: dict) -> str:
+    display_name = player.get("display_name")
+    if isinstance(display_name, str) and display_name:
+        return display_name
+    return str(player["roster_player_id"])
 
 
 def _open_local_human_links(
@@ -774,12 +1232,20 @@ def _parse_set_override(raw_override: str) -> tuple[str, object]:
     return path, parse_override_value(raw_value)
 
 
-def _parse_player_overrides(args: argparse.Namespace) -> dict[int, object]:
+def _parse_player_overrides(
+    args: argparse.Namespace, *, fill_missing_defaults: bool = False
+) -> dict[int, object]:
     overrides = {}
+    highest_index = -1
     for player_number in range(1, 7):
         raw_value = getattr(args, f"player{player_number}", None)
         if raw_value is not None:
-            overrides[player_number - 1] = parse_player_override(raw_value)
+            index = player_number - 1
+            overrides[index] = parse_player_override(raw_value)
+            highest_index = index
+    if fill_missing_defaults and highest_index >= 0:
+        for index in range(highest_index + 1):
+            overrides.setdefault(index, parse_player_override("human"))
     return overrides
 
 

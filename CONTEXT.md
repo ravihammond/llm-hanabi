@@ -69,16 +69,20 @@ A player join URL that grants access to one configured roster player in a live H
 _Avoid_: Seat-scoped link, shared room link, table link, lobby link
 
 **Research Magic Join Link**:
-The concrete realization of a Roster-Player Join Link in the fork: a research-mode URL that auto-provisions a guest session bound to one Roster Player, skips the login screen and public lobby, and redirects straight into the game table. Opened in the local browser for local humans; carried over the Cloudflare Quick Tunnel for remote humans.
+The concrete realization of a Roster-Player Join Link in the fork: a research-mode URL that auto-provisions a guest session bound to one Roster Player, skips the login screen and public lobby, and redirects straight into the game table. Opened in the local browser for local humans; carried over the Remote Human Public Tunnel for remote humans.
 _Avoid_: Login link, lobby invite, account link
+
+**Remote Join Smoke Test**:
+A check that a Remote Human URL opens through the Remote Human Public Tunnel from a clean browser context that is not already authenticated to the local Hanabi.live session.
+_Avoid_: Different-IP test, VPN test, localhost test
 
 **Research Bot Join Session**:
 A research-mode authenticated session that binds an external bot client to one Roster Player without requiring a public account login, lobby invite, or private-message command flow.
 _Avoid_: Bot account, PM invite, credentialed bot login
 
-**Cloudflare Quick Tunnel**:
-The anonymous, account-free `cloudflared` tunnel that exposes only the Hanabi.live UI port to the public internet for a remote-human session, printing a random `*.trycloudflare.com` URL. It runs as a containerized service and never exposes the localhost research control API. Replaces the earlier account-based tunnel approach.
-_Avoid_: account-based tunnel, public tunnel, port forward, reverse proxy
+**Remote Human Public Tunnel**:
+The session-scoped ngrok Agent SDK tunnel that exposes only the Hanabi.live UI port to the public internet for a remote-human session, using an authenticated generated HTTPS/WSS URL each run. It never exposes the localhost research control API.
+_Avoid_: custom domain, public tunnel, port forward, reverse proxy
 
 **Seed-Resolved Game**:
 A game whose Seeded Initial Layout has already been resolved from its Game Seed.

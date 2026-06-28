@@ -21,6 +21,15 @@ HealthChecker = Callable[[str], bool]
 PortChecker = Callable[[str, int], bool]
 
 
+def _run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
 @dataclass(frozen=True)
 class DockerComposeStack:
     """Start the local Hanabi.live fork through Docker Compose."""
@@ -29,7 +38,7 @@ class DockerComposeStack:
     env_file: Path = Path("configs/hanabi_live/hanabi-live.local.env")
     control_port: int = 8081
     control_host: str = "127.0.0.1"
-    command_runner: CommandRunner = subprocess.run
+    command_runner: CommandRunner = _run_quiet
     health_checker: HealthChecker | None = None
     port_checker: PortChecker | None = None
 
@@ -48,9 +57,9 @@ class DockerComposeStack:
             )
         if not self.env_file.exists():
             raise DockerStackError(f"Docker Compose env file not found: {self.env_file}")
+        _run_best_effort(self.command_runner, ["make", "hanabi-live-native-down"])
+        self.stop()
         if not self._control_port_is_available():
-            if self.is_control_api_running():
-                return
             raise DockerStackError(
                 f"Port {self.control_host}:{self.control_port} is unavailable."
             )
@@ -67,8 +76,8 @@ class DockerComposeStack:
         ]
         completed = self.command_runner(command)
         if completed.returncode != 0:
-            stderr = _completed_text(completed.stderr)
-            raise DockerStackError(f"Docker Compose startup failed: {stderr}")
+            output = _completed_output(completed)
+            raise DockerStackError(f"Docker Compose startup failed: {output}")
 
         if not self.is_control_api_running():
             health_url = f"{self.control_base_url}/health"
@@ -90,8 +99,8 @@ class DockerComposeStack:
         ]
         completed = self.command_runner(command)
         if completed.returncode != 0:
-            stderr = _completed_text(completed.stderr)
-            raise DockerStackError(f"Docker Compose shutdown failed: {stderr}")
+            output = _completed_output(completed)
+            raise DockerStackError(f"Docker Compose shutdown failed: {output}")
 
     def is_control_api_running(self) -> bool:
         """Return whether the localhost control API is already healthy."""
@@ -113,7 +122,7 @@ class NativeHanabiLiveStack:
     env_file: Path = Path("configs/hanabi_live/hanabi-live.local.env")
     control_port: int = 8081
     control_host: str = "127.0.0.1"
-    command_runner: CommandRunner = subprocess.run
+    command_runner: CommandRunner = _run_quiet
     health_checker: HealthChecker | None = None
     port_checker: PortChecker | None = None
 
@@ -128,13 +137,30 @@ class NativeHanabiLiveStack:
 
         if not self.env_file.exists():
             raise DockerStackError(f"Hanabi.live env file not found: {self.env_file}")
-        if not self._control_port_is_available() and self.is_control_api_running():
-            return
+        self.stop()
+        _run_best_effort(
+            self.command_runner,
+            [
+                "docker",
+                "compose",
+                "--env-file",
+                str(self.env_file),
+                "-f",
+                "docker-compose.hanabi-live.yml",
+                "down",
+                "--remove-orphans",
+                "-v",
+            ],
+        )
+        if not self._control_port_is_available():
+            raise DockerStackError(
+                f"Port {self.control_host}:{self.control_port} is unavailable."
+            )
 
         completed = self.command_runner(["make", "hanabi-live-native-up"])
         if completed.returncode != 0:
-            stderr = _completed_text(completed.stderr)
-            raise DockerStackError(f"Native Hanabi.live startup failed: {stderr}")
+            output = _completed_output(completed)
+            raise DockerStackError(f"Native Hanabi.live startup failed: {output}")
 
         if not self.is_control_api_running():
             health_url = f"{self.control_base_url}/health"
@@ -145,8 +171,8 @@ class NativeHanabiLiveStack:
 
         completed = self.command_runner(["make", "hanabi-live-native-down"])
         if completed.returncode != 0:
-            stderr = _completed_text(completed.stderr)
-            raise DockerStackError(f"Native Hanabi.live shutdown failed: {stderr}")
+            output = _completed_output(completed)
+            raise DockerStackError(f"Native Hanabi.live shutdown failed: {output}")
 
     def is_control_api_running(self) -> bool:
         """Return whether the localhost control API is already healthy."""
@@ -179,3 +205,20 @@ def _completed_text(value: object) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return str(value or "").strip()
+
+
+def _completed_output(completed: subprocess.CompletedProcess) -> str:
+    parts = [
+        _completed_text(completed.stdout),
+        _completed_text(completed.stderr),
+    ]
+    return "\n".join(part for part in parts if part) or "no command output"
+
+
+def _run_best_effort(
+    command_runner: CommandRunner, command: list[str]
+) -> subprocess.CompletedProcess | None:
+    try:
+        return command_runner(command)
+    except OSError:
+        return None

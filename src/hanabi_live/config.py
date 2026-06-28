@@ -16,6 +16,8 @@ SUPPORTED_MODES = {"single_game", "pregame_table"}
 IDENTITY_DISPLAY_MODES = {"anonymous", "show_display_names"}
 HUMAN_LOCATIONS = {"local", "remote"}
 PLAYER_KINDS = {"human", "random", "model", "willflame"}
+PLAYER_DISPLAY_NAME_KEYS = ("name", "display_name")
+PLAYER_TOP_LEVEL_DISPLAY_NAME_KEYS = ("display_name",)
 WILLFLAME_CONVENTIONS = {"h-group", "ref-sieve", "playful-sieve"}
 WILLFLAME_H_GROUP_LEVELS = {*range(1, 12), 13}
 MIN_PLAYERS = 2
@@ -25,10 +27,18 @@ players:
   - human
   - human: local
   - human: remote
+  - human:
+      name: Ravi
+  - human:
+      location: remote
+      name: Alicia
   - random
+  - random:
+      name: Random Bot
   - model: /path/to/model-folder
   - model:
       path: /path/to/model-folder
+      name: Model Bot
   - willflame
   - willflame: h-group
   - willflame: ref-sieve
@@ -36,6 +46,9 @@ players:
   - willflame:
       convention: h-group
       level: 1
+      name: Willflame
+# Use nested name for player display names.
+# display_name is accepted as a compatibility alias for older configs.
 """
 
 
@@ -344,9 +357,15 @@ def _extract_player_kind(
             "Legacy player field `model_path` is not supported; use `model.path`."
         )
 
-    explicit_display_name = _optional_display_name(raw_player, roster_index)
+    display_name_candidates = _display_name_candidates(
+        raw_player,
+        field_name=f"players.{roster_index}",
+        keys=PLAYER_TOP_LEVEL_DISPLAY_NAME_KEYS,
+    )
     player_items = [
-        (key, value) for key, value in raw_player.items() if key != "display_name"
+        (key, value)
+        for key, value in raw_player.items()
+        if key not in PLAYER_TOP_LEVEL_DISPLAY_NAME_KEYS
     ]
     if len(player_items) != 1:
         raise _players_config_error(
@@ -361,6 +380,15 @@ def _extract_player_kind(
         raise _players_config_error(
             f"players.{roster_index} kind must be one of {sorted(PLAYER_KINDS)}."
         )
+    settings, nested_display_name_candidates = _extract_nested_display_name_settings(
+        settings,
+        kind=str(kind),
+        roster_index=roster_index,
+    )
+    explicit_display_name = _resolve_explicit_display_name(
+        [*display_name_candidates, *nested_display_name_candidates],
+        roster_index=roster_index,
+    )
     return str(kind), settings, explicit_display_name
 
 
@@ -496,16 +524,49 @@ def _resolve_willflame_settings(
     return {"convention": "h-group", "level": normalized_level}
 
 
-def _optional_display_name(
-    raw_player: Mapping[str, Any], roster_index: int
+def _extract_nested_display_name_settings(
+    raw_settings: Any, *, kind: str, roster_index: int
+) -> tuple[Any, list[tuple[str, Any]]]:
+    if not isinstance(raw_settings, Mapping):
+        return raw_settings, []
+
+    field_name = f"players.{roster_index}.{kind}"
+    candidates = _display_name_candidates(raw_settings, field_name=field_name)
+    cleaned_settings = {
+        key: value
+        for key, value in raw_settings.items()
+        if key not in PLAYER_DISPLAY_NAME_KEYS
+    }
+    return cleaned_settings, candidates
+
+
+def _display_name_candidates(
+    raw_settings: Mapping[str, Any],
+    *,
+    field_name: str,
+    keys: tuple[str, ...] = PLAYER_DISPLAY_NAME_KEYS,
+) -> list[tuple[str, Any]]:
+    return [
+        (f"{field_name}.{key}", raw_settings[key])
+        for key in keys
+        if key in raw_settings and raw_settings[key] is not None
+    ]
+
+
+def _resolve_explicit_display_name(
+    candidates: list[tuple[str, Any]], *, roster_index: int
 ) -> str | None:
-    display_name = raw_player.get("display_name")
-    if display_name is None:
+    if not candidates:
         return None
-    if not isinstance(display_name, str) or not display_name:
+    if len(candidates) > 1:
+        fields = ", ".join(field_name for field_name, _value in candidates)
         raise _players_config_error(
-            f"players.{roster_index}.display_name must be a non-empty string."
+            f"players.{roster_index} must set only one player name field; "
+            f"found {fields}."
         )
+    field_name, display_name = candidates[0]
+    if not isinstance(display_name, str) or not display_name:
+        raise _players_config_error(f"{field_name} must be a non-empty string.")
     return display_name
 
 

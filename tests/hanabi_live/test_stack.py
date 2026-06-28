@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from hanabi_live import stack as stack_module
 from hanabi_live.stack import (
     DockerComposeStack,
     DockerHealthError,
@@ -26,6 +27,30 @@ def test_repo_compose_file_builds_vendored_hanabi_live_stack() -> None:
     assert '"127.0.0.1:${HANABI_LIVE_PORT:-1212}:80"' in text
     assert '"127.0.0.1:${HANABI_LIVE_LOCALHOST_PORT:-8081}:8081"' in text
     assert "research-control:" not in text
+
+
+def test_default_stack_command_runner_captures_successful_command_output(
+    monkeypatch,
+) -> None:
+    calls: list[dict] = []
+
+    def fake_run(command, **kwargs):
+        calls.append({"command": command, **kwargs})
+        return subprocess.CompletedProcess(command, 0, stdout="noisy build log\n")
+
+    monkeypatch.setattr(stack_module.subprocess, "run", fake_run)
+
+    completed = NativeHanabiLiveStack().command_runner(["make", "hanabi-live-native-up"])
+
+    assert completed.returncode == 0
+    assert calls == [
+        {
+            "command": ["make", "hanabi-live-native-up"],
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+        }
+    ]
 
 
 def test_compose_server_image_matches_native_runtime_assumptions() -> None:
@@ -279,23 +304,15 @@ def test_repo_compose_file_defines_shared_willflame_runtime_template() -> None:
     )
 
 
-def test_repo_compose_file_defines_cloudflare_remote_sidecar() -> None:
+def test_repo_compose_file_does_not_define_remote_tunnel_sidecar() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
     compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
 
-    service = compose["services"]["cloudflared"]
-
-    assert service["profiles"] == ["remote"]
-    assert service["image"].startswith("cloudflare/cloudflared:")
-    assert service["command"] == [
-        "tunnel",
-        "--no-autoupdate",
-        "--url",
-        "http://host.docker.internal:${HANABI_LIVE_PORT:-1212}",
-    ]
-    assert "ports" not in service
-    assert "8081" not in yaml.safe_dump(service)
-    assert "host.docker.internal:host-gateway" in service["extra_hosts"]
+    service_text = yaml.safe_dump(compose["services"]).lower()
+    assert "cloudflared" not in compose["services"]
+    assert "cloudflare" not in service_text
+    assert "localhost.run" not in service_text
+    assert "ngrok" not in service_text
 
 
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
@@ -322,6 +339,18 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
         stack.start()
 
     assert calls == [
+        ["make", "hanabi-live-native-down"],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "down",
+            "--remove-orphans",
+            "-v",
+        ],
         [
             "docker",
             "compose",
@@ -354,12 +383,15 @@ def test_stack_reports_unavailable_control_port(tmp_path: Path) -> None:
         stack.start()
 
 
-def test_stack_uses_already_running_control_api_when_healthy(tmp_path: Path) -> None:
+def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
+    tmp_path: Path,
+) -> None:
     compose_file = tmp_path / "compose.yml"
     env_file = tmp_path / "hanabi-live.env"
     compose_file.write_text("services: {}\n")
     env_file.write_text("HANABI_LIVE_PORT=1212\n")
     calls: list[list[str]] = []
+    port_results = [True, False]
 
     stack = DockerComposeStack(
         compose_file=compose_file,
@@ -368,12 +400,35 @@ def test_stack_uses_already_running_control_api_when_healthy(tmp_path: Path) -> 
         command_runner=lambda command: calls.append(command)
         or subprocess.CompletedProcess(command, 0, "", ""),
         health_checker=lambda url: url == "http://127.0.0.1:8081/health",
-        port_checker=lambda host, port: False,
+        port_checker=lambda host, port: port_results.pop(0),
     )
 
     stack.start()
 
-    assert calls == []
+    assert calls == [
+        ["make", "hanabi-live-native-down"],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "down",
+            "--remove-orphans",
+            "-v",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
+        ],
+    ]
 
 
 def test_native_stack_invokes_native_runner_and_checks_health(tmp_path: Path) -> None:
@@ -393,7 +448,21 @@ def test_native_stack_invokes_native_runner_and_checks_health(tmp_path: Path) ->
 
     stack.start()
 
-    assert calls == [["make", "hanabi-live-native-up"]]
+    assert calls == [
+        ["make", "hanabi-live-native-down"],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            "docker-compose.hanabi-live.yml",
+            "down",
+            "--remove-orphans",
+            "-v",
+        ],
+        ["make", "hanabi-live-native-up"],
+    ]
 
 
 def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:

@@ -33,6 +33,7 @@ dependencies = [
     "attrs>=23.2,<25",
     "boto3",
     "fastapi",
+    "ngrok",
     "uvicorn[standard]",
 ]
 
@@ -70,7 +71,6 @@ testpaths = ["tests"]
 norecursedirs = [".local", ".venv", "dist", "build", "*.egg-info"]
 markers = [
     "jax: marks tests that require the JAX stack (deselect with '-m not jax')",
-    "codex_live: marks opt-in live milestone-audit smoke tests that call real codex exec",
     "willflame: marks tests that require Node and the pinned WillFlame Bot submodule",
     "hanabi_live_native: marks opt-in native Hanabi.live tests that launch Postgres, Go, Node, and Playwright",
 ]

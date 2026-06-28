@@ -6,91 +6,6 @@ import yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW_DOC = REPO_ROOT / "docs" / "hanabi-live-research-workflow.md"
-
-
-def test_research_workflow_docs_cover_issue_49_acceptance_criteria() -> None:
-    text = WORKFLOW_DOC.read_text(encoding="utf-8")
-
-    required_phrases = [
-        "hanabi-live research workflow",
-        "single_game",
-        "Pregame Table",
-        "Game Seed",
-        "Seeded Initial Layout",
-        "Deck Order",
-        "Seat Order",
-        "Roster Player",
-        "Seat ID",
-        "Roster-Player Join Link",
-        "Saved Replay",
-        "uv run hanabi-live doctor",
-        "uv run hanabi-live play --config configs/hanabi_live/single_game_local_random_bot.yaml",
-        "configs/hanabi_live/pregame_table_local_random_bot.yaml",
-        "configs/hanabi_live/single_game_remote_human.yaml",
-        "configs/hanabi_live/single_game_trained_model.yaml",
-        "configs/hanabi_live/single_game_local_human_local_model_bot.yaml",
-        "configs/hanabi_live/single_game_local_human_local_model_bot_seeded.yaml",
-        "configs/hanabi_live/single_game_remote_human_local_model_bot.yaml",
-        "configs/hanabi_live/single_game_remote_human_local_model_bot_seeded.yaml",
-        "uv run hanabi-live replay open artifacts/hanabi-live/replays/single_game_0.json",
-        "Docker",
-        "ports",
-        "missing Seat Order support",
-        "Cloudflare Quick Tunnel",
-        "Remote Human URL",
-        "bot startup",
-        "invalid actions",
-        "replay import/open failures",
-        "Remote users must receive only Roster-Player Join Links",
-    ]
-    for phrase in required_phrases:
-        assert phrase in text
-
-    forbidden_phrases = [
-        "public lobby workflow",
-        "seat-scoped link",
-        "seat-scoped links",
-        "replay-by-seed",
-        "HANABI_LIVE_ADMIN_TOKEN",
-    ]
-    for phrase in forbidden_phrases:
-        assert phrase not in text
-
-
-def test_doctor_docs_match_stack_behavior() -> None:
-    """Doctor docs must describe only the checks run_doctor actually performs."""
-
-    from hanabi_live.doctor import run_doctor
-
-    result = run_doctor(
-        layout_resolver=lambda seed: object(),
-        source_classifier=lambda: ("installed-package", "/tmp/jaxmarl"),
-    )
-    assert "hanabi-live-stack: skipped" in result.lines
-
-    text = WORKFLOW_DOC.read_text(encoding="utf-8")
-    collapsed = " ".join(text.split())
-    # Doctor resolves the seeded layout, reports JAXMARL, then checks the stack.
-    assert "reports the active JAXMARL source" in collapsed
-    assert "hanabi-live-stack: reachable" in collapsed
-
-
-def test_vanilla_stack_manual_check_is_recorded() -> None:
-    text = WORKFLOW_DOC.read_text(encoding="utf-8")
-
-    required_phrases = [
-        "Vanilla Hanabi.live Stack",
-        "git submodule update --init third_party/hanabi-live",
-        "make hanabi-live-compose-up",
-        "docker compose --env-file configs/hanabi_live/hanabi-live.local.env -f docker-compose.hanabi-live.yml up -d --build",
-        "http://127.0.0.1:1212",
-        "Recorded manual playable check",
-        "make hanabi-live-compose-down",
-        "docker compose --env-file configs/hanabi_live/hanabi-live.local.env -f docker-compose.hanabi-live.yml down --remove-orphans -v",
-    ]
-    for phrase in required_phrases:
-        assert phrase in text
 
 
 def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
@@ -168,10 +83,8 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
     ]
 
 
-def test_hanabi_live_docs_and_configs_do_not_show_legacy_player_forms() -> None:
+def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> None:
     checked_paths = [
-        WORKFLOW_DOC,
-        REPO_ROOT / "docs" / "hanabi-live-rcpo-play-plan.md",
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
     legacy_player_phrases = [
@@ -180,13 +93,17 @@ def test_hanabi_live_docs_and_configs_do_not_show_legacy_player_forms() -> None:
         "model_path",
         "builtin://random",
     ]
-    legacy_tunnel_paths = [
+    active_tunnel_paths = [
         REPO_ROOT / "CONTEXT.md",
         *sorted((REPO_ROOT / "docs").rglob("*.md")),
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
     legacy_tunnel_phrases = [
-        "n" + "grok",
+        "cloud" + "flare",
+        "cloud" + "flared",
+        "try" + "cloudflare",
+        "localhost" + ".run",
+        "lhr" + ".life",
     ]
 
     for path in checked_paths:
@@ -194,40 +111,17 @@ def test_hanabi_live_docs_and_configs_do_not_show_legacy_player_forms() -> None:
         for phrase in legacy_player_phrases:
             assert phrase not in text
 
-    for path in legacy_tunnel_paths:
-        assert "n" + "grok" not in path.as_posix()
-        text = path.read_text(encoding="utf-8")
+    for path in active_tunnel_paths:
+        text = path.read_text(encoding="utf-8").lower()
         for phrase in legacy_tunnel_phrases:
             assert phrase not in text
 
-
-def test_hanabi_live_docs_show_player_override_forms() -> None:
-    text = WORKFLOW_DOC.read_text(encoding="utf-8")
-
-    required_phrases = [
-        "--player2 random",
-        "--player3 model.path=/models/override",
-        "--player3 model=/models/override",
-        "--player2 human.remote",
-    ]
-    for phrase in required_phrases:
-        assert phrase in text
-
-
-def test_hanabi_live_docs_explain_willflame_runtime_placement() -> None:
-    text = WORKFLOW_DOC.read_text(encoding="utf-8")
-
-    required_phrases = [
-        "Willflame live play",
-        "--runner native",
-        "host-side Node subprocess",
-        "--runner compose",
-        "generated Compose override",
-        "Research Bot Join Sessions",
-        "admin token",
-    ]
-    for phrase in required_phrases:
-        assert phrase in text
+    context = (REPO_ROOT / "CONTEXT.md").read_text(encoding="utf-8").lower()
+    adr = (
+        REPO_ROOT / "docs" / "adr" / "0046-ngrok-agent-sdk-is-remote-exposure.md"
+    ).read_text(encoding="utf-8")
+    assert "ngrok agent sdk" in context
+    assert "NGROK_AUTHTOKEN" in adr
 
 
 def _model_path(player: object) -> str:

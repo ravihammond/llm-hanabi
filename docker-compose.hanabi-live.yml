@@ -57,17 +57,5 @@ services:
       - --experimental-strip-types
       - src/hanabi_live/willflame_client.ts
 
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    profiles:
-      - remote
-    command:
-      - tunnel
-      - --no-autoupdate
-      - --url
-      - http://host.docker.internal:${HANABI_LIVE_PORT:-1212}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-
 volumes:
   hanabi_live_pgdata:
