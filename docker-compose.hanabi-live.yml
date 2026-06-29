@@ -22,7 +22,7 @@ services:
       context: ./third_party/hanabi-live
       dockerfile: ../../docker/hanabi-live-server.Dockerfile
       args:
-        HANABI_LIVE_COMMIT: 066b5bca96b1bae264c7f2073d2d6fb1565a9e8d
+        HANABI_LIVE_COMMIT: 65fd05ac75ffc71e32b310e61b37da6bc19e26eb
     depends_on:
       hanabi-live-db:
         condition: service_healthy

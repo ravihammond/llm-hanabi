@@ -29,6 +29,22 @@ def test_repo_compose_file_builds_vendored_hanabi_live_stack() -> None:
     assert "research-control:" not in text
 
 
+def test_compose_server_revision_matches_vendored_hanabi_live_commit() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+    submodule_head = subprocess.run(
+        ["git", "-C", "third_party/hanabi-live", "rev-parse", "HEAD"],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+    revision_arg = compose["services"]["hanabi-live-server"]["build"]["args"][
+        "HANABI_LIVE_COMMIT"
+    ]
+
+    assert revision_arg == submodule_head
+
+
 def test_default_stack_command_runner_captures_successful_command_output(
     monkeypatch,
 ) -> None:
