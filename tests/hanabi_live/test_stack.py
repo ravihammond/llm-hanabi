@@ -254,6 +254,17 @@ def test_hanabi_live_fork_exposes_cloudflare_tunnel_websocket_health() -> None:
     assert 'strings.HasSuffix(host, ".trycloudflare.com")' in research_http
 
 
+def test_hanabi_live_fork_rejects_retired_tunnel_websocket_hosts() -> None:
+    checked_paths = [
+        Path("third_party/hanabi-live/packages/client/src/websocketHost.ts"),
+    ]
+
+    for path in checked_paths:
+        text = path.read_text(encoding="utf-8")
+        assert "localhost.run" not in text
+        assert "lhr.life" not in text
+
+
 def test_hanabi_live_go_wrapper_runs_go_inside_docker() -> None:
     wrapper = Path("scripts/hanabi_live_go.sh").read_text(encoding="utf-8")
 
