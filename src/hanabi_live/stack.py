@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import http.client
 import socket
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -19,6 +21,8 @@ class DockerHealthError(DockerStackError):
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess]
 HealthChecker = Callable[[str], bool]
 PortChecker = Callable[[str, int], bool]
+Sleeper = Callable[[float], None]
+MonotonicClock = Callable[[], float]
 
 
 def _run_quiet(command: list[str]) -> subprocess.CompletedProcess:
@@ -41,6 +45,10 @@ class DockerComposeStack:
     command_runner: CommandRunner = _run_quiet
     health_checker: HealthChecker | None = None
     port_checker: PortChecker | None = None
+    startup_timeout_seconds: float = 60.0
+    poll_interval_seconds: float = 1.0
+    sleep: Sleeper = time.sleep
+    monotonic: MonotonicClock = time.monotonic
 
     @property
     def control_base_url(self) -> str:
@@ -57,7 +65,6 @@ class DockerComposeStack:
             )
         if not self.env_file.exists():
             raise DockerStackError(f"Docker Compose env file not found: {self.env_file}")
-        _run_best_effort(self.command_runner, ["make", "hanabi-live-native-down"])
         self.stop()
         if not self._control_port_is_available():
             raise DockerStackError(
@@ -73,13 +80,14 @@ class DockerComposeStack:
             str(self.compose_file),
             "up",
             "-d",
+            "--build",
         ]
         completed = self.command_runner(command)
         if completed.returncode != 0:
             output = _completed_output(completed)
             raise DockerStackError(f"Docker Compose startup failed: {output}")
 
-        if not self.is_control_api_running():
+        if not self._wait_for_control_api():
             health_url = f"{self.control_base_url}/health"
             raise DockerHealthError(f"Health check failed for {health_url}.")
 
@@ -114,84 +122,21 @@ class DockerComposeStack:
         port_checker = self.port_checker or _port_is_available
         return port_checker(self.control_host, self.control_port)
 
-
-@dataclass(frozen=True)
-class NativeHanabiLiveStack:
-    """Start the local Hanabi.live fork through the native no-Docker runner."""
-
-    env_file: Path = Path("configs/hanabi_live/hanabi-live.local.env")
-    control_port: int = 8081
-    control_host: str = "127.0.0.1"
-    command_runner: CommandRunner = _run_quiet
-    health_checker: HealthChecker | None = None
-    port_checker: PortChecker | None = None
-
-    @property
-    def control_base_url(self) -> str:
-        """Return the localhost research control API base URL."""
-
-        return f"http://{self.control_host}:{self.control_port}"
-
-    def start(self) -> None:
-        """Start the native runner and verify the research control API health."""
-
-        if not self.env_file.exists():
-            raise DockerStackError(f"Hanabi.live env file not found: {self.env_file}")
-        self.stop()
-        _run_best_effort(
-            self.command_runner,
-            [
-                "docker",
-                "compose",
-                "--env-file",
-                str(self.env_file),
-                "-f",
-                "docker-compose.hanabi-live.yml",
-                "down",
-                "--remove-orphans",
-                "-v",
-            ],
-        )
-        if not self._control_port_is_available():
-            raise DockerStackError(
-                f"Port {self.control_host}:{self.control_port} is unavailable."
-            )
-
-        completed = self.command_runner(["make", "hanabi-live-native-up"])
-        if completed.returncode != 0:
-            output = _completed_output(completed)
-            raise DockerStackError(f"Native Hanabi.live startup failed: {output}")
-
-        if not self.is_control_api_running():
-            health_url = f"{self.control_base_url}/health"
-            raise DockerHealthError(f"Health check failed for {health_url}.")
-
-    def stop(self) -> None:
-        """Stop the native Hanabi.live runner."""
-
-        completed = self.command_runner(["make", "hanabi-live-native-down"])
-        if completed.returncode != 0:
-            output = _completed_output(completed)
-            raise DockerStackError(f"Native Hanabi.live shutdown failed: {output}")
-
-    def is_control_api_running(self) -> bool:
-        """Return whether the localhost control API is already healthy."""
-
-        if self._control_port_is_available():
-            return False
-        health_checker = self.health_checker or _http_health_check
-        return health_checker(f"{self.control_base_url}/health")
-
-    def _control_port_is_available(self) -> bool:
-        port_checker = self.port_checker or _port_is_available
-        return port_checker(self.control_host, self.control_port)
+    def _wait_for_control_api(self) -> bool:
+        deadline = self.monotonic() + self.startup_timeout_seconds
+        while True:
+            if self.is_control_api_running():
+                return True
+            if self.monotonic() >= deadline:
+                return False
+            self.sleep(self.poll_interval_seconds)
 
 
 def _http_health_check(url: str) -> bool:
     try:
         with request.urlopen(url, timeout=10) as response:
             return response.status == 200
-    except (error.URLError, TimeoutError):
+    except (OSError, error.URLError, TimeoutError, http.client.HTTPException):
         return False
 
 
@@ -213,12 +158,3 @@ def _completed_output(completed: subprocess.CompletedProcess) -> str:
         _completed_text(completed.stderr),
     ]
     return "\n".join(part for part in parts if part) or "no command output"
-
-
-def _run_best_effort(
-    command_runner: CommandRunner, command: list[str]
-) -> subprocess.CompletedProcess | None:
-    try:
-        return command_runner(command)
-    except OSError:
-        return None

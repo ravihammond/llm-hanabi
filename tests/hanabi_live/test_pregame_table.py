@@ -273,7 +273,7 @@ def test_pregame_table_writes_willflame_failure_artifact(tmp_path: Path) -> None
                 report={
                     "failure_type": "willflame_startup_failure",
                     "roster_player_id": "roster_player_1",
-                    "stderr_excerpt": "native client crashed",
+                    "stderr_excerpt": "compose service crashed",
                 },
             )
 
@@ -301,7 +301,7 @@ def test_pregame_table_writes_willflame_failure_artifact(tmp_path: Path) -> None
     assert failure["status"] == "failed"
     assert failure["game_id"] == "pregame_table_700_game_0"
     assert failure["failure"]["failure_type"] == "willflame_startup_failure"
-    assert failure["failure"]["stderr_excerpt"] == "native client crashed"
+    assert failure["failure"]["stderr_excerpt"] == "compose service crashed"
     assert failure["partial_replay"]["players_by_seat"][0]["runtime"] == {
         "kind": "willflame",
         "convention": "h-group",

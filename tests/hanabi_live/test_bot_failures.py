@@ -678,7 +678,7 @@ def test_willflame_startup_failure_preserves_failure_artifact(
                 report={
                     "failure_type": "willflame_startup_failure",
                     "roster_player_id": "roster_player_1",
-                    "stderr_excerpt": "native client crashed",
+                    "stderr_excerpt": "compose service crashed",
                 },
             )
 
@@ -704,7 +704,7 @@ def test_willflame_startup_failure_preserves_failure_artifact(
     assert failure["status"] == "failed"
     assert failure["game_id"] == "single_game_407"
     assert failure["failure"]["failure_type"] == "willflame_startup_failure"
-    assert failure["failure"]["stderr_excerpt"] == "native client crashed"
+    assert failure["failure"]["stderr_excerpt"] == "compose service crashed"
     assert failure["partial_replay"]["players_by_seat"][0]["runtime"] == {
         "kind": "willflame",
         "convention": "h-group",

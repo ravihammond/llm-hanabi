@@ -72,7 +72,7 @@ markers = [
     "jax: marks tests that require the JAX stack (deselect with '-m not jax')",
     "codex_live: marks opt-in live milestone-audit smoke tests that call real codex exec",
     "willflame: marks tests that require Node and the pinned WillFlame Bot submodule",
-    "hanabi_live_native: marks opt-in native Hanabi.live tests that launch Postgres, Go, Node, and Playwright",
+    "hanabi_live_compose: marks opt-in Compose Hanabi.live browser smoke tests",
 ]
 filterwarnings = [
     "ignore:JAXopt is no longer maintained.*:DeprecationWarning",

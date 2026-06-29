@@ -41,10 +41,9 @@ from hanabi_live.single_game import (
     DEFAULT_BOT_ACTION_DELAY_SECONDS,
     run_single_game_live_slice,
 )
-from hanabi_live.stack import DockerComposeStack, NativeHanabiLiveStack
+from hanabi_live.stack import DockerComposeStack
 from hanabi_live.willflame import (
     DockerComposeWillflameRuntime,
-    NativeWillflameRuntime,
     WillflameRuntimeSpec,
 )
 
@@ -670,7 +669,6 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--write-artifact")
     play.add_argument("--replay-dir", default="artifacts/hanabi-live/replays")
     play.add_argument("--pregame-games", type=int, default=2)
-    play.add_argument("--runner", choices=["native", "compose"], default="native")
     play.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
     play.add_argument("--control-port", type=int, default=8081)
     play.add_argument("--no-start-stack", action="store_true")
@@ -699,7 +697,7 @@ def _start_stack_and_create_single_game(
 ) -> tuple[
     CreatedSingleGame,
     ResearchControlClient,
-    DockerComposeStack | NativeHanabiLiveStack,
+    DockerComposeStack,
     bool,
 ]:
     stack, admin_token, owns_stack = _prepare_control_api_stack(
@@ -721,7 +719,7 @@ def _start_stack_and_create_pregame_table(
 ) -> tuple[
     CreatedPregameTable,
     ResearchControlClient,
-    DockerComposeStack | NativeHanabiLiveStack,
+    DockerComposeStack,
     bool,
 ]:
     stack, admin_token, owns_stack = _prepare_control_api_stack(
@@ -753,7 +751,7 @@ def _prepare_control_api_stack(
     args: argparse.Namespace,
     *,
     replace_existing: bool = False,
-) -> tuple[DockerComposeStack | NativeHanabiLiveStack, str, bool]:
+) -> tuple[DockerComposeStack, str, bool]:
     stack = _build_stack(args)
     existing_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
     if _stack_is_running(stack):
@@ -794,9 +792,7 @@ def _prepare_control_api_stack(
     return stack, admin_token, True
 
 
-def _replace_existing_control_api_stack(
-    stack: DockerComposeStack | NativeHanabiLiveStack,
-) -> None:
+def _replace_existing_control_api_stack(stack: DockerComposeStack) -> None:
     _setup_update("stack", "running", "stopping existing stack")
     stack.stop()
     if _stack_is_running(stack):
@@ -806,16 +802,14 @@ def _replace_existing_control_api_stack(
         )
 
 
-def _build_stack(args: argparse.Namespace) -> DockerComposeStack | NativeHanabiLiveStack:
-    if getattr(args, "runner", "compose") == "native":
-        return NativeHanabiLiveStack(control_port=args.control_port)
+def _build_stack(args: argparse.Namespace) -> DockerComposeStack:
     return DockerComposeStack(
         compose_file=Path(args.compose_file),
         control_port=args.control_port,
     )
 
 
-def _stack_is_running(stack: DockerComposeStack | NativeHanabiLiveStack) -> bool:
+def _stack_is_running(stack: DockerComposeStack) -> bool:
     return bool(getattr(stack, "is_control_api_running", lambda: False)())
 
 
@@ -825,7 +819,7 @@ def _start_stack_create_game_and_maybe_tunnel(
     CreatedSingleGame,
     ResearchControlClient,
     RemoteJoinAccess | None,
-    DockerComposeStack | NativeHanabiLiveStack,
+    DockerComposeStack,
     bool,
 ]:
     if not _has_remote_human(payload):
@@ -847,7 +841,7 @@ def _start_stack_create_table_and_maybe_tunnel(
     CreatedPregameTable,
     ResearchControlClient,
     RemoteJoinAccess | None,
-    DockerComposeStack | NativeHanabiLiveStack,
+    DockerComposeStack,
     bool,
 ]:
     if not _has_remote_human(payload):
@@ -925,7 +919,7 @@ def _created_session_id(created_session: CreatedSingleGame | CreatedPregameTable
 
 
 def _stop_stack_after_interrupt(
-    stack: DockerComposeStack | NativeHanabiLiveStack,
+    stack: DockerComposeStack,
 ) -> None:
     prior_sigint_handler = signal.getsignal(signal.SIGINT)
     try:
@@ -941,7 +935,7 @@ def _stop_stack_after_interrupt(
 def _cleanup_play_session(
     *,
     tunnel: RemoteJoinAccess | None,
-    stack: DockerComposeStack | NativeHanabiLiveStack,
+    stack: DockerComposeStack,
     interrupted: bool,
     owns_stack: bool,
 ) -> None:
@@ -954,7 +948,7 @@ def _cleanup_play_session(
 
 
 def _stop_stack_after_setup_failure(
-    stack: DockerComposeStack | NativeHanabiLiveStack,
+    stack: DockerComposeStack,
 ) -> None:
     _stop_stack_with_shutdown_reporter(
         stack,
@@ -963,7 +957,7 @@ def _stop_stack_after_setup_failure(
 
 
 def _stop_stack_with_shutdown_reporter(
-    stack: DockerComposeStack | NativeHanabiLiveStack,
+    stack: DockerComposeStack,
     *,
     running_detail: str,
 ) -> None:
@@ -1068,9 +1062,7 @@ def _mint_willflame_specs(
 
 def _build_willflame_runtime(
     args: argparse.Namespace, *, replay_dir: Path
-) -> NativeWillflameRuntime | DockerComposeWillflameRuntime:
-    if getattr(args, "runner", "native") == "native":
-        return NativeWillflameRuntime()
+) -> DockerComposeWillflameRuntime:
     return DockerComposeWillflameRuntime(
         compose_file=Path(args.compose_file),
         override_dir=replay_dir,

@@ -16,7 +16,6 @@ WILLFLAME_CONVENTION_TO_NATIVE = {
     "ref-sieve": "RefSieve",
     "playful-sieve": "PlayfulSieve",
 }
-DEFAULT_WILLFLAME_CLIENT_ENTRY = Path("src/hanabi_live/willflame_client.ts")
 DEFAULT_COMPOSE_WILLFLAME_SERVER_URL = "http://hanabi-live-server"
 
 
@@ -42,105 +41,7 @@ class WillflameRuntimeSpec:
     join_session: CreatedBotJoinSession
 
 
-@dataclass
-class _ManagedProcess:
-    roster_player_id: str
-    command: list[str]
-    cwd: Path
-    process: Any
-
-
-PopenFactory = Callable[..., Any]
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess]
-
-
-@dataclass
-class NativeWillflameRuntime:
-    """Run live Willflame clients as host-side Node subprocesses."""
-
-    server_url: str | None = None
-    client_entry: Path = DEFAULT_WILLFLAME_CLIENT_ENTRY
-    cwd: Path = field(default_factory=Path.cwd)
-    popen: PopenFactory = subprocess.Popen
-    shutdown_timeout_seconds: float = 5.0
-    _processes: list[_ManagedProcess] = field(default_factory=list, init=False)
-
-    def start(self, specs: list[WillflameRuntimeSpec]) -> None:
-        """Start one native client process for each Willflame Roster Player."""
-
-        for spec in specs:
-            command = [
-                "node",
-                "--experimental-strip-types",
-                str(self.client_entry),
-                *_willflame_client_args(
-                    spec,
-                    server_url=self.server_url or spec.join_session.server_url,
-                ),
-            ]
-            try:
-                process = self.popen(
-                    command,
-                    cwd=self.cwd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-            except OSError as exc:
-                raise BotFailureError(
-                    f"Willflame {spec.roster_player_id} startup failed: {exc}",
-                    report={
-                        "failure_type": "willflame_startup_failure",
-                        "roster_player_id": spec.roster_player_id,
-                        "command": command,
-                        "cwd": str(self.cwd),
-                        "message": str(exc),
-                    },
-                ) from exc
-            self._processes.append(
-                _ManagedProcess(
-                    roster_player_id=spec.roster_player_id,
-                    command=command,
-                    cwd=self.cwd,
-                    process=process,
-                )
-            )
-        self.assert_healthy()
-
-    def assert_healthy(self) -> None:
-        """Raise if any native Willflame process has exited."""
-
-        for managed in self._processes:
-            exit_code = managed.process.poll()
-            if exit_code is None:
-                continue
-            raise BotFailureError(
-                f"Willflame {managed.roster_player_id} exited with code {exit_code}.",
-                report={
-                    "failure_type": "willflame_process_crash",
-                    "roster_player_id": managed.roster_player_id,
-                    "command": managed.command,
-                    "cwd": str(managed.cwd),
-                    "exit_code": exit_code,
-                    "stdout_excerpt": _stream_excerpt(managed.process.stdout),
-                    "stderr_excerpt": _stream_excerpt(managed.process.stderr),
-                },
-            )
-
-    def shutdown(self) -> None:
-        """Terminate native Willflame subprocesses."""
-
-        for managed in self._processes:
-            process = managed.process
-            if process.poll() is not None:
-                continue
-            process.terminate()
-            try:
-                process.wait(timeout=self.shutdown_timeout_seconds)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=self.shutdown_timeout_seconds)
 
 
 @dataclass
@@ -291,15 +192,6 @@ def _service_name(roster_player_id: str) -> str:
 
 def _safe_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-
-
-def _stream_excerpt(stream: Any, *, limit: int = 4000) -> str:
-    if stream is None:
-        return ""
-    try:
-        return str(stream.read() or "")[:limit]
-    except Exception:
-        return ""
 
 
 def _completed_text(value: object) -> str:

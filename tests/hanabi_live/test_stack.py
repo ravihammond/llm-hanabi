@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import subprocess
 from pathlib import Path
@@ -12,7 +13,6 @@ from hanabi_live.stack import (
     DockerComposeStack,
     DockerHealthError,
     DockerStackError,
-    NativeHanabiLiveStack,
 )
 
 
@@ -40,12 +40,14 @@ def test_default_stack_command_runner_captures_successful_command_output(
 
     monkeypatch.setattr(stack_module.subprocess, "run", fake_run)
 
-    completed = NativeHanabiLiveStack().command_runner(["make", "hanabi-live-native-up"])
+    completed = DockerComposeStack(compose_file=Path("compose.yml")).command_runner(
+        ["docker", "compose", "version"]
+    )
 
     assert completed.returncode == 0
     assert calls == [
         {
-            "command": ["make", "hanabi-live-native-up"],
+            "command": ["docker", "compose", "version"],
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
@@ -53,7 +55,7 @@ def test_default_stack_command_runner_captures_successful_command_output(
     ]
 
 
-def test_compose_server_image_matches_native_runtime_assumptions() -> None:
+def test_compose_server_image_matches_live_stack_assumptions() -> None:
     dockerfile = Path("docker/hanabi-live-server.Dockerfile").read_text(
         encoding="utf-8"
     )
@@ -78,88 +80,32 @@ def test_repo_compose_file_does_not_require_host_env_for_vanilla_stack() -> None
     assert "${HANABI_LIVE_ADMIN_TOKEN:?" not in text
 
 
-def test_makefile_exposes_native_hanabi_live_runner_targets() -> None:
+def test_makefile_exposes_only_compose_hanabi_live_runner_targets() -> None:
     makefile = Path("Makefile").read_text(encoding="utf-8")
 
     assert ".PHONY:" in makefile
-    assert "hanabi-live-native-up" in makefile
-    assert "hanabi-live-native-api" in makefile
-    assert "hanabi-live-native-down" in makefile
     assert "hanabi-live-go-test" in makefile
+    assert "hanabi-live-compose-up" in makefile
+    assert "hanabi-live-compose-down" in makefile
     assert (
         "cd third_party/hanabi-live/server/src && ../../../../scripts/hanabi_live_go.sh test . -run TestResearchControlAPI -count=1"
         in makefile
     )
-    assert (
-        "scripts/hanabi_live_native.sh up configs/hanabi_live/hanabi-live.local.env"
-        in makefile
-    )
-    assert (
-        "scripts/hanabi_live_native.sh api configs/hanabi_live/hanabi-live.local.env"
-        in makefile
-    )
-    assert "scripts/hanabi_live_native.sh down" in makefile
-
-
-def test_makefile_exposes_compose_hanabi_live_runner_targets() -> None:
-    makefile = Path("Makefile").read_text(encoding="utf-8")
-
-    assert "hanabi-live-compose-up" in makefile
-    assert "hanabi-live-compose-down" in makefile
     assert (
         "$(DOCKER) compose --env-file $(HANABI_LIVE_ENV) -f docker-compose.hanabi-live.yml"
         in makefile
     )
     assert "$(HANABI_LIVE_COMPOSE) up -d --build" in makefile
     assert "$(HANABI_LIVE_COMPOSE) down --remove-orphans -v" in makefile
+    assert "hanabi-live-native-up" not in makefile
+    assert "hanabi-live-native-api" not in makefile
+    assert "hanabi-live-native-down" not in makefile
+    assert "scripts/hanabi_live_native.sh" not in makefile
 
 
-def test_native_runner_delegates_build_and_migration_to_hanabi_live_fork() -> None:
-    runner = Path("scripts/hanabi_live_native.sh").read_text(encoding="utf-8")
-
-    assert "set -Eeuo pipefail" in runner
-    assert 'SOCKET_DIR="${HANABI_LIVE_NATIVE_SOCKET_DIR:-/tmp/' in runner
-    assert 'CACHE_DIR="${HANABI_LIVE_NATIVE_CACHE_DIR:-$ROOT_DIR/.local/hanabi-live-native-cache}"' in runner
-    assert 'export GOMODCACHE="$CACHE_DIR/go-mod"' in runner
-    assert 'export GOCACHE="$CACHE_DIR/go-build"' in runner
-    assert 'export PORT="$HANABI_LIVE_PORT"' in runner
-    assert 'export LOCALHOST_PORT="$HANABI_LIVE_LOCALHOST_PORT"' in runner
-    assert "prepare_client_metadata" in runner
-    assert "prepare_dev_client_bundle" in runner
-    assert "main.min.js" in runner
-    assert "cleanup_failed_startup" in runner
-    assert "trap cleanup_failed_startup EXIT INT TERM" in runner
-    assert "npm install --ignore-scripts --omit=dev" in runner
-    assert "return 1" in runner
-    assert "third_party/hanabi-live/packages/client/build_client.sh" in runner
-    assert "third_party/hanabi-live/server/build_server.sh" in runner
-    assert "third_party/hanabi-live/install/install_database_schema.sh" in runner
-    assert "initdb" in runner
-    assert "pg_ctl" in runner
-    assert "createdb" in runner
-    assert "start_docker_postgres" in runner
-    assert "build_server_with_docker" in runner
-    assert "python3 -" in runner
-    assert "os.setsid()" in runner
-    assert 'GO_IMAGE="${HANABI_LIVE_GO_IMAGE:-golang:1.17-buster}"' in runner
-    assert 'POSTGRES_IMAGE="${HANABI_LIVE_POSTGRES_IMAGE:-postgres:12}"' in runner
-    assert 'docker exec -i "$DB_CONTAINER_NAME"' in runner
-    assert 'go build -o "$FORK_DIR/hanabi-live" .' in runner
-    assert "HANABI_LIVE_SKIP_CLIENT_BUILD" in runner
-
-
-def test_native_runner_preserves_cli_control_api_overrides() -> None:
-    runner = Path("scripts/hanabi_live_native.sh").read_text(encoding="utf-8")
-
-    assert 'local inherited_admin_token="${HANABI_LIVE_ADMIN_TOKEN:-}"' in runner
-    assert (
-        'local inherited_localhost_port="${HANABI_LIVE_LOCALHOST_PORT:-}"'
-        in runner
-    )
-    assert 'local inherited_fork_localhost_port="${LOCALHOST_PORT:-}"' in runner
-    assert 'HANABI_LIVE_ADMIN_TOKEN="$inherited_admin_token"' in runner
-    assert 'HANABI_LIVE_LOCALHOST_PORT="$inherited_localhost_port"' in runner
-    assert 'HANABI_LIVE_LOCALHOST_PORT="$inherited_fork_localhost_port"' in runner
+def test_native_hanabi_live_runner_surfaces_are_removed() -> None:
+    assert not hasattr(stack_module, "NativeHanabiLiveStack")
+    assert not Path("scripts/hanabi_live_native.sh").exists()
 
 
 def test_client_build_dependencies_exclude_legacy_criticalcss_chain() -> None:
@@ -297,10 +243,21 @@ def test_repo_compose_control_api_lives_in_hanabi_live_server() -> None:
     assert server["environment"]["HANABI_LIVE_ADMIN_TOKEN"] == (
         "${HANABI_LIVE_ADMIN_TOKEN:-local-dev-admin-token}"
     )
+    assert server["environment"]["LOCALHOST_HOST"] == "0.0.0.0"
     assert "./configs/hanabi_live/hanabi-live.local.env:/root/hanabi-live/.env:ro" in (
         server["volumes"]
     )
     assert compose["volumes"] == {"hanabi_live_pgdata": None}
+
+
+def test_hanabi_live_fork_keeps_localhost_control_api_bind_configurable() -> None:
+    source = Path("third_party/hanabi-live/server/src/http_localhost.go").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'host := os.Getenv("LOCALHOST_HOST")' in source
+    assert 'host = "127.0.0.1"' in source
+    assert 'Addr:         host + ":" + strconv.Itoa(port)' in source
 
 
 def test_repo_compose_file_defines_shared_willflame_runtime_template() -> None:
@@ -365,13 +322,13 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
         command_runner=runner,
         health_checker=lambda url: False,
         port_checker=lambda host, port: True,
+        startup_timeout_seconds=0,
     )
 
     with pytest.raises(DockerHealthError, match="Health check failed"):
         stack.start()
 
     assert calls == [
-        ["make", "hanabi-live-native-down"],
         [
             "docker",
             "compose",
@@ -392,8 +349,80 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
             str(compose_file),
             "up",
             "-d",
+            "--build",
         ]
     ]
+
+
+def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    calls: list[list[str]] = []
+    sleeps: list[float] = []
+    clock = 0.0
+    port_results = [True, False, False]
+    health_results = [False, True]
+
+    def sleep(seconds: float) -> None:
+        nonlocal clock
+        sleeps.append(seconds)
+        clock += seconds
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        control_port=8081,
+        command_runner=lambda command: calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+        health_checker=lambda url: health_results.pop(0),
+        port_checker=lambda host, port: port_results.pop(0),
+        startup_timeout_seconds=2,
+        poll_interval_seconds=0.5,
+        sleep=sleep,
+        monotonic=lambda: clock,
+    )
+
+    stack.start()
+
+    assert sleeps == [0.5]
+    assert health_results == []
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "down",
+            "--remove-orphans",
+            "-v",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
+            "--build",
+        ],
+    ]
+
+
+def test_http_health_check_treats_remote_disconnect_as_not_ready(
+    monkeypatch,
+) -> None:
+    def disconnected(*_args, **_kwargs):
+        raise http.client.RemoteDisconnected("Remote end closed connection")
+
+    monkeypatch.setattr(stack_module.request, "urlopen", disconnected)
+
+    assert stack_module._http_health_check("http://127.0.0.1:8081/health") is False
 
 
 def test_stack_reports_unavailable_control_port(tmp_path: Path) -> None:
@@ -438,7 +467,6 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
     stack.start()
 
     assert calls == [
-        ["make", "hanabi-live-native-down"],
         [
             "docker",
             "compose",
@@ -459,41 +487,8 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
             str(compose_file),
             "up",
             "-d",
+            "--build",
         ],
-    ]
-
-
-def test_native_stack_invokes_native_runner_and_checks_health(tmp_path: Path) -> None:
-    env_file = tmp_path / "hanabi-live.env"
-    env_file.write_text("HANABI_LIVE_PORT=1212\n")
-    calls: list[list[str]] = []
-    port_results = [True, False]
-
-    stack = NativeHanabiLiveStack(
-        env_file=env_file,
-        control_port=8081,
-        command_runner=lambda command: calls.append(command)
-        or subprocess.CompletedProcess(command, 0, "", ""),
-        health_checker=lambda url: url == "http://127.0.0.1:8081/health",
-        port_checker=lambda host, port: port_results.pop(0),
-    )
-
-    stack.start()
-
-    assert calls == [
-        ["make", "hanabi-live-native-down"],
-        [
-            "docker",
-            "compose",
-            "--env-file",
-            str(env_file),
-            "-f",
-            "docker-compose.hanabi-live.yml",
-            "down",
-            "--remove-orphans",
-            "-v",
-        ],
-        ["make", "hanabi-live-native-up"],
     ]
 
 
@@ -529,17 +524,3 @@ def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:
             "-v",
         ]
     ]
-
-
-def test_native_stack_stop_runs_native_down_target() -> None:
-    calls: list[list[str]] = []
-
-    def runner(command: list[str]) -> subprocess.CompletedProcess:
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    stack = NativeHanabiLiveStack(command_runner=runner)
-
-    stack.stop()
-
-    assert calls == [["make", "hanabi-live-native-down"]]

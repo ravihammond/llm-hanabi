@@ -259,32 +259,7 @@ def _run_vanilla_browser_smoke(script: Path) -> None:
     )
 
 
-@pytest.mark.hanabi_live_native
-def test_native_runner_starts_observable_vanilla_hanabi_live_game(
-    tmp_path: Path,
-) -> None:
-    if os.environ.get("RUN_HANABI_LIVE_NATIVE_SMOKE") != "1":
-        pytest.skip("set RUN_HANABI_LIVE_NATIVE_SMOKE=1 to run native browser smoke")
-
-    script = _write_vanilla_browser_smoke_script(tmp_path)
-
-    try:
-        subprocess.run(
-            ["make", "hanabi-live-native-up"],
-            cwd=REPO_ROOT,
-            check=True,
-            text=True,
-        )
-        _run_vanilla_browser_smoke(script)
-    finally:
-        subprocess.run(
-            ["make", "hanabi-live-native-down"],
-            cwd=REPO_ROOT,
-            check=False,
-            text=True,
-        )
-
-
+@pytest.mark.hanabi_live_compose
 def test_compose_stack_starts_observable_vanilla_hanabi_live_game(
     tmp_path: Path,
 ) -> None:

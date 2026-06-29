@@ -204,7 +204,22 @@ def test_join_link_section_pluralizes_only_for_multiple_rows() -> None:
     assert "Remote human links" not in text
 
 
-def test_local_model_bot_configs_run_through_native_runner(
+def test_play_cli_does_not_expose_runner_selection(capsys) -> None:
+    with pytest.raises(SystemExit) as help_exit:
+        cli.main(["play", "--help"])
+    assert help_exit.value.code == 0
+    help_output = capsys.readouterr().out
+
+    assert "--runner" not in help_output
+    assert "native" not in help_output
+
+    with pytest.raises(SystemExit) as parse_exit:
+        cli.main(["play", "--runner", "compose", "--no-start-stack"])
+    assert parse_exit.value.code == 2
+    assert "unrecognized arguments: --runner" in capsys.readouterr().err
+
+
+def test_local_model_bot_configs_run_through_compose_stack(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_paths = [
@@ -231,10 +246,11 @@ def test_local_model_bot_configs_run_through_native_runner(
             roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
         )
 
-    class FakeNativeStack:
+    class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             self.control_port = control_port
 
         def is_control_api_running(self) -> bool:
@@ -274,7 +290,7 @@ def test_local_model_bot_configs_run_through_native_runner(
         return tmp_path / f"{created_game.game_id}.json"
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeNativeStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
@@ -339,7 +355,8 @@ players:
     class ExistingStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             assert control_port == 8081
             self.running = True
 
@@ -376,7 +393,7 @@ players:
 
     monkeypatch.delenv("HANABI_LIVE_ADMIN_TOKEN", raising=False)
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", ExistingStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", ExistingStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "fresh-token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
@@ -426,7 +443,8 @@ players:
     class ExistingStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             assert control_port == 8081
             self.running = True
 
@@ -463,7 +481,7 @@ players:
 
     monkeypatch.setenv("HANABI_LIVE_ADMIN_TOKEN", "stale-token")
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", ExistingStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", ExistingStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "fresh-token")
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
@@ -858,8 +876,6 @@ players:
             str(config_path),
             "--compose-file",
             str(compose_path),
-            "--runner",
-            "compose",
             "--no-browser",
         ]
     )
@@ -876,7 +892,7 @@ players:
     assert f"replay written: {tmp_path / 'replay.json'}" in output
 
 
-def test_play_native_mints_willflame_join_sessions_after_game_creation(
+def test_play_mints_willflame_join_sessions_after_game_creation(
     tmp_path: Path, monkeypatch
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -900,10 +916,11 @@ players:
 
     sequence: list[str] = []
 
-    class FakeNativeStack:
+    class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             assert control_port == 8081
 
         def is_control_api_running(self) -> bool:
@@ -944,7 +961,9 @@ players:
             )
 
     class FakeWillflameRuntime:
-        def __init__(self):
+        def __init__(self, *, compose_file: Path, override_dir: Path):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
+            assert override_dir == tmp_path
             sequence.append("runtime_built")
 
     def fake_live_slice(
@@ -974,14 +993,21 @@ players:
         return tmp_path / "replay.json"
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeNativeStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NativeWillflameRuntime", FakeWillflameRuntime)
+    monkeypatch.setattr(cli, "DockerComposeWillflameRuntime", FakeWillflameRuntime)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
     exit_code = cli.main(
-        ["play", "--config", str(config_path), "--no-browser"]
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--replay-dir",
+            str(tmp_path),
+            "--no-browser",
+        ]
     )
 
     assert exit_code == 0
@@ -1008,10 +1034,11 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
 
     sequence: list[str] = []
 
-    class FakeNativeStack:
+    class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             assert control_port == 8081
 
         def is_control_api_running(self) -> bool:
@@ -1065,7 +1092,9 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
             )
 
     class FakeWillflameRuntime:
-        def __init__(self):
+        def __init__(self, *, compose_file: Path, override_dir: Path):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
+            assert override_dir == tmp_path
             sequence.append("runtime_built")
 
     def fake_live_slice(
@@ -1088,9 +1117,9 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
         return tmp_path / "replay.json"
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeNativeStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "NativeWillflameRuntime", FakeWillflameRuntime)
+    monkeypatch.setattr(cli, "DockerComposeWillflameRuntime", FakeWillflameRuntime)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr("hanabi_live.config.secrets.randbelow", lambda _n: 4242)
@@ -1356,8 +1385,6 @@ players:
             str(config_path),
             "--compose-file",
             str(compose_path),
-            "--runner",
-            "compose",
             "--replay-dir",
             str(tmp_path),
             "--no-browser",
@@ -1527,9 +1554,7 @@ players:
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
-    exit_code = cli.main(
-        ["play", "--config", str(config_path), "--runner", "compose"]
-    )
+    exit_code = cli.main(["play", "--config", str(config_path)])
 
     assert exit_code == 130
     assert opened_urls == [
@@ -1648,8 +1673,6 @@ players:
             str(config_path),
             "--compose-file",
             str(compose_path),
-            "--runner",
-            "compose",
         ]
     )
 
@@ -1776,8 +1799,6 @@ players:
             str(config_path),
             "--compose-file",
             str(compose_path),
-            "--runner",
-            "compose",
         ]
     )
 
@@ -1897,9 +1918,7 @@ players:
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FailingTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_called)
 
-    exit_code = cli.main(
-        ["play", "--config", str(config_path), "--runner", "compose", "--no-browser"]
-    )
+    exit_code = cli.main(["play", "--config", str(config_path), "--no-browser"])
 
     assert exit_code == 1
     assert "stack_started" in lifecycle
@@ -1943,7 +1962,8 @@ players:
     class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             assert control_port == 8081
 
         def is_control_api_running(self) -> bool:
@@ -1992,7 +2012,7 @@ players:
     monkeypatch.delenv("HANABI_LIVE_TUNNEL_PROVIDER", raising=False)
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(
         cli, "CloudflareQuickTunnel", FakeCloudflareTunnel, raising=False
@@ -2057,7 +2077,8 @@ players:
     class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             assert control_port == 8081
 
         def is_control_api_running(self) -> bool:
@@ -2110,7 +2131,7 @@ players:
 
     monkeypatch.setattr(builtins, "print", recording_print)
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
@@ -2190,7 +2211,8 @@ players:
     class FakeStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             assert control_port == 8081
 
         def is_control_api_running(self) -> bool:
@@ -2239,7 +2261,7 @@ players:
         return replay_dir / "replay.json"
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
@@ -2309,7 +2331,8 @@ players:
     class FailingStack:
         control_base_url = "http://127.0.0.1:8081"
 
-        def __init__(self, *, control_port):
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
             assert control_port == 8081
 
         def is_control_api_running(self) -> bool:
@@ -2347,7 +2370,7 @@ players:
                 self.running = False
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
-    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FailingStack)
+    monkeypatch.setattr(cli, "DockerComposeStack", FailingStack)
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", LateStartingTunnel)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
@@ -2477,9 +2500,7 @@ players:
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", UnexpectedTunnel)
     monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
 
-    exit_code = cli.main(
-        ["play", "--config", str(config_path), "--runner", "compose", "--no-browser"]
-    )
+    exit_code = cli.main(["play", "--config", str(config_path), "--no-browser"])
 
     assert exit_code == 0
     output = capsys.readouterr().out
@@ -2601,8 +2622,6 @@ players:
             str(config_path),
             "--replay-dir",
             str(replay_dir),
-            "--runner",
-            "compose",
             "--no-browser",
             "--bot-action-delay",
             "0",
@@ -2715,9 +2734,7 @@ players:
     monkeypatch.setattr(cli.webbrowser, "open", lambda _url: None)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
-    exit_code = cli.main(
-        ["play", "--config", str(config_path), "--runner", "compose"]
-    )
+    exit_code = cli.main(["play", "--config", str(config_path)])
 
     assert exit_code == 130
     assert len(stack_instances) == 1
@@ -2814,8 +2831,6 @@ players:
             str(replay_dir),
             "--pregame-games",
             "2",
-            "--runner",
-            "compose",
         ]
     )
 
@@ -2957,8 +2972,6 @@ players:
             str(replay_dir),
             "--pregame-games",
             "2",
-            "--runner",
-            "compose",
         ]
     )
 

@@ -30,6 +30,7 @@ services:
       - ./configs/hanabi_live/hanabi-live.local.env
     environment:
       HANABI_LIVE_ADMIN_TOKEN: ${HANABI_LIVE_ADMIN_TOKEN:-local-dev-admin-token}
+      LOCALHOST_HOST: 0.0.0.0
     ports:
       - "127.0.0.1:${HANABI_LIVE_PORT:-1212}:80"
       - "127.0.0.1:${HANABI_LIVE_LOCALHOST_PORT:-8081}:8081"
