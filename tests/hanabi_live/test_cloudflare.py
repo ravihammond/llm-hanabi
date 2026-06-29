@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -156,6 +158,132 @@ def test_quick_tunnel_cleans_up_sidecar_when_startup_fails(tmp_path: Path) -> No
     ]
 
 
+def test_quick_tunnel_retries_transient_docker_network_startup_failure(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+    calls: list[list[str]] = []
+    up_attempts = 0
+
+    def runner(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+        nonlocal up_attempts
+        calls.append(command)
+        if "up" in command:
+            up_attempts += 1
+            if up_attempts == 1:
+                return subprocess.CompletedProcess(
+                    command,
+                    1,
+                    "",
+                    "failed to set up container networking: network abc not found",
+                )
+        if "logs" in command:
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                "INF https://quiet-river-123.trycloudflare.com\n",
+                "",
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    tunnel = cloudflare.CloudflareQuickTunnel(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=runner,
+        sleep=lambda _seconds: None,
+        log_timeout_seconds=0,
+    )
+
+    tunnel.start()
+    assert tunnel.public_base_url == "https://quiet-river-123.trycloudflare.com"
+    tunnel.shutdown()
+
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "--profile",
+            "remote",
+            "up",
+            "-d",
+            "cloudflared",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "stop",
+            "cloudflared",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "rm",
+            "-f",
+            "cloudflared",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "--profile",
+            "remote",
+            "up",
+            "-d",
+            "cloudflared",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "logs",
+            "--no-color",
+            "cloudflared",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "stop",
+            "cloudflared",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "rm",
+            "-f",
+            "cloudflared",
+        ],
+    ]
+
+
 def test_extract_quick_tunnel_url_normalizes_trailing_slash() -> None:
     assert (
         cloudflare.extract_quick_tunnel_url(
@@ -191,6 +319,79 @@ def test_cloudflare_reachability_verifies_http_bundle_and_websocket(
     ]
 
 
+def test_cloudflare_reachability_polls_until_http_and_websocket_are_ready(
+    monkeypatch,
+) -> None:
+    checks: list[str] = []
+    sleeps: list[float] = []
+    now = 100.0
+
+    def monotonic() -> float:
+        return now + len(sleeps)
+
+    def http_reachable(url: str) -> bool:
+        checks.append(f"http:{url}")
+        return checks.count(f"http:{url}") >= 2
+
+    def websocket_reachable(url: str) -> bool:
+        checks.append(f"ws:{url}")
+        return checks.count(f"ws:{url}") >= 2
+
+    monkeypatch.setattr(cloudflare, "_http_reachable", http_reachable)
+    monkeypatch.setattr(cloudflare, "_websocket_reachable", websocket_reachable)
+
+    cloudflare.verify_cloudflare_reachability(
+        "https://quiet-river-123.trycloudflare.com",
+        timeout_seconds=5,
+        poll_interval_seconds=0.25,
+        sleep=sleeps.append,
+        monotonic=monotonic,
+    )
+
+    assert checks == [
+        "http:https://quiet-river-123.trycloudflare.com/public/js/bundles/main.min.js",
+        "http:https://quiet-river-123.trycloudflare.com/public/js/bundles/main.min.js",
+        "ws:wss://quiet-river-123.trycloudflare.com/research/tunnel-ws-health",
+        "ws:wss://quiet-river-123.trycloudflare.com/research/tunnel-ws-health",
+    ]
+    assert sleeps == [0.25, 0.25]
+
+
+def test_http_reachability_falls_back_to_public_dns_when_system_dns_lags(
+    monkeypatch,
+) -> None:
+    checked: list[tuple[str, str]] = []
+
+    def urlopen(_request: object, timeout: int) -> object:
+        raise OSError("system resolver has not caught up")
+
+    def resolved_hosts(url: str) -> list[str]:
+        assert url == (
+            "https://quiet-river-123.trycloudflare.com/public/js/bundles/main.min.js"
+        )
+        return ["104.16.230.132"]
+
+    def http_via_resolved_host(url: str, resolved_host: str) -> bool:
+        checked.append((url, resolved_host))
+        return True
+
+    monkeypatch.setattr(cloudflare.request, "urlopen", urlopen)
+    monkeypatch.setattr(cloudflare, "_public_resolved_hosts", resolved_hosts)
+    monkeypatch.setattr(
+        cloudflare, "_http_reachable_via_resolved_host", http_via_resolved_host
+    )
+
+    assert cloudflare._http_reachable(
+        "https://quiet-river-123.trycloudflare.com/public/js/bundles/main.min.js"
+    )
+    assert checked == [
+        (
+            "https://quiet-river-123.trycloudflare.com/public/js/bundles/main.min.js",
+            "104.16.230.132",
+        )
+    ]
+
+
 def test_cloudflare_reachability_fails_on_websocket_failure(monkeypatch) -> None:
     monkeypatch.setattr(cloudflare, "_http_reachable", lambda url: True)
     monkeypatch.setattr(cloudflare, "_websocket_reachable", lambda url: False)
@@ -200,8 +401,107 @@ def test_cloudflare_reachability_fails_on_websocket_failure(monkeypatch) -> None
         match="WebSocket reachability check failed",
     ):
         cloudflare.verify_cloudflare_reachability(
-            "https://quiet-river-123.trycloudflare.com"
+            "https://quiet-river-123.trycloudflare.com",
+            timeout_seconds=0,
         )
+
+
+def test_cloudflare_reachability_accepts_ok_before_peer_close_error(
+    monkeypatch,
+) -> None:
+    class FakeWebSocket:
+        async def recv(self) -> str:
+            return "ok"
+
+        async def close(self) -> None:
+            raise RuntimeError("no close frame received or sent")
+
+    class FakeConnection:
+        def __await__(self):
+            async def make_connection():
+                return FakeWebSocket()
+
+            return make_connection().__await__()
+
+        async def __aenter__(self) -> FakeWebSocket:
+            return FakeWebSocket()
+
+        async def __aexit__(self, _exc_type, _exc, _traceback) -> None:
+            raise RuntimeError("no close frame received or sent")
+
+    def connect(url: str, **kwargs: object) -> FakeConnection:
+        assert url == "wss://quiet-river-123.trycloudflare.com/research/tunnel-ws-health"
+        assert kwargs["origin"] == "https://quiet-river-123.trycloudflare.com"
+        return FakeConnection()
+
+    monkeypatch.setitem(sys.modules, "websockets", SimpleNamespace(connect=connect))
+    monkeypatch.setattr(cloudflare, "_http_reachable", lambda url: True)
+
+    cloudflare.verify_cloudflare_reachability(
+        "https://quiet-river-123.trycloudflare.com"
+    )
+
+
+def test_websocket_reachability_falls_back_to_public_dns_when_system_dns_lags(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class FailingConnection:
+        async def __aenter__(self) -> object:
+            raise OSError("system resolver has not caught up")
+
+        async def __aexit__(self, _exc_type, _exc, _traceback) -> None:
+            return None
+
+    class FakeWebSocket:
+        async def recv(self) -> str:
+            return "ok"
+
+    class OkConnection:
+        async def __aenter__(self) -> FakeWebSocket:
+            return FakeWebSocket()
+
+        async def __aexit__(self, _exc_type, _exc, _traceback) -> None:
+            return None
+
+    def connect(url: str, **kwargs: object) -> object:
+        calls.append((url, kwargs))
+        if "host" not in kwargs:
+            return FailingConnection()
+        assert kwargs["host"] == "104.16.230.132"
+        assert kwargs["port"] == 443
+        assert kwargs["origin"] == "https://quiet-river-123.trycloudflare.com"
+        return OkConnection()
+
+    monkeypatch.setitem(sys.modules, "websockets", SimpleNamespace(connect=connect))
+    monkeypatch.setattr(
+        cloudflare,
+        "_public_resolved_hosts",
+        lambda _url: ["104.16.230.132"],
+    )
+
+    assert cloudflare._websocket_reachable(
+        "wss://quiet-river-123.trycloudflare.com/research/tunnel-ws-health"
+    )
+    assert calls == [
+        (
+            "wss://quiet-river-123.trycloudflare.com/research/tunnel-ws-health",
+            {
+                "open_timeout": 10,
+                "origin": "https://quiet-river-123.trycloudflare.com",
+            },
+        ),
+        (
+            "wss://quiet-river-123.trycloudflare.com/research/tunnel-ws-health",
+            {
+                "open_timeout": 10,
+                "origin": "https://quiet-river-123.trycloudflare.com",
+                "host": "104.16.230.132",
+                "port": 443,
+            },
+        ),
+    ]
 
 
 def test_cloudflare_reachability_error_does_not_print_public_url(
@@ -211,7 +511,8 @@ def test_cloudflare_reachability_error_does_not_print_public_url(
 
     with pytest.raises(cloudflare.CloudflareTunnelError) as excinfo:
         cloudflare.verify_cloudflare_reachability(
-            "https://broken-tunnel.trycloudflare.com"
+            "https://broken-tunnel.trycloudflare.com",
+            timeout_seconds=0,
         )
 
     message = str(excinfo.value)

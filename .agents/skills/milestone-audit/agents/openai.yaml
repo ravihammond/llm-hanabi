@@ -1,7 +1,0 @@
-interface:
-  display_name: "Milestone Audit"
-  short_description: "Run a milestone implementation audit"
-  default_prompt: "Use $milestone-audit to run a milestone completion audit for this repo."
-
-policy:
-  allow_implicit_invocation: false

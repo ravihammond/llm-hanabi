@@ -26,6 +26,7 @@ def test_parse_args_sets_game_seed_defaults() -> None:
     assert args.game_seed == 0
     assert args.game_index == 0
     assert args.num_games == 5000
+    assert args.joint_policy_batch_size == 1
     assert args.all is False
     assert not hasattr(args, "seed")
     assert args.render is False
@@ -41,7 +42,7 @@ def test_parse_args_sets_render_flag() -> None:
     assert args.render is True
 
 
-def test_main_passes_all_and_num_games_to_local_eval(monkeypatch) -> None:
+def test_main_passes_all_num_games_and_batch_size_to_local_eval(monkeypatch) -> None:
     calls = []
 
     def fake_run_folder_eval(*args, **kwargs):
@@ -49,7 +50,16 @@ def test_main_passes_all_and_num_games_to_local_eval(monkeypatch) -> None:
 
     monkeypatch.setattr(eval_folder, "run_folder_eval", fake_run_folder_eval)
 
-    eval_folder.main(["checkpoints", "--all", "--num-games", "17"])
+    eval_folder.main(
+        [
+            "checkpoints",
+            "--all",
+            "--num-games",
+            "17",
+            "--joint-policy-batch-size",
+            "4",
+        ]
+    )
 
     assert calls == [
         (
@@ -61,6 +71,7 @@ def test_main_passes_all_and_num_games_to_local_eval(monkeypatch) -> None:
                 "game_seed": 0,
                 "game_index": 0,
                 "num_games": 17,
+                "joint_policy_batch_size": 4,
                 "render": False,
             },
         )
@@ -315,6 +326,29 @@ def test_remote_eval_command_sets_persistent_jax_compile_cache() -> None:
     assert "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=-1 " in command[-1]
 
 
+def test_remote_eval_command_passes_joint_policy_batch_size() -> None:
+    args = eval_folder.parse_args(
+        [
+            "checkpoints",
+            "--remote",
+            "arrakis",
+            "--joint-policy-batch-size",
+            "4",
+        ]
+    )
+
+    command = eval_folder.build_remote_eval_command(
+        args,
+        remote="arrakis",
+        remote_root="~/remote/llm-hanabi",
+        remote_checkpoint_folder="~/remote/llm-hanabi/checkpoints",
+        remote_config_path="~/remote/llm-hanabi/checkpoints/config.yaml",
+        explicit_config=False,
+    )
+
+    assert "--joint-policy-batch-size 4" in command[-1]
+
+
 def test_run_remote_folder_eval_all_copies_all_checkpoints(
     monkeypatch,
     tmp_path: Path,
@@ -381,7 +415,14 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
         lambda cfg: (object(), ["Play", "Chop"]),
     )
 
-    def fake_get_cross_play_scores(rng, params, conv_idx, cfg):
+    def fake_get_cross_play_scores(
+        rng,
+        params,
+        conv_idx,
+        cfg,
+        *,
+        joint_policy_batch_size=1,
+    ):
         calls.append(
             (
                 rng,
@@ -390,6 +431,8 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
                 cfg["EVAL_GAME_SEED"],
                 cfg["EVAL_GAME_INDEX"],
                 cfg["EVAL_NUM_GAMES"],
+                cfg["EVAL_JOINT_POLICY_BATCH_SIZE"],
+                joint_policy_batch_size,
             )
         )
         return np.array([20.0]), np.array([]), None
@@ -403,7 +446,7 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
     summaries = eval_folder.run_folder_eval(checkpoint_dir)
     output = capsys.readouterr().out
 
-    assert calls == [(None, [("params", checkpoint_path.name)], -1, 0, 0, 5000)]
+    assert calls == [(None, [("params", checkpoint_path.name)], -1, 0, 0, 5000, 1, 1)]
     assert "Eval seed:" not in output
     assert "[eval-folder] Setup" in output
     assert f"Folder: {checkpoint_dir.resolve()}" in output
@@ -458,7 +501,14 @@ def test_run_folder_eval_filters_to_model_seed_for_sp_only(
         lambda cfg: (object(), ["Play", "Chop"]),
     )
 
-    def fake_get_cross_play_scores(rng, params, conv_idx, cfg):
+    def fake_get_cross_play_scores(
+        rng,
+        params,
+        conv_idx,
+        cfg,
+        *,
+        joint_policy_batch_size=1,
+    ):
         calls.append(
             (
                 params,
@@ -466,6 +516,8 @@ def test_run_folder_eval_filters_to_model_seed_for_sp_only(
                 cfg["SEED"],
                 cfg["EVAL_GAME_SEED"],
                 cfg["EVAL_GAME_INDEX"],
+                cfg["EVAL_JOINT_POLICY_BATCH_SIZE"],
+                joint_policy_batch_size,
             )
         )
         return np.array([21.0]), np.array([]), None
@@ -484,7 +536,7 @@ def test_run_folder_eval_filters_to_model_seed_for_sp_only(
     )
     output = capsys.readouterr().out
 
-    assert calls == [([("params", seed_one_path.name)], -1, 10, 1300, 2)]
+    assert calls == [([("params", seed_one_path.name)], -1, 10, 1300, 2, 1, 1)]
     assert "Eval seed:" not in output
     assert "Mode: seed 1" in output
     assert "Game seeds: 1302..6301 (base 1300, index 2, games 5000)" in output
@@ -537,8 +589,24 @@ def test_run_folder_eval_all_models_runs_sp_and_xp(
         lambda cfg: (object(), ["Play", "Chop"]),
     )
 
-    def fake_get_cross_play_scores(rng, params, conv_idx, cfg):
-        calls.append((params, conv_idx, cfg["EVAL_NUM_GAMES"], cfg["EVAL_RETURN_SCORE_RAWS"]))
+    def fake_get_cross_play_scores(
+        rng,
+        params,
+        conv_idx,
+        cfg,
+        *,
+        joint_policy_batch_size=1,
+    ):
+        calls.append(
+            (
+                params,
+                conv_idx,
+                cfg["EVAL_NUM_GAMES"],
+                cfg["EVAL_RETURN_SCORE_RAWS"],
+                cfg["EVAL_JOINT_POLICY_BATCH_SIZE"],
+                joint_policy_batch_size,
+            )
+        )
         return (
             np.array([20.0, 21.0]),
             np.array([18.0, 19.0]),
@@ -562,6 +630,7 @@ def test_run_folder_eval_all_models_runs_sp_and_xp(
         checkpoint_dir,
         all_models=True,
         num_games=17,
+        joint_policy_batch_size=4,
     )
     output = capsys.readouterr().out
 
@@ -571,10 +640,13 @@ def test_run_folder_eval_all_models_runs_sp_and_xp(
             -1,
             17,
             True,
+            4,
+            4,
         )
     ]
     assert "Mode: all checkpoints" in output
     assert "Policies: 4 total (SP 2, XP 2)" in output
+    assert "Policy batch size: 4" in output
     assert "Results (All)" in output
     assert "SP: avg 20.5000 ± 0.5000 | min 20.0000 | max 21.0000" in output
     assert "seed 0  20.0000 ± 1.0000" in output

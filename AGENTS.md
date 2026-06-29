@@ -38,7 +38,6 @@
 
 ## Python changes
 
-- Before modifying Python files, read `docs/standards/python-docstrings.md`.
 - Follow Google-style docstrings.
 - Add comments for non-obvious logic.
 

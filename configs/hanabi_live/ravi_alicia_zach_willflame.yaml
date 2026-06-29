@@ -1,0 +1,10 @@
+mode: single_game
+players:
+  - human:
+      name: Ravi-Computer
+  - human:
+      location: remote
+      name: Alicia-Phone
+  - human:
+      location: remote
+      name: Ravi-Phone

@@ -174,5 +174,4 @@ The repository has a real Milestone 3 semantic path: focus is resolved before cl
   - No divergence. The milestone-targeted files passed, and the broader `h_group` directory also passed.
 
 - Limitations / assumptions:
-  - The repo skill `milestone-audit` referenced by `AGENTS.md` was not available in this session, so this audit used a manual workflow.
   - The judgment that the new semantic-memory path is not yet the repository's canonical H-group behavior is based on direct inspection of `src/obl/obl_train/conventions/utils.py` plus a repository search showing no external `src/obl` consumers of `initialize_hgroup_state` / `update_hgroup_state` outside the `h_group` package itself.

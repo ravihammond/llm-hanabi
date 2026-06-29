@@ -208,10 +208,12 @@ def _run_play(args: argparse.Namespace) -> int:
             interrupted = True
             raise
         finally:
-            if tunnel is not None:
-                tunnel.shutdown()
-            if interrupted and owns_stack:
-                _stop_stack_after_interrupt(stack)
+            _cleanup_play_session(
+                tunnel=tunnel,
+                stack=stack,
+                interrupted=interrupted,
+                owns_stack=owns_stack,
+            )
     elif not args.no_start_stack:
         _print_section("Setup")
         if args.pregame_games <= 0:
@@ -272,10 +274,12 @@ def _run_play(args: argparse.Namespace) -> int:
             interrupted = True
             raise
         finally:
-            if tunnel is not None:
-                tunnel.shutdown()
-            if interrupted and owns_stack:
-                _stop_stack_after_interrupt(stack)
+            _cleanup_play_session(
+                tunnel=tunnel,
+                stack=stack,
+                interrupted=interrupted,
+                owns_stack=owns_stack,
+            )
     return 0
 
 
@@ -307,6 +311,9 @@ class _SetupReporter:
         self._file = file if file is not None else sys.stdout
         self._interactive = _supports_ansi_control(self._file)
         self._rendered = False
+        self._rendered_task_count = 0
+        self._visible_task_ids: list[str] = []
+        self._visible_task_id_set: set[str] = set()
         self._running_frame_index = 0
         self._animation_interval_seconds = animation_interval_seconds
         self._animation_stop = threading.Event()
@@ -329,7 +336,6 @@ class _SetupReporter:
 
     def start(self) -> None:
         if self._interactive:
-            self._render()
             self._start_animation_loop()
 
     def finish(self) -> None:
@@ -345,6 +351,14 @@ class _SetupReporter:
             if task is None:
                 _print_setup_status(status, task_id, detail, file=self._file)
                 return
+            is_visible = task_id in self._visible_task_id_set
+            if not is_visible and status != "running":
+                task.status = status
+                task.detail = detail
+                return
+            if not is_visible:
+                self._visible_task_ids.append(task_id)
+                self._visible_task_id_set.add(task_id)
             if task.status != "running" and status == "running":
                 self._running_frame_index = 0
             task.status = status
@@ -359,11 +373,17 @@ class _SetupReporter:
             self._render_locked()
 
     def _render_locked(self) -> None:
+        visible_tasks = [
+            self._task_by_id[task_id] for task_id in self._visible_task_ids
+        ]
+        if not visible_tasks:
+            return
         if self._rendered:
-            print(f"\033[{len(self._tasks)}F", end="", file=self._file)
-        for task in self._tasks:
+            print(f"\033[{self._rendered_task_count}F", end="", file=self._file)
+        for task in visible_tasks:
             print("\033[2K" + self._format_task(task), file=self._file)
         self._rendered = True
+        self._rendered_task_count = len(visible_tasks)
         self._file.flush()
 
     def _format_task(self, task: _SetupTask) -> str:
@@ -394,7 +414,10 @@ class _SetupReporter:
     def _animation_loop(self) -> None:
         while not self._animation_stop.wait(self._animation_interval_seconds):
             with self._lock:
-                if not any(task.status == "running" for task in self._tasks):
+                if not any(
+                    self._task_by_id[task_id].status == "running"
+                    for task_id in self._visible_task_ids
+                ):
                     continue
                 self._running_frame_index = (
                     self._running_frame_index + 1
@@ -687,6 +710,7 @@ def _start_stack_and_create_single_game(
         base_url=stack.control_base_url,
         admin_token=admin_token,
     )
+    _setup_update("session", "running", "creating")
     created_game = client.create_single_game(payload)
     _setup_update("session", "done", created_game.game_id)
     return created_game, client, stack, owns_stack
@@ -708,6 +732,7 @@ def _start_stack_and_create_pregame_table(
         base_url=stack.control_base_url,
         admin_token=admin_token,
     )
+    _setup_update("session", "running", "creating")
     created_table = client.create_pregame_table(payload)
     _setup_update("session", "done", created_table.table_id)
     return created_table, client, stack, owns_stack
@@ -911,6 +936,21 @@ def _stop_stack_after_interrupt(
         )
     finally:
         signal.signal(signal.SIGINT, prior_sigint_handler)
+
+
+def _cleanup_play_session(
+    *,
+    tunnel: RemoteJoinAccess | None,
+    stack: DockerComposeStack | NativeHanabiLiveStack,
+    interrupted: bool,
+    owns_stack: bool,
+) -> None:
+    try:
+        if tunnel is not None:
+            tunnel.shutdown()
+    finally:
+        if interrupted and owns_stack:
+            _stop_stack_after_interrupt(stack)
 
 
 def _stop_stack_after_setup_failure(

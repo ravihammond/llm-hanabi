@@ -114,6 +114,36 @@ def test_setup_reporter_animates_running_rows_in_interactive_terminal(
     assert not reporter._animation_thread.is_alive()
 
 
+def test_setup_reporter_reveals_tasks_in_running_order_for_interactive_terminal(
+    monkeypatch,
+) -> None:
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+    reporter = cli._SetupReporter(
+        [
+            cli._SetupTask("stack", "Start local stack"),
+            cli._SetupTask("tunnel", "Start Cloudflare tunnel"),
+            cli._SetupTask("verify_tunnel", "Verify public tunnel"),
+        ],
+        file=output,
+        animation_interval_seconds=60,
+    )
+
+    with reporter:
+        assert output.getvalue() == ""
+        reporter.update("verify_tunnel", "done", "blocked")
+        assert output.getvalue() == ""
+        reporter.update("tunnel", "running", "waiting for Cloudflare")
+        reporter.update("stack", "running", "building local server")
+        reporter.update("tunnel", "done", "URL discovered")
+
+    text = output.getvalue()
+    assert "Verify public tunnel" not in text
+    assert "Start Cloudflare tunnel" in text
+    assert "Start local stack" in text
+    assert text.rfind("Start Cloudflare tunnel") < text.rfind("Start local stack")
+
+
 def test_cli_links_are_clickable_and_colored_in_interactive_terminal(
     monkeypatch,
 ) -> None:
@@ -1762,6 +1792,29 @@ players:
         f"{'Remote Human':<16} "
         "https://quiet-river-123.trycloudflare.com/join/remote-human"
     ) in output
+
+
+def test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted() -> None:
+    events: list[str] = []
+
+    class FakeTunnel:
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+            raise KeyboardInterrupt
+
+    class FakeStack:
+        def stop(self) -> None:
+            events.append("stack_stopped")
+
+    with pytest.raises(KeyboardInterrupt):
+        cli._cleanup_play_session(
+            tunnel=FakeTunnel(),
+            stack=FakeStack(),
+            interrupted=True,
+            owns_stack=True,
+        )
+
+    assert events == ["tunnel_shutdown", "stack_stopped"]
 
 
 def test_play_fails_before_remote_human_url_when_tunnel_verification_fails(

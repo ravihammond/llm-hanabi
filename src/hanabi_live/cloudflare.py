@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
+import socket
+import ssl
+import struct
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -24,6 +28,11 @@ _DEFAULT_ENV_FILE = Path("configs/hanabi_live/hanabi-live.local.env")
 _DEFAULT_SERVICE_NAME = "cloudflared"
 _HTTP_HEALTH_PATH = "/public/js/bundles/main.min.js"
 _TRYCLOUDFLARE_URL = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com/?")
+_VERIFY_TIMEOUT_SECONDS = 180.0
+_VERIFY_POLL_INTERVAL_SECONDS = 0.5
+_PUBLIC_DNS_NAMESERVERS = ("1.1.1.1", "8.8.8.8")
+_DNS_QUERY_TIMEOUT_SECONDS = 2.0
+_STARTUP_ATTEMPTS = 3
 
 
 @dataclass
@@ -53,18 +62,26 @@ class CloudflareQuickTunnel:
                 f"Docker Compose env file not found: {self.env_file}"
             )
 
-        completed = self._run(
-            [
-                *self._compose_prefix(),
-                "--profile",
-                "remote",
-                "up",
-                "-d",
-                self.service_name,
-            ]
-        )
-        if completed.returncode != 0:
+        startup_command = [
+            *self._compose_prefix(),
+            "--profile",
+            "remote",
+            "up",
+            "-d",
+            self.service_name,
+        ]
+        for attempt in range(1, _STARTUP_ATTEMPTS + 1):
+            completed = self._run(startup_command)
+            if completed.returncode == 0:
+                break
+            output = _completed_process_output(completed)
             self._cleanup_after_failed_start()
+            if (
+                attempt < _STARTUP_ATTEMPTS
+                and _is_transient_compose_network_startup_error(output)
+            ):
+                self.sleep(self.poll_interval_seconds)
+                continue
             raise CloudflareTunnelError(
                 "Cloudflare Quick Tunnel startup failed: "
                 f"{_completed_text(completed.stderr)}"
@@ -181,20 +198,41 @@ def normalize_public_base_url(public_url: str) -> str:
     return urlunparse((parsed.scheme, parsed.netloc, "", "", "", ""))
 
 
-def verify_cloudflare_reachability(public_base_url: str) -> None:
+def verify_cloudflare_reachability(
+    public_base_url: str,
+    *,
+    timeout_seconds: float = _VERIFY_TIMEOUT_SECONDS,
+    poll_interval_seconds: float = _VERIFY_POLL_INTERVAL_SECONDS,
+    sleep: Sleeper = time.sleep,
+    monotonic: MonotonicClock = time.monotonic,
+) -> None:
     """Verify HTTP and WebSocket reachability for a Cloudflare Quick Tunnel URL."""
 
     public_base_url = normalize_public_base_url(public_base_url)
     http_url = _http_health_url(public_base_url)
     websocket_url = _websocket_health_url(public_base_url)
-    if not _http_reachable(http_url):
+    deadline = monotonic() + timeout_seconds
+    http_ok = False
+    websocket_ok = False
+
+    while True:
+        if not http_ok:
+            http_ok = _http_reachable(http_url)
+        if http_ok and not websocket_ok:
+            websocket_ok = _websocket_reachable(websocket_url)
+        if http_ok and websocket_ok:
+            return
+        if monotonic() >= deadline:
+            break
+        sleep(poll_interval_seconds)
+
+    if not http_ok:
         raise CloudflareTunnelError(
             "HTTP reachability check failed for Cloudflare Quick Tunnel."
         )
-    if not _websocket_reachable(websocket_url):
-        raise CloudflareTunnelError(
-            "WebSocket reachability check failed for Cloudflare Quick Tunnel."
-        )
+    raise CloudflareTunnelError(
+        "WebSocket reachability check failed for Cloudflare Quick Tunnel."
+    )
 
 
 def _http_health_url(public_base_url: str) -> str:
@@ -214,7 +252,58 @@ def _http_reachable(url: str) -> bool:
         with request.urlopen(http_request, timeout=10) as response:
             return response.status == 200
     except (OSError, error.URLError, TimeoutError):
+        pass
+    return any(
+        _http_reachable_via_resolved_host(url, resolved_host)
+        for resolved_host in _public_resolved_hosts(url)
+    )
+
+
+def _http_reachable_via_resolved_host(url: str, resolved_host: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname is None:
         return False
+    port = parsed.port or 443
+    path = urlunparse(("", "", parsed.path or "/", "", parsed.query, ""))
+    host_header = parsed.hostname
+    if parsed.port is not None:
+        host_header = f"{host_header}:{parsed.port}"
+    request_bytes = (
+        f"GET {path} HTTP/1.1\r\n"
+        f"Host: {host_header}\r\n"
+        "User-Agent: Mozilla/5.0 HanabiLiveTunnelCheck\r\n"
+        "Accept: */*\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    ).encode("ascii")
+
+    try:
+        with socket.create_connection((resolved_host, port), timeout=10) as raw_socket:
+            context = ssl.create_default_context()
+            with context.wrap_socket(
+                raw_socket,
+                server_hostname=parsed.hostname,
+            ) as tls_socket:
+                tls_socket.settimeout(10)
+                tls_socket.sendall(request_bytes)
+                status_line = _read_http_status_line(tls_socket)
+    except (OSError, TimeoutError, ssl.SSLError, ValueError):
+        return False
+
+    parts = status_line.decode("ascii", errors="replace").split()
+    return len(parts) >= 2 and parts[0].startswith("HTTP/") and parts[1] == "200"
+
+
+def _read_http_status_line(tls_socket: ssl.SSLSocket) -> bytes:
+    line = bytearray()
+    while len(line) < 4096:
+        chunk = tls_socket.recv(1)
+        if not chunk:
+            break
+        line.extend(chunk)
+        if chunk == b"\n":
+            break
+    return bytes(line)
 
 
 def _websocket_health_url(public_base_url: str) -> str:
@@ -236,6 +325,7 @@ def _websocket_reachable(url: str) -> bool:
         ) from exc
 
     async def check() -> bool:
+        received_ok = False
         try:
             async with websockets.connect(
                 url,
@@ -243,17 +333,189 @@ def _websocket_reachable(url: str) -> bool:
                 origin=_websocket_origin(url),
             ) as websocket:
                 message = await asyncio.wait_for(websocket.recv(), timeout=10)
-                return message == "ok"
+                received_ok = message == "ok"
+                return received_ok
         except Exception:
-            return False
+            return received_ok
 
-    return asyncio.run(check())
+    if asyncio.run(check()):
+        return True
+
+    for resolved_host in _public_resolved_hosts(url):
+        if asyncio.run(
+            _websocket_reachable_via_resolved_host(websockets, url, resolved_host)
+        ):
+            return True
+    return False
+
+
+async def _websocket_reachable_via_resolved_host(
+    websockets: object,
+    url: str,
+    resolved_host: str,
+) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme != "wss" or parsed.hostname is None:
+        return False
+    received_ok = False
+    try:
+        async with websockets.connect(
+            url,
+            open_timeout=10,
+            origin=_websocket_origin(url),
+            host=resolved_host,
+            port=parsed.port or 443,
+        ) as websocket:
+            message = await asyncio.wait_for(websocket.recv(), timeout=10)
+            received_ok = message == "ok"
+            return received_ok
+    except Exception:
+        return received_ok
+
+
+def _public_resolved_hosts(url: str) -> list[str]:
+    parsed = urlparse(url)
+    if parsed.hostname is None or not parsed.hostname.endswith(".trycloudflare.com"):
+        return []
+    return _resolve_public_a_records(parsed.hostname)
+
+
+def _resolve_public_a_records(hostname: str) -> list[str]:
+    addresses: list[str] = []
+    for nameserver in _PUBLIC_DNS_NAMESERVERS:
+        try:
+            addresses.extend(_query_public_dns_a_records(hostname, nameserver))
+        except (OSError, TimeoutError, ValueError):
+            continue
+        if addresses:
+            break
+    return list(dict.fromkeys(addresses))
+
+
+def _query_public_dns_a_records(hostname: str, nameserver: str) -> list[str]:
+    query_id = secrets.randbits(16)
+    query = _build_dns_query(hostname, query_id)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns_socket:
+        dns_socket.settimeout(_DNS_QUERY_TIMEOUT_SECONDS)
+        dns_socket.sendto(query, (nameserver, 53))
+        response, _address = dns_socket.recvfrom(2048)
+    return _parse_dns_a_response(response, query_id)
+
+
+def _build_dns_query(hostname: str, query_id: int) -> bytes:
+    return (
+        struct.pack("!HHHHHH", query_id, 0x0100, 1, 0, 0, 0)
+        + _encode_dns_name(hostname)
+        + struct.pack("!HH", 1, 1)
+    )
+
+
+def _encode_dns_name(hostname: str) -> bytes:
+    encoded = bytearray()
+    for label in hostname.rstrip(".").split("."):
+        label_bytes = label.encode("ascii")
+        if not label_bytes or len(label_bytes) > 63:
+            raise ValueError("invalid DNS label")
+        encoded.append(len(label_bytes))
+        encoded.extend(label_bytes)
+    encoded.append(0)
+    return bytes(encoded)
+
+
+def _parse_dns_a_response(response: bytes, query_id: int) -> list[str]:
+    if len(response) < 12:
+        raise ValueError("short DNS response")
+    (
+        response_id,
+        flags,
+        question_count,
+        answer_count,
+        _authority_count,
+        _additional_count,
+    ) = struct.unpack("!HHHHHH", response[:12])
+    if response_id != query_id or flags & 0x000F != 0:
+        return []
+
+    offset = 12
+    for _index in range(question_count):
+        _name, offset = _read_dns_name(response, offset)
+        offset += 4
+
+    addresses: list[str] = []
+    for _index in range(answer_count):
+        _name, offset = _read_dns_name(response, offset)
+        if offset + 10 > len(response):
+            raise ValueError("short DNS answer")
+        record_type, record_class, _ttl, record_length = struct.unpack(
+            "!HHIH", response[offset : offset + 10]
+        )
+        offset += 10
+        record_data = response[offset : offset + record_length]
+        offset += record_length
+        if record_type == 1 and record_class == 1 and record_length == 4:
+            addresses.append(socket.inet_ntop(socket.AF_INET, record_data))
+    return addresses
+
+
+def _read_dns_name(response: bytes, offset: int) -> tuple[str, int]:
+    # DNS names may use compression pointers, so this parser tracks jumps.
+    labels: list[str] = []
+    jumped = False
+    next_offset = offset
+    seen_offsets: set[int] = set()
+    while True:
+        if offset >= len(response):
+            raise ValueError("short DNS name")
+        length = response[offset]
+        if length & 0xC0 == 0xC0:
+            if offset + 1 >= len(response):
+                raise ValueError("short DNS pointer")
+            pointer = ((length & 0x3F) << 8) | response[offset + 1]
+            if pointer in seen_offsets:
+                raise ValueError("DNS pointer loop")
+            seen_offsets.add(pointer)
+            if not jumped:
+                next_offset = offset + 2
+            offset = pointer
+            jumped = True
+            continue
+        if length == 0:
+            offset += 1
+            if not jumped:
+                next_offset = offset
+            break
+        offset += 1
+        if offset + length > len(response):
+            raise ValueError("short DNS label")
+        labels.append(response[offset : offset + length].decode("ascii"))
+        offset += length
+    return ".".join(labels), next_offset
 
 
 def _completed_text(value: object) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace").strip()
     return str(value or "").strip()
+
+
+def _completed_process_output(completed: subprocess.CompletedProcess) -> str:
+    return "\n".join(
+        part
+        for part in (
+            _completed_text(completed.stdout),
+            _completed_text(completed.stderr),
+        )
+        if part
+    )
+
+
+def _is_transient_compose_network_startup_error(output: str) -> bool:
+    lowered = output.lower()
+    return (
+        "network" in lowered
+        and "not found" in lowered
+        and "container networking" in lowered
+    )
 
 
 def _redact_public_urls(text: str) -> str:

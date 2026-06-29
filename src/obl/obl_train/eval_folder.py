@@ -176,6 +176,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Number of games to run per self-play or cross-play joint policy.",
     )
     parser.add_argument(
+        "--joint-policy-batch-size",
+        type=int,
+        default=1,
+        help=(
+            "Number of self-play/cross-play joint policies to evaluate per JIT "
+            "batch."
+        ),
+    )
+    parser.add_argument(
         "--render",
         action="store_true",
         help=(
@@ -313,6 +322,7 @@ def run_folder_eval(
     game_seed: int = 0,
     game_index: int = 0,
     num_games: int = 5000,
+    joint_policy_batch_size: int = 1,
     render: bool = False,
 ) -> list[EvalSummary]:
     """Run folder-level self-play and cross-play evaluation.
@@ -328,6 +338,7 @@ def run_folder_eval(
         game_seed: Public Hanabi game seed to evaluate.
         game_index: Zero-based index into the seed sequence.
         num_games: Number of games to run per joint policy.
+        joint_policy_batch_size: Number of joint policies to evaluate per JIT batch.
         render: Whether to render one selected checkpoint on one resolved seed.
 
     Returns:
@@ -339,6 +350,7 @@ def run_folder_eval(
     config["EVAL_GAME_SEED"] = int(game_seed)
     config["EVAL_GAME_INDEX"] = int(game_index)
     config["EVAL_NUM_GAMES"] = int(num_games)
+    config["EVAL_JOINT_POLICY_BATCH_SIZE"] = int(joint_policy_batch_size)
     config["EVAL_RETURN_SCORE_RAWS"] = True
 
     checkpoint_paths = select_checkpoint_paths(
@@ -385,6 +397,7 @@ def run_folder_eval(
             actor_critic_params,
             -1,
             config,
+            joint_policy_batch_size=int(joint_policy_batch_size),
         )
         sp_scores, xp_scores = eval_result[:2]
         sp_scores_raw, xp_scores_raw = _extract_score_raws(eval_result)
@@ -525,6 +538,11 @@ def print_eval_setup(
     print(
         f"  {theme.label('Policies:')} {sp_count + xp_count} total "
         f"(SP {sp_count}, XP {xp_count})",
+        flush=True,
+    )
+    print(
+        f"  {theme.label('Policy batch size:')} "
+        f"{int(config.get('EVAL_JOINT_POLICY_BATCH_SIZE', 1))}",
         flush=True,
     )
     print(
@@ -749,6 +767,8 @@ def build_remote_eval_command(
         str(args.game_index),
         "--num-games",
         str(args.num_games),
+        "--joint-policy-batch-size",
+        str(args.joint_policy_batch_size),
     ]
     if args.all:
         eval_args.append("--all")
@@ -802,6 +822,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         game_seed=args.game_seed,
         game_index=args.game_index,
         num_games=args.num_games,
+        joint_policy_batch_size=args.joint_policy_batch_size,
         render=args.render,
     )
 
