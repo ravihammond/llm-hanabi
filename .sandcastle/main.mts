@@ -70,6 +70,9 @@ export const DOCKER_CAPABLE_IMAGE_NAME = 'sandcastle:llm-hanabi-docker';
 /** Loopback-only nested Docker daemon endpoint inside Docker-capable mode. */
 export const DOCKER_CAPABLE_DOCKER_HOST = 'tcp://127.0.0.1:2375';
 
+/** Repo path that both the agent and nested Docker daemon must observe. */
+export const DOCKER_CAPABLE_WORKTREE_PATH = '/home/agent/workspace';
+
 /** Deterministic DinD sidecar name for one Docker-capable Sandcastle run. */
 export const DIND_SIDECAR_CONTAINER_NAME = 'sandcastle-llm-hanabi-dind';
 
@@ -645,7 +648,7 @@ export function startDindSidecar(
       '--mount',
       `type=volume,source=${DIND_CACHE_VOLUME_NAME},target=/var/lib/docker`,
       '--mount',
-      `type=bind,source=${worktreePath},target=/home/agent/workspace`,
+      `type=bind,source=${worktreePath},target=${DOCKER_CAPABLE_WORKTREE_PATH}`,
       'docker:dind',
       'dockerd',
       `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
@@ -654,7 +657,13 @@ export function startDindSidecar(
     publicDockerCliOptions({stdio: 'inherit'}),
   );
 
-  waitForDindSidecar(exec);
+  try {
+    waitForDindSidecar(exec);
+    verifyDindSidecarWorktreePath(exec);
+  } catch (error) {
+    stopDindSidecar(exec);
+    throw error;
+  }
 }
 
 function waitForDindSidecar(exec: HostCommandRunner): void {
@@ -679,6 +688,28 @@ function waitForDindSidecar(exec: HostCommandRunner): void {
     `Timed out waiting for Docker-capable Sandcastle sidecar ${DIND_SIDECAR_CONTAINER_NAME} to accept Docker API connections.` +
       (lastError ? `\n${commandFailureText(lastError)}` : ''),
   );
+}
+
+function verifyDindSidecarWorktreePath(exec: HostCommandRunner): void {
+  try {
+    exec(
+      'docker',
+      [
+        'exec',
+        DIND_SIDECAR_CONTAINER_NAME,
+        'sh',
+        '-lc',
+        `test -d ${DOCKER_CAPABLE_WORKTREE_PATH}`,
+      ],
+      {stdio: ['ignore', 'pipe', 'pipe']},
+    );
+  } catch (error) {
+    const details = commandFailureText(error);
+    throw new Error(
+      `Docker-capable Sandcastle sidecar cannot see the worktree at ${DOCKER_CAPABLE_WORKTREE_PATH}.` +
+        (details ? `\n${details}` : ''),
+    );
+  }
 }
 
 /** Removes the Docker-capable Sandcastle sidecar container if it exists. */
@@ -825,6 +856,28 @@ export function buildDockerCapableSandbox(
       } catch (error) {
         stopDindSidecar(exec);
         throw error;
+      }
+
+      if (handle.worktreePath !== DOCKER_CAPABLE_WORKTREE_PATH) {
+        let cleanupFailure: unknown;
+        try {
+          await handle.close();
+        } catch (error) {
+          cleanupFailure = error;
+        }
+
+        try {
+          stopDindSidecar(exec);
+        } catch (error) {
+          cleanupFailure ??= error;
+        }
+
+        const details = cleanupFailure
+          ? ` Cleanup also failed:\n${commandFailureText(cleanupFailure)}`
+          : '';
+        throw new Error(
+          `Docker-capable Sandcastle requires the agent worktree at ${DOCKER_CAPABLE_WORKTREE_PATH}, but the provider reported ${handle.worktreePath}.${details}`,
+        );
       }
 
       return {

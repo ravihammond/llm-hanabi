@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 
 import {
   buildDockerCapableSandbox,
   DOCKER_CAPABLE_DOCKER_HOST,
   DOCKER_CAPABLE_IMAGE_NAME,
+  DOCKER_CAPABLE_WORKTREE_PATH,
   DIND_CACHE_VOLUME_NAME,
   DIND_SIDECAR_CONTAINER_NAME,
   ensureDockerImageBuilt,
@@ -287,6 +289,26 @@ test('Docker-capable smoke mode uses the Docker smoke prompt', () => {
     './.sandcastle/prompt.docker-smoke.md',
   );
   assert.equal(smokePromptForMode('standard'), './.sandcastle/prompt.smoke.md');
+});
+
+test('Docker-capable smoke prompt verifies nested Compose parity', () => {
+  const prompt = readFileSync(
+    new URL('./prompt.docker-smoke.md', import.meta.url),
+    'utf8',
+  );
+
+  assert.match(prompt, /test "\$\(pwd\)" = "\/home\/agent\/workspace"/);
+  assert.match(prompt, /DOCKER_HOST/);
+  assert.match(prompt, /source=\/home\/agent\/workspace/);
+  assert.match(
+    prompt,
+    /docker compose -f \/tmp\/sandcastle-docker-smoke\/compose\.yml up -d/,
+  );
+  assert.match(
+    prompt,
+    /docker compose -f \/tmp\/sandcastle-docker-smoke\/compose\.yml logs/,
+  );
+  assert.match(prompt, /curl -fsS http:\/\/localhost:/);
 });
 
 test('extractParentIssue reads the number under the ## Parent section', () => {
@@ -631,8 +653,74 @@ test('Docker-capable provider starts and cleans up the DinD sidecar', async () =
     `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
     '--tls=false',
   ]);
+  assert.equal(
+    hostCalls[1].some((arg) => arg === '-p' || arg === '--publish'),
+    false,
+  );
+  assert.equal(
+    hostCalls[1].some((arg) => /2375:2375/.test(arg)),
+    false,
+  );
+  assert.ok(
+    hostCalls.some(
+      (call) =>
+        call[0] === 'docker' &&
+        call[1] === 'exec' &&
+        call.at(-1) === `test -d ${DOCKER_CAPABLE_WORKTREE_PATH}`,
+    ),
+  );
 
   await handle.close();
+
+  assert.deepEqual(handleCloses, ['agent']);
+  assert.deepEqual(hostCalls.at(-1), [
+    'docker',
+    'rm',
+    '-f',
+    DIND_SIDECAR_CONTAINER_NAME,
+  ]);
+});
+
+test('Docker-capable provider rejects an agent worktree path mismatch', async () => {
+  const hostCalls: string[][] = [];
+  const handleCloses: string[] = [];
+  const exec = (command: string, args: string[]) => {
+    hostCalls.push([command, ...args]);
+    if (args[0] === 'ps') {
+      return '';
+    }
+    return 'ok';
+  };
+  const provider = buildDockerCapableSandbox(
+    't',
+    exec as never,
+    (options: any) => ({
+      tag: 'bind-mount',
+      name: 'docker',
+      env: options.env,
+      sandboxHomedir: '/home/agent',
+      create: async () => ({
+        worktreePath: '/workspace',
+        exec: async () => ({stdout: '', stderr: '', exitCode: 0}),
+        copyFileIn: async () => {},
+        copyFileOut: async () => {},
+        close: async () => {
+          handleCloses.push('agent');
+        },
+      }),
+    }),
+  ) as any;
+
+  await assert.rejects(
+    () =>
+      provider.create({
+        worktreePath: '/tmp/sandcastle-worktree',
+        hostRepoPath: '/repo',
+        mounts: [],
+        env: {},
+      }),
+    /requires the agent worktree at \/home\/agent\/workspace/,
+  );
 
   assert.deepEqual(handleCloses, ['agent']);
   assert.deepEqual(hostCalls.at(-1), [
