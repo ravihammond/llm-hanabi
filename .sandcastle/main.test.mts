@@ -731,6 +731,54 @@ test('Docker-capable provider rejects an agent worktree path mismatch', async ()
   ]);
 });
 
+test('Docker-capable provider rejects explicit worktree mount mismatches before startup', async () => {
+  const hostCalls: string[][] = [];
+  const providerCreates: any[] = [];
+  const exec = (command: string, args: string[]) => {
+    hostCalls.push([command, ...args]);
+    return 'ok';
+  };
+  const provider = buildDockerCapableSandbox(
+    't',
+    exec as never,
+    (options: any) => ({
+      tag: 'bind-mount',
+      name: 'docker',
+      env: options.env,
+      sandboxHomedir: '/home/agent',
+      create: async (createOptions: any) => {
+        providerCreates.push(createOptions);
+        return {
+          worktreePath: DOCKER_CAPABLE_WORKTREE_PATH,
+          exec: async () => ({stdout: '', stderr: '', exitCode: 0}),
+          copyFileIn: async () => {},
+          copyFileOut: async () => {},
+          close: async () => {},
+        };
+      },
+    }),
+  ) as any;
+
+  await assert.rejects(
+    () =>
+      provider.create({
+        worktreePath: '/tmp/sandcastle-worktree',
+        hostRepoPath: '/repo',
+        mounts: [
+          {
+            hostPath: '/tmp/sandcastle-worktree',
+            sandboxPath: '/workspace',
+          },
+        ],
+        env: {},
+      }),
+    /requires the agent worktree at \/home\/agent\/workspace/,
+  );
+
+  assert.deepEqual(hostCalls, []);
+  assert.deepEqual(providerCreates, []);
+});
+
 test('runCycle processes multiple planned issues and merges them all in one pass', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {

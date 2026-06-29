@@ -712,6 +712,23 @@ function verifyDindSidecarWorktreePath(exec: HostCommandRunner): void {
   }
 }
 
+function verifyAgentWorktreeMountPath(
+  createOptions: BindMountCreateOptions,
+): void {
+  const worktreeMount = createOptions.mounts.find(
+    (mount) => mount.hostPath === createOptions.worktreePath,
+  );
+
+  if (
+    worktreeMount &&
+    worktreeMount.sandboxPath !== DOCKER_CAPABLE_WORKTREE_PATH
+  ) {
+    throw new Error(
+      `Docker-capable Sandcastle requires the agent worktree at ${DOCKER_CAPABLE_WORKTREE_PATH}, but the provider would mount it at ${worktreeMount.sandboxPath}.`,
+    );
+  }
+}
+
 /** Removes the Docker-capable Sandcastle sidecar container if it exists. */
 export function stopDindSidecar(
   exec: HostCommandRunner = execFileSync as HostCommandRunner,
@@ -849,6 +866,7 @@ export function buildDockerCapableSandbox(
     env: inner.env,
     sandboxHomedir: inner.sandboxHomedir,
     create: async (createOptions) => {
+      verifyAgentWorktreeMountPath(createOptions);
       startDindSidecar(createOptions.worktreePath, exec);
       let handle: BindMountSandboxHandle;
       try {
