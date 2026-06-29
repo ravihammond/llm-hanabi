@@ -137,10 +137,22 @@ def test_hanabi_live_has_no_active_retired_tunnel_provider_artifacts() -> None:
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     assert '"ngrok"' not in pyproject
+    assert not (REPO_ROOT / "src" / "hanabi_live" / "cloudflare_tunnel.py").exists()
     assert not (REPO_ROOT / "src" / "hanabi_live" / "ngrok_tunnel.py").exists()
     assert not (
         REPO_ROOT / "tests" / "hanabi_live" / "test_ngrok_tunnel.py"
     ).exists()
+    retired_source_phrases = [
+        "ngrok",
+        "localhost" + ".run",
+        "lhr" + ".life",
+        "hanabi_live_tunnel_provider",
+        "cloudflared_path",
+    ]
+    for path in sorted((REPO_ROOT / "src" / "hanabi_live").glob("*.py")):
+        text = path.read_text(encoding="utf-8").lower()
+        for phrase in retired_source_phrases:
+            assert phrase not in text
 
 
 def _model_path(player: object) -> str:

@@ -2157,6 +2157,128 @@ players:
     assert "/models" not in output
 
 
+def test_play_multiple_remote_humans_share_one_cloudflare_base_with_distinct_links(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    replay_dir = tmp_path / "replays"
+    config_path.write_text("""
+mode: single_game
+game:
+  seed: 306
+players:
+  - human:
+      location: remote
+      name: Alicia
+  - human:
+      location: remote
+      name: Zach
+  - random
+""".strip())
+    events: list[str] = []
+    tunnel_instances: list[object] = []
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed == 306
+        assert num_players == 3
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[2, 1, 0],
+            roster_player_to_seat_id={0: "seat_2", 1: "seat_1", 2: "seat_0"},
+        )
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, control_port):
+            assert control_port == 8081
+
+        def is_control_api_running(self) -> bool:
+            return False
+
+        def start(self) -> None:
+            events.append("stack_start")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            events.append("create_game")
+            return cli.CreatedSingleGame(
+                game_id="single_game_306",
+                mode="single_game",
+                game_seed=306,
+                layout_source="payload",
+                seat_order=[2, 1, 0],
+                join_links={
+                    "roster_player_0": "http://127.0.0.1:8081/join/remote-human-a",
+                    "roster_player_1": "http://127.0.0.1:8081/join/remote-human-b",
+                },
+            )
+
+    class FakeTunnel:
+        public_base_url = "https://quiet-river-123.trycloudflare.com"
+
+        def __init__(self, *, compose_file: Path):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
+            tunnel_instances.append(self)
+
+        def start(self) -> None:
+            events.append("tunnel_start")
+
+        def verify(self) -> None:
+            events.append("tunnel_verify")
+
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+
+    def fake_live_slice(**_kwargs) -> Path:
+        events.append("live_slice")
+        return replay_dir / "replay.json"
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+    monkeypatch.setattr(cli, "NativeHanabiLiveStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--replay-dir",
+            str(replay_dir),
+            "--no-browser",
+        ]
+    )
+
+    assert exit_code == 0
+    assert len(tunnel_instances) == 1
+    assert events.count("tunnel_start") == 1
+    assert events.count("tunnel_verify") == 1
+    assert events.count("tunnel_shutdown") == 1
+    assert events.index("tunnel_verify") < events.index("live_slice")
+    assert events.index("live_slice") < events.index("tunnel_shutdown")
+    output = capsys.readouterr().out
+    assert "Remote human links" in output
+    assert (
+        f"{'Alicia':<16} "
+        "https://quiet-river-123.trycloudflare.com/join/remote-human-a"
+    ) in output
+    assert (
+        f"{'Zach':<16} "
+        "https://quiet-river-123.trycloudflare.com/join/remote-human-b"
+    ) in output
+    assert output.count("https://quiet-river-123.trycloudflare.com/join/") == 2
+    assert "remote-human-a" in output
+    assert "remote-human-b" in output
+    assert "http://127.0.0.1:8081/join/remote-human" not in output
+
+
 def test_remote_setup_shuts_down_tunnel_that_finishes_after_session_failure(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
