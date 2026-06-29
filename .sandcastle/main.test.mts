@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {
+  buildDockerCapableSandbox,
+  DOCKER_CAPABLE_DOCKER_HOST,
+  DOCKER_CAPABLE_IMAGE_NAME,
+  DIND_CACHE_VOLUME_NAME,
+  DIND_SIDECAR_CONTAINER_NAME,
   ensureDockerImageBuilt,
   extractParentIssue,
   filterByParent,
@@ -10,6 +15,7 @@ import {
   PLANNER_AGENT,
   runCycle,
   runCycles,
+  smokePromptForMode,
   WORKER_AGENT,
 } from './main.mts';
 
@@ -49,6 +55,7 @@ test('ensureDockerImageBuilt does not build when the image exists', () => {
   const calls: string[][] = [];
 
   ensureDockerImageBuilt(
+    undefined,
     (command, args) => {
       calls.push([command, ...args]);
       return 'sha256:existing';
@@ -73,6 +80,7 @@ test('ensureDockerImageBuilt builds when Docker reports the image is absent', ()
   const logs: string[] = [];
 
   ensureDockerImageBuilt(
+    undefined,
     (command, args) => {
       calls.push([command, ...args]);
       if (command === 'docker') {
@@ -116,6 +124,7 @@ test('ensureDockerImageBuilt does not build when Docker inspection fails for ano
   assert.throws(
     () =>
       ensureDockerImageBuilt(
+        undefined,
         (command, args) => {
           calls.push([command, ...args]);
           const error = new Error('Command failed: docker image inspect');
@@ -141,9 +150,66 @@ test('ensureDockerImageBuilt does not build when Docker inspection fails for ano
   ]);
 });
 
+test('ensureDockerImageBuilt builds the Docker-capable image from its Dockerfile', () => {
+  const calls: string[][] = [];
+  const logs: string[] = [];
+
+  ensureDockerImageBuilt(
+    {
+      imageName: DOCKER_CAPABLE_IMAGE_NAME,
+      dockerfile: '.sandcastle/Dockerfile.docker',
+      baseImage: {imageName: 'sandcastle:llm-hanabi'},
+    },
+    (command, args) => {
+      calls.push([command, ...args]);
+      if (command === 'docker' && args[2] === DOCKER_CAPABLE_IMAGE_NAME) {
+        const error = new Error('Command failed: docker image inspect');
+        (error as Error & {stderr: Buffer}).stderr = Buffer.from(
+          `Error: No such image: ${DOCKER_CAPABLE_IMAGE_NAME}`,
+        );
+        throw error;
+      }
+      return 'sha256:existing';
+    },
+    (message) => logs.push(message),
+  );
+
+  assert.deepEqual(calls, [
+    [
+      'docker',
+      'image',
+      'inspect',
+      'sandcastle:llm-hanabi',
+      '--format',
+      '{{.Id}}',
+    ],
+    [
+      'docker',
+      'image',
+      'inspect',
+      DOCKER_CAPABLE_IMAGE_NAME,
+      '--format',
+      '{{.Id}}',
+    ],
+    [
+      'npx',
+      'sandcastle',
+      'docker',
+      'build-image',
+      '--image-name',
+      DOCKER_CAPABLE_IMAGE_NAME,
+      '--dockerfile',
+      '.sandcastle/Dockerfile.docker',
+    ],
+  ]);
+  assert.deepEqual(logs, [
+    `Docker image ${DOCKER_CAPABLE_IMAGE_NAME} is missing; building it now...`,
+  ]);
+});
+
 test('defaults to a non-smoke, non-stdout run with no iteration cap when no flags are given', () => {
   const options = parseCliOptions([]);
-  assert.deepEqual(options, {smoke: false, stdout: false});
+  assert.deepEqual(options, {docker: false, smoke: false, stdout: false});
 });
 
 test('--smoke enables smoke mode', () => {
@@ -184,7 +250,43 @@ test('--iterations rejects a non-positive value', () => {
 
 test('flags combine into one options object', () => {
   const options = parseCliOptions(['--smoke', '--stdout', '--iterations', '4']);
-  assert.deepEqual(options, {smoke: true, stdout: true, iterations: 4});
+  assert.deepEqual(options, {
+    docker: false,
+    smoke: true,
+    stdout: true,
+    iterations: 4,
+  });
+});
+
+test('--docker enables Docker-capable mode and composes with existing flags', () => {
+  const options = parseCliOptions([
+    '--docker',
+    '--smoke',
+    '--stdout',
+    '--iterations',
+    '2',
+    '--issue',
+    '86',
+    '--prd',
+    '84',
+  ]);
+
+  assert.deepEqual(options, {
+    docker: true,
+    smoke: true,
+    stdout: true,
+    iterations: 2,
+    issue: 86,
+    prd: 84,
+  });
+});
+
+test('Docker-capable smoke mode uses the Docker smoke prompt', () => {
+  assert.equal(
+    smokePromptForMode('docker-capable'),
+    './.sandcastle/prompt.docker-smoke.md',
+  );
+  assert.equal(smokePromptForMode('standard'), './.sandcastle/prompt.smoke.md');
 });
 
 test('extractParentIssue reads the number under the ## Parent section', () => {
@@ -438,6 +540,109 @@ test('runCycle runs the full plan→implement→review→merge flow for a comple
   });
 });
 
+test('runCycle uses the Docker-capable sandbox when selected', async () => {
+  const {fn, calls} = makeFakeRun({implement: IMPLEMENT_DONE});
+
+  await runCycle({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    forcedIssues: [
+      {number: 86, title: 'Docker-capable Sandcastle', branch: 'sandcastle/issue-86'},
+    ],
+    sandboxMode: 'docker-capable',
+    run: fn as never,
+  });
+
+  assert.equal(calls[0].sandbox.name, 'docker-capable');
+  assert.equal(calls[0].sandbox.env.GH_TOKEN, 't');
+  assert.equal(calls[0].sandbox.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
+  assert.equal(calls[0].sandbox.imageName, DOCKER_CAPABLE_IMAGE_NAME);
+});
+
+test('Docker-capable provider starts and cleans up the DinD sidecar', async () => {
+  const hostCalls: string[][] = [];
+  const providerCreates: any[] = [];
+  const handleCloses: string[] = [];
+  const exec = (command: string, args: string[]) => {
+    hostCalls.push([command, ...args]);
+    if (args[0] === 'ps') {
+      return '';
+    }
+    return 'ok';
+  };
+  const provider = buildDockerCapableSandbox(
+    't',
+    exec as never,
+    (options: any) => {
+      assert.equal(options.imageName, DOCKER_CAPABLE_IMAGE_NAME);
+      assert.equal(options.network, `container:${DIND_SIDECAR_CONTAINER_NAME}`);
+      assert.equal(options.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
+      return {
+        tag: 'bind-mount',
+        name: 'docker',
+        env: options.env,
+        sandboxHomedir: '/home/agent',
+        create: async (createOptions: any) => {
+          providerCreates.push(createOptions);
+          return {
+            worktreePath: '/home/agent/workspace',
+            exec: async () => ({stdout: '', stderr: '', exitCode: 0}),
+            copyFileIn: async () => {},
+            copyFileOut: async () => {},
+            close: async () => {
+              handleCloses.push('agent');
+            },
+          };
+        },
+      };
+    },
+  ) as any;
+
+  const handle = await provider.create({
+    worktreePath: '/tmp/sandcastle-worktree',
+    hostRepoPath: '/repo',
+    mounts: [],
+    env: {},
+  });
+
+  assert.equal(providerCreates.length, 1);
+  assert.deepEqual(hostCalls[0], [
+    'docker',
+    'ps',
+    '-a',
+    '--filter',
+    `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+    '--format',
+    '{{.Names}}\t{{.State}}',
+  ]);
+  assert.deepEqual(hostCalls[1], [
+    'docker',
+    'run',
+    '-d',
+    '--privileged',
+    '--name',
+    DIND_SIDECAR_CONTAINER_NAME,
+    '--mount',
+    `type=volume,source=${DIND_CACHE_VOLUME_NAME},target=/var/lib/docker`,
+    '--mount',
+    'type=bind,source=/tmp/sandcastle-worktree,target=/home/agent/workspace',
+    'docker:dind',
+    'dockerd',
+    `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
+    '--tls=false',
+  ]);
+
+  await handle.close();
+
+  assert.deepEqual(handleCloses, ['agent']);
+  assert.deepEqual(hostCalls.at(-1), [
+    'docker',
+    'rm',
+    '-f',
+    DIND_SIDECAR_CONTAINER_NAME,
+  ]);
+});
+
 test('runCycle processes multiple planned issues and merges them all in one pass', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {
@@ -511,7 +716,7 @@ test('runCycle retries once when the Docker provider reports the image missing',
   );
 });
 
-test('runCycle runs the planner on gpt-5.4 and the work phases on gpt-5.5', async () => {
+test('runCycle uses the configured planner and worker agent specs', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {stdout: PLAN_ONE, commits: [], iterations: []},
     implement: IMPLEMENT_DONE,
@@ -530,11 +735,11 @@ test('runCycle runs the planner on gpt-5.4 and the work phases on gpt-5.5', asyn
 
   const agentFor = (name: string) => calls.find((c) => c.name === name).agent;
   assert.deepEqual(agentFor('planner'), PLANNER_AGENT);
-  assert.deepEqual(PLANNER_AGENT, {model: 'gpt-5.4', effort: 'medium'});
+  assert.deepEqual(PLANNER_AGENT, {model: 'gpt-5.5', effort: 'medium'});
   assert.deepEqual(agentFor('implement'), WORKER_AGENT);
   assert.deepEqual(agentFor('review'), WORKER_AGENT);
   assert.deepEqual(agentFor('merge'), WORKER_AGENT);
-  assert.deepEqual(WORKER_AGENT, {model: 'gpt-5.5', effort: 'medium'});
+  assert.deepEqual(WORKER_AGENT, {model: 'gpt-5.5', effort: 'xhigh'});
 });
 
 test('runCycles stops as soon as a cycle plans no issues', async () => {

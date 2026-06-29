@@ -96,6 +96,14 @@ _Avoid_: Live replay, seed replay, replayed game
 The local Docker Compose stack that runs the forked Hanabi.live server/UI and its Postgres database for ordinary browser play before research control, bot injection, or seed-layout features are involved.
 _Avoid_: Research stack, scaffold server, fake server
 
+**Standard Sandcastle Sandbox**:
+The lightweight Sandcastle agent environment that does not provide an inner Docker daemon to the agent.
+_Avoid_: Normal sandbox, non-Docker sandbox, untrusted sandbox
+
+**Docker-capable Sandcastle Sandbox**:
+The trusted Sandcastle agent environment that provides an inner Docker daemon so agent commands can use Docker and Docker Compose as they would on a developer machine.
+_Avoid_: Docker Sandcastle, DinD mode, trusted sandbox
+
 **Willflame Bot**:
 An external open-source Hanabi convention agent (the `will-hanabi-bot`) used as a fixed reference partner and live bot runtime. Spelled "Willflame" in user-facing repo language.
 _Avoid_: WillFlame, lowercase names, hanabi-bot, the JS bot, the proxy

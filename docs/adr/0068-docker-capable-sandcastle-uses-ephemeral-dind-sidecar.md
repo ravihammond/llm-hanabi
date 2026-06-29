@@ -1,0 +1,5 @@
+# Docker-capable Sandcastle Uses an Ephemeral DinD Sidecar
+
+Hanabi live-stack startup is Compose-only: `hanabi-live` starts Docker Compose and no longer carries a native no-Docker stack path for Sandcastle. The Standard Sandcastle Sandbox remains lightweight and non-Docker-capable, while the Docker-capable Sandcastle Sandbox is an explicitly trusted mode selected with `npm run sandcastle -- --docker`; it uses a distinct agent image containing only Docker CLI and the Docker Compose plugin, plus an ephemeral privileged Docker-in-Docker sidecar that provides the daemon.
+
+The DinD sidecar is created fresh for each Docker-capable run, mounts the Sandcastle worktree at the same `/home/agent/workspace` path as the agent, shares its network namespace with the agent, and exposes the nested Docker API only on loopback via `DOCKER_HOST=tcp://127.0.0.1:2375` without TLS or host port publishing. Docker build/image cache persists through the repo-scoped `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`, and reset tooling removes only that stopped sidecar and named nested cache volume, never host Docker state.

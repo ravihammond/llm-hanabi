@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import tomllib
@@ -202,6 +203,9 @@ def test_sandcastle_image_is_thin_layer_on_test_base() -> None:
     duplicated_toolchain_fragments = [
         "ghcr.io/astral-sh/uv",
         "node:",
+        "docker-ce-cli",
+        "docker-compose-plugin",
+        "download.docker.com",
         "libosmesa6",
         "libglx-mesa0",
         "postgresql-",
@@ -222,6 +226,38 @@ def test_sandcastle_image_is_thin_layer_on_test_base() -> None:
     assert "mkdir -p /home/agent/.codex" in dockerfile
     assert 'ENTRYPOINT ["sleep", "infinity"]' in dockerfile
     assert all(fragment not in dockerfile for fragment in duplicated_toolchain_fragments)
+
+
+def test_docker_capable_sandcastle_image_installs_only_docker_client_tooling() -> None:
+    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile.docker").read_text()
+    service_dependency_fragments = [
+        "postgresql-",
+        "golang",
+        "cloudflared",
+        "willflame",
+        "playwright install",
+        "libosmesa6",
+        "libglx-mesa0",
+    ]
+
+    assert re.search(r"(?m)^FROM sandcastle:llm-hanabi$", dockerfile)
+    assert "download.docker.com/linux/debian" in dockerfile
+    assert "docker-ce-cli" in dockerfile
+    assert "docker-compose-plugin" in dockerfile
+    assert "docker-ce " not in dockerfile
+    assert "containerd.io" not in dockerfile
+    assert "docker-buildx-plugin" not in dockerfile
+    assert "USER agent" in dockerfile
+    assert all(fragment not in dockerfile for fragment in service_dependency_fragments)
+
+
+def test_sandcastle_scripts_keep_single_public_run_command() -> None:
+    package_json = json.loads((REPO_ROOT / "package.json").read_text())
+    scripts = package_json["scripts"]
+
+    assert scripts["sandcastle"] == "tsx .sandcastle/main.mts"
+    assert scripts["test:sandcastle"] == "node --import tsx --test .sandcastle/main.test.mts"
+    assert "sandcastle:docker" not in scripts
 
 
 def test_dockerignore_excludes_generated_local_build_contexts() -> None:
