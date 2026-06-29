@@ -5,7 +5,8 @@
     "test": "make test-local",
     "test:sandcastle": "node --import tsx --test .sandcastle/main.test.mts",
     "typecheck": "uv run python -m compileall -q src tests",
-    "sandcastle": "tsx .sandcastle/main.mts"
+    "sandcastle": "tsx .sandcastle/main.mts",
+    "sandcastle:docker-reset": "tsx .sandcastle/main.mts docker-reset"
   },
   "devDependencies": {
     "@ai-hero/sandcastle": "^0.8.0",

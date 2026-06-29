@@ -15,9 +15,11 @@ import {
   parseCliOptions,
   parsePlan,
   PLANNER_AGENT,
+  resetDockerCapableSandcastle,
   runCycle,
   runCycles,
   smokePromptForMode,
+  startDindSidecar,
   WORKER_AGENT,
 } from './main.mts';
 
@@ -280,6 +282,15 @@ test('--docker enables Docker-capable mode and composes with existing flags', ()
     iterations: 2,
     issue: 86,
     prd: 84,
+  });
+});
+
+test('docker-reset command parses as a reset-only invocation', () => {
+  assert.deepEqual(parseCliOptions(['docker-reset']), {
+    docker: false,
+    smoke: false,
+    stdout: false,
+    dockerReset: true,
   });
 });
 
@@ -779,6 +790,161 @@ test('Docker-capable provider rejects explicit worktree mount mismatches before 
   assert.deepEqual(providerCreates, []);
 });
 
+test('Docker-capable reset refuses to remove a running sidecar', () => {
+  const hostCalls: string[][] = [];
+
+  assert.throws(
+    () =>
+      resetDockerCapableSandcastle((command, args) => {
+        hostCalls.push([command, ...args]);
+        if (args[0] === 'ps') {
+          return `${DIND_SIDECAR_CONTAINER_NAME}\trunning`;
+        }
+        return '';
+      }),
+    /Cannot reset Docker-capable Sandcastle while sidecar sandcastle-llm-hanabi-dind is running/,
+  );
+
+  assert.deepEqual(hostCalls, [
+    [
+      'docker',
+      'ps',
+      '-a',
+      '--filter',
+      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+      '--format',
+      '{{.Names}}\t{{.State}}',
+    ],
+  ]);
+});
+
+test('Docker-capable reset removes only an exited sidecar and the cache volume', () => {
+  const hostCalls: string[][] = [];
+
+  resetDockerCapableSandcastle((command, args) => {
+    hostCalls.push([command, ...args]);
+    if (args[0] === 'ps') {
+      return `${DIND_SIDECAR_CONTAINER_NAME}\texited`;
+    }
+    return '';
+  });
+
+  assert.deepEqual(hostCalls, [
+    [
+      'docker',
+      'ps',
+      '-a',
+      '--filter',
+      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+      '--format',
+      '{{.Names}}\t{{.State}}',
+    ],
+    ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
+    ['docker', 'volume', 'rm', DIND_CACHE_VOLUME_NAME],
+  ]);
+  assert.equal(
+    hostCalls.some((call) => call.includes('prune') || call.includes('-f')),
+    false,
+  );
+});
+
+test('Docker-capable startup refuses a running sidecar without tearing it down', () => {
+  const hostCalls: string[][] = [];
+
+  assert.throws(
+    () =>
+      startDindSidecar('/tmp/sandcastle-worktree', (command, args) => {
+        hostCalls.push([command, ...args]);
+        if (args[0] === 'ps') {
+          return `${DIND_SIDECAR_CONTAINER_NAME}\trunning`;
+        }
+        return '';
+      }),
+    /sidecar sandcastle-llm-hanabi-dind is already running/,
+  );
+
+  assert.deepEqual(hostCalls, [
+    [
+      'docker',
+      'ps',
+      '-a',
+      '--filter',
+      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+      '--format',
+      '{{.Names}}\t{{.State}}',
+    ],
+  ]);
+});
+
+test('Docker-capable startup removes an exited stale sidecar before starting', () => {
+  const hostCalls: string[][] = [];
+
+  startDindSidecar('/tmp/sandcastle-worktree', (command, args) => {
+    hostCalls.push([command, ...args]);
+    if (args[0] === 'ps') {
+      return `${DIND_SIDECAR_CONTAINER_NAME}\texited`;
+    }
+    return 'ok';
+  });
+
+  assert.deepEqual(hostCalls.slice(0, 3), [
+    [
+      'docker',
+      'ps',
+      '-a',
+      '--filter',
+      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+      '--format',
+      '{{.Names}}\t{{.State}}',
+    ],
+    ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
+    [
+      'docker',
+      'run',
+      '-d',
+      '--privileged',
+      '--name',
+      DIND_SIDECAR_CONTAINER_NAME,
+      '--mount',
+      `type=volume,source=${DIND_CACHE_VOLUME_NAME},target=/var/lib/docker`,
+      '--mount',
+      'type=bind,source=/tmp/sandcastle-worktree,target=/home/agent/workspace',
+      'docker:dind',
+      'dockerd',
+      `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
+      '--tls=false',
+    ],
+  ]);
+});
+
+test('Docker-capable startup refuses to remove a non-stopped sidecar', () => {
+  const hostCalls: string[][] = [];
+
+  assert.throws(
+    () =>
+      startDindSidecar('/tmp/sandcastle-worktree', (command, args) => {
+        hostCalls.push([command, ...args]);
+        if (args[0] === 'ps') {
+          return `${DIND_SIDECAR_CONTAINER_NAME}\tpaused`;
+        }
+        return '';
+      }),
+    /Refusing to remove Docker-capable Sandcastle sidecar sandcastle-llm-hanabi-dind in state paused/,
+  );
+
+  assert.deepEqual(hostCalls, [
+    [
+      'docker',
+      'ps',
+      '-a',
+      '--filter',
+      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+      '--format',
+      '{{.Names}}\t{{.State}}',
+    ],
+  ]);
+});
+
 test('runCycle processes multiple planned issues and merges them all in one pass', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {
@@ -814,6 +980,69 @@ test('runCycle processes multiple planned issues and merges them all in one pass
     BRANCHES: '- sandcastle/issue-7\n- sandcastle/issue-8',
     ISSUES: '- #7: Fix auth\n- #8: Add cache',
   });
+});
+
+test('runCycle forces Docker-capable worker concurrency to one', async () => {
+  let activeImplementRuns = 0;
+  let maxActiveImplementRuns = 0;
+  const run = async (options: any) => {
+    if (options.name === 'implement') {
+      activeImplementRuns += 1;
+      maxActiveImplementRuns = Math.max(
+        maxActiveImplementRuns,
+        activeImplementRuns,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      activeImplementRuns -= 1;
+      return IMPLEMENT_DONE;
+    }
+    return {stdout: '', commits: [], iterations: []};
+  };
+
+  await runCycle({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    sandboxMode: 'docker-capable',
+    forcedIssues: [
+      {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      {number: 8, title: 'Add cache', branch: 'sandcastle/issue-8'},
+    ],
+    maxParallel: 2,
+    run: run as never,
+  });
+
+  assert.equal(maxActiveImplementRuns, 1);
+});
+
+test('runCycle preserves standard sandbox worker concurrency overrides', async () => {
+  let activeImplementRuns = 0;
+  let maxActiveImplementRuns = 0;
+  const run = async (options: any) => {
+    if (options.name === 'implement') {
+      activeImplementRuns += 1;
+      maxActiveImplementRuns = Math.max(
+        maxActiveImplementRuns,
+        activeImplementRuns,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      activeImplementRuns -= 1;
+      return IMPLEMENT_DONE;
+    }
+    return {stdout: '', commits: [], iterations: []};
+  };
+
+  await runCycle({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    forcedIssues: [
+      {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      {number: 8, title: 'Add cache', branch: 'sandcastle/issue-8'},
+    ],
+    maxParallel: 2,
+    run: run as never,
+  });
+
+  assert.equal(maxActiveImplementRuns, 2);
 });
 
 test('runCycle retries once when the Docker provider reports the image missing', async () => {

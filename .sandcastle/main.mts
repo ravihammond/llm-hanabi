@@ -200,6 +200,8 @@ export function smokePromptForMode(mode: SandboxMode): string {
 
 /** Parsed command-line options that configure a run. */
 interface CliOptions {
+  /** Run the Docker-capable Sandcastle reset command instead of an agent run. */
+  readonly dockerReset?: true;
   /** Select the Docker-capable Sandcastle Sandbox for this invocation. */
   readonly docker: boolean;
   /** Run the lightweight smoke-test loop instead of the real worker. */
@@ -275,12 +277,21 @@ export function parseCliOptions(args: readonly string[]): CliOptions {
       'Restrict planner selection to issues whose parent is this PRD issue.',
       parsePositiveInteger,
     )
+    .argument('[command]', 'Optional maintenance command: docker-reset.')
     // Throw a CommanderError instead of calling process.exit, so callers (and
     // tests) can observe and handle parse failures.
     .exitOverride()
     .parse([...args], {from: 'user'});
 
-  return program.opts();
+  const command = program.args[0];
+  if (command !== undefined && command !== 'docker-reset') {
+    program.error(`error: unknown command '${command}'`);
+  }
+
+  return {
+    ...program.opts(),
+    ...(command === 'docker-reset' ? {dockerReset: true as const} : {}),
+  };
 }
 
 // ──────────────────────────── Issue & plan parsing ───────────────────────────
@@ -603,6 +614,61 @@ function publicDockerCliOptions(
   };
 }
 
+/** Observable Docker state for the deterministic DinD sidecar, when present. */
+interface DindSidecarStatus {
+  /** Container state as reported by `docker ps --format {{.State}}`. */
+  readonly state: string;
+}
+
+function inspectDindSidecar(
+  exec: HostCommandRunner,
+): DindSidecarStatus | undefined {
+  const existing = commandOutput(exec, 'docker', [
+    'ps',
+    '-a',
+    '--filter',
+    `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+    '--format',
+    '{{.Names}}\t{{.State}}',
+  ]).trim();
+
+  for (const line of existing.split(/\r?\n/)) {
+    if (!line) {
+      continue;
+    }
+    const [name, state] = line.split('\t');
+    if (name === DIND_SIDECAR_CONTAINER_NAME && state) {
+      return {state: state.toLowerCase()};
+    }
+  }
+  return undefined;
+}
+
+function assertExitedDindSidecar(sidecar: DindSidecarStatus): void {
+  if (sidecar.state !== 'exited') {
+    throw new Error(
+      `Refusing to remove Docker-capable Sandcastle sidecar ${DIND_SIDECAR_CONTAINER_NAME} in state ${sidecar.state}. Only an exited deterministic sidecar may be removed automatically.`,
+    );
+  }
+}
+
+/** Safely clears Docker-capable Sandcastle state without touching host Docker. */
+export function resetDockerCapableSandcastle(
+  exec: HostCommandRunner = execFileSync as HostCommandRunner,
+): void {
+  const sidecar = inspectDindSidecar(exec);
+  if (sidecar?.state === 'running') {
+    throw new Error(
+      `Cannot reset Docker-capable Sandcastle while sidecar ${DIND_SIDECAR_CONTAINER_NAME} is running.`,
+    );
+  }
+  if (sidecar) {
+    assertExitedDindSidecar(sidecar);
+    exec('docker', ['rm', DIND_SIDECAR_CONTAINER_NAME], {stdio: 'inherit'});
+  }
+  exec('docker', ['volume', 'rm', DIND_CACHE_VOLUME_NAME], {stdio: 'inherit'});
+}
+
 /**
  * Starts the ephemeral Docker-in-Docker sidecar for Docker-capable Sandcastle.
  *
@@ -614,26 +680,16 @@ export function startDindSidecar(
   worktreePath: string,
   exec: HostCommandRunner = execFileSync as HostCommandRunner,
 ): void {
-  const existing = commandOutput(exec, 'docker', [
-    'ps',
-    '-a',
-    '--filter',
-    `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-    '--format',
-    '{{.Names}}\t{{.State}}',
-  ]).trim();
+  const sidecar = inspectDindSidecar(exec);
 
-  if (existing) {
-    const active = existing
-      .split(/\r?\n/)
-      .map((line) => line.split('\t'))
-      .some(([name, state]) => name === DIND_SIDECAR_CONTAINER_NAME && state === 'running');
-    if (active) {
+  if (sidecar) {
+    if (sidecar.state === 'running') {
       throw new Error(
         `Docker-capable Sandcastle sidecar ${DIND_SIDECAR_CONTAINER_NAME} is already running.`,
       );
     }
 
+    assertExitedDindSidecar(sidecar);
     exec('docker', ['rm', DIND_SIDECAR_CONTAINER_NAME], {stdio: 'inherit'});
   }
 
@@ -1114,6 +1170,15 @@ function makeLimiter(max: number) {
   };
 }
 
+function workerConcurrencyForMode(
+  mode: SandboxMode,
+  requestedMaxParallel: number | undefined,
+): number {
+  return mode === 'docker-capable'
+    ? 1
+    : (requestedMaxParallel ?? MAX_PARALLEL);
+}
+
 /**
  * Works a single issue: implement, then — only if implement committed — the
  * merged review-and-fix phase, both on the issue's deterministic branch.
@@ -1279,7 +1344,9 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
     fullHooks,
     baseBranch: deps.baseBranch,
   };
-  const limit = makeLimiter(deps.maxParallel ?? MAX_PARALLEL);
+  const limit = makeLimiter(
+    workerConcurrencyForMode(sandboxMode, deps.maxParallel),
+  );
   const settled = await Promise.allSettled(
     issues.map((issue) => limit(() => processIssue(issue, ctx))),
   );
@@ -1360,9 +1427,14 @@ export async function runCycles(
  */
 async function main(): Promise<void> {
   // Parse the command line first so invalid flags fail before any host work.
-  const {docker, smoke, stdout, iterations, issue, prd} = parseCliOptions(
-    process.argv.slice(2),
-  );
+  const {dockerReset, docker, smoke, stdout, iterations, issue, prd} =
+    parseCliOptions(process.argv.slice(2));
+
+  if (dockerReset) {
+    resetDockerCapableSandcastle();
+    return;
+  }
+
   const sandboxMode: SandboxMode = docker ? 'docker-capable' : 'standard';
   const image = imageForMode(sandboxMode);
 

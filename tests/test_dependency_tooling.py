@@ -256,8 +256,37 @@ def test_sandcastle_scripts_keep_single_public_run_command() -> None:
     scripts = package_json["scripts"]
 
     assert scripts["sandcastle"] == "tsx .sandcastle/main.mts"
+    assert (
+        scripts["sandcastle:docker-reset"]
+        == "tsx .sandcastle/main.mts docker-reset"
+    )
     assert scripts["test:sandcastle"] == "node --import tsx --test .sandcastle/main.test.mts"
     assert "sandcastle:docker" not in scripts
+
+
+def test_docker_capable_sandcastle_docs_cover_lifecycle_reset_and_followups() -> None:
+    text = (REPO_ROOT / "docs" / "sandcastle.md").read_text()
+    required_fragments = [
+        "Standard Sandcastle Sandbox",
+        "Docker-capable Sandcastle Sandbox",
+        "`npm run sandcastle -- --docker`",
+        "`npm run sandcastle:docker-reset`",
+        "sandcastle-llm-hanabi-dind",
+        "sandcastle-llm-hanabi-dind-cache",
+        "`/var/lib/docker`",
+        "worker concurrency",
+        "Docker-capable mode is limited to one worker",
+        "Remaining #36 work",
+        "#62",
+        "#66",
+    ]
+
+    for fragment in required_fragments:
+        assert fragment in text
+
+    assert "docker system prune" not in text
+    assert "docker container prune" not in text
+    assert "docker volume prune" not in text
 
 
 def test_dockerignore_excludes_generated_local_build_contexts() -> None:
