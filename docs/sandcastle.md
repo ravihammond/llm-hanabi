@@ -31,7 +31,7 @@ Docker-capable mode is limited to one worker. That no-concurrency rule prevents 
 Docker-capable startup uses the deterministic sidecar as the concurrency signal:
 
 - If `sandcastle-llm-hanabi-dind` is already running, startup fails loudly and leaves it alone.
-- If `sandcastle-llm-hanabi-dind` exists in the exited state, startup removes that stale sidecar before starting a fresh one.
+- If `sandcastle-llm-hanabi-dind` exists in a stopped or exited state, startup removes that stale sidecar before starting a fresh one.
 - If the sidecar is in another state, startup refuses to remove it automatically.
 
 The sidecar itself is ephemeral for each Docker-capable run. Nested image and build cache survives through the named cache volume, not through a long-lived sidecar.
@@ -44,7 +44,7 @@ Use `npm run sandcastle:docker-reset` to clear Docker-capable Sandcastle state:
 npm run sandcastle:docker-reset
 ```
 
-Reset refuses to run while `sandcastle-llm-hanabi-dind` is running. When the sidecar is exited, reset removes only that deterministic sidecar and the `sandcastle-llm-hanabi-dind-cache` volume. It must not remove host Docker containers, images, networks, unrelated volumes, or use broad Docker prune commands.
+Reset refuses to run while `sandcastle-llm-hanabi-dind` is running. When the sidecar is stopped or exited, reset removes only that deterministic sidecar and the `sandcastle-llm-hanabi-dind-cache` volume if present. It must not remove host Docker containers, images, networks, unrelated volumes, or use broad Docker prune commands.
 
 The narrow manual equivalent is:
 
@@ -54,7 +54,7 @@ docker rm sandcastle-llm-hanabi-dind
 docker volume rm sandcastle-llm-hanabi-dind-cache
 ```
 
-Only run the removal commands when the sidecar is not running.
+Only run the removal commands when the sidecar is stopped or exited.
 
 ## Remaining #36 Work
 

@@ -644,12 +644,24 @@ function inspectDindSidecar(
   return undefined;
 }
 
-function assertExitedDindSidecar(sidecar: DindSidecarStatus): void {
-  if (sidecar.state !== 'exited') {
+function assertStoppedDindSidecar(sidecar: DindSidecarStatus): void {
+  if (sidecar.state !== 'exited' && sidecar.state !== 'stopped') {
     throw new Error(
-      `Refusing to remove Docker-capable Sandcastle sidecar ${DIND_SIDECAR_CONTAINER_NAME} in state ${sidecar.state}. Only an exited deterministic sidecar may be removed automatically.`,
+      `Refusing to remove Docker-capable Sandcastle sidecar ${DIND_SIDECAR_CONTAINER_NAME} in state ${sidecar.state}. Only a stopped or exited deterministic sidecar may be removed automatically.`,
     );
   }
+}
+
+function dindCacheVolumeExists(exec: HostCommandRunner): boolean {
+  const existing = commandOutput(exec, 'docker', [
+    'volume',
+    'ls',
+    '--format',
+    '{{.Name}}',
+  ]).trim();
+  return existing
+    .split(/\r?\n/)
+    .some((name) => name === DIND_CACHE_VOLUME_NAME);
 }
 
 /** Safely clears Docker-capable Sandcastle state without touching host Docker. */
@@ -662,11 +674,14 @@ export function resetDockerCapableSandcastle(
       `Cannot reset Docker-capable Sandcastle while sidecar ${DIND_SIDECAR_CONTAINER_NAME} is running.`,
     );
   }
+  const cacheVolumeExists = dindCacheVolumeExists(exec);
   if (sidecar) {
-    assertExitedDindSidecar(sidecar);
+    assertStoppedDindSidecar(sidecar);
     exec('docker', ['rm', DIND_SIDECAR_CONTAINER_NAME], {stdio: 'inherit'});
   }
-  exec('docker', ['volume', 'rm', DIND_CACHE_VOLUME_NAME], {stdio: 'inherit'});
+  if (cacheVolumeExists) {
+    exec('docker', ['volume', 'rm', DIND_CACHE_VOLUME_NAME], {stdio: 'inherit'});
+  }
 }
 
 /**
@@ -689,7 +704,7 @@ export function startDindSidecar(
       );
     }
 
-    assertExitedDindSidecar(sidecar);
+    assertStoppedDindSidecar(sidecar);
     exec('docker', ['rm', DIND_SIDECAR_CONTAINER_NAME], {stdio: 'inherit'});
   }
 

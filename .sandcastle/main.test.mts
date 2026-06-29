@@ -826,6 +826,9 @@ test('Docker-capable reset removes only an exited sidecar and the cache volume',
     if (args[0] === 'ps') {
       return `${DIND_SIDECAR_CONTAINER_NAME}\texited`;
     }
+    if (args[0] === 'volume' && args[1] === 'ls') {
+      return `${DIND_CACHE_VOLUME_NAME}\n`;
+    }
     return '';
   });
 
@@ -839,6 +842,7 @@ test('Docker-capable reset removes only an exited sidecar and the cache volume',
       '--format',
       '{{.Names}}\t{{.State}}',
     ],
+    ['docker', 'volume', 'ls', '--format', '{{.Name}}'],
     ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
     ['docker', 'volume', 'rm', DIND_CACHE_VOLUME_NAME],
   ]);
@@ -846,6 +850,58 @@ test('Docker-capable reset removes only an exited sidecar and the cache volume',
     hostCalls.some((call) => call.includes('prune') || call.includes('-f')),
     false,
   );
+});
+
+test('Docker-capable reset skips removals when no sidecar or cache volume exists', () => {
+  const hostCalls: string[][] = [];
+
+  resetDockerCapableSandcastle((command, args) => {
+    hostCalls.push([command, ...args]);
+    return '';
+  });
+
+  assert.deepEqual(hostCalls, [
+    [
+      'docker',
+      'ps',
+      '-a',
+      '--filter',
+      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+      '--format',
+      '{{.Names}}\t{{.State}}',
+    ],
+    ['docker', 'volume', 'ls', '--format', '{{.Name}}'],
+  ]);
+});
+
+test('Docker-capable reset removes a stopped sidecar state as stale', () => {
+  const hostCalls: string[][] = [];
+
+  resetDockerCapableSandcastle((command, args) => {
+    hostCalls.push([command, ...args]);
+    if (args[0] === 'ps') {
+      return `${DIND_SIDECAR_CONTAINER_NAME}\tstopped`;
+    }
+    if (args[0] === 'volume' && args[1] === 'ls') {
+      return `${DIND_CACHE_VOLUME_NAME}\n`;
+    }
+    return '';
+  });
+
+  assert.deepEqual(hostCalls, [
+    [
+      'docker',
+      'ps',
+      '-a',
+      '--filter',
+      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+      '--format',
+      '{{.Names}}\t{{.State}}',
+    ],
+    ['docker', 'volume', 'ls', '--format', '{{.Name}}'],
+    ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
+    ['docker', 'volume', 'rm', DIND_CACHE_VOLUME_NAME],
+  ]);
 });
 
 test('Docker-capable startup refuses a running sidecar without tearing it down', () => {
@@ -883,6 +939,47 @@ test('Docker-capable startup removes an exited stale sidecar before starting', (
     hostCalls.push([command, ...args]);
     if (args[0] === 'ps') {
       return `${DIND_SIDECAR_CONTAINER_NAME}\texited`;
+    }
+    return 'ok';
+  });
+
+  assert.deepEqual(hostCalls.slice(0, 3), [
+    [
+      'docker',
+      'ps',
+      '-a',
+      '--filter',
+      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
+      '--format',
+      '{{.Names}}\t{{.State}}',
+    ],
+    ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
+    [
+      'docker',
+      'run',
+      '-d',
+      '--privileged',
+      '--name',
+      DIND_SIDECAR_CONTAINER_NAME,
+      '--mount',
+      `type=volume,source=${DIND_CACHE_VOLUME_NAME},target=/var/lib/docker`,
+      '--mount',
+      'type=bind,source=/tmp/sandcastle-worktree,target=/home/agent/workspace',
+      'docker:dind',
+      'dockerd',
+      `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
+      '--tls=false',
+    ],
+  ]);
+});
+
+test('Docker-capable startup removes a stopped stale sidecar before starting', () => {
+  const hostCalls: string[][] = [];
+
+  startDindSidecar('/tmp/sandcastle-worktree', (command, args) => {
+    hostCalls.push([command, ...args]);
+    if (args[0] === 'ps') {
+      return `${DIND_SIDECAR_CONTAINER_NAME}\tstopped`;
     }
     return 'ok';
   });
