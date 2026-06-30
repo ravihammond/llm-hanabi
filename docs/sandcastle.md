@@ -49,9 +49,9 @@ Use the smoke command as the smallest Docker-capable validation first. It runs
 inside the Compose-backed agent and proves that the worktree is
 `/home/agent/workspace`, `DOCKER_HOST` targets the loopback-only nested daemon,
 `docker version` works, nested `docker run` can bind mount the worktree, nested
-`docker compose up` and `docker compose logs` work, `curl localhost:18080`
-reaches the nested Compose service, and the repository stays clean after the
-run.
+`docker compose up` works, `docker compose logs` exposes a known service log
+line, `curl localhost:18080` reaches the nested Compose service, and the
+repository stays clean after the run.
 
 When `--docker` is selected, `dindtest` uses `.sandcastle/docker-compose.dindtest.yml` instead of the direct sidecar prototype used by the larger runner. That Compose file owns the stable topology: a Docker-client-only agent service, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
 

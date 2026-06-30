@@ -319,6 +319,12 @@ test('dindtest --docker --smoke --exec runs the Docker-capable smoke script with
   assert.match(executedCommand, /source=\/home\/agent\/workspace/);
   assert.match(executedCommand, /docker compose -f "\$compose_file" up -d/);
   assert.match(executedCommand, /docker compose -f "\$compose_file" logs/);
+  assert.match(executedCommand, /wait_for 10 compose_logs_include_ready/);
+  assert.match(executedCommand, /wait_for 10 curl_localhost_smoke/);
+  assert.match(
+    executedCommand,
+    /grep -F 'sandcastle nested compose log ready'/,
+  );
   assert.match(executedCommand, /curl -fsS http:\/\/localhost:18080/);
   assert.match(executedCommand, /test -z "\$\(git status --short\)"/);
 });

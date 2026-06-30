@@ -320,6 +320,9 @@ def test_sandcastle_dindtest_smoke_supports_configless_docker_smoke() -> None:
     assert "requires a value." in dindtest
     assert "--smoke" in dindtest
     assert "DINDTEST_DOCKER_SMOKE_COMMAND" in dindtest
+    assert "wait_for 10 compose_logs_include_ready" in dindtest
+    assert "wait_for 10 curl_localhost_smoke" in dindtest
+    assert "sandcastle nested compose log ready" in dindtest
     assert 'docker compose -f "$compose_file" up -d' in dindtest
     assert 'docker compose -f "$compose_file" logs' in dindtest
     assert "curl -fsS http://localhost:18080" in dindtest

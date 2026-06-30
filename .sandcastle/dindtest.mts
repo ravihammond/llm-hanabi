@@ -51,13 +51,31 @@ cleanup() {
   rm -rf "$smoke_dir"
 }
 trap cleanup EXIT
+wait_for() {
+  attempts="$1"
+  shift
+  while [ "$attempts" -gt 1 ]; do
+    if "$@"; then
+      return 0
+    fi
+    attempts=$((attempts - 1))
+    sleep 1
+  done
+  "$@"
+}
+compose_logs_include_ready() {
+  docker compose -f "$compose_file" logs | grep -F 'sandcastle nested compose log ready'
+}
+curl_localhost_smoke() {
+  test "$(curl -fsS http://localhost:18080)" = "sandcastle nested compose ok"
+}
 
 docker run --rm --mount type=bind,source=${DOCKER_CAPABLE_WORKTREE_PATH},target=/workspace,readonly busybox:1.36 sh -c 'test -e /workspace/.git'
 cat > "$compose_file" <<'YAML'
 services:
   web:
     image: busybox:1.36
-    command: sh -c "test -e /workspace/.git && mkdir -p /www && printf 'sandcastle nested compose ok\n' > /www/index.html && httpd -f -p 8080 -h /www"
+    command: sh -c "test -e /workspace/.git && mkdir -p /www && printf 'sandcastle nested compose log ready\n' && printf 'sandcastle nested compose ok\n' > /www/index.html && httpd -f -p 8080 -h /www"
     volumes:
       - type: bind
         source: /home/agent/workspace
@@ -68,8 +86,8 @@ services:
 YAML
 
 docker compose -f "$compose_file" up -d
-docker compose -f "$compose_file" logs
-test "$(curl -fsS http://localhost:18080)" = "sandcastle nested compose ok"
+wait_for 10 compose_logs_include_ready
+wait_for 10 curl_localhost_smoke
 docker compose -f "$compose_file" down
 trap - EXIT
 rm -rf "$smoke_dir"
