@@ -25,7 +25,6 @@ export const DOCKER_COMPOSE_CONTAINER_WORKTREE_ENV =
 export const DOCKER_COMPOSE_MOUNTS_ENV = 'SANDCASTLE_MOUNTS_JSON';
 
 const DEFAULT_SANDBOX_HOMEDIR = '/home/agent';
-const DEFAULT_WORKTREE_PATH = '/home/agent/workspace';
 const DEFAULT_OUTPUT_TAIL_CHARS = 64 * 1024;
 
 export interface DockerComposeCommandOutput {
@@ -192,12 +191,12 @@ export function dockerCompose(options: DockerComposeOptions) {
         }
       }
 
-      let projectStarted = false;
+      let composeStartupAttempted = false;
       try {
+        composeStartupAttempted = true;
         await driver.exec('docker', [...composeArgs, 'up', '-d'], {
           env: composeEnv,
         });
-        projectStarted = true;
 
         const agentContainerId = await resolveServiceContainerId(
           driver,
@@ -250,7 +249,7 @@ export function dockerCompose(options: DockerComposeOptions) {
           },
         };
       } catch (error) {
-        if (projectStarted) {
+        if (composeStartupAttempted) {
           await stopComposeProject(driver, composeArgs, composeEnv).catch(
             () => undefined,
           );
@@ -273,11 +272,15 @@ function baseComposeArgs(options: DockerComposeOptions): string[] {
 }
 
 function resolveWorktreePath(createOptions: BindMountCreateOptions): string {
-  return (
-    createOptions.mounts.find(
-      (mount) => mount.hostPath === createOptions.worktreePath,
-    )?.sandboxPath ?? DEFAULT_WORKTREE_PATH
+  const worktreeMount = createOptions.mounts.find(
+    (mount) => mount.hostPath === createOptions.worktreePath,
   );
+  if (worktreeMount === undefined) {
+    throw new Error(
+      `Could not resolve Sandcastle worktree mount for '${createOptions.worktreePath}'.`,
+    );
+  }
+  return worktreeMount.sandboxPath;
 }
 
 function resolveUserMounts(

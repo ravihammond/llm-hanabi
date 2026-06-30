@@ -12,7 +12,14 @@ import {
 } from './provider.mts';
 
 function createDriver(
-  driverOptions?: {readonly existingContainers?: readonly string[]},
+  driverOptions?: {
+    readonly existingContainers?: readonly string[];
+    readonly serviceContainerStdout?: string;
+    readonly fail?: (
+      command: string,
+      args: readonly string[],
+    ) => Error | undefined;
+  },
 ) {
   const execCalls: {
     command: string;
@@ -27,6 +34,10 @@ function createDriver(
   const driver: DockerComposeDriver = {
     exec: async (command, args, options) => {
       execCalls.push({command, args, env: options?.env});
+      const failure = driverOptions?.fail?.(command, args);
+      if (failure !== undefined) {
+        throw failure;
+      }
       if (
         args[0] === 'ps' &&
         args.includes('-a') &&
@@ -42,7 +53,10 @@ function createDriver(
         args.includes('ps') &&
         args.includes('--quiet')
       ) {
-        return {stdout: 'agent-container\n', stderr: ''};
+        return {
+          stdout: driverOptions?.serviceContainerStdout ?? 'agent-container\n',
+          stderr: '',
+        };
       }
       return {stdout: '', stderr: ''};
     },
@@ -173,8 +187,10 @@ test('dockerCompose starts a Compose project and injects runtime worktree env', 
   });
 });
 
-test('dockerCompose skips missing replacement containers before startup', async () => {
-  const {driver, execCalls} = createDriver({existingContainers: []});
+test('dockerCompose removes only exact replacement container names before startup', async () => {
+  const {driver, execCalls} = createDriver({
+    existingContainers: ['missing-agent-extra'],
+  });
   const provider = dockerCompose({
     composeFile: './compose.yml',
     projectName: 'sandcastle-test',
@@ -221,6 +237,40 @@ test('dockerCompose skips missing replacement containers before startup', async 
         'agent',
       ],
     ],
+  );
+});
+
+test('dockerCompose does not inspect containers without replacement targets', async () => {
+  const {driver, execCalls} = createDriver({
+    existingContainers: ['stale-agent'],
+  });
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+
+  await provider.create({
+    worktreePath: '/tmp/host-worktree',
+    hostRepoPath: '/repo',
+    mounts: [
+      {
+        hostPath: '/tmp/host-worktree',
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  assert.equal(
+    execCalls.some(
+      (call) =>
+        call.args[0] === 'ps' &&
+        call.args.includes('-a') &&
+        call.args.includes('--format'),
+    ),
+    false,
   );
 });
 
@@ -296,4 +346,201 @@ test('dockerCompose closes the Compose project without removing volumes', async 
   ]);
   assert.equal(closeCall?.args.includes('--volumes'), false);
   assert.equal(closeCall?.args.includes('-v'), false);
+});
+
+test('dockerCompose cleans up the Compose project when startup fails', async () => {
+  const {driver, execCalls} = createDriver({
+    fail: (_command, args) =>
+      args[0] === 'compose' && args.includes('up')
+        ? new Error('compose startup failed')
+        : undefined,
+  });
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+
+  await assert.rejects(
+    () =>
+      provider.create({
+        worktreePath: '/tmp/host-worktree',
+        hostRepoPath: '/repo',
+        mounts: [
+          {
+            hostPath: '/tmp/host-worktree',
+            sandboxPath: '/home/agent/workspace',
+          },
+        ],
+        env: {},
+      }),
+    /compose startup failed/,
+  );
+
+  assert.deepEqual(
+    execCalls.map((call) => [call.command, ...call.args]),
+    [
+      [
+        'docker',
+        'compose',
+        '--project-name',
+        'sandcastle-test',
+        '--file',
+        './compose.yml',
+        'up',
+        '-d',
+      ],
+      [
+        'docker',
+        'compose',
+        '--project-name',
+        'sandcastle-test',
+        '--file',
+        './compose.yml',
+        'down',
+        '--remove-orphans',
+      ],
+    ],
+  );
+});
+
+test('dockerCompose reports a clear error when the worktree mount is missing', async () => {
+  const {driver, execCalls} = createDriver();
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+
+  await assert.rejects(
+    () =>
+      provider.create({
+        worktreePath: '/tmp/host-worktree',
+        hostRepoPath: '/repo',
+        mounts: [],
+        env: {},
+      }),
+    /Could not resolve Sandcastle worktree mount for '\/tmp\/host-worktree'/,
+  );
+
+  assert.deepEqual(execCalls, []);
+});
+
+test('dockerCompose cleans up after unresolved agent service failure', async () => {
+  const {driver, execCalls} = createDriver({serviceContainerStdout: '\n'});
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+
+  await assert.rejects(
+    () =>
+      provider.create({
+        worktreePath: '/tmp/host-worktree',
+        hostRepoPath: '/repo',
+        mounts: [
+          {
+            hostPath: '/tmp/host-worktree',
+            sandboxPath: '/home/agent/workspace',
+          },
+        ],
+        env: {},
+      }),
+    /Could not resolve Docker Compose service container for 'agent'/,
+  );
+
+  const lastCall = execCalls.at(-1);
+  assert.deepEqual(lastCall && [lastCall.command, ...lastCall.args], [
+    'docker',
+    'compose',
+    '--project-name',
+    'sandcastle-test',
+    '--file',
+    './compose.yml',
+    'down',
+    '--remove-orphans',
+  ]);
+});
+
+test('dockerCompose cleans up after readiness timeout', async () => {
+  const {driver, execCalls} = createDriver({
+    fail: (_command, args) =>
+      args[0] === 'exec' ? new Error('nested Docker unavailable') : undefined,
+  });
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    readiness: {
+      command: 'docker version >/dev/null',
+      timeoutMs: 0,
+      intervalMs: 1,
+    },
+    driver,
+  }) as any;
+
+  await assert.rejects(
+    () =>
+      provider.create({
+        worktreePath: '/tmp/host-worktree',
+        hostRepoPath: '/repo',
+        mounts: [
+          {
+            hostPath: '/tmp/host-worktree',
+            sandboxPath: '/home/agent/workspace',
+          },
+        ],
+        env: {},
+      }),
+    /Timed out waiting for Docker Compose service 'agent' readiness command to pass\.\nnested Docker unavailable/,
+  );
+
+  assert.deepEqual(
+    execCalls.map((call) => [call.command, ...call.args]),
+    [
+      [
+        'docker',
+        'compose',
+        '--project-name',
+        'sandcastle-test',
+        '--file',
+        './compose.yml',
+        'up',
+        '-d',
+      ],
+      [
+        'docker',
+        'compose',
+        '--project-name',
+        'sandcastle-test',
+        '--file',
+        './compose.yml',
+        'ps',
+        '--quiet',
+        'agent',
+      ],
+      [
+        'docker',
+        'exec',
+        'agent-container',
+        'sh',
+        '-c',
+        'docker version >/dev/null',
+      ],
+      [
+        'docker',
+        'compose',
+        '--project-name',
+        'sandcastle-test',
+        '--file',
+        './compose.yml',
+        'down',
+        '--remove-orphans',
+      ],
+    ],
+  );
 });
