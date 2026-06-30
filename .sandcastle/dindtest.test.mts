@@ -12,8 +12,6 @@ import {
   DOCKER_COMPOSE_MOUNTS_ENV,
   DIND_SIDECAR_CONTAINER_NAME,
   DIND_CACHE_VOLUME_NAME,
-  SANDCASTLE_UV_CACHE_DIR,
-  SANDCASTLE_UV_PROJECT_ENVIRONMENT,
   type DockerComposeDriver,
 } from './provider.mts';
 import {
@@ -109,11 +107,8 @@ test('dindtest --docker selects the Compose provider without leaking nested Dock
   assert.equal(provider.imageName, DOCKER_CAPABLE_IMAGE_NAME);
   assert.equal(provider.env.GH_TOKEN, 'gh-token');
   assert.equal(provider.env.DOCKER_HOST, undefined);
-  assert.equal(
-    provider.env.UV_PROJECT_ENVIRONMENT,
-    SANDCASTLE_UV_PROJECT_ENVIRONMENT,
-  );
-  assert.equal(provider.env.UV_CACHE_DIR, SANDCASTLE_UV_CACHE_DIR);
+  assert.equal(provider.env.UV_PROJECT_ENVIRONMENT, undefined);
+  assert.equal(provider.env.UV_CACHE_DIR, undefined);
 
   const handle = await provider.create({
     worktreePath: '/tmp/sandcastle-worktree',

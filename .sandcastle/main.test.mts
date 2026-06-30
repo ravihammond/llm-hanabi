@@ -591,15 +591,12 @@ test('runCycle uses the Docker-capable sandbox when selected', async () => {
   assert.equal(calls[0].sandbox.name, 'docker-capable');
   assert.equal(calls[0].sandbox.env.GH_TOKEN, 't');
   assert.equal(calls[0].sandbox.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
-  assert.equal(
-    calls[0].sandbox.env.UV_PROJECT_ENVIRONMENT,
-    '/home/agent/.cache/llm-hanabi/venv',
-  );
-  assert.equal(calls[0].sandbox.env.UV_CACHE_DIR, '/home/agent/.cache/uv');
+  assert.equal(calls[0].sandbox.env.UV_PROJECT_ENVIRONMENT, undefined);
+  assert.equal(calls[0].sandbox.env.UV_CACHE_DIR, undefined);
   assert.equal(calls[0].sandbox.imageName, DOCKER_CAPABLE_IMAGE_NAME);
 });
 
-test('worker sandboxes use the prewarmed project uv environment', async () => {
+test('worker sandboxes do not force image-owned uv cache or project environments', async () => {
   const {fn, calls} = makeFakeRun({implement: IMPLEMENT_DONE});
 
   await runCycle({
@@ -612,15 +609,20 @@ test('worker sandboxes use the prewarmed project uv environment', async () => {
   });
 
   const implement = calls.find((call) => call.name === 'implement');
+  assert.equal(implement.sandbox.env.UV_PROJECT_ENVIRONMENT, undefined);
+  assert.equal(implement.sandbox.env.UV_CACHE_DIR, undefined);
   assert.equal(
-    implement.sandbox.env.UV_PROJECT_ENVIRONMENT,
-    '/home/agent/.cache/llm-hanabi/venv',
-  );
-  assert.equal(implement.sandbox.env.UV_CACHE_DIR, '/home/agent/.cache/uv');
-  assert.match(
     implement.hooks.sandbox.onSandboxReady[2].command,
-    /^UV_PROJECT_ENVIRONMENT=\/home\/agent\/\.cache\/llm-hanabi\/venv UV_CACHE_DIR=\/home\/agent\/\.cache\/uv uv sync --locked$/,
+    'uv sync --locked --no-cache',
   );
+});
+
+test('Sandcastle Dockerfile does not prewarm or pin uv cache paths', () => {
+  const dockerfile = readFileSync('.sandcastle/Dockerfile', 'utf8');
+
+  assert.doesNotMatch(dockerfile, /UV_PROJECT_ENVIRONMENT/);
+  assert.doesNotMatch(dockerfile, /UV_CACHE_DIR/);
+  assert.doesNotMatch(dockerfile, /uv sync --locked --no-install-project/);
 });
 
 test('Docker-capable provider starts and cleans up the DinD sidecar', async () => {

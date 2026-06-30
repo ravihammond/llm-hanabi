@@ -22,14 +22,9 @@ services:
       - dind
     network_mode: service:dind
     working_dir: ${SANDCASTLE_CONTAINER_WORKTREE_PATH:?SANDCASTLE_CONTAINER_WORKTREE_PATH is required}
-    command:
-      - sleep
-      - infinity
     environment:
       DOCKER_HOST: tcp://127.0.0.1:2375
       GH_TOKEN: ${GH_TOKEN:-}
-      UV_CACHE_DIR: ${UV_CACHE_DIR:?UV_CACHE_DIR is required}
-      UV_PROJECT_ENVIRONMENT: ${UV_PROJECT_ENVIRONMENT:?UV_PROJECT_ENVIRONMENT is required}
     volumes:
       - type: bind
         source: ${SANDCASTLE_HOST_WORKTREE_PATH:?SANDCASTLE_HOST_WORKTREE_PATH is required}

@@ -27,23 +27,13 @@ RUN npm install -g @openai/codex \
   && npm cache clean --force
 
 ENV CODEX_HOME=/home/agent/.codex
-ENV UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv \
-  UV_CACHE_DIR=/home/agent/.cache/uv
 
 USER ${AGENT_UID}:${AGENT_GID}
 
 WORKDIR /home/agent
 
-COPY --chown=${AGENT_UID}:${AGENT_GID} pyproject.toml uv.lock README.md LICENSE /tmp/llm-hanabi/
-RUN cd /tmp/llm-hanabi \
-  && uv sync --locked --no-install-project \
-  && rm -rf /tmp/llm-hanabi
-
-USER root
-RUN chown -R "${AGENT_UID}:${AGENT_GID}" /home/agent/.cache
-USER ${AGENT_UID}:${AGENT_GID}
-
 # In worktree sandbox mode, Sandcastle bind-mounts the git worktree at /home/agent/workspace
 # and overrides the working directory to /home/agent/workspace at container start.
 # Structure your Dockerfile so that /home/agent/workspace can serve as the project root.
-ENTRYPOINT ["sleep", "infinity"]
+# Keep this as CMD so Compose or Docker callers can override it without appending arguments.
+CMD ["sleep", "infinity"]

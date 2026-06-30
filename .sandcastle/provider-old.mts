@@ -21,13 +21,6 @@ export const DOCKER_CAPABLE_DOCKER_HOST = 'tcp://127.0.0.1:2375';
 /** Repo path that both the agent and nested Docker daemon must observe. */
 export const DOCKER_CAPABLE_WORKTREE_PATH = '/home/agent/workspace';
 
-/** Image-owned project environment used instead of a bind-mounted host .venv. */
-export const SANDCASTLE_UV_PROJECT_ENVIRONMENT =
-  '/home/agent/.cache/llm-hanabi/venv';
-
-/** Image-owned uv cache shared by Sandcastle setup hooks and agent commands. */
-export const SANDCASTLE_UV_CACHE_DIR = '/home/agent/.cache/uv';
-
 /** Deterministic DinD sidecar name for one Docker-capable Sandcastle run. */
 export const DIND_SIDECAR_CONTAINER_NAME = 'sandcastle-llm-hanabi-dind';
 
@@ -78,12 +71,6 @@ export const COMMON_SANDBOX_MOUNTS: NonNullable<DockerOptions['mounts']> = [
   },
 ];
 
-/** Environment shared by standard and Docker-capable Sandcastle sandboxes. */
-export const COMMON_SANDBOX_ENV = {
-  UV_PROJECT_ENVIRONMENT: SANDCASTLE_UV_PROJECT_ENVIRONMENT,
-  UV_CACHE_DIR: SANDCASTLE_UV_CACHE_DIR,
-};
-
 type DockerProviderFactory = (
   options: DockerOptions,
 ) => InternalBindMountProvider;
@@ -121,11 +108,10 @@ export function buildProvider(
 export function sandboxEnv(
   githubToken: string | undefined,
 ): Record<string, string> {
-  const env = {...COMMON_SANDBOX_ENV};
   if (githubToken !== undefined) {
-    return {...env, GH_TOKEN: githubToken};
+    return {GH_TOKEN: githubToken};
   }
-  return env;
+  return {};
 }
 
 function withImageName<T extends SandboxProvider>(

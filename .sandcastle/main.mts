@@ -60,8 +60,6 @@ import {
   commandFailureText,
   DOCKER_CAPABLE_IMAGE_NAME,
   resetDockerCapableSandcastle,
-  SANDCASTLE_UV_CACHE_DIR,
-  SANDCASTLE_UV_PROJECT_ENVIRONMENT,
   STANDARD_IMAGE_NAME,
   type HostCommandRunner,
   type NamedSandboxProvider,
@@ -76,8 +74,6 @@ export {
   DIND_CACHE_VOLUME_NAME,
   DIND_SIDECAR_CONTAINER_NAME,
   resetDockerCapableSandcastle,
-  SANDCASTLE_UV_CACHE_DIR,
-  SANDCASTLE_UV_PROJECT_ENVIRONMENT,
   STANDARD_IMAGE_NAME,
   startDindSidecar,
   stopDindSidecar,
@@ -99,9 +95,7 @@ const PREPARE_CODEX_HOME_COMMAND =
 const INSTALL_NODE_DEPENDENCIES_COMMAND = 'npm ci';
 
 /** Installs Python dependencies inside the sandbox (skipped in smoke mode). */
-const INSTALL_PYTHON_DEPENDENCIES_COMMAND =
-  `UV_PROJECT_ENVIRONMENT=${SANDCASTLE_UV_PROJECT_ENVIRONMENT} ` +
-  `UV_CACHE_DIR=${SANDCASTLE_UV_CACHE_DIR} uv sync --locked`;
+const INSTALL_PYTHON_DEPENDENCIES_COMMAND = 'uv sync --locked --no-cache';
 
 /** npm can be slow after a fresh Docker image rebuild. */
 const INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS = 180_000;
