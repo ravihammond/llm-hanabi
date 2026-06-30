@@ -1,5 +1,6 @@
 import {
   execFile as nodeExecFile,
+  execFileSync as nodeExecFileSync,
   spawn as nodeSpawn,
   type StdioOptions,
 } from 'node:child_process';
@@ -42,6 +43,11 @@ export interface DockerComposeDriver {
     args: readonly string[],
     options?: DockerComposeCommandOptions,
   ): Promise<DockerComposeCommandOutput>;
+  execSync(
+    command: string,
+    args: readonly string[],
+    options?: DockerComposeCommandOptions,
+  ): void;
   spawn(
     command: string,
     args: readonly string[],
@@ -140,6 +146,12 @@ const defaultDriver: DockerComposeDriver = {
         },
       );
     }),
+  execSync: (command, args, options) => {
+    nodeExecFileSync(command, [...args], {
+      env: options?.env,
+      stdio: 'ignore',
+    });
+  },
   spawn: (command, args, options) => nodeSpawn(command, [...args], options),
 };
 
@@ -216,6 +228,11 @@ export function dockerCompose(options: DockerComposeOptions) {
           );
         }
 
+        const unregisterShutdown = registerShutdown(() => {
+          stopComposeProjectSync(driver, composeArgs, composeEnv);
+        });
+        let closed = false;
+
         return {
           worktreePath,
 
@@ -245,6 +262,11 @@ export function dockerCompose(options: DockerComposeOptions) {
             copyFileOut(driver, agentContainerId, sandboxPath, hostPath, composeEnv),
 
           close: async () => {
+            if (closed) {
+              return;
+            }
+            closed = true;
+            unregisterShutdown();
             await stopComposeProject(driver, composeArgs, composeEnv);
           },
         };
@@ -616,6 +638,78 @@ async function stopComposeProject(
   await driver.exec('docker', [...composeArgs, 'down', '--remove-orphans'], {
     env,
   });
+}
+
+function stopComposeProjectSync(
+  driver: DockerComposeDriver,
+  composeArgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+): void {
+  driver.execSync('docker', [...composeArgs, 'down', '--remove-orphans'], {
+    env,
+  });
+}
+
+type ShutdownCallback = () => void;
+
+const shutdownCallbacks = new Set<ShutdownCallback>();
+let shutdownListenersInstalled = false;
+
+function runShutdownCallbacks(): void {
+  for (const callback of shutdownCallbacks) {
+    try {
+      callback();
+    } catch {
+      // Best effort during process shutdown.
+    }
+  }
+}
+
+function handleProcessExit(): void {
+  runShutdownCallbacks();
+}
+
+function handleProcessSignal(): void {
+  detachShutdownListeners();
+  runShutdownCallbacks();
+  process.exit(1);
+}
+
+function attachShutdownListeners(): void {
+  if (shutdownListenersInstalled) {
+    return;
+  }
+  shutdownListenersInstalled = true;
+  process.on('exit', handleProcessExit);
+  process.on('SIGINT', handleProcessSignal);
+  process.on('SIGTERM', handleProcessSignal);
+}
+
+function detachShutdownListeners(): void {
+  if (!shutdownListenersInstalled) {
+    return;
+  }
+  shutdownListenersInstalled = false;
+  process.removeListener('exit', handleProcessExit);
+  process.removeListener('SIGINT', handleProcessSignal);
+  process.removeListener('SIGTERM', handleProcessSignal);
+}
+
+function registerShutdown(callback: ShutdownCallback): () => void {
+  shutdownCallbacks.add(callback);
+  attachShutdownListeners();
+
+  let active = true;
+  return () => {
+    if (!active) {
+      return;
+    }
+    active = false;
+    shutdownCallbacks.delete(callback);
+    if (shutdownCallbacks.size === 0) {
+      detachShutdownListeners();
+    }
+  };
 }
 
 function sleep(milliseconds: number): Promise<void> {

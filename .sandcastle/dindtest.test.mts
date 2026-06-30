@@ -52,6 +52,9 @@ function createDriver(existingContainers: readonly string[]) {
       }
       return {stdout: '', stderr: ''};
     },
+    execSync: (command, args, options) => {
+      execCalls.push({command, args, env: options?.env});
+    },
     spawn: (command, args) => {
       const proc = new EventEmitter() as EventEmitter & {
         stdin: PassThrough;
@@ -110,7 +113,7 @@ test('dindtest --docker selects the Compose provider without leaking nested Dock
   );
   assert.equal(provider.env.UV_CACHE_DIR, SANDCASTLE_UV_CACHE_DIR);
 
-  await provider.create({
+  const handle = await provider.create({
     worktreePath: '/tmp/sandcastle-worktree',
     hostRepoPath: '/repo',
     mounts: [
@@ -196,6 +199,8 @@ test('dindtest --docker selects the Compose provider without leaking nested Dock
       ['/home/agent/.agents', true],
     ],
   );
+
+  await handle.close();
 });
 
 test('dindtest Compose topology declares the loopback DinD sidecar and Docker-client agent', () => {

@@ -11,6 +11,12 @@ import {
   type DockerComposeDriver,
 } from './provider.mts';
 
+type MockSpawnProcess = EventEmitter & {
+  stdin: PassThrough;
+  stdout: PassThrough;
+  stderr: PassThrough;
+};
+
 function createDriver(
   driverOptions?: {
     readonly existingContainers?: readonly string[];
@@ -19,6 +25,14 @@ function createDriver(
       command: string,
       args: readonly string[],
     ) => Error | undefined;
+    readonly spawn?: (
+      proc: MockSpawnProcess,
+      command: string,
+      args: readonly string[],
+    ) => void;
+    readonly spawnExitCode?: number;
+    readonly spawnStdout?: string;
+    readonly spawnStderr?: string;
   },
 ) {
   const execCalls: {
@@ -62,26 +76,50 @@ function createDriver(
     },
     spawn: (command, args) => {
       spawnCalls.push({command, args});
-      const proc = new EventEmitter() as EventEmitter & {
-        stdin: PassThrough;
-        stdout: PassThrough;
-        stderr: PassThrough;
-      };
+      const proc = new EventEmitter() as MockSpawnProcess;
       proc.stdin = new PassThrough();
       proc.stdout = new PassThrough();
       proc.stderr = new PassThrough();
 
+      if (driverOptions?.spawn !== undefined) {
+        driverOptions.spawn(proc, command, args);
+        return proc as never;
+      }
+
       queueMicrotask(() => {
-        proc.stdout.end('ok\n');
-        proc.stderr.end('');
-        proc.emit('close', 0);
+        proc.stdout.end(driverOptions?.spawnStdout ?? 'ok\n');
+        proc.stderr.end(driverOptions?.spawnStderr ?? '');
+        proc.emit('close', driverOptions?.spawnExitCode ?? 0);
       });
 
       return proc as never;
     },
+    execSync: (command, args, options) => {
+      execCalls.push({command, args, env: options?.env});
+    },
   };
 
   return {driver, execCalls, spawnCalls};
+}
+
+function createSandboxOptions(worktreePath = '/tmp/host-worktree') {
+  return {
+    worktreePath,
+    hostRepoPath: '/repo',
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  };
+}
+
+function waitForEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 test('dockerCompose returns a bind-mount provider with configured env', () => {
@@ -185,6 +223,8 @@ test('dockerCompose starts a Compose project and injects runtime worktree env', 
     sandboxPath: '/home/agent/workspace/cache',
     readonly: true,
   });
+
+  await handle.close();
 });
 
 test('dockerCompose removes only exact replacement container names before startup', async () => {
@@ -199,7 +239,7 @@ test('dockerCompose removes only exact replacement container names before startu
     driver,
   }) as any;
 
-  await provider.create({
+  const handle = await provider.create({
     worktreePath: '/tmp/host-worktree',
     hostRepoPath: '/repo',
     mounts: [
@@ -238,6 +278,8 @@ test('dockerCompose removes only exact replacement container names before startu
       ],
     ],
   );
+
+  await handle.close();
 });
 
 test('dockerCompose does not inspect containers without replacement targets', async () => {
@@ -251,7 +293,7 @@ test('dockerCompose does not inspect containers without replacement targets', as
     driver,
   }) as any;
 
-  await provider.create({
+  const handle = await provider.create({
     worktreePath: '/tmp/host-worktree',
     hostRepoPath: '/repo',
     mounts: [
@@ -272,6 +314,8 @@ test('dockerCompose does not inspect containers without replacement targets', as
     ),
     false,
   );
+
+  await handle.close();
 });
 
 test('dockerCompose executes commands inside the resolved agent container', async () => {
@@ -309,6 +353,203 @@ test('dockerCompose executes commands inside the resolved agent container', asyn
       'echo ok',
     ],
   ]);
+
+  await handle.close();
+});
+
+test('dockerCompose streamed exec delivers live lines and returns bounded tails', async () => {
+  let execProc: MockSpawnProcess | undefined;
+  const streamedLines: string[] = [];
+  const {driver, spawnCalls} = createDriver({
+    spawn: (proc) => {
+      execProc = proc;
+    },
+  });
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    maxOutputTailChars: 13,
+    driver,
+  }) as any;
+  const handle = await provider.create(createSandboxOptions());
+
+  const execPromise = handle.exec('tail -f log', {
+    onLine: (line: string) => {
+      streamedLines.push(line);
+    },
+  });
+
+  assert.ok(execProc);
+  execProc.stdout.write('alpha\n');
+  await waitForEventLoop();
+
+  assert.deepEqual(streamedLines, ['alpha']);
+
+  execProc.stdout.write('bravo\n');
+  execProc.stdout.write('charlie\n');
+  execProc.stderr.write('stderr-one-');
+  execProc.stderr.write('stderr-two');
+  await waitForEventLoop();
+  execProc.stdout.end();
+  execProc.stderr.end();
+  execProc.emit('close', 7);
+
+  assert.deepEqual(await execPromise, {
+    stdout: 'bravo\ncharlie',
+    stderr: 'stderr-two',
+    exitCode: 7,
+  });
+  assert.deepEqual(spawnCalls.map((call) => [call.command, ...call.args]), [
+    ['docker', 'exec', 'agent-container', 'sh', '-c', 'tail -f log'],
+  ]);
+
+  await handle.close();
+});
+
+test('dockerCompose non-streaming exec collects stdout stderr and exit code', async () => {
+  const {driver} = createDriver({
+    spawnStdout: 'stdout-one\nstdout-two\n',
+    spawnStderr: 'stderr-one\nstderr-two\n',
+    spawnExitCode: 19,
+  });
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+  const handle = await provider.create(createSandboxOptions());
+
+  const result = await handle.exec('run command');
+
+  assert.deepEqual(result, {
+    stdout: 'stdout-one\nstdout-two\n',
+    stderr: 'stderr-one\nstderr-two\n',
+    exitCode: 19,
+  });
+
+  await handle.close();
+});
+
+test('dockerCompose interactive exec targets the resolved agent container', async () => {
+  const {driver, spawnCalls} = createDriver({spawnExitCode: 5});
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+  const handle = await provider.create(createSandboxOptions());
+  const stdin = Object.assign(new PassThrough(), {isTTY: true});
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+
+  const result = await handle.interactiveExec(['codex', 'exec'], {
+    stdin,
+    stdout,
+    stderr,
+    cwd: '/home/agent/workspace',
+  });
+
+  assert.deepEqual(result, {exitCode: 5});
+  assert.deepEqual(spawnCalls.map((call) => [call.command, ...call.args]), [
+    [
+      'docker',
+      'exec',
+      '-it',
+      '--workdir',
+      '/home/agent/workspace',
+      'agent-container',
+      'codex',
+      'exec',
+    ],
+  ]);
+
+  await handle.close();
+});
+
+test('dockerCompose copy operations target the resolved agent container', async () => {
+  const {driver, execCalls} = createDriver();
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+  const handle = await provider.create(createSandboxOptions());
+
+  await handle.copyFileIn('/host/input.txt', '/sandbox/input.txt');
+  await handle.copyFileOut('/sandbox/output.txt', '/host/output.txt');
+
+  assert.deepEqual(
+    execCalls.slice(-2).map((call) => [call.command, ...call.args]),
+    [
+      [
+        'docker',
+        'cp',
+        '/host/input.txt',
+        'agent-container:/sandbox/input.txt',
+      ],
+      [
+        'docker',
+        'cp',
+        'agent-container:/sandbox/output.txt',
+        '/host/output.txt',
+      ],
+    ],
+  );
+
+  await handle.close();
+});
+
+test('dockerCompose shutdown cleanup uses one shared process listener per signal', async () => {
+  const before = {
+    exit: process.listenerCount('exit'),
+    sigint: process.listenerCount('SIGINT'),
+    sigterm: process.listenerCount('SIGTERM'),
+  };
+  const {driver} = createDriver();
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+  const handleA = await provider.create(createSandboxOptions('/tmp/worktree-a'));
+  let handleB: any;
+  let closedA = false;
+  let closedB = false;
+
+  try {
+    assert.equal(process.listenerCount('exit'), before.exit + 1);
+    assert.equal(process.listenerCount('SIGINT'), before.sigint + 1);
+    assert.equal(process.listenerCount('SIGTERM'), before.sigterm + 1);
+
+    handleB = await provider.create(createSandboxOptions('/tmp/worktree-b'));
+    assert.equal(process.listenerCount('exit'), before.exit + 1);
+    assert.equal(process.listenerCount('SIGINT'), before.sigint + 1);
+    assert.equal(process.listenerCount('SIGTERM'), before.sigterm + 1);
+
+    await handleA.close();
+    closedA = true;
+    assert.equal(process.listenerCount('exit'), before.exit + 1);
+    assert.equal(process.listenerCount('SIGINT'), before.sigint + 1);
+    assert.equal(process.listenerCount('SIGTERM'), before.sigterm + 1);
+
+    await handleB.close();
+    closedB = true;
+    assert.equal(process.listenerCount('exit'), before.exit);
+    assert.equal(process.listenerCount('SIGINT'), before.sigint);
+    assert.equal(process.listenerCount('SIGTERM'), before.sigterm);
+  } finally {
+    if (!closedA) {
+      await handleA.close();
+    }
+    if (handleB !== undefined && !closedB) {
+      await handleB.close();
+    }
+  }
 });
 
 test('dockerCompose closes the Compose project without removing volumes', async () => {
