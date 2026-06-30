@@ -316,10 +316,13 @@ def test_sandcastle_dindtest_smoke_requires_caller_provided_config() -> None:
     dindtest = (REPO_ROOT / ".sandcastle" / "dindtest.mts").read_text()
 
     assert "--config is required" in dindtest
-    assert "requireOptionValue('--config'" in dindtest
+    assert ".requiredOption(" in dindtest
+    assert "--config <path-to-yaml>" in dindtest
     assert "requires a value." in dindtest
     assert "configs/hanabi_live/local_willflame.yaml" not in dindtest
     assert "--no-browser" in dindtest
+    assert "--exec" in dindtest
+    assert "sandbox.exec(command" in dindtest
 
 
 def test_dockerignore_excludes_generated_local_build_contexts() -> None:
