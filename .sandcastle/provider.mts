@@ -179,10 +179,17 @@ export function dockerCompose(options: DockerComposeOptions) {
       });
       const composeArgs = baseComposeArgs(options);
 
-      for (const containerName of options.replaceContainers ?? []) {
-        await driver.exec('docker', ['rm', '-f', containerName], {
-          env: composeEnv,
-        });
+      const replacementContainers = options.replaceContainers ?? [];
+      const existingContainers =
+        replacementContainers.length > 0
+          ? await listDockerContainerNames(driver, composeEnv)
+          : new Set<string>();
+      for (const containerName of replacementContainers) {
+        if (existingContainers.has(containerName)) {
+          await driver.exec('docker', ['rm', '-f', containerName], {
+            env: composeEnv,
+          });
+        }
       }
 
       let projectStarted = false;
@@ -372,6 +379,23 @@ async function resolveServiceContainerId(
     );
   }
   return containerId;
+}
+
+async function listDockerContainerNames(
+  driver: DockerComposeDriver,
+  env: NodeJS.ProcessEnv,
+): Promise<Set<string>> {
+  const result = await driver.exec(
+    'docker',
+    ['ps', '-a', '--format', '{{.Names}}'],
+    {env},
+  );
+  return new Set(
+    result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean),
+  );
 }
 
 async function waitForReadiness(

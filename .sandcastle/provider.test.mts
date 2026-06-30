@@ -11,7 +11,9 @@ import {
   type DockerComposeDriver,
 } from './provider.mts';
 
-function createDriver() {
+function createDriver(
+  driverOptions?: {readonly existingContainers?: readonly string[]},
+) {
   const execCalls: {
     command: string;
     args: readonly string[];
@@ -25,6 +27,16 @@ function createDriver() {
   const driver: DockerComposeDriver = {
     exec: async (command, args, options) => {
       execCalls.push({command, args, env: options?.env});
+      if (
+        args[0] === 'ps' &&
+        args.includes('-a') &&
+        args.includes('--format')
+      ) {
+        return {
+          stdout: `${(driverOptions?.existingContainers ?? []).join('\n')}\n`,
+          stderr: '',
+        };
+      }
       if (
         args[0] === 'compose' &&
         args.includes('ps') &&
@@ -73,7 +85,9 @@ test('dockerCompose returns a bind-mount provider with configured env', () => {
 });
 
 test('dockerCompose starts a Compose project and injects runtime worktree env', async () => {
-  const {driver, execCalls} = createDriver();
+  const {driver, execCalls} = createDriver({
+    existingContainers: ['stale-agent'],
+  });
   const provider = dockerCompose({
     composeFile: ['./compose.yml', './compose.override.yml'],
     projectName: 'sandcastle-test',
@@ -101,6 +115,7 @@ test('dockerCompose starts a Compose project and injects runtime worktree env', 
   assert.deepEqual(
     execCalls.map((call) => [call.command, ...call.args]),
     [
+      ['docker', 'ps', '-a', '--format', '{{.Names}}'],
       ['docker', 'rm', '-f', 'stale-agent'],
       [
         'docker',
@@ -156,6 +171,57 @@ test('dockerCompose starts a Compose project and injects runtime worktree env', 
     sandboxPath: '/home/agent/workspace/cache',
     readonly: true,
   });
+});
+
+test('dockerCompose skips missing replacement containers before startup', async () => {
+  const {driver, execCalls} = createDriver({existingContainers: []});
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    replaceContainers: ['missing-agent'],
+    driver,
+  }) as any;
+
+  await provider.create({
+    worktreePath: '/tmp/host-worktree',
+    hostRepoPath: '/repo',
+    mounts: [
+      {
+        hostPath: '/tmp/host-worktree',
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  assert.deepEqual(
+    execCalls.map((call) => [call.command, ...call.args]),
+    [
+      ['docker', 'ps', '-a', '--format', '{{.Names}}'],
+      [
+        'docker',
+        'compose',
+        '--project-name',
+        'sandcastle-test',
+        '--file',
+        './compose.yml',
+        'up',
+        '-d',
+      ],
+      [
+        'docker',
+        'compose',
+        '--project-name',
+        'sandcastle-test',
+        '--file',
+        './compose.yml',
+        'ps',
+        '--quiet',
+        'agent',
+      ],
+    ],
+  );
 });
 
 test('dockerCompose executes commands inside the resolved agent container', async () => {
