@@ -367,11 +367,20 @@ async function resolveServiceContainerId(
   serviceName: string,
   env: NodeJS.ProcessEnv,
 ): Promise<string> {
-  const result = await driver.exec(
-    'docker',
-    [...composeArgs, 'ps', '--quiet', serviceName],
-    {env},
-  );
+  let result: DockerComposeCommandOutput;
+  try {
+    result = await driver.exec(
+      'docker',
+      [...composeArgs, 'ps', '--quiet', serviceName],
+      {env},
+    );
+  } catch (error) {
+    const details = commandFailureText(error);
+    throw new Error(
+      `Could not resolve Docker Compose service container for '${serviceName}'.` +
+        (details ? `\n${details}` : ''),
+    );
+  }
   const containerId = result.stdout
     .split(/\r?\n/)
     .map((line) => line.trim())

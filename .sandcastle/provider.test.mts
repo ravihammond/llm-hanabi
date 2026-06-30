@@ -466,6 +466,49 @@ test('dockerCompose cleans up after unresolved agent service failure', async () 
   ]);
 });
 
+test('dockerCompose wraps Compose service resolution command failures', async () => {
+  const serviceError = new Error('compose ps failed') as Error & {stderr: string};
+  serviceError.stderr = 'no such service: agent';
+  const {driver, execCalls} = createDriver({
+    fail: (_command, args) =>
+      args[0] === 'compose' && args.includes('ps') ? serviceError : undefined,
+  });
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    driver,
+  }) as any;
+
+  await assert.rejects(
+    () =>
+      provider.create({
+        worktreePath: '/tmp/host-worktree',
+        hostRepoPath: '/repo',
+        mounts: [
+          {
+            hostPath: '/tmp/host-worktree',
+            sandboxPath: '/home/agent/workspace',
+          },
+        ],
+        env: {},
+      }),
+    /Could not resolve Docker Compose service container for 'agent'\.\nno such service: agent\ncompose ps failed/,
+  );
+
+  const lastCall = execCalls.at(-1);
+  assert.deepEqual(lastCall && [lastCall.command, ...lastCall.args], [
+    'docker',
+    'compose',
+    '--project-name',
+    'sandcastle-test',
+    '--file',
+    './compose.yml',
+    'down',
+    '--remove-orphans',
+  ]);
+});
+
 test('dockerCompose cleans up after readiness timeout', async () => {
   const {driver, execCalls} = createDriver({
     fail: (_command, args) =>
