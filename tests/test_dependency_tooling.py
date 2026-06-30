@@ -283,7 +283,7 @@ def test_sandcastle_scripts_keep_single_public_run_command() -> None:
         scripts["sandcastle:docker-reset"]
         == "tsx .sandcastle/main.mts docker-reset"
     )
-    assert scripts["test:sandcastle"] == "node --import tsx --test .sandcastle/main.test.mts"
+    assert scripts["test:sandcastle"] == "node --import tsx --test .sandcastle/*.test.mts"
     assert "sandcastle:docker" not in scripts
 
 
@@ -312,13 +312,18 @@ def test_docker_capable_sandcastle_docs_cover_lifecycle_reset_and_followups() ->
     assert "docker volume prune" not in text
 
 
-def test_sandcastle_dindtest_smoke_requires_caller_provided_config() -> None:
+def test_sandcastle_dindtest_smoke_supports_configless_docker_smoke() -> None:
     dindtest = (REPO_ROOT / ".sandcastle" / "dindtest.mts").read_text()
 
-    assert "--config is required" in dindtest
-    assert ".requiredOption(" in dindtest
+    assert "--config is required unless --smoke is set" in dindtest
     assert "--config <path-to-yaml>" in dindtest
     assert "requires a value." in dindtest
+    assert "--smoke" in dindtest
+    assert "DINDTEST_DOCKER_SMOKE_COMMAND" in dindtest
+    assert 'docker compose -f "$compose_file" up -d' in dindtest
+    assert 'docker compose -f "$compose_file" logs' in dindtest
+    assert "curl -fsS http://localhost:18080" in dindtest
+    assert 'test -z "$(git status --short)"' in dindtest
     assert "configs/hanabi_live/local_willflame.yaml" not in dindtest
     assert "--no-browser" in dindtest
     assert "--exec" in dindtest

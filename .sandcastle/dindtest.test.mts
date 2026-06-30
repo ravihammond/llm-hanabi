@@ -24,6 +24,8 @@ import {
   DINDTEST_COMPOSE_PROJECT_NAME,
   DINDTEST_AGENT_SERVICE_NAME,
   DINDTEST_AGENTS_HOST_PATH_ENV,
+  main,
+  parseOptions,
 } from './dindtest.mts';
 
 function createDriver(existingContainers: readonly string[]) {
@@ -243,4 +245,80 @@ test('dindtest Compose topology declares the loopback DinD sidecar and Docker-cl
     new RegExp(`${DIND_CACHE_VOLUME_NAME}:/var/lib/docker`),
   );
   assert.match(topology, new RegExp(`name: ${DIND_CACHE_VOLUME_NAME}`));
+});
+
+test('dindtest still requires a config outside smoke mode', () => {
+  assert.throws(
+    () => parseOptions(['node', 'dindtest', '--exec']),
+    /--config is required unless --smoke is set/,
+  );
+});
+
+test('dindtest smoke mode requires the Docker-capable sandbox', () => {
+  assert.throws(
+    () => parseOptions(['node', 'dindtest', '--smoke', '--exec']),
+    /--smoke requires --docker/,
+  );
+  assert.deepEqual(parseOptions(['node', 'dindtest', '--docker', '--smoke']), {
+    docker: true,
+    smoke: true,
+    exec: false,
+  });
+});
+
+test('dindtest --docker --smoke --exec runs the Docker-capable smoke script without a Hanabi config', async () => {
+  let createdSandboxProvider: unknown;
+  let executedCommand = '';
+  let closed = false;
+  let stdout = '';
+
+  const fakeProvider = {
+    tag: 'bind-mount',
+    name: 'docker-compose',
+    env: {},
+    sandboxHomedir: '/home/agent',
+    create: async () => {
+      throw new Error('create should be owned by createSandbox');
+    },
+  };
+
+  await main(['node', 'dindtest', '--docker', '--smoke', '--exec'], {
+    buildProvider: (options) => {
+      assert.equal(options.withDocker, true);
+      assert.equal(options.githubToken, 'gh-token');
+      return fakeProvider as never;
+    },
+    createSandbox: async (options) => {
+      createdSandboxProvider = options.sandbox;
+      return {
+        exec: async (command: string) => {
+          executedCommand = command;
+          return {stdout: 'smoke ok\n', stderr: '', exitCode: 0};
+        },
+        close: async () => {
+          closed = true;
+        },
+      } as never;
+    },
+    env: {GH_TOKEN: 'gh-token'},
+    stdout: {
+      write: (chunk: string | Uint8Array) => {
+        stdout += chunk.toString();
+        return true;
+      },
+    },
+  });
+
+  assert.equal(createdSandboxProvider, fakeProvider);
+  assert.equal(closed, true);
+  assert.equal(stdout, 'smoke ok\n');
+  assert.doesNotMatch(executedCommand, /hanabi-live play/);
+  assert.match(executedCommand, /test "\$\(pwd\)" = "\/home\/agent\/workspace"/);
+  assert.match(executedCommand, /test "\$\{DOCKER_HOST:-\}" = "tcp:\/\/127\.0\.0\.1:2375"/);
+  assert.match(executedCommand, /docker version/);
+  assert.match(executedCommand, /source=\/home\/agent\/workspace/);
+  assert.match(executedCommand, /docker compose -f "\$compose_file" up -d/);
+  assert.match(executedCommand, /docker compose -f "\$compose_file" logs/);
+  assert.match(executedCommand, /curl -fsS http:\/\/localhost:18080/);
+  assert.match(executedCommand, /test -z "\$\(git status --short\)"/);
 });
