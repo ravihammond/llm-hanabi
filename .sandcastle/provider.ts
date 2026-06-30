@@ -2,7 +2,7 @@
  * Docker sandbox provider — wraps DockerLifecycle into a SandboxProvider.
  *
  * Usage:
- *   import { docker } from "sandcastle/sandboxes/docker";
+ *   import { docker } from "./provider.ts";
  *   await run({ agent: claudeCode("claude-opus-4-8"), sandbox: docker() });
  */
 

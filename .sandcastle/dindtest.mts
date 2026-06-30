@@ -4,7 +4,7 @@ import process from 'node:process';
 import {codex, createSandbox, run} from '@ai-hero/sandcastle';
 import {Command, CommanderError} from '@commander-js/extra-typings';
 
-import {buildProvider} from './provider.mts';
+import { docker } from './provider.ts';
 
 function parseOptions() {
   const command = new Command()
