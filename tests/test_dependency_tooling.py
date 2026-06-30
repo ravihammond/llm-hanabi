@@ -287,16 +287,33 @@ def test_sandcastle_scripts_keep_single_public_run_command() -> None:
     assert "sandcastle:docker" not in scripts
 
 
-def test_docker_capable_sandcastle_docs_cover_lifecycle_reset_and_followups() -> None:
+def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_followups() -> None:
     text = (REPO_ROOT / "docs" / "sandcastle.md").read_text()
+    adr = (
+        REPO_ROOT
+        / "docs"
+        / "adr"
+        / "0068-docker-capable-sandcastle-uses-ephemeral-dind-sidecar.md"
+    ).read_text()
     required_fragments = [
         "Standard Sandcastle Sandbox",
         "Docker-capable Sandcastle Sandbox",
         "`npm run sandcastle -- --docker`",
         "`npm run sandcastle:docker-reset`",
+        "explicitly trusted mode",
+        "Compose owns the Docker-capable `dindtest` topology and lifecycle",
         "sandcastle-llm-hanabi-dind",
+        "sandcastle-llm-hanabi-dind-agent",
         "sandcastle-llm-hanabi-dind-cache",
         "`/var/lib/docker`",
+        "repo-scoped named volume",
+        "loopback-only inside the sandbox pair",
+        "not published to the host or LAN",
+        "replaces only the exact deterministic `sandcastle-llm-hanabi-dind-agent` and `sandcastle-llm-hanabi-dind` containers before `docker compose up -d`",
+        "`docker compose down --remove-orphans`",
+        "does not remove the `sandcastle-llm-hanabi-dind-cache` volume",
+        "remove only the exact deterministic `sandcastle-llm-hanabi-dind-agent` and `sandcastle-llm-hanabi-dind` containers and the `sandcastle-llm-hanabi-dind-cache` volume",
+        "broad Docker prune commands are out of scope",
         "worker concurrency",
         "Docker-capable mode is limited to one worker",
         "Remaining #36 work",
@@ -310,6 +327,23 @@ def test_docker_capable_sandcastle_docs_cover_lifecycle_reset_and_followups() ->
     assert "docker system prune" not in text
     assert "docker container prune" not in text
     assert "docker volume prune" not in text
+    assert "startup uses the deterministic sidecar as the concurrency signal" not in text
+    assert "direct sidecar prototype" not in text
+    assert "untrusted security boundary" not in text
+
+    for fragment in [
+        "Compose owns the Docker-capable `dindtest` topology and lifecycle",
+        "explicitly trusted mode",
+        "loopback-only inside the sandbox pair",
+        "not published to the host or LAN",
+        "replaces both exact deterministic containers",
+        "Normal close uses `docker compose down --remove-orphans`",
+        "without removing the repo-scoped named cache volume",
+        "broad Docker prune commands stay out of scope",
+    ]:
+        assert fragment in adr
+
+    assert "untrusted security boundary" not in adr
 
 
 def test_sandcastle_dindtest_smoke_supports_configless_docker_smoke() -> None:

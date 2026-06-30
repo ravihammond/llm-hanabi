@@ -20,21 +20,24 @@ The Docker-capable Sandcastle Sandbox is an explicitly trusted mode for workflow
 npm run sandcastle -- --docker
 ```
 
-It uses the Docker-capable agent image plus one privileged DinD sidecar named `sandcastle-llm-hanabi-dind`. The agent joins the sidecar network namespace and reaches the nested daemon through `DOCKER_HOST=tcp://127.0.0.1:2375`; no Docker API host port is published.
+Compose owns the Docker-capable `dindtest` topology and lifecycle. The repo-owned Compose file declares the Docker-client-only agent service and the privileged DinD sidecar service; the provider supplies runtime Sandcastle values such as the host worktree path, the container worktree path, and shared agent environment. The larger Sandcastle runner remains out of scope for the Compose-backed `dindtest` workflow.
 
-The nested Docker cache is repo-scoped in the `sandcastle-llm-hanabi-dind-cache` volume, mounted into the sidecar at `/var/lib/docker`. The Sandcastle worktree is mounted at `/home/agent/workspace` for both the agent and sidecar so nested Compose bind mounts resolve against the same path.
+The nested Docker API is loopback-only inside the sandbox pair through `DOCKER_HOST=tcp://127.0.0.1:2375` and is not published to the host or LAN. The privileged sidecar enables nested Docker for trusted local automation; it is not a hard security boundary.
+
+The nested Docker cache lives in the repo-scoped named volume `sandcastle-llm-hanabi-dind-cache`, mounted into the sidecar at `/var/lib/docker`. The Sandcastle worktree is mounted at `/home/agent/workspace` for both `sandcastle-llm-hanabi-dind-agent` and `sandcastle-llm-hanabi-dind` so nested Compose bind mounts resolve against the same path.
 
 Docker-capable mode is limited to one worker. That no-concurrency rule prevents two Docker-capable workers from sharing or tearing down the same deterministic sidecar. Standard Sandcastle Sandbox worker concurrency behavior is unchanged.
 
-## Sidecar Lifecycle
+## Compose Lifecycle
 
-Docker-capable startup uses the deterministic sidecar as the concurrency signal:
+Compose owns startup and teardown for the local Docker-capable `dindtest` sandbox pair:
 
-- If `sandcastle-llm-hanabi-dind` is already running, startup fails loudly and leaves it alone.
-- If `sandcastle-llm-hanabi-dind` exists in a stopped or exited state, startup removes that stale sidecar before starting a fresh one.
-- If the sidecar is in another state, startup refuses to remove it automatically.
+- `dindtest` startup replaces only the exact deterministic `sandcastle-llm-hanabi-dind-agent` and `sandcastle-llm-hanabi-dind` containers before `docker compose up -d`.
+- The replacement list is exact-name only and exists for this deterministic local workflow; broad container matching is out of scope.
+- Normal close uses `docker compose down --remove-orphans`.
+- Normal close does not remove the `sandcastle-llm-hanabi-dind-cache` volume, so the nested Docker cache survives.
 
-The sidecar itself is ephemeral for each Docker-capable run. Nested image and build cache survives through the named cache volume, not through a long-lived sidecar.
+The service containers are ephemeral for each Docker-capable `dindtest` run. Nested image and build cache survives through the named cache volume, not through long-lived containers.
 
 ## Local dindtest Compose Path
 
@@ -53,29 +56,31 @@ inside the Compose-backed agent and proves that the worktree is
 line, `curl localhost:18080` reaches the nested Compose service, and the
 repository stays clean after the run.
 
-When `--docker` is selected, `dindtest` uses `.sandcastle/docker-compose.dindtest.yml` instead of the direct sidecar prototype used by the larger runner. That Compose file owns the stable topology: a Docker-client-only agent service, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
+When `--docker` is selected, `dindtest` uses `.sandcastle/docker-compose.dindtest.yml` for the implemented local Compose path. That Compose file owns the stable topology: a Docker-client-only agent service, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
 
 `dindtest` startup replaces only the exact deterministic `sandcastle-llm-hanabi-dind-agent` and `sandcastle-llm-hanabi-dind` containers before `docker compose up -d`. Normal close runs Compose teardown without removing named volumes, so the nested Docker cache survives.
 
 ## Reset
 
-Use `npm run sandcastle:docker-reset` to clear Docker-capable Sandcastle state:
+Use `npm run sandcastle:docker-reset` for the existing Docker-capable reset helper:
 
 ```sh
 npm run sandcastle:docker-reset
 ```
 
-Reset refuses to run while `sandcastle-llm-hanabi-dind` is running. When the sidecar is stopped or exited, reset removes only that deterministic sidecar and the `sandcastle-llm-hanabi-dind-cache` volume if present. It must not remove host Docker containers, images, networks, unrelated volumes, or use broad Docker prune commands.
+For Compose-owned `dindtest`, reset guidance stays narrow: remove only the exact deterministic `sandcastle-llm-hanabi-dind-agent` and `sandcastle-llm-hanabi-dind` containers and the `sandcastle-llm-hanabi-dind-cache` volume. The rule is that broad Docker prune commands are out of scope. Reset must not remove host Docker containers, images, networks, or unrelated volumes.
 
 The narrow manual equivalent is:
 
 ```sh
+docker ps -a --filter 'name=^sandcastle-llm-hanabi-dind-agent$' --format '{{.Names}}\t{{.State}}'
 docker ps -a --filter 'name=^sandcastle-llm-hanabi-dind$' --format '{{.Names}}\t{{.State}}'
+docker rm sandcastle-llm-hanabi-dind-agent
 docker rm sandcastle-llm-hanabi-dind
 docker volume rm sandcastle-llm-hanabi-dind-cache
 ```
 
-Only run the removal commands when the sidecar is stopped or exited.
+Only run the removal commands when the listed containers are stopped, exited, or known stale.
 
 ## Remaining #36 Work
 
