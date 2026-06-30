@@ -1,0 +1,48 @@
+services:
+  dind:
+    image: docker:dind
+    container_name: sandcastle-llm-hanabi-dind
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    command:
+      - dockerd
+      - --host=tcp://127.0.0.1:2375
+      - --tls=false
+    volumes:
+      - sandcastle-llm-hanabi-dind-cache:/var/lib/docker
+      - type: bind
+        source: ${SANDCASTLE_HOST_WORKTREE_PATH:?SANDCASTLE_HOST_WORKTREE_PATH is required}
+        target: ${SANDCASTLE_CONTAINER_WORKTREE_PATH:?SANDCASTLE_CONTAINER_WORKTREE_PATH is required}
+
+  agent:
+    image: sandcastle:llm-hanabi-docker
+    container_name: sandcastle-llm-hanabi-dind-agent
+    depends_on:
+      - dind
+    network_mode: service:dind
+    working_dir: ${SANDCASTLE_CONTAINER_WORKTREE_PATH:?SANDCASTLE_CONTAINER_WORKTREE_PATH is required}
+    command:
+      - sleep
+      - infinity
+    environment:
+      DOCKER_HOST: tcp://127.0.0.1:2375
+      GH_TOKEN: ${GH_TOKEN:-}
+      UV_CACHE_DIR: ${UV_CACHE_DIR:?UV_CACHE_DIR is required}
+      UV_PROJECT_ENVIRONMENT: ${UV_PROJECT_ENVIRONMENT:?UV_PROJECT_ENVIRONMENT is required}
+    volumes:
+      - type: bind
+        source: ${SANDCASTLE_HOST_WORKTREE_PATH:?SANDCASTLE_HOST_WORKTREE_PATH is required}
+        target: ${SANDCASTLE_CONTAINER_WORKTREE_PATH:?SANDCASTLE_CONTAINER_WORKTREE_PATH is required}
+      - type: bind
+        source: ${SANDCASTLE_CODEX_SHARED_HOST_PATH:?SANDCASTLE_CODEX_SHARED_HOST_PATH is required}
+        target: /home/agent/.codex-host
+        read_only: true
+      - type: bind
+        source: ${SANDCASTLE_AGENTS_HOST_PATH:?SANDCASTLE_AGENTS_HOST_PATH is required}
+        target: /home/agent/.agents
+        read_only: true
+
+volumes:
+  sandcastle-llm-hanabi-dind-cache:
+    name: sandcastle-llm-hanabi-dind-cache

@@ -36,6 +36,18 @@ Docker-capable startup uses the deterministic sidecar as the concurrency signal:
 
 The sidecar itself is ephemeral for each Docker-capable run. Nested image and build cache survives through the named cache volume, not through a long-lived sidecar.
 
+## Local dindtest Compose Path
+
+The local `dindtest` workflow is the first Compose-backed Docker-capable path:
+
+```sh
+npm run sandcastle_dindtest -- --docker --config path/to/config.yaml --exec
+```
+
+When `--docker` is selected, `dindtest` uses `.sandcastle/docker-compose.dindtest.yml` instead of the direct sidecar prototype used by the larger runner. That Compose file owns the stable topology: a Docker-client-only agent service, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
+
+`dindtest` startup replaces only the exact deterministic `sandcastle-llm-hanabi-dind-agent` and `sandcastle-llm-hanabi-dind` containers before `docker compose up -d`. Normal close runs Compose teardown without removing named volumes, so the nested Docker cache survives.
+
 ## Reset
 
 Use `npm run sandcastle:docker-reset` to clear Docker-capable Sandcastle state:

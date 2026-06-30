@@ -61,7 +61,7 @@ export type HostCommandRunner = (
 ) => unknown;
 
 /** Additional Docker provider mounts shared by both Sandcastle modes. */
-const COMMON_SANDBOX_MOUNTS: NonNullable<DockerOptions['mounts']> = [
+export const COMMON_SANDBOX_MOUNTS: NonNullable<DockerOptions['mounts']> = [
   {
     // Mount the host's shared Codex auth/config read-only. The onSandboxReady
     // hook copies it into the agent's writable Codex home.
@@ -79,7 +79,7 @@ const COMMON_SANDBOX_MOUNTS: NonNullable<DockerOptions['mounts']> = [
 ];
 
 /** Environment shared by standard and Docker-capable Sandcastle sandboxes. */
-const COMMON_SANDBOX_ENV = {
+export const COMMON_SANDBOX_ENV = {
   UV_PROJECT_ENVIRONMENT: SANDCASTLE_UV_PROJECT_ENVIRONMENT,
   UV_CACHE_DIR: SANDCASTLE_UV_CACHE_DIR,
 };
@@ -118,7 +118,9 @@ export function buildProvider(
   return buildStandardSandbox(options.githubToken);
 }
 
-function sandboxEnv(githubToken: string | undefined): Record<string, string> {
+export function sandboxEnv(
+  githubToken: string | undefined,
+): Record<string, string> {
   const env = {...COMMON_SANDBOX_ENV};
   if (githubToken !== undefined) {
     return {...env, GH_TOKEN: githubToken};
