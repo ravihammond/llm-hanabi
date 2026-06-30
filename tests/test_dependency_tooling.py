@@ -161,7 +161,7 @@ def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
         REPO_ROOT / "docker" / "hanabi-live-server.Dockerfile"
     ).read_text()
     hanabi_postgres_dockerfile = (
-        REPO_ROOT / "third_party" / "hanabi-live" / "Dockerfile.postgres"
+        REPO_ROOT / "docker" / "hanabi-live-postgres.Dockerfile"
     ).read_text()
     go_version = re.search(
         r"(?m)^FROM golang:(?P<version>\d+\.\d+)-", hanabi_server_dockerfile
@@ -228,6 +228,16 @@ def test_sandcastle_image_is_thin_layer_on_test_base() -> None:
     assert all(fragment not in dockerfile for fragment in duplicated_toolchain_fragments)
 
 
+def test_sandcastle_image_prewarms_project_uv_environment() -> None:
+    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
+
+    assert "UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv" in dockerfile
+    assert "UV_CACHE_DIR=/home/agent/.cache/uv" in dockerfile
+    assert "pyproject.toml uv.lock README.md LICENSE /tmp/llm-hanabi/" in dockerfile
+    assert "uv sync --locked --no-install-project" in dockerfile
+    assert "chown -R \"${AGENT_UID}:${AGENT_GID}\" /home/agent/.cache" in dockerfile
+
+
 def test_docker_capable_sandcastle_image_installs_only_docker_client_tooling() -> None:
     dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile.docker").read_text()
     service_dependency_fragments = [
@@ -249,6 +259,19 @@ def test_docker_capable_sandcastle_image_installs_only_docker_client_tooling() -
     assert "docker-buildx-plugin" not in dockerfile
     assert "USER agent" in dockerfile
     assert all(fragment not in dockerfile for fragment in service_dependency_fragments)
+
+
+def test_docker_capable_sandcastle_image_inherits_prewarmed_uv_environment() -> None:
+    standard_dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
+    docker_capable_dockerfile = (
+        REPO_ROOT / ".sandcastle" / "Dockerfile.docker"
+    ).read_text()
+
+    assert re.search(r"(?m)^FROM sandcastle:llm-hanabi$", docker_capable_dockerfile)
+    assert "UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv" in standard_dockerfile
+    assert "UV_CACHE_DIR=/home/agent/.cache/uv" in standard_dockerfile
+    assert "uv sync --locked --no-install-project" in standard_dockerfile
+    assert "uv sync" not in docker_capable_dockerfile
 
 
 def test_sandcastle_scripts_keep_single_public_run_command() -> None:
@@ -287,6 +310,16 @@ def test_docker_capable_sandcastle_docs_cover_lifecycle_reset_and_followups() ->
     assert "docker system prune" not in text
     assert "docker container prune" not in text
     assert "docker volume prune" not in text
+
+
+def test_sandcastle_dindtest_smoke_requires_caller_provided_config() -> None:
+    dindtest = (REPO_ROOT / ".sandcastle" / "dindtest.mts").read_text()
+
+    assert "--config is required" in dindtest
+    assert "requireOptionValue('--config'" in dindtest
+    assert "requires a value." in dindtest
+    assert "configs/hanabi_live/local_willflame.yaml" not in dindtest
+    assert "--no-browser" in dindtest
 
 
 def test_dockerignore_excludes_generated_local_build_contexts() -> None:

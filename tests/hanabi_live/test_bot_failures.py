@@ -1218,6 +1218,48 @@ def test_started_model_bridge_shuts_down_when_mirror_initialization_fails(
     assert shutdowns == ["roster_player_1"]
 
 
+def test_single_game_does_not_silently_shutdown_caller_owned_willflame_on_interrupt(
+    tmp_path: Path,
+) -> None:
+    payload = _payload()
+    payload["roster_players"][1].pop("model_path")
+    payload["roster_players"][1]["runtime"] = {
+        "kind": "willflame",
+        "convention": "h-group",
+        "level": 1,
+    }
+    lifecycle: list[str] = []
+
+    class InterruptingControlClient:
+        def get_session_status(self, game_id: str) -> dict[str, Any]:
+            assert game_id == "single_game_407"
+            lifecycle.append("status")
+            raise KeyboardInterrupt
+
+    class RecordingWillflameRuntime:
+        def start(self, specs: list[object]) -> None:
+            lifecycle.append("start")
+
+        def assert_healthy(self) -> None:
+            lifecycle.append("healthy")
+
+        def shutdown(self) -> None:
+            lifecycle.append("shutdown")
+
+    with pytest.raises(KeyboardInterrupt):
+        run_single_game_live_slice(
+            created_game=_created_game(),
+            payload=payload,
+            replay_dir=tmp_path,
+            control_client=InterruptingControlClient(),  # type: ignore[arg-type]
+            willflame_runtime=RecordingWillflameRuntime(),
+            willflame_specs=["willflame-spec"],
+            willflame_runtime_started=True,
+        )
+
+    assert lifecycle == ["healthy", "status"]
+
+
 def test_bot_game_mirror_event_mismatch_fails_loudly() -> None:
     start_game = {
         "roster_player_id": "roster_player_1",

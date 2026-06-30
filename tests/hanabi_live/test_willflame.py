@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -30,6 +31,30 @@ def _join_session(
 
 def test_native_willflame_runtime_is_removed() -> None:
     assert not hasattr(willflame_module, "NativeWillflameRuntime")
+
+
+def test_default_willflame_command_runner_captures_compose_output(monkeypatch) -> None:
+    calls: list[dict] = []
+
+    def fake_run(command, **kwargs):
+        calls.append({"command": command, **kwargs})
+        return subprocess.CompletedProcess(command, 0, stdout="compose progress\n")
+
+    monkeypatch.setattr(willflame_module.subprocess, "run", fake_run)
+
+    completed = DockerComposeWillflameRuntime(
+        compose_file=Path("compose.yml")
+    ).command_runner(["docker", "compose", "up"])
+
+    assert completed.returncode == 0
+    assert calls == [
+        {
+            "command": ["docker", "compose", "up"],
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+        }
+    ]
 
 
 def test_compose_willflame_runtime_writes_session_override_and_starts_services(
@@ -72,7 +97,10 @@ def test_compose_willflame_runtime_writes_session_override_and_starts_services(
         "willflame-roster-player-2",
     ]
     first = override["services"]["willflame-roster-player-1"]
-    assert first["extends"] == {"service": "willflame-runtime"}
+    assert first["extends"] == {
+        "file": str(base_compose.resolve()),
+        "service": "willflame-runtime",
+    }
     assert first["command"] == [
         "server_url=http://hanabi-live-server",
         "join_credential=token-1",
@@ -101,6 +129,77 @@ def test_compose_willflame_runtime_writes_session_override_and_starts_services(
             "willflame-roster-player-2",
         ]
     ]
+
+
+def test_compose_willflame_runtime_preserves_stack_environment(
+    tmp_path: Path, monkeypatch
+) -> None:
+    base_compose = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    base_compose.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+    observed_tokens: list[str | None] = []
+
+    def fake_runner(command: list[str]) -> subprocess.CompletedProcess:
+        observed_tokens.append(os.environ.get("HANABI_LIVE_ADMIN_TOKEN"))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setenv("HANABI_LIVE_ADMIN_TOKEN", "stale-token")
+    runtime = DockerComposeWillflameRuntime(
+        compose_file=base_compose,
+        env_file=env_file,
+        override_dir=tmp_path,
+        command_runner=fake_runner,
+        compose_environment={"HANABI_LIVE_ADMIN_TOKEN": "fresh-token"},
+    )
+
+    runtime.start(
+        [
+            WillflameRuntimeSpec(
+                roster_player_id="roster_player_1",
+                runtime={"kind": "willflame", "convention": "h-group", "level": 1},
+                join_session=_join_session(),
+            )
+        ]
+    )
+    runtime.assert_healthy()
+    runtime.shutdown()
+
+    assert observed_tokens == ["fresh-token", "fresh-token", "fresh-token", "fresh-token"]
+    assert os.environ["HANABI_LIVE_ADMIN_TOKEN"] == "stale-token"
+
+
+def test_compose_willflame_runtime_shutdown_is_idempotent(tmp_path: Path) -> None:
+    base_compose = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    base_compose.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    runtime = DockerComposeWillflameRuntime(
+        compose_file=base_compose,
+        env_file=env_file,
+        override_dir=tmp_path,
+        command_runner=lambda command: calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+    )
+    runtime.start(
+        [
+            WillflameRuntimeSpec(
+                roster_player_id="roster_player_1",
+                runtime={"kind": "willflame", "convention": "h-group", "level": 1},
+                join_session=_join_session(),
+            )
+        ]
+    )
+
+    runtime.shutdown()
+    runtime.shutdown()
+
+    assert len(calls) == 3
+    assert calls[0][-3:] == ["up", "-d", "willflame-roster-player-1"]
+    assert calls[1][-2:] == ["stop", "willflame-roster-player-1"]
+    assert calls[2][-3:] == ["rm", "-f", "willflame-roster-player-1"]
 
 
 def test_compose_willflame_runtime_reports_startup_failures(tmp_path: Path) -> None:

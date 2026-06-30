@@ -5,11 +5,6 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib import error, request
 
-from hanabi_live.adapters.jaxmarl_layout import (
-    classify_jaxmarl_source,
-    resolve_seeded_initial_layout,
-)
-
 
 @dataclass(frozen=True)
 class DoctorResult:
@@ -22,15 +17,13 @@ class DoctorResult:
 def run_doctor(
     *,
     layout_resolver: Callable[[int], object] | None = None,
-    source_classifier: Callable[[], tuple[str, str]] = classify_jaxmarl_source,
+    source_classifier: Callable[[], tuple[str, str]] | None = None,
     stack_checker: Callable[[], tuple[bool, str]] | None = None,
 ) -> DoctorResult:
     """Run doctor checks in invariant-first order."""
 
     lines = ["seeded-layout: checking"]
-    resolver = layout_resolver or (
-        lambda seed: resolve_seeded_initial_layout(seed, num_players=2)
-    )
+    resolver = layout_resolver or _resolve_doctor_seeded_layout
     try:
         resolver(0)
     except Exception as exc:
@@ -38,7 +31,8 @@ def run_doctor(
         return DoctorResult(ok=False, lines=lines)
 
     lines.append("seeded-layout: ok")
-    source_kind, source_path = source_classifier()
+    classifier = source_classifier or _classify_jaxmarl_source
+    source_kind, source_path = classifier()
     lines.append(f"jaxmarl-source: {source_kind} ({source_path})")
     if stack_checker is None:
         lines.append("hanabi-live-stack: skipped")
@@ -51,6 +45,18 @@ def run_doctor(
 
     lines.append(f"hanabi-live-stack: reachable ({stack_url})")
     return DoctorResult(ok=True, lines=lines)
+
+
+def _resolve_doctor_seeded_layout(seed: int) -> object:
+    from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
+
+    return resolve_seeded_initial_layout(seed, num_players=2)
+
+
+def _classify_jaxmarl_source() -> tuple[str, str]:
+    from hanabi_live.adapters.jaxmarl_layout import classify_jaxmarl_source
+
+    return classify_jaxmarl_source()
 
 
 def check_hanabi_live_stack() -> tuple[bool, str]:

@@ -43,83 +43,45 @@
  */
 
 import {execFileSync} from 'node:child_process';
-import {mkdirSync} from 'node:fs';
 
 import {
   codex,
-  createBindMountSandboxProvider,
   run,
-  type BindMountCreateOptions,
-  type BindMountSandboxHandle,
   type RunOptions,
-  type SandboxProvider,
 } from '@ai-hero/sandcastle';
-import {docker, type DockerOptions} from '@ai-hero/sandcastle/sandboxes/docker';
 import {
   Command,
   CommanderError,
   InvalidArgumentError,
 } from '@commander-js/extra-typings';
 
-/** Standard Sandcastle agent image used by default. */
-export const STANDARD_IMAGE_NAME = 'sandcastle:llm-hanabi';
+import {
+  buildProvider,
+  commandFailureText,
+  DOCKER_CAPABLE_IMAGE_NAME,
+  resetDockerCapableSandcastle,
+  SANDCASTLE_UV_CACHE_DIR,
+  SANDCASTLE_UV_PROJECT_ENVIRONMENT,
+  STANDARD_IMAGE_NAME,
+  type HostCommandRunner,
+  type NamedSandboxProvider,
+  type SandboxMode,
+} from './provider.mts';
 
-/** Docker-capable Sandcastle agent image with Docker client tooling. */
-export const DOCKER_CAPABLE_IMAGE_NAME = 'sandcastle:llm-hanabi-docker';
-
-/** Loopback-only nested Docker daemon endpoint inside Docker-capable mode. */
-export const DOCKER_CAPABLE_DOCKER_HOST = 'tcp://127.0.0.1:2375';
-
-/** Repo path that both the agent and nested Docker daemon must observe. */
-export const DOCKER_CAPABLE_WORKTREE_PATH = '/home/agent/workspace';
-
-/** Deterministic DinD sidecar name for one Docker-capable Sandcastle run. */
-export const DIND_SIDECAR_CONTAINER_NAME = 'sandcastle-llm-hanabi-dind';
-
-/** Repo-scoped nested Docker cache volume mounted into the DinD sidecar. */
-export const DIND_CACHE_VOLUME_NAME = 'sandcastle-llm-hanabi-dind-cache';
-
-/** Empty Docker config used only when pulling the public DinD sidecar image. */
-const PUBLIC_DOCKER_CONFIG_DIR = '/tmp/sandcastle-public-docker-config';
-
-/** Sandcastle execution capability selected by the CLI. */
-type SandboxMode = 'standard' | 'docker-capable';
-
-/** Sandbox provider plus observable image metadata used by tests/preflight. */
-type NamedSandboxProvider = SandboxProvider & {readonly imageName: string};
-
-/** Runtime shape of a bind-mount provider; Sandcastle exports the type erased. */
-type InternalBindMountProvider = SandboxProvider & {
-  readonly tag: 'bind-mount';
-  readonly env: Record<string, string>;
-  readonly sandboxHomedir?: string;
-  create(options: BindMountCreateOptions): Promise<BindMountSandboxHandle>;
-};
-
-/** Additional Docker provider mounts shared by both Sandcastle modes. */
-const COMMON_SANDBOX_MOUNTS: NonNullable<DockerOptions['mounts']> = [
-  {
-    // Mount the host's shared Codex auth/config read-only. The onSandboxReady
-    // hook copies it into the agent's writable Codex home.
-    hostPath: '~/.codex-shared',
-    sandboxPath: '/home/agent/.codex-host',
-    readonly: true,
-  },
-  {
-    // Mount user-managed skills at $HOME/.agents/skills, which Codex scans
-    // automatically for user-scoped skills.
-    hostPath: '~/.agents',
-    sandboxPath: '/home/agent/.agents',
-    readonly: true,
-  },
-  {
-    // The ~/.agents/skills entries are symlinks into ~/.skills, so both trees
-    // must be present in the sandbox for the links to resolve.
-    hostPath: '~/.skills',
-    sandboxPath: '/Users/ravi/.skills',
-    readonly: true,
-  },
-];
+export {
+  buildDockerCapableSandbox,
+  DOCKER_CAPABLE_DOCKER_HOST,
+  DOCKER_CAPABLE_IMAGE_NAME,
+  DOCKER_CAPABLE_WORKTREE_PATH,
+  DIND_CACHE_VOLUME_NAME,
+  DIND_SIDECAR_CONTAINER_NAME,
+  resetDockerCapableSandcastle,
+  SANDCASTLE_UV_CACHE_DIR,
+  SANDCASTLE_UV_PROJECT_ENVIRONMENT,
+  STANDARD_IMAGE_NAME,
+  startDindSidecar,
+  stopDindSidecar,
+} from './provider.mts';
 
 /**
  * Shell command run inside the sandbox once it becomes ready.
@@ -137,7 +99,9 @@ const PREPARE_CODEX_HOME_COMMAND =
 const INSTALL_NODE_DEPENDENCIES_COMMAND = 'npm ci';
 
 /** Installs Python dependencies inside the sandbox (skipped in smoke mode). */
-const INSTALL_PYTHON_DEPENDENCIES_COMMAND = 'uv sync --locked';
+const INSTALL_PYTHON_DEPENDENCIES_COMMAND =
+  `UV_PROJECT_ENVIRONMENT=${SANDCASTLE_UV_PROJECT_ENVIRONMENT} ` +
+  `UV_CACHE_DIR=${SANDCASTLE_UV_CACHE_DIR} uv sync --locked`;
 
 /** npm can be slow after a fresh Docker image rebuild. */
 const INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS = 180_000;
@@ -506,40 +470,6 @@ function resolveGitHubToken(): string {
 /** Result of a Sandcastle `run`. */
 type RunResult = Awaited<ReturnType<typeof run>>;
 
-/** Minimal host command runner shape used by the Docker-image guard. */
-type HostCommandRunner = (
-  command: string,
-  args: string[],
-  options: Record<string, unknown>,
-) => unknown;
-
-/**
- * Converts an unknown child-process failure into text useful for diagnosis.
- *
- * @return stderr/stdout/message text, with empty parts removed.
- */
-function commandFailureText(error: unknown): string {
-  if (typeof error !== 'object' || error === null) {
-    return String(error);
-  }
-
-  const failure = error as {
-    message?: unknown;
-    stderr?: unknown;
-    stdout?: unknown;
-  };
-  return [failure.stderr, failure.stdout, failure.message]
-    .map((value) => {
-      if (Buffer.isBuffer(value)) {
-        return value.toString('utf8');
-      }
-      return typeof value === 'string' ? value : '';
-    })
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .join('\n');
-}
-
 /**
  * Detects Docker's ordinary "image absent" error without swallowing daemon
  * connectivity or permission failures.
@@ -574,7 +504,10 @@ interface SandcastleImage {
   readonly baseImage?: SandcastleImage;
 }
 
-const STANDARD_IMAGE: SandcastleImage = {imageName: STANDARD_IMAGE_NAME};
+const STANDARD_IMAGE: SandcastleImage = {
+  imageName: STANDARD_IMAGE_NAME,
+  dockerfile: '.sandcastle/Dockerfile',
+};
 
 const DOCKER_CAPABLE_IMAGE: SandcastleImage = {
   imageName: DOCKER_CAPABLE_IMAGE_NAME,
@@ -584,227 +517,6 @@ const DOCKER_CAPABLE_IMAGE: SandcastleImage = {
 
 function imageForMode(mode: SandboxMode): SandcastleImage {
   return mode === 'docker-capable' ? DOCKER_CAPABLE_IMAGE : STANDARD_IMAGE;
-}
-
-function sleepSync(milliseconds: number): void {
-  const buffer = new SharedArrayBuffer(4);
-  Atomics.wait(new Int32Array(buffer), 0, 0, milliseconds);
-}
-
-function commandOutput(
-  exec: HostCommandRunner,
-  command: string,
-  args: string[],
-  options: Record<string, unknown> = {stdio: ['ignore', 'pipe', 'pipe']},
-): string {
-  const result = exec(command, args, options);
-  return Buffer.isBuffer(result) ? result.toString('utf8') : String(result ?? '');
-}
-
-function publicDockerCliOptions(
-  options: Record<string, unknown>,
-): Record<string, unknown> {
-  mkdirSync(PUBLIC_DOCKER_CONFIG_DIR, {recursive: true});
-  return {
-    ...options,
-    env: {
-      ...process.env,
-      DOCKER_CONFIG: PUBLIC_DOCKER_CONFIG_DIR,
-    },
-  };
-}
-
-/** Observable Docker state for the deterministic DinD sidecar, when present. */
-interface DindSidecarStatus {
-  /** Container state as reported by `docker ps --format {{.State}}`. */
-  readonly state: string;
-}
-
-function inspectDindSidecar(
-  exec: HostCommandRunner,
-): DindSidecarStatus | undefined {
-  const existing = commandOutput(exec, 'docker', [
-    'ps',
-    '-a',
-    '--filter',
-    `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-    '--format',
-    '{{.Names}}\t{{.State}}',
-  ]).trim();
-
-  for (const line of existing.split(/\r?\n/)) {
-    if (!line) {
-      continue;
-    }
-    const [name, state] = line.split('\t');
-    if (name === DIND_SIDECAR_CONTAINER_NAME && state) {
-      return {state: state.toLowerCase()};
-    }
-  }
-  return undefined;
-}
-
-function assertStoppedDindSidecar(sidecar: DindSidecarStatus): void {
-  if (sidecar.state !== 'exited' && sidecar.state !== 'stopped') {
-    throw new Error(
-      `Refusing to remove Docker-capable Sandcastle sidecar ${DIND_SIDECAR_CONTAINER_NAME} in state ${sidecar.state}. Only a stopped or exited deterministic sidecar may be removed automatically.`,
-    );
-  }
-}
-
-function dindCacheVolumeExists(exec: HostCommandRunner): boolean {
-  const existing = commandOutput(exec, 'docker', [
-    'volume',
-    'ls',
-    '--format',
-    '{{.Name}}',
-  ]).trim();
-  return existing
-    .split(/\r?\n/)
-    .some((name) => name === DIND_CACHE_VOLUME_NAME);
-}
-
-/** Safely clears Docker-capable Sandcastle state without touching host Docker. */
-export function resetDockerCapableSandcastle(
-  exec: HostCommandRunner = execFileSync as HostCommandRunner,
-): void {
-  const sidecar = inspectDindSidecar(exec);
-  if (sidecar?.state === 'running') {
-    throw new Error(
-      `Cannot reset Docker-capable Sandcastle while sidecar ${DIND_SIDECAR_CONTAINER_NAME} is running.`,
-    );
-  }
-  const cacheVolumeExists = dindCacheVolumeExists(exec);
-  if (sidecar) {
-    assertStoppedDindSidecar(sidecar);
-    exec('docker', ['rm', DIND_SIDECAR_CONTAINER_NAME], {stdio: 'inherit'});
-  }
-  if (cacheVolumeExists) {
-    exec('docker', ['volume', 'rm', DIND_CACHE_VOLUME_NAME], {stdio: 'inherit'});
-  }
-}
-
-/**
- * Starts the ephemeral Docker-in-Docker sidecar for Docker-capable Sandcastle.
- *
- * The nested Docker API is bound only to loopback inside the sidecar network
- * namespace. The agent later joins that namespace with
- * `--network container:<sidecar>`, so no Docker API host port is published.
- */
-export function startDindSidecar(
-  worktreePath: string,
-  exec: HostCommandRunner = execFileSync as HostCommandRunner,
-): void {
-  const sidecar = inspectDindSidecar(exec);
-
-  if (sidecar) {
-    if (sidecar.state === 'running') {
-      throw new Error(
-        `Docker-capable Sandcastle sidecar ${DIND_SIDECAR_CONTAINER_NAME} is already running.`,
-      );
-    }
-
-    assertStoppedDindSidecar(sidecar);
-    exec('docker', ['rm', DIND_SIDECAR_CONTAINER_NAME], {stdio: 'inherit'});
-  }
-
-  exec(
-    'docker',
-    [
-      'run',
-      '-d',
-      '--privileged',
-      '--name',
-      DIND_SIDECAR_CONTAINER_NAME,
-      '--mount',
-      `type=volume,source=${DIND_CACHE_VOLUME_NAME},target=/var/lib/docker`,
-      '--mount',
-      `type=bind,source=${worktreePath},target=${DOCKER_CAPABLE_WORKTREE_PATH}`,
-      'docker:dind',
-      'dockerd',
-      `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
-      '--tls=false',
-    ],
-    publicDockerCliOptions({stdio: 'inherit'}),
-  );
-
-  try {
-    waitForDindSidecar(exec);
-    verifyDindSidecarWorktreePath(exec);
-  } catch (error) {
-    stopDindSidecar(exec);
-    throw error;
-  }
-}
-
-function waitForDindSidecar(exec: HostCommandRunner): void {
-  const args = [
-    'exec',
-    DIND_SIDECAR_CONTAINER_NAME,
-    'sh',
-    '-lc',
-    `DOCKER_HOST=${DOCKER_CAPABLE_DOCKER_HOST} docker version >/dev/null`,
-  ];
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    try {
-      exec('docker', args, {stdio: ['ignore', 'pipe', 'pipe']});
-      return;
-    } catch (error) {
-      lastError = error;
-      sleepSync(500);
-    }
-  }
-  throw new Error(
-    `Timed out waiting for Docker-capable Sandcastle sidecar ${DIND_SIDECAR_CONTAINER_NAME} to accept Docker API connections.` +
-      (lastError ? `\n${commandFailureText(lastError)}` : ''),
-  );
-}
-
-function verifyDindSidecarWorktreePath(exec: HostCommandRunner): void {
-  try {
-    exec(
-      'docker',
-      [
-        'exec',
-        DIND_SIDECAR_CONTAINER_NAME,
-        'sh',
-        '-lc',
-        `test -d ${DOCKER_CAPABLE_WORKTREE_PATH}`,
-      ],
-      {stdio: ['ignore', 'pipe', 'pipe']},
-    );
-  } catch (error) {
-    const details = commandFailureText(error);
-    throw new Error(
-      `Docker-capable Sandcastle sidecar cannot see the worktree at ${DOCKER_CAPABLE_WORKTREE_PATH}.` +
-        (details ? `\n${details}` : ''),
-    );
-  }
-}
-
-function verifyAgentWorktreeMountPath(
-  createOptions: BindMountCreateOptions,
-): void {
-  const worktreeMount = createOptions.mounts.find(
-    (mount) => mount.hostPath === createOptions.worktreePath,
-  );
-
-  if (
-    worktreeMount &&
-    worktreeMount.sandboxPath !== DOCKER_CAPABLE_WORKTREE_PATH
-  ) {
-    throw new Error(
-      `Docker-capable Sandcastle requires the agent worktree at ${DOCKER_CAPABLE_WORKTREE_PATH}, but the provider would mount it at ${worktreeMount.sandboxPath}.`,
-    );
-  }
-}
-
-/** Removes the Docker-capable Sandcastle sidecar container if it exists. */
-export function stopDindSidecar(
-  exec: HostCommandRunner = execFileSync as HostCommandRunner,
-): void {
-  exec('docker', ['rm', '-f', DIND_SIDECAR_CONTAINER_NAME], {stdio: 'inherit'});
 }
 
 /**
@@ -893,123 +605,6 @@ async function runWithImageRetry(
 }
 
 // ─────────────────────────────── Run builders ────────────────────────────────
-
-function withImageName<T extends SandboxProvider>(
-  provider: T,
-  imageName: string,
-): T & {readonly imageName: string} {
-  return Object.assign(provider, {imageName});
-}
-
-function buildStandardSandbox(githubToken: string): NamedSandboxProvider {
-  return withImageName(
-    docker({
-      imageName: STANDARD_IMAGE_NAME,
-      env: {GH_TOKEN: githubToken},
-      mounts: COMMON_SANDBOX_MOUNTS,
-    }),
-    STANDARD_IMAGE_NAME,
-  );
-}
-
-type DockerProviderFactory = (
-  options: DockerOptions,
-) => InternalBindMountProvider;
-
-export function buildDockerCapableSandbox(
-  githubToken: string,
-  exec: HostCommandRunner = execFileSync as HostCommandRunner,
-  dockerProviderFactory: DockerProviderFactory = (options) =>
-    docker(options) as InternalBindMountProvider,
-): NamedSandboxProvider {
-  const inner = dockerProviderFactory({
-    imageName: DOCKER_CAPABLE_IMAGE_NAME,
-    env: {
-      GH_TOKEN: githubToken,
-      DOCKER_HOST: DOCKER_CAPABLE_DOCKER_HOST,
-    },
-    mounts: COMMON_SANDBOX_MOUNTS,
-    network: `container:${DIND_SIDECAR_CONTAINER_NAME}`,
-  });
-
-  const provider = createBindMountSandboxProvider({
-    name: 'docker-capable',
-    env: inner.env,
-    sandboxHomedir: inner.sandboxHomedir,
-    create: async (createOptions) => {
-      verifyAgentWorktreeMountPath(createOptions);
-      startDindSidecar(createOptions.worktreePath, exec);
-      let handle: BindMountSandboxHandle;
-      try {
-        handle = await inner.create(createOptions);
-      } catch (error) {
-        stopDindSidecar(exec);
-        throw error;
-      }
-
-      if (handle.worktreePath !== DOCKER_CAPABLE_WORKTREE_PATH) {
-        let cleanupFailure: unknown;
-        try {
-          await handle.close();
-        } catch (error) {
-          cleanupFailure = error;
-        }
-
-        try {
-          stopDindSidecar(exec);
-        } catch (error) {
-          cleanupFailure ??= error;
-        }
-
-        const details = cleanupFailure
-          ? ` Cleanup also failed:\n${commandFailureText(cleanupFailure)}`
-          : '';
-        throw new Error(
-          `Docker-capable Sandcastle requires the agent worktree at ${DOCKER_CAPABLE_WORKTREE_PATH}, but the provider reported ${handle.worktreePath}.${details}`,
-        );
-      }
-
-      return {
-        ...handle,
-        close: async () => {
-          let failure: unknown;
-          try {
-            await handle.close();
-          } catch (error) {
-            failure = error;
-          }
-
-          try {
-            stopDindSidecar(exec);
-          } catch (error) {
-            failure ??= error;
-          }
-
-          if (failure) {
-            throw failure;
-          }
-        },
-      };
-    },
-  });
-
-  return withImageName(provider, DOCKER_CAPABLE_IMAGE_NAME);
-}
-
-/**
- * Builds the sandbox provider shared by every phase.
- *
- * @param mode Sandcastle execution capability selected by the CLI.
- * @param githubToken Token exposed to the agent as `GH_TOKEN`.
- */
-function buildSandbox(
-  mode: SandboxMode,
-  githubToken: string,
-): NamedSandboxProvider {
-  return mode === 'docker-capable'
-    ? buildDockerCapableSandbox(githubToken)
-    : buildStandardSandbox(githubToken);
-}
 
 /** A Codex model plus reasoning effort, named so phases can pick deliberately. */
 interface AgentSpec {
@@ -1325,7 +920,10 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
   const image = imageForMode(sandboxMode);
   const ensureImage =
     deps.ensureImage ?? (() => ensureDockerImageBuilt(image));
-  const sandbox = buildSandbox(sandboxMode, deps.githubToken);
+  const sandbox = buildProvider({
+    withDocker: sandboxMode === 'docker-capable',
+    githubToken: deps.githubToken,
+  });
   const runPhase = makePhaseRunner({
     runFn,
     sandbox,
@@ -1465,7 +1063,10 @@ async function main(): Promise<void> {
     // so --iterations N actually runs N smoke iterations (default 1).
     await runWithImageRetry(run, {
       name: 'smoke',
-      sandbox: buildSandbox(sandboxMode, githubToken),
+      sandbox: buildProvider({
+        withDocker: sandboxMode === 'docker-capable',
+        githubToken,
+      }),
       agent: buildAgent(WORKER_AGENT),
       promptFile: smokePromptForMode(sandboxMode),
       maxIterations: iterations ?? 1,

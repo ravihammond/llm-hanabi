@@ -13,9 +13,8 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
-from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
 from hanabi_live.cloudflare import CloudflareQuickTunnel
 from hanabi_live.config import (
     ConfigError,
@@ -34,7 +33,6 @@ from hanabi_live.control_api import (
     OpenedReplay,
     ResearchControlClient,
 )
-from hanabi_live.doctor import check_hanabi_live_stack, run_doctor
 from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.replay import ReplayOpenError, load_saved_replay
 from hanabi_live.single_game import (
@@ -51,7 +49,8 @@ _PLAY_DEFAULT_COMMANDS = {"play", "replay", "doctor"}
 _DEFAULT_PLAY_CONFIG = {"mode": "single_game", "game": {}}
 _ACTIVE_SETUP_REPORTER = None
 _ACTIVE_SETUP_REPORTER_LOCK = threading.RLock()
-_SETUP_RUNNING_FRAMES = (": ", "..", " :", "\u02d9\u02d9")
+# Two-character frames trace left -> top -> right -> bottom.
+_SETUP_RUNNING_FRAMES = (": ", "\u02d9\u02d9", " :", "..")
 _SETUP_ANIMATION_INTERVAL_SECONDS = 0.16
 
 
@@ -71,6 +70,16 @@ class RemoteJoinAccess:
         """Stop remote join resources."""
 
         self.tunnel.shutdown()
+
+
+def resolve_seeded_initial_layout(seed: int, *, num_players: int):
+    """Resolve a Seeded Initial Layout, importing JAX/JAXMARL only when needed."""
+
+    from hanabi_live.adapters.jaxmarl_layout import (
+        resolve_seeded_initial_layout as resolve_layout,
+    )
+
+    return resolve_layout(seed, num_players=num_players)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -137,13 +146,28 @@ def _run_play(args: argparse.Namespace) -> int:
     game = resolved["game"]
     if args.bot_action_delay < 0:
         raise ConfigError("--bot-action-delay must be non-negative.")
+    if (
+        not args.no_start_stack
+        and resolved["mode"] != "single_game"
+        and args.pregame_games <= 0
+    ):
+        raise ConfigError("--pregame-games must be a positive integer.")
 
+    startup_stack = None
+    previous_session_cleanup = None
+    if not args.no_start_stack:
+        startup_stack = _build_stack(args)
+        previous_session_cleanup = _begin_previous_session_cleanup(startup_stack)
+
+    _print_play_overview(resolved, seed_was_generated=seed_was_generated)
+    if previous_session_cleanup is not None:
+        _finish_previous_session_cleanup(previous_session_cleanup)
+        previous_session_cleanup = None
     layout = resolve_seeded_initial_layout(
         game["game_seed"],
         num_players=len(resolved["roster_players"]),
     )
     payload = attach_layout(resolved, layout)
-    _print_play_overview(payload, seed_was_generated=seed_was_generated)
     has_remote_human = _has_remote_human(payload)
     if args.write_artifact:
         artifact_path = Path(args.write_artifact)
@@ -153,20 +177,35 @@ def _run_play(args: argparse.Namespace) -> int:
         )
         _print_done("Wrote resolved play artifact", str(artifact_path))
     if not args.no_start_stack and payload["mode"] == "single_game":
-        _print_section("Setup")
+        assert startup_stack is not None
+        _print_section("Startup")
+        willflame_runtime = None
+        willflame_specs = []
         with _setup_reporter_for_payload(payload):
             if has_remote_human:
                 created_game, control_client, tunnel, stack, owns_stack = (
                     _start_stack_create_game_and_maybe_tunnel(
                         args,
                         payload,
+                        stack=startup_stack,
                     )
                 )
             else:
                 created_game, control_client, stack, owns_stack = (
-                    _start_stack_and_create_single_game(args, payload)
+                    _start_stack_and_create_single_game(
+                        args,
+                        payload,
+                        stack=startup_stack,
+                    )
                 )
                 tunnel = None
+            willflame_runtime, willflame_specs = _start_willflame_runtime_for_session(
+                args,
+                control_client=control_client,
+                session_id=created_game.game_id,
+                payload=payload,
+                replay_dir=Path(args.replay_dir),
+            )
         interrupted = False
         try:
             if has_remote_human:
@@ -177,16 +216,12 @@ def _run_play(args: argparse.Namespace) -> int:
             else:
                 _print_section("Ready")
                 _print_join_links(created_game, payload, tunnel=None, locations={"local"})
+                _print_remote_next_steps()
                 if not args.no_browser:
                     _open_local_human_links(created_game, payload)
             if not _has_bot_player(payload):
                 _wait_for_manual_single_game()
                 return 0
-            willflame_specs = _mint_willflame_specs(
-                control_client,
-                session_id=created_game.game_id,
-                payload=payload,
-            )
             live_slice_kwargs = {
                 "created_game": created_game,
                 "payload": payload,
@@ -196,11 +231,9 @@ def _run_play(args: argparse.Namespace) -> int:
                 "bot_action_delay_seconds": args.bot_action_delay,
             }
             if willflame_specs:
-                live_slice_kwargs["willflame_runtime"] = _build_willflame_runtime(
-                    args,
-                    replay_dir=Path(args.replay_dir),
-                )
+                live_slice_kwargs["willflame_runtime"] = willflame_runtime
                 live_slice_kwargs["willflame_specs"] = willflame_specs
+                live_slice_kwargs["willflame_runtime_started"] = True
             replay_path = run_single_game_live_slice(**live_slice_kwargs)
             _print_done("replay written", str(replay_path))
         except KeyboardInterrupt:
@@ -209,27 +242,41 @@ def _run_play(args: argparse.Namespace) -> int:
         finally:
             _cleanup_play_session(
                 tunnel=tunnel,
+                willflame_runtime=willflame_runtime,
                 stack=stack,
                 interrupted=interrupted,
                 owns_stack=owns_stack,
             )
     elif not args.no_start_stack:
-        _print_section("Setup")
-        if args.pregame_games <= 0:
-            raise ConfigError("--pregame-games must be a positive integer.")
+        assert startup_stack is not None
+        _print_section("Startup")
+        willflame_runtime = None
+        willflame_specs = []
         with _setup_reporter_for_payload(payload):
             if has_remote_human:
                 created_table, control_client, tunnel, stack, owns_stack = (
                     _start_stack_create_table_and_maybe_tunnel(
                         args,
                         payload,
+                        stack=startup_stack,
                     )
                 )
             else:
                 created_table, control_client, stack, owns_stack = (
-                    _start_stack_and_create_pregame_table(args, payload)
+                    _start_stack_and_create_pregame_table(
+                        args,
+                        payload,
+                        stack=startup_stack,
+                    )
                 )
                 tunnel = None
+            willflame_runtime, willflame_specs = _start_willflame_runtime_for_session(
+                args,
+                control_client=control_client,
+                session_id=created_table.table_id,
+                payload=payload,
+                replay_dir=Path(args.replay_dir),
+            )
         interrupted = False
         try:
             if has_remote_human:
@@ -243,13 +290,9 @@ def _run_play(args: argparse.Namespace) -> int:
                     "current game index", str(created_table.current_game_index)
                 )
                 _print_join_links(created_table, payload, tunnel=None, locations={"local"})
+                _print_remote_next_steps()
                 if not args.no_browser:
                     _open_local_human_links(created_table, payload)
-            willflame_specs = _mint_willflame_specs(
-                control_client,
-                session_id=created_table.table_id,
-                payload=payload,
-            )
             pregame_kwargs = {
                 "created_table": created_table,
                 "payload": payload,
@@ -262,11 +305,9 @@ def _run_play(args: argparse.Namespace) -> int:
                 ),
             }
             if willflame_specs:
-                pregame_kwargs["willflame_runtime"] = _build_willflame_runtime(
-                    args,
-                    replay_dir=Path(args.replay_dir),
-                )
+                pregame_kwargs["willflame_runtime"] = willflame_runtime
                 pregame_kwargs["willflame_specs"] = willflame_specs
+                pregame_kwargs["willflame_runtime_started"] = True
             manifest_path = run_pregame_table_acceptance_slice(**pregame_kwargs)
             _print_done("manifest written", str(manifest_path))
         except KeyboardInterrupt:
@@ -275,6 +316,7 @@ def _run_play(args: argparse.Namespace) -> int:
         finally:
             _cleanup_play_session(
                 tunnel=tunnel,
+                willflame_runtime=willflame_runtime,
                 stack=stack,
                 interrupted=interrupted,
                 owns_stack=owns_stack,
@@ -283,6 +325,8 @@ def _run_play(args: argparse.Namespace) -> int:
 
 
 def _run_doctor() -> int:
+    from hanabi_live.doctor import check_hanabi_live_stack, run_doctor
+
     result = run_doctor(stack_checker=check_hanabi_live_stack)
     for line in result.lines:
         print(line)
@@ -297,6 +341,37 @@ class _SetupTask:
     detail: str | None = None
 
 
+@dataclass(frozen=True)
+class _ShutdownTask:
+    task: _SetupTask
+    running_detail: str
+    done_detail: str
+    warning: str
+    action: Callable[[], None]
+
+
+class _PreviousSessionCleanup:
+    def __init__(self, stack: DockerComposeStack) -> None:
+        self.stack = stack
+        self.checked = threading.Event()
+        self._lock = threading.Lock()
+        self._has_previous_services = False
+        self._executor = ThreadPoolExecutor(max_workers=1)
+        self.future = self._executor.submit(_run_previous_session_cleanup, self)
+
+    def mark_checked(self, has_previous_services: bool) -> None:
+        with self._lock:
+            self._has_previous_services = has_previous_services
+        self.checked.set()
+
+    def has_previous_services(self) -> bool:
+        with self._lock:
+            return self._has_previous_services
+
+    def shutdown_executor(self) -> None:
+        self._executor.shutdown(wait=True)
+
+
 class _SetupReporter:
     def __init__(
         self,
@@ -304,11 +379,16 @@ class _SetupReporter:
         *,
         file=None,
         animation_interval_seconds: float = _SETUP_ANIMATION_INTERVAL_SECONDS,
+        interactive: bool | None = None,
     ) -> None:
         self._tasks = tasks
         self._task_by_id = {task.task_id: task for task in tasks}
         self._file = file if file is not None else sys.stdout
-        self._interactive = _supports_ansi_control(self._file)
+        self._interactive = (
+            _supports_ansi_control(self._file)
+            if interactive is None
+            else interactive
+        )
         self._rendered = False
         self._rendered_task_count = 0
         self._visible_task_ids: list[str] = []
@@ -364,7 +444,7 @@ class _SetupReporter:
             task.detail = detail
             if self._interactive:
                 self._render()
-            else:
+            elif status in {"done", "failed"}:
                 _print_setup_status(status, task.label, detail, file=self._file)
 
     def _render(self) -> None:
@@ -430,7 +510,7 @@ def _setup_reporter_for_payload(payload: dict) -> _SetupReporter:
 
 def _setup_tasks_for_payload(payload: dict) -> list[_SetupTask]:
     tasks = []
-    tasks.append(_SetupTask("stack", "Start local stack"))
+    tasks.append(_SetupTask("stack", "Start Hanabi.live stack"))
     if _has_remote_human(payload):
         tasks.extend(
             [
@@ -442,7 +522,65 @@ def _setup_tasks_for_payload(payload: dict) -> list[_SetupTask]:
         tasks.append(_SetupTask("session", "Create single game"))
     else:
         tasks.append(_SetupTask("session", "Create pregame table"))
+    if _willflame_players(payload):
+        tasks.append(_SetupTask("willflame", "Start Willflame bots"))
     return tasks
+
+
+def _begin_previous_session_cleanup(
+    stack: DockerComposeStack,
+) -> _PreviousSessionCleanup:
+    return _PreviousSessionCleanup(stack)
+
+
+def _run_previous_session_cleanup(
+    cleanup: _PreviousSessionCleanup,
+) -> bool:
+    try:
+        has_previous_services = _stack_has_existing_services(cleanup.stack)
+    except BaseException:
+        cleanup.mark_checked(False)
+        raise
+    cleanup.mark_checked(has_previous_services)
+    if not has_previous_services:
+        return False
+    cleanup.stack.stop()
+    return True
+
+
+def _finish_previous_session_cleanup(
+    cleanup: _PreviousSessionCleanup,
+) -> None:
+    cleanup.checked.wait()
+    if not cleanup.has_previous_services():
+        try:
+            cleanup.future.result()
+        finally:
+            cleanup.shutdown_executor()
+        return
+
+    _print_section("Previous Session Cleanup")
+    reporter = _SetupReporter(
+        [_SetupTask("previous_services", "Stop previous Hanabi.live services")]
+    )
+    reporter.start()
+    try:
+        reporter.update("previous_services", "running", "stopping services")
+        cleanup.future.result()
+        reporter.update("previous_services", "done", "stopped")
+    except Exception:
+        reporter.update("previous_services", "failed", "cleanup failed")
+        raise
+    finally:
+        reporter.finish()
+        cleanup.shutdown_executor()
+
+
+def _stack_has_existing_services(stack: DockerComposeStack) -> bool:
+    checker = getattr(stack, "has_existing_services", None)
+    if callable(checker):
+        return bool(checker())
+    return _stack_is_running(stack)
 
 
 def _setup_update(task_id: str, status: str, detail: str | None = None) -> None:
@@ -550,6 +688,13 @@ def _print_section(title: str, *, file=None) -> None:
         file = sys.stdout
     print("", file=file)
     print(_style(title, "1", file=file), file=file, flush=True)
+
+
+def _print_shutdown_section(*, file=None) -> None:
+    if file is None:
+        file = sys.stderr
+    print("", file=file)
+    _print_section("Shutdown", file=file)
 
 
 def _print_key_value(key: str, value: str, *, file=None) -> None:
@@ -672,6 +817,7 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
     play.add_argument("--control-port", type=int, default=8081)
     play.add_argument("--no-start-stack", action="store_true")
+    play.add_argument("--no-build-stack", action="store_true")
     play.add_argument("--no-browser", action="store_true")
     play.add_argument("--game-timeout", type=float)
     play.add_argument(
@@ -693,7 +839,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _start_stack_and_create_single_game(
-    args: argparse.Namespace, payload: dict
+    args: argparse.Namespace,
+    payload: dict,
+    *,
+    stack: DockerComposeStack | None = None,
 ) -> tuple[
     CreatedSingleGame,
     ResearchControlClient,
@@ -703,6 +852,7 @@ def _start_stack_and_create_single_game(
     stack, admin_token, owns_stack = _prepare_control_api_stack(
         args,
         replace_existing=True,
+        stack=stack,
     )
     client = ResearchControlClient(
         base_url=stack.control_base_url,
@@ -715,7 +865,10 @@ def _start_stack_and_create_single_game(
 
 
 def _start_stack_and_create_pregame_table(
-    args: argparse.Namespace, payload: dict
+    args: argparse.Namespace,
+    payload: dict,
+    *,
+    stack: DockerComposeStack | None = None,
 ) -> tuple[
     CreatedPregameTable,
     ResearchControlClient,
@@ -725,6 +878,7 @@ def _start_stack_and_create_pregame_table(
     stack, admin_token, owns_stack = _prepare_control_api_stack(
         args,
         replace_existing=True,
+        stack=stack,
     )
     client = ResearchControlClient(
         base_url=stack.control_base_url,
@@ -751,8 +905,10 @@ def _prepare_control_api_stack(
     args: argparse.Namespace,
     *,
     replace_existing: bool = False,
+    stack: DockerComposeStack | None = None,
 ) -> tuple[DockerComposeStack, str, bool]:
-    stack = _build_stack(args)
+    if stack is None:
+        stack = _build_stack(args)
     existing_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
     if _stack_is_running(stack):
         if replace_existing:
@@ -803,10 +959,13 @@ def _replace_existing_control_api_stack(stack: DockerComposeStack) -> None:
 
 
 def _build_stack(args: argparse.Namespace) -> DockerComposeStack:
-    return DockerComposeStack(
-        compose_file=Path(args.compose_file),
-        control_port=args.control_port,
-    )
+    stack_kwargs = {
+        "compose_file": Path(args.compose_file),
+        "control_port": args.control_port,
+    }
+    if getattr(args, "no_build_stack", False):
+        stack_kwargs["build_images"] = False
+    return DockerComposeStack(**stack_kwargs)
 
 
 def _stack_is_running(stack: DockerComposeStack) -> bool:
@@ -814,7 +973,10 @@ def _stack_is_running(stack: DockerComposeStack) -> bool:
 
 
 def _start_stack_create_game_and_maybe_tunnel(
-    args: argparse.Namespace, payload: dict
+    args: argparse.Namespace,
+    payload: dict,
+    *,
+    stack: DockerComposeStack | None = None,
 ) -> tuple[
     CreatedSingleGame,
     ResearchControlClient,
@@ -824,19 +986,22 @@ def _start_stack_create_game_and_maybe_tunnel(
 ]:
     if not _has_remote_human(payload):
         created_game, control_client, stack, owns_stack = (
-            _start_stack_and_create_single_game(args, payload)
+            _start_stack_and_create_single_game(args, payload, stack=stack)
         )
         return created_game, control_client, None, stack, owns_stack
     return _start_remote_human_setup(
         args,
         payload,
-        session_kind="single_game",
         session_starter=_start_stack_and_create_single_game,
+        stack=stack,
     )
 
 
 def _start_stack_create_table_and_maybe_tunnel(
-    args: argparse.Namespace, payload: dict
+    args: argparse.Namespace,
+    payload: dict,
+    *,
+    stack: DockerComposeStack | None = None,
 ) -> tuple[
     CreatedPregameTable,
     ResearchControlClient,
@@ -846,14 +1011,14 @@ def _start_stack_create_table_and_maybe_tunnel(
 ]:
     if not _has_remote_human(payload):
         created_table, control_client, stack, owns_stack = (
-            _start_stack_and_create_pregame_table(args, payload)
+            _start_stack_and_create_pregame_table(args, payload, stack=stack)
         )
         return created_table, control_client, None, stack, owns_stack
     return _start_remote_human_setup(
         args,
         payload,
-        session_kind="pregame_table",
         session_starter=_start_stack_and_create_pregame_table,
+        stack=stack,
     )
 
 
@@ -861,48 +1026,24 @@ def _start_remote_human_setup(
     args: argparse.Namespace,
     payload: dict,
     *,
-    session_kind: str,
     session_starter,
+    stack: DockerComposeStack | None = None,
 ):
     tunnel = _build_remote_join_tunnel(args)
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        session_future = executor.submit(session_starter, args, payload)
-        tunnel_future = executor.submit(_start_remote_join_tunnel, tunnel)
-        try:
-            created_session, control_client, stack, owns_stack = session_future.result()
-            remote_access = tunnel_future.result()
-            _verify_remote_join_access(remote_access)
-        except BaseException:
-            _shutdown_remote_tunnel_future(tunnel_future, tunnel)
-            _stop_remote_setup_stack_after_failure(session_future)
-            raise
+    created_session, control_client, stack, owns_stack = session_starter(
+        args,
+        payload,
+        stack=stack,
+    )
+    try:
+        remote_access = _start_remote_join_tunnel(tunnel)
+        _verify_remote_join_access(remote_access)
+    except BaseException:
+        if owns_stack:
+            _stop_stack_after_setup_failure(stack)
+        raise
 
     return created_session, control_client, remote_access, stack, owns_stack
-
-
-def _shutdown_remote_tunnel_future(
-    tunnel_future,
-    tunnel: CloudflareQuickTunnel,
-) -> None:
-    if tunnel_future.cancel():
-        return
-    tunnel.shutdown()
-    try:
-        remote_access = tunnel_future.result()
-    except BaseException:
-        return
-    remote_access.shutdown()
-
-
-def _stop_remote_setup_stack_after_failure(session_future) -> None:
-    if session_future.cancel():
-        return
-    try:
-        _created_session, _control_client, stack, owns_stack = session_future.result()
-    except BaseException:
-        return
-    if owns_stack:
-        _stop_stack_after_setup_failure(stack)
 
 
 def _build_remote_join_tunnel(
@@ -935,16 +1076,164 @@ def _stop_stack_after_interrupt(
 def _cleanup_play_session(
     *,
     tunnel: RemoteJoinAccess | None,
+    willflame_runtime: DockerComposeWillflameRuntime | None = None,
     stack: DockerComposeStack,
     interrupted: bool,
     owns_stack: bool,
 ) -> None:
+    if interrupted:
+        _cleanup_play_session_after_interrupt(
+            tunnel=tunnel,
+            willflame_runtime=willflame_runtime,
+            stack=stack,
+            owns_stack=owns_stack,
+        )
+        return
+
+    first_base_exception: BaseException | None = None
+    for resource in (tunnel, willflame_runtime):
+        if resource is None:
+            continue
+        try:
+            resource.shutdown()
+        except BaseException as exc:
+            if first_base_exception is None:
+                first_base_exception = exc
+    if first_base_exception is not None:
+        raise first_base_exception
+
+
+def _cleanup_play_session_after_interrupt(
+    *,
+    tunnel: RemoteJoinAccess | None,
+    willflame_runtime: DockerComposeWillflameRuntime | None,
+    stack: DockerComposeStack,
+    owns_stack: bool,
+) -> None:
+    prior_sigint_handler = signal.getsignal(signal.SIGINT)
     try:
-        if tunnel is not None:
-            tunnel.shutdown()
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        _cleanup_play_session_with_shutdown_reporter(
+            tunnel=tunnel,
+            willflame_runtime=willflame_runtime,
+            stack=stack,
+            owns_stack=owns_stack,
+        )
     finally:
-        if interrupted and owns_stack:
-            _stop_stack_after_interrupt(stack)
+        signal.signal(signal.SIGINT, prior_sigint_handler)
+
+
+def _cleanup_play_session_with_shutdown_reporter(
+    *,
+    tunnel: RemoteJoinAccess | None,
+    willflame_runtime: DockerComposeWillflameRuntime | None,
+    stack: DockerComposeStack,
+    owns_stack: bool,
+) -> None:
+    shutdown_tasks = _shutdown_tasks(
+        tunnel=tunnel,
+        willflame_runtime=willflame_runtime,
+        stack=stack,
+        owns_stack=owns_stack,
+    )
+    if not shutdown_tasks:
+        return
+
+    _print_shutdown_section(file=sys.stderr)
+    reporter = _SetupReporter(
+        [shutdown_task.task for shutdown_task in shutdown_tasks],
+        file=sys.stderr,
+    )
+    reporter.start()
+    first_base_exception: BaseException | None = None
+    try:
+        with ThreadPoolExecutor(max_workers=len(shutdown_tasks)) as executor:
+            futures = [
+                executor.submit(_run_shutdown_task, reporter, shutdown_task)
+                for shutdown_task in shutdown_tasks
+            ]
+            for future in futures:
+                try:
+                    task_exception = future.result()
+                except BaseException as exc:
+                    task_exception = exc
+                if first_base_exception is None and task_exception is not None:
+                    first_base_exception = task_exception
+    finally:
+        reporter.finish()
+    if first_base_exception is not None:
+        raise first_base_exception
+
+
+def _shutdown_tasks(
+    *,
+    tunnel: RemoteJoinAccess | None,
+    willflame_runtime: DockerComposeWillflameRuntime | None,
+    stack: DockerComposeStack,
+    owns_stack: bool,
+) -> list[_ShutdownTask]:
+    tasks = []
+    if tunnel is not None:
+        tasks.append(
+            _ShutdownTask(
+                task=_SetupTask("tunnel", "Stop Cloudflare tunnel"),
+                running_detail="Ctrl-C received",
+                done_detail="stopped",
+                warning="failed to stop Cloudflare tunnel",
+                action=tunnel.shutdown,
+            )
+        )
+    if willflame_runtime is not None:
+        tasks.append(
+            _ShutdownTask(
+                task=_SetupTask("willflame", "Stop Willflame bots"),
+                running_detail="stopping services",
+                done_detail="stopped",
+                warning="failed to stop Willflame bots",
+                action=willflame_runtime.shutdown,
+            )
+        )
+    if owns_stack:
+        def stop_stack() -> None:
+            # Dedicated cleanup tasks own those services; stack down must avoid
+            # racing them through the remote profile or orphan removal.
+            stack.stop(
+                include_remote_profile=tunnel is None,
+                remove_orphans=willflame_runtime is None,
+            )
+
+        tasks.append(
+            _ShutdownTask(
+                task=_SetupTask("stack", "Stop Hanabi.live stack"),
+                running_detail="stopping stack",
+                done_detail="stopped",
+                warning="failed to stop local Hanabi.live stack",
+                action=stop_stack,
+            )
+        )
+    return tasks
+
+
+def _run_shutdown_task(
+    reporter: _SetupReporter,
+    shutdown_task: _ShutdownTask,
+) -> BaseException | None:
+    task_id = shutdown_task.task.task_id
+    reporter.update(task_id, "running", shutdown_task.running_detail)
+    try:
+        shutdown_task.action()
+    except KeyboardInterrupt as exc:
+        reporter.update(task_id, "failed", "interrupted")
+        return exc
+    except Exception as exc:
+        reporter.update(task_id, "failed", "cleanup failed")
+        print(f"warning: {shutdown_task.warning}: {exc}", file=sys.stderr)
+        return None
+    except BaseException as exc:
+        reporter.update(task_id, "failed", "cleanup failed")
+        return exc
+    reporter.update(task_id, "done", shutdown_task.done_detail)
+    return None
 
 
 def _stop_stack_after_setup_failure(
@@ -961,9 +1250,9 @@ def _stop_stack_with_shutdown_reporter(
     *,
     running_detail: str,
 ) -> None:
-    _print_section("Shutdown", file=sys.stderr)
+    _print_shutdown_section(file=sys.stderr)
     reporter = _SetupReporter(
-        [_SetupTask("stack", "Stop local stack")],
+        [_SetupTask("stack", "Stop Hanabi.live stack")],
         file=sys.stderr,
     )
     reporter.start()
@@ -1060,18 +1349,88 @@ def _mint_willflame_specs(
     return specs
 
 
+def _start_willflame_runtime_for_session(
+    args: argparse.Namespace,
+    *,
+    control_client: ResearchControlClient,
+    session_id: str,
+    payload: dict,
+    replay_dir: Path,
+) -> tuple[DockerComposeWillflameRuntime | None, list[WillflameRuntimeSpec]]:
+    if not _willflame_players(payload):
+        return None, []
+    runtime = None
+    try:
+        _setup_update("willflame", "running", "minting join sessions")
+        specs = _mint_willflame_specs(
+            control_client,
+            session_id=session_id,
+            payload=payload,
+        )
+        if not specs:
+            _setup_update("willflame", "done", "no services")
+            return None, []
+        runtime = _build_willflame_runtime(
+            args,
+            replay_dir=replay_dir,
+            admin_token=_control_client_admin_token(control_client),
+        )
+        _setup_update("willflame", "running", "starting services")
+        runtime.start(specs)
+        runtime.assert_healthy()
+        _setup_update(
+            "willflame",
+            "done",
+            _willflame_services_detail(len(specs)),
+        )
+        return runtime, specs
+    except BaseException:
+        _setup_update("willflame", "failed", "startup failed")
+        if runtime is not None:
+            runtime.shutdown()
+        raise
+
+
+def _control_client_admin_token(control_client: ResearchControlClient) -> str | None:
+    token = getattr(control_client, "admin_token", None)
+    if token is None:
+        return None
+    return str(token)
+
+
+def _willflame_services_detail(count: int) -> str:
+    if count == 1:
+        return "1 service"
+    return f"{count} services"
+
+
 def _build_willflame_runtime(
-    args: argparse.Namespace, *, replay_dir: Path
+    args: argparse.Namespace, *, replay_dir: Path, admin_token: str | None = None
 ) -> DockerComposeWillflameRuntime:
-    return DockerComposeWillflameRuntime(
+    runtime = DockerComposeWillflameRuntime(
         compose_file=Path(args.compose_file),
         override_dir=replay_dir,
     )
+    compose_environment = _willflame_compose_environment(args, admin_token=admin_token)
+    if compose_environment and hasattr(runtime, "compose_environment"):
+        runtime.compose_environment = compose_environment
+    return runtime
+
+
+def _willflame_compose_environment(
+    args: argparse.Namespace, *, admin_token: str | None
+) -> dict[str, str]:
+    if admin_token is None:
+        return {}
+    control_port = str(args.control_port)
+    return {
+        "HANABI_LIVE_ADMIN_TOKEN": admin_token,
+        "HANABI_LIVE_LOCALHOST_PORT": control_port,
+        "LOCALHOST_PORT": control_port,
+    }
 
 
 def _wait_for_manual_single_game() -> None:
-    _print_section("Next steps")
-    print("  Press Ctrl-C to stop the local stack when finished.", flush=True)
     while True:
         time.sleep(3600)
 
@@ -1125,7 +1484,7 @@ def _print_join_links(
         locations=locations,
     ):
         print(
-            f"join {player_label}: {_format_cli_link(join_link, file=file)}",
+            f"  join {player_label}: {_format_cli_link(join_link, file=file)}",
             file=file,
             flush=True,
         )

@@ -30,6 +30,7 @@ def run_pregame_table_acceptance_slice(
     layout_publisher: Callable[[dict], None] | None = None,
     willflame_runtime: Any | None = None,
     willflame_specs: list[Any] | None = None,
+    willflame_runtime_started: bool = False,
 ) -> Path:
     """Run a local Pregame Table repeated-game smoke path and write artifacts."""
 
@@ -47,7 +48,7 @@ def run_pregame_table_acceptance_slice(
         for player in bot_players
     }
     completed_games: list[dict] = []
-    willflame_started = False
+    willflame_started = willflame_runtime_started
     active_failure_context: tuple[dict, CreatedSingleGame, Path] | None = None
     try:
         for game_index in range(games_to_complete):
@@ -133,7 +134,7 @@ def run_pregame_table_acceptance_slice(
     finally:
         for bridge in bridges.values():
             bridge.shutdown()
-        if willflame_runtime is not None:
+        if willflame_runtime is not None and not willflame_runtime_started:
             willflame_runtime.shutdown()
 
 

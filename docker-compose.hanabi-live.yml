@@ -1,8 +1,8 @@
 services:
   hanabi-live-db:
     build:
-      context: ./third_party/hanabi-live
-      dockerfile: Dockerfile.postgres
+      context: .
+      dockerfile: docker/hanabi-live-postgres.Dockerfile
     env_file:
       - ./configs/hanabi_live/hanabi-live.local.env
     environment:
@@ -19,8 +19,8 @@ services:
 
   hanabi-live-server:
     build:
-      context: ./third_party/hanabi-live
-      dockerfile: ../../docker/hanabi-live-server.Dockerfile
+      context: .
+      dockerfile: docker/hanabi-live-server.Dockerfile
       args:
         HANABI_LIVE_COMMIT: 65fd05ac75ffc71e32b310e61b37da6bc19e26eb
     depends_on:

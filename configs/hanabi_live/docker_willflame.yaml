@@ -1,0 +1,7 @@
+mode: single_game
+players:
+  - human:
+      location: local
+      name: Ravi
+  - willflame:
+      name: Willflame

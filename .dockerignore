@@ -4,6 +4,7 @@
 **/*.pyd
 
 .DS_Store
+.git
 
 .cache/
 .codex-runs/
@@ -13,6 +14,7 @@
 venv
 */activate
 node_modules/
+**/node_modules/
 
 dist/
 build/
@@ -26,3 +28,9 @@ results
 data_output/
 .sandcastle/logs/
 .sandcastle/worktrees/
+artifacts/
+
+third_party/hanabi-live/.git
+third_party/hanabi-live/logs/
+third_party/hanabi-live/public/css/main.*.min.css
+third_party/hanabi-live/public/js/bundles/*

@@ -49,6 +49,7 @@ class DockerComposeStack:
     poll_interval_seconds: float = 1.0
     sleep: Sleeper = time.sleep
     monotonic: MonotonicClock = time.monotonic
+    build_images: bool = True
 
     @property
     def control_base_url(self) -> str:
@@ -80,8 +81,9 @@ class DockerComposeStack:
             str(self.compose_file),
             "up",
             "-d",
-            "--build",
         ]
+        if self.build_images:
+            command.append("--build")
         completed = self.command_runner(command)
         if completed.returncode != 0:
             output = _completed_output(completed)
@@ -91,7 +93,36 @@ class DockerComposeStack:
             health_url = f"{self.control_base_url}/health"
             raise DockerHealthError(f"Health check failed for {health_url}.")
 
-    def stop(self) -> None:
+    def has_existing_services(self) -> bool:
+        """Return whether this Compose project has previous service containers."""
+
+        command = [
+            "docker",
+            "compose",
+            "--env-file",
+            str(self.env_file),
+            "-f",
+            str(self.compose_file),
+            "--profile",
+            "remote",
+            "ps",
+            "-a",
+            "-q",
+        ]
+        completed = self.command_runner(command)
+        if completed.returncode != 0:
+            output = _completed_output(completed)
+            raise DockerStackError(
+                f"Docker Compose service lookup failed: {output}"
+            )
+        return bool(_completed_text(completed.stdout).strip())
+
+    def stop(
+        self,
+        *,
+        include_remote_profile: bool = True,
+        remove_orphans: bool = True,
+    ) -> None:
         """Stop Docker Compose and remove session volumes."""
 
         command = [
@@ -101,10 +132,13 @@ class DockerComposeStack:
             str(self.env_file),
             "-f",
             str(self.compose_file),
-            "down",
-            "--remove-orphans",
-            "-v",
         ]
+        if include_remote_profile:
+            command.extend(["--profile", "remote"])
+        command.append("down")
+        if remove_orphans:
+            command.append("--remove-orphans")
+        command.append("-v")
         completed = self.command_runner(command)
         if completed.returncode != 0:
             output = _completed_output(completed)

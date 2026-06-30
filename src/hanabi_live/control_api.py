@@ -64,6 +64,12 @@ class ResearchControlClient:
         self._base_url = base_url.rstrip("/")
         self._admin_token = admin_token
 
+    @property
+    def admin_token(self) -> str:
+        """Return the admin token used for control API requests."""
+
+        return self._admin_token
+
     def create_single_game(self, payload: dict[str, Any]) -> CreatedSingleGame:
         """Create a layout-injected Single Game through the control API."""
 

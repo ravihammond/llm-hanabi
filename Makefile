@@ -76,7 +76,7 @@ hanabi-live-compose-up:
 	$(HANABI_LIVE_COMPOSE) up -d --build
 
 hanabi-live-compose-down:
-	$(HANABI_LIVE_COMPOSE) down --remove-orphans -v
+	$(HANABI_LIVE_COMPOSE) --profile remote down --remove-orphans -v
 
 lock:
 	uv lock

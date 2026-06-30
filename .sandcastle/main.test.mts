@@ -115,6 +115,8 @@ test('ensureDockerImageBuilt builds when Docker reports the image is absent', ()
       'build-image',
       '--image-name',
       'sandcastle:llm-hanabi',
+      '--dockerfile',
+      '.sandcastle/Dockerfile',
     ],
   ]);
   assert.deepEqual(logs, [
@@ -589,7 +591,36 @@ test('runCycle uses the Docker-capable sandbox when selected', async () => {
   assert.equal(calls[0].sandbox.name, 'docker-capable');
   assert.equal(calls[0].sandbox.env.GH_TOKEN, 't');
   assert.equal(calls[0].sandbox.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
+  assert.equal(
+    calls[0].sandbox.env.UV_PROJECT_ENVIRONMENT,
+    '/home/agent/.cache/llm-hanabi/venv',
+  );
+  assert.equal(calls[0].sandbox.env.UV_CACHE_DIR, '/home/agent/.cache/uv');
   assert.equal(calls[0].sandbox.imageName, DOCKER_CAPABLE_IMAGE_NAME);
+});
+
+test('worker sandboxes use the prewarmed project uv environment', async () => {
+  const {fn, calls} = makeFakeRun({implement: IMPLEMENT_DONE});
+
+  await runCycle({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    forcedIssues: [
+      {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+    ],
+    run: fn as never,
+  });
+
+  const implement = calls.find((call) => call.name === 'implement');
+  assert.equal(
+    implement.sandbox.env.UV_PROJECT_ENVIRONMENT,
+    '/home/agent/.cache/llm-hanabi/venv',
+  );
+  assert.equal(implement.sandbox.env.UV_CACHE_DIR, '/home/agent/.cache/uv');
+  assert.match(
+    implement.hooks.sandbox.onSandboxReady[2].command,
+    /^UV_PROJECT_ENVIRONMENT=\/home\/agent\/\.cache\/llm-hanabi\/venv UV_CACHE_DIR=\/home\/agent\/\.cache\/uv uv sync --locked$/,
+  );
 });
 
 test('Docker-capable provider starts and cleans up the DinD sidecar', async () => {
@@ -610,6 +641,10 @@ test('Docker-capable provider starts and cleans up the DinD sidecar', async () =
       assert.equal(options.imageName, DOCKER_CAPABLE_IMAGE_NAME);
       assert.equal(options.network, `container:${DIND_SIDECAR_CONTAINER_NAME}`);
       assert.equal(options.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
+      assert.equal(
+        options.mounts.some((mount: any) => mount.hostPath === '~/.skills'),
+        false,
+      );
       return {
         tag: 'bind-mount',
         name: 'docker',

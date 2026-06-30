@@ -236,6 +236,62 @@ def test_pregame_table_keeps_willflame_runtime_alive_for_session(
     ]
 
 
+def test_pregame_table_does_not_shutdown_caller_owned_willflame_runtime(
+    tmp_path: Path,
+) -> None:
+    payload = _payload()
+    payload["roster_players"][1].pop("model_path")
+    payload["roster_players"][1]["runtime"] = {
+        "kind": "willflame",
+        "convention": "h-group",
+        "level": 1,
+    }
+    created_table = CreatedPregameTable(
+        table_id="pregame_table_700",
+        mode="pregame_table",
+        seed=700,
+        current_game_index=0,
+        join_links={"roster_player_0": "http://127.0.0.1:8081/join/local-human"},
+        ready_status={"roster_player_0": False, "roster_player_1": True},
+        uses_public_lobby=False,
+    )
+
+    def fake_layout(seed: int, *, num_players: int) -> SeededInitialLayout:
+        assert seed == 700
+        assert num_players == 2
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        )
+
+    lifecycle: list[str] = []
+
+    class RecordingWillflameRuntime:
+        def start(self, specs: list[object]) -> None:
+            lifecycle.append("start")
+
+        def assert_healthy(self) -> None:
+            lifecycle.append("healthy")
+
+        def shutdown(self) -> None:
+            lifecycle.append("shutdown")
+
+    run_pregame_table_acceptance_slice(
+        created_table=created_table,
+        payload=payload,
+        replay_dir=tmp_path,
+        games_to_complete=1,
+        layout_resolver=fake_layout,
+        bot_factory=lambda **_kwargs: object(),
+        willflame_runtime=RecordingWillflameRuntime(),
+        willflame_specs=["willflame-spec"],
+        willflame_runtime_started=True,
+    )
+
+    assert lifecycle == ["healthy"]
+
+
 def test_pregame_table_writes_willflame_failure_artifact(tmp_path: Path) -> None:
     payload = _payload()
     payload["roster_players"][1].pop("model_path")

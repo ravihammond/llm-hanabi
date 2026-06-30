@@ -20,13 +20,25 @@ def test_repo_compose_file_builds_vendored_hanabi_live_stack() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
     text = compose_file.read_text(encoding="utf-8")
 
-    assert "context: ./third_party/hanabi-live" in text
-    assert "dockerfile: Dockerfile.postgres" in text
-    assert "dockerfile: ../../docker/hanabi-live-server.Dockerfile" in text
+    assert "context: ." in text
+    assert "dockerfile: docker/hanabi-live-postgres.Dockerfile" in text
+    assert "dockerfile: docker/hanabi-live-server.Dockerfile" in text
     assert "HANABI_LIVE_COMMIT:" in text
     assert '"127.0.0.1:${HANABI_LIVE_PORT:-1212}:80"' in text
     assert '"127.0.0.1:${HANABI_LIVE_LOCALHOST_PORT:-8081}:8081"' in text
     assert "research-control:" not in text
+
+
+def test_hanabi_live_docker_context_excludes_host_build_outputs() -> None:
+    patterns = Path(".dockerignore").read_text(encoding="utf-8").splitlines()
+
+    assert ".git" in patterns
+    assert "**/node_modules/" in patterns
+    assert "artifacts/" in patterns
+    assert "third_party/hanabi-live/.git" in patterns
+    assert "third_party/hanabi-live/logs/" in patterns
+    assert "third_party/hanabi-live/public/js/bundles/*" in patterns
+    assert "third_party/hanabi-live/public/css/main.*.min.css" in patterns
 
 
 def test_compose_server_revision_matches_vendored_hanabi_live_commit() -> None:
@@ -112,7 +124,7 @@ def test_makefile_exposes_only_compose_hanabi_live_runner_targets() -> None:
         in makefile
     )
     assert "$(HANABI_LIVE_COMPOSE) up -d --build" in makefile
-    assert "$(HANABI_LIVE_COMPOSE) down --remove-orphans -v" in makefile
+    assert "$(HANABI_LIVE_COMPOSE) --profile remote down --remove-orphans -v" in makefile
     assert "hanabi-live-native-up" not in makefile
     assert "hanabi-live-native-api" not in makefile
     assert "hanabi-live-native-down" not in makefile
@@ -352,6 +364,8 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
             str(env_file),
             "-f",
             str(compose_file),
+            "--profile",
+            "remote",
             "down",
             "--remove-orphans",
             "-v",
@@ -366,6 +380,38 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
             "up",
             "-d",
             "--build",
+        ]
+    ]
+
+
+def test_stack_stop_can_skip_remote_profile_and_orphan_removal(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    calls: list[list[str]] = []
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+    )
+
+    stack.stop(include_remote_profile=False, remove_orphans=False)
+
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "down",
+            "-v",
         ]
     ]
 
@@ -412,6 +458,8 @@ def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> 
             str(env_file),
             "-f",
             str(compose_file),
+            "--profile",
+            "remote",
             "down",
             "--remove-orphans",
             "-v",
@@ -426,6 +474,87 @@ def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> 
             "up",
             "-d",
             "--build",
+        ],
+    ]
+
+
+def test_stack_detects_existing_compose_services_before_start(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    calls: list[list[str]] = []
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "container-123\n", ""),
+    )
+
+    assert stack.has_existing_services()
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "--profile",
+            "remote",
+            "ps",
+            "-a",
+            "-q",
+        ]
+    ]
+
+
+def test_stack_can_start_from_prebuilt_images_without_forcing_build(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    calls: list[list[str]] = []
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        control_port=8081,
+        build_images=False,
+        command_runner=lambda command: calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+        health_checker=lambda url: True,
+        port_checker=lambda host, port: [True, False][len(calls) - 1],
+    )
+
+    stack.start()
+
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "--profile",
+            "remote",
+            "down",
+            "--remove-orphans",
+            "-v",
+        ],
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
         ],
     ]
 
@@ -490,6 +619,8 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
             str(env_file),
             "-f",
             str(compose_file),
+            "--profile",
+            "remote",
             "down",
             "--remove-orphans",
             "-v",
@@ -535,6 +666,8 @@ def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:
             str(env_file),
             "-f",
             str(compose_file),
+            "--profile",
+            "remote",
             "down",
             "--remove-orphans",
             "-v",

@@ -63,9 +63,7 @@ class CloudflareQuickTunnel:
             )
 
         startup_command = [
-            *self._compose_prefix(),
-            "--profile",
-            "remote",
+            *self._compose_remote_profile_prefix(),
             "up",
             "-d",
             self.service_name,
@@ -107,30 +105,66 @@ class CloudflareQuickTunnel:
 
         if not self._started:
             return
-        stop = self._run([*self._compose_prefix(), "stop", self.service_name])
+        stop = self._run(
+            [*self._compose_remote_profile_prefix(), "stop", self.service_name]
+        )
         if stop.returncode != 0:
+            output = _completed_process_output(stop)
+            if _is_idempotent_compose_shutdown_error(output):
+                self._mark_stopped()
+                return
             raise CloudflareTunnelError(
-                "Cloudflare Quick Tunnel shutdown failed: "
-                f"{_completed_text(stop.stderr)}"
+                f"Cloudflare Quick Tunnel shutdown failed: {output}"
             )
-        remove = self._run([*self._compose_prefix(), "rm", "-f", self.service_name])
+        remove = self._run(
+            [
+                *self._compose_remote_profile_prefix(),
+                "rm",
+                "--stop",
+                "-f",
+                self.service_name,
+            ]
+        )
         if remove.returncode != 0:
+            output = _completed_process_output(remove)
+            if _is_idempotent_compose_shutdown_error(output):
+                self._mark_stopped()
+                return
             raise CloudflareTunnelError(
-                "Cloudflare Quick Tunnel removal failed: "
-                f"{_completed_text(remove.stderr)}"
+                f"Cloudflare Quick Tunnel removal failed: {output}"
             )
+        try:
+            self._remove_leftover_service_containers()
+        except CloudflareTunnelError as exc:
+            if _is_idempotent_compose_shutdown_error(str(exc)):
+                self._mark_stopped()
+                return
+            raise
+        self._mark_stopped()
+
+    def _mark_stopped(self) -> None:
         self._started = False
         self.public_base_url = None
 
     def _cleanup_after_failed_start(self) -> None:
         for command in (
-            [*self._compose_prefix(), "stop", self.service_name],
-            [*self._compose_prefix(), "rm", "-f", self.service_name],
+            [*self._compose_remote_profile_prefix(), "stop", self.service_name],
+            [
+                *self._compose_remote_profile_prefix(),
+                "rm",
+                "--stop",
+                "-f",
+                self.service_name,
+            ],
         ):
             try:
                 self._run(command)
             except Exception:
                 pass
+        try:
+            self._remove_leftover_service_containers()
+        except Exception:
+            pass
         self._started = False
         self.public_base_url = None
 
@@ -139,7 +173,12 @@ class CloudflareQuickTunnel:
         last_error = ""
         while True:
             completed = self._run(
-                [*self._compose_prefix(), "logs", "--no-color", self.service_name]
+                [
+                    *self._compose_remote_profile_prefix(),
+                    "logs",
+                    "--no-color",
+                    self.service_name,
+                ]
             )
             output = "\n".join(
                 part
@@ -172,6 +211,34 @@ class CloudflareQuickTunnel:
             "-f",
             str(self.compose_file),
         ]
+
+    def _compose_remote_profile_prefix(self) -> list[str]:
+        return [*self._compose_prefix(), "--profile", "remote"]
+
+    def _remove_leftover_service_containers(self) -> None:
+        ps = self._run(
+            [
+                *self._compose_remote_profile_prefix(),
+                "ps",
+                "-a",
+                "-q",
+                self.service_name,
+            ]
+        )
+        if ps.returncode != 0:
+            raise CloudflareTunnelError(
+                "Cloudflare Quick Tunnel container lookup failed: "
+                f"{_completed_text(ps.stderr)}"
+            )
+        container_ids = _completed_text(ps.stdout).split()
+        if not container_ids:
+            return
+        remove = self._run(["docker", "rm", "-f", *container_ids])
+        if remove.returncode != 0:
+            raise CloudflareTunnelError(
+                "Cloudflare Quick Tunnel direct container removal failed: "
+                f"{_completed_text(remove.stderr)}"
+            )
 
     def _run(self, command: list[str]) -> subprocess.CompletedProcess:
         try:
@@ -515,6 +582,17 @@ def _is_transient_compose_network_startup_error(output: str) -> bool:
         "network" in lowered
         and "not found" in lowered
         and "container networking" in lowered
+    )
+
+
+def _is_idempotent_compose_shutdown_error(output: str) -> bool:
+    lowered = output.lower()
+    return (
+        "no such container" in lowered
+        or "no container" in lowered
+        or "is not running" in lowered
+        or ("container" in lowered and "not found" in lowered)
+        or ("network" in lowered and "not found" in lowered)
     )
 
 

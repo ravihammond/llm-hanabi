@@ -1,0 +1,517 @@
+> tsx .sandcastle/dindtest.mts --docker
+
+[dindtest] mode: docker-capable
+[dindtest] repo: /Users/ravi/Documents/research/llm-hanabi
+[dindtest] browser expectation: no host browser should open; any browser lookup happens inside the sandbox container.
+1880e8ee74e307e0c1c599c0bb6b54838cc530076425ec0d33b99e5a73ed9bab
+[dindtest] sandbox worktree: /home/agent/workspace
+
+[dindtest] $ verify sandbox worktree path
+/home/agent/workspace
+
+[dindtest] $ verify nested Docker daemon
+Client: Docker Engine - Community
+ Version:           29.6.1
+ API version:       1.55
+ Go version:        go1.26.4
+ Git commit:        8900f1d
+ Built:             Fri Jun 26 11:39:58 2026
+ OS/Arch:           linux/arm64
+ Context:           default
+
+Server: Docker Engine - Community
+ Engine:
+  Version:          29.6.1
+  API version:      1.55 (minimum version 1.40)
+  Go version:       go1.26.4
+  Git commit:       8ec5ab3
+  Built:       Built:       Built:       Built:       Built:       Built:       Built:       Built:
+ c c c c c c c c c c c:          v2.2.5
+  GitCommit:        e53c7c1516c3b2bff98eb76f1f4117477e6f4e66
+ runc:
+  Version:          1.3.6
+  GitCommit:        v1.3.6-0-g491b69b
+ docker-init:
+  Version:          0.19.0
+  GitCommit:        de40ad0
+Docker Compose version v5.2.0
+
+[dindtest] $ build nested Hanabi.live images
+[dindtest] building nested Hanabi.live images
+Sending build context to Docker daemon  524.4kB
+Sending build context to Docker daemon  2.098MB
+Sending build context to Docker daemon  5.768MB
+Sending build context to Docker daemon  8.915MB
+Sending build context to Docker daemon  12.59MB
+Sending build context to Docker daemon  16.26MB
+Sending build context to Docker daemon  19.93MB
+Sending build context to Docker daemon   23.6MB
+Sending build context to Docker daemon  27.27MB
+Sending build context to Docker daemon  30.94MB
+Sending build context to Docker daemon  34.61MB
+Sending build context to Docker daemon  38.28MB
+Sending build context to Docker daemon  41.95MB
+Sending build context to Docker daemon  45.62MB
+Sending build context to Docker daemon  49.29MB
+Sending build context to Docker daemon  52.96MB
+Sending build context to Docker daemon  56.64MB
+Sending build context to Docker daemon  60.31MB
+Sending build context to Docker daemon  63.98MB
+Sending build context to Docker daemon  67.65MB
+Sending build context to Docker daemon  71.32MB
+Sending build context to Docker daemon  74.99MB
+Sending build context to Docker daemon  78.66MB
+Sending build context to Docker daemon  80.76MB
+Sending build context to Docker daemon  82.86MB
+Sending build context to Docker daemon  84.95MB
+Sending build context to Docker daemon  86.53MB
+Sending build context to Docker daemon  91.25MB
+Sending build context to Docker daemon  93.88MB
+Sending build context to Docker daemon  94.92MB
+Sending build context to Docker daemon  97.55MB
+Sending build context to Docker daemon  99.13MB
+Sending build context to Docker daemon  101.7MB
+Sending build context to Docker daemon  104.4MB
+Sending build context to Docker daemon  105.4MB
+Sending build context to Docker daemon  105.5MB
+
+Step 1/5 : FROM postgres:12
+ ---> 2f2a8c2a7d10
+Step 2/5 : COPY third_party/hanabi-live/install/database_schema.sql /docker-entrypoint-initdb.d/init.sql
+ ---> Using cache
+ ---> fa9047e918a3
+Step 3/5 : ENV POSTGRES_USER hanabiuser
+ ---> Using cache
+ ---> fe99b6c99def
+Step 4/5 : ENV POSTGRES_DB hanabi
+ ---> Using cache
+ ---> 1c686db56081
+Step 5/5 : LABEL com.docker.compose.image.builder=classic
+ ---> Using cache
+ ---> 5f1349a087d3
+Successfully built 5f1349a087d3
+Successfully tagged workspace-hanabi-live-db:latest
+Sending build context to Docker daemon  524.4kB
+Sending build context to Docker daemon  2.098MB
+Sending build context to Docker daemon  5.768MB
+Sending build context to Docker daemon  9.439MB
+Sending build context to Docker daemon  13.11MB
+Sending build context to Docker daemon  16.78MB
+Sending build context to Docker daemon  20.45MB
+Sending build context to Docker daemon  24.12MB
+Sending build context to Docker daemon  27.79MB
+Sending build context to Docker daemon  31.46MB
+Sending build context to Docker daemon  35.13MB
+Sending build context to Docker daemon  37.76MB
+Sending build context to Docker daemon   40.9MB
+Sending build context to Docker daemon  44.57MB
+Sending build context to Docker daemon  48.24MB
+Sending build context to Docker daemon  51.92MB
+Sending build context to Docker daemon  55.59MB
+Sending build context to Docker daemon  59.26MB
+Sending build context to Docker daemon  62.93MB
+Sending build context to Docker daemon   66.6MB
+Sending build context to Docker daemon  70.27MB
+Sending build context to Docker daemon  73.94MB
+Sending build context to Docker daemon  77.61MB
+Sending build context to Docker daemon  80.23MB
+Sending build context to Docker daemon  81.28MB
+Sending build context to Docker daemon  82.33MB
+Sending build context to Docker daemon   83.9MB
+Sending build context to Docker daemon  85.48MB
+Sending build context to Docker daemon  86.53MB
+Sending build context to Docker daemon  91.25MB
+Sending build context to Docker daemon  93.88MB
+Sending build context to Docker daemon  94.92MB
+Sending build context to Docker daemon  97.55MB
+Sending build context to Docker daemon  99.13MB
+Sending build context to Docker daemon  101.7MB
+Sending build context to Docker daemon  104.9MB
+Sending build context to Docker daemon  105.5MB
+
+Step 1/35 : ARG NODE_MAJOR=22
+Step 2/35 : FROM node:${NODE_MAJOR}-bookworm AS client
+ ---> c601a46abb4d
+Step 3/35 : ARG HANABI_LIVE_COMMIT
+ ---> Using cache
+ ---> 93097e3a9aca
+Step 4/35 : RUN mkdir -p /root/hanabi-live
+ ---> Using cache
+ ---> a2f3b119814e
+Step 5/35 : WORKDIR /root/hanabi-live
+ ---> Using cache
+ ---> dc7d342ae27b
+Step 6/35 : COPY third_party/hanabi-live/ .
+ ---> Using cache
+ ---> bf3c931e1730
+Step 7/35 : RUN rm -f .git     && git init     && git config user.email "hanabi-live-local@example.invalid"     && git config user.name "Hanabi Live Local Build"     && git add .     && git commit --quiet -m "Local container build for ${HANABI_LIVE_COMMIT}"
+ ---> Using cache
+ ---> c802c18cb60c
+Step 8/35 : RUN cp .env.example .env     && npm install --ignore-scripts     && packages/client/build_client.sh     && version="$(cat public/js/bundles/version.txt)"     && cp "public/js/bundles/main.${version}.min.js" public/js/bundles/main.min.js
+ ---> Using cache
+ ---> 3303034a12a9
+Step 9/35 : FROM golang:1.17-buster AS server
+ ---> cf57fd6a33fe
+Step 10/35 : ARG HANABI_LIVE_COMMIT
+ ---> Using cache
+ ---> 001cdf8fb8ae
+Step 11/35 : RUN mkdir -p /root/hanabi-live
+ ---> Using cache
+ ---> 4f652b232e3c
+Step 12/35 : WORKDIR /root/hanabi-live
+ ---> Using cache
+ ---> 0f381c127445
+Step 13/35 : COPY third_party/hanabi-live/ .
+ ---> Using cache
+ ---> 26eb58cf0d61
+Step 14/35 : RUN rm -f .git     && git init     && git config user.email "hanabi-live-local@example.invalid"     && git config user.name "Hanabi Live Local Build"     && git add .     && git commit --quiet -m "Local container build for ${HANABI_LIVE_COMMIT}"
+ ---> Using cache
+ ---> 4feb23d58027
+Step 15/35 : RUN cp .env.example .env && server/build_server.sh
+ ---> Using cache
+ ---> d9779b77902e
+Step 16/35 : FROM debian:bookworm-slim
+ ---> 60eac7597396
+Step 17/35 : ARG HANABI_LIVE_COMMIT
+ ---> Using cache
+ ---> 8ef933944170
+Step 18/35 : LABEL org.opencontainers.image.revision="${HANABI_LIVE_COMMIT}"
+ ---> Using cache
+ ---> c656e75614be
+Step 19/35 : ENTRYPOINT ["/bin/sh"]
+ ---> Using cache
+ ---> f16609a21f21
+Step 20/35 : RUN apt-get update     && apt-get install -y --no-install-recommends ca-certificates git wget     && rm -rf /var/lib/apt/lists/*
+ ---> Using cache
+ ---> 4d35c6b2d724
+Step 21/35 : RUN mkdir -p /root/hanabi-live
+ ---> Using cache
+ ---> e7734dceeb1d
+Step 22/35 : WORKDIR /root/hanabi-live
+ ---> Using cache
+ ---> e662422c2212
+Step 23/35 : RUN touch .env
+ ---> Using cache
+ ---> c775858973b8
+Step 24/35 : COPY third_party/hanabi-live/packages/data packages/data
+ ---> Using cache
+ ---> 24e27fa1e900
+Step 25/35 : COPY third_party/hanabi-live/packages/game packages/game
+ ---> Using cache
+ ---> 7f80868b86ef
+Step 26/35 : COPY third_party/hanabi-live/misc misc
+ ---> Using cache
+ ---> 6c68d35cb8b1
+Step 27/35 : RUN mkdir -p logs ongoing_tables
+ ---> Using cache
+ ---> bc1769730db7
+Step 28/35 : COPY --from=client /root/hanabi-live/public public
+ ---> Using cache
+ ---> 23de8e923f89
+Step 29/35 : COPY --from=server /root/hanabi-live/hanabi-live hanabi-live
+ ---> Using cache
+ ---> 423b7fd51a43
+Step 30/35 : RUN chmod +x hanabi-live
+ ---> Using cache
+ ---> f0c01068798d
+Step 31/35 : RUN mkdir -p server/src
+ ---> Using cache
+ ---> a3fa40deaddd
+Step 32/35 : COPY third_party/hanabi-live/server/src/views/ server/src/views/
+ ---> Using cache
+ ---> 26ff370e2532
+Step 33/35 : RUN git init     && git config user.email "hanabi-live-local@example.invalid"     && git config user.name "Hanabi Live Local Build"     && git add .     && git commit --quiet -m "Local runtime metadata for ${HANABI_LIVE_COMMIT}"
+ ---> Using cache
+ ---> 23010d6fd857
+Step 34/35 : CMD ["-c", "/root/hanabi-live/hanabi-live"]
+ ---> Using cache
+ ---> 700988ab24ed
+Step 35/35 : LABEL com.docker.compose.image.builder=classic
+ ---> Using cache
+ ---> 25c60146191d
+Successfully built 25c60146191d
+Successfully tagged workspace-hanabi-live-server:latest
+[dindtest] pulling nested Willflame runtime image
+22-bookworm: Pulling from library/node
+Digest: sha256:c601a46abb4d2ab80a9dc3da208d50d1122642d53f17a101926ace71e5a9bf1c
+Status: Image is up to date for node:22-bookworm
+docker.io/library/node:22-bookworm
+
+[dindtest] $ run hanabi-live smoke
+[dindtest] command: UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv UV_CACHE_DIR=/home/agent/.cache/uv uv run hanabi-live --no-build-stack --config configs/hanabi_live/local_willflame.yaml --no-browser
+   Building llm-hanabi @ file:///home/agent/workspace
+      Built llm-hanabi @ file:///home/agent/workspace
+Installed 1 package in 6ms
+Hanabi Live
+
+Configuration
+  mode: single_game
+  generated seed: 1774880579
+  resolved Game Seed: 1774880579
+  players: human.local, willflame.h-group.level1
+
+Startup
+(base) ➜  llm-hanabi git:(hgroup-ravi) ✗ npm run sandcastle_dindtest -- --docker
+  OK Start Hanabi.live stack  http://127.0.0.1:8081
+  OK Create single game       single_game_1774880579
+  OK Start Willflame bots     1 service
+
+Ready
+  join Ravi: http://localhost:1212/join/Jzv1FbZIm5fJ39zW1D7NglB0geN6OTxe
+
+Keep this terminal open while the session is active.
+Press Ctrl-C when finished to shut down the game.
+[dindtest] Ready footer observed; sending Ctrl-C
+
+
+Shutdown
+  OK Stop Willflame bots      stopped
+  OK Stop Hanabi.live stack   stopped
+[dindtest] hanabi-live reached Ready and cleaned up nested containers
+sandcastle-llm-hanabi-dind
+(base) ➜  llm-hanabi git:(hgroup-ravi) ✗ (base) ➜  llm-hanabi git:(hgroup-ravi) ✗ npm run sandcastle_dindtest -- --docker
+zsh: parse error near `➜'
+(base) ➜  llm-hanabi git:(hgroup-ravi) ✗
+(base) ➜  llm-hanabi git:(hgroup-ravi) ✗ (base) ➜  llm-hanabi git:(hgroup-ravi) ✗ npm run sandcastle_dindtest -- --docker
+(base) ➜  llm-hanabi git:(hgroup-ravi) ✗
+(base) ➜  llm-hanabi git:(hgroup-ravi) ✗ npm run sandcastle_dindtest -- --docker
+
+> sandcastle_dindtest
+> tsx .sandcastle/dindtest.mts --docker
+
+[dindtest] mode: docker-capable
+[dindtest] repo: /Users/ravi/Documents/research/llm-hanabi
+[dindtest] browser expectation: no host browser should open; any browser lookup happens inside the sandbox container.
+b7e04919bb617541b3e219653cd248af19b9cdc7f090d34072d6447c1f664320
+[dindtest] sandbox worktree: /home/agent/workspace
+
+[dindtest] $ verify sandbox worktree path
+/home/agent/workspace
+
+[dindtest] $ verify nested Docker daemon
+Client: Docker Engine - Community
+ Version:           29.6.1
+ API version:       1.55
+ Go version:        go1.26.4
+ Git commit:        8900f1d
+ Built:             Fri Jun 26 11:39:58 2026
+ OS/Arch:           linux/arm64
+ Context:           default
+
+Server: Docker Engine - Community
+ Engine:
+  Version:          29.6.1
+  API version:      1.55 (minimum version 1.40)
+  Go version:       go1.26.4
+  Git commit:       8ec5ab3
+  Built:            Fri Jun 26 11:40:58 2026
+  OS/Arch:          linux/arm64
+  Experimental:     false
+ containerd:
+  Version:          v2.2.5
+  GitCommit:        e53c7c1516c3b2bff98eb76f1f4117477e6f4e66
+ runc:
+  Version:          1.3.6
+  GitCommit:        v1.3.6-0-g491b69b
+ docker-init:
+  Version:          0.19.0
+  GitCommit:        de40ad0
+Docker Compose version v5.2.0
+
+[dindtest] $ build nested Hanabi.live images
+[dindtest] building nested Hanabi.live images
+Sending build context to Docker daemon  524.4kB
+Sending build context to Docker daemon  1.573MB
+Sending build context to Docker daemon  5.244MB
+Sending build context to Docker daemon  8.915MB
+Sending build context to Docker daemon  12.06MB
+Sending build context to Docker daemon  15.73MB
+Sending build context to Docker daemon   19.4MB
+Sending build context to Docker daemon  23.07MB
+Sending build context to Docker daemon  26.74MB
+Sending build context to Docker daemon  30.42MB
+Sending build context to Docker daemon  34.09MB
+Sending build context to Docker daemon  37.76MB
+Sending build context to Docker daemon  41.43MB
+Sending build context to Docker daemon   45.1MB
+Sending build context to Docker daemon  48.77MB
+Sending build context to Docker daemon  52.44MB
+Sending build context to Docker daemon  56.11MB
+Sending build context to Docker daemon  59.78MB
+Sending build context to Docker daemon  63.45MB
+Sending build context to Docker daemon  67.12MB
+Sending build context to Docker daemon  70.79MB
+Sending build context to Docker daemon  74.46MB
+Sending build context to Docker daemon  78.14MB
+Sending build context to Docker daemon  80.23MB
+Sending build context to Docker daemon  81.81MB
+Sending build context to Docker daemon   83.9MB
+Sending build context to Docker daemon     86MB
+Sending build context to Docker daemon  88.63MB
+Sending build context to Docker daemon  93.35MB
+Sending build context to Docker daemon   94.4MB
+Sending build context to Docker daemon  94.92MB
+Sending build context to Docker daemon  97.55MB
+Sending build context to Docker daemon   98.6MB
+Sending build context to Docker daemon  100.7MB
+Sending build context to Docker daemon  103.3MB
+Sending build context to Docker daemon  104.9MB
+Sending build context to Docker daemon  105.5MB
+
+Step 1/5 : FROM postgres:12
+ ---> 2f2a8c2a7d10
+Step 2/5 : COPY third_party/hanabi-live/install/database_schema.sql /docker-entrypoint-initdb.d/init.sql
+ ---> Using cache
+ ---> fa9047e918a3
+Step 3/5 : ENV POSTGRES_USER hanabiuser
+ ---> Using cache
+ ---> fe99b6c99def
+Step 4/5 : ENV POSTGRES_DB hanabi
+ ---> Using cache
+ ---> 1c686db56081
+Step 5/5 : LABEL com.docker.compose.image.builder=classic
+ ---> Using cache
+ ---> 5f1349a087d3
+Successfully built 5f1349a087d3
+Successfully tagged workspace-hanabi-live-db:latest
+Sending build context to Docker daemon  524.4kB
+Sending build context to Docker daemon  2.098MB
+Sending build context to Docker daemon  5.768MB
+Sending build context to Docker daemon  9.439MB
+Sending build context to Docker daemon  13.11MB
+Sending build context to Docker daemon  16.78MB
+Sending build context to Docker daemon  20.45MB
+Sending build context to Docker daemon   23.6MB
+Sending build context to Docker daemon  27.27MB
+Sending build context to Docker daemon  29.37MB
+Sending build context to Docker daemon  31.46MB
+Sending build context to Docker daemon  34.61MB
+Sending build context to Docker daemon  38.28MB
+Sending build context to Docker daemon  41.43MB
+Sending build context to Docker daemon  44.57MB
+Sending build context to Docker daemon  47.72MB
+Sending build context to Docker daemon  51.39MB
+Sending build context to Docker daemon  55.06MB
+Sending build context to Docker daemon  58.73MB
+Sending build context to Docker daemon   62.4MB
+Sending build context to Docker daemon  65.55MB
+Sending build context to Docker daemon   68.7MB
+Sending build context to Docker daemon  71.84MB
+Sending build context to Docker daemon  74.46MB
+Sending build context to Docker daemon  77.09MB
+Sending build context to Docker daemon  79.18MB
+Sending build context to Docker daemon  80.76MB
+Sending build context to Docker daemon  82.86MB
+Sending build context to Docker daemon  84.95MB
+Sending build context to Docker daemon  86.53MB
+Sending build context to Docker daemon  91.78MB
+Sending build context to Docker daemon  93.88MB
+Sending build context to Docker daemon  94.92MB
+Sending build context to Docker daemon  97.55MB
+Sending build context to Docker daemon  99.13MB
+Sending build context to Docker daemon  101.7MB
+Sending build context to Docker daemon  104.9MB
+Sending build context to Docker daemon  105.5MB
+
+Step 1/35 : ARG NODE_MAJOR=22
+Step 2/35 : FROM node:${NODE_MAJOR}-bookworm AS client
+ ---> c601a46abb4d
+Step 3/35 : ARG HANABI_LIVE_COMMIT
+ ---> Using cache
+ ---> 93097e3a9aca
+Step 4/35 : RUN mkdir -p /root/hanabi-live
+ ---> Using cache
+ ---> a2f3b119814e
+Step 5/35 : WORKDIR /root/hanabi-live
+ ---> Using cache
+ ---> dc7d342ae27b
+Step 6/35 : COPY third_party/hanabi-live/ .
+ ---> Using cache
+ ---> bf3c931e1730
+Step 7/35 : RUN rm -f .git     && git init     && git config user.email "hanabi-live-local@example.invalid"     && git config user.name "Hanabi Live Local Build"     && git add .     && git commit --quiet -m "Local container build for ${HANABI_LIVE_COMMIT}"
+ ---> Using cache
+ ---> c802c18cb60c
+Step 8/35 : RUN cp .env.example .env     && npm install --ignore-scripts     && packages/client/build_client.sh     && version="$(cat public/js/bundles/version.txt)"     && cp "public/js/bundles/main.${version}.min.js" public/js/bundles/main.min.js
+ ---> Using cache
+ ---> 3303034a12a9
+Step 9/35 : FROM golang:1.17-buster AS server
+ ---> cf57fd6a33fe
+Step 10/35 : ARG HANABI_LIVE_COMMIT
+ ---> Using cache
+ ---> 001cdf8fb8ae
+Step 11/35 : RUN mkdir -p /root/hanabi-live
+ ---> Using cache
+ ---> 4f652b232e3c
+Step 12/35 : WORKDIR /root/hanabi-live
+ ---> Using cache
+ ---> 0f381c127445
+Step 13/35 : COPY third_party/hanabi-live/ .
+ ---> Using cache
+ ---> 26eb58cf0d61
+Step 14/35 : RUN rm -f .git     && git init     && git config user.email "hanabi-live-local@example.invalid"     && git config user.name "Hanabi Live Local Build"     && git add .     && git commit --quiet -m "Local container build for ${HANABI_LIVE_COMMIT}"
+ ---> Using cache
+ ---> 4feb23d58027
+Step 15/35 : RUN cp .env.example .env && server/build_server.sh
+ ---> Using cache
+ ---> d9779b77902e
+Step 16/35 : FROM debian:bookworm-slim
+ ---> 60eac7597396
+Step 17/35 : ARG HANABI_LIVE_COMMIT
+ ---> Using cache
+ ---> 8ef933944170
+Step 18/35 : LABEL org.opencontainers.image.revision="${HANABI_LIVE_COMMIT}"
+ ---> Using cache
+ ---> c656e75614be
+Step 19/35 : ENTRYPOINT ["/bin/sh"]
+ ---> Using cache
+ ---> f16609a21f21
+Step 20/35 : RUN apt-get update     && apt-get install -y --no-install-recommends ca-certificates git wget     && rm -rf /var/lib/apt/lists/*
+ ---> Using cache
+ ---> 4d35c6b2d724
+Step 21/35 : RUN mkdir -p /root/hanabi-live
+ ---> Using cache
+ ---> e7734dceeb1d
+Step 22/35 : WORKDIR /root/hanabi-live
+ ---> Using cache
+ ---> e662422c2212
+Step 23/35 : RUN touch .env
+ ---> Using cache
+ ---> c775858973b8
+Step 24/35 : COPY third_party/hanabi-live/packages/data packages/data
+ ---> Using cache
+ ---> 24e27fa1e900
+Step 25/35 : COPY third_party/hanabi-live/packages/game packages/game
+ ---> Using cache
+ ---> 7f80868b86ef
+Step 26/35 : COPY third_party/hanabi-live/misc misc
+ ---> Using cache
+ ---> 6c68d35cb8b1
+Step 27/35 : RUN mkdir -p logs ongoing_tables
+ ---> Using cache
+ ---> bc1769730db7
+Step 28/35 : COPY --from=client /root/hanabi-live/public public
+ ---> Using cache
+ ---> 23de8e923f89
+Step 29/35 : COPY --from=server /root/hanabi-live/hanabi-live hanabi-live
+ ---> Using cache
+ ---> 423b7fd51a43
+Step 30/35 : RUN chmod +x hanabi-live
+ ---> Using cache
+ ---> f0c01068798d
+Step 31/35 : RUN mkdir -p server/src
+ ---> Using cache
+ ---> a3fa40deaddd
+Step 32/35 : COPY third_party/hanabi-live/server/src/views/ server/src/views/
+ ---> Using cache
+ ---> 26ff370e2532
+Step 33/35 : RUN git init     && git config user.email "hanabi-live-local@example.invalid"     && git config user.name "Hanabi Live Local Build"     && git add .     && git commit --quiet -m "Local runtime metadata for ${HANABI_LIVE_COMMIT}"
+ ---> Using cache
+ ---> 23010d6fd857
+Step 34/35 : CMD ["-c", "/root/hanabi-live/hanabi-live"]
+ ---> Using cache
+ ---> 700988ab24ed
+Step 35/35 : LABEL com.docker.compose.image.builder=classic
+ ---> Using cache
+ ---> 25c60146191d
+Successfully built 25c60146191d
+Successfully tagged workspace-hanabi-live-server:latest

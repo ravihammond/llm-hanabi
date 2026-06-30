@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Iterator, Mapping, Protocol
 
 import yaml
 
@@ -44,6 +46,15 @@ class WillflameRuntimeSpec:
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess]
 
 
+def _run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
 @dataclass
 class DockerComposeWillflameRuntime:
     """Run live Willflame clients through generated Docker Compose services."""
@@ -51,8 +62,9 @@ class DockerComposeWillflameRuntime:
     compose_file: Path
     env_file: Path = Path("configs/hanabi_live/hanabi-live.local.env")
     override_dir: Path = Path("artifacts/hanabi-live")
-    command_runner: CommandRunner = subprocess.run
+    command_runner: CommandRunner = _run_quiet
     compose_server_url: str = DEFAULT_COMPOSE_WILLFLAME_SERVER_URL
+    compose_environment: Mapping[str, str] = field(default_factory=dict)
     _override_file: Path | None = field(default=None, init=False)
     _services: list[str] = field(default_factory=list, init=False)
 
@@ -71,7 +83,10 @@ class DockerComposeWillflameRuntime:
                 {
                     "services": {
                         service: {
-                            "extends": {"service": "willflame-runtime"},
+                            "extends": {
+                                "file": str(self.compose_file.resolve()),
+                                "service": "willflame-runtime",
+                            },
                             "command": _willflame_client_args(
                                 spec,
                                 server_url=self.compose_server_url,
@@ -97,7 +112,7 @@ class DockerComposeWillflameRuntime:
             "-d",
             *self._services,
         ]
-        completed = self.command_runner(command)
+        completed = self._run_compose_command(command)
         if completed.returncode != 0:
             raise BotFailureError(
                 "Willflame Compose startup failed.",
@@ -122,7 +137,7 @@ class DockerComposeWillflameRuntime:
             "-q",
             *self._services,
         ]
-        completed = self.command_runner(command)
+        completed = self._run_compose_command(command)
         if completed.returncode != 0:
             raise BotFailureError(
                 "Willflame Compose health check failed.",
@@ -156,8 +171,9 @@ class DockerComposeWillflameRuntime:
         if self._override_file is None or not self._services:
             return
         base_command = self._compose_base_command()
-        self.command_runner([*base_command, "stop", *self._services])
-        self.command_runner([*base_command, "rm", "-f", *self._services])
+        self._run_compose_command([*base_command, "stop", *self._services])
+        self._run_compose_command([*base_command, "rm", "-f", *self._services])
+        self._services = []
 
     def _compose_base_command(self) -> list[str]:
         return [
@@ -170,6 +186,10 @@ class DockerComposeWillflameRuntime:
             "-f",
             str(self._override_file),
         ]
+
+    def _run_compose_command(self, command: list[str]) -> subprocess.CompletedProcess:
+        with _temporary_environment(self.compose_environment):
+            return self.command_runner(command)
 
 
 def _willflame_client_args(
@@ -198,3 +218,20 @@ def _completed_text(value: object) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace").strip()
     return str(value or "").strip()
+
+
+@contextmanager
+def _temporary_environment(environment: Mapping[str, str]) -> Iterator[None]:
+    if not environment:
+        yield
+        return
+    prior = {key: os.environ.get(key) for key in environment}
+    os.environ.update(environment)
+    try:
+        yield
+    finally:
+        for key, value in prior.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value

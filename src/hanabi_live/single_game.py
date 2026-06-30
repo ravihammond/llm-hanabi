@@ -436,6 +436,7 @@ def run_single_game_live_slice(
     sleeper: Callable[[float], None] = time.sleep,
     willflame_runtime: Any | None = None,
     willflame_specs: list[Any] | None = None,
+    willflame_runtime_started: bool = False,
 ) -> Path:
     """Run one live Single Game through Hanabi.live and write its Saved Replay."""
 
@@ -466,7 +467,8 @@ def run_single_game_live_slice(
                         "message": "Willflame live runtime orchestration is required.",
                     },
                 )
-            willflame_runtime.start(willflame_specs or [])
+            if not willflame_runtime_started:
+                willflame_runtime.start(willflame_specs or [])
 
         for player in bot_players:
             model_path = _bot_bridge_model_path(player)
@@ -610,7 +612,7 @@ def run_single_game_live_slice(
     finally:
         for bridge in bridges:
             bridge.shutdown()
-        if willflame_runtime is not None:
+        if willflame_runtime is not None and not willflame_runtime_started:
             willflame_runtime.shutdown()
 
 

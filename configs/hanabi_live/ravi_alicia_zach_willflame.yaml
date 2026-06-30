@@ -1,10 +1,10 @@
 mode: single_game
 players:
   - human:
-      name: Ravi-Computer
+      name: Ravi
   - human:
       location: remote
-      name: Alicia-Phone
-  - human:
-      location: remote
-      name: Ravi-Phone
+      name: Lukas
+  - model:
+      pathh: src/obl/obl_train/outputs/2026-06-16/06-16-12
+      name:

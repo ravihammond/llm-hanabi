@@ -29,29 +29,76 @@ def _valid_deck() -> list[tuple[int, int]]:
     return deck
 
 
-def test_setup_status_formatter_uses_two_character_indicators() -> None:
+def test_play_prints_overview_before_resolving_seeded_layout(
+    monkeypatch, capsys
+) -> None:
+    events: list[str] = []
+    original_print = builtins.print
+
+    def recording_print(*args: object, **kwargs: object) -> None:
+        text = " ".join(str(arg) for arg in args)
+        if text == "Hanabi Live":
+            events.append("print_title")
+        elif text == "Configuration":
+            events.append("print_configuration")
+        original_print(*args, **kwargs)
+
+    def fake_layout(seed: int, *, num_players: int):
+        assert seed
+        assert num_players == 3
+        events.append("resolve_layout")
+        return SeededInitialLayout(
+            deck_order=_valid_deck(),
+            seat_order=[0, 1, 2],
+            roster_player_to_seat_id={0: "seat_0", 1: "seat_1", 2: "seat_2"},
+        )
+
+    monkeypatch.setattr(builtins, "print", recording_print)
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
+
+    exit_code = cli.main(
+        [
+            "--player1",
+            "human",
+            "--player2",
+            "willflame",
+            "--player3",
+            "human.remote",
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    assert events.count("print_title") == 1
+    assert events.index("print_title") < events.index("resolve_layout")
+    assert events.index("print_configuration") < events.index("resolve_layout")
+    output = capsys.readouterr().out
+    assert "players: human.local, willflame.h-group.level1, human.remote" in output
+
+
+def test_setup_status_formatter_uses_clockwise_two_character_indicators() -> None:
     output = io.StringIO()
 
     assert cli._format_setup_indicator("wait", file=output) == "--"
     assert [
         cli._format_setup_indicator("running", file=output, running_frame=frame)
         for frame in range(4)
-    ] == [": ", "..", " :", "\u02d9\u02d9"]
+    ] == [": ", "\u02d9\u02d9", " :", ".."]
     assert cli._format_setup_indicator("done", file=output) == "OK"
     assert cli._format_setup_indicator("failed", file=output) == "!!"
     assert (
         cli._format_setup_status(
             "running",
-            "Start local stack",
+            "Start Hanabi.live stack",
             "building local server",
             file=output,
             running_frame=0,
         )
-        == "  :  Start local stack        building local server"
+        == "  :  Start Hanabi.live stack  building local server"
     )
 
     combined = "\n".join(
-        cli._format_setup_status(status, "Start local stack", file=output)
+        cli._format_setup_status(status, "Start Hanabi.live stack", file=output)
         for status in ["wait", "running", "done", "failed"]
     )
     for old_status in ["[WAIT]", "[RUN ]", "[DONE]", "[FAIL]"]:
@@ -69,10 +116,10 @@ def test_setup_indicator_color_ignores_no_color_in_interactive_terminal(
     assert cli._style("OK", "32", file=output) == "OK"
 
 
-def test_setup_reporter_noninteractive_output_is_append_only() -> None:
+def test_setup_reporter_noninteractive_output_prints_final_rows_only() -> None:
     output = io.StringIO()
     reporter = cli._SetupReporter(
-        [cli._SetupTask("stack", "Start local stack")],
+        [cli._SetupTask("stack", "Start Hanabi.live stack")],
         file=output,
         animation_interval_seconds=0.001,
     )
@@ -83,8 +130,8 @@ def test_setup_reporter_noninteractive_output_is_append_only() -> None:
 
     text = output.getvalue()
     assert "\033[" not in text
-    assert "  :  Start local stack        building local server\n" in text
-    assert "  OK Start local stack        http://127.0.0.1:8081\n" in text
+    assert "building local server" not in text
+    assert "  OK Start Hanabi.live stack  http://127.0.0.1:8081\n" in text
 
 
 def test_setup_reporter_animates_running_rows_in_interactive_terminal(
@@ -93,7 +140,7 @@ def test_setup_reporter_animates_running_rows_in_interactive_terminal(
     output = _TtyStringIO()
     monkeypatch.setenv("TERM", "xterm-256color")
     reporter = cli._SetupReporter(
-        [cli._SetupTask("stack", "Start local stack")],
+        [cli._SetupTask("stack", "Start Hanabi.live stack")],
         file=output,
         animation_interval_seconds=0.001,
     )
@@ -109,7 +156,7 @@ def test_setup_reporter_animates_running_rows_in_interactive_terminal(
 
     text = output.getvalue()
     assert "\033[1F" in text
-    assert "\033[32mOK\033[0m Start local stack" in text
+    assert "\033[32mOK\033[0m Start Hanabi.live stack" in text
     assert reporter._animation_thread is not None
     assert not reporter._animation_thread.is_alive()
 
@@ -121,7 +168,7 @@ def test_setup_reporter_reveals_tasks_in_running_order_for_interactive_terminal(
     monkeypatch.setenv("TERM", "xterm-256color")
     reporter = cli._SetupReporter(
         [
-            cli._SetupTask("stack", "Start local stack"),
+            cli._SetupTask("stack", "Start Hanabi.live stack"),
             cli._SetupTask("tunnel", "Start Cloudflare tunnel"),
             cli._SetupTask("verify_tunnel", "Verify public tunnel"),
         ],
@@ -140,8 +187,26 @@ def test_setup_reporter_reveals_tasks_in_running_order_for_interactive_terminal(
     text = output.getvalue()
     assert "Verify public tunnel" not in text
     assert "Start Cloudflare tunnel" in text
-    assert "Start local stack" in text
-    assert text.rfind("Start Cloudflare tunnel") < text.rfind("Start local stack")
+    assert "Start Hanabi.live stack" in text
+    assert text.rfind("Start Cloudflare tunnel") < text.rfind(
+        "Start Hanabi.live stack"
+    )
+
+
+def test_play_no_build_stack_flows_to_compose_stack() -> None:
+    args = cli._build_parser().parse_args(["play", "--no-build-stack"])
+
+    stack = cli._build_stack(args)
+
+    assert stack.build_images is False
+
+
+def test_play_builds_stack_images_by_default() -> None:
+    args = cli._build_parser().parse_args(["play"])
+
+    stack = cli._build_stack(args)
+
+    assert stack.build_images is True
 
 
 def test_cli_links_are_clickable_and_colored_in_interactive_terminal(
@@ -164,7 +229,7 @@ def test_shutdown_reporter_uses_setup_style(monkeypatch) -> None:
     stopped = []
 
     class FakeStack:
-        def stop(self) -> None:
+        def stop(self, **_kwargs: object) -> None:
             stopped.append(True)
 
     monkeypatch.setattr(cli.sys, "stderr", output)
@@ -176,9 +241,99 @@ def test_shutdown_reporter_uses_setup_style(monkeypatch) -> None:
 
     text = output.getvalue()
     assert stopped == [True]
+    assert text.startswith("\n\nShutdown\n")
     assert "Shutdown" in text
-    assert "  :  Stop local stack         Ctrl-C received" in text
-    assert "  OK Stop local stack         stopped" in text
+    assert "Ctrl-C received" not in text
+    assert "  OK Stop Hanabi.live stack   stopped" in text
+
+
+def test_interrupt_cleanup_shows_parallel_shutdown_progress(monkeypatch) -> None:
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(cli.sys, "stderr", output)
+    cleanup_can_finish = threading.Event()
+    started: list[str] = []
+
+    class FakeTunnel:
+        def shutdown(self) -> None:
+            started.append("tunnel")
+            cleanup_can_finish.wait(timeout=1)
+
+    class FakeWillflameRuntime:
+        def shutdown(self) -> None:
+            started.append("willflame")
+            cleanup_can_finish.wait(timeout=1)
+
+    class FakeStack:
+        def stop(self, **_kwargs: object) -> None:
+            started.append("stack")
+            cleanup_can_finish.wait(timeout=1)
+
+    cleanup_thread = threading.Thread(
+        target=cli._cleanup_play_session_with_shutdown_reporter,
+        kwargs={
+            "tunnel": FakeTunnel(),
+            "willflame_runtime": FakeWillflameRuntime(),
+            "stack": FakeStack(),
+            "owns_stack": True,
+        },
+    )
+
+    cleanup_thread.start()
+    try:
+        deadline = time.monotonic() + 1.0
+        while len(started) < 3:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"cleanup tasks did not all start: {started}")
+            time.sleep(0.01)
+
+        text = output.getvalue()
+        assert "Shutdown" in text
+        assert "Stop Cloudflare tunnel" in text
+        assert "Stop Willflame bots" in text
+        assert "Stop Hanabi.live stack" in text
+    finally:
+        cleanup_can_finish.set()
+        cleanup_thread.join(timeout=1)
+
+    assert not cleanup_thread.is_alive()
+
+
+def test_shutdown_stack_avoids_services_stopped_by_parallel_tasks() -> None:
+    stack_stop_calls: list[dict[str, bool]] = []
+
+    class FakeTunnel:
+        def shutdown(self) -> None:
+            pass
+
+    class FakeWillflameRuntime:
+        def shutdown(self) -> None:
+            pass
+
+    class FakeStack:
+        def stop(
+            self,
+            *,
+            include_remote_profile: bool = True,
+            remove_orphans: bool = True,
+        ) -> None:
+            stack_stop_calls.append(
+                {
+                    "include_remote_profile": include_remote_profile,
+                    "remove_orphans": remove_orphans,
+                }
+            )
+
+    cli._cleanup_play_session_with_shutdown_reporter(
+        tunnel=FakeTunnel(),
+        willflame_runtime=FakeWillflameRuntime(),
+        stack=FakeStack(),
+        owns_stack=True,
+    )
+
+    assert stack_stop_calls == [
+        {"include_remote_profile": False, "remove_orphans": False}
+    ]
 
 
 def test_join_link_section_pluralizes_only_for_multiple_rows() -> None:
@@ -363,7 +518,7 @@ players:
         def is_control_api_running(self) -> bool:
             return self.running
 
-        def stop(self) -> None:
+        def stop(self, **_kwargs: object) -> None:
             lifecycle.append("stopped")
             self.running = False
 
@@ -412,7 +567,12 @@ players:
     assert exit_code == 0
     assert lifecycle == ["stopped", "started"]
     output = capsys.readouterr()
-    assert "stopping existing stack" in output.out
+    assert "stopping existing stack" not in output.out
+    assert "Previous Session Cleanup" in output.out
+    assert "Stop previous Hanabi.live services" in output.out
+    assert "Startup" in output.out
+    assert "\nSetup\n" not in output.out
+    assert "Start Hanabi.live stack" in output.out
     assert "Create single game" in output.out
     assert "single_game_1300" in output.out
 
@@ -451,7 +611,7 @@ players:
         def is_control_api_running(self) -> bool:
             return self.running
 
-        def stop(self) -> None:
+        def stop(self, **_kwargs: object) -> None:
             lifecycle.append("stopped")
             self.running = False
 
@@ -500,7 +660,10 @@ players:
     assert exit_code == 0
     assert lifecycle == ["stopped", "started"]
     output = capsys.readouterr()
-    assert "stopping existing stack" in output.out
+    assert "stopping existing stack" not in output.out
+    assert "Previous Session Cleanup" in output.out
+    assert "Stop previous Hanabi.live services" in output.out
+    assert "Start Hanabi.live stack" in output.out
     assert "Create single game" in output.out
     assert "single_game_1301" in output.out
 
@@ -888,7 +1051,7 @@ players:
     output = capsys.readouterr().out
     assert "Create single game" in output
     assert "single_game_300" in output
-    assert "join Local Human: http://127.0.0.1:8081/join/roster_player_0" in output
+    assert "  join Local Human: http://127.0.0.1:8081/join/roster_player_0" in output
     assert f"replay written: {tmp_path / 'replay.json'}" in output
 
 
@@ -966,6 +1129,16 @@ players:
             assert override_dir == tmp_path
             sequence.append("runtime_built")
 
+        def start(self, specs: list[object]) -> None:
+            assert len(specs) == 1
+            sequence.append("willflame_services_start")
+
+        def assert_healthy(self) -> None:
+            sequence.append("willflame_healthy")
+
+        def shutdown(self) -> None:
+            sequence.append("willflame_shutdown")
+
     def fake_live_slice(
         *,
         created_game,
@@ -976,11 +1149,13 @@ players:
         bot_action_delay_seconds,
         willflame_runtime,
         willflame_specs,
+        willflame_runtime_started,
     ) -> Path:
         sequence.append("live_slice")
         assert created_game.game_id == "single_game_310"
         assert isinstance(willflame_runtime, FakeWillflameRuntime)
         assert len(willflame_specs) == 1
+        assert willflame_runtime_started is True
         spec = willflame_specs[0]
         assert spec.roster_player_id == "roster_player_1"
         assert spec.runtime == {
@@ -1016,7 +1191,10 @@ players:
         "create_game",
         "mint_roster_player_1",
         "runtime_built",
+        "willflame_services_start",
+        "willflame_healthy",
         "live_slice",
+        "willflame_shutdown",
     ]
 
 
@@ -1097,6 +1275,16 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
             assert override_dir == tmp_path
             sequence.append("runtime_built")
 
+        def start(self, specs: list[object]) -> None:
+            assert len(specs) == 1
+            sequence.append("willflame_services_start")
+
+        def assert_healthy(self) -> None:
+            sequence.append("willflame_healthy")
+
+        def shutdown(self) -> None:
+            sequence.append("willflame_shutdown")
+
     def fake_live_slice(
         *,
         created_game,
@@ -1107,12 +1295,14 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
         bot_action_delay_seconds,
         willflame_runtime,
         willflame_specs,
+        willflame_runtime_started,
     ) -> Path:
         sequence.append("live_slice")
         assert created_game.game_id == "single_game_4242"
         assert replay_dir == tmp_path
         assert isinstance(willflame_runtime, FakeWillflameRuntime)
         assert len(willflame_specs) == 1
+        assert willflame_runtime_started is True
         assert willflame_specs[0].roster_player_id == "roster_player_1"
         return tmp_path / "replay.json"
 
@@ -1142,7 +1332,10 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
         "create_game",
         "mint_roster_player_1",
         "runtime_built",
+        "willflame_services_start",
+        "willflame_healthy",
         "live_slice",
+        "willflame_shutdown",
     ]
     assert "generated seed: 4242" in capsys.readouterr().out
 
@@ -1271,7 +1464,7 @@ def test_pregame_lobby_flag_is_not_supported(monkeypatch, capsys) -> None:
 
 
 def test_play_compose_starts_willflame_after_join_sessions_are_minted(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
     compose_path = tmp_path / "compose.yml"
@@ -1280,7 +1473,8 @@ mode: single_game
 game:
   seed: 311
 players:
-  - human
+  - human:
+      name: Ravi
   - willflame: ref-sieve
 """.strip())
     compose_path.write_text("services: {}\n", encoding="utf-8")
@@ -1350,6 +1544,12 @@ players:
             assert len(specs) == 1
             sequence.append("willflame_services_start")
 
+        def assert_healthy(self) -> None:
+            sequence.append("willflame_healthy")
+
+        def shutdown(self) -> None:
+            sequence.append("willflame_shutdown")
+
     def fake_live_slice(
         *,
         created_game,
@@ -1360,13 +1560,14 @@ players:
         bot_action_delay_seconds,
         willflame_runtime,
         willflame_specs,
+        willflame_runtime_started,
     ) -> Path:
         sequence.append("live_slice")
         assert willflame_specs[0].runtime == {
             "kind": "willflame",
             "convention": "ref-sieve",
         }
-        willflame_runtime.start(willflame_specs)
+        assert willflame_runtime_started is True
         return tmp_path / "replay.json"
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
@@ -1397,9 +1598,21 @@ players:
         "create_game",
         "mint_roster_player_1",
         "runtime_built",
-        "live_slice",
         "willflame_services_start",
+        "willflame_healthy",
+        "live_slice",
+        "willflame_shutdown",
     ]
+    output = capsys.readouterr().out
+    willflame_setup = output.find("Start Willflame bots")
+    ready = output.find("Ready")
+    assert willflame_setup != -1
+    assert ready != -1
+    assert willflame_setup < ready
+    assert "  join Ravi: http://127.0.0.1:8081/join/local-human" in output
+    assert "join Local Human:" not in output
+    assert "Keep this terminal open while the session is active." in output
+    assert "Press Ctrl-C when finished to shut down the game." in output
 
 
 def test_play_opens_local_human_magic_join_link(monkeypatch) -> None:
@@ -1515,7 +1728,7 @@ players:
         def start(self) -> None:
             self.started = True
 
-        def stop(self) -> None:
+        def stop(self, **_kwargs: object) -> None:
             self.stopped = True
 
     class FakeClient:
@@ -1567,8 +1780,17 @@ players:
     output = capsys.readouterr()
     assert "Create single game" in output.out
     assert "single_game_500" in output.out
-    assert "join Local Human 1: http://127.0.0.1:8081/join/local-human-0" in output.out
-    assert "join Local Human 2: http://127.0.0.1:8081/join/local-human-1" in output.out
+    assert (
+        "  join Local Human 1: http://127.0.0.1:8081/join/local-human-0"
+        in output.out
+    )
+    assert (
+        "  join Local Human 2: http://127.0.0.1:8081/join/local-human-1"
+        in output.out
+    )
+    assert "Keep this terminal open while the session is active." in output.out
+    assert "Press Ctrl-C when finished to shut down the game." in output.out
+    assert "Next steps" not in output.out
     assert "replay written:" not in output.out
 
 
@@ -1737,7 +1959,7 @@ players:
         def start(self) -> None:
             events.append("stack_started")
 
-        def stop(self) -> None:
+        def stop(self, **_kwargs: object) -> None:
             events.append("stack_stopped")
 
     class FakeClient:
@@ -1824,7 +2046,7 @@ def test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted() ->
             raise KeyboardInterrupt
 
     class FakeStack:
-        def stop(self) -> None:
+        def stop(self, **_kwargs: object) -> None:
             events.append("stack_stopped")
 
     with pytest.raises(KeyboardInterrupt):
@@ -1836,6 +2058,148 @@ def test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted() ->
         )
 
     assert events == ["tunnel_shutdown", "stack_stopped"]
+
+
+def test_play_cleanup_starts_owned_shutdown_tasks_concurrently(monkeypatch) -> None:
+    output = io.StringIO()
+    lock = threading.Lock()
+    all_started = threading.Event()
+    started: list[str] = []
+    completed: list[str] = []
+    timed_out: list[str] = []
+
+    def shutdown_action(name: str) -> None:
+        with lock:
+            started.append(name)
+            if len(started) == 3:
+                all_started.set()
+        if not all_started.wait(timeout=1):
+            with lock:
+                timed_out.append(name)
+        with lock:
+            completed.append(name)
+
+    class FakeTunnel:
+        def shutdown(self) -> None:
+            shutdown_action("tunnel")
+
+    class FakeWillflameRuntime:
+        def shutdown(self) -> None:
+            shutdown_action("willflame")
+
+    class FakeStack:
+        def stop(self, **_kwargs: object) -> None:
+            shutdown_action("stack")
+
+    monkeypatch.setattr(cli.sys, "stderr", output)
+
+    cli._cleanup_play_session(
+        tunnel=FakeTunnel(),
+        willflame_runtime=FakeWillflameRuntime(),
+        stack=FakeStack(),
+        interrupted=True,
+        owns_stack=True,
+    )
+
+    assert timed_out == []
+    assert sorted(started) == ["stack", "tunnel", "willflame"]
+    assert sorted(completed) == ["stack", "tunnel", "willflame"]
+
+
+def test_play_cleanup_interactive_output_animates_shutdown_rows(
+    monkeypatch,
+) -> None:
+    output = _TtyStringIO()
+    lock = threading.Lock()
+    all_started = threading.Event()
+    release = threading.Event()
+    started: list[str] = []
+
+    def shutdown_action(name: str) -> None:
+        with lock:
+            started.append(name)
+            if len(started) == 3:
+                all_started.set()
+        assert all_started.wait(timeout=1)
+        assert release.wait(timeout=1)
+
+    class FakeTunnel:
+        def shutdown(self) -> None:
+            shutdown_action("tunnel")
+
+    class FakeWillflameRuntime:
+        def shutdown(self) -> None:
+            shutdown_action("willflame")
+
+    class FakeStack:
+        def stop(self, **_kwargs: object) -> None:
+            shutdown_action("stack")
+
+    def release_after_all_started() -> None:
+        assert all_started.wait(timeout=1)
+        release.set()
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(cli.sys, "stderr", output)
+    release_thread = threading.Thread(target=release_after_all_started)
+    release_thread.start()
+
+    cli._cleanup_play_session(
+        tunnel=FakeTunnel(),
+        willflame_runtime=FakeWillflameRuntime(),
+        stack=FakeStack(),
+        interrupted=True,
+        owns_stack=True,
+    )
+    release_thread.join()
+
+    text = output.getvalue()
+    assert "Stop Cloudflare tunnel" in text
+    assert "Stop Willflame bots" in text
+    assert "Stop Hanabi.live stack" in text
+    assert "\033[" in text
+    assert "\033[2K" in text
+    assert "\033[32mOK\033[0m Stop Cloudflare tunnel" in text
+    assert "\033[32mOK\033[0m Stop Willflame bots" in text
+    assert "\033[32mOK\033[0m Stop Hanabi.live stack" in text
+
+
+def test_play_cleanup_reports_and_stops_all_owned_services(monkeypatch) -> None:
+    output = io.StringIO()
+    events: list[str] = []
+
+    class FakeTunnel:
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+
+    class FakeWillflameRuntime:
+        def shutdown(self) -> None:
+            events.append("willflame_shutdown")
+
+    class FakeStack:
+        def stop(self, **_kwargs: object) -> None:
+            events.append("stack_stopped")
+
+    monkeypatch.setattr(cli.sys, "stderr", output)
+
+    cli._cleanup_play_session(
+        tunnel=FakeTunnel(),
+        willflame_runtime=FakeWillflameRuntime(),
+        stack=FakeStack(),
+        interrupted=True,
+        owns_stack=True,
+    )
+
+    assert events == [
+        "tunnel_shutdown",
+        "willflame_shutdown",
+        "stack_stopped",
+    ]
+    text = output.getvalue()
+    assert "Shutdown" in text
+    assert "  OK Stop Cloudflare tunnel   stopped" in text
+    assert "  OK Stop Willflame bots      stopped" in text
+    assert "  OK Stop Hanabi.live stack   stopped" in text
 
 
 def test_play_fails_before_remote_human_url_when_tunnel_verification_fails(
@@ -1871,7 +2235,7 @@ players:
         def start(self) -> None:
             lifecycle.append("stack_started")
 
-        def stop(self) -> None:
+        def stop(self, **_kwargs: object) -> None:
             lifecycle.append("stack_stopped")
 
     class FakeClient:
@@ -2040,7 +2404,7 @@ players:
     assert "ngrok" not in output.out.lower()
 
 
-def test_remote_setup_runs_cloudflare_concurrently_and_prints_summary(
+def test_remote_setup_starts_cloudflare_after_stack_start_and_prints_summary(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -2053,7 +2417,7 @@ players:
   - human
   - human: remote
   - random
-""".strip())
+    """.strip())
     events: list[str] = []
     opened_urls: list[str] = []
     tunnel_started = threading.Event()
@@ -2086,8 +2450,8 @@ players:
 
         def start(self) -> None:
             events.append("stack_start_begin")
-            if not tunnel_started.wait(timeout=1):
-                events.append("stack_waited_without_tunnel")
+            if tunnel_started.wait(timeout=0.2):
+                events.append("tunnel_raced_stack_start")
             events.append("stack_start_end")
 
     class FakeClient:
@@ -2149,15 +2513,16 @@ players:
     )
 
     assert exit_code == 0
-    assert "stack_waited_without_tunnel" not in events
-    assert events.index("tunnel_start") < events.index("stack_start_end")
+    assert "tunnel_raced_stack_start" not in events
+    assert events.index("stack_start_end") < events.index("tunnel_start")
+    assert events.index("tunnel_start") < events.index("tunnel_verify")
     assert events.index("tunnel_verify") > events.index("create_game")
     assert events.index("summary_remote_link") > events.index("create_game")
     assert events.index("summary_remote_link") > events.index("tunnel_verify")
     assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
     output = capsys.readouterr().out
     assert "Status: ready" in output
-    assert "Setup complete" not in output
+    assert "Startup complete" not in output
     assert "single_game single_game_304" not in output
     assert "Local human link" in output
     assert "Local human links" not in output
@@ -2301,7 +2666,7 @@ players:
     assert "http://127.0.0.1:8081/join/remote-human" not in output
 
 
-def test_remote_setup_shuts_down_tunnel_that_finishes_after_session_failure(
+def test_remote_setup_does_not_start_tunnel_when_stack_start_fails(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -2313,10 +2678,8 @@ game:
 players:
   - human: remote
   - random
-""".strip())
+    """.strip())
     events: list[str] = []
-    tunnel_started = threading.Event()
-    finish_tunnel_start = threading.Event()
     tunnel_instances: list[object] = []
 
     def fake_layout(seed: int, *, num_players: int):
@@ -2339,7 +2702,6 @@ players:
             return False
 
         def start(self) -> None:
-            assert tunnel_started.wait(timeout=1)
             events.append("stack_failed")
             raise RuntimeError("stack startup failed")
 
@@ -2353,11 +2715,8 @@ players:
             tunnel_instances.append(self)
 
         def start(self) -> None:
-            events.append("tunnel_start_begin")
-            tunnel_started.set()
-            assert finish_tunnel_start.wait(timeout=1)
+            events.append("tunnel_start")
             self.running = True
-            events.append("tunnel_start_end")
 
         def verify(self) -> None:
             events.append("tunnel_verify")
@@ -2365,7 +2724,6 @@ players:
         def shutdown(self) -> None:
             self.shutdown_calls += 1
             events.append("tunnel_shutdown")
-            finish_tunnel_start.set()
             if self.running:
                 self.running = False
 
@@ -2386,16 +2744,10 @@ players:
     )
 
     assert exit_code == 1
-    assert events == [
-        "tunnel_start_begin",
-        "stack_failed",
-        "tunnel_shutdown",
-        "tunnel_start_end",
-        "tunnel_shutdown",
-    ]
+    assert events == ["stack_failed"]
     assert len(tunnel_instances) == 1
     assert not tunnel_instances[0].running
-    assert tunnel_instances[0].shutdown_calls == 2
+    assert tunnel_instances[0].shutdown_calls == 0
     output = capsys.readouterr()
     assert "Remote Human URL:" not in output.out
     assert "stack startup failed" in output.err
@@ -2630,7 +2982,7 @@ players:
 
     assert exit_code == 0
     output = capsys.readouterr().out
-    assert "join Local Human: http://127.0.0.1:8081/join/local-human" in output
+    assert "  join Local Human: http://127.0.0.1:8081/join/local-human" in output
     assert "replay written:" in output
 
     replay_paths = list(replay_dir.glob("*.json"))
@@ -2704,7 +3056,7 @@ players:
         def start(self) -> None:
             self.started = True
 
-        def stop(self) -> None:
+        def stop(self, **_kwargs: object) -> None:
             self.stopped = True
 
     class FakeClient:
@@ -2858,7 +3210,9 @@ players:
     assert "Create pregame table" in output
     assert "pregame_table_800" in output
     assert "current game index: 0" in output
-    assert "join Local Human: http://127.0.0.1:8081/join/local-human" in output
+    assert "  join Local Human: http://127.0.0.1:8081/join/local-human" in output
+    assert "Keep this terminal open while the session is active." in output
+    assert "Press Ctrl-C when finished to shut down the game." in output
     assert f"manifest written: {tmp_path / 'pregame_table_800_manifest.json'}" in output
 
 

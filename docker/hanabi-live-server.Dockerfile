@@ -7,7 +7,7 @@ ARG HANABI_LIVE_COMMIT
 RUN mkdir -p /root/hanabi-live
 WORKDIR /root/hanabi-live
 
-COPY . .
+COPY third_party/hanabi-live/ .
 RUN rm -f .git \
     && git init \
     && git config user.email "hanabi-live-local@example.invalid" \
@@ -28,7 +28,7 @@ ARG HANABI_LIVE_COMMIT
 RUN mkdir -p /root/hanabi-live
 WORKDIR /root/hanabi-live
 
-COPY . .
+COPY third_party/hanabi-live/ .
 RUN rm -f .git \
     && git init \
     && git config user.email "hanabi-live-local@example.invalid" \
@@ -53,15 +53,15 @@ RUN mkdir -p /root/hanabi-live
 WORKDIR /root/hanabi-live
 
 RUN touch .env
-COPY packages/data packages/data
-COPY packages/game packages/game
-COPY misc misc
+COPY third_party/hanabi-live/packages/data packages/data
+COPY third_party/hanabi-live/packages/game packages/game
+COPY third_party/hanabi-live/misc misc
 RUN mkdir -p logs ongoing_tables
 COPY --from=client /root/hanabi-live/public public
 COPY --from=server /root/hanabi-live/hanabi-live hanabi-live
 RUN chmod +x hanabi-live
 RUN mkdir -p server/src
-COPY server/src/views/ server/src/views/
+COPY third_party/hanabi-live/server/src/views/ server/src/views/
 
 RUN git init \
     && git config user.email "hanabi-live-local@example.invalid" \
