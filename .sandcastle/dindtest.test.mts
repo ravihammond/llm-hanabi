@@ -5,7 +5,6 @@ import {test} from 'node:test';
 import {PassThrough} from 'node:stream';
 
 import {
-  DOCKER_CAPABLE_DOCKER_HOST,
   DOCKER_CAPABLE_IMAGE_NAME,
   DOCKER_CAPABLE_WORKTREE_PATH,
   DOCKER_COMPOSE_CONTAINER_WORKTREE_ENV,
@@ -80,7 +79,17 @@ function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
-test('dindtest --docker selects the Compose provider with common Docker-capable env and mounts', async () => {
+test('dindtest --docker selects the Compose provider without leaking nested Docker host to host Docker commands', async (t) => {
+  const originalDockerHost = process.env.DOCKER_HOST;
+  delete process.env.DOCKER_HOST;
+  t.after(() => {
+    if (originalDockerHost === undefined) {
+      delete process.env.DOCKER_HOST;
+      return;
+    }
+    process.env.DOCKER_HOST = originalDockerHost;
+  });
+
   const {driver, execCalls} = createDriver([
     DINDTEST_AGENT_CONTAINER_NAME,
     DIND_SIDECAR_CONTAINER_NAME,
@@ -94,7 +103,7 @@ test('dindtest --docker selects the Compose provider with common Docker-capable 
   assert.equal(provider.name, 'docker-compose');
   assert.equal(provider.imageName, DOCKER_CAPABLE_IMAGE_NAME);
   assert.equal(provider.env.GH_TOKEN, 'gh-token');
-  assert.equal(provider.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
+  assert.equal(provider.env.DOCKER_HOST, undefined);
   assert.equal(
     provider.env.UV_PROJECT_ENVIRONMENT,
     SANDCASTLE_UV_PROJECT_ENVIRONMENT,
@@ -154,6 +163,7 @@ test('dindtest --docker selects the Compose provider with common Docker-capable 
   const composeEnv = execCalls.find((call) =>
     call.args.includes('up'),
   )?.env;
+  assert.equal(composeEnv?.DOCKER_HOST, undefined);
   assert.equal(
     composeEnv?.[DOCKER_COMPOSE_HOST_WORKTREE_ENV],
     '/tmp/sandcastle-worktree',

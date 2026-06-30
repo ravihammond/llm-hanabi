@@ -14,7 +14,6 @@ import {
   buildProvider,
   COMMON_SANDBOX_MOUNTS,
   dockerCompose,
-  DOCKER_CAPABLE_DOCKER_HOST,
   DOCKER_CAPABLE_IMAGE_NAME,
   DOCKER_CAPABLE_WORKTREE_PATH,
   DIND_SIDECAR_CONTAINER_NAME,
@@ -57,7 +56,6 @@ export function buildDindtestProvider(
     serviceName: DINDTEST_AGENT_SERVICE_NAME,
     env: {
       ...sandboxEnv(options.githubToken),
-      DOCKER_HOST: DOCKER_CAPABLE_DOCKER_HOST,
       [DINDTEST_CODEX_SHARED_HOST_PATH_ENV]: path.join(
         homedir(),
         '.codex-shared',
