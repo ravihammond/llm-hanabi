@@ -54,12 +54,6 @@ interface BuildDindtestProviderOptions {
   readonly dockerComposeDriver?: DockerComposeDriver;
 }
 
-interface DindtestOptions {
-  readonly config: string;
-  readonly docker: boolean;
-  readonly exec: boolean;
-}
-
 export function resolveConfigPath(configPath: string, cwd: string): string {
   const sourcePath = path.resolve(cwd, configPath);
   const worktreeRelativePath = path.relative(cwd, sourcePath);
@@ -201,7 +195,7 @@ async function runViaAgentPrompt(
   });
 }
 
-function parseOptions(args = process.argv.slice(2)): DindtestOptions {
+function parseOptions() {
   const command = new Command()
     .name('dindtest')
     .requiredOption(
@@ -216,14 +210,8 @@ function parseOptions(args = process.argv.slice(2)): DindtestOptions {
     )
     .allowExcessArguments(false)
     .exitOverride()
-    .parse([...args], { from: 'user' });
-  const options = command.opts();
-
-  return {
-    config: options.config,
-    docker: options.docker,
-    exec: options.exec,
-  };
+    .parse(process.argv.slice(2), { from: 'user' });
+  return command.opts();
 }
 
 async function main(): Promise<void> {
