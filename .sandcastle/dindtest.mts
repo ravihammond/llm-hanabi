@@ -6,7 +6,7 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import {
@@ -14,6 +14,7 @@ import {
   createSandbox as sandcastleCreateSandbox,
   run as sandcastleRun,
   type CloseResult,
+  type RunOptions,
 } from '@ai-hero/sandcastle';
 import { Command, CommanderError } from '@commander-js/extra-typings';
 
@@ -28,7 +29,7 @@ import {
   type DockerComposeDriver,
   type NamedSandboxProvider,
 } from './provider.mts';
-import {PREPARE_CODEX_HOME_COMMAND} from './codex-home.mts';
+import { PREPARE_CODEX_HOME_COMMAND } from './codex-home.mts';
 
 export const DINDTEST_COMPOSE_PROJECT_NAME = 'sandcastle-llm-hanabi-dindtest';
 export const DINDTEST_AGENT_SERVICE_NAME = 'agent';
@@ -63,39 +64,24 @@ interface BuildDindtestProviderOptions {
   readonly dockerComposeDriver?: DockerComposeDriver;
 }
 
-interface MainDeps {
-  readonly buildProvider?: (
-    options: BuildDindtestProviderOptions,
-  ) => NamedSandboxProvider;
-  readonly createSandbox?: typeof sandcastleCreateSandbox;
-  readonly registerWorktreeExitCleanup?: (
-    worktreePath: string,
-    branch: string,
-  ) => () => void;
-  readonly removeWorktree?: (
-    worktreePath: string,
-    branch: string,
-  ) => Promise<void>;
-  readonly stageConfigFile?: (
-    configFile: ResolvedConfigFile,
-    worktreePath: string,
-  ) => Promise<void>;
-  readonly run?: typeof sandcastleRun;
-  readonly cwd?: string;
-  readonly env?: NodeJS.ProcessEnv;
-  readonly stdout?: Pick<NodeJS.WriteStream, 'write'>;
-  readonly stderr?: Pick<NodeJS.WriteStream, 'write'>;
-}
-
 const execFile = promisify(nodeExecFile);
 
-interface ResolvedConfigFile {
+export interface ResolvedConfigFile {
   readonly sourcePath: string;
   readonly worktreeRelativePath: string;
   readonly sandboxPath: string;
 }
 
-function resolveConfigFile(configPath: string, cwd: string): ResolvedConfigFile {
+export interface DindtestOptions {
+  readonly config: string;
+  readonly docker: boolean;
+  readonly exec: boolean;
+}
+
+export function resolveConfigFile(
+  configPath: string,
+  cwd: string,
+): ResolvedConfigFile {
   const sourcePath = path.resolve(cwd, configPath);
   const worktreeRelativePath = path.relative(cwd, sourcePath);
   if (
@@ -114,7 +100,7 @@ function resolveConfigFile(configPath: string, cwd: string): ResolvedConfigFile 
   };
 }
 
-async function stageConfigFile(
+export async function stageConfigFile(
   configFile: ResolvedConfigFile,
   worktreePath: string,
 ): Promise<void> {
@@ -128,6 +114,10 @@ function shellQuote(value: string): string {
     return value;
   }
   return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+export function buildHanabiLiveCommand(configFile: ResolvedConfigFile): string {
+  return `uv run --no-cache hanabi-live --config ${shellQuote(configFile.sandboxPath)} --no-browser`;
 }
 
 function isDindtestExecBranch(branch: string): boolean {
@@ -187,12 +177,11 @@ function registerWorktreeExitCleanup(
 async function removePreservedWorktree(
   closeResult: CloseResult | undefined,
   branch: string,
-  removeWorktree: (worktreePath: string, branch: string) => Promise<void>,
 ): Promise<void> {
   if (closeResult?.preservedWorktreePath === undefined) {
     return;
   }
-  await removeWorktree(closeResult.preservedWorktreePath, branch);
+  await forceRemoveWorktree(closeResult.preservedWorktreePath, branch);
 }
 
 export function buildSubmoduleWorktreeHooks() {
@@ -254,8 +243,8 @@ export function buildDindtestProvider(
   return Object.assign(provider, { imageName: DOCKER_CAPABLE_IMAGE_NAME });
 }
 
-export function parseOptions(argv: readonly string[] = process.argv) {
-  const command = new Command()
+function createDindtestCommand() {
+  return new Command()
     .name('dindtest')
     .requiredOption(
       '--config <path-to-yaml>',
@@ -268,81 +257,84 @@ export function parseOptions(argv: readonly string[] = process.argv) {
       false,
     )
     .allowExcessArguments(false)
-    .exitOverride()
-    .parse([...argv]);
+    .exitOverride();
+}
 
-  return command.opts();
+export function parseDindtestArgs(args: readonly string[]): DindtestOptions {
+  const command = createDindtestCommand().parse([...args], { from: 'user' });
+  const options = command.opts();
+  return {
+    config: options.config,
+    docker: options.docker,
+    exec: options.exec,
+  };
+}
+
+function parseOptions(): DindtestOptions {
+  const command = createDindtestCommand().parse();
+  const options = command.opts();
+
+  return {
+    config: options.config,
+    docker: options.docker,
+    exec: options.exec,
+  };
 }
 
 async function runDirectExec(
   sandboxProvider: NamedSandboxProvider,
   command: string,
   configFile: ResolvedConfigFile,
-  deps: Required<
-    Pick<
-      MainDeps,
-      | 'createSandbox'
-      | 'registerWorktreeExitCleanup'
-      | 'removeWorktree'
-      | 'stageConfigFile'
-      | 'stdout'
-      | 'stderr'
-    >
-  >,
-) {
+): Promise<void> {
   const branch = `sandcastle/dindtest-exec-${Date.now()}`;
-  const sandbox = await deps.createSandbox({
+  const sandbox = await sandcastleCreateSandbox({
     branch,
     sandbox: sandboxProvider,
     copyToWorktree: [...DINDTEST_COPY_TO_WORKTREE_PATHS],
     hooks: buildSubmoduleWorktreeHooks(),
   });
-  const unregisterWorktreeExitCleanup = deps.registerWorktreeExitCleanup(
+  const unregisterWorktreeExitCleanup = registerWorktreeExitCleanup(
     sandbox.worktreePath,
     branch,
   );
 
   try {
-    await deps.stageConfigFile(configFile, sandbox.worktreePath);
+    await stageConfigFile(configFile, sandbox.worktreePath);
     let streamedStdout = false;
     const result = await sandbox.exec(command, {
       onLine: (line) => {
         streamedStdout = true;
-        deps.stdout.write(`${line}\n`);
+        process.stdout.write(`${line}\n`);
       },
     });
     if (!streamedStdout) {
-      deps.stdout.write(result.stdout);
+      process.stdout.write(result.stdout);
     }
-    deps.stderr.write(result.stderr);
+    process.stderr.write(result.stderr);
     if (result.exitCode !== 0) {
       throw new Error(`sandbox.exec failed with exit code ${result.exitCode}`);
     }
   } finally {
     try {
-      await removePreservedWorktree(
-        await sandbox.close(),
-        branch,
-        deps.removeWorktree,
-      );
+      await removePreservedWorktree(await sandbox.close(), branch);
     } finally {
       unregisterWorktreeExitCleanup();
     }
   }
 }
 
-async function runViaAgentPrompt(
+export function buildAgentPromptRunOptions(
   sandboxProvider: NamedSandboxProvider,
   command: string,
-  run: typeof sandcastleRun,
-) {
+): RunOptions {
   const completionSignal = 'DINDTEST_COMPLETE';
   const prompt = `
   Run this command: \`${command}\`.
-  When finished, print exactly: ${completionSignal}
+  When the game is ready, print the join link, and I'll play
+  When finished, print exactly: ${completionSignal}.
   `;
 
-  await run({
+  return {
     name: 'hanabi-live',
     sandbox: sandboxProvider,
     agent: codex('gpt-5.5', {
@@ -354,53 +346,29 @@ async function runViaAgentPrompt(
     branchStrategy: { type: 'head' },
     logging: { type: 'stdout', verbose: true },
     hooks: buildAgentPromptHooks(),
-  });
+  };
 }
 
-export async function main(
-  argv: readonly string[] = process.argv,
-  deps: MainDeps = {},
-): Promise<void> {
-  const options = parseOptions(argv);
-  const cwd = deps.cwd ?? process.cwd();
-  const env = deps.env ?? process.env;
+async function main(): Promise<void> {
+  const options = parseOptions();
+  const cwd = process.cwd();
   const configFile = resolveConfigFile(options.config, cwd);
-  const command = `uv run --no-cache hanabi-live --config ${shellQuote(configFile.sandboxPath)} --no-browser`;
+  const command = buildHanabiLiveCommand(configFile);
 
-  const provider = (deps.buildProvider ?? buildDindtestProvider)({
+  const provider = buildDindtestProvider({
     withDocker: options.docker,
-    githubToken: env.GH_TOKEN,
+    githubToken: process.env.GH_TOKEN,
   });
 
   if (options.exec) {
-    await runDirectExec(
-      provider,
-      command,
-      configFile,
-      {
-        createSandbox: deps.createSandbox ?? sandcastleCreateSandbox,
-        registerWorktreeExitCleanup:
-          deps.registerWorktreeExitCleanup ?? registerWorktreeExitCleanup,
-        removeWorktree: deps.removeWorktree ?? forceRemoveWorktree,
-        stageConfigFile: deps.stageConfigFile ?? stageConfigFile,
-        stdout: deps.stdout ?? process.stdout,
-        stderr: deps.stderr ?? process.stderr,
-      },
-    );
+    await runDirectExec(provider, command, configFile);
     return;
   }
 
-  await runViaAgentPrompt(
-    provider,
-    command,
-    deps.run ?? sandcastleRun,
-  );
+  await sandcastleRun(buildAgentPromptRunOptions(provider, command));
 }
 
-if (
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (import.meta.main) {
   try {
     await main();
   } catch (error) {

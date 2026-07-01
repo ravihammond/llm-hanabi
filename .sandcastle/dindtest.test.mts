@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {
-  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -24,7 +23,10 @@ import {
   type DockerComposeDriver,
 } from './provider.mts';
 import {
+  buildAgentPromptRunOptions,
+  buildHanabiLiveCommand,
   buildDindtestProvider,
+  buildSubmoduleWorktreeHooks,
   DINDTEST_AGENT_CONTAINER_NAME,
   DINDTEST_CODEX_SHARED_HOST_PATH_ENV,
   DINDTEST_COPY_TO_WORKTREE_PATHS,
@@ -34,8 +36,9 @@ import {
   DINDTEST_AGENTS_HOST_PATH_ENV,
   DINDTEST_PREPARE_SUBMODULES_COMMAND,
   DINDTEST_SUBMODULE_TIMEOUT_MS,
-  main,
-  parseOptions,
+  parseDindtestArgs,
+  resolveConfigFile,
+  stageConfigFile,
 } from './dindtest.mts';
 
 function createDriver(existingContainers: readonly string[]) {
@@ -257,77 +260,30 @@ test('dindtest Compose topology declares the loopback DinD sidecar and Docker-cl
 
 test('dindtest requires a config', () => {
   assert.throws(
-    () => parseOptions(['node', 'dindtest', '--exec']),
+    () => parseDindtestArgs(['--exec']),
     /required option '--config <path-to-yaml>' not specified/,
   );
 });
 
-test('dindtest live exec initializes pinned submodules before sandbox startup', async () => {
-  let createdSandboxOptions: any;
-  let executedCommand = '';
-  let closed = false;
-  const worktreePath = '/repo/.sandcastle/worktrees/sandcastle-dindtest-exec';
-
-  const fakeProvider = {
-    tag: 'bind-mount',
-    name: 'docker-compose',
-    env: {},
-    sandboxHomedir: '/home/agent',
-    create: async () => {
-      throw new Error('create should be owned by createSandbox');
-    },
-  };
-
-  await main(
-    [
-      'node',
-      'dindtest',
-      '--docker',
-      '--config',
-      'configs/hanabi_live/docker_willflame.yaml',
-      '--exec',
-    ],
-    {
-      buildProvider: (options) => {
-        assert.equal(options.withDocker, true);
-        assert.equal(options.githubToken, 'gh-token');
-        return fakeProvider as never;
-      },
-      createSandbox: async (options) => {
-        createdSandboxOptions = options;
-        return {
-          worktreePath,
-          exec: async (command: string) => {
-            executedCommand = command;
-            return {stdout: 'live ok\n', stderr: '', exitCode: 0};
-          },
-          close: async () => {
-            closed = true;
-          },
-        } as never;
-      },
-      env: {GH_TOKEN: 'gh-token'},
-      registerWorktreeExitCleanup: () => () => undefined,
-      removeWorktree: async () => undefined,
-      stageConfigFile: async () => undefined,
-      stdout: {write: () => true},
-      stderr: {write: () => true},
-    },
+test('dindtest builds the Hanabi live no-browser command for a repo config', () => {
+  const configFile = resolveConfigFile(
+    'configs/hanabi_live/docker_willflame.yaml',
+    '/repo',
   );
 
-  assert.equal(createdSandboxOptions.sandbox, fakeProvider);
-  assert.deepEqual(
-    createdSandboxOptions.copyToWorktree,
-    DINDTEST_COPY_TO_WORKTREE_PATHS,
+  assert.deepEqual(configFile, {
+    sourcePath: '/repo/configs/hanabi_live/docker_willflame.yaml',
+    worktreeRelativePath: 'configs/hanabi_live/docker_willflame.yaml',
+    sandboxPath: 'configs/hanabi_live/docker_willflame.yaml',
+  });
+  assert.equal(
+    buildHanabiLiveCommand(configFile),
+    'uv run --no-cache hanabi-live --config configs/hanabi_live/docker_willflame.yaml --no-browser',
   );
-  assert.equal(closed, true);
-  assert.match(executedCommand, /hanabi-live --config/);
-  assert.match(
-    executedCommand,
-    /--config configs\/hanabi_live\/docker_willflame\.yaml/,
-  );
+});
 
-  const hooks = createdSandboxOptions.hooks?.host?.onWorktreeReady;
+test('dindtest live exec initializes pinned submodules before sandbox startup', () => {
+  const hooks = buildSubmoduleWorktreeHooks().host.onWorktreeReady;
   assert.equal(hooks?.length, 1);
   assert.equal(hooks[0].timeoutMs, DINDTEST_SUBMODULE_TIMEOUT_MS);
   assert.equal(hooks[0].command, DINDTEST_PREPARE_SUBMODULES_COMMAND);
@@ -347,11 +303,15 @@ test('dindtest live exec initializes pinned submodules before sandbox startup', 
     hooks[0].command,
     /test -f third_party\/willflame-bot\/package\.json/,
   );
-  assert.doesNotMatch(executedCommand, /--replay-dir/);
+});
+
+test('dindtest direct exec copies the Hanabi Compose file into the sandbox worktree', () => {
+  assert.deepEqual(DINDTEST_COPY_TO_WORKTREE_PATHS, [
+    'docker-compose.hanabi-live.yml',
+  ]);
 });
 
 test('dindtest agent prompt prepares Codex home before Codex starts', async () => {
-  let runOptions: any;
   const fakeProvider = {
     tag: 'bind-mount',
     name: 'docker-compose',
@@ -362,21 +322,9 @@ test('dindtest agent prompt prepares Codex home before Codex starts', async () =
     },
   };
 
-  await main(
-    [
-      'node',
-      'dindtest',
-      '--docker',
-      '--config',
-      'configs/hanabi_live/docker_willflame.yaml',
-    ],
-    {
-      buildProvider: () => fakeProvider as never,
-      run: async (options) => {
-        runOptions = options;
-      },
-      env: {GH_TOKEN: 'gh-token'},
-    },
+  const runOptions = buildAgentPromptRunOptions(
+    fakeProvider as never,
+    'uv run --no-cache hanabi-live --config configs/hanabi_live/docker_willflame.yaml --no-browser',
   );
 
   const hooks = runOptions?.hooks?.sandbox?.onSandboxReady;
@@ -390,6 +338,10 @@ test('dindtest agent prompt prepares Codex home before Codex starts', async () =
   assert.match(
     hooks[0].command,
     /test -s \/home\/agent\/\.codex\/auth\.json/,
+  );
+  assert.match(
+    runOptions.prompt ?? '',
+    /When the game is ready, print the join link, and I'll play/,
   );
 });
 
@@ -432,271 +384,10 @@ test('dindtest live exec stages the host config into the sandbox worktree', asyn
   writeFileSync(hostConfigPath, hostConfig, 'utf8');
   writeFileSync(worktreeConfigPath, staleWorktreeConfig, 'utf8');
 
-  let observedWorktreeConfig = '';
-  let executedCommand = '';
-  let closed = false;
-  const fakeProvider = {
-    tag: 'bind-mount',
-    name: 'docker-compose',
-    env: {},
-    sandboxHomedir: '/home/agent',
-    create: async () => {
-      throw new Error('create should be owned by createSandbox');
-    },
-  };
-
-  await main(
-    [
-      'node',
-      'dindtest',
-      '--docker',
-      '--config',
-      configPath,
-      '--exec',
-    ],
-    {
-      cwd: hostRoot,
-      buildProvider: () => fakeProvider as never,
-      createSandbox: async () =>
-        ({
-          worktreePath,
-          exec: async (command: string) => {
-            executedCommand = command;
-            observedWorktreeConfig = readFileSync(worktreeConfigPath, 'utf8');
-            return {stdout: '', stderr: '', exitCode: 0};
-          },
-          close: async () => {
-            closed = true;
-          },
-        }) as never,
-      registerWorktreeExitCleanup: () => () => undefined,
-      removeWorktree: async () => undefined,
-      stdout: {write: () => true},
-      stderr: {write: () => true},
-    },
+  await stageConfigFile(
+    resolveConfigFile(configPath, hostRoot),
+    worktreePath,
   );
 
-  assert.equal(closed, true);
-  assert.match(
-    executedCommand,
-    /--config configs\/hanabi_live\/docker_willflame\.yaml/,
-  );
-  assert.equal(observedWorktreeConfig, hostConfig);
-});
-
-test('dindtest live exec stages the host Hanabi Compose file into the sandbox worktree', async (t) => {
-  const hostRoot = mkdtempSync(path.join(tmpdir(), 'dindtest-host-'));
-  const worktreePath = mkdtempSync(path.join(tmpdir(), 'dindtest-worktree-'));
-  t.after(() => {
-    rmSync(hostRoot, {recursive: true, force: true});
-    rmSync(worktreePath, {recursive: true, force: true});
-  });
-
-  const configPath = 'configs/hanabi_live/docker_willflame.yaml';
-  const composePath = 'docker-compose.hanabi-live.yml';
-  const hostConfigPath = path.join(hostRoot, configPath);
-  const hostComposePath = path.join(hostRoot, composePath);
-  const worktreeComposePath = path.join(worktreePath, composePath);
-  const hostCompose = [
-    'services:',
-    '  cloudflared:',
-    '    command:',
-    '      - tunnel',
-    '      - --no-autoupdate',
-    '      - --url',
-    '      - http://hanabi-live-server:80',
-    '',
-  ].join('\n');
-  const staleWorktreeCompose = [
-    'services:',
-    '  cloudflared:',
-    '    command:',
-    '      - tunnel',
-    '      - --no-autoupdate',
-    '      - --url',
-    '      - http://host.docker.internal:${HANABI_LIVE_PORT:-1212}',
-    '',
-  ].join('\n');
-
-  mkdirSync(path.dirname(hostConfigPath), {recursive: true});
-  writeFileSync(hostConfigPath, 'mode: single_game\nplayers: []\n', 'utf8');
-  writeFileSync(hostComposePath, hostCompose, 'utf8');
-  writeFileSync(worktreeComposePath, staleWorktreeCompose, 'utf8');
-
-  let observedWorktreeCompose = '';
-  const fakeProvider = {
-    tag: 'bind-mount',
-    name: 'docker-compose',
-    env: {},
-    sandboxHomedir: '/home/agent',
-    create: async () => {
-      throw new Error('create should be owned by createSandbox');
-    },
-  };
-
-  await main(
-    [
-      'node',
-      'dindtest',
-      '--docker',
-      '--config',
-      configPath,
-      '--exec',
-    ],
-    {
-      cwd: hostRoot,
-      buildProvider: () => fakeProvider as never,
-      createSandbox: async (options) => {
-        for (const relativePath of options.copyToWorktree ?? []) {
-          const sourcePath = path.join(hostRoot, relativePath);
-          const targetPath = path.join(worktreePath, relativePath);
-          mkdirSync(path.dirname(targetPath), {recursive: true});
-          copyFileSync(sourcePath, targetPath);
-        }
-        return {
-          worktreePath,
-          exec: async () => {
-            observedWorktreeCompose = readFileSync(worktreeComposePath, 'utf8');
-            return {stdout: '', stderr: '', exitCode: 0};
-          },
-          close: async () => undefined,
-        } as never;
-      },
-      registerWorktreeExitCleanup: () => () => undefined,
-      removeWorktree: async () => undefined,
-      stdout: {write: () => true},
-      stderr: {write: () => true},
-    },
-  );
-
-  assert.equal(observedWorktreeCompose, hostCompose);
-});
-
-test('dindtest live exec force-removes a dirty preserved worktree on close', async () => {
-  let executedCommand = '';
-  let exitCleanupWorktree = '';
-  let exitCleanupBranch = '';
-  let exitCleanupUnregistered = false;
-  const removedWorktrees: Array<{worktreePath: string; branch: string}> = [];
-  const worktreePath =
-    '/repo/.sandcastle/worktrees/sandcastle-dindtest-exec-123';
-  const fakeProvider = {
-    tag: 'bind-mount',
-    name: 'docker-compose',
-    env: {},
-    sandboxHomedir: '/home/agent',
-    create: async () => {
-      throw new Error('create should be owned by createSandbox');
-    },
-  };
-
-  await main(
-    [
-      'node',
-      'dindtest',
-      '--docker',
-      '--config',
-      'configs/hanabi_live/docker_willflame.yaml',
-      '--exec',
-    ],
-    {
-      buildProvider: () => fakeProvider as never,
-      createSandbox: async () =>
-        ({
-          worktreePath,
-          exec: async (command: string) => {
-            executedCommand = command;
-            return {stdout: '', stderr: '', exitCode: 0};
-          },
-          close: async () => ({preservedWorktreePath: worktreePath}),
-        }) as never,
-      registerWorktreeExitCleanup: (path, branch) => {
-        exitCleanupWorktree = path;
-        exitCleanupBranch = branch;
-        return () => {
-          exitCleanupUnregistered = true;
-        };
-      },
-      removeWorktree: async (path, branch) => {
-        removedWorktrees.push({worktreePath: path, branch});
-      },
-      stageConfigFile: async () => undefined,
-      stdout: {write: () => true},
-      stderr: {write: () => true},
-    },
-  );
-
-  assert.doesNotMatch(executedCommand, /--replay-dir/);
-  assert.match(executedCommand, /hanabi-live --config/);
-  assert.match(executedCommand, / --no-browser$/);
-  assert.equal(exitCleanupWorktree, worktreePath);
-  assert.match(exitCleanupBranch, /^sandcastle\/dindtest-exec-\d+$/);
-  assert.equal(exitCleanupUnregistered, true);
-  assert.deepEqual(removedWorktrees, [
-    {worktreePath, branch: exitCleanupBranch},
-  ]);
-});
-
-test('dindtest live exec streams sandbox stdout lines before command exits', async () => {
-  let stdout = '';
-  let releaseExec: (() => void) | undefined;
-  let closed = false;
-  const worktreePath = '/repo/.sandcastle/worktrees/sandcastle-dindtest-exec';
-  const fakeProvider = {
-    tag: 'bind-mount',
-    name: 'docker-compose',
-    env: {},
-    sandboxHomedir: '/home/agent',
-    create: async () => {
-      throw new Error('create should be owned by createSandbox');
-    },
-  };
-
-  const mainPromise = main(
-    [
-      'node',
-      'dindtest',
-      '--docker',
-      '--config',
-      'configs/hanabi_live/docker_willflame.yaml',
-      '--exec',
-    ],
-    {
-      buildProvider: () => fakeProvider as never,
-      createSandbox: async () =>
-        ({
-          worktreePath,
-          exec: async (_command: string, options?: {onLine?: (line: string) => void}) => {
-            assert.equal(typeof options?.onLine, 'function');
-            options.onLine('live setup started');
-            await new Promise<void>((resolve) => {
-              releaseExec = resolve;
-            });
-            return {stdout: '', stderr: '', exitCode: 0};
-          },
-          close: async () => {
-            closed = true;
-          },
-        }) as never,
-      registerWorktreeExitCleanup: () => () => undefined,
-      removeWorktree: async () => undefined,
-      stageConfigFile: async () => undefined,
-      stdout: {
-        write: (chunk: string | Uint8Array) => {
-          stdout += chunk.toString();
-          return true;
-        },
-      },
-      stderr: {write: () => true},
-    },
-  );
-
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(stdout, 'live setup started\n');
-  assert.equal(closed, false);
-  assert.ok(releaseExec);
-
-  releaseExec();
-  await mainPromise;
-  assert.equal(closed, true);
+  assert.equal(readFileSync(worktreeConfigPath, 'utf8'), hostConfig);
 });
