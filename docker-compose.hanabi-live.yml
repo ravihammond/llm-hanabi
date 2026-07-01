@@ -66,9 +66,7 @@ services:
       - tunnel
       - --no-autoupdate
       - --url
-      - http://host.docker.internal:${HANABI_LIVE_PORT:-1212}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - http://hanabi-live-server:80
 
 volumes:
   hanabi_live_pgdata:

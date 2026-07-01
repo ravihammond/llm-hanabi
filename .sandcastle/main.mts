@@ -65,6 +65,7 @@ import {
   type NamedSandboxProvider,
   type SandboxMode,
 } from './provider.mts';
+import {PREPARE_CODEX_HOME_COMMAND} from './codex-home.mts';
 
 export {
   buildDockerCapableSandbox,
@@ -78,18 +79,6 @@ export {
   startDindSidecar,
   stopDindSidecar,
 } from './provider.mts';
-
-/**
- * Shell command run inside the sandbox once it becomes ready.
- *
- * It populates the agent's Codex home (`/home/agent/.codex`) from the read-only
- * host mount (`/home/agent/.codex-host`): it copies the auth/config files (when
- * present), fixes ownership and permissions for the `agent` user, and finally
- * asserts that the required `auth.json` and `config.toml` exist and are
- * non-empty so the run fails fast on a broken credential mount.
- */
-const PREPARE_CODEX_HOME_COMMAND =
-  'set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e "/home/agent/.codex-host/$item" ]; then cp -R "/home/agent/.codex-host/$item" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml';
 
 /** Installs Node dependencies inside the sandbox (skipped in smoke mode). */
 const INSTALL_NODE_DEPENDENCIES_COMMAND = 'npm ci';

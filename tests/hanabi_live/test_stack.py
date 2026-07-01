@@ -325,11 +325,11 @@ def test_repo_compose_file_defines_cloudflare_remote_sidecar() -> None:
         "tunnel",
         "--no-autoupdate",
         "--url",
-        "http://host.docker.internal:${HANABI_LIVE_PORT:-1212}",
+        "http://hanabi-live-server:80",
     ]
     assert "ports" not in service
     assert "8081" not in yaml.safe_dump(service)
-    assert "host.docker.internal:host-gateway" in service["extra_hosts"]
+    assert "host.docker.internal" not in yaml.safe_dump(service)
 
 
 def test_stack_reports_health_check_failures(tmp_path: Path) -> None:

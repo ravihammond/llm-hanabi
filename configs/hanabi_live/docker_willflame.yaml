@@ -4,6 +4,11 @@ players:
       location: remote
       name: Ravi
   - willflame:
-      name: Willflame1
+      name: "Willflame 1"
+      level: 5
   - willflame:
-      name: Willflame2
+      name: "Willflame 2"
+      level: 5
+  - willflame:
+      name: "Willflame 3"
+      level: 5

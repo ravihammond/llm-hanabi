@@ -28,6 +28,7 @@ import {
   type DockerComposeDriver,
   type NamedSandboxProvider,
 } from './provider.mts';
+import {PREPARE_CODEX_HOME_COMMAND} from './codex-home.mts';
 
 export const DINDTEST_COMPOSE_PROJECT_NAME = 'sandcastle-llm-hanabi-dindtest';
 export const DINDTEST_AGENT_SERVICE_NAME = 'agent';
@@ -45,6 +46,9 @@ export const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
 export const DINDTEST_SUBMODULE_PATHS = [
   'third_party/hanabi-live',
   'third_party/willflame-bot',
+] as const;
+export const DINDTEST_COPY_TO_WORKTREE_PATHS = [
+  'docker-compose.hanabi-live.yml',
 ] as const;
 export const DINDTEST_PREPARE_SUBMODULES_COMMAND = [
   `GIT_TERMINAL_PROMPT=0 git submodule sync --recursive -- ${DINDTEST_SUBMODULE_PATHS.join(' ')}`,
@@ -204,6 +208,15 @@ export function buildSubmoduleWorktreeHooks() {
   };
 }
 
+function buildAgentPromptHooks() {
+  return {
+    ...buildSubmoduleWorktreeHooks(),
+    sandbox: {
+      onSandboxReady: [{ command: PREPARE_CODEX_HOME_COMMAND }],
+    },
+  };
+}
+
 export function buildDindtestProvider(
   options: BuildDindtestProviderOptions,
 ): NamedSandboxProvider {
@@ -281,6 +294,7 @@ async function runDirectExec(
   const sandbox = await deps.createSandbox({
     branch,
     sandbox: sandboxProvider,
+    copyToWorktree: [...DINDTEST_COPY_TO_WORKTREE_PATHS],
     hooks: buildSubmoduleWorktreeHooks(),
   });
   const unregisterWorktreeExitCleanup = deps.registerWorktreeExitCleanup(
@@ -339,7 +353,7 @@ async function runViaAgentPrompt(
     maxIterations: 1,
     branchStrategy: { type: 'head' },
     logging: { type: 'stdout', verbose: true },
-    hooks: buildSubmoduleWorktreeHooks(),
+    hooks: buildAgentPromptHooks(),
   });
 }
 
@@ -351,7 +365,7 @@ export async function main(
   const cwd = deps.cwd ?? process.cwd();
   const env = deps.env ?? process.env;
   const configFile = resolveConfigFile(options.config, cwd);
-  const command = `uv run --no-cache hanabi-live play --config ${shellQuote(configFile.sandboxPath)} --no-browser`;
+  const command = `uv run --no-cache hanabi-live --config ${shellQuote(configFile.sandboxPath)} --no-browser`;
 
   const provider = (deps.buildProvider ?? buildDindtestProvider)({
     withDocker: options.docker,
