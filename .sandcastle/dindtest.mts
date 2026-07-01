@@ -1,5 +1,4 @@
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
 import {
   codex,
@@ -13,13 +12,9 @@ import { Command, CommanderError } from '@commander-js/extra-typings';
 import {
   COMMON_SANDBOX_MOUNTS,
   dockerCompose,
-  sandboxEnv,
 } from './provider.mts';
 import { PREPARE_CODEX_HOME_COMMAND } from './codex-home.mts';
 
-const DINDTEST_COMPOSE_FILE = fileURLToPath(
-  new URL('./docker-compose.dindtest.yml', import.meta.url),
-);
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
 const DINDTEST_SUBMODULE_PATHS = [
   'third_party/hanabi-live',
@@ -35,15 +30,11 @@ const DINDTEST_PREPARE_SUBMODULES_COMMAND = [
 function buildProvider(withDocker: boolean): SandboxProvider {
   if (!withDocker) {
     return docker({
-      env: sandboxEnv(process.env.GH_TOKEN),
       mounts: COMMON_SANDBOX_MOUNTS,
     });
   }
 
-  return dockerCompose({
-    composeFile: DINDTEST_COMPOSE_FILE,
-    env: sandboxEnv(process.env.GH_TOKEN),
-  });
+  return dockerCompose();
 }
 
 async function runDirectExec(

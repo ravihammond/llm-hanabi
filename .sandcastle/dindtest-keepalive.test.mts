@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 
 const DOCKERFILE = '.sandcastle/Dockerfile';
-const DINDTEST_COMPOSE_FILE = '.sandcastle/docker-compose.dindtest.yml';
+const DINDTEST_COMPOSE_FILE = '.sandcastle/compose.yaml';
 
 function readText(path: string): string {
   return readFileSync(path, 'utf8');

@@ -22,6 +22,7 @@ import {
 
 interface FakeDockerCall {
   readonly args: readonly string[];
+  readonly cwd: string;
   readonly env: Record<string, string>;
 }
 
@@ -63,7 +64,7 @@ for (const key of envKeys) {
 }
 appendFileSync(
   process.env.FAKE_DOCKER_LOG,
-  JSON.stringify({args, env: recordedEnv}) + '\\n',
+  JSON.stringify({args, cwd: process.cwd(), env: recordedEnv}) + '\\n',
 );
 
 if (
@@ -146,6 +147,32 @@ function createSandboxOptions(worktreePath = '/tmp/host-worktree') {
 function commandCalls(calls: readonly FakeDockerCall[]) {
   return calls.map((call) => ['docker', ...call.args]);
 }
+
+test('dockerCompose defaults to Compose discovery from .sandcastle', async (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const provider = dockerCompose() as any;
+
+  const handle = await provider.create(createSandboxOptions());
+
+  try {
+    const startupCalls = fakeDocker.readCalls().slice(0, 3);
+    assert.deepEqual(commandCalls(startupCalls), [
+      ['docker', 'compose', 'down', '--remove-orphans'],
+      ['docker', 'compose', 'up', '--wait', '--remove-orphans'],
+      ['docker', 'compose', 'ps', '--quiet', 'agent'],
+    ]);
+    assert.deepEqual(
+      startupCalls.map((call) => call.cwd),
+      [
+        path.resolve('.sandcastle'),
+        path.resolve('.sandcastle'),
+        path.resolve('.sandcastle'),
+      ],
+    );
+  } finally {
+    await handle.close();
+  }
+});
 
 test('dockerCompose returns a bind-mount provider with configured env', () => {
   const provider = dockerCompose({

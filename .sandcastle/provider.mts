@@ -5,6 +5,7 @@ import {
   type StdioOptions,
 } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 import {
   createBindMountSandboxProvider,
@@ -24,6 +25,9 @@ export const DOCKER_COMPOSE_CONTAINER_WORKTREE_ENV =
 const DEFAULT_SANDBOX_HOMEDIR = '/home/agent';
 const DEFAULT_SERVICE_NAME = 'agent';
 const DEFAULT_OUTPUT_TAIL_CHARS = 64 * 1024;
+const DEFAULT_COMPOSE_WORKING_DIRECTORY = fileURLToPath(
+  new URL('.', import.meta.url),
+);
 
 interface DockerComposeCommandOutput {
   readonly stdout: string;
@@ -31,6 +35,7 @@ interface DockerComposeCommandOutput {
 }
 
 interface DockerComposeCommandOptions {
+  readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -57,7 +62,7 @@ interface DockerComposeDriver {
 
 export interface DockerComposeOptions {
   /** One or more Compose files passed to `docker compose --file`. */
-  readonly composeFile: string | readonly string[];
+  readonly composeFile?: string | readonly string[];
   /** Optional Compose project name; omit when the Compose file declares `name:`. */
   readonly projectName?: string;
   /** Service whose resolved container receives Sandcastle exec/copy commands. Defaults to `agent`. */
@@ -105,7 +110,7 @@ const defaultDriver: DockerComposeDriver = {
       nodeExecFile(
         command,
         [...args],
-        { env: options?.env, maxBuffer: 10 * 1024 * 1024 },
+        { cwd: options?.cwd, env: options?.env, maxBuffer: 10 * 1024 * 1024 },
         (error, stdout, stderr) => {
           if (error) {
             Object.assign(error, { stdout, stderr });
@@ -121,6 +126,7 @@ const defaultDriver: DockerComposeDriver = {
     }),
   execSync: (command, args, options) => {
     nodeExecFileSync(command, [...args], {
+      cwd: options?.cwd,
       env: options?.env,
       stdio: 'ignore',
     });
@@ -134,7 +140,7 @@ const defaultDriver: DockerComposeDriver = {
  * The provider lets Compose own the project lifecycle while Sandcastle commands
  * are still executed via `docker exec` inside the configured agent service.
  */
-export function dockerCompose(options: DockerComposeOptions) {
+export function dockerCompose(options: DockerComposeOptions = {}) {
   const driver = defaultDriver;
   const serviceName = options.serviceName ?? DEFAULT_SERVICE_NAME;
   const sandboxHomedir = options.sandboxHomedir ?? DEFAULT_SANDBOX_HOMEDIR;
@@ -153,15 +159,22 @@ export function dockerCompose(options: DockerComposeOptions) {
         worktreePath,
       });
       const composeArgs = baseComposeArgs(options);
+      const composeWorkingDirectory = defaultComposeWorkingDirectory(options);
 
       let composeStartupAttempted = false;
       try {
-        await stopComposeProject(driver, composeArgs, composeEnv);
+        await stopComposeProject(
+          driver,
+          composeArgs,
+          composeEnv,
+          composeWorkingDirectory,
+        );
         composeStartupAttempted = true;
         await driver.exec(
           'docker',
           [...composeArgs, 'up', '--wait', '--remove-orphans'],
           {
+            cwd: composeWorkingDirectory,
             env: composeEnv,
           },
         );
@@ -171,10 +184,16 @@ export function dockerCompose(options: DockerComposeOptions) {
           composeArgs,
           serviceName,
           composeEnv,
+          composeWorkingDirectory,
         );
 
         const unregisterShutdown = registerShutdown(() => {
-          stopComposeProjectSync(driver, composeArgs, composeEnv);
+          stopComposeProjectSync(
+            driver,
+            composeArgs,
+            composeEnv,
+            composeWorkingDirectory,
+          );
         });
         let closed = false;
 
@@ -212,14 +231,22 @@ export function dockerCompose(options: DockerComposeOptions) {
             }
             closed = true;
             unregisterShutdown();
-            await stopComposeProject(driver, composeArgs, composeEnv);
+            await stopComposeProject(
+              driver,
+              composeArgs,
+              composeEnv,
+              composeWorkingDirectory,
+            );
           },
         };
       } catch (error) {
         if (composeStartupAttempted) {
-          await stopComposeProject(driver, composeArgs, composeEnv).catch(
-            () => undefined,
-          );
+          await stopComposeProject(
+            driver,
+            composeArgs,
+            composeEnv,
+            composeWorkingDirectory,
+          ).catch(() => undefined);
         }
         throw error;
       }
@@ -228,17 +255,27 @@ export function dockerCompose(options: DockerComposeOptions) {
 }
 
 function baseComposeArgs(options: DockerComposeOptions): string[] {
-  const files = Array.isArray(options.composeFile)
-    ? options.composeFile
-    : [options.composeFile];
   const args = ['compose'];
   if (options.projectName !== undefined) {
     args.push('--project-name', options.projectName);
   }
-  for (const file of files) {
-    args.push('--file', file);
+  if (options.composeFile !== undefined) {
+    const files = Array.isArray(options.composeFile)
+      ? options.composeFile
+      : [options.composeFile];
+    for (const file of files) {
+      args.push('--file', file);
+    }
   }
   return args;
+}
+
+function defaultComposeWorkingDirectory(
+  options: DockerComposeOptions,
+): string | undefined {
+  return options.composeFile === undefined
+    ? DEFAULT_COMPOSE_WORKING_DIRECTORY
+    : undefined;
 }
 
 function resolveWorktreePath(createOptions: BindMountCreateOptions): string {
@@ -283,13 +320,14 @@ async function resolveServiceContainerId(
   composeArgs: readonly string[],
   serviceName: string,
   env: NodeJS.ProcessEnv,
+  cwd: string | undefined,
 ): Promise<string> {
   let result: DockerComposeCommandOutput;
   try {
     result = await driver.exec(
       'docker',
       [...composeArgs, 'ps', '--quiet', serviceName],
-      { env },
+      { cwd, env },
     );
   } catch (error) {
     const details = commandFailureText(error);
@@ -471,8 +509,10 @@ async function stopComposeProject(
   driver: DockerComposeDriver,
   composeArgs: readonly string[],
   env: NodeJS.ProcessEnv,
+  cwd: string | undefined,
 ): Promise<void> {
   await driver.exec('docker', [...composeArgs, 'down', '--remove-orphans'], {
+    cwd,
     env,
   });
 }
@@ -481,8 +521,10 @@ function stopComposeProjectSync(
   driver: DockerComposeDriver,
   composeArgs: readonly string[],
   env: NodeJS.ProcessEnv,
+  cwd: string | undefined,
 ): void {
   driver.execSync('docker', [...composeArgs, 'down', '--remove-orphans'], {
+    cwd,
     env,
   });
 }
