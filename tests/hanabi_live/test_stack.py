@@ -16,14 +16,21 @@ from hanabi_live.stack import (
 )
 
 
-def test_repo_compose_file_builds_vendored_hanabi_live_stack() -> None:
+def test_repo_compose_file_builds_hanabi_live_targets_from_one_dockerfile() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
-    text = compose_file.read_text(encoding="utf-8")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
 
-    assert "context: ." in text
-    assert "dockerfile: docker/hanabi-live-postgres.Dockerfile" in text
-    assert "dockerfile: docker/hanabi-live-server.Dockerfile" in text
-    assert "HANABI_LIVE_COMMIT:" in text
+    db_build = compose["services"]["hanabi-live-db"]["build"]
+    server_build = compose["services"]["hanabi-live-server"]["build"]
+
+    assert db_build["context"] == "."
+    assert db_build["dockerfile"] == "docker/hanabi-live.Dockerfile"
+    assert db_build["target"] == "postgres"
+    assert server_build["context"] == "."
+    assert server_build["dockerfile"] == "docker/hanabi-live.Dockerfile"
+    assert server_build["target"] == "server"
+    assert "HANABI_LIVE_COMMIT" in server_build["args"]
+    text = compose_file.read_text(encoding="utf-8")
     assert '"127.0.0.1:${HANABI_LIVE_PORT:-1212}:80"' in text
     assert '"127.0.0.1:${HANABI_LIVE_LOCALHOST_PORT:-8081}:8081"' in text
     assert "research-control:" not in text
@@ -84,18 +91,16 @@ def test_default_stack_command_runner_captures_successful_command_output(
 
 
 def test_compose_server_image_matches_live_stack_assumptions() -> None:
-    dockerfile = Path("docker/hanabi-live-server.Dockerfile").read_text(
-        encoding="utf-8"
-    )
+    dockerfile = Path("docker/hanabi-live.Dockerfile").read_text(encoding="utf-8")
 
     assert "ARG NODE_MAJOR=22" in dockerfile
     assert "FROM node:${NODE_MAJOR}-bookworm AS client" in dockerfile
     assert "npm install --ignore-scripts" in dockerfile
     assert "packages/client/build_client.sh" in dockerfile
-    assert 'cat public/js/bundles/version.txt' in dockerfile
-    assert 'public/js/bundles/main.${version}.min.js' in dockerfile
+    assert "cat public/js/bundles/version.txt" in dockerfile
+    assert "public/js/bundles/main.${version}.min.js" in dockerfile
     assert "public/js/bundles/main.min.js" in dockerfile
-    assert "FROM debian:bookworm-slim" in dockerfile
+    assert "FROM debian:bookworm-slim AS server" in dockerfile
     assert "ca-certificates git wget" in dockerfile
     assert "FROM alpine" not in dockerfile
     assert "libc6-compat" not in dockerfile

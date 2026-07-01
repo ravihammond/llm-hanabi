@@ -1,5 +1,12 @@
 ARG NODE_MAJOR=22
 
+FROM postgres:12 AS postgres
+
+COPY third_party/hanabi-live/install/database_schema.sql /docker-entrypoint-initdb.d/init.sql
+
+ENV POSTGRES_USER hanabiuser
+ENV POSTGRES_DB hanabi
+
 FROM node:${NODE_MAJOR}-bookworm AS client
 
 ARG HANABI_LIVE_COMMIT
@@ -21,7 +28,7 @@ RUN cp .env.example .env \
     && version="$(cat public/js/bundles/version.txt)" \
     && cp "public/js/bundles/main.${version}.min.js" public/js/bundles/main.min.js
 
-FROM golang:1.17-buster AS server
+FROM golang:1.17-buster AS server-builder
 
 ARG HANABI_LIVE_COMMIT
 
@@ -38,7 +45,7 @@ RUN rm -f .git \
 
 RUN cp .env.example .env && server/build_server.sh
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS server
 
 ARG HANABI_LIVE_COMMIT
 LABEL org.opencontainers.image.revision="${HANABI_LIVE_COMMIT}"
@@ -58,7 +65,7 @@ COPY third_party/hanabi-live/packages/game packages/game
 COPY third_party/hanabi-live/misc misc
 RUN mkdir -p logs ongoing_tables
 COPY --from=client /root/hanabi-live/public public
-COPY --from=server /root/hanabi-live/hanabi-live hanabi-live
+COPY --from=server-builder /root/hanabi-live/hanabi-live hanabi-live
 RUN chmod +x hanabi-live
 RUN mkdir -p server/src
 COPY third_party/hanabi-live/server/src/views/ server/src/views/

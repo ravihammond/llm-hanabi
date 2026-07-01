@@ -157,16 +157,15 @@ def test_training_dockerfile_selects_gpu_extra_with_use_cuda_build_arg() -> None
 
 def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
     dockerfile_path = REPO_ROOT / "docker" / "test-base.Dockerfile"
-    hanabi_server_dockerfile = (
-        REPO_ROOT / "docker" / "hanabi-live-server.Dockerfile"
-    ).read_text()
-    hanabi_postgres_dockerfile = (
-        REPO_ROOT / "docker" / "hanabi-live-postgres.Dockerfile"
+    hanabi_live_dockerfile = (
+        REPO_ROOT / "docker" / "hanabi-live.Dockerfile"
     ).read_text()
     go_version = re.search(
-        r"(?m)^FROM golang:(?P<version>\d+\.\d+)-", hanabi_server_dockerfile
+        r"(?m)^FROM golang:(?P<version>\d+\.\d+)-", hanabi_live_dockerfile
     )
-    postgres_major = re.search(r"FROM postgres:(?P<major>\d+)", hanabi_postgres_dockerfile)
+    postgres_major = re.search(
+        r"FROM postgres:(?P<major>\d+)", hanabi_live_dockerfile
+    )
 
     assert go_version is not None
     assert postgres_major is not None
