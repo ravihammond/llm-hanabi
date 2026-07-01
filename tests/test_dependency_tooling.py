@@ -71,6 +71,14 @@ def test_project_metadata_uses_one_uv_dependency_model() -> None:
     ]
 
 
+def test_project_uv_python_policy_avoids_active_conda_interpreters() -> None:
+    uv_config = tomllib.loads((REPO_ROOT / "uv.toml").read_text())
+    python_pin = (REPO_ROOT / ".python-version").read_text().strip()
+
+    assert python_pin == "cpython@3.11"
+    assert uv_config["python-preference"] == "only-managed"
+
+
 def test_project_metadata_exposes_gpu_extra_without_cuda_in_default_deps() -> None:
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
     dependencies = pyproject["project"]["dependencies"]

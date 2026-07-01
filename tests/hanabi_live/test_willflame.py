@@ -97,6 +97,7 @@ def test_compose_willflame_runtime_writes_session_override_and_starts_services(
         "willflame-roster-player-2",
     ]
     first = override["services"]["willflame-roster-player-1"]
+    assert first["profiles"] == []
     assert first["extends"] == {
         "file": str(base_compose.resolve()),
         "service": "willflame-runtime",
@@ -108,6 +109,7 @@ def test_compose_willflame_runtime_writes_session_override_and_starts_services(
         "level=1",
     ]
     second = override["services"]["willflame-roster-player-2"]
+    assert second["profiles"] == []
     assert second["command"] == [
         "server_url=http://hanabi-live-server",
         "join_credential=token-2",
@@ -300,6 +302,55 @@ def test_compose_willflame_runtime_reports_exited_services(tmp_path: Path) -> No
         "-q",
         "willflame-roster-player-1",
     ]
+
+
+def test_compose_willflame_runtime_reports_health_check_output(
+    tmp_path: Path,
+) -> None:
+    base_compose = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    base_compose.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+
+    def fake_runner(command: list[str]) -> subprocess.CompletedProcess:
+        if "up" in command:
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if "ps" in command:
+            return subprocess.CompletedProcess(
+                command,
+                1,
+                "partial ps output",
+                "no such service: willflame-roster-player-1",
+            )
+        raise AssertionError(f"unexpected compose command: {command}")
+
+    runtime = DockerComposeWillflameRuntime(
+        compose_file=base_compose,
+        env_file=env_file,
+        override_dir=tmp_path,
+        command_runner=fake_runner,
+    )
+    runtime.start(
+        [
+            WillflameRuntimeSpec(
+                roster_player_id="roster_player_1",
+                runtime={"kind": "willflame", "convention": "h-group", "level": 1},
+                join_session=_join_session(),
+            )
+        ]
+    )
+
+    try:
+        runtime.assert_healthy()
+    except BotFailureError as exc:
+        failure = exc
+    else:
+        raise AssertionError("expected compose health check failure")
+
+    assert "no such service: willflame-roster-player-1" in str(failure)
+    assert failure.report["failure_type"] == "willflame_compose_health_check_failure"
+    assert failure.report["stdout_excerpt"] == "partial ps output"
+    assert failure.report["stderr_excerpt"] == "no such service: willflame-roster-player-1"
 
 
 def test_willflame_client_uses_research_join_credential_websocket() -> None:

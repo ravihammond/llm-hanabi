@@ -87,6 +87,7 @@ class DockerComposeWillflameRuntime:
                                 "file": str(self.compose_file.resolve()),
                                 "service": "willflame-runtime",
                             },
+                            "profiles": [],
                             "command": _willflame_client_args(
                                 spec,
                                 server_url=self.compose_server_url,
@@ -114,12 +115,14 @@ class DockerComposeWillflameRuntime:
         ]
         completed = self._run_compose_command(command)
         if completed.returncode != 0:
+            output = _completed_process_output(completed)
             raise BotFailureError(
-                "Willflame Compose startup failed.",
+                f"Willflame Compose startup failed: {output}",
                 report={
                     "failure_type": "willflame_compose_startup_failure",
                     "services": self._services,
                     "command": command,
+                    "stdout_excerpt": _completed_text(completed.stdout),
                     "stderr_excerpt": _completed_text(completed.stderr),
                 },
             )
@@ -139,12 +142,14 @@ class DockerComposeWillflameRuntime:
         ]
         completed = self._run_compose_command(command)
         if completed.returncode != 0:
+            output = _completed_process_output(completed)
             raise BotFailureError(
-                "Willflame Compose health check failed.",
+                f"Willflame Compose health check failed: {output}",
                 report={
                     "failure_type": "willflame_compose_health_check_failure",
                     "services": self._services,
                     "command": command,
+                    "stdout_excerpt": _completed_text(completed.stdout),
                     "stderr_excerpt": _completed_text(completed.stderr),
                 },
             )
@@ -218,6 +223,17 @@ def _completed_text(value: object) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace").strip()
     return str(value or "").strip()
+
+
+def _completed_process_output(completed: subprocess.CompletedProcess) -> str:
+    return "\n".join(
+        part
+        for part in (
+            _completed_text(completed.stdout),
+            _completed_text(completed.stderr),
+        )
+        if part
+    ) or "no command output"
 
 
 @contextmanager

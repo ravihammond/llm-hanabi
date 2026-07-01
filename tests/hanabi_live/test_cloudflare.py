@@ -316,7 +316,9 @@ def test_cloudflare_reachability_verifies_http_bundle_and_websocket(
     monkeypatch.setattr(cloudflare, "_websocket_reachable", websocket_reachable)
 
     cloudflare.verify_cloudflare_reachability(
-        "https://quiet-river-123.trycloudflare.com/"
+        "https://quiet-river-123.trycloudflare.com/",
+        host_resolves=lambda _host: True,
+        public_dns_resolves=lambda _host: True,
     )
 
     assert checked == [
@@ -352,6 +354,8 @@ def test_cloudflare_reachability_polls_until_http_and_websocket_are_ready(
         poll_interval_seconds=0.25,
         sleep=sleeps.append,
         monotonic=monotonic,
+        host_resolves=lambda _host: True,
+        public_dns_resolves=lambda _host: True,
     )
 
     assert checks == [
@@ -363,39 +367,109 @@ def test_cloudflare_reachability_polls_until_http_and_websocket_are_ready(
     assert sleeps == [0.25, 0.25]
 
 
-def test_http_reachability_falls_back_to_public_dns_when_system_dns_lags(
+def test_http_reachability_requires_system_dns_for_browser_link_readiness(
     monkeypatch,
 ) -> None:
-    checked: list[tuple[str, str]] = []
-
     def urlopen(_request: object, timeout: int) -> object:
         raise OSError("system resolver has not caught up")
 
-    def resolved_hosts(url: str) -> list[str]:
-        assert url == (
-            "https://quiet-river-123.trycloudflare.com/public/js/bundles/main.min.js"
-        )
-        return ["104.16.230.132"]
-
-    def http_via_resolved_host(url: str, resolved_host: str) -> bool:
-        checked.append((url, resolved_host))
-        return True
-
     monkeypatch.setattr(cloudflare.request, "urlopen", urlopen)
-    monkeypatch.setattr(cloudflare, "_public_resolved_hosts", resolved_hosts)
-    monkeypatch.setattr(
-        cloudflare, "_http_reachable_via_resolved_host", http_via_resolved_host
-    )
 
-    assert cloudflare._http_reachable(
+    assert not cloudflare._http_reachable(
         "https://quiet-river-123.trycloudflare.com/public/js/bundles/main.min.js"
     )
-    assert checked == [
-        (
-            "https://quiet-river-123.trycloudflare.com/public/js/bundles/main.min.js",
-            "104.16.230.132",
+
+
+def test_cloudflare_reachability_fails_fast_when_public_dns_is_not_ready(
+    monkeypatch,
+) -> None:
+    now = 100.0
+    sleeps: list[float] = []
+
+    def monotonic() -> float:
+        return now
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(
+        cloudflare,
+        "_host_resolves",
+        lambda _host: pytest.fail("System DNS should wait for public DNS first"),
+    )
+    monkeypatch.setattr(
+        cloudflare,
+        "_http_reachable",
+        lambda _url: pytest.fail("HTTP should wait for DNS readiness first"),
+    )
+    monkeypatch.setattr(
+        cloudflare,
+        "_websocket_reachable",
+        lambda _url: pytest.fail("WebSocket should wait for DNS readiness first"),
+    )
+
+    with pytest.raises(
+        cloudflare.CloudflareTunnelError,
+        match="DNS resolution check failed",
+    ) as excinfo:
+        cloudflare.verify_cloudflare_reachability(
+            "https://cached-nxdomain.trycloudflare.com",
+            timeout_seconds=5,
+            dns_timeout_seconds=0.5,
+            poll_interval_seconds=0.25,
+            sleep=sleep,
+            monotonic=monotonic,
+            public_dns_resolves=lambda _host: False,
         )
-    ]
+
+    assert sleeps == [0.25, 0.25]
+    assert "cached-nxdomain.trycloudflare.com" not in str(excinfo.value)
+
+
+def test_cloudflare_reachability_fails_fast_when_system_dns_is_not_ready(
+    monkeypatch,
+) -> None:
+    now = 100.0
+    sleeps: list[float] = []
+
+    def monotonic() -> float:
+        return now
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(
+        cloudflare,
+        "_http_reachable",
+        lambda _url: pytest.fail("HTTP should wait for DNS readiness first"),
+    )
+    monkeypatch.setattr(
+        cloudflare,
+        "_websocket_reachable",
+        lambda _url: pytest.fail("WebSocket should wait for DNS readiness first"),
+    )
+
+    with pytest.raises(
+        cloudflare.CloudflareTunnelError,
+        match="DNS resolution check failed",
+    ) as excinfo:
+        cloudflare.verify_cloudflare_reachability(
+            "https://cached-nxdomain.trycloudflare.com",
+            timeout_seconds=5,
+            dns_timeout_seconds=0.5,
+            poll_interval_seconds=0.25,
+            sleep=sleep,
+            monotonic=monotonic,
+            host_resolves=lambda _host: False,
+            public_dns_resolves=lambda _host: True,
+        )
+
+    assert sleeps == [0.25, 0.25]
+    assert "cached-nxdomain.trycloudflare.com" not in str(excinfo.value)
 
 
 def test_cloudflare_reachability_fails_on_websocket_failure(monkeypatch) -> None:
@@ -409,6 +483,8 @@ def test_cloudflare_reachability_fails_on_websocket_failure(monkeypatch) -> None
         cloudflare.verify_cloudflare_reachability(
             "https://quiet-river-123.trycloudflare.com",
             timeout_seconds=0,
+            host_resolves=lambda _host: True,
+            public_dns_resolves=lambda _host: True,
         )
 
 
@@ -444,11 +520,13 @@ def test_cloudflare_reachability_accepts_ok_before_peer_close_error(
     monkeypatch.setattr(cloudflare, "_http_reachable", lambda url: True)
 
     cloudflare.verify_cloudflare_reachability(
-        "https://quiet-river-123.trycloudflare.com"
+        "https://quiet-river-123.trycloudflare.com",
+        host_resolves=lambda _host: True,
+        public_dns_resolves=lambda _host: True,
     )
 
 
-def test_websocket_reachability_falls_back_to_public_dns_when_system_dns_lags(
+def test_websocket_reachability_requires_system_dns_for_browser_link_readiness(
     monkeypatch,
 ) -> None:
     calls: list[tuple[str, dict[str, object]]] = []
@@ -460,34 +538,13 @@ def test_websocket_reachability_falls_back_to_public_dns_when_system_dns_lags(
         async def __aexit__(self, _exc_type, _exc, _traceback) -> None:
             return None
 
-    class FakeWebSocket:
-        async def recv(self) -> str:
-            return "ok"
-
-    class OkConnection:
-        async def __aenter__(self) -> FakeWebSocket:
-            return FakeWebSocket()
-
-        async def __aexit__(self, _exc_type, _exc, _traceback) -> None:
-            return None
-
     def connect(url: str, **kwargs: object) -> object:
         calls.append((url, kwargs))
-        if "host" not in kwargs:
-            return FailingConnection()
-        assert kwargs["host"] == "104.16.230.132"
-        assert kwargs["port"] == 443
-        assert kwargs["origin"] == "https://quiet-river-123.trycloudflare.com"
-        return OkConnection()
+        return FailingConnection()
 
     monkeypatch.setitem(sys.modules, "websockets", SimpleNamespace(connect=connect))
-    monkeypatch.setattr(
-        cloudflare,
-        "_public_resolved_hosts",
-        lambda _url: ["104.16.230.132"],
-    )
 
-    assert cloudflare._websocket_reachable(
+    assert not cloudflare._websocket_reachable(
         "wss://quiet-river-123.trycloudflare.com/research/tunnel-ws-health"
     )
     assert calls == [
@@ -496,15 +553,6 @@ def test_websocket_reachability_falls_back_to_public_dns_when_system_dns_lags(
             {
                 "open_timeout": 10,
                 "origin": "https://quiet-river-123.trycloudflare.com",
-            },
-        ),
-        (
-            "wss://quiet-river-123.trycloudflare.com/research/tunnel-ws-health",
-            {
-                "open_timeout": 10,
-                "origin": "https://quiet-river-123.trycloudflare.com",
-                "host": "104.16.230.132",
-                "port": 443,
             },
         ),
     ]
@@ -519,6 +567,8 @@ def test_cloudflare_reachability_error_does_not_print_public_url(
         cloudflare.verify_cloudflare_reachability(
             "https://broken-tunnel.trycloudflare.com",
             timeout_seconds=0,
+            host_resolves=lambda _host: True,
+            public_dns_resolves=lambda _host: True,
         )
 
     message = str(excinfo.value)

@@ -2,10 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-import secrets
 import socket
-import ssl
-import struct
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -22,6 +19,7 @@ class CloudflareTunnelError(RuntimeError):
 CommandRunner = Callable[..., subprocess.CompletedProcess]
 Sleeper = Callable[[float], None]
 MonotonicClock = Callable[[], float]
+HostResolver = Callable[[str], bool]
 
 _DEFAULT_COMPOSE_FILE = Path("docker-compose.hanabi-live.yml")
 _DEFAULT_ENV_FILE = Path("configs/hanabi_live/hanabi-live.local.env")
@@ -29,10 +27,11 @@ _DEFAULT_SERVICE_NAME = "cloudflared"
 _HTTP_HEALTH_PATH = "/public/js/bundles/main.min.js"
 _TRYCLOUDFLARE_URL = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com/?")
 _VERIFY_TIMEOUT_SECONDS = 180.0
+_VERIFY_DNS_TIMEOUT_SECONDS = 45.0
 _VERIFY_POLL_INTERVAL_SECONDS = 0.5
-_PUBLIC_DNS_NAMESERVERS = ("1.1.1.1", "8.8.8.8")
-_DNS_QUERY_TIMEOUT_SECONDS = 2.0
 _STARTUP_ATTEMPTS = 3
+_PUBLIC_DNS_SERVERS = ("1.1.1.1", "8.8.8.8")
+_PUBLIC_DNS_QUERY_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass
@@ -269,18 +268,45 @@ def verify_cloudflare_reachability(
     public_base_url: str,
     *,
     timeout_seconds: float = _VERIFY_TIMEOUT_SECONDS,
+    dns_timeout_seconds: float = _VERIFY_DNS_TIMEOUT_SECONDS,
     poll_interval_seconds: float = _VERIFY_POLL_INTERVAL_SECONDS,
     sleep: Sleeper = time.sleep,
     monotonic: MonotonicClock = time.monotonic,
+    host_resolves: HostResolver | None = None,
+    public_dns_resolves: HostResolver | None = None,
 ) -> None:
     """Verify HTTP and WebSocket reachability for a Cloudflare Quick Tunnel URL."""
 
     public_base_url = normalize_public_base_url(public_base_url)
+    parsed = urlparse(public_base_url)
+    host = parsed.hostname
+    if host is None:
+        raise CloudflareTunnelError("Cloudflare tunnel URL must include a hostname.")
+    if host_resolves is None:
+        host_resolves = _host_resolves
+    if public_dns_resolves is None:
+        public_dns_resolves = _public_dns_resolves
     http_url = _http_health_url(public_base_url)
     websocket_url = _websocket_health_url(public_base_url)
     deadline = monotonic() + timeout_seconds
+    public_dns_deadline = min(deadline, monotonic() + dns_timeout_seconds)
     http_ok = False
     websocket_ok = False
+
+    while not public_dns_resolves(host):
+        if monotonic() >= public_dns_deadline:
+            raise CloudflareTunnelError(
+                "DNS resolution check failed for Cloudflare Quick Tunnel."
+            )
+        sleep(poll_interval_seconds)
+
+    system_dns_deadline = min(deadline, monotonic() + dns_timeout_seconds)
+    while not host_resolves(host):
+        if monotonic() >= system_dns_deadline:
+            raise CloudflareTunnelError(
+                "DNS resolution check failed for Cloudflare Quick Tunnel."
+            )
+        sleep(poll_interval_seconds)
 
     while True:
         if not http_ok:
@@ -307,6 +333,57 @@ def _http_health_url(public_base_url: str) -> str:
     return urlunparse((parsed.scheme, parsed.netloc, _HTTP_HEALTH_PATH, "", "", ""))
 
 
+def _host_resolves(host: str) -> bool:
+    try:
+        socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    return True
+
+
+def _public_dns_resolves(host: str) -> bool:
+    return any(_dns_server_resolves(host, server) for server in _PUBLIC_DNS_SERVERS)
+
+
+def _dns_server_resolves(host: str, server: str) -> bool:
+    try:
+        transaction_id = hash((host, server, time.monotonic_ns())) & 0xFFFF
+        query = _dns_a_query(host, transaction_id)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns_socket:
+            dns_socket.settimeout(_PUBLIC_DNS_QUERY_TIMEOUT_SECONDS)
+            dns_socket.sendto(query, (server, 53))
+            response, _address = dns_socket.recvfrom(512)
+    except OSError:
+        return False
+    if len(response) < 12:
+        return False
+    response_id = int.from_bytes(response[0:2], "big")
+    flags = int.from_bytes(response[2:4], "big")
+    answer_count = int.from_bytes(response[6:8], "big")
+    rcode = flags & 0x0F
+    return response_id == transaction_id and rcode == 0 and answer_count > 0
+
+
+def _dns_a_query(host: str, transaction_id: int) -> bytes:
+    labels = host.rstrip(".").split(".")
+    encoded_labels = []
+    for label in labels:
+        encoded = label.encode("idna")
+        if len(encoded) > 63:
+            raise ValueError("DNS label is too long.")
+        encoded_labels.append(bytes([len(encoded)]) + encoded)
+    header = (
+        transaction_id.to_bytes(2, "big")
+        + b"\x01\x00"
+        + b"\x00\x01"
+        + b"\x00\x00"
+        + b"\x00\x00"
+        + b"\x00\x00"
+    )
+    question = b"".join(encoded_labels) + b"\x00" + b"\x00\x01" + b"\x00\x01"
+    return header + question
+
+
 def _http_reachable(url: str) -> bool:
     try:
         http_request = request.Request(
@@ -319,58 +396,7 @@ def _http_reachable(url: str) -> bool:
         with request.urlopen(http_request, timeout=10) as response:
             return response.status == 200
     except (OSError, error.URLError, TimeoutError):
-        pass
-    return any(
-        _http_reachable_via_resolved_host(url, resolved_host)
-        for resolved_host in _public_resolved_hosts(url)
-    )
-
-
-def _http_reachable_via_resolved_host(url: str, resolved_host: str) -> bool:
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname is None:
         return False
-    port = parsed.port or 443
-    path = urlunparse(("", "", parsed.path or "/", "", parsed.query, ""))
-    host_header = parsed.hostname
-    if parsed.port is not None:
-        host_header = f"{host_header}:{parsed.port}"
-    request_bytes = (
-        f"GET {path} HTTP/1.1\r\n"
-        f"Host: {host_header}\r\n"
-        "User-Agent: Mozilla/5.0 HanabiLiveTunnelCheck\r\n"
-        "Accept: */*\r\n"
-        "Connection: close\r\n"
-        "\r\n"
-    ).encode("ascii")
-
-    try:
-        with socket.create_connection((resolved_host, port), timeout=10) as raw_socket:
-            context = ssl.create_default_context()
-            with context.wrap_socket(
-                raw_socket,
-                server_hostname=parsed.hostname,
-            ) as tls_socket:
-                tls_socket.settimeout(10)
-                tls_socket.sendall(request_bytes)
-                status_line = _read_http_status_line(tls_socket)
-    except (OSError, TimeoutError, ssl.SSLError, ValueError):
-        return False
-
-    parts = status_line.decode("ascii", errors="replace").split()
-    return len(parts) >= 2 and parts[0].startswith("HTTP/") and parts[1] == "200"
-
-
-def _read_http_status_line(tls_socket: ssl.SSLSocket) -> bytes:
-    line = bytearray()
-    while len(line) < 4096:
-        chunk = tls_socket.recv(1)
-        if not chunk:
-            break
-        line.extend(chunk)
-        if chunk == b"\n":
-            break
-    return bytes(line)
 
 
 def _websocket_health_url(public_base_url: str) -> str:
@@ -407,156 +433,7 @@ def _websocket_reachable(url: str) -> bool:
 
     if asyncio.run(check()):
         return True
-
-    for resolved_host in _public_resolved_hosts(url):
-        if asyncio.run(
-            _websocket_reachable_via_resolved_host(websockets, url, resolved_host)
-        ):
-            return True
     return False
-
-
-async def _websocket_reachable_via_resolved_host(
-    websockets: object,
-    url: str,
-    resolved_host: str,
-) -> bool:
-    parsed = urlparse(url)
-    if parsed.scheme != "wss" or parsed.hostname is None:
-        return False
-    received_ok = False
-    try:
-        async with websockets.connect(
-            url,
-            open_timeout=10,
-            origin=_websocket_origin(url),
-            host=resolved_host,
-            port=parsed.port or 443,
-        ) as websocket:
-            message = await asyncio.wait_for(websocket.recv(), timeout=10)
-            received_ok = message == "ok"
-            return received_ok
-    except Exception:
-        return received_ok
-
-
-def _public_resolved_hosts(url: str) -> list[str]:
-    parsed = urlparse(url)
-    if parsed.hostname is None or not parsed.hostname.endswith(".trycloudflare.com"):
-        return []
-    return _resolve_public_a_records(parsed.hostname)
-
-
-def _resolve_public_a_records(hostname: str) -> list[str]:
-    addresses: list[str] = []
-    for nameserver in _PUBLIC_DNS_NAMESERVERS:
-        try:
-            addresses.extend(_query_public_dns_a_records(hostname, nameserver))
-        except (OSError, TimeoutError, ValueError):
-            continue
-        if addresses:
-            break
-    return list(dict.fromkeys(addresses))
-
-
-def _query_public_dns_a_records(hostname: str, nameserver: str) -> list[str]:
-    query_id = secrets.randbits(16)
-    query = _build_dns_query(hostname, query_id)
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns_socket:
-        dns_socket.settimeout(_DNS_QUERY_TIMEOUT_SECONDS)
-        dns_socket.sendto(query, (nameserver, 53))
-        response, _address = dns_socket.recvfrom(2048)
-    return _parse_dns_a_response(response, query_id)
-
-
-def _build_dns_query(hostname: str, query_id: int) -> bytes:
-    return (
-        struct.pack("!HHHHHH", query_id, 0x0100, 1, 0, 0, 0)
-        + _encode_dns_name(hostname)
-        + struct.pack("!HH", 1, 1)
-    )
-
-
-def _encode_dns_name(hostname: str) -> bytes:
-    encoded = bytearray()
-    for label in hostname.rstrip(".").split("."):
-        label_bytes = label.encode("ascii")
-        if not label_bytes or len(label_bytes) > 63:
-            raise ValueError("invalid DNS label")
-        encoded.append(len(label_bytes))
-        encoded.extend(label_bytes)
-    encoded.append(0)
-    return bytes(encoded)
-
-
-def _parse_dns_a_response(response: bytes, query_id: int) -> list[str]:
-    if len(response) < 12:
-        raise ValueError("short DNS response")
-    (
-        response_id,
-        flags,
-        question_count,
-        answer_count,
-        _authority_count,
-        _additional_count,
-    ) = struct.unpack("!HHHHHH", response[:12])
-    if response_id != query_id or flags & 0x000F != 0:
-        return []
-
-    offset = 12
-    for _index in range(question_count):
-        _name, offset = _read_dns_name(response, offset)
-        offset += 4
-
-    addresses: list[str] = []
-    for _index in range(answer_count):
-        _name, offset = _read_dns_name(response, offset)
-        if offset + 10 > len(response):
-            raise ValueError("short DNS answer")
-        record_type, record_class, _ttl, record_length = struct.unpack(
-            "!HHIH", response[offset : offset + 10]
-        )
-        offset += 10
-        record_data = response[offset : offset + record_length]
-        offset += record_length
-        if record_type == 1 and record_class == 1 and record_length == 4:
-            addresses.append(socket.inet_ntop(socket.AF_INET, record_data))
-    return addresses
-
-
-def _read_dns_name(response: bytes, offset: int) -> tuple[str, int]:
-    # DNS names may use compression pointers, so this parser tracks jumps.
-    labels: list[str] = []
-    jumped = False
-    next_offset = offset
-    seen_offsets: set[int] = set()
-    while True:
-        if offset >= len(response):
-            raise ValueError("short DNS name")
-        length = response[offset]
-        if length & 0xC0 == 0xC0:
-            if offset + 1 >= len(response):
-                raise ValueError("short DNS pointer")
-            pointer = ((length & 0x3F) << 8) | response[offset + 1]
-            if pointer in seen_offsets:
-                raise ValueError("DNS pointer loop")
-            seen_offsets.add(pointer)
-            if not jumped:
-                next_offset = offset + 2
-            offset = pointer
-            jumped = True
-            continue
-        if length == 0:
-            offset += 1
-            if not jumped:
-                next_offset = offset
-            break
-        offset += 1
-        if offset + length > len(response):
-            raise ValueError("short DNS label")
-        labels.append(response[offset : offset + length].decode("ascii"))
-        offset += length
-    return ".".join(labels), next_offset
 
 
 def _completed_text(value: object) -> str:

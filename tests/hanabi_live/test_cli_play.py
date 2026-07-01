@@ -2788,6 +2788,56 @@ def test_remote_join_access_shuts_down_on_keyboard_interrupt(
     ]
 
 
+def test_remote_join_access_retries_unreachable_cloudflare_url(monkeypatch) -> None:
+    events: list[str] = []
+    start_calls = 0
+
+    class FlakyTunnel:
+        public_base_url: str | None = None
+
+        def __init__(
+            self, *, compose_file: Path = Path("docker-compose.hanabi-live.yml")
+        ):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
+
+        def start(self) -> None:
+            nonlocal start_calls
+            start_calls += 1
+            self.public_base_url = (
+                "https://cached-nxdomain.trycloudflare.com"
+                if start_calls == 1
+                else "https://quiet-river-123.trycloudflare.com"
+            )
+            events.append(f"start:{self.public_base_url}")
+
+        def verify(self) -> None:
+            events.append(f"verify:{self.public_base_url}")
+            if self.public_base_url == "https://cached-nxdomain.trycloudflare.com":
+                raise cli.CloudflareTunnelError(
+                    "HTTP reachability check failed for Cloudflare Quick Tunnel."
+                )
+
+        def shutdown(self) -> None:
+            events.append(f"shutdown:{self.public_base_url}")
+            self.public_base_url = None
+
+    monkeypatch.setattr(cli, "CloudflareQuickTunnel", FlakyTunnel)
+
+    remote_access = cli._start_remote_join_access()
+    assert remote_access.public_base_url == "https://quiet-river-123.trycloudflare.com"
+
+    remote_access.shutdown()
+
+    assert events == [
+        "start:https://cached-nxdomain.trycloudflare.com",
+        "verify:https://cached-nxdomain.trycloudflare.com",
+        "shutdown:https://cached-nxdomain.trycloudflare.com",
+        "start:https://quiet-river-123.trycloudflare.com",
+        "verify:https://quiet-river-123.trycloudflare.com",
+        "shutdown:https://quiet-river-123.trycloudflare.com",
+    ]
+
+
 def test_play_does_not_start_tunnel_for_bot_only_single_game(
     tmp_path, monkeypatch, capsys
 ) -> None:

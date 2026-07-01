@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
-from hanabi_live.cloudflare import CloudflareQuickTunnel
+from hanabi_live.cloudflare import CloudflareQuickTunnel, CloudflareTunnelError
 from hanabi_live.config import (
     ConfigError,
     apply_dot_path_override,
@@ -52,6 +52,7 @@ _ACTIVE_SETUP_REPORTER_LOCK = threading.RLock()
 # Two-character frames trace left -> top -> right -> bottom.
 _SETUP_RUNNING_FRAMES = (": ", "\u02d9\u02d9", " :", "..")
 _SETUP_ANIMATION_INTERVAL_SECONDS = 0.16
+_REMOTE_JOIN_TUNNEL_ATTEMPTS = 3
 
 
 @dataclass
@@ -1036,8 +1037,7 @@ def _start_remote_human_setup(
         stack=stack,
     )
     try:
-        remote_access = _start_remote_join_tunnel(tunnel)
-        _verify_remote_join_access(remote_access)
+        remote_access = _start_remote_join_access(tunnel)
     except BaseException:
         if owns_stack:
             _stop_stack_after_setup_failure(stack)
@@ -1270,9 +1270,22 @@ def _stop_stack_with_shutdown_reporter(
 def _start_remote_join_access(
     tunnel: CloudflareQuickTunnel | None = None,
 ) -> RemoteJoinAccess:
-    remote_access = _start_remote_join_tunnel(tunnel)
-    _verify_remote_join_access(remote_access)
-    return remote_access
+    last_error: CloudflareTunnelError | None = None
+    for attempt_index in range(_REMOTE_JOIN_TUNNEL_ATTEMPTS):
+        remote_access = _start_remote_join_tunnel(tunnel)
+        try:
+            _verify_remote_join_access(
+                remote_access,
+                final_attempt=attempt_index == _REMOTE_JOIN_TUNNEL_ATTEMPTS - 1,
+            )
+            return remote_access
+        except CloudflareTunnelError as exc:
+            last_error = exc
+            if attempt_index == _REMOTE_JOIN_TUNNEL_ATTEMPTS - 1:
+                raise
+            continue
+    assert last_error is not None
+    raise last_error
 
 
 def _start_remote_join_tunnel(
@@ -1297,11 +1310,22 @@ def _start_remote_join_tunnel(
     return remote_access
 
 
-def _verify_remote_join_access(remote_access: RemoteJoinAccess) -> None:
+def _verify_remote_join_access(
+    remote_access: RemoteJoinAccess,
+    *,
+    final_attempt: bool = True,
+) -> None:
     try:
         _setup_update("verify_tunnel", "running", "checking HTTP/WebSocket")
         remote_access.tunnel.verify()
         _setup_update("verify_tunnel", "done", "reachable")
+    except CloudflareTunnelError:
+        if final_attempt:
+            _setup_update("verify_tunnel", "failed", "not reachable")
+        else:
+            _setup_update("verify_tunnel", "running", "retrying fresh URL")
+        remote_access.shutdown()
+        raise
     except BaseException:
         _setup_update("verify_tunnel", "failed", "not reachable")
         remote_access.shutdown()
