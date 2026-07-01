@@ -4,10 +4,7 @@ import {
   spawn as nodeSpawn,
   type StdioOptions,
 } from 'node:child_process';
-import {mkdirSync} from 'node:fs';
-import {homedir} from 'node:os';
-import path from 'node:path';
-import {createInterface} from 'node:readline';
+import { createInterface } from 'node:readline';
 
 import {
   createBindMountSandboxProvider,
@@ -16,7 +13,6 @@ import {
   type ExecResult,
   type InteractiveExecOptions,
 } from '@ai-hero/sandcastle';
-import type {MountConfig} from '@ai-hero/sandcastle';
 
 export * from './provider-old.mts';
 
@@ -24,22 +20,21 @@ export const DOCKER_COMPOSE_HOST_WORKTREE_ENV =
   'SANDCASTLE_HOST_WORKTREE_PATH';
 export const DOCKER_COMPOSE_CONTAINER_WORKTREE_ENV =
   'SANDCASTLE_CONTAINER_WORKTREE_PATH';
-export const DOCKER_COMPOSE_MOUNTS_ENV = 'SANDCASTLE_MOUNTS_JSON';
 
 const DEFAULT_SANDBOX_HOMEDIR = '/home/agent';
+const DEFAULT_SERVICE_NAME = 'agent';
 const DEFAULT_OUTPUT_TAIL_CHARS = 64 * 1024;
-const PUBLIC_DOCKER_CONFIG_DIR = '/tmp/sandcastle-public-docker-config';
 
-export interface DockerComposeCommandOutput {
+interface DockerComposeCommandOutput {
   readonly stdout: string;
   readonly stderr: string;
 }
 
-export interface DockerComposeCommandOptions {
+interface DockerComposeCommandOptions {
   readonly env?: NodeJS.ProcessEnv;
 }
 
-export interface DockerComposeDriver {
+interface DockerComposeDriver {
   exec(
     command: string,
     args: readonly string[],
@@ -60,46 +55,19 @@ export interface DockerComposeDriver {
   ): ReturnType<typeof nodeSpawn>;
 }
 
-export interface DockerComposeReadinessOptions {
-  /** Service to run the readiness command in; defaults to the target service. */
-  readonly serviceName?: string;
-  /** Shell command that must exit successfully before the provider returns. */
-  readonly command: string;
-  /** Total time to keep retrying the readiness command. Defaults to 30 seconds. */
-  readonly timeoutMs?: number;
-  /** Delay between readiness attempts. Defaults to 500ms. */
-  readonly intervalMs?: number;
-}
-
 export interface DockerComposeOptions {
   /** One or more Compose files passed to `docker compose --file`. */
   readonly composeFile: string | readonly string[];
-  /** Deterministic Compose project name passed to `docker compose`. */
-  readonly projectName: string;
-  /** Service whose resolved container receives Sandcastle exec/copy commands. */
-  readonly serviceName: string;
+  /** Optional Compose project name; omit when the Compose file declares `name:`. */
+  readonly projectName?: string;
+  /** Service whose resolved container receives Sandcastle exec/copy commands. Defaults to `agent`. */
+  readonly serviceName?: string;
   /** Provider environment merged with Sandcastle create-time environment. */
   readonly env?: Record<string, string>;
-  /** Additional mount metadata exposed to Compose as JSON environment. */
-  readonly mounts?: readonly MountConfig[];
-  /** Exact container names to remove before startup. No implicit replacement. */
-  readonly replaceContainers?: readonly string[];
-  /** Optional readiness command run after Compose startup. */
-  readonly readiness?: DockerComposeReadinessOptions;
-  /** Public images to pre-pull without host registry credential helpers. */
-  readonly publicPullImages?: readonly string[];
   /** Sandbox home used for resolving relative mount targets. */
   readonly sandboxHomedir?: string;
   /** Maximum retained output tail when line streaming is enabled. */
   readonly maxOutputTailChars?: number;
-  /** Injectable host command driver, mainly for focused provider tests. */
-  readonly driver?: DockerComposeDriver;
-}
-
-interface ResolvedMount {
-  readonly hostPath: string;
-  readonly sandboxPath: string;
-  readonly readonly?: boolean;
 }
 
 class BoundedTail {
@@ -109,7 +77,7 @@ class BoundedTail {
   constructor(
     private readonly maxChars: number,
     private readonly separator: string,
-  ) {}
+  ) { }
 
   push(item: string): void {
     const bounded =
@@ -137,9 +105,10 @@ const defaultDriver: DockerComposeDriver = {
       nodeExecFile(
         command,
         [...args],
-        {env: options?.env, maxBuffer: 10 * 1024 * 1024},
+        { env: options?.env, maxBuffer: 10 * 1024 * 1024 },
         (error, stdout, stderr) => {
           if (error) {
+            Object.assign(error, { stdout, stderr });
             reject(error);
             return;
           }
@@ -166,7 +135,8 @@ const defaultDriver: DockerComposeDriver = {
  * are still executed via `docker exec` inside the configured agent service.
  */
 export function dockerCompose(options: DockerComposeOptions) {
-  const driver = options.driver ?? defaultDriver;
+  const driver = defaultDriver;
+  const serviceName = options.serviceName ?? DEFAULT_SERVICE_NAME;
   const sandboxHomedir = options.sandboxHomedir ?? DEFAULT_SANDBOX_HOMEDIR;
   const maxOutputTailChars =
     options.maxOutputTailChars ?? DEFAULT_OUTPUT_TAIL_CHARS;
@@ -179,64 +149,29 @@ export function dockerCompose(options: DockerComposeOptions) {
       createOptions: BindMountCreateOptions,
     ): Promise<BindMountSandboxHandle> => {
       const worktreePath = resolveWorktreePath(createOptions);
-      const mounts = [
-        ...createOptions.mounts,
-        ...resolveUserMounts(
-          options.mounts ?? [],
-          createOptions.worktreePath,
-          worktreePath,
-          sandboxHomedir,
-        ),
-      ];
       const composeEnv = runtimeComposeEnv(options.env, createOptions, {
         worktreePath,
-        mounts,
       });
       const composeArgs = baseComposeArgs(options);
 
-      await ensurePublicImagesPulled(
-        driver,
-        options.publicPullImages ?? [],
-        composeEnv,
-      );
-
-      const replacementContainers = options.replaceContainers ?? [];
-      const existingContainers =
-        replacementContainers.length > 0
-          ? await listDockerContainerNames(driver, composeEnv)
-          : new Set<string>();
-      for (const containerName of replacementContainers) {
-        if (existingContainers.has(containerName)) {
-          await driver.exec('docker', ['rm', '-f', containerName], {
-            env: composeEnv,
-          });
-        }
-      }
-
       let composeStartupAttempted = false;
       try {
+        await stopComposeProject(driver, composeArgs, composeEnv);
         composeStartupAttempted = true;
-        await driver.exec('docker', [...composeArgs, 'up', '-d'], {
-          env: composeEnv,
-        });
+        await driver.exec(
+          'docker',
+          [...composeArgs, 'up', '--wait', '--remove-orphans'],
+          {
+            env: composeEnv,
+          },
+        );
 
         const agentContainerId = await resolveServiceContainerId(
           driver,
           composeArgs,
-          options.serviceName,
+          serviceName,
           composeEnv,
         );
-
-        if (options.readiness !== undefined) {
-          await waitForReadiness(
-            driver,
-            composeArgs,
-            options.serviceName,
-            agentContainerId,
-            options.readiness,
-            composeEnv,
-          );
-        }
 
         const unregisterShutdown = registerShutdown(() => {
           stopComposeProjectSync(driver, composeArgs, composeEnv);
@@ -296,7 +231,10 @@ function baseComposeArgs(options: DockerComposeOptions): string[] {
   const files = Array.isArray(options.composeFile)
     ? options.composeFile
     : [options.composeFile];
-  const args = ['compose', '--project-name', options.projectName];
+  const args = ['compose'];
+  if (options.projectName !== undefined) {
+    args.push('--project-name', options.projectName);
+  }
   for (const file of files) {
     args.push('--file', file);
   }
@@ -315,63 +253,11 @@ function resolveWorktreePath(createOptions: BindMountCreateOptions): string {
   return worktreeMount.sandboxPath;
 }
 
-function resolveUserMounts(
-  mounts: readonly MountConfig[],
-  hostWorktreePath: string,
-  containerWorktreePath: string,
-  sandboxHomedir: string,
-): ResolvedMount[] {
-  return mounts.map((mount) => ({
-    hostPath: resolveHostPath(mount.hostPath, hostWorktreePath),
-    sandboxPath: resolveSandboxPath(
-      mount.sandboxPath,
-      containerWorktreePath,
-      sandboxHomedir,
-    ),
-    ...(mount.readonly === undefined ? {} : {readonly: mount.readonly}),
-  }));
-}
-
-function resolveHostPath(hostPath: string, hostWorktreePath: string): string {
-  if (hostPath === '~') {
-    return homedir();
-  }
-  if (hostPath.startsWith('~/')) {
-    return path.join(homedir(), hostPath.slice(2));
-  }
-  if (path.isAbsolute(hostPath)) {
-    return hostPath;
-  }
-  return path.resolve(hostWorktreePath, hostPath);
-}
-
-function resolveSandboxPath(
-  sandboxPath: string,
-  containerWorktreePath: string,
-  sandboxHomedir: string,
-): string {
-  if (sandboxPath === '~') {
-    return sandboxHomedir;
-  }
-  if (sandboxPath.startsWith('~/')) {
-    return posixJoin(sandboxHomedir, sandboxPath.slice(2));
-  }
-  if (sandboxPath.startsWith('/')) {
-    return sandboxPath;
-  }
-  return posixJoin(containerWorktreePath, sandboxPath);
-}
-
-function posixJoin(root: string, child: string): string {
-  return `${root.replace(/\/+$/, '')}/${child.replace(/^\/+/, '')}`;
-}
-
 function runtimeComposeEnv(
   providerEnv: Record<string, string> | undefined,
   createOptions: BindMountCreateOptions,
   runtime: {
     readonly worktreePath: string;
-    readonly mounts: readonly ResolvedMount[];
   },
 ): NodeJS.ProcessEnv {
   return cleanEnv({
@@ -380,7 +266,6 @@ function runtimeComposeEnv(
     ...createOptions.env,
     [DOCKER_COMPOSE_HOST_WORKTREE_ENV]: createOptions.worktreePath,
     [DOCKER_COMPOSE_CONTAINER_WORKTREE_ENV]: runtime.worktreePath,
-    [DOCKER_COMPOSE_MOUNTS_ENV]: JSON.stringify(runtime.mounts),
   });
 }
 
@@ -404,7 +289,7 @@ async function resolveServiceContainerId(
     result = await driver.exec(
       'docker',
       [...composeArgs, 'ps', '--quiet', serviceName],
-      {env},
+      { env },
     );
   } catch (error) {
     const details = commandFailureText(error);
@@ -423,172 +308,6 @@ async function resolveServiceContainerId(
     );
   }
   return containerId;
-}
-
-async function listDockerContainerNames(
-  driver: DockerComposeDriver,
-  env: NodeJS.ProcessEnv,
-): Promise<Set<string>> {
-  const result = await driver.exec(
-    'docker',
-    ['ps', '-a', '--format', '{{.Names}}'],
-    {env},
-  );
-  return new Set(
-    result.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean),
-  );
-}
-
-async function ensurePublicImagesPulled(
-  driver: DockerComposeDriver,
-  imageNames: readonly string[],
-  env: NodeJS.ProcessEnv,
-): Promise<void> {
-  for (const imageName of imageNames) {
-    if (await dockerImageExists(driver, imageName, env)) {
-      continue;
-    }
-    await pullPublicDockerImage(driver, imageName, env);
-  }
-}
-
-async function dockerImageExists(
-  driver: DockerComposeDriver,
-  imageName: string,
-  env: NodeJS.ProcessEnv,
-): Promise<boolean> {
-  try {
-    await driver.exec(
-      'docker',
-      ['image', 'inspect', imageName, '--format', '{{.Id}}'],
-      {env},
-    );
-    return true;
-  } catch (error) {
-    const details = commandFailureText(error);
-    if (/no such (image|object)|not found/i.test(details)) {
-      return false;
-    }
-    throw new Error(
-      `Could not inspect Docker image '${imageName}'.` +
-        (details ? `\n${details}` : ''),
-    );
-  }
-}
-
-async function pullPublicDockerImage(
-  driver: DockerComposeDriver,
-  imageName: string,
-  env: NodeJS.ProcessEnv,
-): Promise<void> {
-  const publicEnv = await publicDockerCliEnv(driver, env);
-  try {
-    await driver.exec('docker', ['pull', imageName], {env: publicEnv});
-  } catch (error) {
-    const details = commandFailureText(error);
-    throw new Error(
-      `Could not pull public Docker image '${imageName}' without host registry credentials.` +
-        (details ? `\n${details}` : ''),
-    );
-  }
-}
-
-async function publicDockerCliEnv(
-  driver: DockerComposeDriver,
-  env: NodeJS.ProcessEnv,
-): Promise<NodeJS.ProcessEnv> {
-  mkdirSync(PUBLIC_DOCKER_CONFIG_DIR, {recursive: true});
-  const publicEnv = {
-    ...env,
-    DOCKER_CONFIG: PUBLIC_DOCKER_CONFIG_DIR,
-    DOCKER_CONTEXT: undefined,
-  };
-  if (!publicEnv.DOCKER_HOST) {
-    publicEnv.DOCKER_HOST = await resolveActiveDockerHost(driver, env);
-  }
-  return cleanEnv(publicEnv);
-}
-
-async function resolveActiveDockerHost(
-  driver: DockerComposeDriver,
-  env: NodeJS.ProcessEnv,
-): Promise<string> {
-  let result: DockerComposeCommandOutput;
-  try {
-    result = await driver.exec(
-      'docker',
-      ['context', 'inspect', '--format', '{{json .Endpoints.docker.Host}}'],
-      {env},
-    );
-  } catch (error) {
-    const details = commandFailureText(error);
-    throw new Error(
-      'Could not resolve the active Docker context endpoint for public image pulls.' +
-        (details ? `\n${details}` : ''),
-    );
-  }
-
-  const rawHost = result.stdout.trim();
-  const host = parseDockerContextHost(rawHost);
-  if (!host) {
-    throw new Error(
-      'Could not resolve the active Docker context endpoint for public image pulls.',
-    );
-  }
-  return host;
-}
-
-function parseDockerContextHost(rawHost: string): string {
-  try {
-    const parsed = JSON.parse(rawHost) as unknown;
-    return typeof parsed === 'string' ? parsed.trim() : '';
-  } catch {
-    return rawHost.trim();
-  }
-}
-
-async function waitForReadiness(
-  driver: DockerComposeDriver,
-  composeArgs: readonly string[],
-  defaultServiceName: string,
-  defaultContainerId: string,
-  readiness: DockerComposeReadinessOptions,
-  env: NodeJS.ProcessEnv,
-): Promise<void> {
-  const serviceName = readiness.serviceName ?? defaultServiceName;
-  const containerId =
-    serviceName === defaultServiceName
-      ? defaultContainerId
-      : await resolveServiceContainerId(driver, composeArgs, serviceName, env);
-  const timeoutMs = readiness.timeoutMs ?? 30_000;
-  const intervalMs = readiness.intervalMs ?? 500;
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-
-  do {
-    try {
-      await driver.exec(
-        'docker',
-        ['exec', containerId, 'sh', '-c', readiness.command],
-        {env},
-      );
-      return;
-    } catch (error) {
-      lastError = error;
-      if (Date.now() >= deadline) {
-        break;
-      }
-      await sleep(intervalMs);
-    }
-  } while (true);
-
-  throw new Error(
-    `Timed out waiting for Docker Compose service '${serviceName}' readiness command to pass.` +
-      (lastError ? `\n${commandFailureText(lastError)}` : ''),
-  );
 }
 
 function runDockerExec(
@@ -655,7 +374,7 @@ function runSpawnedDockerCommand(
     if (options?.onLine) {
       const stdoutTail = new BoundedTail(maxOutputTailChars, '\n');
       const stderrTail = new BoundedTail(maxOutputTailChars, '');
-      const rl = createInterface({input: proc.stdout});
+      const rl = createInterface({ input: proc.stdout });
       rl.on('line', (line) => {
         stdoutTail.push(line);
         options.onLine?.(line);
@@ -697,10 +416,10 @@ function runInteractiveDockerExec(
   args: string[],
   options: InteractiveExecOptions,
   env: NodeJS.ProcessEnv,
-): Promise<{exitCode: number}> {
+): Promise<{ exitCode: number }> {
   return new Promise((resolve, reject) => {
     const dockerArgs = ['exec'];
-    if ('isTTY' in options.stdin && (options.stdin as {isTTY?: boolean}).isTTY) {
+    if ('isTTY' in options.stdin && (options.stdin as { isTTY?: boolean }).isTTY) {
       dockerArgs.push('-it');
     } else {
       dockerArgs.push('-i');
@@ -719,7 +438,7 @@ function runInteractiveDockerExec(
       reject(new Error(`docker exec failed: ${error.message}`));
     });
     proc.on('close', (code: number | null) => {
-      resolve({exitCode: code ?? 0});
+      resolve({ exitCode: code ?? 0 });
     });
   });
 }
@@ -828,10 +547,6 @@ function registerShutdown(callback: ShutdownCallback): () => void {
       detachShutdownListeners();
     }
   };
-}
-
-function sleep(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
 function commandFailureText(error: unknown): string {

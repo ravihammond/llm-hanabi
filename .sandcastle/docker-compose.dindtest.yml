@@ -1,7 +1,8 @@
+name: sandcastle-llm-hanabi-dindtest
+
 services:
   dind:
     image: docker:dind
-    container_name: sandcastle-llm-hanabi-dind
     privileged: true
     environment:
       DOCKER_TLS_CERTDIR: ""
@@ -17,7 +18,6 @@ services:
 
   agent:
     image: sandcastle:llm-hanabi-docker
-    container_name: sandcastle-llm-hanabi-dind-agent
     depends_on:
       - dind
     network_mode: service:dind
@@ -30,11 +30,11 @@ services:
         source: ${SANDCASTLE_HOST_WORKTREE_PATH:?SANDCASTLE_HOST_WORKTREE_PATH is required}
         target: ${SANDCASTLE_CONTAINER_WORKTREE_PATH:?SANDCASTLE_CONTAINER_WORKTREE_PATH is required}
       - type: bind
-        source: ${SANDCASTLE_CODEX_SHARED_HOST_PATH:?SANDCASTLE_CODEX_SHARED_HOST_PATH is required}
+        source: ${HOME:?HOME is required}/.codex-shared
         target: /home/agent/.codex-host
         read_only: true
       - type: bind
-        source: ${SANDCASTLE_AGENTS_HOST_PATH:?SANDCASTLE_AGENTS_HOST_PATH is required}
+        source: ${HOME:?HOME is required}/.agents
         target: /home/agent/.agents
         read_only: true
 
