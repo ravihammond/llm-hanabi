@@ -21,7 +21,8 @@ import {
   type DockerComposeDriver,
   type NamedSandboxProvider,
 } from './provider.mts';
-import { PREPARE_CODEX_HOME_COMMAND } from './codex-home.mts';
+
+export const PREPARE_CODEX_HOME_COMMAND = 'set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e "/home/agent/.codex-host/$item" ]; then cp -R "/home/agent/.codex-host/$item" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml';
 
 export const DINDTEST_COMPOSE_PROJECT_NAME = 'sandcastle-llm-hanabi-dindtest';
 export const DINDTEST_AGENT_SERVICE_NAME = 'agent';
@@ -53,7 +54,7 @@ interface BuildDindtestProviderOptions {
   readonly dockerComposeDriver?: DockerComposeDriver;
 }
 
-export interface DindtestOptions {
+interface DindtestOptions {
   readonly config: string;
   readonly docker: boolean;
   readonly exec: boolean;
@@ -120,44 +121,6 @@ export function buildDindtestProvider(
   });
 
   return Object.assign(provider, { imageName: DOCKER_CAPABLE_IMAGE_NAME });
-}
-
-function createDindtestCommand() {
-  return new Command()
-    .name('dindtest')
-    .requiredOption(
-      '--config <path-to-yaml>',
-      '--config is required; requires a value.',
-    )
-    .option('--docker', 'Run inside the Docker-capable Sandcastle Sandbox.', false)
-    .option(
-      '--exec',
-      'Run the Hanabi live command directly via sandbox.exec().',
-      false,
-    )
-    .allowExcessArguments(false)
-    .exitOverride();
-}
-
-export function parseDindtestArgs(args: readonly string[]): DindtestOptions {
-  const command = createDindtestCommand().parse([...args], { from: 'user' });
-  const options = command.opts();
-  return {
-    config: options.config,
-    docker: options.docker,
-    exec: options.exec,
-  };
-}
-
-function parseOptions(): DindtestOptions {
-  const command = createDindtestCommand().parse();
-  const options = command.opts();
-
-  return {
-    config: options.config,
-    docker: options.docker,
-    exec: options.exec,
-  };
 }
 
 async function runDirectExec(
@@ -236,6 +199,31 @@ async function runViaAgentPrompt(
       },
     },
   });
+}
+
+function parseOptions(args = process.argv.slice(2)): DindtestOptions {
+  const command = new Command()
+    .name('dindtest')
+    .requiredOption(
+      '--config <path-to-yaml>',
+      '--config is required; requires a value.',
+    )
+    .option('--docker', 'Run inside the Docker-capable Sandcastle Sandbox.', false)
+    .option(
+      '--exec',
+      'Run the Hanabi live command directly via sandbox.exec().',
+      false,
+    )
+    .allowExcessArguments(false)
+    .exitOverride()
+    .parse([...args], { from: 'user' });
+  const options = command.opts();
+
+  return {
+    config: options.config,
+    docker: options.docker,
+    exec: options.exec,
+  };
 }
 
 async function main(): Promise<void> {

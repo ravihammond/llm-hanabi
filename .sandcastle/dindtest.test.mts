@@ -22,8 +22,8 @@ import {
   DIND_CACHE_VOLUME_NAME,
   type DockerComposeDriver,
 } from './provider.mts';
-import {PREPARE_CODEX_HOME_COMMAND} from './codex-home.mts';
 import {
+  PREPARE_CODEX_HOME_COMMAND,
   buildHanabiLiveCommand,
   buildDindtestProvider,
   DINDTEST_AGENT_CONTAINER_NAME,
@@ -34,7 +34,6 @@ import {
   DINDTEST_AGENTS_HOST_PATH_ENV,
   DINDTEST_PREPARE_SUBMODULES_COMMAND,
   DINDTEST_SUBMODULE_TIMEOUT_MS,
-  parseDindtestArgs,
   resolveConfigPath,
 } from './dindtest.mts';
 
@@ -225,6 +224,18 @@ function runDindtestWithMock(
     .map((line) => JSON.parse(line));
 
   return {result, events};
+}
+
+function runDindtestCli(args: readonly string[]) {
+  return spawnSync(
+    process.execPath,
+    ['--import', 'tsx', '.sandcastle/dindtest.mts', ...args],
+    {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: {...process.env},
+    },
+  );
 }
 
 test('dindtest --docker selects the Compose provider without leaking nested Docker host to host Docker commands', async (t) => {
@@ -481,8 +492,12 @@ test('dindtest Compose topology declares the loopback DinD sidecar and Docker-cl
 });
 
 test('dindtest requires a config', () => {
-  assert.throws(
-    () => parseDindtestArgs(['--exec']),
+  const result = runDindtestCli(['--exec']);
+
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(
+    result.stderr,
     /required option '--config <path-to-yaml>' not specified/,
   );
 });
