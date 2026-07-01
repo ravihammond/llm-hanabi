@@ -19,6 +19,7 @@ import {
   runCycle,
   runCycles,
   smokePromptForMode,
+  STANDARD_IMAGE_NAME,
   startDindSidecar,
   WORKER_AGENT,
 } from './main.mts';
@@ -156,61 +157,12 @@ test('ensureDockerImageBuilt does not build when Docker inspection fails for ano
   ]);
 });
 
-test('ensureDockerImageBuilt builds the Docker-capable image from its Dockerfile', () => {
-  const calls: string[][] = [];
-  const logs: string[] = [];
+test('main Sandcastle runner has no derived Docker-capable image configuration', () => {
+  const runner = readFileSync('.sandcastle/main.mts', 'utf8');
 
-  ensureDockerImageBuilt(
-    {
-      imageName: DOCKER_CAPABLE_IMAGE_NAME,
-      dockerfile: '.sandcastle/Dockerfile.docker',
-      baseImage: {imageName: 'sandcastle:llm-hanabi'},
-    },
-    (command, args) => {
-      calls.push([command, ...args]);
-      if (command === 'docker' && args[2] === DOCKER_CAPABLE_IMAGE_NAME) {
-        const error = new Error('Command failed: docker image inspect');
-        (error as Error & {stderr: Buffer}).stderr = Buffer.from(
-          `Error: No such image: ${DOCKER_CAPABLE_IMAGE_NAME}`,
-        );
-        throw error;
-      }
-      return 'sha256:existing';
-    },
-    (message) => logs.push(message),
-  );
-
-  assert.deepEqual(calls, [
-    [
-      'docker',
-      'image',
-      'inspect',
-      'sandcastle:llm-hanabi',
-      '--format',
-      '{{.Id}}',
-    ],
-    [
-      'docker',
-      'image',
-      'inspect',
-      DOCKER_CAPABLE_IMAGE_NAME,
-      '--format',
-      '{{.Id}}',
-    ],
-    [
-      'npx',
-      'sandcastle',
-      'docker',
-      'build-image',
-      '--image-name',
-      DOCKER_CAPABLE_IMAGE_NAME,
-      '--dockerfile',
-      '.sandcastle/Dockerfile.docker',
-    ],
-  ]);
-  assert.deepEqual(logs, [
-    `Docker image ${DOCKER_CAPABLE_IMAGE_NAME} is missing; building it now...`,
-  ]);
+  assert.equal(DOCKER_CAPABLE_IMAGE_NAME, STANDARD_IMAGE_NAME);
+  assert.doesNotMatch(runner, /Dockerfile\.docker/);
+  assert.doesNotMatch(runner, /const DOCKER_CAPABLE_IMAGE\b/);
 });
 
 test('defaults to a non-smoke, non-stdout run with no iteration cap when no flags are given', () => {
@@ -593,7 +545,7 @@ test('runCycle uses the Docker-capable sandbox when selected', async () => {
   assert.equal(calls[0].sandbox.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
   assert.equal(calls[0].sandbox.env.UV_PROJECT_ENVIRONMENT, undefined);
   assert.equal(calls[0].sandbox.env.UV_CACHE_DIR, undefined);
-  assert.equal(calls[0].sandbox.imageName, DOCKER_CAPABLE_IMAGE_NAME);
+  assert.equal(calls[0].sandbox.imageName, STANDARD_IMAGE_NAME);
 });
 
 test('worker sandboxes do not force image-owned uv cache or project environments', async () => {

@@ -10,7 +10,11 @@ The Standard Sandcastle Sandbox is the default for ordinary coding loops:
 npm run sandcastle
 ```
 
-It stays lightweight. It does not get Docker client tooling, a Docker daemon, a privileged sidecar, or Hanabi.live service dependencies. Standard worker concurrency remains controlled by the normal Sandcastle runner settings.
+It uses the same `sandcastle:llm-hanabi` image as Docker-capable mode, so the
+Docker CLI and Compose plugin are present in the image. Standard mode is still
+not Docker-capable because it does not get a Docker daemon, a privileged sidecar,
+or the `DOCKER_HOST` runtime wiring. Standard worker concurrency remains
+controlled by the normal Sandcastle runner settings.
 
 ## Docker-capable Sandcastle Sandbox
 
@@ -30,9 +34,11 @@ Docker-capable mode is limited to one worker. That no-concurrency rule prevents 
 
 ## Compose Lifecycle
 
-Compose owns startup and teardown for the local Docker-capable `dindtest` sandbox pair:
+Compose owns startup and teardown for the local Docker-capable `dindtest`
+sandbox pair. Compose discovers `.sandcastle/compose.yaml` from the provider's
+working directory:
 
-- `dindtest` startup runs `docker compose --file .sandcastle/docker-compose.dindtest.yml down --remove-orphans`, then `docker compose --file .sandcastle/docker-compose.dindtest.yml up --wait --remove-orphans`.
+- `dindtest` startup runs `docker compose down --remove-orphans`, then `docker compose up --wait --remove-orphans`.
 - The provider does not pre-remove fixed container names; Compose owns service container recreation.
 - Normal close uses `docker compose down --remove-orphans`.
 - Normal close does not remove the `sandcastle-llm-hanabi-dind-cache` volume, so the nested Docker cache survives.
@@ -52,7 +58,7 @@ Before the Compose-backed agent starts, live `dindtest` initializes the pinned
 Sandcastle worktree. This keeps the temporary worktree isolated while ensuring
 the nested Docker daemon can build Hanabi.live from the expected source files.
 
-When `--docker` is selected, `dindtest` uses `.sandcastle/docker-compose.dindtest.yml` for the implemented local Compose path. That Compose file owns the stable topology: a Docker-client-only agent service, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
+When `--docker` is selected, `dindtest` uses `.sandcastle/compose.yaml` for the implemented local Compose path. That Compose file owns the stable topology: a Docker-client-only agent service using `sandcastle:llm-hanabi`, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
 
 `dindtest` startup runs Compose teardown for the named project before starting it again with `up --wait --remove-orphans`. Normal close runs Compose teardown without removing named volumes, so the nested Docker cache survives.
 
@@ -69,7 +75,8 @@ For Compose-owned `dindtest`, reset guidance stays narrow: stop the named Compos
 The narrow manual equivalent is:
 
 ```sh
-docker compose --file .sandcastle/docker-compose.dindtest.yml down --remove-orphans
+cd .sandcastle
+docker compose down --remove-orphans
 docker volume rm sandcastle-llm-hanabi-dind-cache
 ```
 

@@ -58,7 +58,6 @@ import {
 import {
   buildProvider,
   commandFailureText,
-  DOCKER_CAPABLE_IMAGE_NAME,
   resetDockerCapableSandcastle,
   STANDARD_IMAGE_NAME,
   type HostCommandRunner,
@@ -483,24 +482,12 @@ interface SandcastleImage {
   readonly imageName: string;
   /** Custom Dockerfile passed to Sandcastle's build-image command. */
   readonly dockerfile?: string;
-  /** Image that must exist before this image can be built. */
-  readonly baseImage?: SandcastleImage;
 }
 
 const STANDARD_IMAGE: SandcastleImage = {
   imageName: STANDARD_IMAGE_NAME,
   dockerfile: '.sandcastle/Dockerfile',
 };
-
-const DOCKER_CAPABLE_IMAGE: SandcastleImage = {
-  imageName: DOCKER_CAPABLE_IMAGE_NAME,
-  dockerfile: '.sandcastle/Dockerfile.docker',
-  baseImage: STANDARD_IMAGE,
-};
-
-function imageForMode(mode: SandboxMode): SandcastleImage {
-  return mode === 'docker-capable' ? DOCKER_CAPABLE_IMAGE : STANDARD_IMAGE;
-}
 
 /**
  * Ensures the Docker sandbox image exists locally, building it on demand.
@@ -516,10 +503,6 @@ export function ensureDockerImageBuilt(
   exec: HostCommandRunner = execFileSync as HostCommandRunner,
   log: (message: string) => void = console.log,
 ): void {
-  if (image.baseImage) {
-    ensureDockerImageBuilt(image.baseImage, exec, log);
-  }
-
   try {
     // `docker image inspect` exits non-zero when the image is absent. We
     // capture output so other Docker failures can be reported accurately.
@@ -900,7 +883,7 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
   const runFn = deps.run ?? run;
   const makeAgent = deps.makeAgent ?? buildAgent;
   const sandboxMode = deps.sandboxMode ?? 'standard';
-  const image = imageForMode(sandboxMode);
+  const image = STANDARD_IMAGE;
   const ensureImage =
     deps.ensureImage ?? (() => ensureDockerImageBuilt(image));
   const sandbox = buildProvider({
@@ -1032,7 +1015,7 @@ async function main(): Promise<void> {
   }
 
   const sandboxMode: SandboxMode = docker ? 'docker-capable' : 'standard';
-  const image = imageForMode(sandboxMode);
+  const image = STANDARD_IMAGE;
 
   // Prepare the host before starting the run. Order matters: build the image
   // first, then resolve credentials.

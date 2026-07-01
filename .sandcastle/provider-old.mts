@@ -12,8 +12,8 @@ import {docker, type DockerOptions} from '@ai-hero/sandcastle/sandboxes/docker';
 /** Standard Sandcastle agent image used by default. */
 export const STANDARD_IMAGE_NAME = 'sandcastle:llm-hanabi';
 
-/** Docker-capable Sandcastle agent image with Docker client tooling. */
-export const DOCKER_CAPABLE_IMAGE_NAME = 'sandcastle:llm-hanabi-docker';
+/** Docker-capable mode uses the same agent image as standard mode. */
+export const DOCKER_CAPABLE_IMAGE_NAME = STANDARD_IMAGE_NAME;
 
 /** Loopback-only nested Docker daemon endpoint inside Docker-capable mode. */
 export const DOCKER_CAPABLE_DOCKER_HOST = 'tcp://127.0.0.1:2375';

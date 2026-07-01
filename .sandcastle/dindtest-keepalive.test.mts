@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {test} from 'node:test';
 
 const DOCKERFILE = '.sandcastle/Dockerfile';
@@ -28,4 +28,18 @@ test('dindtest agent keepalive comes from the Docker image default command', () 
   assert.match(dockerfile, /^CMD \["sleep", "infinity"\]$/m);
   assert.doesNotMatch(dockerfile, /^ENTRYPOINT\b/m);
   assert.doesNotMatch(agentService, /^\s+command:/m);
+});
+
+test('single Sandcastle Dockerfile installs Docker client tooling only', () => {
+  const dockerfile = readText(DOCKERFILE);
+
+  assert.match(dockerfile, /download\.docker\.com\/linux\/debian/);
+  assert.match(dockerfile, /apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin/);
+  assert.doesNotMatch(dockerfile, /\bdocker-ce\b(?!-cli)/);
+  assert.doesNotMatch(dockerfile, /\bcontainerd\.io\b/);
+  assert.doesNotMatch(dockerfile, /\bdocker-buildx-plugin\b/);
+});
+
+test('Sandcastle has no derived Docker-capable Dockerfile', () => {
+  assert.equal(existsSync('.sandcastle/Dockerfile.docker'), false);
 });

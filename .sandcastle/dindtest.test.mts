@@ -449,7 +449,7 @@ test('dindtest Compose topology declares the loopback DinD sidecar and Docker-cl
   assert.match(topology, /^name: sandcastle-llm-hanabi-dindtest$/m);
   assert.match(
     topology,
-    /agent:\n(?:.*\n)*?\s+image: sandcastle:llm-hanabi-docker/,
+    /agent:\n(?:.*\n)*?\s+image: sandcastle:llm-hanabi$/m,
   );
   assert.doesNotMatch(topology, /^\s+container_name:/m);
   assert.match(topology, /DOCKER_HOST: tcp:\/\/127\.0\.0\.1:2375/);

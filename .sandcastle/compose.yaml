@@ -17,7 +17,7 @@ services:
         target: ${SANDCASTLE_CONTAINER_WORKTREE_PATH:?SANDCASTLE_CONTAINER_WORKTREE_PATH is required}
 
   agent:
-    image: sandcastle:llm-hanabi-docker
+    image: sandcastle:llm-hanabi
     depends_on:
       - dind
     network_mode: service:dind

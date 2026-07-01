@@ -197,14 +197,11 @@ def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
     assert "WANDB_MODE=disabled" in dockerfile
 
 
-def test_sandcastle_image_is_thin_layer_on_test_base() -> None:
+def test_sandcastle_image_builds_single_agent_image_from_test_base() -> None:
     dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
     duplicated_toolchain_fragments = [
         "ghcr.io/astral-sh/uv",
         "node:",
-        "docker-ce-cli",
-        "docker-compose-plugin",
-        "download.docker.com",
         "libosmesa6",
         "libglx-mesa0",
         "postgresql-",
@@ -223,22 +220,23 @@ def test_sandcastle_image_is_thin_layer_on_test_base() -> None:
     assert "useradd" in dockerfile
     assert "CODEX_HOME=/home/agent/.codex" in dockerfile
     assert "mkdir -p /home/agent/.codex" in dockerfile
-    assert 'ENTRYPOINT ["sleep", "infinity"]' in dockerfile
+    assert 'CMD ["sleep", "infinity"]' in dockerfile
+    assert "ENTRYPOINT" not in dockerfile
     assert all(fragment not in dockerfile for fragment in duplicated_toolchain_fragments)
 
 
-def test_sandcastle_image_prewarms_project_uv_environment() -> None:
+def test_sandcastle_image_does_not_prewarm_project_uv_environment() -> None:
     dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
 
-    assert "UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv" in dockerfile
-    assert "UV_CACHE_DIR=/home/agent/.cache/uv" in dockerfile
-    assert "pyproject.toml uv.lock README.md LICENSE /tmp/llm-hanabi/" in dockerfile
-    assert "uv sync --locked --no-install-project" in dockerfile
-    assert "chown -R \"${AGENT_UID}:${AGENT_GID}\" /home/agent/.cache" in dockerfile
+    assert "UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv" not in dockerfile
+    assert "UV_CACHE_DIR=/home/agent/.cache/uv" not in dockerfile
+    assert "pyproject.toml uv.lock README.md LICENSE /tmp/llm-hanabi/" not in dockerfile
+    assert "uv sync --locked --no-install-project" not in dockerfile
+    assert "chown -R \"${AGENT_UID}:${AGENT_GID}\" /home/agent/.cache" not in dockerfile
 
 
-def test_docker_capable_sandcastle_image_installs_only_docker_client_tooling() -> None:
-    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile.docker").read_text()
+def test_single_sandcastle_image_installs_only_docker_client_tooling() -> None:
+    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
     service_dependency_fragments = [
         "postgresql-",
         "golang",
@@ -249,28 +247,22 @@ def test_docker_capable_sandcastle_image_installs_only_docker_client_tooling() -
         "libglx-mesa0",
     ]
 
-    assert re.search(r"(?m)^FROM sandcastle:llm-hanabi$", dockerfile)
+    assert re.search(r"(?m)^FROM test-base(?::latest)?$", dockerfile)
     assert "download.docker.com/linux/debian" in dockerfile
     assert "docker-ce-cli" in dockerfile
     assert "docker-compose-plugin" in dockerfile
     assert "docker-ce " not in dockerfile
     assert "containerd.io" not in dockerfile
     assert "docker-buildx-plugin" not in dockerfile
-    assert "USER agent" in dockerfile
+    assert "USER ${AGENT_UID}:${AGENT_GID}" in dockerfile
     assert all(fragment not in dockerfile for fragment in service_dependency_fragments)
 
 
-def test_docker_capable_sandcastle_image_inherits_prewarmed_uv_environment() -> None:
-    standard_dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
-    docker_capable_dockerfile = (
-        REPO_ROOT / ".sandcastle" / "Dockerfile.docker"
-    ).read_text()
+def test_sandcastle_has_no_derived_docker_capable_dockerfile() -> None:
+    dockerfile = (REPO_ROOT / ".sandcastle" / "Dockerfile").read_text()
 
-    assert re.search(r"(?m)^FROM sandcastle:llm-hanabi$", docker_capable_dockerfile)
-    assert "UV_PROJECT_ENVIRONMENT=/home/agent/.cache/llm-hanabi/venv" in standard_dockerfile
-    assert "UV_CACHE_DIR=/home/agent/.cache/uv" in standard_dockerfile
-    assert "uv sync --locked --no-install-project" in standard_dockerfile
-    assert "uv sync" not in docker_capable_dockerfile
+    assert not (REPO_ROOT / ".sandcastle" / "Dockerfile.docker").exists()
+    assert "FROM sandcastle:llm-hanabi" not in dockerfile
 
 
 def test_sandcastle_scripts_keep_single_public_run_command() -> None:
@@ -307,8 +299,9 @@ def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_follow
         "repo-scoped named volume",
         "loopback-only inside the sandbox pair",
         "not published to the host or LAN",
-        "`docker compose --file .sandcastle/docker-compose.dindtest.yml down --remove-orphans`",
-        "`docker compose --file .sandcastle/docker-compose.dindtest.yml up --wait --remove-orphans`",
+        "Compose discovers `.sandcastle/compose.yaml`",
+        "`docker compose down --remove-orphans`",
+        "`docker compose up --wait --remove-orphans`",
         "does not pre-remove fixed container names",
         "does not remove the `sandcastle-llm-hanabi-dind-cache` volume",
         "remove only the `sandcastle-llm-hanabi-dind-cache` volume",
@@ -336,6 +329,7 @@ def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_follow
         "loopback-only inside the sandbox pair",
         "not published to the host or LAN",
         "does not pin service `container_name` values",
+        "Compose discovers `.sandcastle/compose.yaml`",
         "up --wait --remove-orphans",
         "rather than pre-removing fixed container names",
         "Normal close uses `docker compose down --remove-orphans`",
