@@ -1,20 +1,12 @@
-import {
-  execFile as nodeExecFile,
-  execFileSync as nodeExecFileSync,
-} from 'node:child_process';
-import { copyFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
 import {
   codex,
   createSandbox as sandcastleCreateSandbox,
   run as sandcastleRun,
-  type CloseResult,
-  type RunOptions,
 } from '@ai-hero/sandcastle';
 import { Command, CommanderError } from '@commander-js/extra-typings';
 
@@ -48,9 +40,6 @@ export const DINDTEST_SUBMODULE_PATHS = [
   'third_party/hanabi-live',
   'third_party/willflame-bot',
 ] as const;
-export const DINDTEST_COPY_TO_WORKTREE_PATHS = [
-  'docker-compose.hanabi-live.yml',
-] as const;
 export const DINDTEST_PREPARE_SUBMODULES_COMMAND = [
   `GIT_TERMINAL_PROMPT=0 git submodule sync --recursive -- ${DINDTEST_SUBMODULE_PATHS.join(' ')}`,
   `GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive -- ${DINDTEST_SUBMODULE_PATHS.join(' ')}`,
@@ -64,24 +53,13 @@ interface BuildDindtestProviderOptions {
   readonly dockerComposeDriver?: DockerComposeDriver;
 }
 
-const execFile = promisify(nodeExecFile);
-
-export interface ResolvedConfigFile {
-  readonly sourcePath: string;
-  readonly worktreeRelativePath: string;
-  readonly sandboxPath: string;
-}
-
 export interface DindtestOptions {
   readonly config: string;
   readonly docker: boolean;
   readonly exec: boolean;
 }
 
-export function resolveConfigFile(
-  configPath: string,
-  cwd: string,
-): ResolvedConfigFile {
+export function resolveConfigPath(configPath: string, cwd: string): string {
   const sourcePath = path.resolve(cwd, configPath);
   const worktreeRelativePath = path.relative(cwd, sourcePath);
   if (
@@ -93,20 +71,7 @@ export function resolveConfigFile(
       `--config must point inside the repository worktree: ${configPath}`,
     );
   }
-  return {
-    sourcePath,
-    worktreeRelativePath,
-    sandboxPath: worktreeRelativePath.split(path.sep).join(path.posix.sep),
-  };
-}
-
-export async function stageConfigFile(
-  configFile: ResolvedConfigFile,
-  worktreePath: string,
-): Promise<void> {
-  const targetPath = path.join(worktreePath, configFile.worktreeRelativePath);
-  await mkdir(path.dirname(targetPath), { recursive: true });
-  await copyFile(configFile.sourcePath, targetPath);
+  return worktreeRelativePath.split(path.sep).join(path.posix.sep);
 }
 
 function shellQuote(value: string): string {
@@ -116,94 +81,8 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-export function buildHanabiLiveCommand(configFile: ResolvedConfigFile): string {
-  return `uv run --no-cache hanabi-live --config ${shellQuote(configFile.sandboxPath)} --no-browser`;
-}
-
-function isDindtestExecBranch(branch: string): boolean {
-  return branch.startsWith('sandcastle/dindtest-exec-');
-}
-
-export async function forceRemoveWorktree(
-  worktreePath: string,
-  branch: string,
-): Promise<void> {
-  await execFile('git', ['worktree', 'remove', '--force', worktreePath], {
-    cwd: process.cwd(),
-  });
-  if (!isDindtestExecBranch(branch)) {
-    return;
-  }
-  await execFile('git', ['branch', '-D', branch], {
-    cwd: process.cwd(),
-  }).catch(() => undefined);
-}
-
-function forceRemoveWorktreeSync(worktreePath: string, branch: string): void {
-  nodeExecFileSync('git', ['worktree', 'remove', '--force', worktreePath], {
-    cwd: process.cwd(),
-    stdio: 'ignore',
-  });
-  if (!isDindtestExecBranch(branch)) {
-    return;
-  }
-  try {
-    nodeExecFileSync('git', ['branch', '-D', branch], {
-      cwd: process.cwd(),
-      stdio: 'ignore',
-    });
-  } catch {
-    // The worktree is the important cleanup; branch deletion is best-effort.
-  }
-}
-
-function registerWorktreeExitCleanup(
-  worktreePath: string,
-  branch: string,
-): () => void {
-  const cleanup = () => {
-    try {
-      forceRemoveWorktreeSync(worktreePath, branch);
-    } catch {
-      // Process exit cleanup is best-effort only.
-    }
-  };
-  process.once('exit', cleanup);
-  return () => {
-    process.removeListener('exit', cleanup);
-  };
-}
-
-async function removePreservedWorktree(
-  closeResult: CloseResult | undefined,
-  branch: string,
-): Promise<void> {
-  if (closeResult?.preservedWorktreePath === undefined) {
-    return;
-  }
-  await forceRemoveWorktree(closeResult.preservedWorktreePath, branch);
-}
-
-export function buildSubmoduleWorktreeHooks() {
-  return {
-    host: {
-      onWorktreeReady: [
-        {
-          command: DINDTEST_PREPARE_SUBMODULES_COMMAND,
-          timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
-        },
-      ],
-    },
-  };
-}
-
-function buildAgentPromptHooks() {
-  return {
-    ...buildSubmoduleWorktreeHooks(),
-    sandbox: {
-      onSandboxReady: [{ command: PREPARE_CODEX_HOME_COMMAND }],
-    },
-  };
+export function buildHanabiLiveCommand(configPath: string): string {
+  return `uv run --no-cache hanabi-live --config ${shellQuote(configPath)} --no-browser`;
 }
 
 export function buildDindtestProvider(
@@ -284,22 +163,24 @@ function parseOptions(): DindtestOptions {
 async function runDirectExec(
   sandboxProvider: NamedSandboxProvider,
   command: string,
-  configFile: ResolvedConfigFile,
 ): Promise<void> {
   const branch = `sandcastle/dindtest-exec-${Date.now()}`;
   const sandbox = await sandcastleCreateSandbox({
     branch,
     sandbox: sandboxProvider,
-    copyToWorktree: [...DINDTEST_COPY_TO_WORKTREE_PATHS],
-    hooks: buildSubmoduleWorktreeHooks(),
+    hooks: {
+      host: {
+        onWorktreeReady: [
+          {
+            command: DINDTEST_PREPARE_SUBMODULES_COMMAND,
+            timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
+          },
+        ],
+      },
+    },
   });
-  const unregisterWorktreeExitCleanup = registerWorktreeExitCleanup(
-    sandbox.worktreePath,
-    branch,
-  );
 
   try {
-    await stageConfigFile(configFile, sandbox.worktreePath);
     let streamedStdout = false;
     const result = await sandbox.exec(command, {
       onLine: (line) => {
@@ -315,18 +196,14 @@ async function runDirectExec(
       throw new Error(`sandbox.exec failed with exit code ${result.exitCode}`);
     }
   } finally {
-    try {
-      await removePreservedWorktree(await sandbox.close(), branch);
-    } finally {
-      unregisterWorktreeExitCleanup();
-    }
+    await sandbox.close();
   }
 }
 
-export function buildAgentPromptRunOptions(
+async function runViaAgentPrompt(
   sandboxProvider: NamedSandboxProvider,
   command: string,
-): RunOptions {
+): Promise<void> {
   const completionSignal = 'DINDTEST_COMPLETE';
   const prompt = `
   Run this command: \`${command}\`.
@@ -334,7 +211,7 @@ export function buildAgentPromptRunOptions(
   When finished, print exactly: ${completionSignal}.
   `;
 
-  return {
+  await sandcastleRun({
     name: 'hanabi-live',
     sandbox: sandboxProvider,
     agent: codex('gpt-5.5', {
@@ -345,15 +222,27 @@ export function buildAgentPromptRunOptions(
     maxIterations: 1,
     branchStrategy: { type: 'head' },
     logging: { type: 'stdout', verbose: true },
-    hooks: buildAgentPromptHooks(),
-  };
+    hooks: {
+      host: {
+        onWorktreeReady: [
+          {
+            command: DINDTEST_PREPARE_SUBMODULES_COMMAND,
+            timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
+          },
+        ],
+      },
+      sandbox: {
+        onSandboxReady: [{ command: PREPARE_CODEX_HOME_COMMAND }],
+      },
+    },
+  });
 }
 
 async function main(): Promise<void> {
   const options = parseOptions();
   const cwd = process.cwd();
-  const configFile = resolveConfigFile(options.config, cwd);
-  const command = buildHanabiLiveCommand(configFile);
+  const configPath = resolveConfigPath(options.config, cwd);
+  const command = buildHanabiLiveCommand(configPath);
 
   const provider = buildDindtestProvider({
     withDocker: options.docker,
@@ -361,11 +250,11 @@ async function main(): Promise<void> {
   });
 
   if (options.exec) {
-    await runDirectExec(provider, command, configFile);
+    await runDirectExec(provider, command);
     return;
   }
 
-  await sandcastleRun(buildAgentPromptRunOptions(provider, command));
+  await runViaAgentPrompt(provider, command);
 }
 
 if (import.meta.main) {

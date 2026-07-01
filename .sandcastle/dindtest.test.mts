@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {EventEmitter} from 'node:events';
 import {
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -22,14 +22,12 @@ import {
   DIND_CACHE_VOLUME_NAME,
   type DockerComposeDriver,
 } from './provider.mts';
+import {PREPARE_CODEX_HOME_COMMAND} from './codex-home.mts';
 import {
-  buildAgentPromptRunOptions,
   buildHanabiLiveCommand,
   buildDindtestProvider,
-  buildSubmoduleWorktreeHooks,
   DINDTEST_AGENT_CONTAINER_NAME,
   DINDTEST_CODEX_SHARED_HOST_PATH_ENV,
-  DINDTEST_COPY_TO_WORKTREE_PATHS,
   DINDTEST_COMPOSE_FILE,
   DINDTEST_COMPOSE_PROJECT_NAME,
   DINDTEST_AGENT_SERVICE_NAME,
@@ -37,8 +35,7 @@ import {
   DINDTEST_PREPARE_SUBMODULES_COMMAND,
   DINDTEST_SUBMODULE_TIMEOUT_MS,
   parseDindtestArgs,
-  resolveConfigFile,
-  stageConfigFile,
+  resolveConfigPath,
 } from './dindtest.mts';
 
 function createDriver(existingContainers: readonly string[]) {
@@ -95,6 +92,139 @@ function createDriver(existingContainers: readonly string[]) {
 
 function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
+}
+
+function createSandcastleMockLoader(): string {
+  const testRoot = mkdtempSync(path.join(tmpdir(), 'dindtest-mock-'));
+  const loaderPath = path.join(testRoot, 'loader.mjs');
+  const sandcastleSource = `
+    import {appendFileSync} from 'node:fs';
+
+    const record = (event) => {
+      appendFileSync(process.env.DINDTEST_MOCK_LOG, JSON.stringify(event) + '\\n');
+    };
+
+    export function codex(model, options) {
+      return {type: 'codex', model, options};
+    }
+
+    export async function run(options) {
+      record({type: 'run', options});
+      return {commits: []};
+    }
+
+    export async function createSandbox(options) {
+      record({type: 'createSandbox', options});
+      return {
+        worktreePath: process.env.DINDTEST_MOCK_WORKTREE,
+        exec: async (command, execOptions) => {
+          record({
+            type: 'exec',
+            command,
+            streamsLines: typeof execOptions?.onLine === 'function',
+          });
+          execOptions?.onLine?.('join http://localhost:5000');
+          return {stdout: '', stderr: '', exitCode: 0};
+        },
+        close: async () => {
+          record({type: 'close'});
+          return {preservedWorktreePath: '/tmp/dindtest-preserved-worktree'};
+        },
+      };
+    }
+
+    export function createBindMountSandboxProvider(options) {
+      return {
+        tag: 'bind-mount',
+        name: options.name,
+        env: options.env ?? {},
+        sandboxHomedir: options.sandboxHomedir,
+        create: options.create,
+      };
+    }
+  `;
+  const dockerSource = `
+    export function docker(options = {}) {
+      return {
+        tag: 'bind-mount',
+        name: 'docker',
+        imageName: options.imageName,
+        env: options.env ?? {},
+        sandboxHomedir: '/home/agent',
+        create: async () => ({
+          worktreePath: '/home/agent/workspace',
+          exec: async () => ({stdout: '', stderr: '', exitCode: 0}),
+          close: async () => undefined,
+        }),
+      };
+    }
+  `;
+  const loaderSource = `
+    import {registerHooks} from 'node:module';
+
+    const modules = new Map([
+      ['@ai-hero/sandcastle', ${JSON.stringify(sandcastleSource)}],
+      ['@ai-hero/sandcastle/sandboxes/docker', ${JSON.stringify(dockerSource)}],
+    ]);
+
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const source = modules.get(specifier);
+        if (source !== undefined) {
+          return {
+            url: 'data:text/javascript,' + encodeURIComponent(source),
+            shortCircuit: true,
+          };
+        }
+        return nextResolve(specifier, context);
+      },
+    });
+  `;
+
+  writeFileSync(loaderPath, loaderSource, 'utf8');
+  return loaderPath;
+}
+
+function runDindtestWithMock(
+  t: Parameters<typeof test>[1],
+  args: readonly string[],
+) {
+  const loaderPath = createSandcastleMockLoader();
+  const worktreePath = mkdtempSync(path.join(tmpdir(), 'dindtest-worktree-'));
+  const logPath = path.join(path.dirname(loaderPath), 'events.jsonl');
+  t.after(() => {
+    rmSync(path.dirname(loaderPath), {recursive: true, force: true});
+    rmSync(worktreePath, {recursive: true, force: true});
+  });
+
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--import',
+      loaderPath,
+      '.sandcastle/dindtest.mts',
+      ...args,
+    ],
+    {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        DINDTEST_MOCK_LOG: logPath,
+        DINDTEST_MOCK_WORKTREE: worktreePath,
+        GH_TOKEN: 'gh-token',
+      },
+    },
+  );
+  const events = readFileSync(logPath, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+
+  return {result, events};
 }
 
 test('dindtest --docker selects the Compose provider without leaking nested Docker host to host Docker commands', async (t) => {
@@ -216,6 +346,98 @@ test('dindtest --docker selects the Compose provider without leaking nested Dock
   await handle.close();
 });
 
+test('dindtest --docker --exec runs the Hanabi command in a Sandcastle sandbox and leaves lifecycle cleanup to Sandcastle', (t) => {
+  const {result, events} = runDindtestWithMock(t, [
+    '--docker',
+    '--config',
+    'configs/hanabi_live/docker_willflame.yaml',
+    '--exec',
+  ]);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /join http:\/\/localhost:5000/);
+
+  const createSandbox = events.find(
+    (event) => event.type === 'createSandbox',
+  );
+  assert.ok(createSandbox);
+  assert.match(
+    createSandbox.options.branch,
+    /^sandcastle\/dindtest-exec-\d+$/,
+  );
+  assert.equal(createSandbox.options.sandbox.name, 'docker-compose');
+  assert.equal(createSandbox.options.copyToWorktree, undefined);
+  assert.deepEqual(createSandbox.options.hooks, {
+    host: {
+      onWorktreeReady: [
+        {
+          command: DINDTEST_PREPARE_SUBMODULES_COMMAND,
+          timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
+        },
+      ],
+    },
+  });
+
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'exec' || event.type === 'close')
+      .map((event) => event.type),
+    ['exec', 'close'],
+  );
+  assert.equal(
+    events.find((event) => event.type === 'exec')?.command,
+    'uv run --no-cache hanabi-live --config configs/hanabi_live/docker_willflame.yaml --no-browser',
+  );
+});
+
+test('dindtest --docker prompt mode starts a Sandcastle run with the Hanabi command and sandbox hooks', (t) => {
+  const {result, events} = runDindtestWithMock(t, [
+    '--docker',
+    '--config',
+    'configs/hanabi_live/docker_willflame.yaml',
+  ]);
+
+  assert.equal(result.status, 0, result.stderr);
+
+  const run = events.find((event) => event.type === 'run');
+  assert.ok(run);
+  assert.equal(run.options.name, 'hanabi-live');
+  assert.equal(run.options.sandbox.name, 'docker-compose');
+  assert.equal(run.options.maxIterations, 1);
+  assert.deepEqual(run.options.branchStrategy, {type: 'head'});
+  assert.deepEqual(run.options.logging, {type: 'stdout', verbose: true});
+  assert.deepEqual(run.options.agent, {
+    type: 'codex',
+    model: 'gpt-5.5',
+    options: {
+      effort: 'xhigh',
+      env: {CODEX_HOME: '/home/agent/.codex'},
+    },
+  });
+  assert.match(
+    run.options.prompt,
+    /Run this command: `uv run --no-cache hanabi-live --config configs\/hanabi_live\/docker_willflame\.yaml --no-browser`/,
+  );
+  assert.match(run.options.prompt, /DINDTEST_COMPLETE/);
+  assert.deepEqual(run.options.hooks, {
+    host: {
+      onWorktreeReady: [
+        {
+          command: DINDTEST_PREPARE_SUBMODULES_COMMAND,
+          timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
+        },
+      ],
+    },
+    sandbox: {
+      onSandboxReady: [{command: PREPARE_CODEX_HOME_COMMAND}],
+    },
+  });
+  assert.equal(
+    events.some((event) => event.type === 'createSandbox'),
+    false,
+  );
+});
+
 test('dindtest Compose topology declares the loopback DinD sidecar and Docker-client agent', () => {
   const topology = readFileSync(DINDTEST_COMPOSE_FILE, 'utf8');
 
@@ -266,128 +488,14 @@ test('dindtest requires a config', () => {
 });
 
 test('dindtest builds the Hanabi live no-browser command for a repo config', () => {
-  const configFile = resolveConfigFile(
+  const configPath = resolveConfigPath(
     'configs/hanabi_live/docker_willflame.yaml',
     '/repo',
   );
 
-  assert.deepEqual(configFile, {
-    sourcePath: '/repo/configs/hanabi_live/docker_willflame.yaml',
-    worktreeRelativePath: 'configs/hanabi_live/docker_willflame.yaml',
-    sandboxPath: 'configs/hanabi_live/docker_willflame.yaml',
-  });
+  assert.equal(configPath, 'configs/hanabi_live/docker_willflame.yaml');
   assert.equal(
-    buildHanabiLiveCommand(configFile),
+    buildHanabiLiveCommand(configPath),
     'uv run --no-cache hanabi-live --config configs/hanabi_live/docker_willflame.yaml --no-browser',
   );
-});
-
-test('dindtest live exec initializes pinned submodules before sandbox startup', () => {
-  const hooks = buildSubmoduleWorktreeHooks().host.onWorktreeReady;
-  assert.equal(hooks?.length, 1);
-  assert.equal(hooks[0].timeoutMs, DINDTEST_SUBMODULE_TIMEOUT_MS);
-  assert.equal(hooks[0].command, DINDTEST_PREPARE_SUBMODULES_COMMAND);
-  assert.match(
-    hooks[0].command,
-    /GIT_TERMINAL_PROMPT=0 git submodule sync --recursive -- third_party\/hanabi-live third_party\/willflame-bot/,
-  );
-  assert.match(
-    hooks[0].command,
-    /GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive -- third_party\/hanabi-live third_party\/willflame-bot/,
-  );
-  assert.match(
-    hooks[0].command,
-    /test -f third_party\/hanabi-live\/install\/database_schema\.sql/,
-  );
-  assert.match(
-    hooks[0].command,
-    /test -f third_party\/willflame-bot\/package\.json/,
-  );
-});
-
-test('dindtest direct exec copies the Hanabi Compose file into the sandbox worktree', () => {
-  assert.deepEqual(DINDTEST_COPY_TO_WORKTREE_PATHS, [
-    'docker-compose.hanabi-live.yml',
-  ]);
-});
-
-test('dindtest agent prompt prepares Codex home before Codex starts', async () => {
-  const fakeProvider = {
-    tag: 'bind-mount',
-    name: 'docker-compose',
-    env: {},
-    sandboxHomedir: '/home/agent',
-    create: async () => {
-      throw new Error('create should be owned by Sandcastle run');
-    },
-  };
-
-  const runOptions = buildAgentPromptRunOptions(
-    fakeProvider as never,
-    'uv run --no-cache hanabi-live --config configs/hanabi_live/docker_willflame.yaml --no-browser',
-  );
-
-  const hooks = runOptions?.hooks?.sandbox?.onSandboxReady;
-  assert.ok(
-    hooks?.length,
-    'expected dindtest agent mode to prepare /home/agent/.codex before Codex starts',
-  );
-  assert.match(hooks[0].command, /\/home\/agent\/\.codex-host/);
-  assert.match(hooks[0].command, /auth\.json/);
-  assert.match(hooks[0].command, /config\.toml/);
-  assert.match(
-    hooks[0].command,
-    /test -s \/home\/agent\/\.codex\/auth\.json/,
-  );
-  assert.match(
-    runOptions.prompt ?? '',
-    /When the game is ready, print the join link, and I'll play/,
-  );
-});
-
-test('dindtest live exec stages the host config into the sandbox worktree', async (t) => {
-  const hostRoot = mkdtempSync(path.join(tmpdir(), 'dindtest-host-'));
-  const worktreePath = mkdtempSync(path.join(tmpdir(), 'dindtest-worktree-'));
-  t.after(() => {
-    rmSync(hostRoot, {recursive: true, force: true});
-    rmSync(worktreePath, {recursive: true, force: true});
-  });
-
-  const configPath = 'configs/hanabi_live/docker_willflame.yaml';
-  const hostConfigPath = path.join(hostRoot, configPath);
-  const worktreeConfigPath = path.join(worktreePath, configPath);
-  const hostConfig = [
-    'mode: single_game',
-    'players:',
-    '  - human:',
-    '      location: remote',
-    '      name: Ravi',
-    '  - willflame:',
-    '      name: Willflame1',
-    '  - willflame:',
-    '      name: Willflame2',
-    '',
-  ].join('\n');
-  const staleWorktreeConfig = [
-    'mode: single_game',
-    'players:',
-    '  - human:',
-    '      location: local',
-    '      name: Ravi',
-    '  - willflame:',
-    '      name: Willflame',
-    '',
-  ].join('\n');
-
-  mkdirSync(path.dirname(hostConfigPath), {recursive: true});
-  mkdirSync(path.dirname(worktreeConfigPath), {recursive: true});
-  writeFileSync(hostConfigPath, hostConfig, 'utf8');
-  writeFileSync(worktreeConfigPath, staleWorktreeConfig, 'utf8');
-
-  await stageConfigFile(
-    resolveConfigFile(configPath, hostRoot),
-    worktreePath,
-  );
-
-  assert.equal(readFileSync(worktreeConfigPath, 'utf8'), hostConfig);
 });
