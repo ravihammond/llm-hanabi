@@ -33,6 +33,7 @@ function createDriver(
     readonly spawnExitCode?: number;
     readonly spawnStdout?: string;
     readonly spawnStderr?: string;
+    readonly activeDockerHost?: string;
   },
 ) {
   const execCalls: {
@@ -69,6 +70,21 @@ function createDriver(
       ) {
         return {
           stdout: driverOptions?.serviceContainerStdout ?? 'agent-container\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'context' && args[1] === 'inspect') {
+        return {
+          stdout: `${JSON.stringify(
+            driverOptions?.activeDockerHost ??
+              'unix:///var/run/docker.sock',
+          )}\n`,
+          stderr: '',
+        };
+      }
+      if (args[0] === 'image' && args[1] === 'inspect') {
+        return {
+          stdout: 'sha256:present\n',
           stderr: '',
         };
       }
@@ -225,6 +241,75 @@ test('dockerCompose starts a Compose project and injects runtime worktree env', 
   });
 
   await handle.close();
+});
+
+test('dockerCompose pulls missing public images without host credential helpers', async (t) => {
+  const originalDockerConfig = process.env.DOCKER_CONFIG;
+  const originalDockerHost = process.env.DOCKER_HOST;
+  const originalDockerContext = process.env.DOCKER_CONTEXT;
+  process.env.DOCKER_CONFIG = '/Users/ravi/.docker';
+  delete process.env.DOCKER_HOST;
+  process.env.DOCKER_CONTEXT = 'colima';
+  t.after(() => {
+    if (originalDockerConfig === undefined) {
+      delete process.env.DOCKER_CONFIG;
+    } else {
+      process.env.DOCKER_CONFIG = originalDockerConfig;
+    }
+    if (originalDockerHost === undefined) {
+      delete process.env.DOCKER_HOST;
+    } else {
+      process.env.DOCKER_HOST = originalDockerHost;
+    }
+    if (originalDockerContext === undefined) {
+      delete process.env.DOCKER_CONTEXT;
+    } else {
+      process.env.DOCKER_CONTEXT = originalDockerContext;
+    }
+  });
+
+  const missingImageError = new Error('No such image: docker:dind') as Error & {
+    stderr: string;
+  };
+  missingImageError.stderr =
+    'Error response from daemon: No such image: docker:dind';
+  const {driver, execCalls} = createDriver({
+    activeDockerHost: 'unix:///Users/ravi/.colima/default/docker.sock',
+    fail: (_command, args) =>
+      args[0] === 'image' &&
+      args[1] === 'inspect' &&
+      args.includes('docker:dind')
+        ? missingImageError
+        : undefined,
+  });
+  const provider = dockerCompose({
+    composeFile: './compose.yml',
+    projectName: 'sandcastle-test',
+    serviceName: 'agent',
+    publicPullImages: ['docker:dind'],
+    driver,
+  }) as any;
+
+  const handle = await provider.create(createSandboxOptions());
+  try {
+    const pullCall = execCalls.find(
+      (call) => call.command === 'docker' && call.args[0] === 'pull',
+    );
+    assert.ok(pullCall);
+    assert.equal(pullCall.args[1], 'docker:dind');
+    assert.equal(
+      pullCall.env?.DOCKER_HOST,
+      'unix:///Users/ravi/.colima/default/docker.sock',
+    );
+    assert.match(
+      pullCall.env?.DOCKER_CONFIG ?? '',
+      /sandcastle-public-docker-config$/,
+    );
+    assert.equal(pullCall.env?.DOCKER_CONTEXT, undefined);
+    assert.notEqual(pullCall.env?.DOCKER_CONFIG, '/Users/ravi/.docker');
+  } finally {
+    await handle.close();
+  }
 });
 
 test('dockerCompose removes only exact replacement container names before startup', async () => {

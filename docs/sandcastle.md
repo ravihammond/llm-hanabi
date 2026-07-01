@@ -44,17 +44,13 @@ The service containers are ephemeral for each Docker-capable `dindtest` run. Nes
 The local `dindtest` workflow is the first Compose-backed Docker-capable path:
 
 ```sh
-npm run sandcastle_dindtest -- --docker --smoke --exec
 npm run sandcastle_dindtest -- --docker --config path/to/config.yaml --exec
 ```
 
-Use the smoke command as the smallest Docker-capable validation first. It runs
-inside the Compose-backed agent and proves that the worktree is
-`/home/agent/workspace`, `DOCKER_HOST` targets the loopback-only nested daemon,
-`docker version` works, nested `docker run` can bind mount the worktree, nested
-`docker compose up` works, `docker compose logs` exposes a known service log
-line, `curl localhost:18080` reaches the nested Compose service, and the
-repository stays clean after the run.
+Before the Compose-backed agent starts, live `dindtest` initializes the pinned
+`third_party/hanabi-live` and `third_party/willflame-bot` submodules in the
+Sandcastle worktree. This keeps the temporary worktree isolated while ensuring
+the nested Docker daemon can build Hanabi.live from the expected source files.
 
 When `--docker` is selected, `dindtest` uses `.sandcastle/docker-compose.dindtest.yml` for the implemented local Compose path. That Compose file owns the stable topology: a Docker-client-only agent service, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
 

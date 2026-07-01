@@ -4,6 +4,7 @@ import {
   spawn as nodeSpawn,
   type StdioOptions,
 } from 'node:child_process';
+import {mkdirSync} from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
 import {createInterface} from 'node:readline';
@@ -27,6 +28,7 @@ export const DOCKER_COMPOSE_MOUNTS_ENV = 'SANDCASTLE_MOUNTS_JSON';
 
 const DEFAULT_SANDBOX_HOMEDIR = '/home/agent';
 const DEFAULT_OUTPUT_TAIL_CHARS = 64 * 1024;
+const PUBLIC_DOCKER_CONFIG_DIR = '/tmp/sandcastle-public-docker-config';
 
 export interface DockerComposeCommandOutput {
   readonly stdout: string;
@@ -84,6 +86,8 @@ export interface DockerComposeOptions {
   readonly replaceContainers?: readonly string[];
   /** Optional readiness command run after Compose startup. */
   readonly readiness?: DockerComposeReadinessOptions;
+  /** Public images to pre-pull without host registry credential helpers. */
+  readonly publicPullImages?: readonly string[];
   /** Sandbox home used for resolving relative mount targets. */
   readonly sandboxHomedir?: string;
   /** Maximum retained output tail when line streaming is enabled. */
@@ -189,6 +193,12 @@ export function dockerCompose(options: DockerComposeOptions) {
         mounts,
       });
       const composeArgs = baseComposeArgs(options);
+
+      await ensurePublicImagesPulled(
+        driver,
+        options.publicPullImages ?? [],
+        composeEnv,
+      );
 
       const replacementContainers = options.replaceContainers ?? [];
       const existingContainers =
@@ -430,6 +440,114 @@ async function listDockerContainerNames(
       .map((line) => line.trim())
       .filter(Boolean),
   );
+}
+
+async function ensurePublicImagesPulled(
+  driver: DockerComposeDriver,
+  imageNames: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  for (const imageName of imageNames) {
+    if (await dockerImageExists(driver, imageName, env)) {
+      continue;
+    }
+    await pullPublicDockerImage(driver, imageName, env);
+  }
+}
+
+async function dockerImageExists(
+  driver: DockerComposeDriver,
+  imageName: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  try {
+    await driver.exec(
+      'docker',
+      ['image', 'inspect', imageName, '--format', '{{.Id}}'],
+      {env},
+    );
+    return true;
+  } catch (error) {
+    const details = commandFailureText(error);
+    if (/no such (image|object)|not found/i.test(details)) {
+      return false;
+    }
+    throw new Error(
+      `Could not inspect Docker image '${imageName}'.` +
+        (details ? `\n${details}` : ''),
+    );
+  }
+}
+
+async function pullPublicDockerImage(
+  driver: DockerComposeDriver,
+  imageName: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const publicEnv = await publicDockerCliEnv(driver, env);
+  try {
+    await driver.exec('docker', ['pull', imageName], {env: publicEnv});
+  } catch (error) {
+    const details = commandFailureText(error);
+    throw new Error(
+      `Could not pull public Docker image '${imageName}' without host registry credentials.` +
+        (details ? `\n${details}` : ''),
+    );
+  }
+}
+
+async function publicDockerCliEnv(
+  driver: DockerComposeDriver,
+  env: NodeJS.ProcessEnv,
+): Promise<NodeJS.ProcessEnv> {
+  mkdirSync(PUBLIC_DOCKER_CONFIG_DIR, {recursive: true});
+  const publicEnv = {
+    ...env,
+    DOCKER_CONFIG: PUBLIC_DOCKER_CONFIG_DIR,
+    DOCKER_CONTEXT: undefined,
+  };
+  if (!publicEnv.DOCKER_HOST) {
+    publicEnv.DOCKER_HOST = await resolveActiveDockerHost(driver, env);
+  }
+  return cleanEnv(publicEnv);
+}
+
+async function resolveActiveDockerHost(
+  driver: DockerComposeDriver,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  let result: DockerComposeCommandOutput;
+  try {
+    result = await driver.exec(
+      'docker',
+      ['context', 'inspect', '--format', '{{json .Endpoints.docker.Host}}'],
+      {env},
+    );
+  } catch (error) {
+    const details = commandFailureText(error);
+    throw new Error(
+      'Could not resolve the active Docker context endpoint for public image pulls.' +
+        (details ? `\n${details}` : ''),
+    );
+  }
+
+  const rawHost = result.stdout.trim();
+  const host = parseDockerContextHost(rawHost);
+  if (!host) {
+    throw new Error(
+      'Could not resolve the active Docker context endpoint for public image pulls.',
+    );
+  }
+  return host;
+}
+
+function parseDockerContextHost(rawHost: string): string {
+  try {
+    const parsed = JSON.parse(rawHost) as unknown;
+    return typeof parsed === 'string' ? parsed.trim() : '';
+  } catch {
+    return rawHost.trim();
+  }
 }
 
 async function waitForReadiness(

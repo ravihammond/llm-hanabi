@@ -346,21 +346,18 @@ def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_follow
     assert "untrusted security boundary" not in adr
 
 
-def test_sandcastle_dindtest_smoke_supports_configless_docker_smoke() -> None:
+def test_sandcastle_dindtest_initializes_live_stack_submodules() -> None:
     dindtest = (REPO_ROOT / ".sandcastle" / "dindtest.mts").read_text()
 
-    assert "--config is required unless --smoke is set" in dindtest
     assert "--config <path-to-yaml>" in dindtest
+    assert "--config is required; requires a value." in dindtest
     assert "requires a value." in dindtest
-    assert "--smoke" in dindtest
-    assert "DINDTEST_DOCKER_SMOKE_COMMAND" in dindtest
-    assert "wait_for 10 compose_logs_include_ready" in dindtest
-    assert "wait_for 10 curl_localhost_smoke" in dindtest
-    assert "sandcastle nested compose log ready" in dindtest
-    assert 'docker compose -f "$compose_file" up -d' in dindtest
-    assert 'docker compose -f "$compose_file" logs' in dindtest
-    assert "curl -fsS http://localhost:18080" in dindtest
-    assert 'test -z "$(git status --short)"' in dindtest
+    assert "DINDTEST_PREPARE_SUBMODULES_COMMAND" in dindtest
+    assert "GIT_TERMINAL_PROMPT=0 git submodule sync --recursive" in dindtest
+    assert "GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive" in dindtest
+    assert "third_party/hanabi-live/install/database_schema.sql" in dindtest
+    assert "third_party/willflame-bot/package.json" in dindtest
+    assert "DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000" in dindtest
     assert "configs/hanabi_live/local_willflame.yaml" not in dindtest
     assert "--no-browser" in dindtest
     assert "--exec" in dindtest

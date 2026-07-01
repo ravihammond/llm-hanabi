@@ -1,7 +1,9 @@
 mode: single_game
 players:
   - human:
-      location: local
+      location: remote
       name: Ravi
   - willflame:
-      name: Willflame
+      name: Willflame1
+  - willflame:
+      name: Willflame2
