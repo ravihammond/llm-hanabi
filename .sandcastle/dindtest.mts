@@ -3,48 +3,28 @@ import process from 'node:process';
 import {
   codex,
   createSandbox as sandcastleCreateSandbox,
-  run as sandcastleRun,
-  type SandboxProvider,
+  run,
 } from '@ai-hero/sandcastle';
-import { docker } from '@ai-hero/sandcastle/sandboxes/docker';
 import { Command, CommanderError } from '@commander-js/extra-typings';
 
 import {
-  COMMON_SANDBOX_MOUNTS,
   dockerCompose,
 } from './provider.mts';
-import { PREPARE_CODEX_HOME_COMMAND } from './codex-home.mts';
 
-const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
-const DINDTEST_PREPARE_SUBMODULES_COMMAND = [
-  'GIT_TERMINAL_PROMPT=0 git submodule sync --recursive',
-  'GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive',
-].join(' && ');
+const PREPARE_CODEX_HOME_COMMAND = 'set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e "/home/agent/.codex-host/$item" ]; then cp -R "/home/agent/.codex-host/$item" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml';
 
-function buildProvider(withDocker: boolean): SandboxProvider {
-  if (!withDocker) {
-    return docker({
-      mounts: COMMON_SANDBOX_MOUNTS,
-    });
-  }
+const PREPARE_SUBMODULES_COMMAND = "GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive"
 
-  return dockerCompose();
-}
-
-async function runDirectExec(
-  sandboxProvider: SandboxProvider,
-  command: string,
-): Promise<void> {
+async function runDirectExec(command: string): Promise<void> {
   const branch = `sandcastle/dindtest-exec-${Date.now()}`;
   const sandbox = await sandcastleCreateSandbox({
     branch,
-    sandbox: sandboxProvider,
+    sandbox: dockerCompose(),
     hooks: {
       host: {
         onWorktreeReady: [
           {
-            command: DINDTEST_PREPARE_SUBMODULES_COMMAND,
-            timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
+            command: PREPARE_SUBMODULES_COMMAND,
           },
         ],
       },
@@ -71,20 +51,17 @@ async function runDirectExec(
   }
 }
 
-async function runViaAgentPrompt(
-  sandboxProvider: SandboxProvider,
-  command: string,
-): Promise<void> {
-  const completionSignal = 'DINDTEST_COMPLETE';
+async function runViaAgentPrompt(command: string): Promise<void> {
+  const completionSignal = 'COMPLETE';
   const prompt = `
   Run this command: \`${command}\`.
   When the game is ready, print the join link, and I'll play
   When finished, print exactly: ${completionSignal}.
   `;
 
-  await sandcastleRun({
+  await run({
     name: 'hanabi-live',
-    sandbox: sandboxProvider,
+    sandbox: dockerCompose(),
     agent: codex('gpt-5.5', {
       effort: 'xhigh',
       env: { CODEX_HOME: '/home/agent/.codex' },
@@ -97,8 +74,7 @@ async function runViaAgentPrompt(
       host: {
         onWorktreeReady: [
           {
-            command: DINDTEST_PREPARE_SUBMODULES_COMMAND,
-            timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
+            command: PREPARE_SUBMODULES_COMMAND,
           },
         ],
       },
@@ -116,7 +92,6 @@ function parseOptions() {
       '--config <path-to-yaml>',
       '--config is required; requires a value.',
     )
-    .option('--docker', 'Run inside the Docker-capable Sandcastle Sandbox.', false)
     .option(
       '--exec',
       'Run the Hanabi live command directly via sandbox.exec().',
@@ -132,14 +107,12 @@ async function main(): Promise<void> {
   const options = parseOptions();
   const command = `uv run hanabi-live --config ${options.config} --no-browser`;
 
-  const provider = buildProvider(options.docker);
-
   if (options.exec) {
-    await runDirectExec(provider, command);
+    await runDirectExec(command);
     return;
   }
 
-  await runViaAgentPrompt(provider, command);
+  await runViaAgentPrompt(command);
 }
 
 if (import.meta.main) {
