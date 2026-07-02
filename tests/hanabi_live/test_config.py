@@ -5,10 +5,19 @@ from pathlib import Path
 import pytest
 
 from hanabi_live.config import ConfigError, parse_player_override, resolve_play_config
+from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
 
 
 def _players() -> list[object]:
     return ["human", {"model": "/models/bot"}]
+
+
+def _valid_deck() -> list[dict[str, int]]:
+    deck = []
+    for color in range(NUM_COLORS):
+        for rank, count in enumerate(CARD_COUNTS_BY_RANK):
+            deck.extend({"color": color, "rank": rank} for _ in range(count))
+    return deck
 
 
 def test_players_forms_resolve_to_runtime_metadata_and_control_player_shape() -> None:
@@ -118,6 +127,62 @@ def test_single_game_omitted_game_block_generates_seed_and_defaults_index() -> N
     assert resolved["game"]["seed"] == 4321
     assert resolved["game"]["game_index"] == 0
     assert resolved["game"]["game_seed"] == 4321
+
+
+def test_config_can_supply_validated_seeded_initial_layout() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 123},
+            "players": _players(),
+            "seeded_initial_layout": {
+                "deck_order": _valid_deck(),
+                "seat_order": [1, 0],
+                "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+            },
+        }
+    )
+
+    assert resolved["seeded_initial_layout"]["seat_order"] == [1, 0]
+    assert resolved["seeded_initial_layout"]["roster_player_to_seat_id"] == {
+        "0": "seat_1",
+        "1": "seat_0",
+    }
+
+
+def test_config_rejects_invalid_seeded_initial_layout() -> None:
+    with pytest.raises(ConfigError, match="seeded_initial_layout is invalid"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 123},
+                "players": _players(),
+                "seeded_initial_layout": {
+                    "deck_order": _valid_deck()[:-1],
+                    "seat_order": [1, 0],
+                    "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+                },
+            }
+        )
+
+
+def test_config_rejects_seeded_initial_layout_for_pregame_table() -> None:
+    with pytest.raises(
+        ConfigError,
+        match="seeded_initial_layout is only supported for single_game configs",
+    ):
+        resolve_play_config(
+            {
+                "mode": "pregame_table",
+                "game": {"seed": 123},
+                "players": _players(),
+                "seeded_initial_layout": {
+                    "deck_order": _valid_deck(),
+                    "seat_order": [1, 0],
+                    "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+                },
+            }
+        )
 
 
 def test_config_preserves_optional_display_names_for_debug_identity_display() -> None:

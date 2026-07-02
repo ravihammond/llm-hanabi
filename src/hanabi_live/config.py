@@ -10,7 +10,11 @@ from typing import Any
 
 import yaml
 
-from hanabi_live.layout import SeededInitialLayout
+from hanabi_live.layout import (
+    SeededInitialLayout,
+    seeded_initial_layout_from_mapping,
+    validate_seeded_initial_layout,
+)
 
 SUPPORTED_MODES = {"single_game", "pregame_table"}
 IDENTITY_DISPLAY_MODES = {"anonymous", "show_display_names"}
@@ -128,11 +132,26 @@ def resolve_play_config(
         mutable_config.get("players"),
         reveal_identities=not game["anonymous"],
     )
-    return {
+    resolved = {
         "mode": mode,
         "game": game,
         "roster_players": roster_players,
     }
+    raw_layout = mutable_config.get("seeded_initial_layout")
+    if raw_layout is not None:
+        if mode != "single_game":
+            raise ConfigError(
+                "seeded_initial_layout is only supported for single_game configs."
+            )
+        try:
+            layout = validate_seeded_initial_layout(
+                seeded_initial_layout_from_mapping(raw_layout),
+                num_players=len(roster_players),
+            )
+        except ValueError as exc:
+            raise ConfigError(f"seeded_initial_layout is invalid: {exc}") from exc
+        resolved["seeded_initial_layout"] = layout.to_dict()
+    return resolved
 
 
 def attach_layout(

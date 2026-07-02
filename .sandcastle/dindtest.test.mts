@@ -20,6 +20,10 @@ const EXPECTED_PREPARE_SUBMODULES_COMMAND =
   'test -f third_party/hanabi-live/install/database_schema.sql && ' +
   'test -f third_party/willflame-bot/package.json';
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
+const EXPECTED_HANABI_LIVE_DEPENDENCIES = [
+  'pyyaml',
+  'websockets',
+] as const;
 
 interface FakeDockerCall {
   readonly args: readonly string[];
@@ -28,6 +32,27 @@ interface FakeDockerCall {
 
 function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
+}
+
+function expectedHanabiCommand(configPath: string): string {
+  return [
+    'python3 -m venv .dindtest-venv',
+    '. .dindtest-venv/bin/activate',
+    [
+      'python -m pip install',
+      '--disable-pip-version-check',
+      '--timeout 300',
+      '--retries 10',
+      '--quiet',
+      ...EXPECTED_HANABI_LIVE_DEPENDENCIES,
+    ].join(' '),
+    [
+      'PYTHONPATH=src',
+      'python -m hanabi_live.cli',
+      `--config ${configPath}`,
+      '--no-browser',
+    ].join(' '),
+  ].join(' && ');
 }
 
 function commandCalls(calls: readonly FakeDockerCall[]) {
@@ -207,7 +232,10 @@ function createSandcastleMockLoader(): string {
 function runDindtestWithMock(
   t: Parameters<typeof test>[1],
   args: readonly string[],
-  options: {readonly useProviderCreate?: boolean} = {},
+  options: {
+    readonly copyToWorktree?: string;
+    readonly useProviderCreate?: boolean;
+  } = {},
 ) {
   const loaderPath = createSandcastleMockLoader();
   const worktreePath = mkdtempSync(path.join(tmpdir(), 'dindtest-worktree-'));
@@ -221,6 +249,7 @@ function runDindtestWithMock(
     ...process.env,
     DINDTEST_MOCK_LOG: logPath,
     DINDTEST_MOCK_WORKTREE: worktreePath,
+    DINDTEST_COPY_TO_WORKTREE: options.copyToWorktree ?? '',
     GH_TOKEN: 'gh-token',
   };
   if (options.useProviderCreate === true) {
@@ -306,8 +335,37 @@ test('dindtest --docker --exec runs the Hanabi command in a Sandcastle sandbox a
   );
   assert.equal(
     events.find((event) => event.type === 'exec')?.command,
-    'uv run --no-cache hanabi-live --config configs/hanabi_live/docker_willflame.yaml --no-browser',
+    expectedHanabiCommand('configs/hanabi_live/docker_willflame.yaml'),
   );
+});
+
+test('dindtest --docker --exec copies dirty working tree files into the Sandcastle worktree', (t) => {
+  const {result, events} = runDindtestWithMock(
+    t,
+    [
+      '--docker',
+      '--config',
+      'configs/hanabi_live/docker_willflame.yaml',
+      '--exec',
+    ],
+    {
+      copyToWorktree: [
+        'src/hanabi_live/cli.py',
+        'configs/hanabi_live/docker_willflame.yaml',
+      ].join('\n'),
+    },
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+
+  const createSandbox = events.find(
+    (event) => event.type === 'createSandbox',
+  );
+  assert.ok(createSandbox);
+  assert.deepEqual(createSandbox.options.copyToWorktree, [
+    'src/hanabi_live/cli.py',
+    'configs/hanabi_live/docker_willflame.yaml',
+  ]);
 });
 
 test('dindtest --docker --exec uses default Compose discovery from .sandcastle', (t) => {
@@ -416,9 +474,10 @@ test('dindtest --docker prompt mode starts a Sandcastle run with the Hanabi comm
       env: {CODEX_HOME: '/home/agent/.codex'},
     },
   });
-  assert.match(
-    run.options.prompt,
-    /Run this command: `uv run --no-cache hanabi-live --config configs\/hanabi_live\/docker_willflame\.yaml --no-browser`/,
+  assert.ok(
+    run.options.prompt.includes(
+      `Run this command: \`${expectedHanabiCommand('configs/hanabi_live/docker_willflame.yaml')}\``,
+    ),
   );
   assert.match(run.options.prompt, /DINDTEST_COMPLETE/);
   assert.deepEqual(run.options.hooks.host, {
@@ -496,6 +555,6 @@ test('dindtest --exec passes the CLI config path directly to hanabi-live', (t) =
   assert.equal(result.status, 0, result.stderr);
   assert.equal(
     events.find((event) => event.type === 'exec')?.command,
-    'uv run --no-cache hanabi-live --config ../outside.yaml --no-browser',
+    expectedHanabiCommand('../outside.yaml'),
   );
 });

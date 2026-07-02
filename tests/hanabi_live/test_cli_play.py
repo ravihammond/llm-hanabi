@@ -750,6 +750,52 @@ players:
     }
 
 
+def test_play_uses_configured_seeded_initial_layout_without_recomputing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_path = tmp_path / "play.yaml"
+    artifact_path = tmp_path / "resolved.json"
+    configured_layout = {
+        "deck_order": [
+            {"color": color, "rank": rank}
+            for color, rank in _valid_deck()
+        ],
+        "seat_order": [1, 0],
+        "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
+    }
+    config_path.write_text(
+        json.dumps(
+            {
+                "mode": "single_game",
+                "game": {"seed": 300},
+                "players": ["human", "willflame"],
+                "seeded_initial_layout": configured_layout,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fail_if_recomputed(seed: int, *, num_players: int):
+        raise AssertionError("layout should come from config")
+
+    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fail_if_recomputed)
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--write-artifact",
+            str(artifact_path),
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(artifact_path.read_text())
+    assert payload["seeded_initial_layout"] == configured_layout
+
+
 def test_play_write_artifact_preserves_player_name_aliases(
     tmp_path: Path, monkeypatch
 ) -> None:

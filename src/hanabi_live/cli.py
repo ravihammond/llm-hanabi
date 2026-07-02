@@ -164,11 +164,14 @@ def _run_play(args: argparse.Namespace) -> int:
     if previous_session_cleanup is not None:
         _finish_previous_session_cleanup(previous_session_cleanup)
         previous_session_cleanup = None
-    layout = resolve_seeded_initial_layout(
-        game["game_seed"],
-        num_players=len(resolved["roster_players"]),
-    )
-    payload = attach_layout(resolved, layout)
+    if "seeded_initial_layout" in resolved:
+        payload = copy.deepcopy(resolved)
+    else:
+        layout = resolve_seeded_initial_layout(
+            game["game_seed"],
+            num_players=len(resolved["roster_players"]),
+        )
+        payload = attach_layout(resolved, layout)
     has_remote_human = _has_remote_human(payload)
     if args.write_artifact:
         artifact_path = Path(args.write_artifact)

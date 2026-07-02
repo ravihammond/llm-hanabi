@@ -1,4 +1,6 @@
 import process from 'node:process';
+import {existsSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 
 import {
   codex,
@@ -16,6 +18,14 @@ import {
 import { PREPARE_CODEX_HOME_COMMAND } from './codex-home.mts';
 
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
+const DINDTEST_VENV_PATH = '.dindtest-venv';
+const DINDTEST_PIP_RETRIES = 10;
+const DINDTEST_PIP_TIMEOUT_SECONDS = 300;
+const DINDTEST_HANABI_LIVE_DEPENDENCIES = [
+  'pyyaml',
+  'websockets',
+] as const;
+const DINDTEST_COPY_TO_WORKTREE_ENV = 'DINDTEST_COPY_TO_WORKTREE';
 const DINDTEST_SUBMODULE_PATHS = [
   'third_party/hanabi-live',
   'third_party/willflame-bot',
@@ -42,9 +52,11 @@ async function runDirectExec(
   command: string,
 ): Promise<void> {
   const branch = `sandcastle/dindtest-exec-${Date.now()}`;
+  const copyToWorktree = workingTreeCopyPaths();
   const sandbox = await sandcastleCreateSandbox({
     branch,
     sandbox: sandboxProvider,
+    ...(copyToWorktree.length > 0 ? {copyToWorktree} : {}),
     hooks: {
       host: {
         onWorktreeReady: [
@@ -75,6 +87,41 @@ async function runDirectExec(
   } finally {
     await sandbox.close();
   }
+}
+
+function workingTreeCopyPaths(): string[] {
+  const override = process.env[DINDTEST_COPY_TO_WORKTREE_ENV];
+  if (override !== undefined) {
+    return parseCopyPaths(override);
+  }
+
+  const paths = new Set<string>();
+  for (const args of [
+    ['ls-files', '--modified', '--others', '--exclude-standard'],
+    ['diff', '--name-only', '--cached'],
+  ]) {
+    const result = spawnSync('git', args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (result.status !== 0) {
+      throw new Error(
+        `failed to inspect working tree with git ${args.join(' ')}: ${result.stderr.trim()}`,
+      );
+    }
+    for (const filePath of parseCopyPaths(result.stdout)) {
+      paths.add(filePath);
+    }
+  }
+
+  return [...paths].filter((filePath) => existsSync(filePath));
+}
+
+function parseCopyPaths(rawPaths: string): string[] {
+  return rawPaths
+    .split(/\r?\n/)
+    .map((filePath) => filePath.trim())
+    .filter(Boolean);
 }
 
 async function runViaAgentPrompt(
@@ -134,9 +181,39 @@ function parseOptions() {
   return command.opts();
 }
 
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function shellPackageSpec(value: string): string {
+  return /^[A-Za-z0-9._-]+$/.test(value) ? value : shellSingleQuote(value);
+}
+
+function buildHanabiLiveCommand(configPath: string): string {
+  const dependencySpecs = DINDTEST_HANABI_LIVE_DEPENDENCIES.map(shellPackageSpec);
+  return [
+    `python3 -m venv ${DINDTEST_VENV_PATH}`,
+    `. ${DINDTEST_VENV_PATH}/bin/activate`,
+    [
+      'python -m pip install',
+      '--disable-pip-version-check',
+      `--timeout ${DINDTEST_PIP_TIMEOUT_SECONDS}`,
+      `--retries ${DINDTEST_PIP_RETRIES}`,
+      '--quiet',
+      ...dependencySpecs,
+    ].join(' '),
+    [
+      'PYTHONPATH=src',
+      'python -m hanabi_live.cli',
+      `--config ${configPath}`,
+      '--no-browser',
+    ].join(' '),
+  ].join(' && ');
+}
+
 async function main(): Promise<void> {
   const options = parseOptions();
-  const command = `uv run --no-cache hanabi-live --config ${options.config} --no-browser`;
+  const command = buildHanabiLiveCommand(options.config);
 
   const provider = buildProvider(options.docker);
 
