@@ -15,10 +15,8 @@ import {PassThrough} from 'node:stream';
 
 const DINDTEST_COMPOSE_FILE = '.sandcastle/compose.yaml';
 const EXPECTED_PREPARE_SUBMODULES_COMMAND =
-  'GIT_TERMINAL_PROMPT=0 git submodule sync --recursive -- third_party/hanabi-live third_party/willflame-bot && ' +
-  'GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive -- third_party/hanabi-live third_party/willflame-bot && ' +
-  'test -f third_party/hanabi-live/install/database_schema.sql && ' +
-  'test -f third_party/willflame-bot/package.json';
+  'GIT_TERMINAL_PROMPT=0 git submodule sync --recursive && ' +
+  'GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive';
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
 
 interface FakeDockerCall {

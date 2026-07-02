@@ -16,15 +16,9 @@ import {
 import { PREPARE_CODEX_HOME_COMMAND } from './codex-home.mts';
 
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
-const DINDTEST_SUBMODULE_PATHS = [
-  'third_party/hanabi-live',
-  'third_party/willflame-bot',
-] as const;
 const DINDTEST_PREPARE_SUBMODULES_COMMAND = [
-  `GIT_TERMINAL_PROMPT=0 git submodule sync --recursive -- ${DINDTEST_SUBMODULE_PATHS.join(' ')}`,
-  `GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive -- ${DINDTEST_SUBMODULE_PATHS.join(' ')}`,
-  'test -f third_party/hanabi-live/install/database_schema.sql',
-  'test -f third_party/willflame-bot/package.json',
+  'GIT_TERMINAL_PROMPT=0 git submodule sync --recursive',
+  'GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive',
 ].join(' && ');
 
 function buildProvider(withDocker: boolean): SandboxProvider {

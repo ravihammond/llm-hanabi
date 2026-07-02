@@ -349,7 +349,7 @@ def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_follow
     assert "untrusted security boundary" not in adr
 
 
-def test_sandcastle_dindtest_initializes_live_stack_submodules() -> None:
+def test_sandcastle_dindtest_initializes_submodules_without_path_specific_probes() -> None:
     dindtest = (REPO_ROOT / ".sandcastle" / "dindtest.mts").read_text()
 
     assert "--config <path-to-yaml>" in dindtest
@@ -358,8 +358,10 @@ def test_sandcastle_dindtest_initializes_live_stack_submodules() -> None:
     assert "DINDTEST_PREPARE_SUBMODULES_COMMAND" in dindtest
     assert "GIT_TERMINAL_PROMPT=0 git submodule sync --recursive" in dindtest
     assert "GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive" in dindtest
-    assert "third_party/hanabi-live/install/database_schema.sql" in dindtest
-    assert "third_party/willflame-bot/package.json" in dindtest
+    assert "git submodule sync --recursive --" not in dindtest
+    assert "git submodule update --init --recursive --" not in dindtest
+    assert "third_party/hanabi-live/install/database_schema.sql" not in dindtest
+    assert "third_party/willflame-bot/package.json" not in dindtest
     assert "DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000" in dindtest
     assert "configs/hanabi_live/local_willflame.yaml" not in dindtest
     assert "--no-browser" in dindtest
