@@ -20,10 +20,6 @@ const EXPECTED_PREPARE_SUBMODULES_COMMAND =
   'test -f third_party/hanabi-live/install/database_schema.sql && ' +
   'test -f third_party/willflame-bot/package.json';
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
-const EXPECTED_HANABI_LIVE_DEPENDENCIES = [
-  'pyyaml',
-  'websockets',
-] as const;
 
 interface FakeDockerCall {
   readonly args: readonly string[];
@@ -35,24 +31,7 @@ function countOccurrences(text: string, needle: string): number {
 }
 
 function expectedHanabiCommand(configPath: string): string {
-  return [
-    'python3 -m venv .dindtest-venv',
-    '. .dindtest-venv/bin/activate',
-    [
-      'python -m pip install',
-      '--disable-pip-version-check',
-      '--timeout 300',
-      '--retries 10',
-      '--quiet',
-      ...EXPECTED_HANABI_LIVE_DEPENDENCIES,
-    ].join(' '),
-    [
-      'PYTHONPATH=src',
-      'python -m hanabi_live.cli',
-      `--config ${configPath}`,
-      '--no-browser',
-    ].join(' '),
-  ].join(' && ');
+  return `uv run hanabi-live --config ${configPath} --no-browser`;
 }
 
 function commandCalls(calls: readonly FakeDockerCall[]) {

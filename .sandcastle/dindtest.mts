@@ -1,6 +1,6 @@
 import process from 'node:process';
-import {existsSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 
 import {
   codex,
@@ -18,13 +18,6 @@ import {
 import { PREPARE_CODEX_HOME_COMMAND } from './codex-home.mts';
 
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
-const DINDTEST_VENV_PATH = '.dindtest-venv';
-const DINDTEST_PIP_RETRIES = 10;
-const DINDTEST_PIP_TIMEOUT_SECONDS = 300;
-const DINDTEST_HANABI_LIVE_DEPENDENCIES = [
-  'pyyaml',
-  'websockets',
-] as const;
 const DINDTEST_COPY_TO_WORKTREE_ENV = 'DINDTEST_COPY_TO_WORKTREE';
 const DINDTEST_SUBMODULE_PATHS = [
   'third_party/hanabi-live',
@@ -56,7 +49,7 @@ async function runDirectExec(
   const sandbox = await sandcastleCreateSandbox({
     branch,
     sandbox: sandboxProvider,
-    ...(copyToWorktree.length > 0 ? {copyToWorktree} : {}),
+    ...(copyToWorktree.length > 0 ? { copyToWorktree } : {}),
     hooks: {
       host: {
         onWorktreeReady: [
@@ -181,39 +174,9 @@ function parseOptions() {
   return command.opts();
 }
 
-function shellSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-function shellPackageSpec(value: string): string {
-  return /^[A-Za-z0-9._-]+$/.test(value) ? value : shellSingleQuote(value);
-}
-
-function buildHanabiLiveCommand(configPath: string): string {
-  const dependencySpecs = DINDTEST_HANABI_LIVE_DEPENDENCIES.map(shellPackageSpec);
-  return [
-    `python3 -m venv ${DINDTEST_VENV_PATH}`,
-    `. ${DINDTEST_VENV_PATH}/bin/activate`,
-    [
-      'python -m pip install',
-      '--disable-pip-version-check',
-      `--timeout ${DINDTEST_PIP_TIMEOUT_SECONDS}`,
-      `--retries ${DINDTEST_PIP_RETRIES}`,
-      '--quiet',
-      ...dependencySpecs,
-    ].join(' '),
-    [
-      'PYTHONPATH=src',
-      'python -m hanabi_live.cli',
-      `--config ${configPath}`,
-      '--no-browser',
-    ].join(' '),
-  ].join(' && ');
-}
-
 async function main(): Promise<void> {
   const options = parseOptions();
-  const command = buildHanabiLiveCommand(options.config);
+  const command = `uv run hanabi-live --config ${options.config} --no-browser`;
 
   const provider = buildProvider(options.docker);
 
