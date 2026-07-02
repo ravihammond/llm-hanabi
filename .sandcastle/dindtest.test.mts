@@ -363,28 +363,6 @@ test('dindtest gives Sandcastle the Compose provider without provider env', (t) 
   assert.deepEqual(createSandbox.options.sandbox.env, {});
 });
 
-test('dindtest accepts legacy --docker as a Compose no-op', (t) => {
-  const {result, events} = runDindtestWithMock(t, [
-    '--docker',
-    '--config',
-    'configs/hanabi_live/docker_willflame.yaml',
-    '--exec',
-  ]);
-
-  assert.equal(result.status, 0, result.stderr);
-
-  const createSandbox = events.find(
-    (event) => event.type === 'createSandbox',
-  );
-  assert.ok(createSandbox);
-  assert.equal(createSandbox.options.sandbox.name, 'docker-compose');
-  assert.deepEqual(createSandbox.options.sandbox.env, {});
-  assert.equal(
-    events.find((event) => event.type === 'exec')?.command,
-    expectedHanabiCommand('configs/hanabi_live/docker_willflame.yaml'),
-  );
-});
-
 test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and sandbox hooks', (t) => {
   const {result, events} = runDindtestWithMock(t, [
     '--config',
@@ -436,27 +414,16 @@ test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and s
   );
 });
 
-test('dindtest accepts legacy --docker in prompt mode as a Compose no-op', (t) => {
-  const {result, events} = runDindtestWithMock(t, [
+test('dindtest rejects --docker', () => {
+  const result = runDindtestCli([
     '--docker',
     '--config',
     'configs/hanabi_live/docker_willflame.yaml',
   ]);
 
-  assert.equal(result.status, 0, result.stderr);
-
-  const run = events.find((event) => event.type === 'run');
-  assert.ok(run);
-  assert.equal(run.options.sandbox.name, 'docker-compose');
-  assert.ok(
-    run.options.prompt.includes(
-      `Run this command: \`${expectedHanabiCommand('configs/hanabi_live/docker_willflame.yaml')}\``,
-    ),
-  );
-  assert.equal(
-    events.some((event) => event.type === 'createSandbox'),
-    false,
-  );
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /unknown option '--docker'/);
 });
 
 test('dindtest Compose topology declares the loopback DinD sidecar and Docker-client agent', () => {

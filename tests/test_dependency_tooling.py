@@ -367,6 +367,7 @@ def test_sandcastle_dindtest_initializes_submodules_without_path_specific_probes
     assert "SUBMODULE_TIMEOUT_MS = 300_000" in dindtest
     assert "timeoutMs: SUBMODULE_TIMEOUT_MS" in dindtest
     assert "dockerCompose()" in dindtest
+    assert "--docker" not in dindtest
     assert "buildProvider" not in dindtest
     assert "configs/hanabi_live/local_willflame.yaml" not in dindtest
     assert "--no-browser" in dindtest

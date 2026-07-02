@@ -89,9 +89,7 @@ async function runViaAgentPrompt(command: string): Promise<void> {
 }
 
 function parseOptions() {
-  const args = process.argv.slice(2).filter((arg) => arg !== '--docker');
   const command = new Command()
-    .name('dindtest')
     .requiredOption(
       '--config <path-to-yaml>',
       '--config is required; requires a value.',
@@ -101,13 +99,12 @@ function parseOptions() {
       'Run the Hanabi live command directly via sandbox.exec().',
       false,
     )
-    .allowExcessArguments(false)
     .exitOverride()
-    .parse(args, { from: 'user' });
+    .parse(process.argv.slice(2), { from: 'user' });
   return command.opts();
 }
 
-async function main(): Promise<void> {
+async function main() {
   const options = parseOptions();
   const command = `uv run hanabi-live --config ${options.config} --no-browser`;
 
