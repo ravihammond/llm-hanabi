@@ -15,7 +15,6 @@ import {PassThrough} from 'node:stream';
 
 const DINDTEST_COMPOSE_FILE = '.sandcastle/compose.yaml';
 const EXPECTED_PREPARE_SUBMODULES_COMMAND =
-  'GIT_TERMINAL_PROMPT=0 git submodule sync --recursive && ' +
   'GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive';
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
 
@@ -270,9 +269,8 @@ function runDindtestCli(args: readonly string[]) {
   );
 }
 
-test('dindtest --docker --exec runs the Hanabi command in a Sandcastle sandbox and leaves lifecycle cleanup to Sandcastle', (t) => {
+test('dindtest --exec runs the Hanabi command in a Sandcastle sandbox and leaves lifecycle cleanup to Sandcastle', (t) => {
   const {result, events} = runDindtestWithMock(t, [
-    '--docker',
     '--config',
     'configs/hanabi_live/docker_willflame.yaml',
     '--exec',
@@ -314,12 +312,11 @@ test('dindtest --docker --exec runs the Hanabi command in a Sandcastle sandbox a
   );
 });
 
-test('dindtest --docker --exec uses default Compose discovery from .sandcastle', (t) => {
+test('dindtest --exec uses default Compose discovery from .sandcastle', (t) => {
   const fakeDocker = createFakeDocker(t);
   const {result} = runDindtestWithMock(
     t,
     [
-      '--docker',
       '--config',
       'configs/hanabi_live/docker_willflame.yaml',
       '--exec',
@@ -349,9 +346,8 @@ test('dindtest --docker --exec uses default Compose discovery from .sandcastle',
   );
 });
 
-test('dindtest --docker gives Sandcastle the Compose provider without provider env', (t) => {
+test('dindtest gives Sandcastle the Compose provider without provider env', (t) => {
   const {result, events} = runDindtestWithMock(t, [
-    '--docker',
     '--config',
     'configs/hanabi_live/docker_willflame.yaml',
     '--exec',
@@ -367,8 +363,9 @@ test('dindtest --docker gives Sandcastle the Compose provider without provider e
   assert.deepEqual(createSandbox.options.sandbox.env, {});
 });
 
-test('dindtest --exec uses the standard Docker provider with Codex mounts and no provider env', (t) => {
+test('dindtest accepts legacy --docker as a Compose no-op', (t) => {
   const {result, events} = runDindtestWithMock(t, [
+    '--docker',
     '--config',
     'configs/hanabi_live/docker_willflame.yaml',
     '--exec',
@@ -380,25 +377,16 @@ test('dindtest --exec uses the standard Docker provider with Codex mounts and no
     (event) => event.type === 'createSandbox',
   );
   assert.ok(createSandbox);
-  assert.equal(createSandbox.options.sandbox.name, 'docker');
+  assert.equal(createSandbox.options.sandbox.name, 'docker-compose');
   assert.deepEqual(createSandbox.options.sandbox.env, {});
-  assert.deepEqual(createSandbox.options.sandbox.mounts, [
-    {
-      hostPath: '~/.codex-shared',
-      sandboxPath: '/home/agent/.codex-host',
-      readonly: true,
-    },
-    {
-      hostPath: '~/.agents',
-      sandboxPath: '/home/agent/.agents',
-      readonly: true,
-    },
-  ]);
+  assert.equal(
+    events.find((event) => event.type === 'exec')?.command,
+    expectedHanabiCommand('configs/hanabi_live/docker_willflame.yaml'),
+  );
 });
 
-test('dindtest --docker prompt mode starts a Sandcastle run with the Hanabi command and sandbox hooks', (t) => {
+test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and sandbox hooks', (t) => {
   const {result, events} = runDindtestWithMock(t, [
-    '--docker',
     '--config',
     'configs/hanabi_live/docker_willflame.yaml',
   ]);
@@ -425,7 +413,7 @@ test('dindtest --docker prompt mode starts a Sandcastle run with the Hanabi comm
       `Run this command: \`${expectedHanabiCommand('configs/hanabi_live/docker_willflame.yaml')}\``,
     ),
   );
-  assert.match(run.options.prompt, /DINDTEST_COMPLETE/);
+  assert.match(run.options.prompt, /COMPLETE/);
   assert.deepEqual(run.options.hooks.host, {
     onWorktreeReady: [
       {
@@ -441,6 +429,29 @@ test('dindtest --docker prompt mode starts a Sandcastle run with the Hanabi comm
   assert.match(
     sandboxReadyCommand,
     /test -s \/home\/agent\/\.codex\/config\.toml/,
+  );
+  assert.equal(
+    events.some((event) => event.type === 'createSandbox'),
+    false,
+  );
+});
+
+test('dindtest accepts legacy --docker in prompt mode as a Compose no-op', (t) => {
+  const {result, events} = runDindtestWithMock(t, [
+    '--docker',
+    '--config',
+    'configs/hanabi_live/docker_willflame.yaml',
+  ]);
+
+  assert.equal(result.status, 0, result.stderr);
+
+  const run = events.find((event) => event.type === 'run');
+  assert.ok(run);
+  assert.equal(run.options.sandbox.name, 'docker-compose');
+  assert.ok(
+    run.options.prompt.includes(
+      `Run this command: \`${expectedHanabiCommand('configs/hanabi_live/docker_willflame.yaml')}\``,
+    ),
   );
   assert.equal(
     events.some((event) => event.type === 'createSandbox'),

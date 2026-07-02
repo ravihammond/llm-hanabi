@@ -13,7 +13,8 @@ import {
 
 const PREPARE_CODEX_HOME_COMMAND = 'set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e "/home/agent/.codex-host/$item" ]; then cp -R "/home/agent/.codex-host/$item" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml';
 
-const PREPARE_SUBMODULES_COMMAND = "GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive"
+const PREPARE_SUBMODULES_COMMAND = "GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive";
+const SUBMODULE_TIMEOUT_MS = 300_000;
 
 async function runDirectExec(command: string): Promise<void> {
   const branch = `sandcastle/dindtest-exec-${Date.now()}`;
@@ -25,6 +26,7 @@ async function runDirectExec(command: string): Promise<void> {
         onWorktreeReady: [
           {
             command: PREPARE_SUBMODULES_COMMAND,
+            timeoutMs: SUBMODULE_TIMEOUT_MS,
           },
         ],
       },
@@ -75,6 +77,7 @@ async function runViaAgentPrompt(command: string): Promise<void> {
         onWorktreeReady: [
           {
             command: PREPARE_SUBMODULES_COMMAND,
+            timeoutMs: SUBMODULE_TIMEOUT_MS,
           },
         ],
       },
@@ -86,6 +89,7 @@ async function runViaAgentPrompt(command: string): Promise<void> {
 }
 
 function parseOptions() {
+  const args = process.argv.slice(2).filter((arg) => arg !== '--docker');
   const command = new Command()
     .name('dindtest')
     .requiredOption(
@@ -99,7 +103,7 @@ function parseOptions() {
     )
     .allowExcessArguments(false)
     .exitOverride()
-    .parse(process.argv.slice(2), { from: 'user' });
+    .parse(args, { from: 'user' });
   return command.opts();
 }
 

@@ -308,6 +308,7 @@ def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_follow
         "loopback-only inside the sandbox pair",
         "not published to the host or LAN",
         "Compose discovers `.sandcastle/compose.yaml`",
+        "npm run sandcastle_dindtest -- --config path/to/config.yaml --exec",
         "`docker compose down --remove-orphans`",
         "`docker compose up --wait --remove-orphans`",
         "does not pre-remove fixed container names",
@@ -327,6 +328,7 @@ def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_follow
     assert "docker system prune" not in text
     assert "docker container prune" not in text
     assert "docker volume prune" not in text
+    assert "npm run sandcastle_dindtest -- --docker" not in text
     assert "startup uses the deterministic sidecar as the concurrency signal" not in text
     assert "direct sidecar prototype" not in text
     assert "untrusted security boundary" not in text
@@ -355,14 +357,17 @@ def test_sandcastle_dindtest_initializes_submodules_without_path_specific_probes
     assert "--config <path-to-yaml>" in dindtest
     assert "--config is required; requires a value." in dindtest
     assert "requires a value." in dindtest
-    assert "DINDTEST_PREPARE_SUBMODULES_COMMAND" in dindtest
-    assert "GIT_TERMINAL_PROMPT=0 git submodule sync --recursive" in dindtest
+    assert "const PREPARE_SUBMODULES_COMMAND =" in dindtest
     assert "GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive" in dindtest
+    assert "GIT_TERMINAL_PROMPT=0 git submodule sync --recursive" not in dindtest
     assert "git submodule sync --recursive --" not in dindtest
     assert "git submodule update --init --recursive --" not in dindtest
     assert "third_party/hanabi-live/install/database_schema.sql" not in dindtest
     assert "third_party/willflame-bot/package.json" not in dindtest
-    assert "DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000" in dindtest
+    assert "SUBMODULE_TIMEOUT_MS = 300_000" in dindtest
+    assert "timeoutMs: SUBMODULE_TIMEOUT_MS" in dindtest
+    assert "dockerCompose()" in dindtest
+    assert "buildProvider" not in dindtest
     assert "configs/hanabi_live/local_willflame.yaml" not in dindtest
     assert "--no-browser" in dindtest
     assert "--exec" in dindtest
