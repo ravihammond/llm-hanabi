@@ -1,6 +1,4 @@
 import process from 'node:process';
-import { existsSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 
 import {
   codex,
@@ -18,7 +16,6 @@ import {
 import { PREPARE_CODEX_HOME_COMMAND } from './codex-home.mts';
 
 const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
-const DINDTEST_COPY_TO_WORKTREE_ENV = 'DINDTEST_COPY_TO_WORKTREE';
 const DINDTEST_SUBMODULE_PATHS = [
   'third_party/hanabi-live',
   'third_party/willflame-bot',
@@ -45,11 +42,9 @@ async function runDirectExec(
   command: string,
 ): Promise<void> {
   const branch = `sandcastle/dindtest-exec-${Date.now()}`;
-  const copyToWorktree = workingTreeCopyPaths();
   const sandbox = await sandcastleCreateSandbox({
     branch,
     sandbox: sandboxProvider,
-    ...(copyToWorktree.length > 0 ? { copyToWorktree } : {}),
     hooks: {
       host: {
         onWorktreeReady: [
@@ -80,41 +75,6 @@ async function runDirectExec(
   } finally {
     await sandbox.close();
   }
-}
-
-function workingTreeCopyPaths(): string[] {
-  const override = process.env[DINDTEST_COPY_TO_WORKTREE_ENV];
-  if (override !== undefined) {
-    return parseCopyPaths(override);
-  }
-
-  const paths = new Set<string>();
-  for (const args of [
-    ['ls-files', '--modified', '--others', '--exclude-standard'],
-    ['diff', '--name-only', '--cached'],
-  ]) {
-    const result = spawnSync('git', args, {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    if (result.status !== 0) {
-      throw new Error(
-        `failed to inspect working tree with git ${args.join(' ')}: ${result.stderr.trim()}`,
-      );
-    }
-    for (const filePath of parseCopyPaths(result.stdout)) {
-      paths.add(filePath);
-    }
-  }
-
-  return [...paths].filter((filePath) => existsSync(filePath));
-}
-
-function parseCopyPaths(rawPaths: string): string[] {
-  return rawPaths
-    .split(/\r?\n/)
-    .map((filePath) => filePath.trim())
-    .filter(Boolean);
 }
 
 async function runViaAgentPrompt(

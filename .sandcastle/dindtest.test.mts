@@ -212,7 +212,6 @@ function runDindtestWithMock(
   t: Parameters<typeof test>[1],
   args: readonly string[],
   options: {
-    readonly copyToWorktree?: string;
     readonly useProviderCreate?: boolean;
   } = {},
 ) {
@@ -228,7 +227,6 @@ function runDindtestWithMock(
     ...process.env,
     DINDTEST_MOCK_LOG: logPath,
     DINDTEST_MOCK_WORKTREE: worktreePath,
-    DINDTEST_COPY_TO_WORKTREE: options.copyToWorktree ?? '',
     GH_TOKEN: 'gh-token',
   };
   if (options.useProviderCreate === true) {
@@ -316,35 +314,6 @@ test('dindtest --docker --exec runs the Hanabi command in a Sandcastle sandbox a
     events.find((event) => event.type === 'exec')?.command,
     expectedHanabiCommand('configs/hanabi_live/docker_willflame.yaml'),
   );
-});
-
-test('dindtest --docker --exec copies dirty working tree files into the Sandcastle worktree', (t) => {
-  const {result, events} = runDindtestWithMock(
-    t,
-    [
-      '--docker',
-      '--config',
-      'configs/hanabi_live/docker_willflame.yaml',
-      '--exec',
-    ],
-    {
-      copyToWorktree: [
-        'src/hanabi_live/cli.py',
-        'configs/hanabi_live/docker_willflame.yaml',
-      ].join('\n'),
-    },
-  );
-
-  assert.equal(result.status, 0, result.stderr);
-
-  const createSandbox = events.find(
-    (event) => event.type === 'createSandbox',
-  );
-  assert.ok(createSandbox);
-  assert.deepEqual(createSandbox.options.copyToWorktree, [
-    'src/hanabi_live/cli.py',
-    'configs/hanabi_live/docker_willflame.yaml',
-  ]);
 });
 
 test('dindtest --docker --exec uses default Compose discovery from .sandcastle', (t) => {
