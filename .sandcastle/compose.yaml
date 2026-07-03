@@ -15,7 +15,7 @@ services:
     environment:
       DOCKER_TLS_CERTDIR: ""
     healthcheck:
-      test: ["CMD", "docker", "--host", "tcp://localhost:2375", "info"]
+      test: ["CMD", "docker", "info"]
       interval: 2s
       timeout: 5s
       retries: 30

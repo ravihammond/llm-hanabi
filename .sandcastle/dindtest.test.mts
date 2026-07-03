@@ -551,7 +551,7 @@ test('dindtest Compose topology keeps static services separate from dynamic Sand
   assert.match(topology, /command: \["--tls=false"\]/);
   assert.match(
     topology,
-    /healthcheck:\n\s+test: \["CMD", "docker", "--host", "tcp:\/\/localhost:2375", "info"\]/,
+    /healthcheck:\n\s+test: \["CMD", "docker", "info"\]/,
   );
 
   assert.doesNotMatch(topology, /^\s*ports:/m);
