@@ -70,8 +70,8 @@ async function runViaAgentPrompt(command: string): Promise<void> {
   const completionSignal = 'COMPLETE';
   const prompt = `
   Run this command: \`${command}\`.
-  When the game is ready, print the join link, and I'll play
-  When finished, print exactly: ${completionSignal}.
+  When the game is ready, print the join link for me to see, and I'll play. Then, wait around for me to play the game. 
+  When the game is finished, print exactly: ${completionSignal}.
   `;
 
   await run({
