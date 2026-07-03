@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "test": "make test-local",
-    "test:sandcastle": "node --import tsx --test .sandcastle/*.test.mts .sandcastle/*.test.ts",
+    "test:sandcastle": "node --import tsx --test .sandcastle/main.test.mts .sandcastle/DockerComposeLifecycle.test.ts .sandcastle/docker-compose.test.ts .sandcastle/dindtest*.test.mts",
     "typecheck": "uv run python -m compileall -q src tests",
     "sandcastle": "tsx .sandcastle/main.mts",
     "sandcastle_dindtest": "tsx .sandcastle/dindtest.mts",

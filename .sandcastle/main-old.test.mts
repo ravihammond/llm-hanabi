@@ -1,26 +1,15 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 
 import {
-  buildDockerCapableSandbox,
-  DOCKER_CAPABLE_DOCKER_HOST,
-  DOCKER_CAPABLE_IMAGE_NAME,
-  DOCKER_CAPABLE_WORKTREE_PATH,
-  DIND_CACHE_VOLUME_NAME,
-  DIND_SIDECAR_CONTAINER_NAME,
   ensureDockerImageBuilt,
   extractParentIssue,
   filterByParent,
   parseCliOptions,
   parsePlan,
   PLANNER_AGENT,
-  resetDockerCapableSandcastle,
   runCycle,
   runCycles,
-  smokePromptForMode,
-  STANDARD_IMAGE_NAME,
-  startDindSidecar,
   WORKER_AGENT,
 } from './main.mts';
 
@@ -60,7 +49,6 @@ test('ensureDockerImageBuilt does not build when the image exists', () => {
   const calls: string[][] = [];
 
   ensureDockerImageBuilt(
-    undefined,
     (command, args) => {
       calls.push([command, ...args]);
       return 'sha256:existing';
@@ -85,7 +73,6 @@ test('ensureDockerImageBuilt builds when Docker reports the image is absent', ()
   const logs: string[] = [];
 
   ensureDockerImageBuilt(
-    undefined,
     (command, args) => {
       calls.push([command, ...args]);
       if (command === 'docker') {
@@ -116,8 +103,6 @@ test('ensureDockerImageBuilt builds when Docker reports the image is absent', ()
       'build-image',
       '--image-name',
       'sandcastle:llm-hanabi',
-      '--dockerfile',
-      '.sandcastle/Dockerfile',
     ],
   ]);
   assert.deepEqual(logs, [
@@ -131,7 +116,6 @@ test('ensureDockerImageBuilt does not build when Docker inspection fails for ano
   assert.throws(
     () =>
       ensureDockerImageBuilt(
-        undefined,
         (command, args) => {
           calls.push([command, ...args]);
           const error = new Error('Command failed: docker image inspect');
@@ -157,17 +141,9 @@ test('ensureDockerImageBuilt does not build when Docker inspection fails for ano
   ]);
 });
 
-test('main Sandcastle runner has no derived Docker-capable image configuration', () => {
-  const runner = readFileSync('.sandcastle/main.mts', 'utf8');
-
-  assert.equal(DOCKER_CAPABLE_IMAGE_NAME, STANDARD_IMAGE_NAME);
-  assert.doesNotMatch(runner, /Dockerfile\.docker/);
-  assert.doesNotMatch(runner, /const DOCKER_CAPABLE_IMAGE\b/);
-});
-
 test('defaults to a non-smoke, non-stdout run with no iteration cap when no flags are given', () => {
   const options = parseCliOptions([]);
-  assert.deepEqual(options, {docker: false, smoke: false, stdout: false});
+  assert.deepEqual(options, {smoke: false, stdout: false});
 });
 
 test('--smoke enables smoke mode', () => {
@@ -208,72 +184,7 @@ test('--iterations rejects a non-positive value', () => {
 
 test('flags combine into one options object', () => {
   const options = parseCliOptions(['--smoke', '--stdout', '--iterations', '4']);
-  assert.deepEqual(options, {
-    docker: false,
-    smoke: true,
-    stdout: true,
-    iterations: 4,
-  });
-});
-
-test('--docker enables Docker-capable mode and composes with existing flags', () => {
-  const options = parseCliOptions([
-    '--docker',
-    '--smoke',
-    '--stdout',
-    '--iterations',
-    '2',
-    '--issue',
-    '86',
-    '--prd',
-    '84',
-  ]);
-
-  assert.deepEqual(options, {
-    docker: true,
-    smoke: true,
-    stdout: true,
-    iterations: 2,
-    issue: 86,
-    prd: 84,
-  });
-});
-
-test('docker-reset command parses as a reset-only invocation', () => {
-  assert.deepEqual(parseCliOptions(['docker-reset']), {
-    docker: false,
-    smoke: false,
-    stdout: false,
-    dockerReset: true,
-  });
-});
-
-test('Docker-capable smoke mode uses the Docker smoke prompt', () => {
-  assert.equal(
-    smokePromptForMode('docker-capable'),
-    './.sandcastle/prompt.docker-smoke.md',
-  );
-  assert.equal(smokePromptForMode('standard'), './.sandcastle/prompt.smoke.md');
-});
-
-test('Docker-capable smoke prompt verifies nested Compose parity', () => {
-  const prompt = readFileSync(
-    new URL('./prompt.docker-smoke.md', import.meta.url),
-    'utf8',
-  );
-
-  assert.match(prompt, /test "\$\(pwd\)" = "\/home\/agent\/workspace"/);
-  assert.match(prompt, /DOCKER_HOST/);
-  assert.match(prompt, /source=\/home\/agent\/workspace/);
-  assert.match(
-    prompt,
-    /docker compose -f \/tmp\/sandcastle-docker-smoke\/compose\.yml up -d/,
-  );
-  assert.match(
-    prompt,
-    /docker compose -f \/tmp\/sandcastle-docker-smoke\/compose\.yml logs/,
-  );
-  assert.match(prompt, /curl -fsS http:\/\/localhost:/);
+  assert.deepEqual(options, {smoke: true, stdout: true, iterations: 4});
 });
 
 test('extractParentIssue reads the number under the ## Parent section', () => {
@@ -527,510 +438,6 @@ test('runCycle runs the full plan→implement→review→merge flow for a comple
   });
 });
 
-test('runCycle uses the Docker-capable sandbox when selected', async () => {
-  const {fn, calls} = makeFakeRun({implement: IMPLEMENT_DONE});
-
-  await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
-    forcedIssues: [
-      {number: 86, title: 'Docker-capable Sandcastle', branch: 'sandcastle/issue-86'},
-    ],
-    sandboxMode: 'docker-capable',
-    run: fn as never,
-  });
-
-  assert.equal(calls[0].sandbox.name, 'docker-capable');
-  assert.equal(calls[0].sandbox.env.GH_TOKEN, 't');
-  assert.equal(calls[0].sandbox.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
-  assert.equal(calls[0].sandbox.env.UV_PROJECT_ENVIRONMENT, undefined);
-  assert.equal(calls[0].sandbox.env.UV_CACHE_DIR, undefined);
-  assert.equal(calls[0].sandbox.imageName, STANDARD_IMAGE_NAME);
-});
-
-test('worker sandboxes do not force image-owned uv cache or project environments', async () => {
-  const {fn, calls} = makeFakeRun({implement: IMPLEMENT_DONE});
-
-  await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
-    forcedIssues: [
-      {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
-    ],
-    run: fn as never,
-  });
-
-  const implement = calls.find((call) => call.name === 'implement');
-  assert.equal(implement.sandbox.env.UV_PROJECT_ENVIRONMENT, undefined);
-  assert.equal(implement.sandbox.env.UV_CACHE_DIR, undefined);
-  assert.equal(
-    implement.hooks.sandbox.onSandboxReady[2].command,
-    'uv sync --locked --no-cache',
-  );
-});
-
-test('Sandcastle Dockerfile does not prewarm or pin uv cache paths', () => {
-  const dockerfile = readFileSync('.sandcastle/Dockerfile', 'utf8');
-
-  assert.doesNotMatch(dockerfile, /UV_PROJECT_ENVIRONMENT/);
-  assert.doesNotMatch(dockerfile, /UV_CACHE_DIR/);
-  assert.doesNotMatch(dockerfile, /uv sync --locked --no-install-project/);
-});
-
-test('Docker-capable provider starts and cleans up the DinD sidecar', async () => {
-  const hostCalls: string[][] = [];
-  const providerCreates: any[] = [];
-  const handleCloses: string[] = [];
-  const exec = (command: string, args: string[]) => {
-    hostCalls.push([command, ...args]);
-    if (args[0] === 'ps') {
-      return '';
-    }
-    return 'ok';
-  };
-  const provider = buildDockerCapableSandbox(
-    't',
-    exec as never,
-    (options: any) => {
-      assert.equal(options.imageName, DOCKER_CAPABLE_IMAGE_NAME);
-      assert.equal(options.network, `container:${DIND_SIDECAR_CONTAINER_NAME}`);
-      assert.equal(options.env.DOCKER_HOST, DOCKER_CAPABLE_DOCKER_HOST);
-      assert.equal(
-        options.mounts.some((mount: any) => mount.hostPath === '~/.skills'),
-        false,
-      );
-      return {
-        tag: 'bind-mount',
-        name: 'docker',
-        env: options.env,
-        sandboxHomedir: '/home/agent',
-        create: async (createOptions: any) => {
-          providerCreates.push(createOptions);
-          return {
-            worktreePath: '/home/agent/workspace',
-            exec: async () => ({stdout: '', stderr: '', exitCode: 0}),
-            copyFileIn: async () => {},
-            copyFileOut: async () => {},
-            close: async () => {
-              handleCloses.push('agent');
-            },
-          };
-        },
-      };
-    },
-  ) as any;
-
-  const handle = await provider.create({
-    worktreePath: '/tmp/sandcastle-worktree',
-    hostRepoPath: '/repo',
-    mounts: [],
-    env: {},
-  });
-
-  assert.equal(providerCreates.length, 1);
-  assert.deepEqual(hostCalls[0], [
-    'docker',
-    'ps',
-    '-a',
-    '--filter',
-    `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-    '--format',
-    '{{.Names}}\t{{.State}}',
-  ]);
-  assert.deepEqual(hostCalls[1], [
-    'docker',
-    'run',
-    '-d',
-    '--privileged',
-    '--name',
-    DIND_SIDECAR_CONTAINER_NAME,
-    '--mount',
-    `type=volume,source=${DIND_CACHE_VOLUME_NAME},target=/var/lib/docker`,
-    '--mount',
-    'type=bind,source=/tmp/sandcastle-worktree,target=/home/agent/workspace',
-    'docker:dind',
-    'dockerd',
-    `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
-    '--tls=false',
-  ]);
-  assert.equal(
-    hostCalls[1].some((arg) => arg === '-p' || arg === '--publish'),
-    false,
-  );
-  assert.equal(
-    hostCalls[1].some((arg) => /2375:2375/.test(arg)),
-    false,
-  );
-  assert.ok(
-    hostCalls.some(
-      (call) =>
-        call[0] === 'docker' &&
-        call[1] === 'exec' &&
-        call.at(-1) === `test -d ${DOCKER_CAPABLE_WORKTREE_PATH}`,
-    ),
-  );
-
-  await handle.close();
-
-  assert.deepEqual(handleCloses, ['agent']);
-  assert.deepEqual(hostCalls.at(-1), [
-    'docker',
-    'rm',
-    '-f',
-    DIND_SIDECAR_CONTAINER_NAME,
-  ]);
-});
-
-test('Docker-capable provider rejects an agent worktree path mismatch', async () => {
-  const hostCalls: string[][] = [];
-  const handleCloses: string[] = [];
-  const exec = (command: string, args: string[]) => {
-    hostCalls.push([command, ...args]);
-    if (args[0] === 'ps') {
-      return '';
-    }
-    return 'ok';
-  };
-  const provider = buildDockerCapableSandbox(
-    't',
-    exec as never,
-    (options: any) => ({
-      tag: 'bind-mount',
-      name: 'docker',
-      env: options.env,
-      sandboxHomedir: '/home/agent',
-      create: async () => ({
-        worktreePath: '/workspace',
-        exec: async () => ({stdout: '', stderr: '', exitCode: 0}),
-        copyFileIn: async () => {},
-        copyFileOut: async () => {},
-        close: async () => {
-          handleCloses.push('agent');
-        },
-      }),
-    }),
-  ) as any;
-
-  await assert.rejects(
-    () =>
-      provider.create({
-        worktreePath: '/tmp/sandcastle-worktree',
-        hostRepoPath: '/repo',
-        mounts: [],
-        env: {},
-      }),
-    /requires the agent worktree at \/home\/agent\/workspace/,
-  );
-
-  assert.deepEqual(handleCloses, ['agent']);
-  assert.deepEqual(hostCalls.at(-1), [
-    'docker',
-    'rm',
-    '-f',
-    DIND_SIDECAR_CONTAINER_NAME,
-  ]);
-});
-
-test('Docker-capable provider rejects explicit worktree mount mismatches before startup', async () => {
-  const hostCalls: string[][] = [];
-  const providerCreates: any[] = [];
-  const exec = (command: string, args: string[]) => {
-    hostCalls.push([command, ...args]);
-    return 'ok';
-  };
-  const provider = buildDockerCapableSandbox(
-    't',
-    exec as never,
-    (options: any) => ({
-      tag: 'bind-mount',
-      name: 'docker',
-      env: options.env,
-      sandboxHomedir: '/home/agent',
-      create: async (createOptions: any) => {
-        providerCreates.push(createOptions);
-        return {
-          worktreePath: DOCKER_CAPABLE_WORKTREE_PATH,
-          exec: async () => ({stdout: '', stderr: '', exitCode: 0}),
-          copyFileIn: async () => {},
-          copyFileOut: async () => {},
-          close: async () => {},
-        };
-      },
-    }),
-  ) as any;
-
-  await assert.rejects(
-    () =>
-      provider.create({
-        worktreePath: '/tmp/sandcastle-worktree',
-        hostRepoPath: '/repo',
-        mounts: [
-          {
-            hostPath: '/tmp/sandcastle-worktree',
-            sandboxPath: '/workspace',
-          },
-        ],
-        env: {},
-      }),
-    /requires the agent worktree at \/home\/agent\/workspace/,
-  );
-
-  assert.deepEqual(hostCalls, []);
-  assert.deepEqual(providerCreates, []);
-});
-
-test('Docker-capable reset refuses to remove a running sidecar', () => {
-  const hostCalls: string[][] = [];
-
-  assert.throws(
-    () =>
-      resetDockerCapableSandcastle((command, args) => {
-        hostCalls.push([command, ...args]);
-        if (args[0] === 'ps') {
-          return `${DIND_SIDECAR_CONTAINER_NAME}\trunning`;
-        }
-        return '';
-      }),
-    /Cannot reset Docker-capable Sandcastle while sidecar sandcastle-llm-hanabi-dind is running/,
-  );
-
-  assert.deepEqual(hostCalls, [
-    [
-      'docker',
-      'ps',
-      '-a',
-      '--filter',
-      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-      '--format',
-      '{{.Names}}\t{{.State}}',
-    ],
-  ]);
-});
-
-test('Docker-capable reset removes only an exited sidecar and the cache volume', () => {
-  const hostCalls: string[][] = [];
-
-  resetDockerCapableSandcastle((command, args) => {
-    hostCalls.push([command, ...args]);
-    if (args[0] === 'ps') {
-      return `${DIND_SIDECAR_CONTAINER_NAME}\texited`;
-    }
-    if (args[0] === 'volume' && args[1] === 'ls') {
-      return `${DIND_CACHE_VOLUME_NAME}\n`;
-    }
-    return '';
-  });
-
-  assert.deepEqual(hostCalls, [
-    [
-      'docker',
-      'ps',
-      '-a',
-      '--filter',
-      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-      '--format',
-      '{{.Names}}\t{{.State}}',
-    ],
-    ['docker', 'volume', 'ls', '--format', '{{.Name}}'],
-    ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
-    ['docker', 'volume', 'rm', DIND_CACHE_VOLUME_NAME],
-  ]);
-  assert.equal(
-    hostCalls.some((call) => call.includes('prune') || call.includes('-f')),
-    false,
-  );
-});
-
-test('Docker-capable reset skips removals when no sidecar or cache volume exists', () => {
-  const hostCalls: string[][] = [];
-
-  resetDockerCapableSandcastle((command, args) => {
-    hostCalls.push([command, ...args]);
-    return '';
-  });
-
-  assert.deepEqual(hostCalls, [
-    [
-      'docker',
-      'ps',
-      '-a',
-      '--filter',
-      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-      '--format',
-      '{{.Names}}\t{{.State}}',
-    ],
-    ['docker', 'volume', 'ls', '--format', '{{.Name}}'],
-  ]);
-});
-
-test('Docker-capable reset removes a stopped sidecar state as stale', () => {
-  const hostCalls: string[][] = [];
-
-  resetDockerCapableSandcastle((command, args) => {
-    hostCalls.push([command, ...args]);
-    if (args[0] === 'ps') {
-      return `${DIND_SIDECAR_CONTAINER_NAME}\tstopped`;
-    }
-    if (args[0] === 'volume' && args[1] === 'ls') {
-      return `${DIND_CACHE_VOLUME_NAME}\n`;
-    }
-    return '';
-  });
-
-  assert.deepEqual(hostCalls, [
-    [
-      'docker',
-      'ps',
-      '-a',
-      '--filter',
-      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-      '--format',
-      '{{.Names}}\t{{.State}}',
-    ],
-    ['docker', 'volume', 'ls', '--format', '{{.Name}}'],
-    ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
-    ['docker', 'volume', 'rm', DIND_CACHE_VOLUME_NAME],
-  ]);
-});
-
-test('Docker-capable startup refuses a running sidecar without tearing it down', () => {
-  const hostCalls: string[][] = [];
-
-  assert.throws(
-    () =>
-      startDindSidecar('/tmp/sandcastle-worktree', (command, args) => {
-        hostCalls.push([command, ...args]);
-        if (args[0] === 'ps') {
-          return `${DIND_SIDECAR_CONTAINER_NAME}\trunning`;
-        }
-        return '';
-      }),
-    /sidecar sandcastle-llm-hanabi-dind is already running/,
-  );
-
-  assert.deepEqual(hostCalls, [
-    [
-      'docker',
-      'ps',
-      '-a',
-      '--filter',
-      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-      '--format',
-      '{{.Names}}\t{{.State}}',
-    ],
-  ]);
-});
-
-test('Docker-capable startup removes an exited stale sidecar before starting', () => {
-  const hostCalls: string[][] = [];
-
-  startDindSidecar('/tmp/sandcastle-worktree', (command, args) => {
-    hostCalls.push([command, ...args]);
-    if (args[0] === 'ps') {
-      return `${DIND_SIDECAR_CONTAINER_NAME}\texited`;
-    }
-    return 'ok';
-  });
-
-  assert.deepEqual(hostCalls.slice(0, 3), [
-    [
-      'docker',
-      'ps',
-      '-a',
-      '--filter',
-      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-      '--format',
-      '{{.Names}}\t{{.State}}',
-    ],
-    ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
-    [
-      'docker',
-      'run',
-      '-d',
-      '--privileged',
-      '--name',
-      DIND_SIDECAR_CONTAINER_NAME,
-      '--mount',
-      `type=volume,source=${DIND_CACHE_VOLUME_NAME},target=/var/lib/docker`,
-      '--mount',
-      'type=bind,source=/tmp/sandcastle-worktree,target=/home/agent/workspace',
-      'docker:dind',
-      'dockerd',
-      `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
-      '--tls=false',
-    ],
-  ]);
-});
-
-test('Docker-capable startup removes a stopped stale sidecar before starting', () => {
-  const hostCalls: string[][] = [];
-
-  startDindSidecar('/tmp/sandcastle-worktree', (command, args) => {
-    hostCalls.push([command, ...args]);
-    if (args[0] === 'ps') {
-      return `${DIND_SIDECAR_CONTAINER_NAME}\tstopped`;
-    }
-    return 'ok';
-  });
-
-  assert.deepEqual(hostCalls.slice(0, 3), [
-    [
-      'docker',
-      'ps',
-      '-a',
-      '--filter',
-      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-      '--format',
-      '{{.Names}}\t{{.State}}',
-    ],
-    ['docker', 'rm', DIND_SIDECAR_CONTAINER_NAME],
-    [
-      'docker',
-      'run',
-      '-d',
-      '--privileged',
-      '--name',
-      DIND_SIDECAR_CONTAINER_NAME,
-      '--mount',
-      `type=volume,source=${DIND_CACHE_VOLUME_NAME},target=/var/lib/docker`,
-      '--mount',
-      'type=bind,source=/tmp/sandcastle-worktree,target=/home/agent/workspace',
-      'docker:dind',
-      'dockerd',
-      `--host=${DOCKER_CAPABLE_DOCKER_HOST}`,
-      '--tls=false',
-    ],
-  ]);
-});
-
-test('Docker-capable startup refuses to remove a non-stopped sidecar', () => {
-  const hostCalls: string[][] = [];
-
-  assert.throws(
-    () =>
-      startDindSidecar('/tmp/sandcastle-worktree', (command, args) => {
-        hostCalls.push([command, ...args]);
-        if (args[0] === 'ps') {
-          return `${DIND_SIDECAR_CONTAINER_NAME}\tpaused`;
-        }
-        return '';
-      }),
-    /Refusing to remove Docker-capable Sandcastle sidecar sandcastle-llm-hanabi-dind in state paused/,
-  );
-
-  assert.deepEqual(hostCalls, [
-    [
-      'docker',
-      'ps',
-      '-a',
-      '--filter',
-      `name=^${DIND_SIDECAR_CONTAINER_NAME}$`,
-      '--format',
-      '{{.Names}}\t{{.State}}',
-    ],
-  ]);
-});
-
 test('runCycle processes multiple planned issues and merges them all in one pass', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {
@@ -1066,69 +473,6 @@ test('runCycle processes multiple planned issues and merges them all in one pass
     BRANCHES: '- sandcastle/issue-7\n- sandcastle/issue-8',
     ISSUES: '- #7: Fix auth\n- #8: Add cache',
   });
-});
-
-test('runCycle forces Docker-capable worker concurrency to one', async () => {
-  let activeImplementRuns = 0;
-  let maxActiveImplementRuns = 0;
-  const run = async (options: any) => {
-    if (options.name === 'implement') {
-      activeImplementRuns += 1;
-      maxActiveImplementRuns = Math.max(
-        maxActiveImplementRuns,
-        activeImplementRuns,
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      activeImplementRuns -= 1;
-      return IMPLEMENT_DONE;
-    }
-    return {stdout: '', commits: [], iterations: []};
-  };
-
-  await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
-    sandboxMode: 'docker-capable',
-    forcedIssues: [
-      {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
-      {number: 8, title: 'Add cache', branch: 'sandcastle/issue-8'},
-    ],
-    maxParallel: 2,
-    run: run as never,
-  });
-
-  assert.equal(maxActiveImplementRuns, 1);
-});
-
-test('runCycle preserves standard sandbox worker concurrency overrides', async () => {
-  let activeImplementRuns = 0;
-  let maxActiveImplementRuns = 0;
-  const run = async (options: any) => {
-    if (options.name === 'implement') {
-      activeImplementRuns += 1;
-      maxActiveImplementRuns = Math.max(
-        maxActiveImplementRuns,
-        activeImplementRuns,
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      activeImplementRuns -= 1;
-      return IMPLEMENT_DONE;
-    }
-    return {stdout: '', commits: [], iterations: []};
-  };
-
-  await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
-    forcedIssues: [
-      {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
-      {number: 8, title: 'Add cache', branch: 'sandcastle/issue-8'},
-    ],
-    maxParallel: 2,
-    run: run as never,
-  });
-
-  assert.equal(maxActiveImplementRuns, 2);
 });
 
 test('runCycle retries once when the Docker provider reports the image missing', async () => {
@@ -1167,7 +511,7 @@ test('runCycle retries once when the Docker provider reports the image missing',
   );
 });
 
-test('runCycle uses the configured planner and worker agent specs', async () => {
+test('runCycle runs the planner on gpt-5.4 and the work phases on gpt-5.5', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {stdout: PLAN_ONE, commits: [], iterations: []},
     implement: IMPLEMENT_DONE,
@@ -1186,11 +530,11 @@ test('runCycle uses the configured planner and worker agent specs', async () => 
 
   const agentFor = (name: string) => calls.find((c) => c.name === name).agent;
   assert.deepEqual(agentFor('planner'), PLANNER_AGENT);
-  assert.deepEqual(PLANNER_AGENT, {model: 'gpt-5.5', effort: 'medium'});
+  assert.deepEqual(PLANNER_AGENT, {model: 'gpt-5.4', effort: 'medium'});
   assert.deepEqual(agentFor('implement'), WORKER_AGENT);
   assert.deepEqual(agentFor('review'), WORKER_AGENT);
   assert.deepEqual(agentFor('merge'), WORKER_AGENT);
-  assert.deepEqual(WORKER_AGENT, {model: 'gpt-5.5', effort: 'xhigh'});
+  assert.deepEqual(WORKER_AGENT, {model: 'gpt-5.5', effort: 'medium'});
 });
 
 test('runCycles stops as soon as a cycle plans no issues', async () => {

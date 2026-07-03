@@ -43,47 +43,37 @@
  */
 
 import {execFileSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {homedir} from 'node:os';
 
-import {
-  codex,
-  run,
-  type RunOptions,
-} from '@ai-hero/sandcastle';
+import {codex, run, type RunOptions} from '@ai-hero/sandcastle';
+import {docker} from '@ai-hero/sandcastle/sandboxes/docker';
 import {
   Command,
   CommanderError,
   InvalidArgumentError,
 } from '@commander-js/extra-typings';
 
-import {
-  buildProvider,
-  commandFailureText,
-  resetDockerCapableSandcastle,
-  STANDARD_IMAGE_NAME,
-  type HostCommandRunner,
-  type NamedSandboxProvider,
-  type SandboxMode,
-} from './provider.mts';
-import {PREPARE_CODEX_HOME_COMMAND} from './codex-home.mts';
+/** Name (and tag) of the Docker image used for the agent sandbox. */
+const DOCKER_IMAGE_NAME = 'sandcastle:llm-hanabi';
 
-export {
-  buildDockerCapableSandbox,
-  DOCKER_CAPABLE_DOCKER_HOST,
-  DOCKER_CAPABLE_IMAGE_NAME,
-  DOCKER_CAPABLE_WORKTREE_PATH,
-  DIND_CACHE_VOLUME_NAME,
-  DIND_SIDECAR_CONTAINER_NAME,
-  resetDockerCapableSandcastle,
-  STANDARD_IMAGE_NAME,
-  startDindSidecar,
-  stopDindSidecar,
-} from './provider.mts';
+/**
+ * Shell command run inside the sandbox once it becomes ready.
+ *
+ * It populates the agent's Codex home (`/home/agent/.codex`) from the read-only
+ * host mount (`/home/agent/.codex-host`): it copies the auth/config files (when
+ * present), fixes ownership and permissions for the `agent` user, and finally
+ * asserts that the required `auth.json` and `config.toml` exist and are
+ * non-empty so the run fails fast on a broken credential mount.
+ */
+const PREPARE_CODEX_HOME_COMMAND =
+  'set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e "/home/agent/.codex-host/$item" ]; then cp -R "/home/agent/.codex-host/$item" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml';
 
 /** Installs Node dependencies inside the sandbox (skipped in smoke mode). */
 const INSTALL_NODE_DEPENDENCIES_COMMAND = 'npm ci';
 
 /** Installs Python dependencies inside the sandbox (skipped in smoke mode). */
-const INSTALL_PYTHON_DEPENDENCIES_COMMAND = 'uv sync --locked --no-cache';
+const INSTALL_PYTHON_DEPENDENCIES_COMMAND = 'uv sync --locked';
 
 /** npm can be slow after a fresh Docker image rebuild. */
 const INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS = 180_000;
@@ -97,7 +87,6 @@ const IMPLEMENT_PROMPT_FILE = './.sandcastle/implement-prompt.md';
 const REVIEW_PROMPT_FILE = './.sandcastle/review-prompt.md';
 const MERGE_PROMPT_FILE = './.sandcastle/merge-prompt.md';
 const SMOKE_PROMPT_FILE = './.sandcastle/prompt.smoke.md';
-const DOCKER_SMOKE_PROMPT_FILE = './.sandcastle/prompt.docker-smoke.md';
 
 /** Completion signal the implement/review/merge prompts emit when finished. */
 const NORMAL_COMPLETION_SIGNAL = 'COMPLETE';
@@ -138,18 +127,10 @@ const IMPLEMENT_MAX_ITERATIONS = 1;
  */
 const MERGE_MAX_ITERATIONS = 5;
 
-export function smokePromptForMode(mode: SandboxMode): string {
-  return mode === 'docker-capable' ? DOCKER_SMOKE_PROMPT_FILE : SMOKE_PROMPT_FILE;
-}
-
 // ─────────────────────────────── Command line ───────────────────────────────
 
 /** Parsed command-line options that configure a run. */
 interface CliOptions {
-  /** Run the Docker-capable Sandcastle reset command instead of an agent run. */
-  readonly dockerReset?: true;
-  /** Select the Docker-capable Sandcastle Sandbox for this invocation. */
-  readonly docker: boolean;
   /** Run the lightweight smoke-test loop instead of the real worker. */
   readonly smoke: boolean;
   /** Stream sandbox logs live to stdout. */
@@ -198,11 +179,6 @@ export function parseCliOptions(args: readonly string[]): CliOptions {
     .name('sandcastle')
     .description('Configure and launch a Sandcastle agent run.')
     .option(
-      '--docker',
-      'Run inside the Docker-capable Sandcastle Sandbox.',
-      false,
-    )
-    .option(
       '--smoke',
       'Run the lightweight smoke-test loop instead of the real worker.',
       false,
@@ -223,21 +199,12 @@ export function parseCliOptions(args: readonly string[]): CliOptions {
       'Restrict planner selection to issues whose parent is this PRD issue.',
       parsePositiveInteger,
     )
-    .argument('[command]', 'Optional maintenance command: docker-reset.')
     // Throw a CommanderError instead of calling process.exit, so callers (and
     // tests) can observe and handle parse failures.
     .exitOverride()
     .parse([...args], {from: 'user'});
 
-  const command = program.args[0];
-  if (command !== undefined && command !== 'docker-reset') {
-    program.error(`error: unknown command '${command}'`);
-  }
-
-  return {
-    ...program.opts(),
-    ...(command === 'docker-reset' ? {dockerReset: true as const} : {}),
-  };
+  return program.opts();
 }
 
 // ──────────────────────────── Issue & plan parsing ───────────────────────────
@@ -452,6 +419,40 @@ function resolveGitHubToken(): string {
 /** Result of a Sandcastle `run`. */
 type RunResult = Awaited<ReturnType<typeof run>>;
 
+/** Minimal host command runner shape used by the Docker-image guard. */
+type HostCommandRunner = (
+  command: string,
+  args: string[],
+  options: Record<string, unknown>,
+) => unknown;
+
+/**
+ * Converts an unknown child-process failure into text useful for diagnosis.
+ *
+ * @return stderr/stdout/message text, with empty parts removed.
+ */
+function commandFailureText(error: unknown): string {
+  if (typeof error !== 'object' || error === null) {
+    return String(error);
+  }
+
+  const failure = error as {
+    message?: unknown;
+    stderr?: unknown;
+    stdout?: unknown;
+  };
+  return [failure.stderr, failure.stdout, failure.message]
+    .map((value) => {
+      if (Buffer.isBuffer(value)) {
+        return value.toString('utf8');
+      }
+      return typeof value === 'string' ? value : '';
+    })
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
 /**
  * Detects Docker's ordinary "image absent" error without swallowing daemon
  * connectivity or permission failures.
@@ -467,27 +468,11 @@ function isMissingDockerImageError(error: unknown): boolean {
  * from its UID preflight as "Image ... not found", so this predicate stays
  * deliberately narrow to that exact image and message.
  */
-function isSandcastleProviderMissingImageError(
-  error: unknown,
-  imageName: string,
-): boolean {
+function isSandcastleProviderMissingImageError(error: unknown): boolean {
   return commandFailureText(error).includes(
-    `Image '${imageName}' not found locally`,
+    `Image '${DOCKER_IMAGE_NAME}' not found locally`,
   );
 }
-
-/** Docker image preflight/build configuration. */
-interface SandcastleImage {
-  /** Docker image tag. */
-  readonly imageName: string;
-  /** Custom Dockerfile passed to Sandcastle's build-image command. */
-  readonly dockerfile?: string;
-}
-
-const STANDARD_IMAGE: SandcastleImage = {
-  imageName: STANDARD_IMAGE_NAME,
-  dockerfile: '.sandcastle/Dockerfile',
-};
 
 /**
  * Ensures the Docker sandbox image exists locally, building it on demand.
@@ -499,7 +484,6 @@ const STANDARD_IMAGE: SandcastleImage = {
  * @param log User-visible logger; injectable for tests.
  */
 export function ensureDockerImageBuilt(
-  image: SandcastleImage = STANDARD_IMAGE,
   exec: HostCommandRunner = execFileSync as HostCommandRunner,
   log: (message: string) => void = console.log,
 ): void {
@@ -508,7 +492,7 @@ export function ensureDockerImageBuilt(
     // capture output so other Docker failures can be reported accurately.
     exec(
       'docker',
-      ['image', 'inspect', image.imageName, '--format', '{{.Id}}'],
+      ['image', 'inspect', DOCKER_IMAGE_NAME, '--format', '{{.Id}}'],
       {stdio: ['ignore', 'pipe', 'pipe']},
     );
     return;
@@ -516,26 +500,18 @@ export function ensureDockerImageBuilt(
     if (!isMissingDockerImageError(error)) {
       const details = commandFailureText(error);
       throw new Error(
-        `Could not inspect Docker image ${image.imageName}. Docker may be unavailable or pointed at an unexpected daemon.` +
+        `Could not inspect Docker image ${DOCKER_IMAGE_NAME}. Docker may be unavailable or pointed at an unexpected daemon.` +
           (details ? `\n${details}` : ''),
       );
     }
 
-    log(`Docker image ${image.imageName} is missing; building it now...`);
+    log(`Docker image ${DOCKER_IMAGE_NAME} is missing; building it now...`);
 
     // Build through the Sandcastle CLI, inheriting stdio so build progress is
     // visible to the user.
-    const buildArgs = [
-      'sandcastle',
-      'docker',
-      'build-image',
-      '--image-name',
-      image.imageName,
-      ...(image.dockerfile ? ['--dockerfile', image.dockerfile] : []),
-    ];
     exec(
       'npx',
-      buildArgs,
+      ['sandcastle', 'docker', 'build-image', '--image-name', DOCKER_IMAGE_NAME],
       {stdio: 'inherit'},
     );
   }
@@ -552,18 +528,17 @@ export function ensureDockerImageBuilt(
 async function runWithImageRetry(
   runFn: typeof run,
   options: RunOptions,
-  image: SandcastleImage,
-  ensureImage: () => void,
+  ensureImage: () => void = ensureDockerImageBuilt,
 ): Promise<RunResult> {
   try {
     return await runFn(options);
   } catch (error) {
-    if (!isSandcastleProviderMissingImageError(error, image.imageName)) {
+    if (!isSandcastleProviderMissingImageError(error)) {
       throw error;
     }
 
     console.warn(
-      `Sandcastle's Docker provider reported ${image.imageName} as missing after host preflight; rechecking image and retrying once.`,
+      `Sandcastle's Docker provider reported ${DOCKER_IMAGE_NAME} as missing after host preflight; rechecking image and retrying once.`,
     );
     ensureImage();
     return await runFn(options);
@@ -571,6 +546,47 @@ async function runWithImageRetry(
 }
 
 // ─────────────────────────────── Run builders ────────────────────────────────
+
+/**
+ * Builds the Docker sandbox provider shared by every phase.
+ *
+ * @param githubToken Token exposed to the agent as `GH_TOKEN`.
+ */
+function buildSandbox(githubToken: string) {
+  const optionalSkillMounts = existsSync(`${homedir()}/.skills`)
+    ? [
+        {
+          // The ~/.agents/skills entries may be symlinks into ~/.skills on some
+          // hosts, so mount that tree when it exists.
+          hostPath: '~/.skills',
+          sandboxPath: '/Users/ravi/.skills',
+          readonly: true,
+        },
+      ]
+    : [];
+
+  return docker({
+    imageName: DOCKER_IMAGE_NAME,
+    env: {GH_TOKEN: githubToken},
+    mounts: [
+      {
+        // Mount the host's shared Codex auth/config read-only. The
+        // onSandboxReady hook copies it into the agent's writable Codex home.
+        hostPath: '~/.codex-shared',
+        sandboxPath: '/home/agent/.codex-host',
+        readonly: true,
+      },
+      {
+        // Mount user-managed skills at $HOME/.agents/skills, which Codex
+        // scans automatically for user-scoped skills.
+        hostPath: '~/.agents',
+        sandboxPath: '/home/agent/.agents',
+        readonly: true,
+      },
+      ...optionalSkillMounts,
+    ],
+  });
+}
 
 /** A Codex model plus reasoning effort, named so phases can pick deliberately. */
 interface AgentSpec {
@@ -581,10 +597,10 @@ interface AgentSpec {
 }
 
 /** Planning is lightweight analysis — a smaller, cheaper model is enough. */
-export const PLANNER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'medium'};
+export const PLANNER_AGENT: AgentSpec = {model: 'gpt-5.4', effort: 'medium'};
 
 /** Implement/review/edit do the real engineering work. */
-export const WORKER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'xhigh'};
+export const WORKER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'medium'};
 
 /**
  * Builds a Codex agent from an {@link AgentSpec}.
@@ -629,8 +645,6 @@ function buildHooks(installDeps: boolean) {
 export interface CycleDeps {
   /** GitHub token exposed to every phase's sandbox. */
   readonly githubToken: string;
-  /** Sandcastle execution capability for all phases in this cycle. */
-  readonly sandboxMode?: SandboxMode;
   /** Host branch issue branches are cut from and merged back into. */
   readonly baseBranch: string;
   /** Logging mode forwarded to each run. */
@@ -673,9 +687,8 @@ type RunPhase = (spec: PhaseSpec) => Promise<RunResult>;
  */
 function makePhaseRunner(args: {
   readonly runFn: typeof run;
-  readonly sandbox: NamedSandboxProvider;
+  readonly sandbox: ReturnType<typeof buildSandbox>;
   readonly logging: RunOptions['logging'];
-  readonly image: SandcastleImage;
   readonly ensureImage: () => void;
 }): RunPhase {
   return (spec) =>
@@ -689,7 +702,6 @@ function makePhaseRunner(args: {
         logging: args.logging,
         completionSignal: NORMAL_COMPLETION_SIGNAL,
       } as RunOptions,
-      args.image,
       args.ensureImage,
     );
 }
@@ -744,15 +756,6 @@ function makeLimiter(max: number) {
       release();
     }
   };
-}
-
-function workerConcurrencyForMode(
-  mode: SandboxMode,
-  requestedMaxParallel: number | undefined,
-): number {
-  return mode === 'docker-capable'
-    ? 1
-    : (requestedMaxParallel ?? MAX_PARALLEL);
 }
 
 /**
@@ -882,19 +885,12 @@ async function selectIssues(
 export async function runCycle(deps: CycleDeps): Promise<number> {
   const runFn = deps.run ?? run;
   const makeAgent = deps.makeAgent ?? buildAgent;
-  const sandboxMode = deps.sandboxMode ?? 'standard';
-  const image = STANDARD_IMAGE;
-  const ensureImage =
-    deps.ensureImage ?? (() => ensureDockerImageBuilt(image));
-  const sandbox = buildProvider({
-    withDocker: sandboxMode === 'docker-capable',
-    githubToken: deps.githubToken,
-  });
+  const ensureImage = deps.ensureImage ?? ensureDockerImageBuilt;
+  const sandbox = buildSandbox(deps.githubToken);
   const runPhase = makePhaseRunner({
     runFn,
     sandbox,
     logging: deps.logging,
-    image,
     ensureImage,
   });
   const workerAgent = makeAgent(WORKER_AGENT);
@@ -923,9 +919,7 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
     fullHooks,
     baseBranch: deps.baseBranch,
   };
-  const limit = makeLimiter(
-    workerConcurrencyForMode(sandboxMode, deps.maxParallel),
-  );
+  const limit = makeLimiter(deps.maxParallel ?? MAX_PARALLEL);
   const settled = await Promise.allSettled(
     issues.map((issue) => limit(() => processIssue(issue, ctx))),
   );
@@ -1006,20 +1000,13 @@ export async function runCycles(
  */
 async function main(): Promise<void> {
   // Parse the command line first so invalid flags fail before any host work.
-  const {dockerReset, docker, smoke, stdout, iterations, issue, prd} =
-    parseCliOptions(process.argv.slice(2));
-
-  if (dockerReset) {
-    resetDockerCapableSandcastle();
-    return;
-  }
-
-  const sandboxMode: SandboxMode = docker ? 'docker-capable' : 'standard';
-  const image = STANDARD_IMAGE;
+  const {smoke, stdout, iterations, issue, prd} = parseCliOptions(
+    process.argv.slice(2),
+  );
 
   // Prepare the host before starting the run. Order matters: build the image
   // first, then resolve credentials.
-  ensureDockerImageBuilt(image);
+  ensureDockerImageBuilt();
   const githubToken = resolveGitHubToken();
   const logging = stdout ? ({type: 'stdout'} as const) : undefined;
 
@@ -1029,19 +1016,16 @@ async function main(): Promise<void> {
     // so --iterations N actually runs N smoke iterations (default 1).
     await runWithImageRetry(run, {
       name: 'smoke',
-      sandbox: buildProvider({
-        withDocker: sandboxMode === 'docker-capable',
-        githubToken,
-      }),
+      sandbox: buildSandbox(githubToken),
       agent: buildAgent(WORKER_AGENT),
-      promptFile: smokePromptForMode(sandboxMode),
+      promptFile: SMOKE_PROMPT_FILE,
       maxIterations: iterations ?? 1,
       branchStrategy: {type: 'merge-to-head'},
       copyToWorktree: [],
       completionSignal: SMOKE_COMPLETION_SIGNAL,
       logging,
       hooks: buildHooks(false),
-    }, image, () => ensureDockerImageBuilt(image));
+    });
     return;
   }
 
@@ -1056,7 +1040,6 @@ async function main(): Promise<void> {
   if (issue !== undefined) {
     await runCycle({
       githubToken,
-      sandboxMode,
       baseBranch,
       logging,
       forcedIssues: [
@@ -1071,7 +1054,7 @@ async function main(): Promise<void> {
   }
 
   await runCycles(
-    {githubToken, sandboxMode, baseBranch, logging, prd},
+    {githubToken, baseBranch, logging, prd},
     iterations ?? MAX_ITERATIONS,
   );
 }
