@@ -8,12 +8,19 @@ class DockerError extends Error {
   }
 }
 
-const dockerExec = (args: string[]): Effect.Effect<string, DockerError> =>
+interface DockerExecOptions {
+  readonly cwd?: string;
+}
+
+const dockerExec = (
+  args: string[],
+  options?: DockerExecOptions,
+): Effect.Effect<string, DockerError> =>
   Effect.async((resume) => {
     execFile(
       "docker",
       args,
-      { maxBuffer: 10 * 1024 * 1024 },
+      { cwd: options?.cwd, maxBuffer: 10 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) {
           resume(
@@ -40,12 +47,14 @@ export interface VolumeMount {
 export interface ComposeStartContainerOptions {
   readonly volumeMounts?: readonly VolumeMount[];
   readonly workdir?: string;
-  /** Path to the compose file. When omitted, docker compose auto-discovers from projectDirectory. */
+  /** Path to the compose file. When omitted, docker compose auto-discovers from cwd/projectDirectory. */
   readonly composeFile?: string;
   /** Compose files passed in order with repeated `-f` flags. */
   readonly composeFiles?: readonly string[];
   /** Project directory passed to `docker compose --project-directory`. */
   readonly projectDirectory?: string;
+  /** Working directory for docker compose file discovery and relative -f paths. */
+  readonly cwd?: string;
   /** Compose project name. When omitted, docker compose derives it from the project directory. */
   readonly projectName?: string;
 }
@@ -110,17 +119,20 @@ export const startContainer = (
 
     const workdirFlags = options?.workdir ? ["--workdir", options.workdir] : [];
 
-    yield* dockerExec([
-      ...composeBaseArgs(options),
-      "run",
-      "-d",
-      "--name",
-      containerName,
-      ...envFlags,
-      ...volumeFlags,
-      ...workdirFlags,
-      serviceName,
-    ]);
+    yield* dockerExec(
+      [
+        ...composeBaseArgs(options),
+        "run",
+        "-d",
+        "--name",
+        containerName,
+        ...envFlags,
+        ...volumeFlags,
+        ...workdirFlags,
+        serviceName,
+      ],
+      { cwd: options?.cwd },
+    );
   });
 
 /**
@@ -146,6 +158,8 @@ export const stopProject = (
 ): Effect.Effect<void, DockerError> =>
   Effect.gen(function* () {
     yield* Effect.ignore(
-      dockerExec([...composeBaseArgs(options), "down", "--remove-orphans"]),
+      dockerExec([...composeBaseArgs(options), "down", "--remove-orphans"], {
+        cwd: options?.cwd,
+      }),
     );
   });

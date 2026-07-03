@@ -9,20 +9,9 @@ import { Command, CommanderError } from '@commander-js/extra-typings';
 
 import { dockerCompose } from './docker-compose.ts';
 
-const SUBMODULE_TIMEOUT_MS = 300_000;
-
 function createDindtestSandbox() {
   return dockerCompose({
-    composeFile: '.sandcastle/compose.yaml',
-    submodules: {
-      mode: 'auto',
-      recursive: true,
-      sync: true,
-      jobs: 4,
-      timeoutMs: SUBMODULE_TIMEOUT_MS,
-      verify: true,
-      onHead: 'allow',
-    },
+    submodules: 'recursive',
     mounts: [
       {
         hostPath: '~/.codex/auth.json',

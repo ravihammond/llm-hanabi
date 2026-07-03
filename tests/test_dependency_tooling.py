@@ -310,7 +310,7 @@ def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_follow
         "repo-scoped named volume",
         "loopback-only inside the sandbox pair",
         "not published to the host or LAN",
-        "Compose discovers `.sandcastle/compose.yaml`",
+        "Compose uses provider-local `compose.yaml`",
         "npm run sandcastle_dindtest -- --config path/to/config.yaml --exec",
         "`docker compose down --remove-orphans`",
         "`docker compose up --wait --remove-orphans`",
@@ -342,7 +342,7 @@ def test_docker_capable_sandcastle_docs_cover_compose_lifecycle_reset_and_follow
         "loopback-only inside the sandbox pair",
         "not published to the host or LAN",
         "does not pin service `container_name` values",
-        "Compose discovers `.sandcastle/compose.yaml`",
+        "Compose uses provider-local `compose.yaml`",
         "up --wait --remove-orphans",
         "rather than pre-removing fixed container names",
         "Normal close uses `docker compose down --remove-orphans`",
@@ -360,14 +360,16 @@ def test_sandcastle_dindtest_configures_provider_owned_submodules() -> None:
     assert "--config <path-to-yaml>" in dindtest
     assert "--config is required; requires a value." in dindtest
     assert "requires a value." in dindtest
-    assert "submodules: {" in dindtest
-    assert "mode: 'auto'" in dindtest
-    assert "recursive: true" in dindtest
-    assert "sync: true" in dindtest
-    assert "jobs: 4" in dindtest
-    assert "timeoutMs: SUBMODULE_TIMEOUT_MS" in dindtest
-    assert "verify: true" in dindtest
-    assert "onHead: 'allow'" in dindtest
+    assert "submodules: 'recursive'" in dindtest
+    assert "submodules: {" not in dindtest
+    assert "mode: 'auto'" not in dindtest
+    assert "recursive: true" not in dindtest
+    assert "sync: true" not in dindtest
+    assert "jobs: 4" not in dindtest
+    assert "timeoutMs:" not in dindtest
+    assert "verify: true" not in dindtest
+    assert "onHead: 'allow'" not in dindtest
+    assert "composeFile:" not in dindtest
     assert "const PREPARE_SUBMODULES_COMMAND =" not in dindtest
     assert "GIT_TERMINAL_PROMPT=0 git submodule" not in dindtest
     assert "onWorktreeReady" not in dindtest
@@ -376,7 +378,7 @@ def test_sandcastle_dindtest_configures_provider_owned_submodules() -> None:
     assert "git submodule update --init --recursive --" not in dindtest
     assert "third_party/hanabi-live/install/database_schema.sql" not in dindtest
     assert "third_party/willflame-bot/package.json" not in dindtest
-    assert "SUBMODULE_TIMEOUT_MS = 300_000" in dindtest
+    assert "SUBMODULE_TIMEOUT_MS = 300_000" not in dindtest
     assert "dockerCompose({" in dindtest
     assert "--docker" not in dindtest
     assert "buildProvider" not in dindtest

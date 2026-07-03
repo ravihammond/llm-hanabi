@@ -35,8 +35,9 @@ Docker-capable mode is limited to one worker. That no-concurrency rule prevents 
 ## Compose Lifecycle
 
 Compose owns startup and teardown for the local Docker-capable `dindtest`
-sandbox pair. Compose discovers `.sandcastle/compose.yaml` from the provider's
-working directory:
+sandbox pair. Compose uses provider-local `compose.yaml`: the provider invokes
+Compose from the folder that owns the Compose setup and passes `compose.yaml` as
+the base file, with generated override files layered after it:
 
 - `dindtest` startup runs `docker compose down --remove-orphans`, then `docker compose up --wait --remove-orphans`.
 - The provider does not pre-remove fixed container names; Compose owns service container recreation.
@@ -54,14 +55,21 @@ npm run sandcastle_dindtest -- --config path/to/config.yaml --exec
 ```
 
 `dindtest` opts the local Compose provider into declared Git submodule
-preparation. Before the Compose-backed agent starts, `dockerCompose(...)` syncs,
-initializes, verifies, and recursively updates submodules in the Sandcastle
-worktree. This keeps the temporary worktree isolated while ensuring the nested
-Docker daemon can build Hanabi.live from vendored source files. Compose provider
-submodule preparation remains disabled by default for callers that do not set a
-`submodules` option.
+preparation with `submodules: "recursive"`. Before the Compose-backed agent
+starts, `dockerCompose(...)` syncs, initializes, verifies, and recursively
+updates submodules in the Sandcastle worktree. This keeps the temporary worktree
+isolated while ensuring the nested Docker daemon can build Hanabi.live from
+vendored source files. Compose provider submodule preparation remains disabled
+by default for callers that do not set a `submodules` option.
 
-`dindtest` uses `.sandcastle/compose.yaml` for the implemented local Compose path. That Compose file owns the stable topology: a Docker-client-only agent service using `sandcastle:llm-hanabi`, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
+`dindtest` omits `composeFile`; the provider uses its folder-local `compose.yaml`
+for the implemented local Compose path. In this repo that file is
+`.sandcastle/compose.yaml`. That Compose file owns the stable topology: a
+Docker-client-only agent service using `sandcastle:llm-hanabi`, a privileged
+DinD sidecar service, shared network namespace,
+`DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested
+Docker API, the shared `/home/agent/workspace` worktree mount, and the
+`sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
 
 `dindtest` startup runs Compose teardown for the named project before starting it again with `up --wait --remove-orphans`. Normal close runs Compose teardown without removing named volumes, so the nested Docker cache survives.
 

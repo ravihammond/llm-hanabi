@@ -11,7 +11,7 @@
  *   import { dockerCompose } from "sandcastle/sandboxes/docker-compose";
  *   await run({
  *     agent: claudeCode("claude-opus-4-6"),
- *     sandbox: dockerCompose({ composeFile: ".sandcastle/docker-compose.yml" }),
+ *     sandbox: dockerCompose({ submodules: "recursive" }),
  *   });
  */
 
@@ -30,6 +30,7 @@ import {
   resolve as resolvePath,
 } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import {
   removeContainer,
@@ -40,6 +41,10 @@ import {
 const SANDBOX_REPO_DIR = "/home/agent/workspace";
 const DEFAULT_SERVICE_NAME = "agent";
 const DEFAULT_SUBMODULE_TIMEOUT_MS = 300_000;
+const DEFAULT_COMPOSE_FILE = "compose.yaml";
+const DEFAULT_COMPOSE_DIRECTORY = resolvePath(
+  fileURLToPath(new URL(".", import.meta.url)),
+);
 
 interface ExecResult {
   readonly stdout: string;
@@ -200,9 +205,10 @@ const resolveUserMounts = (
 export interface DockerComposeOptions {
   /**
    * Path to the compose file. Resolved against `process.cwd()` if relative.
-   * When omitted, docker compose auto-discovers from the project directory.
+   * When omitted, defaults to `compose.yaml` in this provider's directory.
    *
-   * Common values: `".sandcastle/docker-compose.yml"`, `"docker-compose.yml"`.
+   * Common values for override callers: `"docker-compose.yml"`,
+   * `".sandcastle/docker-compose.yml"`.
    */
   readonly composeFile?: string;
   /**
@@ -211,8 +217,9 @@ export interface DockerComposeOptions {
   readonly serviceName?: string;
   /**
    * Project directory passed to `docker compose --project-directory`.
-   * When omitted, defaults to `process.cwd()`. Relative paths inside the
-   * compose file resolve against this directory.
+   * When omitted, defaults to this provider's directory for the default
+   * Compose file and `process.cwd()` for explicit Compose files. Relative
+   * paths inside the compose file resolve against this directory.
    */
   readonly projectDirectory?: string;
   /**
@@ -270,15 +277,26 @@ export const dockerCompose = (
     : [];
   const submoduleOptions = normalizeSubmoduleOptions(options?.submodules);
 
-  const composeFile = options?.composeFile
-    ? isAbsolute(options.composeFile)
-      ? options.composeFile
-      : resolvePath(process.cwd(), options.composeFile)
-    : undefined;
+  const explicitComposeFile = options?.composeFile;
+  const hasExplicitComposeFile = explicitComposeFile !== undefined;
+  const composeFile = hasExplicitComposeFile
+    ? isAbsolute(explicitComposeFile)
+      ? explicitComposeFile
+      : resolvePath(process.cwd(), explicitComposeFile)
+    : DEFAULT_COMPOSE_FILE;
+  const resolvedComposeFile = hasExplicitComposeFile
+    ? composeFile
+    : join(DEFAULT_COMPOSE_DIRECTORY, DEFAULT_COMPOSE_FILE);
+  const projectDirectory =
+    options?.projectDirectory ??
+    (hasExplicitComposeFile ? process.cwd() : DEFAULT_COMPOSE_DIRECTORY);
+  const composeCwd = hasExplicitComposeFile
+    ? undefined
+    : DEFAULT_COMPOSE_DIRECTORY;
 
-  if (composeFile && !existsSync(composeFile)) {
+  if (!existsSync(resolvedComposeFile)) {
     throw new Error(
-      `Compose file does not exist: ${options?.composeFile} (resolved to ${composeFile})`,
+      `Compose file does not exist: ${options?.composeFile ?? DEFAULT_COMPOSE_FILE} (resolved to ${resolvedComposeFile})`,
     );
   }
 
@@ -310,11 +328,10 @@ export const dockerCompose = (
         readonly: m.readonly,
       }));
 
-      const projectDirectory = options?.projectDirectory ?? process.cwd();
       let worktreeOverride:
         | { readonly composeFile: string; readonly cleanup: () => void }
         | undefined;
-      let composeFiles = composeFile ? [composeFile] : [];
+      let composeFiles = [composeFile];
 
       try {
         worktreeOverride = createWorktreeMountOverride(
@@ -323,7 +340,7 @@ export const dockerCompose = (
           worktreePath,
         );
         composeFiles = [
-          ...(composeFile ? [composeFile] : []),
+          composeFile,
           ...(worktreeOverride ? [worktreeOverride.composeFile] : []),
         ];
 
@@ -340,13 +357,19 @@ export const dockerCompose = (
               workdir: worktreePath,
               composeFiles,
               projectDirectory,
+              cwd: composeCwd,
               projectName,
             },
           ),
         );
       } catch (error) {
         await Effect.runPromise(
-          stopProject({ composeFiles, projectDirectory, projectName }),
+          stopProject({
+            composeFiles,
+            projectDirectory,
+            cwd: composeCwd,
+            projectName,
+          }),
         );
         worktreeOverride?.cleanup();
         const message = error instanceof Error ? error.message : String(error);
@@ -358,10 +381,11 @@ export const dockerCompose = (
       const onExit = () => {
         try {
           execFileSync("docker", composeDownArgs({
-            composeFiles: composeFile ? [composeFile] : composeFiles,
+            composeFiles: [composeFile],
             projectDirectory,
             projectName,
           }), {
+            cwd: composeCwd,
             stdio: "ignore",
           });
         } catch {
@@ -516,7 +540,12 @@ export const dockerCompose = (
           process.removeListener("SIGTERM", onSignal);
           try {
             await Effect.runPromise(
-              stopProject({ composeFiles, projectDirectory, projectName }),
+              stopProject({
+                composeFiles,
+                projectDirectory,
+                cwd: composeCwd,
+                projectName,
+              }),
             );
           } finally {
             try {
@@ -610,9 +639,10 @@ const normalizeSubmoduleOptions = (
     return {
       mode: "auto",
       recursive: true,
-      sync: false,
+      sync: true,
+      jobs: 4,
       timeoutMs: DEFAULT_SUBMODULE_TIMEOUT_MS,
-      verify: false,
+      verify: true,
       onHead: "allow",
     };
   }

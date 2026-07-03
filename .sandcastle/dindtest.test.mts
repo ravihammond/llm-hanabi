@@ -50,6 +50,10 @@ function composeFiles(args: readonly string[]) {
   return files;
 }
 
+function providerComposeDirectory() {
+  return path.resolve('.sandcastle');
+}
+
 function createFakeDocker(t: Parameters<typeof test>[1]) {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'dindtest-fake-docker-'));
   const dockerPath = path.join(testRoot, 'docker');
@@ -441,10 +445,11 @@ test('dindtest --exec starts the .sandcastle Compose topology', (t) => {
     .find((call) => call.args[0] === 'compose' && call.args.includes('run'));
   assert.ok(composeRunCall);
   const files = composeFiles(composeRunCall.args);
-  assert.equal(files[0], path.resolve('.sandcastle/compose.yaml'));
+  assert.equal(files[0], 'compose.yaml');
+  assert.equal(composeRunCall.cwd, providerComposeDirectory());
   assert.equal(
     composeRunCall.args[composeRunCall.args.indexOf('--project-directory') + 1],
-    process.cwd(),
+    providerComposeDirectory(),
   );
   assert.equal(composeRunCall.args.at(-1), 'agent');
 });
@@ -503,7 +508,7 @@ test('dindtest --exec mounts the worktree into the DinD sidecar through a provid
   assert.ok(composeRunCall, 'Expected docker compose run to start the agent.');
 
   const files = composeFiles(composeRunCall.args);
-  assert.equal(files[0], path.resolve(DINDTEST_COMPOSE_FILE));
+  assert.equal(files[0], 'compose.yaml');
   assert.equal(files.length, 2);
 
   const overrideText = composeRunCall.composeFiles?.[1]?.text ?? '';

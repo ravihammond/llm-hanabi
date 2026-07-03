@@ -16,6 +16,7 @@ import {dockerCompose} from './docker-compose.ts';
 
 interface FakeDockerCall {
   readonly args: readonly string[];
+  readonly cwd: string;
 }
 
 interface FakeGitCall {
@@ -51,7 +52,7 @@ if (
 }
 appendFileSync(
   process.env.FAKE_DOCKER_LOG,
-  JSON.stringify({args}) + '\\n',
+  JSON.stringify({args, cwd: process.cwd()}) + '\\n',
 );
 
 if (args[0] === 'exec') {
@@ -205,6 +206,10 @@ function composeProjectName(args: readonly string[]) {
   return args[flagIndex + 1];
 }
 
+function providerComposeDirectory() {
+  return path.resolve('.sandcastle');
+}
+
 test('dockerCompose returns a bind-mount sandbox provider', () => {
   const provider = dockerCompose({env: {MODE: 'test'}});
 
@@ -233,6 +238,38 @@ test('dockerCompose rejects missing compose files and mount host paths before la
       }),
     /Mount hostPath does not exist/,
   );
+});
+
+test('dockerCompose defaults omitted composeFile to provider-local compose.yaml', async (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const {worktreePath} = createHostMounts(t);
+  const provider = dockerCompose();
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    const composeRun = composeRunCall(fakeDocker.readCalls());
+    assert.deepEqual(composeRun.args.slice(0, 5), [
+      'compose',
+      '-f',
+      'compose.yaml',
+      '--project-directory',
+      providerComposeDirectory(),
+    ]);
+    assert.equal(composeRun.cwd, providerComposeDirectory());
+  } finally {
+    await handle.close();
+  }
 });
 
 test('dockerCompose starts Compose with worktree, auth, and skills mounts', async (t) => {
@@ -364,7 +401,24 @@ test('dockerCompose prepares recursive submodules before starting Compose when e
   try {
     assert.deepEqual(fakeGit.readCalls(), [
       {
-        args: ['submodule', 'update', '--init', '--recursive'],
+        args: ['submodule', 'sync', '--recursive'],
+        cwd: realpathSync(worktreePath),
+        terminalPrompt: '0',
+      },
+      {
+        args: [
+          'submodule',
+          'update',
+          '--init',
+          '--recursive',
+          '--jobs',
+          '4',
+        ],
+        cwd: realpathSync(worktreePath),
+        terminalPrompt: '0',
+      },
+      {
+        args: ['submodule', 'status', '--recursive'],
         cwd: realpathSync(worktreePath),
         terminalPrompt: '0',
       },
