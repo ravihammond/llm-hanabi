@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "test": "make test-local",
-    "test:sandcastle": "node --import tsx --test .sandcastle/*.test.mts",
+    "test:sandcastle": "node --import tsx --test .sandcastle/*.test.mts .sandcastle/*.test.ts",
     "typecheck": "uv run python -m compileall -q src tests",
     "sandcastle": "tsx .sandcastle/main.mts",
     "sandcastle_dindtest": "tsx .sandcastle/dindtest.mts",
@@ -15,5 +15,8 @@
     "commander": "^15.0.0",
     "playwright": "1.49.1",
     "tsx": "^4.22.3"
+  },
+  "dependencies": {
+    "effect": "^3.21.4"
   }
 }

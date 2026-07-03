@@ -14,10 +14,16 @@ function composeServiceBlock(composeText: string, serviceName: string): string {
   const start = composeText.indexOf(serviceHeader);
   assert.notEqual(start, -1, `Expected Compose service '${serviceName}'.`);
 
+  const nextService = composeText
+    .slice(start + serviceHeader.length)
+    .search(/\n  [A-Za-z0-9_-]+:\n/);
   const nextTopLevel = composeText.indexOf('\nvolumes:\n', start);
   assert.notEqual(nextTopLevel, -1, 'Expected Compose volumes section.');
+  const end = nextService === -1
+    ? nextTopLevel
+    : start + serviceHeader.length + nextService;
 
-  return composeText.slice(start, nextTopLevel);
+  return composeText.slice(start, end);
 }
 
 test('dindtest agent keepalive comes from the Docker image default command', () => {

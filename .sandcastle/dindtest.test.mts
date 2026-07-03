@@ -3,6 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {EventEmitter} from 'node:events';
 import {
   chmodSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -21,6 +22,10 @@ const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
 interface FakeDockerCall {
   readonly args: readonly string[];
   readonly cwd: string;
+  readonly composeFiles?: readonly {
+    readonly path: string;
+    readonly text: string;
+  }[];
 }
 
 function countOccurrences(text: string, needle: string): number {
@@ -28,11 +33,17 @@ function countOccurrences(text: string, needle: string): number {
 }
 
 function expectedHanabiCommand(configPath: string): string {
-  return `uv run hanabi-live --config ${configPath} --no-browser`;
+  return `uv run hanabi-live --config ${configPath}`;
 }
 
-function commandCalls(calls: readonly FakeDockerCall[]) {
-  return calls.map((call) => ['docker', ...call.args]);
+function composeFiles(args: readonly string[]) {
+  const files: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '-f') {
+      files.push(args[i + 1]);
+    }
+  }
+  return files;
 }
 
 function createFakeDocker(t: Parameters<typeof test>[1]) {
@@ -45,12 +56,21 @@ function createFakeDocker(t: Parameters<typeof test>[1]) {
   writeFileSync(
     dockerPath,
     `#!/usr/bin/env node
-const {appendFileSync} = require('node:fs');
+const {appendFileSync, readFileSync} = require('node:fs');
 
 const args = process.argv.slice(2);
+const composeFiles = [];
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === '-f') {
+    composeFiles.push({
+      path: args[i + 1],
+      text: readFileSync(args[i + 1], 'utf8'),
+    });
+  }
+}
 appendFileSync(
   process.env.FAKE_DINDTEST_DOCKER_LOG,
-  JSON.stringify({args, cwd: process.cwd()}) + '\\n',
+  JSON.stringify({args, cwd: process.cwd(), composeFiles}) + '\\n',
 );
 
 if (
@@ -100,9 +120,34 @@ process.exit(0);
   };
 }
 
+function createFakeHome(t: Parameters<typeof test>[1]) {
+  const homePath = mkdtempSync(path.join(tmpdir(), 'dindtest-home-'));
+  const codexPath = path.join(homePath, '.codex');
+  const agentsPath = path.join(homePath, '.agents');
+  const originalHome = process.env.HOME;
+
+  mkdirSync(codexPath, {recursive: true});
+  mkdirSync(agentsPath, {recursive: true});
+  writeFileSync(path.join(codexPath, 'auth.json'), '{}\n', 'utf8');
+  process.env.HOME = homePath;
+
+  t.after(() => {
+    if (originalHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = originalHome;
+    }
+    rmSync(homePath, {recursive: true, force: true});
+  });
+
+  return {agentsPath, authPath: path.join(codexPath, 'auth.json')};
+}
+
 function createSandcastleMockLoader(): string {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'dindtest-mock-'));
   const loaderPath = path.join(testRoot, 'loader.mjs');
+  const sandcastlePath = path.join(testRoot, 'sandcastle.mjs');
+  const dockerPath = path.join(testRoot, 'docker.mjs');
   const sandcastleSource = `
     import {appendFileSync} from 'node:fs';
 
@@ -179,20 +224,23 @@ function createSandcastleMockLoader(): string {
       };
     }
   `;
+  writeFileSync(sandcastlePath, sandcastleSource, 'utf8');
+  writeFileSync(dockerPath, dockerSource, 'utf8');
+
   const loaderSource = `
     import {registerHooks} from 'node:module';
 
     const modules = new Map([
-      ['@ai-hero/sandcastle', ${JSON.stringify(sandcastleSource)}],
-      ['@ai-hero/sandcastle/sandboxes/docker', ${JSON.stringify(dockerSource)}],
+      ['@ai-hero/sandcastle', new URL('./sandcastle.mjs', import.meta.url).href],
+      ['@ai-hero/sandcastle/sandboxes/docker', new URL('./docker.mjs', import.meta.url).href],
     ]);
 
     registerHooks({
       resolve(specifier, context, nextResolve) {
-        const source = modules.get(specifier);
-        if (source !== undefined) {
+        const url = modules.get(specifier);
+        if (url !== undefined) {
           return {
-            url: 'data:text/javascript,' + encodeURIComponent(source),
+            url,
             shortCircuit: true,
           };
         }
@@ -213,6 +261,7 @@ function runDindtestWithMock(
   } = {},
 ) {
   const loaderPath = createSandcastleMockLoader();
+  const fakeHome = createFakeHome(t);
   const worktreePath = mkdtempSync(path.join(tmpdir(), 'dindtest-worktree-'));
   const logPath = path.join(path.dirname(loaderPath), 'events.jsonl');
   t.after(() => {
@@ -254,7 +303,7 @@ function runDindtestWithMock(
         .map((line) => JSON.parse(line))
     : [];
 
-  return {result, events};
+  return {fakeHome, result, events};
 }
 
 function runDindtestCli(args: readonly string[]) {
@@ -312,7 +361,7 @@ test('dindtest --exec runs the Hanabi command in a Sandcastle sandbox and leaves
   );
 });
 
-test('dindtest --exec uses default Compose discovery from .sandcastle', (t) => {
+test('dindtest --exec starts the .sandcastle Compose topology', (t) => {
   const fakeDocker = createFakeDocker(t);
   const {result} = runDindtestWithMock(
     t,
@@ -327,23 +376,80 @@ test('dindtest --exec uses default Compose discovery from .sandcastle', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /join http:\/\/localhost:5000/);
 
-  const startupCalls = fakeDocker
+  const composeRunCall = fakeDocker
     .readCalls()
-    .filter((call) => call.args[0] === 'compose')
-    .slice(0, 3);
-  assert.deepEqual(commandCalls(startupCalls), [
-    ['docker', 'compose', 'down', '--remove-orphans'],
-    ['docker', 'compose', 'up', '--wait', '--remove-orphans'],
-    ['docker', 'compose', 'ps', '--quiet', 'agent'],
-  ]);
-  assert.deepEqual(
-    startupCalls.map((call) => call.cwd),
-    [
-      path.resolve('.sandcastle'),
-      path.resolve('.sandcastle'),
-      path.resolve('.sandcastle'),
-    ],
+    .find((call) => call.args[0] === 'compose' && call.args.includes('run'));
+  assert.ok(composeRunCall);
+  const files = composeFiles(composeRunCall.args);
+  assert.equal(files[0], path.resolve('.sandcastle/compose.yaml'));
+  assert.equal(
+    composeRunCall.args[composeRunCall.args.indexOf('--project-directory') + 1],
+    process.cwd(),
   );
+  assert.equal(composeRunCall.args.at(-1), 'agent');
+});
+
+test('dindtest --exec starts Compose with worktree, auth, and skills mounts', (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const {fakeHome, result} = runDindtestWithMock(
+    t,
+    [
+      '--config',
+      'configs/hanabi_live/docker_willflame.yaml',
+      '--exec',
+    ],
+    {useProviderCreate: true},
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+
+  const composeRunCall = fakeDocker
+    .readCalls()
+    .find((call) => call.args[0] === 'compose' && call.args.includes('run'));
+  assert.ok(composeRunCall, 'Expected docker compose run to start the agent.');
+  assert.deepEqual(
+    composeRunCall.args.filter((arg) => arg === '-v'),
+    ['-v', '-v', '-v'],
+  );
+  assert.ok(
+    composeRunCall.args.includes(
+      `${fakeHome.authPath}:/home/agent/.codex/auth.json:ro`,
+    ),
+  );
+  assert.ok(
+    composeRunCall.args.includes(
+      `${fakeHome.agentsPath}:/home/agent/.agents:ro`,
+    ),
+  );
+});
+
+test('dindtest --exec mounts the worktree into the DinD sidecar through a provider override', (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const {result} = runDindtestWithMock(
+    t,
+    [
+      '--config',
+      'configs/hanabi_live/docker_willflame.yaml',
+      '--exec',
+    ],
+    {useProviderCreate: true},
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+
+  const composeRunCall = fakeDocker
+    .readCalls()
+    .find((call) => call.args[0] === 'compose' && call.args.includes('run'));
+  assert.ok(composeRunCall, 'Expected docker compose run to start the agent.');
+
+  const files = composeFiles(composeRunCall.args);
+  assert.equal(files[0], path.resolve(DINDTEST_COMPOSE_FILE));
+  assert.equal(files.length, 2);
+
+  const overrideText = composeRunCall.composeFiles?.[1]?.text ?? '';
+  assert.match(overrideText, /  "docker":\n/);
+  assert.match(overrideText, /target: "\/home\/agent\/workspace"/);
+  assert.doesNotMatch(overrideText, /  "agent":\n/);
 });
 
 test('dindtest gives Sandcastle the Compose provider without provider env', (t) => {
@@ -375,6 +481,7 @@ test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and s
   assert.ok(run);
   assert.equal(run.options.name, 'hanabi-live');
   assert.equal(run.options.sandbox.name, 'docker-compose');
+  assert.equal(run.options.copyToWorktree, undefined);
   assert.equal(run.options.maxIterations, 1);
   assert.deepEqual(run.options.branchStrategy, {type: 'head'});
   assert.deepEqual(run.options.logging, {type: 'stdout', verbose: true});
@@ -400,14 +507,7 @@ test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and s
       },
     ],
   });
-  const sandboxReadyCommand =
-    run.options.hooks.sandbox.onSandboxReady[0].command;
-  assert.match(sandboxReadyCommand, /rm -rf \/home\/agent\/\.codex/);
-  assert.match(sandboxReadyCommand, /test -s \/home\/agent\/\.codex\/auth\.json/);
-  assert.match(
-    sandboxReadyCommand,
-    /test -s \/home\/agent\/\.codex\/config\.toml/,
-  );
+  assert.equal(run.options.hooks.sandbox, undefined);
   assert.equal(
     events.some((event) => event.type === 'createSandbox'),
     false,
@@ -426,35 +526,47 @@ test('dindtest rejects --docker', () => {
   assert.match(result.stderr, /unknown option '--docker'/);
 });
 
-test('dindtest Compose topology declares the loopback DinD sidecar and Docker-client agent', () => {
+test('dindtest Compose topology keeps static services separate from dynamic Sandcastle mounts', () => {
   const topology = readFileSync(DINDTEST_COMPOSE_FILE, 'utf8');
 
-  assert.match(topology, /^name: sandcastle-llm-hanabi-dindtest$/m);
+  assert.doesNotMatch(topology, /^name:/m);
   assert.match(
     topology,
     /agent:\n(?:.*\n)*?\s+image: sandcastle:llm-hanabi$/m,
   );
+  assert.match(
+    topology,
+    /depends_on:\n\s+docker:\n\s+condition: service_healthy/,
+  );
   assert.doesNotMatch(topology, /^\s+container_name:/m);
-  assert.match(topology, /DOCKER_HOST: tcp:\/\/127\.0\.0\.1:2375/);
-  assert.match(topology, /network_mode: service:dind/);
+  assert.match(topology, /DOCKER_HOST: tcp:\/\/localhost:2375/);
+  assert.match(topology, /network_mode: service:docker/);
+  assert.doesNotMatch(topology, /^\s+working_dir:/m);
+  assert.doesNotMatch(topology, /GH_TOKEN:/);
+  assert.doesNotMatch(topology, /\.codex-host/);
+  assert.doesNotMatch(topology, /\.agents/);
 
-  assert.match(topology, /dind:\n(?:.*\n)*?\s+image: docker:dind/);
+  assert.match(topology, /docker:\n(?:.*\n)*?\s+image: docker:dind/);
   assert.match(topology, /privileged: true/);
-  assert.match(topology, /--host=tcp:\/\/127\.0\.0\.1:2375/);
-  assert.match(topology, /--tls=false/);
+  assert.match(topology, /command: \["--tls=false"\]/);
+  assert.match(
+    topology,
+    /healthcheck:\n\s+test: \["CMD", "docker", "--host", "tcp:\/\/localhost:2375", "info"\]/,
+  );
 
   assert.doesNotMatch(topology, /^\s*ports:/m);
   assert.doesNotMatch(topology, /2375:2375/);
 
   assert.equal(
     countOccurrences(topology, 'source: ${SANDCASTLE_HOST_WORKTREE_PATH:'),
-    2,
+    0,
   );
   assert.equal(
     countOccurrences(topology, 'target: ${SANDCASTLE_CONTAINER_WORKTREE_PATH:'),
-    2,
+    0,
   );
-  assert.match(topology, /sandcastle-llm-hanabi-dind-cache:\/var\/lib\/docker/);
+  assert.match(topology, /docker-cache:\/var\/lib\/docker/);
+  assert.match(topology, /^  docker-cache:$/m);
   assert.match(topology, /name: sandcastle-llm-hanabi-dind-cache/);
 });
 

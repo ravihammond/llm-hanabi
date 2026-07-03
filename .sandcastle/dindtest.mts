@@ -2,25 +2,40 @@ import process from 'node:process';
 
 import {
   codex,
-  createSandbox as sandcastleCreateSandbox,
+  createSandbox,
   run,
 } from '@ai-hero/sandcastle';
 import { Command, CommanderError } from '@commander-js/extra-typings';
 
-import {
-  dockerCompose,
-} from './provider.mts';
-
-const PREPARE_CODEX_HOME_COMMAND = 'set -eu && rm -rf /home/agent/.codex && mkdir -p /home/agent/.codex && for item in auth.json config.toml AGENTS.md rules; do if [ -e "/home/agent/.codex-host/$item" ]; then cp -R "/home/agent/.codex-host/$item" /home/agent/.codex/; fi; done && if id agent >/dev/null 2>&1; then chown -R agent:agent /home/agent/.codex 2>/dev/null || true; fi && chmod -R u+rwX /home/agent/.codex && test -s /home/agent/.codex/auth.json && test -s /home/agent/.codex/config.toml';
+import { dockerCompose } from './docker-compose.ts';
 
 const PREPARE_SUBMODULES_COMMAND = "GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive";
 const SUBMODULE_TIMEOUT_MS = 300_000;
 
+function createDindtestSandbox() {
+  return dockerCompose({
+    composeFile: '.sandcastle/compose.yaml',
+    mounts: [
+      {
+        hostPath: '~/.codex/auth.json',
+        sandboxPath: '/home/agent/.codex/auth.json',
+        readonly: true,
+      },
+      {
+        hostPath: '~/.agents',
+        sandboxPath: '/home/agent/.agents',
+        readonly: true,
+      },
+    ],
+    worktreeMountServices: ['docker'],
+  });
+}
+
 async function runDirectExec(command: string): Promise<void> {
   const branch = `sandcastle/dindtest-exec-${Date.now()}`;
-  const sandbox = await sandcastleCreateSandbox({
+  const sandbox = await createSandbox({
     branch,
-    sandbox: dockerCompose(),
+    sandbox: createDindtestSandbox(),
     hooks: {
       host: {
         onWorktreeReady: [
@@ -63,7 +78,7 @@ async function runViaAgentPrompt(command: string): Promise<void> {
 
   await run({
     name: 'hanabi-live',
-    sandbox: dockerCompose(),
+    sandbox: createDindtestSandbox(),
     agent: codex('gpt-5.5', {
       effort: 'xhigh',
       env: { CODEX_HOME: '/home/agent/.codex' },
@@ -80,9 +95,6 @@ async function runViaAgentPrompt(command: string): Promise<void> {
             timeoutMs: SUBMODULE_TIMEOUT_MS,
           },
         ],
-      },
-      sandbox: {
-        onSandboxReady: [{ command: PREPARE_CODEX_HOME_COMMAND }],
       },
     },
   });
@@ -106,7 +118,7 @@ function parseOptions() {
 
 async function main() {
   const options = parseOptions();
-  const command = `uv run hanabi-live --config ${options.config} --no-browser`;
+  const command = `uv run hanabi-live --config ${options.config}`;
 
   if (options.exec) {
     await runDirectExec(command);
