@@ -53,10 +53,13 @@ The local `dindtest` workflow is the first Compose-backed Docker-capable path:
 npm run sandcastle_dindtest -- --config path/to/config.yaml --exec
 ```
 
-Before the Compose-backed agent starts, live `dindtest` initializes declared Git
-submodules recursively in the Sandcastle worktree. This keeps the temporary
-worktree isolated while ensuring the nested Docker daemon can build Hanabi.live
-from vendored source files.
+`dindtest` opts the local Compose provider into declared Git submodule
+preparation. Before the Compose-backed agent starts, `dockerCompose(...)` syncs,
+initializes, verifies, and recursively updates submodules in the Sandcastle
+worktree. This keeps the temporary worktree isolated while ensuring the nested
+Docker daemon can build Hanabi.live from vendored source files. Compose provider
+submodule preparation remains disabled by default for callers that do not set a
+`submodules` option.
 
 `dindtest` uses `.sandcastle/compose.yaml` for the implemented local Compose path. That Compose file owns the stable topology: a Docker-client-only agent service using `sandcastle:llm-hanabi`, a privileged DinD sidecar service, shared network namespace, `DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested Docker API, the shared `/home/agent/workspace` worktree mount, and the `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
 

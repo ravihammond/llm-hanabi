@@ -9,12 +9,20 @@ import { Command, CommanderError } from '@commander-js/extra-typings';
 
 import { dockerCompose } from './docker-compose.ts';
 
-const PREPARE_SUBMODULES_COMMAND = "GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive";
 const SUBMODULE_TIMEOUT_MS = 300_000;
 
 function createDindtestSandbox() {
   return dockerCompose({
     composeFile: '.sandcastle/compose.yaml',
+    submodules: {
+      mode: 'auto',
+      recursive: true,
+      sync: true,
+      jobs: 4,
+      timeoutMs: SUBMODULE_TIMEOUT_MS,
+      verify: true,
+      onHead: 'allow',
+    },
     mounts: [
       {
         hostPath: '~/.codex/auth.json',
@@ -36,16 +44,6 @@ async function runDirectExec(command: string): Promise<void> {
   const sandbox = await createSandbox({
     branch,
     sandbox: createDindtestSandbox(),
-    hooks: {
-      host: {
-        onWorktreeReady: [
-          {
-            command: PREPARE_SUBMODULES_COMMAND,
-            timeoutMs: SUBMODULE_TIMEOUT_MS,
-          },
-        ],
-      },
-    },
   });
 
   try {
@@ -87,16 +85,6 @@ async function runViaAgentPrompt(command: string): Promise<void> {
     maxIterations: 1,
     branchStrategy: { type: 'head' },
     logging: { type: 'stdout', verbose: true },
-    hooks: {
-      host: {
-        onWorktreeReady: [
-          {
-            command: PREPARE_SUBMODULES_COMMAND,
-            timeoutMs: SUBMODULE_TIMEOUT_MS,
-          },
-        ],
-      },
-    },
   });
 }
 

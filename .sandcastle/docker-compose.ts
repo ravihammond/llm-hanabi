@@ -39,6 +39,7 @@ import {
 
 const SANDBOX_REPO_DIR = "/home/agent/workspace";
 const DEFAULT_SERVICE_NAME = "agent";
+const DEFAULT_SUBMODULE_TIMEOUT_MS = 300_000;
 
 interface ExecResult {
   readonly stdout: string;
@@ -96,6 +97,31 @@ interface MountConfig {
   readonly hostPath: string;
   readonly sandboxPath: string;
   readonly readonly?: boolean;
+}
+
+export type DockerComposeSubmoduleMode = "auto" | "always";
+export type DockerComposeSubmoduleHeadMode = "allow" | "skip" | "error";
+
+export type DockerComposeSubmoduleOptions =
+  | "recursive"
+  | {
+      readonly mode?: DockerComposeSubmoduleMode;
+      readonly recursive?: boolean;
+      readonly sync?: boolean;
+      readonly jobs?: number;
+      readonly timeoutMs?: number;
+      readonly verify?: boolean;
+      readonly onHead?: DockerComposeSubmoduleHeadMode;
+    };
+
+interface NormalizedSubmoduleOptions {
+  readonly mode: DockerComposeSubmoduleMode;
+  readonly recursive: boolean;
+  readonly sync: boolean;
+  readonly jobs?: number;
+  readonly timeoutMs: number;
+  readonly verify: boolean;
+  readonly onHead: DockerComposeSubmoduleHeadMode;
 }
 
 const createBindMountSandboxProvider = (config: {
@@ -212,6 +238,12 @@ export interface DockerComposeOptions {
    * worktree through `docker compose run -v`.
    */
   readonly worktreeMountServices?: readonly string[];
+  /**
+   * Optional Git submodule preparation to run in the host-side Sandcastle
+   * worktree before Compose starts. Disabled by default because it may fetch
+   * from remotes or need credentials.
+   */
+  readonly submodules?: DockerComposeSubmoduleOptions;
   /** Environment variables injected by this provider. Merged at launch time with env resolver and agent provider env. */
   readonly env?: Record<string, string>;
 }
@@ -236,6 +268,7 @@ export const dockerCompose = (
   const userMounts = options?.mounts
     ? resolveUserMounts(options.mounts, sandboxHomedir)
     : [];
+  const submoduleOptions = normalizeSubmoduleOptions(options?.submodules);
 
   const composeFile = options?.composeFile
     ? isAbsolute(options.composeFile)
@@ -263,6 +296,12 @@ export const dockerCompose = (
         createOptions.mounts.find(
           (m) => m.hostPath === createOptions.worktreePath,
         )?.sandboxPath ?? "/home/agent/workspace";
+
+      await prepareSubmodules(
+        submoduleOptions,
+        createOptions.worktreePath,
+        createOptions.hostRepoPath,
+      );
 
       const allMounts = [...createOptions.mounts, ...userMounts];
       const volumeMounts = allMounts.map((m) => ({
@@ -493,6 +532,150 @@ export const dockerCompose = (
     },
   });
 };
+
+const prepareSubmodules = async (
+  options: NormalizedSubmoduleOptions | undefined,
+  worktreePath: string,
+  hostRepoPath: string,
+): Promise<void> => {
+  if (options === undefined) {
+    return;
+  }
+  if (
+    options.mode === "auto" &&
+    !existsSync(join(worktreePath, ".gitmodules"))
+  ) {
+    return;
+  }
+
+  if (resolvePath(worktreePath) === resolvePath(hostRepoPath)) {
+    if (options.onHead === "skip") {
+      return;
+    }
+    if (options.onHead === "error") {
+      throw new Error(
+        "Submodule preparation would run in head mode. " +
+          "Set submodules.onHead to 'allow' to permit modifying the host checkout.",
+      );
+    }
+  }
+
+  const recursiveArgs = options.recursive ? ["--recursive"] : [];
+
+  if (options.sync) {
+    await execGit(
+      ["submodule", "sync", ...recursiveArgs],
+      worktreePath,
+      options.timeoutMs,
+    );
+  }
+
+  await execGit(
+    [
+      "submodule",
+      "update",
+      "--init",
+      ...recursiveArgs,
+      ...(options.jobs === undefined ? [] : ["--jobs", String(options.jobs)]),
+    ],
+    worktreePath,
+    options.timeoutMs,
+  );
+
+  if (options.verify) {
+    const status = await execGit(
+      ["submodule", "status", ...recursiveArgs],
+      worktreePath,
+      options.timeoutMs,
+    );
+    const missingSubmodules = status
+      .split(/\r?\n/)
+      .map((line) => line.trimEnd())
+      .filter((line) => line.startsWith("-"));
+    if (missingSubmodules.length > 0) {
+      throw new Error(
+        `Submodule verification failed; uninitialized submodules:\n${missingSubmodules.join("\n")}`,
+      );
+    }
+  }
+};
+
+const normalizeSubmoduleOptions = (
+  options: DockerComposeSubmoduleOptions | undefined,
+): NormalizedSubmoduleOptions | undefined => {
+  if (options === undefined) {
+    return undefined;
+  }
+  if (options === "recursive") {
+    return {
+      mode: "auto",
+      recursive: true,
+      sync: false,
+      timeoutMs: DEFAULT_SUBMODULE_TIMEOUT_MS,
+      verify: false,
+      onHead: "allow",
+    };
+  }
+
+  const mode = options.mode ?? "auto";
+  if (mode !== "auto" && mode !== "always") {
+    throw new Error(`Unsupported submodule mode: ${String(mode)}`);
+  }
+  const onHead = options.onHead ?? "error";
+  if (onHead !== "allow" && onHead !== "skip" && onHead !== "error") {
+    throw new Error(`Unsupported submodule onHead value: ${String(onHead)}`);
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SUBMODULE_TIMEOUT_MS;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
+    throw new Error("submodules.timeoutMs must be a positive integer.");
+  }
+  if (
+    options.jobs !== undefined &&
+    (!Number.isInteger(options.jobs) || options.jobs < 1)
+  ) {
+    throw new Error("submodules.jobs must be a positive integer.");
+  }
+
+  return {
+    mode,
+    recursive: options.recursive ?? false,
+    sync: options.sync ?? false,
+    ...(options.jobs === undefined ? {} : { jobs: options.jobs }),
+    timeoutMs,
+    verify: options.verify ?? false,
+    onHead,
+  };
+};
+
+const execGit = (
+  args: readonly string[],
+  cwd: string,
+  timeoutMs: number,
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      [...args],
+      {
+        cwd,
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: "0",
+        },
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: timeoutMs,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const command = `git ${args.join(" ")}`;
+          const detail = stderr?.toString().trim() || error.message;
+          reject(new Error(`${command} failed: ${detail}`));
+          return;
+        }
+        resolve(stdout.toString());
+      },
+    );
+  });
 
 const effectiveWorktreeMountServices = (
   services: readonly string[],

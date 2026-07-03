@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -15,9 +16,6 @@ import {test} from 'node:test';
 import {PassThrough} from 'node:stream';
 
 const DINDTEST_COMPOSE_FILE = '.sandcastle/compose.yaml';
-const EXPECTED_PREPARE_SUBMODULES_COMMAND =
-  'GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive';
-const DINDTEST_SUBMODULE_TIMEOUT_MS = 300_000;
 
 interface FakeDockerCall {
   readonly args: readonly string[];
@@ -26,6 +24,12 @@ interface FakeDockerCall {
     readonly path: string;
     readonly text: string;
   }[];
+}
+
+interface FakeGitCall {
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly terminalPrompt: string | undefined;
 }
 
 function countOccurrences(text: string, needle: string): number {
@@ -52,6 +56,7 @@ function createFakeDocker(t: Parameters<typeof test>[1]) {
   const logPath = path.join(testRoot, 'docker.jsonl');
   const originalPath = process.env.PATH;
   const originalLog = process.env.FAKE_DINDTEST_DOCKER_LOG;
+  writeFileSync(logPath, '', 'utf8');
 
   writeFileSync(
     dockerPath,
@@ -117,6 +122,62 @@ process.exit(0);
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line) as FakeDockerCall),
+  };
+}
+
+function createFakeGit(t: Parameters<typeof test>[1]) {
+  const testRoot = mkdtempSync(path.join(tmpdir(), 'dindtest-fake-git-'));
+  const gitPath = path.join(testRoot, 'git');
+  const logPath = path.join(testRoot, 'git.jsonl');
+  const originalPath = process.env.PATH;
+  const originalLog = process.env.FAKE_DINDTEST_GIT_LOG;
+  writeFileSync(logPath, '', 'utf8');
+
+  writeFileSync(
+    gitPath,
+    `#!/usr/bin/env node
+const {appendFileSync} = require('node:fs');
+
+const args = process.argv.slice(2);
+appendFileSync(
+  process.env.FAKE_DINDTEST_GIT_LOG,
+  JSON.stringify({
+    args,
+    cwd: process.cwd(),
+    terminalPrompt: process.env.GIT_TERMINAL_PROMPT,
+  }) + '\\n',
+);
+
+process.exit(0);
+`,
+    'utf8',
+  );
+  chmodSync(gitPath, 0o755);
+
+  process.env.PATH = `${testRoot}${path.delimiter}${process.env.PATH ?? ''}`;
+  process.env.FAKE_DINDTEST_GIT_LOG = logPath;
+
+  t.after(() => {
+    if (originalPath === undefined) {
+      delete process.env.PATH;
+    } else {
+      process.env.PATH = originalPath;
+    }
+    if (originalLog === undefined) {
+      delete process.env.FAKE_DINDTEST_GIT_LOG;
+    } else {
+      process.env.FAKE_DINDTEST_GIT_LOG = originalLog;
+    }
+    rmSync(testRoot, {recursive: true, force: true});
+  });
+
+  return {
+    readCalls: (): FakeGitCall[] =>
+      readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as FakeGitCall),
   };
 }
 
@@ -258,11 +319,19 @@ function runDindtestWithMock(
   args: readonly string[],
   options: {
     readonly useProviderCreate?: boolean;
+    readonly withGitmodules?: boolean;
   } = {},
 ) {
   const loaderPath = createSandcastleMockLoader();
   const fakeHome = createFakeHome(t);
   const worktreePath = mkdtempSync(path.join(tmpdir(), 'dindtest-worktree-'));
+  if (options.withGitmodules === true) {
+    writeFileSync(
+      path.join(worktreePath, '.gitmodules'),
+      '[submodule "third_party/willflame-bot"]\n',
+      'utf8',
+    );
+  }
   const logPath = path.join(path.dirname(loaderPath), 'events.jsonl');
   t.after(() => {
     rmSync(path.dirname(loaderPath), {recursive: true, force: true});
@@ -303,7 +372,7 @@ function runDindtestWithMock(
         .map((line) => JSON.parse(line))
     : [];
 
-  return {fakeHome, result, events};
+  return {fakeHome, result, events, worktreePath};
 }
 
 function runDindtestCli(args: readonly string[]) {
@@ -338,16 +407,7 @@ test('dindtest --exec runs the Hanabi command in a Sandcastle sandbox and leaves
   );
   assert.equal(createSandbox.options.sandbox.name, 'docker-compose');
   assert.equal(createSandbox.options.copyToWorktree, undefined);
-  assert.deepEqual(createSandbox.options.hooks, {
-    host: {
-      onWorktreeReady: [
-        {
-          command: EXPECTED_PREPARE_SUBMODULES_COMMAND,
-          timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
-        },
-      ],
-    },
-  });
+  assert.equal(createSandbox.options.hooks, undefined);
 
   assert.deepEqual(
     events
@@ -452,6 +512,46 @@ test('dindtest --exec mounts the worktree into the DinD sidecar through a provid
   assert.doesNotMatch(overrideText, /  "agent":\n/);
 });
 
+test('dindtest --exec prepares declared submodules through the Compose provider', (t) => {
+  createFakeDocker(t);
+  const fakeGit = createFakeGit(t);
+  const {result, worktreePath} = runDindtestWithMock(
+    t,
+    [
+      '--config',
+      'configs/hanabi_live/docker_willflame.yaml',
+      '--exec',
+    ],
+    {useProviderCreate: true, withGitmodules: true},
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fakeGit.readCalls(), [
+    {
+      args: ['submodule', 'sync', '--recursive'],
+      cwd: realpathSync(worktreePath),
+      terminalPrompt: '0',
+    },
+    {
+      args: [
+        'submodule',
+        'update',
+        '--init',
+        '--recursive',
+        '--jobs',
+        '4',
+      ],
+      cwd: realpathSync(worktreePath),
+      terminalPrompt: '0',
+    },
+    {
+      args: ['submodule', 'status', '--recursive'],
+      cwd: realpathSync(worktreePath),
+      terminalPrompt: '0',
+    },
+  ]);
+});
+
 test('dindtest gives Sandcastle the Compose provider without provider env', (t) => {
   const {result, events} = runDindtestWithMock(t, [
     '--config',
@@ -469,7 +569,7 @@ test('dindtest gives Sandcastle the Compose provider without provider env', (t) 
   assert.deepEqual(createSandbox.options.sandbox.env, {});
 });
 
-test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and sandbox hooks', (t) => {
+test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and Compose provider', (t) => {
   const {result, events} = runDindtestWithMock(t, [
     '--config',
     'configs/hanabi_live/docker_willflame.yaml',
@@ -499,15 +599,7 @@ test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and s
     ),
   );
   assert.match(run.options.prompt, /COMPLETE/);
-  assert.deepEqual(run.options.hooks.host, {
-    onWorktreeReady: [
-      {
-        command: EXPECTED_PREPARE_SUBMODULES_COMMAND,
-        timeoutMs: DINDTEST_SUBMODULE_TIMEOUT_MS,
-      },
-    ],
-  });
-  assert.equal(run.options.hooks.sandbox, undefined);
+  assert.equal(run.options.hooks, undefined);
   assert.equal(
     events.some((event) => event.type === 'createSandbox'),
     false,

@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -17,12 +18,19 @@ interface FakeDockerCall {
   readonly args: readonly string[];
 }
 
+interface FakeGitCall {
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly terminalPrompt: string | undefined;
+}
+
 function createFakeDocker(t: TestContext) {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'compose-provider-docker-'));
   const dockerPath = path.join(testRoot, 'docker');
   const logPath = path.join(testRoot, 'docker.jsonl');
   const originalPath = process.env.PATH;
   const originalLog = process.env.FAKE_DOCKER_LOG;
+  writeFileSync(logPath, '', 'utf8');
 
   writeFileSync(
     dockerPath,
@@ -30,6 +38,17 @@ function createFakeDocker(t: TestContext) {
 const {appendFileSync} = require('node:fs');
 
 const args = process.argv.slice(2);
+if (
+  args[0] === 'compose' &&
+  args.includes('run') &&
+  process.env.FAKE_DOCKER_REQUIRED_FILE
+) {
+  const {existsSync} = require('node:fs');
+  if (!existsSync(process.env.FAKE_DOCKER_REQUIRED_FILE)) {
+    console.error('required worktree file is missing');
+    process.exit(1);
+  }
+}
 appendFileSync(
   process.env.FAKE_DOCKER_LOG,
   JSON.stringify({args}) + '\\n',
@@ -69,6 +88,79 @@ process.exit(0);
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line) as FakeDockerCall),
+  };
+}
+
+function createFakeGit(t: TestContext) {
+  const testRoot = mkdtempSync(path.join(tmpdir(), 'compose-provider-git-'));
+  const gitPath = path.join(testRoot, 'git');
+  const logPath = path.join(testRoot, 'git.jsonl');
+  const originalPath = process.env.PATH;
+  const originalLog = process.env.FAKE_GIT_LOG;
+  writeFileSync(logPath, '', 'utf8');
+
+  writeFileSync(
+    gitPath,
+    `#!/usr/bin/env node
+const {appendFileSync, writeFileSync} = require('node:fs');
+const path = require('node:path');
+
+const args = process.argv.slice(2);
+appendFileSync(
+  process.env.FAKE_GIT_LOG,
+  JSON.stringify({
+    args,
+    cwd: process.cwd(),
+    terminalPrompt: process.env.GIT_TERMINAL_PROMPT,
+  }) + '\\n',
+);
+
+if (
+  args[0] === 'submodule' &&
+  args[1] === 'update' &&
+  args.includes('--init')
+) {
+  if (process.env.FAKE_GIT_SLEEP_MS) {
+    setTimeout(() => process.exit(0), Number(process.env.FAKE_GIT_SLEEP_MS));
+    return;
+  }
+  writeFileSync(path.join(process.cwd(), '.submodules-ready'), 'ready\\n');
+}
+
+if (args[0] === 'submodule' && args[1] === 'status') {
+  process.stdout.write(process.env.FAKE_GIT_STATUS_STDOUT ?? '');
+}
+
+process.exit(0);
+`,
+    'utf8',
+  );
+  chmodSync(gitPath, 0o755);
+
+  process.env.PATH = `${testRoot}${path.delimiter}${process.env.PATH ?? ''}`;
+  process.env.FAKE_GIT_LOG = logPath;
+
+  t.after(() => {
+    if (originalPath === undefined) {
+      delete process.env.PATH;
+    } else {
+      process.env.PATH = originalPath;
+    }
+    if (originalLog === undefined) {
+      delete process.env.FAKE_GIT_LOG;
+    } else {
+      process.env.FAKE_GIT_LOG = originalLog;
+    }
+    rmSync(testRoot, {recursive: true, force: true});
+  });
+
+  return {
+    readCalls: (): FakeGitCall[] =>
+      readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as FakeGitCall),
   };
 }
 
@@ -238,6 +330,258 @@ test('dockerCompose mounts the worktree into requested dependency services throu
   } finally {
     await handle.close();
   }
+});
+
+test('dockerCompose prepares recursive submodules before starting Compose when explicitly opted in', async (t) => {
+  createFakeDocker(t);
+  const fakeGit = createFakeGit(t);
+  const {worktreePath} = createHostMounts(t);
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  process.env.FAKE_DOCKER_REQUIRED_FILE = path.join(
+    worktreePath,
+    '.submodules-ready',
+  );
+  t.after(() => {
+    delete process.env.FAKE_DOCKER_REQUIRED_FILE;
+  });
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    submodules: 'recursive',
+  });
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    assert.deepEqual(fakeGit.readCalls(), [
+      {
+        args: ['submodule', 'update', '--init', '--recursive'],
+        cwd: realpathSync(worktreePath),
+        terminalPrompt: '0',
+      },
+    ]);
+  } finally {
+    await handle.close();
+  }
+});
+
+test('dockerCompose supports structured submodule preparation options', async (t) => {
+  createFakeDocker(t);
+  const fakeGit = createFakeGit(t);
+  const {worktreePath} = createHostMounts(t);
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  process.env.FAKE_DOCKER_REQUIRED_FILE = path.join(
+    worktreePath,
+    '.submodules-ready',
+  );
+  t.after(() => {
+    delete process.env.FAKE_DOCKER_REQUIRED_FILE;
+  });
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    submodules: {
+      mode: 'auto',
+      recursive: true,
+      sync: true,
+      jobs: 4,
+      timeoutMs: 300_000,
+      verify: true,
+      onHead: 'allow',
+    },
+  });
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: worktreePath,
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    assert.deepEqual(
+      fakeGit.readCalls().map((call) => ({
+        args: call.args,
+        cwd: call.cwd,
+        terminalPrompt: call.terminalPrompt,
+      })),
+      [
+        {
+          args: ['submodule', 'sync', '--recursive'],
+          cwd: realpathSync(worktreePath),
+          terminalPrompt: '0',
+        },
+        {
+          args: [
+            'submodule',
+            'update',
+            '--init',
+            '--recursive',
+            '--jobs',
+            '4',
+          ],
+          cwd: realpathSync(worktreePath),
+          terminalPrompt: '0',
+        },
+        {
+          args: ['submodule', 'status', '--recursive'],
+          cwd: realpathSync(worktreePath),
+          terminalPrompt: '0',
+        },
+      ],
+    );
+  } finally {
+    await handle.close();
+  }
+});
+
+test('dockerCompose leaves submodules untouched by default', async (t) => {
+  createFakeDocker(t);
+  const fakeGit = createFakeGit(t);
+  const {worktreePath} = createHostMounts(t);
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({composeFile: 'package.json'});
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    assert.deepEqual(fakeGit.readCalls(), []);
+  } finally {
+    await handle.close();
+  }
+});
+
+test('dockerCompose requires explicit permission before preparing submodules in head mode', async (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const fakeGit = createFakeGit(t);
+  const {worktreePath} = createHostMounts(t);
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    submodules: {
+      mode: 'auto',
+      recursive: true,
+    },
+  });
+
+  await assert.rejects(
+    provider.create({
+      worktreePath,
+      hostRepoPath: worktreePath,
+      mounts: [
+        {
+          hostPath: worktreePath,
+          sandboxPath: '/home/agent/workspace',
+        },
+      ],
+      env: {},
+    }),
+    /head mode/,
+  );
+  assert.deepEqual(fakeGit.readCalls(), []);
+  assert.deepEqual(fakeDocker.readCalls(), []);
+});
+
+test('dockerCompose verification stops Compose when submodules remain uninitialized', async (t) => {
+  const fakeDocker = createFakeDocker(t);
+  createFakeGit(t);
+  const originalStatusStdout = process.env.FAKE_GIT_STATUS_STDOUT;
+  process.env.FAKE_GIT_STATUS_STDOUT =
+    '-0123456789abcdef third_party/missing\n';
+  t.after(() => {
+    if (originalStatusStdout === undefined) {
+      delete process.env.FAKE_GIT_STATUS_STDOUT;
+    } else {
+      process.env.FAKE_GIT_STATUS_STDOUT = originalStatusStdout;
+    }
+  });
+  const {worktreePath} = createHostMounts(t);
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    submodules: {
+      mode: 'auto',
+      verify: true,
+    },
+  });
+
+  await assert.rejects(
+    provider.create({
+      worktreePath,
+      hostRepoPath: process.cwd(),
+      mounts: [
+        {
+          hostPath: worktreePath,
+          sandboxPath: '/home/agent/workspace',
+        },
+      ],
+      env: {},
+    }),
+    /uninitialized submodules/,
+  );
+  assert.deepEqual(fakeDocker.readCalls(), []);
+});
+
+test('dockerCompose applies the configured submodule timeout before Compose starts', async (t) => {
+  const fakeDocker = createFakeDocker(t);
+  createFakeGit(t);
+  const originalSleepMs = process.env.FAKE_GIT_SLEEP_MS;
+  process.env.FAKE_GIT_SLEEP_MS = '200';
+  t.after(() => {
+    if (originalSleepMs === undefined) {
+      delete process.env.FAKE_GIT_SLEEP_MS;
+    } else {
+      process.env.FAKE_GIT_SLEEP_MS = originalSleepMs;
+    }
+  });
+  const {worktreePath} = createHostMounts(t);
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    submodules: {
+      mode: 'auto',
+      timeoutMs: 20,
+    },
+  });
+
+  await assert.rejects(
+    provider.create({
+      worktreePath,
+      hostRepoPath: process.cwd(),
+      mounts: [
+        {
+          hostPath: worktreePath,
+          sandboxPath: '/home/agent/workspace',
+        },
+      ],
+      env: {},
+    }),
+    /git submodule update --init failed/,
+  );
+  assert.deepEqual(fakeDocker.readCalls(), []);
 });
 
 test('dockerCompose gives each sandbox create a distinct default Compose project name', async (t) => {
