@@ -219,7 +219,9 @@ def _run_play(args: argparse.Namespace) -> int:
                     _open_local_human_links(created_game, payload)
             else:
                 _print_section("Ready")
-                _print_join_links(created_game, payload, tunnel=None, locations={"local"})
+                _print_join_links(
+                    created_game, payload, tunnel=None, locations={"local"}
+                )
                 _print_remote_next_steps()
                 if not args.no_browser:
                     _open_local_human_links(created_game, payload)
@@ -293,7 +295,9 @@ def _run_play(args: argparse.Namespace) -> int:
                 _print_key_value(
                     "current game index", str(created_table.current_game_index)
                 )
-                _print_join_links(created_table, payload, tunnel=None, locations={"local"})
+                _print_join_links(
+                    created_table, payload, tunnel=None, locations={"local"}
+                )
                 _print_remote_next_steps()
                 if not args.no_browser:
                     _open_local_human_links(created_table, payload)
@@ -303,9 +307,11 @@ def _run_play(args: argparse.Namespace) -> int:
                 "replay_dir": Path(args.replay_dir),
                 "games_to_complete": args.pregame_games,
                 "layout_resolver": resolve_seeded_initial_layout,
-                "layout_publisher": lambda layout_payload: control_client.update_pregame_table_layout(
-                    created_table.table_id,
-                    layout_payload,
+                "layout_publisher": lambda layout_payload: (
+                    control_client.update_pregame_table_layout(
+                        created_table.table_id,
+                        layout_payload,
+                    )
                 ),
             }
             if willflame_specs:
@@ -389,9 +395,7 @@ class _SetupReporter:
         self._task_by_id = {task.task_id: task for task in tasks}
         self._file = file if file is not None else sys.stdout
         self._interactive = (
-            _supports_ansi_control(self._file)
-            if interactive is None
-            else interactive
+            _supports_ansi_control(self._file) if interactive is None else interactive
         )
         self._rendered = False
         self._rendered_task_count = 0
@@ -426,9 +430,7 @@ class _SetupReporter:
         if self._interactive and self._rendered:
             self._file.flush()
 
-    def update(
-        self, task_id: str, status: str, detail: str | None = None
-    ) -> None:
+    def update(self, task_id: str, status: str, detail: str | None = None) -> None:
         with self._lock:
             task = self._task_by_id.get(task_id)
             if task is None:
@@ -502,9 +504,9 @@ class _SetupReporter:
                     for task_id in self._visible_task_ids
                 ):
                     continue
-                self._running_frame_index = (
-                    self._running_frame_index + 1
-                ) % len(_SETUP_RUNNING_FRAMES)
+                self._running_frame_index = (self._running_frame_index + 1) % len(
+                    _SETUP_RUNNING_FRAMES
+                )
                 self._render_locked()
 
 
@@ -643,9 +645,7 @@ def _format_setup_indicator(
         "failed": "31",
     }
     if status == "running":
-        raw_status = _SETUP_RUNNING_FRAMES[
-            running_frame % len(_SETUP_RUNNING_FRAMES)
-        ]
+        raw_status = _SETUP_RUNNING_FRAMES[running_frame % len(_SETUP_RUNNING_FRAMES)]
     else:
         raw_status = indicator_texts.get(status, status.upper()[:2].ljust(2))
     return _style_setup_indicator(raw_status, colors.get(status, "0"), file=file)
@@ -663,10 +663,7 @@ def _print_play_overview(payload: dict, *, seed_was_generated: bool) -> None:
 
 
 def _player_summary(payload: dict) -> str:
-    labels = [
-        _player_label(player)
-        for player in payload["roster_players"]
-    ]
+    labels = [_player_label(player) for player in payload["roster_players"]]
     return ", ".join(labels)
 
 
@@ -739,9 +736,7 @@ def _style_setup_indicator(text: str, code: str, *, file=None) -> str:
 
 def _supports_color(file) -> bool:
     return bool(
-        os.environ.get("NO_COLOR") is None
-        and hasattr(file, "isatty")
-        and file.isatty()
+        os.environ.get("NO_COLOR") is None and hasattr(file, "isatty") and file.isatty()
     )
 
 
@@ -1056,7 +1051,9 @@ def _build_remote_join_tunnel(
     return CloudflareQuickTunnel(compose_file=compose_file)
 
 
-def _created_session_id(created_session: CreatedSingleGame | CreatedPregameTable) -> str:
+def _created_session_id(
+    created_session: CreatedSingleGame | CreatedPregameTable,
+) -> str:
     if isinstance(created_session, CreatedSingleGame):
         return created_session.game_id
     return created_session.table_id
@@ -1197,6 +1194,7 @@ def _shutdown_tasks(
             )
         )
     if owns_stack:
+
         def stop_stack() -> None:
             # Dedicated cleanup tasks own those services; stack down must avoid
             # racing them through the remote profile or orphan removal.
@@ -1265,7 +1263,9 @@ def _stop_stack_with_shutdown_reporter(
         reporter.update("stack", "done", "stopped")
     except Exception as exc:
         reporter.update("stack", "failed", "cleanup failed")
-        print(f"warning: failed to stop local Hanabi.live stack: {exc}", file=sys.stderr)
+        print(
+            f"warning: failed to stop local Hanabi.live stack: {exc}", file=sys.stderr
+        )
     finally:
         reporter.finish()
 
@@ -1674,7 +1674,3 @@ def _has_explicit_seed_after_overrides(
 
     raw_game = config_after_overrides.get("game")
     return isinstance(raw_game, dict) and raw_game.get("seed") is not None
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
