@@ -35,16 +35,16 @@
  *   ~/.codex/auth.json
  */
 
-import {execFileSync} from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
-import {codex, run, type RunOptions} from '@ai-hero/sandcastle';
+import { codex, run, type RunOptions } from '@ai-hero/sandcastle';
 import {
   Command,
   CommanderError,
   InvalidArgumentError,
 } from '@commander-js/extra-typings';
 
-import {dockerCompose} from './docker-compose.ts';
+import { dockerCompose } from './docker-compose.ts';
 
 /** Stable Compose project used by the production Sandcastle pipeline. */
 const MAIN_PROJECT_NAME = 'sandcastle-llm-hanabi-main';
@@ -208,7 +208,7 @@ export function parsePlan(stdout: string): PickedIssue[] {
   if (typeof payload !== 'object' || payload === null) {
     return [];
   }
-  const issues = (payload as {issues?: unknown}).issues;
+  const issues = (payload as { issues?: unknown }).issues;
   if (!Array.isArray(issues)) {
     return [];
   }
@@ -218,7 +218,7 @@ export function parsePlan(stdout: string): PickedIssue[] {
     if (typeof item !== 'object' || item === null) {
       continue;
     }
-    const {number, title, branch} = item as {
+    const { number, title, branch } = item as {
       number?: unknown;
       title?: unknown;
       branch?: unknown;
@@ -260,7 +260,7 @@ function fetchReadyIssues(): ReadyIssue[] {
       '--json',
       'number,title,body',
     ],
-    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
   );
   return JSON.parse(stdout) as ReadyIssue[];
 }
@@ -274,38 +274,10 @@ function fetchIssueTitle(issue: number): string {
   return execFileSync(
     'gh',
     ['issue', 'view', String(issue), '--json', 'title', '--jq', '.title'],
-    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
   ).trim();
 }
 
-/**
- * Resolves a GitHub token for the agent to use.
- *
- * Prefers the `GH_TOKEN` environment variable and falls back to the token from
- * the authenticated `gh` CLI.
- *
- * @return A non-empty GitHub token.
- * @throws Error If no token can be obtained from either source.
- */
-function resolveGitHubToken(): string {
-  const tokenFromEnv = process.env.GH_TOKEN?.trim();
-  if (tokenFromEnv) {
-    return tokenFromEnv;
-  }
-
-  try {
-    // `gh auth token` prints the active token. Capture stdout and forward
-    // stderr so any auth errors surface directly to the user.
-    return execFileSync('gh', ['auth', 'token'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'inherit'],
-    }).trim();
-  } catch {
-    throw new Error(
-      'Could not get a GitHub token. Run `gh auth login`, or set GH_TOKEN before running Sandcastle.',
-    );
-  }
-}
 
 // ─────────────────────────────── Run builders ────────────────────────────────
 
@@ -322,7 +294,7 @@ function buildSandbox(githubToken: string) {
   return dockerCompose({
     projectName: MAIN_PROJECT_NAME,
     submodules: 'recursive',
-    env: {GH_TOKEN: githubToken},
+    env: { GH_TOKEN: githubToken },
     mounts: [
       {
         hostPath: '~/.codex/auth.json',
@@ -350,10 +322,10 @@ interface AgentSpec {
 }
 
 /** Planning is lightweight analysis — a smaller, cheaper model is enough. */
-export const PLANNER_AGENT: AgentSpec = {model: 'gpt-5.4', effort: 'medium'};
+export const PLANNER_AGENT: AgentSpec = { model: 'gpt-5.4', effort: 'medium' };
 
 /** Implement/review/edit do the real engineering work. */
-export const WORKER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'medium'};
+export const WORKER_AGENT: AgentSpec = { model: 'gpt-5.5', effort: 'medium' };
 
 /**
  * Builds a Codex agent from an {@link AgentSpec}.
@@ -361,7 +333,7 @@ export const WORKER_AGENT: AgentSpec = {model: 'gpt-5.5', effort: 'medium'};
 function buildAgent(spec: AgentSpec) {
   return codex(spec.model, {
     effort: spec.effort,
-    env: {CODEX_HOME: '/home/agent/.codex'},
+    env: { CODEX_HOME: '/home/agent/.codex' },
   });
 }
 
@@ -377,18 +349,18 @@ function buildHooks(installDeps: boolean) {
   const onSandboxReady = [
     ...(installDeps
       ? [
-          {
-            command: INSTALL_NODE_DEPENDENCIES_COMMAND,
-            timeoutMs: INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS,
-          },
-          {
-            command: INSTALL_PYTHON_DEPENDENCIES_COMMAND,
-            timeoutMs: INSTALL_PYTHON_DEPENDENCIES_TIMEOUT_MS,
-          },
-        ]
+        {
+          command: INSTALL_NODE_DEPENDENCIES_COMMAND,
+          timeoutMs: INSTALL_NODE_DEPENDENCIES_TIMEOUT_MS,
+        },
+        {
+          command: INSTALL_PYTHON_DEPENDENCIES_COMMAND,
+          timeoutMs: INSTALL_PYTHON_DEPENDENCIES_TIMEOUT_MS,
+        },
+      ]
       : []),
   ];
-  return {sandbox: {onSandboxReady}};
+  return { sandbox: { onSandboxReady } };
 }
 
 // ─────────────────────────────── Cycle engine ────────────────────────────────
@@ -515,7 +487,7 @@ async function processIssue(
   issue: PickedIssue,
   ctx: CycleContext,
 ): Promise<IssueResult> {
-  const branchStrategy = {type: 'branch', branch: issue.branch} as const;
+  const branchStrategy = { type: 'branch', branch: issue.branch } as const;
   const promptArgs = {
     ISSUE_NUMBER: String(issue.number),
     ISSUE_TITLE: issue.title,
@@ -541,7 +513,7 @@ async function processIssue(
     console.log(
       `Issue #${issue.number}: implement produced no commits this run; skipping review.`,
     );
-    return {issue, commits};
+    return { issue, commits };
   }
 
   // REVIEW + FIX — one merged phase on the same worktree. The prompt references
@@ -562,7 +534,7 @@ async function processIssue(
   });
   commits.push(...(review.commits ?? []));
 
-  return {issue, commits};
+  return { issue, commits };
 }
 
 /**
@@ -702,7 +674,7 @@ export async function runCycle(deps: CycleDeps): Promise<number> {
         .join('\n'),
     },
     promptFile: MERGE_PROMPT_FILE,
-    branchStrategy: {type: 'merge-to-head'},
+    branchStrategy: { type: 'merge-to-head' },
     maxIterations: MERGE_MAX_ITERATIONS,
   });
 
@@ -729,6 +701,35 @@ export async function runCycles(
     if (planned === 0) {
       break;
     }
+  }
+}
+
+/**
+ * Resolves a GitHub token for the agent to use.
+ *
+ * Prefers the `GH_TOKEN` environment variable and falls back to the token from
+ * the authenticated `gh` CLI.
+ *
+ * @return A non-empty GitHub token.
+ * @throws Error If no token can be obtained from either source.
+ */
+function resolveGitHubToken(): string {
+  const tokenFromEnv = process.env.GH_TOKEN?.trim();
+  if (tokenFromEnv) {
+    return tokenFromEnv;
+  }
+
+  try {
+    // `gh auth token` prints the active token. Capture stdout and forward
+    // stderr so any auth errors surface directly to the user.
+    return execFileSync('gh', ['auth', 'token'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }).trim();
+  } catch {
+    throw new Error(
+      'Could not get a GitHub token. Run `gh auth login`, or set GH_TOKEN before running Sandcastle.',
+    );
   }
 }
 
@@ -784,7 +785,7 @@ async function main(): Promise<void> {
   const options = parseOptions();
 
   const githubToken = resolveGitHubToken();
-  const logging = options.stdout ? ({type: 'stdout'} as const) : undefined;
+  const logging = options.stdout ? ({ type: 'stdout' } as const) : undefined;
 
   // Normal mode: loop plan → process → merge cycles (Matt Pocock's model). Each
   // issue's branch is cut from, and merged back into, the branch currently
@@ -811,7 +812,7 @@ async function main(): Promise<void> {
   }
 
   await runCycles(
-    {githubToken, baseBranch, logging, prd: options.prd},
+    { githubToken, baseBranch, logging, prd: options.prd },
     options.iterations ?? MAX_ITERATIONS,
   );
 }
