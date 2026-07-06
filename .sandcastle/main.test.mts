@@ -22,6 +22,10 @@ import { planSchema } from './plan-output.mts';
 
 const MAIN_PROJECT_NAME = 'sandcastle-llm-hanabi-main';
 
+function sandcastleFile(filename: string): string {
+  return path.join(process.cwd(), '.sandcastle', filename);
+}
+
 interface FakeDockerCall {
   readonly args: readonly string[];
   readonly cwd: string;
@@ -394,6 +398,7 @@ test('production CLI gives the planner filtered issues and structured output', (
   assert.equal(planner.options.output.type, 'structured-output-object');
   assert.equal(planner.options.output.tag, 'plan');
   assert.equal(planner.options.output.hasSchema, true);
+  assert.equal(planner.options.promptFile, sandcastleFile('plan-prompt.md'));
   assert.match(planner.options.promptArgs.PRD_CONTEXT, /#50/);
   assert.match(planner.options.promptArgs.ELIGIBLE_ISSUES, /#51/);
   assert.doesNotMatch(planner.options.promptArgs.ELIGIBLE_ISSUES, /#99/);
@@ -455,7 +460,7 @@ test('production CLI skips review and merge when implementation makes no commits
     events.some((event) => event.type === 'run' && event.options.name === 'merge'),
     false,
   );
-  assert.match(result.stdout, /No issues completed this cycle/);
+  assert.equal(result.stdout, '');
 });
 
 test('production CLI works planned issues serially and merges completed branches', (t) => {
@@ -485,6 +490,15 @@ test('production CLI works planned issues serially and merges completed branches
   const merge = events.find(
     (event) => event.type === 'run' && event.options.name === 'merge',
   );
+  const implement = events.find(
+    (event) => event.type === 'sandboxRun' && event.options.name === 'implement',
+  );
+  const review = events.find(
+    (event) => event.type === 'sandboxRun' && event.options.name === 'review',
+  );
+  assert.equal(implement.options.promptFile, sandcastleFile('implement-prompt.md'));
+  assert.equal(review.options.promptFile, sandcastleFile('review-prompt.md'));
+  assert.equal(merge.options.promptFile, sandcastleFile('merge-prompt.md'));
   assert.deepEqual(merge.options.branchStrategy, { type: 'merge-to-head' });
   assert.deepEqual(merge.options.promptArgs, {
     BRANCHES: '- sandcastle/issue-7\n- sandcastle/issue-8',

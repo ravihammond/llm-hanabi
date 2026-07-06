@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
 import {
   codex,
@@ -26,7 +27,6 @@ import { planSchema, type PlannedIssue } from './plan-output.mts';
 
 const PROJECT_NAME = 'sandcastle-llm-hanabi-main';
 const COMPLETE = 'COMPLETE';
-const MAX_CYCLES = 10;
 
 interface Options {
   readonly stdout: boolean;
@@ -74,22 +74,45 @@ function parseOptions(): Options {
   return command.opts();
 }
 
-function sandbox() {
+function readGithubToken(): string {
   const tokenFromEnv = process.env.GH_TOKEN?.trim();
-  const githubToken =
-    tokenFromEnv ||
-    (() => {
-      try {
-        return execFileSync('gh', ['auth', 'token'], {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'inherit'],
-        }).trim();
-      } catch {
-        throw new Error(
-          'Could not get a GitHub token. Run `gh auth login`, or set GH_TOKEN before running Sandcastle.',
-        );
-      }
-    })();
+  if (tokenFromEnv) {
+    return tokenFromEnv;
+  }
+
+  try {
+    return execFileSync('gh', ['auth', 'token'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }).trim();
+  } catch {
+    throw new Error(
+      'Could not get a GitHub token. Run `gh auth login`, or set GH_TOKEN before running Sandcastle.',
+    );
+  }
+}
+
+function loggingOptions(options: Options) {
+  if (!options.stdout) {
+    return undefined;
+  }
+
+  return { type: 'stdout' } as const;
+}
+
+function codexAgent() {
+  return codex('gpt-5.5', {
+    effort: 'xhigh',
+    env: { CODEX_HOME: '/home/agent/.codex' },
+  });
+}
+
+function promptPath(filename: string): string {
+  return fileURLToPath(new URL(filename, import.meta.url));
+}
+
+function sandbox() {
+  const githubToken = readGithubToken();
 
   return dockerCompose({
     projectName: PROJECT_NAME,
@@ -133,44 +156,35 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
     ];
   }
 
-  const eligibleIssues =
-    options.prd === undefined
-      ? fetchReadyIssues()
-      : filterByParent(fetchReadyIssues(), options.prd);
+  let eligibleIssues = fetchReadyIssues();
+  if (options.prd !== undefined) {
+    eligibleIssues = filterByParent(eligibleIssues, options.prd);
+  }
 
   if (eligibleIssues.length === 0) {
-    console.log(
-      options.prd === undefined
-        ? 'No agent-ready issues; stopping.'
-        : `No agent-ready issues with parent PRD #${options.prd}; stopping.`,
-    );
     return [];
+  }
+
+  let prdContext = '';
+  if (options.prd !== undefined) {
+    prdContext = `These candidates are the implementation children of PRD #${options.prd}.`;
   }
 
   const plan = await run({
     name: 'planner',
     sandbox: sandbox(),
-    agent: codex('gpt-5.4', {
-      effort: 'medium',
-      env: { CODEX_HOME: '/home/agent/.codex' },
-    }),
-    promptFile: './.sandcastle/plan-prompt.md',
+    agent: codexAgent(),
+    promptFile: promptPath('plan-prompt.md'),
     promptArgs: {
-      PRD_CONTEXT:
-        options.prd === undefined
-          ? ''
-          : `These candidates are the implementation children of PRD #${options.prd}.`,
+      PRD_CONTEXT: prdContext,
       ELIGIBLE_ISSUES: formatEligibleIssues(eligibleIssues),
     },
     maxIterations: 1,
-    logging: options.stdout ? { type: 'stdout' } : undefined,
+    logging: loggingOptions(options),
     completionSignal: COMPLETE,
     output: Output.object({ tag: 'plan', schema: planSchema }),
   });
 
-  if (plan.output.issues.length === 0) {
-    console.log('Planner selected no unblocked issues; stopping.');
-  }
   return plan.output.issues;
 }
 
@@ -193,44 +207,35 @@ async function workIssue(
 
     const implement = await issueSandbox.run({
       name: 'implement',
-      agent: codex('gpt-5.5', {
-        effort: 'medium',
-        env: { CODEX_HOME: '/home/agent/.codex' },
-      }),
+      agent: codexAgent(),
       promptArgs: {
         ISSUE_NUMBER: String(issue.number),
         ISSUE_TITLE: issue.title,
         BRANCH: issue.branch,
         BASE_BRANCH: baseBranch,
       },
-      promptFile: './.sandcastle/implement-prompt.md',
+      promptFile: promptPath('implement-prompt.md'),
       maxIterations: 1,
-      logging: options.stdout ? { type: 'stdout' } : undefined,
+      logging: loggingOptions(options),
       completionSignal: COMPLETE,
     });
 
     const commits = [...(implement.commits ?? [])];
     if (commits.length === 0) {
-      console.log(
-        `Issue #${issue.number}: implement produced no commits this run; skipping review.`,
-      );
       return undefined;
     }
 
     const review = await issueSandbox.run({
       name: 'review',
-      agent: codex('gpt-5.5', {
-        effort: 'medium',
-        env: { CODEX_HOME: '/home/agent/.codex' },
-      }),
+      agent: codexAgent(),
       promptArgs: {
         ISSUE_NUMBER: String(issue.number),
         BRANCH: issue.branch,
         BASE_BRANCH: baseBranch,
       },
-      promptFile: './.sandcastle/review-prompt.md',
+      promptFile: promptPath('review-prompt.md'),
       maxIterations: 1,
-      logging: options.stdout ? { type: 'stdout' } : undefined,
+      logging: loggingOptions(options),
       completionSignal: COMPLETE,
     });
 
@@ -251,17 +256,13 @@ async function mergeIssues(
   options: Options,
 ): Promise<void> {
   if (completed.length === 0) {
-    console.log('No issues completed this cycle; nothing to merge.');
     return;
   }
 
   await run({
     name: 'merge',
     sandbox: sandbox(),
-    agent: codex('gpt-5.5', {
-      effort: 'medium',
-      env: { CODEX_HOME: '/home/agent/.codex' },
-    }),
+    agent: codexAgent(),
     hooks: installHooks(),
     promptArgs: {
       BRANCHES: completed.map((entry) => `- ${entry.issue.branch}`).join('\n'),
@@ -269,36 +270,26 @@ async function mergeIssues(
         .map((entry) => `- #${entry.issue.number}: ${entry.issue.title}`)
         .join('\n'),
     },
-    promptFile: './.sandcastle/merge-prompt.md',
+    promptFile: promptPath('merge-prompt.md'),
     branchStrategy: { type: 'merge-to-head' },
     maxIterations: 5,
-    logging: options.stdout ? { type: 'stdout' } : undefined,
+    logging: loggingOptions(options),
     completionSignal: COMPLETE,
   });
-
-  console.log(
-    `Cycle merged ${completed.length} issue(s) locally and closed them. Nothing pushed - review and push by hand when the PRD is complete.`,
-  );
 }
 
-async function main(): Promise<void> {
+async function main() {
   const options = parseOptions();
-  const cycleLimit =
-    options.issue === undefined ? options.iterations ?? MAX_CYCLES : 1;
+  let cycleLimit = 1;
+  if (options.issue === undefined) {
+    cycleLimit = options.iterations;
+  }
 
   for (let cycle = 1; cycle <= cycleLimit; cycle += 1) {
-    console.log(`-- Cycle ${cycle}/${cycleLimit} --`);
-
     const issues = await planIssues(options);
     if (issues.length === 0) {
       break;
     }
-
-    console.log(
-      `Planned ${issues.length} issue(s): ${issues
-        .map((issue) => `#${issue.number}`)
-        .join(', ')}`,
-    );
 
     const completed: CompletedIssue[] = [];
     for (const issue of issues) {
