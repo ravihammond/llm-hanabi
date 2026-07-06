@@ -19,6 +19,7 @@ import {
   PLANNER_AGENT,
   runCycle,
   runCycles,
+  runPlan,
   WORKER_AGENT,
 } from './main.mts';
 
@@ -361,16 +362,20 @@ function runMainCli(t: TestContext, args: readonly string[]) {
 
 test('main CLI parser follows the dindtest parseOptions shape and placement', () => {
   const source = readFileSync('.sandcastle/main.mts', 'utf8');
-  const runPipelineIndex = source.indexOf('export async function runPipeline');
+  const runCyclesIndex = source.indexOf('export async function runCycles');
   const parseOptionsIndex = source.indexOf('function parseOptions()');
   const mainIndex = source.indexOf('async function main()');
 
-  assert.ok(runPipelineIndex !== -1);
-  assert.ok(parseOptionsIndex > runPipelineIndex);
+  assert.ok(runCyclesIndex !== -1);
+  assert.ok(parseOptionsIndex > runCyclesIndex);
   assert.ok(mainIndex > parseOptionsIndex);
   assert.match(source, /function parseOptions\(\) \{\n\s+const command = new Command\(\)/);
   assert.match(source, /\.parse\(process\.argv\.slice\(2\), \{ from: 'user' \}\);/);
   assert.match(source, /return command\.opts\(\);/);
+  assert.match(source, /const issues = await runPlan\(/);
+  assert.match(source, /const implemented = await runImplement\(/);
+  assert.match(source, /const reviewed = await runReview\(/);
+  assert.match(source, /await runMerge\(/);
   assert.doesNotMatch(source, /parseCliOptions/);
 });
 
@@ -532,10 +537,14 @@ test('runCycle returns 0 and runs only the planner when the planner picks no iss
   const {fn, calls} = makeFakeRun({
     planner: {stdout: 'No unblocked issues. COMPLETE', commits: [], iterations: []},
   });
+  let baseBranchCalls = 0;
 
   const planned = await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => {
+      baseBranchCalls += 1;
+      return 'hgroup-ravi';
+    },
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
   });
@@ -545,9 +554,10 @@ test('runCycle returns 0 and runs only the planner when the planner picks no iss
     calls.map((c) => c.name),
     ['planner'],
   );
+  assert.equal(baseBranchCalls, 0);
 });
 
-test('runCycle skips the planner when forced issues are supplied', async () => {
+test('runCycle treats a forced issue number as a planning shortcut', async () => {
   const {fn, calls} = makeFakeRun({
     merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: []},
   });
@@ -557,11 +567,10 @@ test('runCycle skips the planner when forced issues are supplied', async () => {
   });
 
   const planned = await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
-    forcedIssues: [
-      {number: 37, title: 'Seeded layout', branch: 'sandcastle/issue-37'},
-    ],
+    forcedIssue: 37,
+    fetchIssueTitle: (issue) => `Issue ${issue} title`,
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     run: fn as never,
     createSandbox: fakeSandbox.fn as never,
   });
@@ -577,10 +586,40 @@ test('runCycle skips the planner when forced issues are supplied', async () => {
   );
   assert.deepEqual(fakeSandbox.runCalls[0].promptArgs, {
     ISSUE_NUMBER: '37',
-    ISSUE_TITLE: 'Seeded layout',
+    ISSUE_TITLE: 'Issue 37 title',
     BRANCH: 'sandcastle/issue-37',
     BASE_BRANCH: 'hgroup-ravi',
   });
+});
+
+test('runPlan returns a forced issue without creating planner host state', async () => {
+  let tokenCalls = 0;
+  let fetchIssueCalls = 0;
+  let plannerCalls = 0;
+
+  const issues = await runPlan({
+    forcedIssue: 37,
+    fetchIssueTitle: () => 'Seeded layout',
+    resolveGitHubToken: () => {
+      tokenCalls += 1;
+      return 't';
+    },
+    fetchIssues: () => {
+      fetchIssueCalls += 1;
+      return READY_ISSUES;
+    },
+    run: (async () => {
+      plannerCalls += 1;
+      return {stdout: '', commits: [], iterations: []};
+    }) as never,
+  });
+
+  assert.deepEqual(issues, [
+    {number: 37, title: 'Seeded layout', branch: 'sandcastle/issue-37'},
+  ]);
+  assert.equal(tokenCalls, 0);
+  assert.equal(fetchIssueCalls, 0);
+  assert.equal(plannerCalls, 0);
 });
 
 test('runCycle gives Sandcastle the Compose-backed Docker-capable sandbox', async (t) => {
@@ -615,11 +654,10 @@ test('runCycle gives Sandcastle the Compose-backed Docker-capable sandbox', asyn
   };
 
   await runCycle({
-    githubToken: 'gh-token',
-    baseBranch: 'hgroup-ravi',
-    forcedIssues: [
-      {number: 37, title: 'Seeded layout', branch: 'sandcastle/issue-37'},
-    ],
+    forcedIssue: 37,
+    fetchIssueTitle: () => 'Seeded layout',
+    resolveGitHubToken: () => 'gh-token',
+    resolveBaseBranch: () => 'hgroup-ravi',
     createSandbox: createSandbox as never,
   });
 
@@ -657,8 +695,8 @@ test('runCycle hands the planner only issues whose parent is the PRD', async () 
   });
 
   await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     prd: 50,
     fetchIssues: () => [
       {number: 51, title: 'child of 50', body: '## Parent\n\n#50'},
@@ -679,8 +717,8 @@ test('runCycle returns 0 without running the planner when no issue matches the P
   const {fn, calls} = makeFakeRun({});
 
   const planned = await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     prd: 50,
     fetchIssues: () => [{number: 99, title: 'child of 7', body: '## Parent\n\n#7'}],
     run: fn as never,
@@ -701,8 +739,8 @@ test('runCycle does not review or merge an issue whose implement produced no com
   });
 
   const planned = await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
     createSandbox: fakeSandbox.fn as never,
@@ -730,8 +768,8 @@ test('runCycle runs the full plan→implement→review→merge flow for a comple
   });
 
   const planned = await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
     createSandbox: fakeSandbox.fn as never,
@@ -791,10 +829,10 @@ test('runCycle reuses one issue sandbox for implement and review', async () => {
   });
 
   const planned = await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
-    logging: {type: 'stdout'},
+    streamLogs: true,
     run: fn as never,
     createSandbox: fakeSandbox.fn as never,
   });
@@ -835,8 +873,8 @@ test('runCycle keeps dependency hooks without the old Codex-home copy hook', asy
   });
 
   await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
     createSandbox: fakeSandbox.fn as never,
@@ -898,8 +936,8 @@ test('runCycle threads PipelineConfig through every phase', async () => {
   });
 
   await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
     createSandbox: fakeSandbox.fn as never,
@@ -954,8 +992,8 @@ test('runCycle processes multiple planned issues and merges them all in one pass
   });
 
   const planned = await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
     createSandbox: fakeSandbox.fn as never,
@@ -963,14 +1001,15 @@ test('runCycle processes multiple planned issues and merges them all in one pass
 
   assert.equal(planned, 2);
 
-  // With the default maxParallel = 1, issues run one at a time, then merge once.
+  // Batch phases implement all selected issues, then review all completed
+  // implementations, then merge once.
   assert.deepEqual(
     calls.map((c) => c.name),
     ['planner', 'merge'],
   );
   assert.deepEqual(
     fakeSandbox.runCalls.map((c) => c.name),
-    ['implement', 'review', 'implement', 'review'],
+    ['implement', 'implement', 'review', 'review'],
   );
 
   const merge = calls.find((c) => c.name === 'merge');
@@ -991,8 +1030,8 @@ test('runCycle runs the planner on gpt-5.4 and the work phases on gpt-5.5', asyn
   });
 
   await runCycle({
-    githubToken: 't',
-    baseBranch: 'hgroup-ravi',
+    resolveGitHubToken: () => 't',
+    resolveBaseBranch: () => 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
     createSandbox: fakeSandbox.fn as never,
@@ -1018,8 +1057,8 @@ test('runCycles stops as soon as a cycle plans no issues', async () => {
 
   await runCycles(
     {
-      githubToken: 't',
-      baseBranch: 'hgroup-ravi',
+      resolveGitHubToken: () => 't',
+      resolveBaseBranch: () => 'hgroup-ravi',
       fetchIssues: () => READY_ISSUES,
       run: fn as never,
     },
@@ -1046,8 +1085,8 @@ test('runCycles loops up to maxCycles while issues remain unfinished', async () 
 
   await runCycles(
     {
-      githubToken: 't',
-      baseBranch: 'hgroup-ravi',
+      resolveGitHubToken: () => 't',
+      resolveBaseBranch: () => 'hgroup-ravi',
       fetchIssues: () => READY_ISSUES,
       run: fn as never,
       createSandbox: fakeSandbox.fn as never,

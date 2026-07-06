@@ -10,7 +10,7 @@
  *
  * Usage:
  *
- *   Normal mode (loop plan → implement/review → merge cycles until no issues remain):
+ *   Normal mode (loop plan → implement → review → merge cycles until no issues remain):
  *     npm run sandcastle
  *
  *   Normal mode with live stdout logging:
@@ -55,7 +55,7 @@ import {
 import { dockerCompose } from './docker-compose.ts';
 
 /** A Codex model plus reasoning effort, named so phases can pick deliberately. */
-interface AgentSpec {
+export interface AgentSpec {
   /** Codex model id (e.g. `gpt-5.4`). */
   readonly model: string;
   /** Reasoning effort level. */
@@ -139,7 +139,7 @@ export const WORKER_AGENT: AgentSpec = DEFAULT_PIPELINE_CONFIG.agents.worker;
 // ──────────────────────────── Issue & plan parsing ───────────────────────────
 
 /** A single issue selected by the planner phase. */
-interface PickedIssue {
+export interface PickedIssue {
   /** GitHub issue number to work on. */
   readonly number: number;
   /** Issue title (best-effort; defaults to empty when absent). */
@@ -149,7 +149,7 @@ interface PickedIssue {
 }
 
 /** An open, agent-ready issue fetched from GitHub as a planner candidate. */
-interface ReadyIssue {
+export interface ReadyIssue {
   /** GitHub issue number. */
   readonly number: number;
   /** Issue title. */
@@ -316,9 +316,6 @@ function fetchIssueTitle(issue: number): string {
 
 // ─────────────────────────────── Run builders ────────────────────────────────
 
-/** Result of a Sandcastle `run`. */
-type RunResult = Awaited<ReturnType<typeof run>>;
-
 /**
  * Builds the Compose-backed Docker-capable sandbox provider shared by every
  * phase.
@@ -373,117 +370,134 @@ function buildHooks(config: PipelineConfig, installDeps: boolean) {
 
 // ───────────────────────────── Pipeline phases ───────────────────────────────
 
-/** Dependencies for {@link runPipeline}; optional adapters override host defaults. */
-export interface PipelineDeps {
-  /** GitHub token exposed to every phase's sandbox. */
-  readonly githubToken: string;
-  /** Host branch issue branches are cut from and merged back into. */
-  readonly baseBranch: string;
-  /** Logging mode forwarded to each agent run. */
-  readonly logging?: RunOptions['logging'];
-  /** One-shot agent runner (defaults to the real Sandcastle `run`). */
-  readonly run?: typeof run;
-  /** Reusable sandbox factory for implement/review pairs. */
-  readonly createSandbox?: typeof createSandbox;
-  /** Builds an agent from a spec (defaults to the real Codex factory). */
-  readonly makeAgent?: (spec: AgentSpec) => ReturnType<typeof buildAgent>;
-  /**
-   * Specific issues to run, bypassing the planner phase (used by `--issue N`).
-   * When set, these are processed directly and the planner never runs.
-   */
-  readonly forcedIssues?: readonly PickedIssue[];
-  /**
-   * PRD/parent issue number. When set, the planner's candidate set is narrowed
-   * to issues whose `## Parent` points at this PRD.
-   */
-  readonly prd?: number;
-  /** Fetches agent-ready issues (defaults to a host `gh issue list`). */
-  readonly fetchIssues?: () => ReadyIssue[];
-  /** Max issues worked concurrently (defaults to the pipeline config). */
-  readonly maxParallel?: number;
-  /** Pipeline configuration; defaults to {@link DEFAULT_PIPELINE_CONFIG}. */
-  readonly config?: PipelineConfig;
-}
-
-export type CycleDeps = PipelineDeps;
-
 type SandboxProvider = ReturnType<typeof buildSandbox>;
-type OneShotPhaseSpec = Omit<
-  RunOptions,
-  'sandbox' | 'logging' | 'completionSignal'
->;
-type IssuePhaseSpec = Omit<
-  SandboxRunOptions,
-  'logging' | 'completionSignal'
->;
 
-/** Resolved runtime context shared by the pipeline phases. */
-interface PipelineContext {
-  readonly config: PipelineConfig;
-  readonly baseBranch: string;
-  readonly logging?: RunOptions['logging'];
-  readonly runFn: typeof run;
-  readonly createSandboxFn: typeof createSandbox;
-  readonly makeAgent: (spec: AgentSpec) => ReturnType<typeof buildAgent>;
-  readonly sandboxProvider: SandboxProvider;
-  readonly fetchIssues: () => ReadyIssue[];
-  readonly forcedIssues?: readonly PickedIssue[];
-  readonly prd?: number;
-  readonly maxParallel: number;
-}
-
-/** The outcome of working a single issue within a cycle. */
-interface IssueResult {
+/** The outcome of completing work for one issue within a cycle. */
+export interface IssueResult {
   /** The issue that was worked. */
   readonly issue: PickedIssue;
-  /** Commits produced this run by implement (and review, when it ran). */
+  /** Commits produced this run by implement and review. */
   readonly commits: SandboxRunResult['commits'];
 }
 
-interface ImplementResult extends IssueResult {
+export interface ImplementedIssue extends IssueResult {
+  /** Host branch this issue branch was cut from. */
+  readonly baseBranch: string;
   /** Warm Sandcastle sandbox kept alive for the review phase. */
   readonly sandbox: Sandbox;
 }
 
-function createPipelineContext(deps: PipelineDeps): PipelineContext {
-  const config = deps.config ?? DEFAULT_PIPELINE_CONFIG;
-  return {
-    config,
-    baseBranch: deps.baseBranch,
-    logging: deps.logging,
-    runFn: deps.run ?? run,
-    createSandboxFn: deps.createSandbox ?? createSandbox,
-    makeAgent: deps.makeAgent ?? buildAgent,
-    sandboxProvider: buildSandbox(config, deps.githubToken),
-    fetchIssues: deps.fetchIssues ?? fetchReadyIssues,
-    forcedIssues: deps.forcedIssues,
-    prd: deps.prd,
-    maxParallel: deps.maxParallel ?? config.maxParallel,
-  };
+interface PhaseAdapters {
+  /** One-shot agent runner (defaults to the real Sandcastle `run`). */
+  readonly run?: typeof run;
+  /** Reusable sandbox factory for issue phases. */
+  readonly createSandbox?: typeof createSandbox;
+  /** Builds an agent from a spec (defaults to the real Codex factory). */
+  readonly makeAgent?: (spec: AgentSpec) => ReturnType<typeof buildAgent>;
+  /** Resolves a GitHub token just before a Sandcastle phase needs it. */
+  readonly resolveGitHubToken?: () => string;
+  /** Resolves the host base branch just before issue branches are created. */
+  readonly resolveBaseBranch?: () => string;
 }
 
-function runOneShotPhase(
-  ctx: PipelineContext,
-  spec: OneShotPhaseSpec,
-): Promise<RunResult> {
-  return ctx.runFn({
-    ...spec,
-    sandbox: ctx.sandboxProvider,
-    logging: ctx.logging,
-    completionSignal: ctx.config.completionSignal,
-  } as RunOptions);
+export interface PlanOptions
+  extends Pick<
+    PhaseAdapters,
+    'run' | 'makeAgent' | 'resolveGitHubToken'
+  > {
+  /** Pipeline configuration; defaults to {@link DEFAULT_PIPELINE_CONFIG}. */
+  readonly config?: PipelineConfig;
+  /** Streams Sandcastle logs to stdout when true. */
+  readonly streamLogs?: boolean;
+  /** Specific GitHub issue number to select without invoking the planner. */
+  readonly forcedIssue?: number;
+  /**
+   * PRD/parent issue number. When set, planner candidates are narrowed to
+   * issues whose `## Parent` points at this PRD.
+   */
+  readonly prd?: number;
+  /** Fetches agent-ready issues (defaults to a host `gh issue list`). */
+  readonly fetchIssues?: () => ReadyIssue[];
+  /** Fetches the title for a forced issue. */
+  readonly fetchIssueTitle?: (issue: number) => string;
 }
 
-function runIssuePhase(
-  ctx: PipelineContext,
-  sandbox: Sandbox,
-  spec: IssuePhaseSpec,
-): Promise<SandboxRunResult> {
-  return sandbox.run({
-    ...spec,
-    logging: ctx.logging,
-    completionSignal: ctx.config.completionSignal,
-  } as SandboxRunOptions);
+export interface ImplementOptions
+  extends Pick<
+    PhaseAdapters,
+    | 'createSandbox'
+    | 'makeAgent'
+    | 'resolveGitHubToken'
+    | 'resolveBaseBranch'
+  > {
+  /** Pipeline configuration; defaults to {@link DEFAULT_PIPELINE_CONFIG}. */
+  readonly config?: PipelineConfig;
+  /** Streams Sandcastle logs to stdout when true. */
+  readonly streamLogs?: boolean;
+  /** Issues selected by planning for this cycle. */
+  readonly issues: readonly PickedIssue[];
+  /** Max issues worked concurrently (defaults to the pipeline config). */
+  readonly maxParallel?: number;
+}
+
+export interface ReviewOptions
+  extends Pick<PhaseAdapters, 'makeAgent'> {
+  /** Pipeline configuration; defaults to {@link DEFAULT_PIPELINE_CONFIG}. */
+  readonly config?: PipelineConfig;
+  /** Streams Sandcastle logs to stdout when true. */
+  readonly streamLogs?: boolean;
+  /** Implemented issue branches, with warm sandboxes still open. */
+  readonly implementations: readonly ImplementedIssue[];
+  /** Max issues reviewed concurrently (defaults to the pipeline config). */
+  readonly maxParallel?: number;
+}
+
+export interface MergeOptions
+  extends Pick<
+    PhaseAdapters,
+    'run' | 'makeAgent' | 'resolveGitHubToken'
+  > {
+  /** Pipeline configuration; defaults to {@link DEFAULT_PIPELINE_CONFIG}. */
+  readonly config?: PipelineConfig;
+  /** Streams Sandcastle logs to stdout when true. */
+  readonly streamLogs?: boolean;
+  /** Completed issue branches to merge in one pass. */
+  readonly completed: readonly IssueResult[];
+}
+
+export interface CycleOptions
+  extends Omit<PlanOptions, 'config' | 'streamLogs'>,
+    Omit<ImplementOptions, 'config' | 'streamLogs' | 'issues'>,
+    Omit<ReviewOptions, 'config' | 'streamLogs' | 'implementations'>,
+    Omit<MergeOptions, 'config' | 'streamLogs' | 'completed'> {
+  /** Pipeline configuration; defaults to {@link DEFAULT_PIPELINE_CONFIG}. */
+  readonly config?: PipelineConfig;
+  /** Streams Sandcastle logs to stdout when true. */
+  readonly streamLogs?: boolean;
+}
+
+function sandcastleLogging(
+  streamLogs: boolean | undefined,
+): RunOptions['logging'] | undefined {
+  return streamLogs ? { type: 'stdout' } : undefined;
+}
+
+function phaseConfig(config: PipelineConfig | undefined): PipelineConfig {
+  return config ?? DEFAULT_PIPELINE_CONFIG;
+}
+
+function phaseAgentFactory(
+  makeAgent: PhaseAdapters['makeAgent'],
+): (spec: AgentSpec) => ReturnType<typeof buildAgent> {
+  return makeAgent ?? buildAgent;
+}
+
+function phaseSandboxProvider(
+  options: Pick<PhaseAdapters, 'resolveGitHubToken'>,
+  config: PipelineConfig,
+): SandboxProvider {
+  const tokenResolver = options.resolveGitHubToken ?? resolveGitHubToken;
+  return buildSandbox(config, tokenResolver());
 }
 
 /**
@@ -532,171 +546,250 @@ function issuePromptArgs(issue: PickedIssue, baseBranch: string) {
 }
 
 /**
- * Selects the issues to work this cycle: the forced set, or the planner's pick
- * from the host-filtered candidates.
- *
- * @return The picked issues, or `undefined` when there are no eligible
- *     candidates at all (a stop reason has already been logged).
+ * Selects the issues to work this cycle: either the forced issue shortcut or the
+ * planner's pick from the host-filtered candidates.
  */
-async function runPlan(
-  ctx: PipelineContext,
-): Promise<readonly PickedIssue[] | undefined> {
-  if (ctx.forcedIssues) {
-    return ctx.forcedIssues;
+export async function runPlan(
+  options: PlanOptions,
+): Promise<readonly PickedIssue[]> {
+  if (options.forcedIssue !== undefined) {
+    const title = (options.fetchIssueTitle ?? fetchIssueTitle)(
+      options.forcedIssue,
+    );
+    return [
+      {
+        number: options.forcedIssue,
+        title,
+        branch: `sandcastle/issue-${options.forcedIssue}`,
+      },
+    ];
   }
+
+  const config = phaseConfig(options.config);
+  const runFn = options.run ?? run;
+  const makeAgent = phaseAgentFactory(options.makeAgent);
+  const fetchIssues = options.fetchIssues ?? fetchReadyIssues;
 
   // Resolve the candidate set on the host so eligibility is a hard guarantee:
   // fetch agent-ready issues, then narrow to children of the PRD when given.
   const eligibleIssues =
-    ctx.prd === undefined
-      ? ctx.fetchIssues()
-      : filterByParent(ctx.fetchIssues(), ctx.prd);
+    options.prd === undefined
+      ? fetchIssues()
+      : filterByParent(fetchIssues(), options.prd);
 
   if (eligibleIssues.length === 0) {
     console.log(
-      ctx.prd === undefined
+      options.prd === undefined
         ? 'No agent-ready issues; stopping.'
-        : `No agent-ready issues with parent PRD #${ctx.prd}; stopping.`,
+        : `No agent-ready issues with parent PRD #${options.prd}; stopping.`,
     );
-    return undefined;
+    return [];
   }
 
-  const plan = await runOneShotPhase(ctx, {
+  const plan = await runFn({
     name: 'planner',
-    agent: ctx.makeAgent(ctx.config.agents.planner),
-    hooks: buildHooks(ctx.config, false),
-    promptFile: ctx.config.promptFiles.plan,
+    sandbox: phaseSandboxProvider(options, config),
+    agent: makeAgent(config.agents.planner),
+    hooks: buildHooks(config, false),
+    promptFile: config.promptFiles.plan,
     promptArgs: {
       PRD_CONTEXT:
-        ctx.prd === undefined
+        options.prd === undefined
           ? ''
-          : `These candidates are the implementation children of PRD #${ctx.prd}.`,
+          : `These candidates are the implementation children of PRD #${options.prd}.`,
       ELIGIBLE_ISSUES: formatEligibleIssues(eligibleIssues),
     },
-    maxIterations: ctx.config.phaseIterations.plan,
-  });
-  return parsePlan(plan.stdout);
+    maxIterations: config.phaseIterations.plan,
+    logging: sandcastleLogging(options.streamLogs),
+    completionSignal: config.completionSignal,
+  } as RunOptions);
+
+  const issues = parsePlan(plan.stdout);
+  if (issues.length === 0) {
+    console.log('Planner selected no unblocked issues; stopping.');
+  }
+  return issues;
 }
 
 /**
- * Implements one issue inside a reusable Sandcastle sandbox on the issue branch.
+ * Implements every planned issue on its own branch.
  *
- * The sandbox is returned open so review can reuse the warm container and same
- * branch. Callers must close it after review is skipped or finished.
+ * Implemented issues with commits are returned with warm sandboxes so the review
+ * phase can reuse them. Issues that produce no commits are closed immediately
+ * and omitted from the review input.
  */
-async function runImplement(
-  ctx: PipelineContext,
-  issue: PickedIssue,
-): Promise<ImplementResult> {
-  const promptArgs = issuePromptArgs(issue, ctx.baseBranch);
-
-  const sandbox = await ctx.createSandboxFn({
-    branch: issue.branch,
-    baseBranch: ctx.baseBranch,
-    sandbox: ctx.sandboxProvider,
-    hooks: buildHooks(ctx.config, true),
-  });
-
-  try {
-    const impl = await runIssuePhase(ctx, sandbox, {
-      name: 'implement',
-      agent: ctx.makeAgent(ctx.config.agents.worker),
-      promptArgs,
-      promptFile: ctx.config.promptFiles.implement,
-      maxIterations: ctx.config.phaseIterations.implement,
-    });
-    return { issue, sandbox, commits: [...(impl.commits ?? [])] };
-  } catch (error) {
-    await sandbox.close();
-    throw error;
+export async function runImplement(
+  options: ImplementOptions,
+): Promise<readonly ImplementedIssue[]> {
+  if (options.issues.length === 0) {
+    return [];
   }
-}
 
-/**
- * Reviews and fixes one implemented issue in the same warm sandbox.
- */
-async function runReview(
-  ctx: PipelineContext,
-  implemented: ImplementResult,
-): Promise<IssueResult> {
-  const promptArgs = issuePromptArgs(implemented.issue, ctx.baseBranch);
-  const review = await runIssuePhase(ctx, implemented.sandbox, {
-    name: 'review',
-    agent: ctx.makeAgent(ctx.config.agents.worker),
-    promptArgs: {
-      ISSUE_NUMBER: promptArgs.ISSUE_NUMBER,
-      BRANCH: promptArgs.BRANCH,
-      BASE_BRANCH: promptArgs.BASE_BRANCH,
-    },
-    promptFile: ctx.config.promptFiles.review,
-    maxIterations: ctx.config.phaseIterations.review,
-  });
-  return { issue: implemented.issue, commits: [...(review.commits ?? [])] };
-}
+  const config = phaseConfig(options.config);
+  const createSandboxFn = options.createSandbox ?? createSandbox;
+  const makeAgent = phaseAgentFactory(options.makeAgent);
+  const baseBranch = (options.resolveBaseBranch ?? resolveBaseBranch)();
+  const sandboxProvider = phaseSandboxProvider(options, config);
+  const limit = makeLimiter(options.maxParallel ?? config.maxParallel);
 
-/**
- * Runs the implement/review phase pair for one issue.
- */
-async function runIssueWork(
-  ctx: PipelineContext,
-  issue: PickedIssue,
-): Promise<IssueResult> {
-  const implemented = await runImplement(ctx, issue);
-  try {
-    const commits = [...implemented.commits];
+  const settled = await Promise.allSettled(
+    options.issues.map((issue) =>
+      limit(async (): Promise<ImplementedIssue | undefined> => {
+        const promptArgs = issuePromptArgs(issue, baseBranch);
+        const sandbox = await createSandboxFn({
+          branch: issue.branch,
+          baseBranch,
+          sandbox: sandboxProvider,
+          hooks: buildHooks(config, true),
+        });
 
-    // No commits ⇒ nothing to review or merge (Matt's gate). Leave the branch for
-    // a later cycle and report no commits so the issue stays out of the merge set.
-    if (commits.length === 0) {
-      console.log(
-        `Issue #${issue.number}: implement produced no commits this run; skipping review.`,
-      );
-      return { issue, commits };
+        try {
+          const impl = await sandbox.run({
+            name: 'implement',
+            agent: makeAgent(config.agents.worker),
+            promptArgs,
+            promptFile: config.promptFiles.implement,
+            maxIterations: config.phaseIterations.implement,
+            logging: sandcastleLogging(options.streamLogs),
+            completionSignal: config.completionSignal,
+          } as SandboxRunOptions);
+
+          const commits = [...(impl.commits ?? [])];
+          if (commits.length === 0) {
+            console.log(
+              `Issue #${issue.number}: implement produced no commits this run; skipping review.`,
+            );
+            await sandbox.close();
+            return undefined;
+          }
+
+          return { issue, baseBranch, sandbox, commits };
+        } catch (error) {
+          await sandbox.close();
+          throw error;
+        }
+      }),
+    ),
+  );
+
+  const implemented: ImplementedIssue[] = [];
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      if (result.value !== undefined) {
+        implemented.push(result.value);
+      }
+    } else {
+      console.error(`An issue failed during implementation: ${result.reason}`);
     }
-
-    const review = await runReview(ctx, implemented);
-    commits.push(...(review.commits ?? []));
-    return { issue, commits };
-  } finally {
-    await implemented.sandbox.close();
   }
+  return implemented;
+}
+
+/**
+ * Reviews and fixes every implemented issue in its existing warm sandbox.
+ */
+export async function runReview(
+  options: ReviewOptions,
+): Promise<readonly IssueResult[]> {
+  const config = phaseConfig(options.config);
+  const makeAgent = phaseAgentFactory(options.makeAgent);
+  const limit = makeLimiter(options.maxParallel ?? config.maxParallel);
+
+  const settled = await Promise.allSettled(
+    options.implementations.map((implemented) =>
+      limit(async (): Promise<IssueResult> => {
+        const promptArgs = issuePromptArgs(
+          implemented.issue,
+          implemented.baseBranch,
+        );
+
+        try {
+          const review = await implemented.sandbox.run({
+            name: 'review',
+            agent: makeAgent(config.agents.worker),
+            promptArgs: {
+              ISSUE_NUMBER: promptArgs.ISSUE_NUMBER,
+              BRANCH: promptArgs.BRANCH,
+              BASE_BRANCH: promptArgs.BASE_BRANCH,
+            },
+            promptFile: config.promptFiles.review,
+            maxIterations: config.phaseIterations.review,
+            logging: sandcastleLogging(options.streamLogs),
+            completionSignal: config.completionSignal,
+          } as SandboxRunOptions);
+
+          return {
+            issue: implemented.issue,
+            commits: [
+              ...implemented.commits,
+              ...(review.commits ?? []),
+            ],
+          };
+        } finally {
+          await implemented.sandbox.close();
+        }
+      }),
+    ),
+  );
+
+  const reviewed: IssueResult[] = [];
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      reviewed.push(result.value);
+    } else {
+      console.error(`An issue failed during review: ${result.reason}`);
+    }
+  }
+  return reviewed;
 }
 
 /**
  * Runs ONE merge agent over every completed issue branch.
  */
-async function runMerge(
-  ctx: PipelineContext,
-  completed: readonly IssueResult[],
-): Promise<void> {
+export async function runMerge(options: MergeOptions): Promise<void> {
   // Runs in a merge-to-head worktree cut from the base branch, so its merge
   // commit folds back onto the host's checked-out branch. The agent merges each
   // branch, resolves conflicts, re-verifies tests, and closes the issues (and any
   // parent PRD it completes) itself. Following Matt Pocock's model the host never
   // pushes — completed work stays committed locally for you to review and push by
   // hand once the whole PRD is finished.
-  if (completed.length === 0) {
+  if (options.completed.length === 0) {
     console.log('No issues completed this cycle; nothing to merge.');
     return;
   }
 
-  await runOneShotPhase(ctx, {
+  const config = phaseConfig(options.config);
+  const runFn = options.run ?? run;
+  const makeAgent = phaseAgentFactory(options.makeAgent);
+
+  await runFn({
     name: 'merge',
-    agent: ctx.makeAgent(ctx.config.agents.worker),
-    hooks: buildHooks(ctx.config, true),
+    sandbox: phaseSandboxProvider(options, config),
+    agent: makeAgent(config.agents.worker),
+    hooks: buildHooks(config, true),
     promptArgs: {
-      BRANCHES: completed.map((c) => `- ${c.issue.branch}`).join('\n'),
-      ISSUES: completed
+      BRANCHES: options.completed.map((c) => `- ${c.issue.branch}`).join('\n'),
+      ISSUES: options.completed
         .map((c) => `- #${c.issue.number}: ${c.issue.title}`)
         .join('\n'),
     },
-    promptFile: ctx.config.promptFiles.merge,
+    promptFile: config.promptFiles.merge,
     branchStrategy: { type: 'merge-to-head' },
-    maxIterations: ctx.config.phaseIterations.merge,
-  });
+    maxIterations: config.phaseIterations.merge,
+    logging: sandcastleLogging(options.streamLogs),
+    completionSignal: config.completionSignal,
+  } as RunOptions);
 
   console.log(
-    `Cycle merged ${completed.length} issue(s) locally and closed them. Nothing pushed — review and push by hand when the PRD is complete.`,
+    `Cycle merged ${options.completed.length} issue(s) locally and closed them. Nothing pushed — review and push by hand when the PRD is complete.`,
+  );
+}
+
+function logPlannedIssues(issues: readonly PickedIssue[]): void {
+  console.log(
+    `Planned ${issues.length} issue(s): ${issues
+      .map((issue) => `#${issue.number}`)
+      .join(', ')}`,
   );
 }
 
@@ -705,75 +798,23 @@ async function runMerge(
  *
  * @return The number of issues planned this cycle (0 ⇒ the outer loop stops).
  */
-async function runPipelineCycle(ctx: PipelineContext): Promise<number> {
-  const issues = await runPlan(ctx);
-  if (issues === undefined) {
-    return 0;
-  }
+export async function runCycle(options: CycleOptions): Promise<number> {
+  const issues = await runPlan(options);
   if (issues.length === 0) {
-    console.log('Planner selected no unblocked issues; stopping.');
     return 0;
   }
 
-  console.log(
-    `Planned ${issues.length} issue(s): ${issues
-      .map((issue) => `#${issue.number}`)
-      .join(', ')}`,
-  );
-
-  const limit = makeLimiter(ctx.maxParallel);
-  const settled = await Promise.allSettled(
-    issues.map((issue) => limit(() => runIssueWork(ctx, issue))),
-  );
-
-  const completed = settled
-    .filter(
-      (result): result is PromiseFulfilledResult<IssueResult> =>
-        result.status === 'fulfilled' && result.value.commits.length > 0,
-    )
-    .map((result) => result.value);
-
-  for (const result of settled) {
-    if (result.status === 'rejected') {
-      console.error(`An issue failed this cycle: ${result.reason}`);
-    }
-  }
-
-  await runMerge(ctx, completed);
+  logPlannedIssues(issues);
+  const implementations = await runImplement({ ...options, issues });
+  const reviewed = await runReview({
+    ...options,
+    implementations,
+  });
+  await runMerge({ ...options, completed: reviewed });
   return issues.length;
 }
 
 /**
- * Runs one plan → implement/review → merge cycle.
- */
-export async function runCycle(deps: CycleDeps): Promise<number> {
-  return runPipelineCycle(createPipelineContext(deps));
-}
-
-/**
- * Repeatedly runs {@link runPlan}, {@link runImplement}, {@link runReview}, and
- * {@link runMerge} until a cycle plans no issues or the cycle cap is reached.
- * Each cycle re-plans, so completed (and now-closed) issues drop out of the
- * candidate set and the loop converges.
- */
-export async function runPipeline(
-  deps: PipelineDeps,
-  maxCycles?: number,
-): Promise<void> {
-  const ctx = createPipelineContext(deps);
-  const cycleLimit = maxCycles ?? ctx.config.maxCycles;
-  for (let cycle = 1; cycle <= cycleLimit; cycle += 1) {
-    console.log(`── Cycle ${cycle}/${cycleLimit} ──`);
-    const planned = await runPipelineCycle(ctx);
-    if (planned === 0) {
-      break;
-    }
-  }
-}
-
-/**
- * Compatibility wrapper around {@link runPipeline}.
- *
  * Repeatedly runs {@link runCycle} until a cycle plans no issues or the cycle cap
  * is reached. Each cycle re-plans, so completed (and now-closed) issues drop out
  * of the candidate set and the loop converges. Mirrors Matt Pocock's outer loop.
@@ -781,10 +822,16 @@ export async function runPipeline(
  * @param maxCycles Upper bound on cycles for this invocation.
  */
 export async function runCycles(
-  deps: CycleDeps,
+  options: CycleOptions,
   maxCycles: number,
 ): Promise<void> {
-  await runPipeline(deps, maxCycles);
+  for (let cycle = 1; cycle <= maxCycles; cycle += 1) {
+    console.log(`── Cycle ${cycle}/${maxCycles} ──`);
+    const planned = await runCycle(options);
+    if (planned === 0) {
+      break;
+    }
+  }
 }
 
 /**
@@ -816,6 +863,15 @@ function resolveGitHubToken(): string {
   }
 }
 
+/**
+ * Resolves the host branch that issue branches should fork from.
+ */
+function resolveBaseBranch(): string {
+  return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+}
+
 function parseOptions() {
   const command = new Command()
     .name('sandcastle')
@@ -823,7 +879,7 @@ function parseOptions() {
     .option('--stdout', 'Stream sandbox logs live to stdout.', false)
     .option(
       '--iterations <count>',
-      'Override the maximum number of plan/implement-review/merge cycles.',
+      'Override the maximum number of plan/implement/review/merge cycles.',
       (value) => {
         const parsed = Number.parseInt(value, 10);
         if (!Number.isFinite(parsed) || parsed < 1) {
@@ -862,45 +918,39 @@ function parseOptions() {
 /**
  * Configures and launches a Sandcastle agent run.
  *
- * Resolves host credentials, then dispatches to the phase-based pipeline.
+ * The entrypoint owns the visible plan → implement → review → merge loop.
  */
 async function main(): Promise<void> {
   const options = parseOptions();
+  const config = DEFAULT_PIPELINE_CONFIG;
+  const streamLogs = options.stdout;
+  const cycleLimit =
+    options.issue === undefined
+      ? options.iterations ?? config.maxCycles
+      : 1;
 
-  const githubToken = resolveGitHubToken();
-  const logging = options.stdout ? ({ type: 'stdout' } as const) : undefined;
+  for (let cycle = 1; cycle <= cycleLimit; cycle += 1) {
+    console.log(`── Cycle ${cycle}/${cycleLimit} ──`);
 
-  // Normal mode: loop plan → implement/review → merge cycles. Each issue's
-  // branch is cut from, and merged back into, the branch currently checked out;
-  // nothing is pushed.
-  const baseBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-    encoding: 'utf8',
-  }).trim();
+    const issues = await runPlan({
+      config,
+      streamLogs,
+      forcedIssue: options.issue,
+      prd: options.prd,
+    });
+    if (issues.length === 0) {
+      break;
+    }
 
-  // A forced issue bypasses the planner and runs a single cycle over just it.
-  if (options.issue !== undefined) {
-    await runPipeline(
-      {
-        githubToken,
-        baseBranch,
-        logging,
-        forcedIssues: [
-          {
-            number: options.issue,
-            title: fetchIssueTitle(options.issue),
-            branch: `sandcastle/issue-${options.issue}`,
-          },
-        ],
-      },
-      1,
-    );
-    return;
+    logPlannedIssues(issues);
+    const implemented = await runImplement({ config, streamLogs, issues });
+    const reviewed = await runReview({
+      config,
+      streamLogs,
+      implementations: implemented,
+    });
+    await runMerge({ config, streamLogs, completed: reviewed });
   }
-
-  await runPipeline(
-    { githubToken, baseBranch, logging, prd: options.prd },
-    options.iterations ?? DEFAULT_PIPELINE_CONFIG.maxCycles,
-  );
 }
 
 // Run only when executed directly (e.g. `tsx main.mts`), not when imported as a
