@@ -16,6 +16,7 @@ import {test} from 'node:test';
 import {PassThrough} from 'node:stream';
 
 const DINDTEST_COMPOSE_FILE = '.sandcastle/compose.yaml';
+const DINDTEST_PROJECT_NAME = 'sandcastle-llm-hanabi-dindtest';
 
 interface FakeDockerCall {
   readonly args: readonly string[];
@@ -48,6 +49,12 @@ function composeFiles(args: readonly string[]) {
     }
   }
   return files;
+}
+
+function composeProjectName(args: readonly string[]) {
+  const flagIndex = args.indexOf('-p');
+  assert.notEqual(flagIndex, -1, 'Expected docker compose to receive -p.');
+  return args[flagIndex + 1];
 }
 
 function providerComposeDirectory() {
@@ -226,6 +233,20 @@ function createSandcastleMockLoader(): string {
 
     export async function run(options) {
       record({type: 'run', options});
+      if (process.env.DINDTEST_MOCK_USE_PROVIDER_CREATE === '1') {
+        const sandbox = await options.sandbox.create({
+          worktreePath: process.env.DINDTEST_MOCK_WORKTREE,
+          hostRepoPath: process.cwd(),
+          mounts: [
+            {
+              hostPath: process.env.DINDTEST_MOCK_WORKTREE,
+              sandboxPath: '/home/agent/workspace',
+            },
+          ],
+          env: {},
+        });
+        await sandbox.close();
+      }
       return {commits: []};
     }
 
@@ -454,6 +475,38 @@ test('dindtest --exec starts the .sandcastle Compose topology', (t) => {
   assert.equal(composeRunCall.args.at(-1), 'agent');
 });
 
+test('dindtest --exec and prompt mode use the same stable Compose project name', (t) => {
+  const fakeDocker = createFakeDocker(t);
+
+  const execRun = runDindtestWithMock(
+    t,
+    [
+      '--config',
+      'configs/hanabi_live/docker_willflame.yaml',
+      '--exec',
+    ],
+    {useProviderCreate: true},
+  );
+  assert.equal(execRun.result.status, 0, execRun.result.stderr);
+
+  const promptRun = runDindtestWithMock(
+    t,
+    ['--config', 'configs/hanabi_live/docker_willflame.yaml'],
+    {useProviderCreate: true},
+  );
+  assert.equal(promptRun.result.status, 0, promptRun.result.stderr);
+
+  const projectNames = fakeDocker
+    .readCalls()
+    .filter((call) => call.args[0] === 'compose' && call.args.includes('run'))
+    .map((call) => composeProjectName(call.args));
+
+  assert.deepEqual(projectNames, [
+    DINDTEST_PROJECT_NAME,
+    DINDTEST_PROJECT_NAME,
+  ]);
+});
+
 test('dindtest --exec starts Compose with worktree, auth, and skills mounts', (t) => {
   const fakeDocker = createFakeDocker(t);
   const {fakeHome, result} = runDindtestWithMock(
@@ -589,7 +642,7 @@ test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and C
   assert.equal(run.options.copyToWorktree, undefined);
   assert.equal(run.options.maxIterations, 1);
   assert.deepEqual(run.options.branchStrategy, {type: 'head'});
-  assert.deepEqual(run.options.logging, {type: 'stdout', verbose: true});
+  assert.deepEqual(run.options.logging, {type: 'stdout'});
   assert.deepEqual(run.options.agent, {
     type: 'codex',
     model: 'gpt-5.5',

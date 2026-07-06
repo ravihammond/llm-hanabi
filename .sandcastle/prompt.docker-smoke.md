@@ -15,7 +15,7 @@ Task:
 3. Run `git status --short`.
 4. Run `CODEX_HOME=/home/agent/.codex codex login status`.
 5. Run `gh auth status`.
-6. Run `test "${DOCKER_HOST:-}" = "tcp://127.0.0.1:2375"`.
+6. Run `test "${DOCKER_HOST:-}" = "tcp://localhost:2375"`.
 7. Run `docker version`.
 8. Run `mkdir -p /tmp/sandcastle-docker-smoke`.
 9. Run `docker run --rm --mount type=bind,source=/home/agent/workspace,target=/workspace,readonly busybox:1.36 sh -c 'test -e /workspace/.git'`.

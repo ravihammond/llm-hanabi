@@ -315,6 +315,17 @@ export const dockerCompose = (
           (m) => m.hostPath === createOptions.worktreePath,
         )?.sandboxPath ?? "/home/agent/workspace";
 
+      if (options?.projectName !== undefined) {
+        await Effect.runPromise(
+          stopProject({
+            composeFiles: [composeFile],
+            projectDirectory,
+            cwd: composeCwd,
+            projectName,
+          }),
+        );
+      }
+
       await prepareSubmodules(
         submoduleOptions,
         createOptions.worktreePath,
@@ -378,7 +389,22 @@ export const dockerCompose = (
         );
       }
 
-      const onExit = () => {
+      let cleanupStarted = false;
+      const removeProcessCleanupListeners = () => {
+        process.removeListener("exit", onExit);
+        process.removeListener("SIGINT", onSignal);
+        process.removeListener("SIGTERM", onSignal);
+      };
+      const cleanupWorktreeOverride = () => {
+        worktreeOverride?.cleanup();
+        worktreeOverride = undefined;
+      };
+      const runSyncCleanupOnce = () => {
+        if (cleanupStarted) {
+          return;
+        }
+        cleanupStarted = true;
+        removeProcessCleanupListeners();
         try {
           execFileSync("docker", composeDownArgs({
             composeFiles: [composeFile],
@@ -397,10 +423,13 @@ export const dockerCompose = (
             /* best-effort */
           }
         }
-        worktreeOverride?.cleanup();
+        cleanupWorktreeOverride();
+      };
+      const onExit = () => {
+        runSyncCleanupOnce();
       };
       const onSignal = () => {
-        onExit();
+        runSyncCleanupOnce();
         process.exit(1);
       };
       process.on("exit", onExit);
@@ -535,9 +564,11 @@ export const dockerCompose = (
           }),
 
         close: async (): Promise<void> => {
-          process.removeListener("exit", onExit);
-          process.removeListener("SIGINT", onSignal);
-          process.removeListener("SIGTERM", onSignal);
+          if (cleanupStarted) {
+            return;
+          }
+          cleanupStarted = true;
+          removeProcessCleanupListeners();
           try {
             await Effect.runPromise(
               stopProject({
@@ -551,7 +582,7 @@ export const dockerCompose = (
             try {
               await Effect.runPromise(removeContainer(containerName));
             } finally {
-              worktreeOverride?.cleanup();
+              cleanupWorktreeOverride();
             }
           }
         },

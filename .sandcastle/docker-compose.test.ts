@@ -25,20 +25,43 @@ interface FakeGitCall {
   readonly terminalPrompt: string | undefined;
 }
 
-function createFakeDocker(t: TestContext) {
+function createFakeDocker(
+  t: TestContext,
+  options: {
+    readonly failRunAfterDuplicateDown?: boolean;
+    readonly requireDownBeforeRun?: boolean;
+  } = {},
+) {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'compose-provider-docker-'));
   const dockerPath = path.join(testRoot, 'docker');
   const logPath = path.join(testRoot, 'docker.jsonl');
+  const statePath = path.join(testRoot, 'docker-state.json');
   const originalPath = process.env.PATH;
   const originalLog = process.env.FAKE_DOCKER_LOG;
+  const originalState = process.env.FAKE_DOCKER_STATE;
+  const originalFailRunAfterDuplicateDown =
+    process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN;
   writeFileSync(logPath, '', 'utf8');
+  writeFileSync(
+    statePath,
+    JSON.stringify({
+      downCountSinceRun: 0,
+      needsPreRunDown: options.requireDownBeforeRun === true,
+    }) + '\n',
+    'utf8',
+  );
 
   writeFileSync(
     dockerPath,
     `#!/usr/bin/env node
-const {appendFileSync} = require('node:fs');
+const {appendFileSync, readFileSync, writeFileSync} = require('node:fs');
 
 const args = process.argv.slice(2);
+const readState = () => JSON.parse(readFileSync(process.env.FAKE_DOCKER_STATE, 'utf8'));
+const writeState = (state) => writeFileSync(
+  process.env.FAKE_DOCKER_STATE,
+  JSON.stringify(state) + '\\n',
+);
 if (
   args[0] === 'compose' &&
   args.includes('run') &&
@@ -55,6 +78,37 @@ appendFileSync(
   JSON.stringify({args, cwd: process.cwd()}) + '\\n',
 );
 
+if (
+  args[0] === 'compose' &&
+  args.includes('run') &&
+  process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN === '1'
+) {
+  const state = readState();
+  if (state.downCountSinceRun > 2) {
+    console.error('Error response from daemon: removal of container 364179c9d583388484d0aea16fb11699ee8030f87ef8ba989b152621216219ad is already in progress');
+    process.exit(1);
+  }
+  writeState({...state, downCountSinceRun: 0});
+}
+
+if (args[0] === 'compose' && args.includes('run')) {
+  const state = readState();
+  if (state.needsPreRunDown) {
+    console.error('Error response from daemon: removal of container 364179c9d583388484d0aea16fb11699ee8030f87ef8ba989b152621216219ad is already in progress');
+    process.exit(1);
+  }
+  writeState({...state, downCountSinceRun: 0, needsPreRunDown: true});
+}
+
+if (args[0] === 'compose' && args.includes('down')) {
+  const state = readState();
+  writeState({
+    ...state,
+    downCountSinceRun: state.downCountSinceRun + 1,
+    needsPreRunDown: false,
+  });
+}
+
 if (args[0] === 'exec') {
   process.stdout.write('ok\\n');
 }
@@ -67,6 +121,10 @@ process.exit(0);
 
   process.env.PATH = `${testRoot}${path.delimiter}${process.env.PATH ?? ''}`;
   process.env.FAKE_DOCKER_LOG = logPath;
+  process.env.FAKE_DOCKER_STATE = statePath;
+  if (options.failRunAfterDuplicateDown === true) {
+    process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN = '1';
+  }
 
   t.after(() => {
     if (originalPath === undefined) {
@@ -78,6 +136,17 @@ process.exit(0);
       delete process.env.FAKE_DOCKER_LOG;
     } else {
       process.env.FAKE_DOCKER_LOG = originalLog;
+    }
+    if (originalState === undefined) {
+      delete process.env.FAKE_DOCKER_STATE;
+    } else {
+      process.env.FAKE_DOCKER_STATE = originalState;
+    }
+    if (originalFailRunAfterDuplicateDown === undefined) {
+      delete process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN;
+    } else {
+      process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN =
+        originalFailRunAfterDuplicateDown;
     }
     rmSync(testRoot, {recursive: true, force: true});
   });
@@ -701,6 +770,81 @@ test('dockerCompose closes the per-run Compose project without removing volumes'
   assert.equal(composeProjectName(downCall.args), projectName);
   assert.ok(downCall.args.includes('--remove-orphans'));
   assert.equal(downCall.args.includes('--volumes'), false);
+});
+
+test('dockerCompose cleanup is idempotent before the next stable-project run starts', async (t) => {
+  const fakeDocker = createFakeDocker(t, {
+    failRunAfterDuplicateDown: true,
+  });
+  const {worktreePath} = createHostMounts(t);
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    projectName: 'sandcastle-llm-hanabi-dindtest',
+  });
+  const createOptions = {
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  };
+
+  const firstHandle = await provider.create(createOptions);
+  await firstHandle.close();
+  await firstHandle.close();
+
+  await assert.doesNotReject(async () => {
+    const secondHandle = await provider.create(createOptions);
+    await secondHandle.close();
+  });
+
+  const downCalls = fakeDocker
+    .readCalls()
+    .filter((call) => call.args[0] === 'compose' && call.args.includes('down'));
+  assert.equal(downCalls.length, 4);
+});
+
+test('dockerCompose pre-cleans explicit stable Compose projects before starting', async (t) => {
+  const fakeDocker = createFakeDocker(t, {
+    requireDownBeforeRun: true,
+  });
+  const {worktreePath} = createHostMounts(t);
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    projectName: 'sandcastle-llm-hanabi-dindtest',
+  });
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    const composeCalls = fakeDocker
+      .readCalls()
+      .filter((call) => call.args[0] === 'compose');
+    assert.ok(
+      composeCalls[0]?.args.includes('down'),
+      'Expected stable project cleanup before compose run.',
+    );
+    assert.ok(
+      composeCalls[1]?.args.includes('run'),
+      'Expected compose run after stable project cleanup.',
+    );
+  } finally {
+    await handle.close();
+  }
 });
 
 test('dockerCompose exec and copy operations target the named container', async (t) => {

@@ -26,11 +26,11 @@ npm run sandcastle -- --docker
 
 Compose owns the Docker-capable `dindtest` topology and lifecycle. The repo-owned Compose file declares the Docker-client-only agent service and the privileged DinD sidecar service; the provider supplies runtime Sandcastle values such as the host worktree path, the container worktree path, and shared agent environment. The larger Sandcastle runner remains out of scope for the Compose-backed `dindtest` workflow.
 
-The nested Docker API is loopback-only inside the sandbox pair through `DOCKER_HOST=tcp://127.0.0.1:2375` and is not published to the host or LAN. The privileged sidecar enables nested Docker for trusted local automation; it is not a hard security boundary.
+The nested Docker API is loopback-only inside the sandbox pair through `DOCKER_HOST=tcp://localhost:2375` and is not published to the host or LAN. The privileged sidecar enables nested Docker for trusted local automation; it is not a hard security boundary.
 
-The Compose project is named `sandcastle-llm-hanabi-dindtest` by the Compose file's top-level `name:` field. The nested Docker cache lives in the repo-scoped named volume `sandcastle-llm-hanabi-dind-cache`, mounted into the sidecar at `/var/lib/docker`. The Sandcastle worktree is mounted at `/home/agent/workspace` for both the agent service and the DinD sidecar so nested Compose bind mounts resolve against the same path.
+`dindtest` passes `projectName: "sandcastle-llm-hanabi-dindtest"` to the Compose provider, so both `--exec` and prompt-mode runs use the same outer Compose project. The project name is supplied at the provider call site because the provider invokes Docker Compose with `-p`, which takes precedence over any top-level Compose `name:` field. The nested Docker cache lives in the repo-scoped named volume `sandcastle-llm-hanabi-dind-cache`, mounted into the sidecar at `/var/lib/docker`. The Sandcastle worktree is mounted at `/home/agent/workspace` for both the agent service and the DinD sidecar so nested Compose bind mounts resolve against the same path.
 
-Docker-capable mode is limited to one worker. That no-concurrency rule prevents two Docker-capable workers from sharing or tearing down the same Compose project. Standard Sandcastle Sandbox worker concurrency behavior is unchanged.
+Docker-capable `dindtest` is treated as a single-active-session workflow. The no-concurrency rule prevents two Docker-capable workers from sharing or tearing down the same Compose project. Standard Sandcastle Sandbox worker concurrency behavior is unchanged.
 
 ## Compose Lifecycle
 
@@ -67,11 +67,11 @@ for the implemented local Compose path. In this repo that file is
 `.sandcastle/compose.yaml`. That Compose file owns the stable topology: a
 Docker-client-only agent service using `sandcastle:llm-hanabi`, a privileged
 DinD sidecar service, shared network namespace,
-`DOCKER_HOST=tcp://127.0.0.1:2375`, no host port publishing for the nested
+`DOCKER_HOST=tcp://localhost:2375`, no host port publishing for the nested
 Docker API, the shared `/home/agent/workspace` worktree mount, and the
 `sandcastle-llm-hanabi-dind-cache` volume mounted at `/var/lib/docker`.
 
-`dindtest` startup runs Compose teardown for the named project before starting it again with `up --wait --remove-orphans`. Normal close runs Compose teardown without removing named volumes, so the nested Docker cache survives.
+`dindtest` passes the stable project name `sandcastle-llm-hanabi-dindtest` through the provider's `projectName` option. `--exec` runs and prompt-mode runs both call the same sandbox factory, so they share the same outer Compose project identity, the same DinD sidecar lifecycle, and the same named Docker cache volume. `dindtest` startup runs Compose teardown for that named project before starting it again with `up --wait --remove-orphans`. Normal close runs Compose teardown without removing named volumes, so the nested Docker cache survives.
 
 ## Reset
 
@@ -87,7 +87,7 @@ The narrow manual equivalent is:
 
 ```sh
 cd .sandcastle
-docker compose down --remove-orphans
+docker compose -f compose.yaml --project-directory "$PWD" -p sandcastle-llm-hanabi-dindtest down --remove-orphans
 docker volume rm sandcastle-llm-hanabi-dind-cache
 ```
 

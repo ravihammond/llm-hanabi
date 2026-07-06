@@ -9,8 +9,11 @@ import { Command, CommanderError } from '@commander-js/extra-typings';
 
 import { dockerCompose } from './docker-compose.ts';
 
+const DINDTEST_PROJECT_NAME = 'sandcastle-llm-hanabi-dindtest';
+
 function createDindtestSandbox() {
   return dockerCompose({
+    projectName: DINDTEST_PROJECT_NAME,
     submodules: 'recursive',
     mounts: [
       {
@@ -73,7 +76,7 @@ async function runViaAgentPrompt(command: string): Promise<void> {
     prompt,
     maxIterations: 1,
     branchStrategy: { type: 'head' },
-    logging: { type: 'stdout', verbose: true },
+    logging: { type: 'stdout' },
   });
 }
 
