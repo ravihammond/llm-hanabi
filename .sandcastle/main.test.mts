@@ -47,6 +47,39 @@ function makeFakeRun(results: Record<string, unknown>) {
   return {fn, calls};
 }
 
+function makeFakeCreateSandbox(results: Record<string, unknown>) {
+  const createCalls: any[] = [];
+  const runCalls: any[] = [];
+  let closeCount = 0;
+
+  const fn = async (options: any) => {
+    createCalls.push(options);
+    return {
+      branch: options.branch,
+      worktreePath: '/tmp/fake-sandbox-worktree',
+      run: async (runOptions: any) => {
+        runCalls.push(runOptions);
+        return (
+          results[runOptions.name] ?? {stdout: '', commits: [], iterations: []}
+        );
+      },
+      close: async () => {
+        closeCount += 1;
+        return {};
+      },
+    };
+  };
+
+  return {
+    fn,
+    createCalls,
+    runCalls,
+    get closeCount() {
+      return closeCount;
+    },
+  };
+}
+
 /** Builds the planner's `<plan>` stdout for the given issues (Matt's schema). */
 function plan(...issues: {number: number; title: string; branch?: string}[]) {
   return `<plan>${JSON.stringify({issues})}</plan>`;
@@ -175,10 +208,19 @@ function createMainMockLoader(): string {
       if (options.name === 'planner') {
         return {stdout: '<plan>{"issues":[]}</plan>', commits: [], iterations: []};
       }
-      if (options.name === 'implement') {
-        return {stdout: '', commits: [], iterations: []};
-      }
       return {stdout: '', commits: [], iterations: []};
+    }
+
+    export async function createSandbox(options) {
+      return {
+        branch: options.branch,
+        worktreePath: '/tmp/fake-main-cli-sandbox',
+        run: async (runOptions) => {
+          record({type: 'run', options: runOptions});
+          return {stdout: '', commits: [], iterations: []};
+        },
+        close: async () => ({}),
+      };
     }
   `;
   const loaderSource = `
@@ -319,12 +361,12 @@ function runMainCli(t: TestContext, args: readonly string[]) {
 
 test('main CLI parser follows the dindtest parseOptions shape and placement', () => {
   const source = readFileSync('.sandcastle/main.mts', 'utf8');
-  const runCyclesIndex = source.indexOf('export async function runCycles');
+  const runPipelineIndex = source.indexOf('export async function runPipeline');
   const parseOptionsIndex = source.indexOf('function parseOptions()');
   const mainIndex = source.indexOf('async function main()');
 
-  assert.ok(runCyclesIndex !== -1);
-  assert.ok(parseOptionsIndex > runCyclesIndex);
+  assert.ok(runPipelineIndex !== -1);
+  assert.ok(parseOptionsIndex > runPipelineIndex);
   assert.ok(mainIndex > parseOptionsIndex);
   assert.match(source, /function parseOptions\(\) \{\n\s+const command = new Command\(\)/);
   assert.match(source, /\.parse\(process\.argv\.slice\(2\), \{ from: 'user' \}\);/);
@@ -506,7 +548,13 @@ test('runCycle returns 0 and runs only the planner when the planner picks no iss
 });
 
 test('runCycle skips the planner when forced issues are supplied', async () => {
-  const {fn, calls} = makeFakeRun({implement: IMPLEMENT_DONE});
+  const {fn, calls} = makeFakeRun({
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: []},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
+    implement: IMPLEMENT_DONE,
+    review: {stdout: '', commits: [], iterations: []},
+  });
 
   const planned = await runCycle({
     githubToken: 't',
@@ -515,14 +563,19 @@ test('runCycle skips the planner when forced issues are supplied', async () => {
       {number: 37, title: 'Seeded layout', branch: 'sandcastle/issue-37'},
     ],
     run: fn as never,
+    createSandbox: fakeSandbox.fn as never,
   });
 
   assert.equal(planned, 1);
   assert.deepEqual(
     calls.map((c) => c.name),
-    ['implement', 'review', 'merge'],
+    ['merge'],
   );
-  assert.deepEqual(calls[0].promptArgs, {
+  assert.deepEqual(
+    fakeSandbox.runCalls.map((c) => c.name),
+    ['implement', 'review'],
+  );
+  assert.deepEqual(fakeSandbox.runCalls[0].promptArgs, {
     ISSUE_NUMBER: '37',
     ISSUE_TITLE: 'Seeded layout',
     BRANCH: 'sandcastle/issue-37',
@@ -536,7 +589,7 @@ test('runCycle gives Sandcastle the Compose-backed Docker-capable sandbox', asyn
   t.after(() => rmSync(worktreePath, {recursive: true, force: true}));
 
   let observedSandbox: any;
-  const run = async (options: any) => {
+  const createSandbox = async (options: any) => {
     observedSandbox = options.sandbox;
     assert.equal(options.sandbox.name, 'docker-compose');
     assert.deepEqual(options.sandbox.env, {GH_TOKEN: 'gh-token'});
@@ -553,7 +606,12 @@ test('runCycle gives Sandcastle the Compose-backed Docker-capable sandbox', asyn
       env: options.sandbox.env,
     });
     await sandbox.close();
-    return {stdout: '', commits: [], iterations: []};
+    return {
+      branch: options.branch,
+      worktreePath,
+      run: async () => ({stdout: '', commits: [], iterations: []}),
+      close: async () => ({}),
+    };
   };
 
   await runCycle({
@@ -562,7 +620,7 @@ test('runCycle gives Sandcastle the Compose-backed Docker-capable sandbox', asyn
     forcedIssues: [
       {number: 37, title: 'Seeded layout', branch: 'sandcastle/issue-37'},
     ],
-    run: run as never,
+    createSandbox: createSandbox as never,
   });
 
   assert.equal(observedSandbox.name, 'docker-compose');
@@ -637,6 +695,8 @@ test('runCycle does not review or merge an issue whose implement produced no com
   // commits is not reviewed and is not part of the merge set.
   const {fn, calls} = makeFakeRun({
     planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
     implement: {stdout: '', commits: [], iterations: []},
   });
 
@@ -645,21 +705,28 @@ test('runCycle does not review or merge an issue whose implement produced no com
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
+    createSandbox: fakeSandbox.fn as never,
   });
 
   assert.equal(planned, 1); // an issue was planned and attempted
   assert.deepEqual(
     calls.map((c) => c.name),
-    ['planner', 'implement'], // no review, no merge
+    ['planner'], // no merge
+  );
+  assert.deepEqual(
+    fakeSandbox.runCalls.map((c) => c.name),
+    ['implement'], // no review
   );
 });
 
 test('runCycle runs the full plan→implement→review→merge flow for a completed issue', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
     implement: IMPLEMENT_DONE,
     review: {stdout: '', commits: [{sha: 'def'}], iterations: []},
-    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
   });
 
   const planned = await runCycle({
@@ -667,27 +734,27 @@ test('runCycle runs the full plan→implement→review→merge flow for a comple
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
+    createSandbox: fakeSandbox.fn as never,
   });
 
   assert.equal(planned, 1);
   assert.deepEqual(
     calls.map((c) => c.name),
-    ['planner', 'implement', 'review', 'merge'],
+    ['planner', 'merge'],
+  );
+  assert.deepEqual(
+    fakeSandbox.runCalls.map((c) => c.name),
+    ['implement', 'review'],
   );
 
-  const implement = calls.find((c) => c.name === 'implement');
-  const review = calls.find((c) => c.name === 'review');
+  const implement = fakeSandbox.runCalls.find((c) => c.name === 'implement');
+  const review = fakeSandbox.runCalls.find((c) => c.name === 'review');
   const merge = calls.find((c) => c.name === 'merge');
 
-  // Implement and review pin the same deterministic branch worktree.
-  assert.deepEqual(implement.branchStrategy, {
-    type: 'branch',
-    branch: 'sandcastle/issue-7',
-  });
-  assert.deepEqual(review.branchStrategy, {
-    type: 'branch',
-    branch: 'sandcastle/issue-7',
-  });
+  // Implement and review share one deterministic branch sandbox.
+  assert.equal(fakeSandbox.createCalls.length, 1);
+  assert.equal(fakeSandbox.createCalls[0].branch, 'sandcastle/issue-7');
+  assert.equal(fakeSandbox.createCalls[0].baseBranch, 'hgroup-ravi');
 
   // Issue context threaded to implement (all four args).
   assert.deepEqual(implement.promptArgs, {
@@ -713,12 +780,58 @@ test('runCycle runs the full plan→implement→review→merge flow for a comple
   });
 });
 
+test('runCycle reuses one issue sandbox for implement and review', async () => {
+  const {fn, calls} = makeFakeRun({
+    planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: []},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
+    implement: IMPLEMENT_DONE,
+    review: {stdout: '', commits: [{sha: 'def'}], iterations: []},
+  });
+
+  const planned = await runCycle({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
+    logging: {type: 'stdout'},
+    run: fn as never,
+    createSandbox: fakeSandbox.fn as never,
+  });
+
+  assert.equal(planned, 1);
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ['planner', 'merge'],
+  );
+  assert.equal(fakeSandbox.createCalls.length, 1);
+  assert.equal(fakeSandbox.createCalls[0].branch, 'sandcastle/issue-7');
+  assert.equal(fakeSandbox.createCalls[0].baseBranch, 'hgroup-ravi');
+  assert.deepEqual(
+    fakeSandbox.createCalls[0].hooks.sandbox.onSandboxReady.map(
+      (hook: {command: string}) => hook.command,
+    ),
+    ['npm ci', 'uv sync --locked'],
+  );
+  assert.equal(fakeSandbox.closeCount, 1);
+  assert.deepEqual(
+    fakeSandbox.runCalls.map((c) => c.name),
+    ['implement', 'review'],
+  );
+  for (const call of fakeSandbox.runCalls) {
+    assert.equal(call.logging.type, 'stdout');
+    assert.equal(call.completionSignal, 'COMPLETE');
+  }
+});
+
 test('runCycle keeps dependency hooks without the old Codex-home copy hook', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: []},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
     implement: IMPLEMENT_DONE,
     review: {stdout: '', commits: [], iterations: []},
-    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: []},
   });
 
   await runCycle({
@@ -726,6 +839,7 @@ test('runCycle keeps dependency hooks without the old Codex-home copy hook', asy
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
+    createSandbox: fakeSandbox.fn as never,
   });
 
   const hookCommands = (name: string) =>
@@ -734,13 +848,92 @@ test('runCycle keeps dependency hooks without the old Codex-home copy hook', asy
       .hooks.sandbox.onSandboxReady.map((hook: {command: string}) => hook.command);
 
   assert.deepEqual(hookCommands('planner'), []);
-  assert.deepEqual(hookCommands('implement'), ['npm ci', 'uv sync --locked']);
-  assert.deepEqual(hookCommands('review'), ['npm ci', 'uv sync --locked']);
+  assert.deepEqual(
+    fakeSandbox.createCalls[0].hooks.sandbox.onSandboxReady.map(
+      (hook: {command: string}) => hook.command,
+    ),
+    ['npm ci', 'uv sync --locked'],
+  );
   assert.deepEqual(hookCommands('merge'), ['npm ci', 'uv sync --locked']);
   assert.doesNotMatch(
-    calls.map((call) => JSON.stringify(call.hooks)).join('\n'),
+    [
+      ...calls.map((call) => JSON.stringify(call.hooks)),
+      ...fakeSandbox.createCalls.map((call) => JSON.stringify(call.hooks)),
+    ].join('\n'),
     /\.codex-host|codex-shared|rm -rf \/home\/agent\/\.codex/,
   );
+});
+
+test('runCycle threads PipelineConfig through every phase', async () => {
+  const config = {
+    projectName: 'sandcastle-custom-main',
+    promptFiles: {
+      plan: './custom-plan.md',
+      implement: './custom-implement.md',
+      review: './custom-review.md',
+      merge: './custom-merge.md',
+    },
+    completionSignal: 'DONE',
+    installCommands: [{command: 'custom install', timeoutMs: 123}],
+    agents: {
+      planner: {model: 'planner-model', effort: 'low'},
+      worker: {model: 'worker-model', effort: 'high'},
+    },
+    maxParallel: 1,
+    maxCycles: 4,
+    phaseIterations: {
+      plan: 2,
+      implement: 3,
+      review: 4,
+      merge: 5,
+    },
+  } as const;
+  const {fn, calls} = makeFakeRun({
+    planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: []},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
+    implement: IMPLEMENT_DONE,
+    review: {stdout: '', commits: [], iterations: []},
+  });
+
+  await runCycle({
+    githubToken: 't',
+    baseBranch: 'hgroup-ravi',
+    fetchIssues: () => READY_ISSUES,
+    run: fn as never,
+    createSandbox: fakeSandbox.fn as never,
+    makeAgent: (spec) => spec as never,
+    config,
+  });
+
+  const planner = calls.find((c) => c.name === 'planner');
+  const merge = calls.find((c) => c.name === 'merge');
+  const implement = fakeSandbox.runCalls.find((c) => c.name === 'implement');
+  const review = fakeSandbox.runCalls.find((c) => c.name === 'review');
+
+  assert.equal(planner.promptFile, './custom-plan.md');
+  assert.equal(planner.maxIterations, 2);
+  assert.equal(planner.completionSignal, 'DONE');
+  assert.deepEqual(planner.agent, {model: 'planner-model', effort: 'low'});
+
+  assert.equal(implement.promptFile, './custom-implement.md');
+  assert.equal(implement.maxIterations, 3);
+  assert.equal(implement.completionSignal, 'DONE');
+  assert.deepEqual(implement.agent, {model: 'worker-model', effort: 'high'});
+
+  assert.equal(review.promptFile, './custom-review.md');
+  assert.equal(review.maxIterations, 4);
+  assert.equal(review.completionSignal, 'DONE');
+  assert.deepEqual(review.agent, {model: 'worker-model', effort: 'high'});
+
+  assert.equal(merge.promptFile, './custom-merge.md');
+  assert.equal(merge.maxIterations, 5);
+  assert.equal(merge.completionSignal, 'DONE');
+  assert.deepEqual(merge.agent, {model: 'worker-model', effort: 'high'});
+  assert.deepEqual(fakeSandbox.createCalls[0].hooks.sandbox.onSandboxReady, [
+    {command: 'custom install', timeoutMs: 123},
+  ]);
 });
 
 test('runCycle processes multiple planned issues and merges them all in one pass', async () => {
@@ -753,9 +946,11 @@ test('runCycle processes multiple planned issues and merges them all in one pass
       commits: [],
       iterations: [],
     },
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
     implement: IMPLEMENT_DONE,
     review: {stdout: '', commits: [], iterations: []},
-    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
   });
 
   const planned = await runCycle({
@@ -763,14 +958,19 @@ test('runCycle processes multiple planned issues and merges them all in one pass
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
+    createSandbox: fakeSandbox.fn as never,
   });
 
   assert.equal(planned, 2);
 
-  // With MAX_PARALLEL = 1 the issues run one at a time, then a single merge.
+  // With the default maxParallel = 1, issues run one at a time, then merge once.
   assert.deepEqual(
     calls.map((c) => c.name),
-    ['planner', 'implement', 'review', 'implement', 'review', 'merge'],
+    ['planner', 'merge'],
+  );
+  assert.deepEqual(
+    fakeSandbox.runCalls.map((c) => c.name),
+    ['implement', 'review', 'implement', 'review'],
   );
 
   const merge = calls.find((c) => c.name === 'merge');
@@ -783,9 +983,11 @@ test('runCycle processes multiple planned issues and merges them all in one pass
 test('runCycle runs the planner on gpt-5.4 and the work phases on gpt-5.5', async () => {
   const {fn, calls} = makeFakeRun({
     planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
     implement: IMPLEMENT_DONE,
     review: {stdout: '', commits: [], iterations: []},
-    merge: {stdout: '', commits: [{sha: 'mrg'}], iterations: [], completionSignal: 'COMPLETE'},
   });
 
   await runCycle({
@@ -793,15 +995,18 @@ test('runCycle runs the planner on gpt-5.4 and the work phases on gpt-5.5', asyn
     baseBranch: 'hgroup-ravi',
     fetchIssues: () => READY_ISSUES,
     run: fn as never,
+    createSandbox: fakeSandbox.fn as never,
     // Identity factory makes the chosen agent spec observable.
     makeAgent: (spec) => spec as never,
   });
 
   const agentFor = (name: string) => calls.find((c) => c.name === name).agent;
+  const issueAgentFor = (name: string) =>
+    fakeSandbox.runCalls.find((c) => c.name === name).agent;
   assert.deepEqual(agentFor('planner'), PLANNER_AGENT);
   assert.deepEqual(PLANNER_AGENT, {model: 'gpt-5.4', effort: 'medium'});
-  assert.deepEqual(agentFor('implement'), WORKER_AGENT);
-  assert.deepEqual(agentFor('review'), WORKER_AGENT);
+  assert.deepEqual(issueAgentFor('implement'), WORKER_AGENT);
+  assert.deepEqual(issueAgentFor('review'), WORKER_AGENT);
   assert.deepEqual(agentFor('merge'), WORKER_AGENT);
   assert.deepEqual(WORKER_AGENT, {model: 'gpt-5.5', effort: 'medium'});
 });
@@ -834,6 +1039,8 @@ test('runCycles loops up to maxCycles while issues remain unfinished', async () 
   // the maxCycles cap rather than spinning forever.
   const {fn, calls} = makeFakeRun({
     planner: {stdout: PLAN_ONE, commits: [], iterations: []},
+  });
+  const fakeSandbox = makeFakeCreateSandbox({
     implement: {stdout: '', commits: [], iterations: []},
   });
 
@@ -843,10 +1050,15 @@ test('runCycles loops up to maxCycles while issues remain unfinished', async () 
       baseBranch: 'hgroup-ravi',
       fetchIssues: () => READY_ISSUES,
       run: fn as never,
+      createSandbox: fakeSandbox.fn as never,
     },
     3,
   );
 
   assert.equal(calls.filter((c) => c.name === 'planner').length, 3);
   assert.equal(calls.filter((c) => c.name === 'merge').length, 0);
+  assert.equal(
+    fakeSandbox.runCalls.filter((c) => c.name === 'implement').length,
+    3,
+  );
 });
