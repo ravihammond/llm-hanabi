@@ -265,7 +265,14 @@ for (let i = 0; i < args.length; i += 1) {
 }
 appendFileSync(
   process.env.FAKE_MAIN_DOCKER_LOG,
-  JSON.stringify({args, cwd: process.cwd(), composeFiles}) + '\\n',
+  JSON.stringify({
+    args,
+    cwd: process.cwd(),
+    composeFiles: composeFiles.map((file) => ({
+      path: file.path,
+      text: readFileSync(file.path, 'utf8'),
+    })),
+  }) + '\\n',
 );
 process.exit(0);
 `,
@@ -290,6 +297,16 @@ function composeProjectName(args: readonly string[]) {
   const flagIndex = args.indexOf('-p');
   assert.notEqual(flagIndex, -1, 'Expected docker compose to receive -p.');
   return args[flagIndex + 1];
+}
+
+function composeFiles(args: readonly string[]) {
+  const files: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '-f') {
+      files.push(args[i + 1]);
+    }
+  }
+  return files;
 }
 
 function createMainCliHome(t: TestContext) {
@@ -602,6 +619,11 @@ test('production CLI uses a worker Docker project for a forced issue', (t) => {
   assert.ok(composeRunCall.args.includes('GH_TOKEN=gh-token'));
   assert.ok(composeRunCall.args.includes('DOCKER_HOST=unix:///run/sandcastle/docker.sock'));
   assert.ok(composeRunCall.args.includes('HOME=/home/agent'));
+  const files = composeFiles(composeRunCall.args);
+  assert.equal(files.length, 2);
+  assert.match(files[1], /runtime\.override\.yaml$/);
+  assert.match(composeRunCall.composeFiles?.[1]?.text ?? '', /group_add:\n      - "991"/);
+  assert.doesNotMatch(composeRunCall.args.join(' '), /--group-add/);
 });
 
 test('production CLI gives parallel issue workers stable Docker identity', (t) => {

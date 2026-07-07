@@ -30,6 +30,7 @@ function createFakeDocker(
   options: {
     readonly failRunAfterDuplicateDown?: boolean;
     readonly requireDownBeforeRun?: boolean;
+    readonly allowConsecutiveRuns?: boolean;
   } = {},
 ) {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'compose-provider-docker-'));
@@ -41,6 +42,8 @@ function createFakeDocker(
   const originalState = process.env.FAKE_DOCKER_STATE;
   const originalFailRunAfterDuplicateDown =
     process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN;
+  const originalAllowConsecutiveRuns =
+    process.env.FAKE_DOCKER_ALLOW_CONSECUTIVE_RUNS;
   writeFileSync(logPath, '', 'utf8');
   writeFileSync(
     statePath,
@@ -93,7 +96,10 @@ if (
 
 if (args[0] === 'compose' && args.includes('run')) {
   const state = readState();
-  if (state.needsPreRunDown) {
+  if (
+    state.needsPreRunDown &&
+    process.env.FAKE_DOCKER_ALLOW_CONSECUTIVE_RUNS !== '1'
+  ) {
     console.error('Error response from daemon: removal of container 364179c9d583388484d0aea16fb11699ee8030f87ef8ba989b152621216219ad is already in progress');
     process.exit(1);
   }
@@ -125,6 +131,9 @@ process.exit(0);
   if (options.failRunAfterDuplicateDown === true) {
     process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN = '1';
   }
+  if (options.allowConsecutiveRuns === true) {
+    process.env.FAKE_DOCKER_ALLOW_CONSECUTIVE_RUNS = '1';
+  }
 
   t.after(() => {
     if (originalPath === undefined) {
@@ -148,6 +157,12 @@ process.exit(0);
       process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN =
         originalFailRunAfterDuplicateDown;
     }
+    if (originalAllowConsecutiveRuns === undefined) {
+      delete process.env.FAKE_DOCKER_ALLOW_CONSECUTIVE_RUNS;
+    } else {
+      process.env.FAKE_DOCKER_ALLOW_CONSECUTIVE_RUNS =
+        originalAllowConsecutiveRuns;
+    }
     rmSync(testRoot, {recursive: true, force: true});
   });
 
@@ -161,18 +176,24 @@ process.exit(0);
   };
 }
 
-function createFakeGit(t: TestContext) {
+function createFakeGit(
+  t: TestContext,
+  options: { readonly failConcurrentSync?: boolean } = {},
+) {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'compose-provider-git-'));
   const gitPath = path.join(testRoot, 'git');
   const logPath = path.join(testRoot, 'git.jsonl');
+  const syncLockPath = path.join(testRoot, 'sync.lock');
   const originalPath = process.env.PATH;
   const originalLog = process.env.FAKE_GIT_LOG;
+  const originalSyncLock = process.env.FAKE_GIT_SYNC_LOCK;
+  const originalSyncSleepMs = process.env.FAKE_GIT_SYNC_SLEEP_MS;
   writeFileSync(logPath, '', 'utf8');
 
   writeFileSync(
     gitPath,
     `#!/usr/bin/env node
-const {appendFileSync, writeFileSync} = require('node:fs');
+const {appendFileSync, existsSync, rmSync, writeFileSync} = require('node:fs');
 const path = require('node:path');
 
 const args = process.argv.slice(2);
@@ -184,6 +205,24 @@ appendFileSync(
     terminalPrompt: process.env.GIT_TERMINAL_PROMPT,
   }) + '\\n',
 );
+
+if (
+  args[0] === 'submodule' &&
+  args[1] === 'sync' &&
+  process.env.FAKE_GIT_SYNC_LOCK
+) {
+  if (existsSync(process.env.FAKE_GIT_SYNC_LOCK)) {
+    console.error('error: could not lock config file /repo/.git/config: File exists');
+    console.error("fatal: failed to register url for submodule path 'third_party/hanabi-live'");
+    process.exit(1);
+  }
+  writeFileSync(process.env.FAKE_GIT_SYNC_LOCK, 'locked\\n');
+  setTimeout(() => {
+    rmSync(process.env.FAKE_GIT_SYNC_LOCK, {force: true});
+    process.exit(0);
+  }, Number(process.env.FAKE_GIT_SYNC_SLEEP_MS ?? '100'));
+  return;
+}
 
 if (
   args[0] === 'submodule' &&
@@ -209,6 +248,10 @@ process.exit(0);
 
   process.env.PATH = `${testRoot}${path.delimiter}${process.env.PATH ?? ''}`;
   process.env.FAKE_GIT_LOG = logPath;
+  if (options.failConcurrentSync === true) {
+    process.env.FAKE_GIT_SYNC_LOCK = syncLockPath;
+    process.env.FAKE_GIT_SYNC_SLEEP_MS = '100';
+  }
 
   t.after(() => {
     if (originalPath === undefined) {
@@ -220,6 +263,16 @@ process.exit(0);
       delete process.env.FAKE_GIT_LOG;
     } else {
       process.env.FAKE_GIT_LOG = originalLog;
+    }
+    if (originalSyncLock === undefined) {
+      delete process.env.FAKE_GIT_SYNC_LOCK;
+    } else {
+      process.env.FAKE_GIT_SYNC_LOCK = originalSyncLock;
+    }
+    if (originalSyncSleepMs === undefined) {
+      delete process.env.FAKE_GIT_SYNC_SLEEP_MS;
+    } else {
+      process.env.FAKE_GIT_SYNC_SLEEP_MS = originalSyncSleepMs;
     }
     rmSync(testRoot, {recursive: true, force: true});
   });
@@ -482,6 +535,42 @@ test('dockerCompose mounts the worktree into requested dependency services throu
   }
 });
 
+test('dockerCompose adds supplementary groups through a Compose override file', async (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const {worktreePath} = createHostMounts(t);
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    groups: [991],
+  });
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    const args = composeRunCall(fakeDocker.readCalls()).args;
+    const files = composeFiles(args);
+    assert.equal(files[0], path.resolve('package.json'));
+    assert.equal(files.length, 2);
+
+    const overrideText = readFileSync(files[1], 'utf8');
+    assert.match(overrideText, /^services:\n/m);
+    assert.match(overrideText, /  "agent":\n/);
+    assert.match(overrideText, /    group_add:\n      - "991"/);
+    assert.doesNotMatch(args.join(' '), /--group-add/);
+  } finally {
+    await handle.close();
+  }
+});
+
 test('dockerCompose prepares recursive submodules before starting Compose when explicitly opted in', async (t) => {
   createFakeDocker(t);
   const fakeGit = createFakeGit(t);
@@ -538,6 +627,53 @@ test('dockerCompose prepares recursive submodules before starting Compose when e
     ]);
   } finally {
     await handle.close();
+  }
+});
+
+test('dockerCompose serializes submodule preparation across concurrent creates', async (t) => {
+  createFakeDocker(t, {allowConsecutiveRuns: true});
+  const fakeGit = createFakeGit(t, {failConcurrentSync: true});
+  const firstMounts = createHostMounts(t);
+  const secondMounts = createHostMounts(t);
+  writeFileSync(
+    path.join(firstMounts.worktreePath, '.gitmodules'),
+    '[submodule "third_party/hanabi-live"]\n',
+  );
+  writeFileSync(
+    path.join(secondMounts.worktreePath, '.gitmodules'),
+    '[submodule "third_party/hanabi-live"]\n',
+  );
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    submodules: 'recursive',
+  });
+
+  const createHandle = (worktreePath: string) =>
+    provider.create({
+      worktreePath,
+      hostRepoPath: process.cwd(),
+      mounts: [
+        {
+          hostPath: worktreePath,
+          sandboxPath: '/home/agent/workspace',
+        },
+      ],
+      env: {},
+    });
+  const handles = await Promise.all([
+    createHandle(firstMounts.worktreePath),
+    createHandle(secondMounts.worktreePath),
+  ]);
+
+  try {
+    const syncCalls = fakeGit
+      .readCalls()
+      .filter(
+        (call) => call.args[0] === 'submodule' && call.args[1] === 'sync',
+      );
+    assert.equal(syncCalls.length, 2);
+  } finally {
+    await Promise.all(handles.map((handle) => handle.close()));
   }
 });
 

@@ -270,6 +270,169 @@ test('Docker socket shim brokers stripped loopback ports inside the agent namesp
   assert.equal(await readFromTcpPort(brokerPort), 'brokered response');
 });
 
+test('Docker socket shim reads Compose labels from top-level create labels', async (t) => {
+  const upstreamPort = await startTcpServer(t, (socket) => {
+    socket.end('brokered response');
+  });
+  const brokerPort = await reserveTcpPort();
+  const networkConnectRequests = [];
+  const fakeDocker = await startFakeDocker(t, async (request, response) => {
+    if (request.method === 'GET' && request.url === '/_ping') {
+      response.writeHead(200);
+      response.end('OK');
+      return;
+    }
+    if (
+      request.method === 'POST' &&
+      request.url?.startsWith('/v1.43/containers/create')
+    ) {
+      await collectRequestBody(request);
+      response.writeHead(201, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ Id: 'container-1', Warnings: [] }));
+      return;
+    }
+    if (
+      request.method === 'POST' &&
+      request.url === '/v1.43/containers/container-1/start'
+    ) {
+      await collectRequestBody(request);
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    if (
+      request.method === 'POST' &&
+      request.url === '/v1.43/networks/sandcastle-llm-hanabi-worker-1_default/connect'
+    ) {
+      networkConnectRequests.push(JSON.parse(await collectRequestBody(request)));
+      response.writeHead(200);
+      response.end();
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  const shim = await startShim(t, {
+    root: fakeDocker.root,
+    hostSocketPath: fakeDocker.socketPath,
+  });
+
+  await dockerRequest(shim.shimSocketPath, {
+    method: 'POST',
+    path: '/v1.43/containers/create?name=worker-server',
+    body: {
+      Labels: {
+        'com.docker.compose.project': 'sandcastle-llm-hanabi-worker-1',
+        'com.docker.compose.service': '127.0.0.1',
+      },
+      HostConfig: {
+        PortBindings: {
+          [`${upstreamPort}/tcp`]: [
+            { HostIp: '127.0.0.1', HostPort: String(brokerPort) },
+          ],
+        },
+      },
+    },
+  });
+  const startResult = await dockerRequest(shim.shimSocketPath, {
+    method: 'POST',
+    path: '/v1.43/containers/container-1/start',
+  });
+
+  assert.equal(startResult.statusCode, 204);
+  assert.deepEqual(networkConnectRequests, [
+    { Container: 'sandcastle-worker-agent' },
+  ]);
+  assert.equal(await readFromTcpPort(brokerPort), 'brokered response');
+});
+
+test('Docker socket shim reads Compose labels from inspect when create labels are absent', async (t) => {
+  const upstreamPort = await startTcpServer(t, (socket) => {
+    socket.end('brokered response');
+  });
+  const brokerPort = await reserveTcpPort();
+  const networkConnectRequests = [];
+  const fakeDocker = await startFakeDocker(t, async (request, response) => {
+    if (request.method === 'GET' && request.url === '/_ping') {
+      response.writeHead(200);
+      response.end('OK');
+      return;
+    }
+    if (
+      request.method === 'POST' &&
+      request.url?.startsWith('/v1.43/containers/create')
+    ) {
+      await collectRequestBody(request);
+      response.writeHead(201, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ Id: 'container-1', Warnings: [] }));
+      return;
+    }
+    if (
+      request.method === 'GET' &&
+      request.url === '/v1.43/containers/container-1/json'
+    ) {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        Config: {
+          Labels: {
+            'com.docker.compose.project': 'sandcastle-llm-hanabi-worker-1',
+            'com.docker.compose.service': '127.0.0.1',
+          },
+        },
+      }));
+      return;
+    }
+    if (
+      request.method === 'POST' &&
+      request.url === '/v1.43/containers/container-1/start'
+    ) {
+      await collectRequestBody(request);
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    if (
+      request.method === 'POST' &&
+      request.url === '/v1.43/networks/sandcastle-llm-hanabi-worker-1_default/connect'
+    ) {
+      networkConnectRequests.push(JSON.parse(await collectRequestBody(request)));
+      response.writeHead(200);
+      response.end();
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  const shim = await startShim(t, {
+    root: fakeDocker.root,
+    hostSocketPath: fakeDocker.socketPath,
+  });
+
+  await dockerRequest(shim.shimSocketPath, {
+    method: 'POST',
+    path: '/v1.43/containers/create?name=worker-server',
+    body: {
+      HostConfig: {
+        PortBindings: {
+          [`${upstreamPort}/tcp`]: [
+            { HostIp: '127.0.0.1', HostPort: String(brokerPort) },
+          ],
+        },
+      },
+    },
+  });
+  const startResult = await dockerRequest(shim.shimSocketPath, {
+    method: 'POST',
+    path: '/v1.43/containers/container-1/start',
+  });
+
+  assert.equal(startResult.statusCode, 204);
+  assert.deepEqual(networkConnectRequests, [
+    { Container: 'sandcastle-worker-agent' },
+  ]);
+  assert.equal(await readFromTcpPort(brokerPort), 'brokered response');
+});
+
 test('Docker socket shim releases agent-local brokers when a container stops', async (t) => {
   const upstreamPort = await startTcpServer(t, (socket) => {
     socket.end('brokered response');

@@ -52,7 +52,7 @@ async function handleDockerRequest(request, response) {
     Buffer.from(JSON.stringify(createRequest.body)),
   );
   if (isSuccessful(forwarded)) {
-    recordCreatedContainer(createRequest, forwarded.body);
+    await recordCreatedContainer(createRequest, forwarded.body);
   }
   writeDockerResponse(response, forwarded);
 }
@@ -79,7 +79,8 @@ function parseCreateContainerRequest(request, requestBody) {
   const body = JSON.parse(requestBody.toString('utf8'));
   const mappings = removeLoopbackPortBindings(body);
   const containerName = containerNameFromCreateUrl(request.url ?? '');
-  return { body, mappings, containerName };
+  const apiPrefix = dockerApiPrefixFromUrl(request.url ?? '');
+  return { body, mappings, containerName, apiPrefix };
 }
 
 function containerCreatePathPattern() {
@@ -89,6 +90,11 @@ function containerCreatePathPattern() {
 function containerNameFromCreateUrl(url) {
   const parsed = new URL(url, 'http://docker');
   return parsed.searchParams.get('name') ?? undefined;
+}
+
+function dockerApiPrefixFromUrl(url) {
+  const match = url.match(/^(\/v[\d.]+)?\/containers\//);
+  return match?.[1] ?? '';
 }
 
 function parseStartContainerRequest(request) {
@@ -124,7 +130,7 @@ function parseDeactivateContainerRequest(request) {
 }
 
 function removeLoopbackPortBindings(body) {
-  const labels = body?.Config?.Labels ?? {};
+  const labels = body?.Config?.Labels ?? body?.Labels ?? {};
   const project = labels['com.docker.compose.project'];
   const service = labels['com.docker.compose.service'];
   const portBindings = body?.HostConfig?.PortBindings;
@@ -162,7 +168,7 @@ function isLoopbackHost(host) {
   return host === '127.0.0.1' || host === 'localhost' || host === '::1';
 }
 
-function recordCreatedContainer(createRequest, responseBody) {
+async function recordCreatedContainer(createRequest, responseBody) {
   if (createRequest.mappings.length === 0) {
     return;
   }
@@ -171,19 +177,53 @@ function recordCreatedContainer(createRequest, responseBody) {
   if (typeof id !== 'string' || id.length === 0) {
     return;
   }
+  const labels = await inspectContainerLabels(createRequest.apiPrefix, id);
+  const mappings = createRequest.mappings.map((mapping) => ({
+    ...mapping,
+    project: mapping.project ?? labels['com.docker.compose.project'],
+    service: mapping.service ?? labels['com.docker.compose.service'],
+  }));
   const aliases = [
     id,
-    ...(createRequest.containerName === undefined ? [] : [createRequest.containerName]),
+    ...containerNameAliases(createRequest.containerName),
   ];
   const metadata = {
     id,
     name: createRequest.containerName,
     aliases,
-    mappings: createRequest.mappings,
+    mappings,
   };
   for (const alias of aliases) {
     portMappingsByContainer.set(alias, metadata);
   }
+}
+
+async function inspectContainerLabels(apiPrefix, containerId) {
+  try {
+    const response = await forwardRawToDocker({
+      method: 'GET',
+      path: `${apiPrefix}/containers/${encodeURIComponent(containerId)}/json`,
+      headers: {},
+      body: Buffer.alloc(0),
+    });
+    if (!isSuccessful(response)) {
+      return {};
+    }
+    const body = JSON.parse(response.body.toString('utf8'));
+    return body?.Config?.Labels ?? body?.Labels ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function containerNameAliases(containerName) {
+  if (containerName === undefined) {
+    return [];
+  }
+  if (containerName.startsWith('/')) {
+    return [containerName, containerName.slice(1)];
+  }
+  return [containerName];
 }
 
 function forwardToDocker(request, body) {

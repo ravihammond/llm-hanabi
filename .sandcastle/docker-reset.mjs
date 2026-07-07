@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
-const PROJECT_NAME = 'sandcastle-llm-hanabi-dindtest';
+const PROJECT_NAME = 'sandcastle-llm-hanabi-worker-1';
 const SERVICE_NAME = 'agent';
 
 execFileSync(

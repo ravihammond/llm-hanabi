@@ -21,10 +21,9 @@ Docker-capable Sandcastle is an explicitly trusted local workflow for tasks
 that need Docker or Docker Compose, including `uv run hanabi-live`:
 
 ```sh
-npm run sandcastle_dindtest -- --config path/to/config.yaml --exec
+npm run sandcastle_hanabi_live -- --config path/to/config.yaml --exec
 ```
 
-The name `dindtest` is historical. The runtime no longer uses Docker-in-Docker.
 The `.sandcastle/compose.yaml` topology now starts one Docker-client-only agent
 container, mounts the host Docker socket privately at `/run/host-docker.sock`,
 and exposes Docker to the agent through the per-agent shim socket:
@@ -89,10 +88,10 @@ needed:
 
 ```sh
 cd .sandcastle
-docker compose -f compose.yaml --project-directory "$PWD" -p sandcastle-llm-hanabi-dindtest down --remove-orphans
-docker compose -f compose.yaml --project-directory "$PWD" -p sandcastle-llm-hanabi-dindtest rm --stop -f agent
+docker compose -f compose.yaml --project-directory "$PWD" -p sandcastle-llm-hanabi-worker-1 down --remove-orphans
+docker compose -f compose.yaml --project-directory "$PWD" -p sandcastle-llm-hanabi-worker-1 rm --stop -f agent
 ```
 
-For worker runs, replace `sandcastle-llm-hanabi-dindtest` with the worker
-project, such as `sandcastle-llm-hanabi-worker-1`. Do not run broad Docker
-prune commands as part of Sandcastle reset.
+For other worker slots, replace `sandcastle-llm-hanabi-worker-1` with the
+relevant worker project. Do not run broad Docker prune commands as part of
+Sandcastle reset.

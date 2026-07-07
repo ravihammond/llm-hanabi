@@ -264,6 +264,8 @@ export interface DockerComposeOptions {
   readonly submodules?: DockerComposeSubmoduleOptions;
   /** Environment variables injected by this provider. Merged at launch time with env resolver and agent provider env. */
   readonly env?: Record<string, string>;
+  /** Supplementary groups to add to the one-off Compose agent container. */
+  readonly groups?: readonly (string | number)[];
 }
 
 /**
@@ -342,7 +344,7 @@ export const dockerCompose = (
         }
       }
 
-      await prepareSubmodules(
+      await prepareSubmodulesQueued(
         submoduleOptions,
         createOptions.worktreePath,
         createOptions.hostRepoPath,
@@ -361,20 +363,24 @@ export const dockerCompose = (
         readonly: m.readonly,
       }));
 
-      let worktreeOverride:
+      let runtimeOverride:
         | { readonly composeFile: string; readonly cleanup: () => void }
         | undefined;
       let composeFiles = [composeFile];
 
       try {
-        worktreeOverride = createWorktreeMountOverride(
-          worktreeMountServices,
-          createOptions.worktreePath,
-          sandboxWorktreePath,
+        runtimeOverride = createRuntimeOverride(
+          serviceName,
+          options?.groups ?? [],
+          {
+            services: worktreeMountServices,
+            hostWorktreePath: createOptions.worktreePath,
+            sandboxWorktreePath,
+          },
         );
         composeFiles = [
           composeFile,
-          ...(worktreeOverride ? [worktreeOverride.composeFile] : []),
+          ...(runtimeOverride ? [runtimeOverride.composeFile] : []),
         ];
 
         await Effect.runPromise(
@@ -404,7 +410,7 @@ export const dockerCompose = (
             projectName,
           }),
         );
-        worktreeOverride?.cleanup();
+        runtimeOverride?.cleanup();
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(
           `docker compose run failed for service '${serviceName}': ${message}`,
@@ -417,9 +423,9 @@ export const dockerCompose = (
         process.removeListener("SIGINT", onSignal);
         process.removeListener("SIGTERM", onSignal);
       };
-      const cleanupWorktreeOverride = () => {
-        worktreeOverride?.cleanup();
-        worktreeOverride = undefined;
+      const cleanupRuntimeOverride = () => {
+        runtimeOverride?.cleanup();
+        runtimeOverride = undefined;
       };
       const runSyncCleanupOnce = () => {
         if (cleanupStarted) {
@@ -445,7 +451,7 @@ export const dockerCompose = (
             /* best-effort */
           }
         }
-        cleanupWorktreeOverride();
+        cleanupRuntimeOverride();
       };
       const onExit = () => {
         runSyncCleanupOnce();
@@ -604,7 +610,7 @@ export const dockerCompose = (
             try {
               await Effect.runPromise(removeContainer(containerName));
             } finally {
-              cleanupWorktreeOverride();
+              cleanupRuntimeOverride();
             }
           }
         },
@@ -613,6 +619,27 @@ export const dockerCompose = (
       return handle;
     },
   });
+};
+
+let submodulePreparationQueue: Promise<void> = Promise.resolve();
+
+const prepareSubmodulesQueued = async (
+  options: NormalizedSubmoduleOptions | undefined,
+  worktreePath: string,
+  hostRepoPath: string,
+): Promise<void> => {
+  const previous = submodulePreparationQueue;
+  let releaseCurrent!: () => void;
+  submodulePreparationQueue = new Promise((resolve) => {
+    releaseCurrent = resolve;
+  });
+
+  await previous.catch(() => undefined);
+  try {
+    await prepareSubmodules(options, worktreePath, hostRepoPath);
+  } finally {
+    releaseCurrent();
+  }
 };
 
 const prepareSubmodules = async (
@@ -770,22 +797,26 @@ const effectiveWorktreeMountServices = (
   ];
 };
 
-const createWorktreeMountOverride = (
-  services: readonly string[],
-  hostWorktreePath: string,
-  sandboxWorktreePath: string,
+const createRuntimeOverride = (
+  serviceName: string,
+  groups: readonly (string | number)[],
+  worktreeMount: {
+    readonly services: readonly string[];
+    readonly hostWorktreePath: string;
+    readonly sandboxWorktreePath: string;
+  },
 ): { readonly composeFile: string; readonly cleanup: () => void } | undefined => {
-  if (services.length === 0) {
+  if (groups.length === 0 && worktreeMount.services.length === 0) {
     return undefined;
   }
 
   const overrideDirectory = mkdtempSync(
     join(tmpdir(), "sandcastle-compose-"),
   );
-  const composeFile = join(overrideDirectory, "worktree.override.yaml");
+  const composeFile = join(overrideDirectory, "runtime.override.yaml");
   writeFileSync(
     composeFile,
-    renderWorktreeMountOverride(services, hostWorktreePath, sandboxWorktreePath),
+    renderRuntimeOverride(serviceName, groups, worktreeMount),
     "utf8",
   );
 
@@ -815,19 +846,30 @@ const composeDownArgs = (options: {
   return args;
 };
 
-const renderWorktreeMountOverride = (
-  services: readonly string[],
-  hostWorktreePath: string,
-  sandboxWorktreePath: string,
+const renderRuntimeOverride = (
+  serviceName: string,
+  groups: readonly (string | number)[],
+  worktreeMount: {
+    readonly services: readonly string[];
+    readonly hostWorktreePath: string;
+    readonly sandboxWorktreePath: string;
+  },
 ): string => {
   const lines = ["services:"];
-  for (const service of services) {
+  if (groups.length > 0) {
+    lines.push(
+      `  ${JSON.stringify(serviceName)}:`,
+      "    group_add:",
+      ...groups.map((group) => `      - ${JSON.stringify(String(group))}`),
+    );
+  }
+  for (const service of worktreeMount.services) {
     lines.push(
       `  ${JSON.stringify(service)}:`,
       "    volumes:",
       "      - type: bind",
-      `        source: ${JSON.stringify(hostWorktreePath)}`,
-      `        target: ${JSON.stringify(sandboxWorktreePath)}`,
+      `        source: ${JSON.stringify(worktreeMount.hostWorktreePath)}`,
+      `        target: ${JSON.stringify(worktreeMount.sandboxWorktreePath)}`,
     );
   }
   return `${lines.join("\n")}\n`;

@@ -3,7 +3,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {test} from 'node:test';
 
 const DOCKERFILE = '.sandcastle/Dockerfile';
-const DINDTEST_COMPOSE_FILE = '.sandcastle/compose.yaml';
+const SANDCASTLE_AGENT_COMPOSE_FILE = '.sandcastle/compose.yaml';
 const AGENT_START_SCRIPT = '.sandcastle/sandcastle-agent-start';
 
 function readText(path: string): string {
@@ -32,9 +32,9 @@ function composeServiceBlock(composeText: string, serviceName: string): string {
   return composeText.slice(start, end);
 }
 
-test('dindtest agent keepalive starts through the Docker socket shim command', () => {
+test('Sandcastle agent keepalive starts through the Docker socket shim command', () => {
   const dockerfile = readText(DOCKERFILE);
-  const composeText = readText(DINDTEST_COMPOSE_FILE);
+  const composeText = readText(SANDCASTLE_AGENT_COMPOSE_FILE);
   const agentService = composeServiceBlock(composeText, 'agent');
 
   assert.match(dockerfile, /^CMD \["sleep", "infinity"\]$/m);
@@ -42,7 +42,7 @@ test('dindtest agent keepalive starts through the Docker socket shim command', (
   assert.match(agentService, /command: \["\/usr\/local\/bin\/sandcastle-agent-start"\]/);
 });
 
-test('dindtest agent waits for the Docker socket shim before keepalive sleep', () => {
+test('Sandcastle agent waits for the Docker socket shim before keepalive sleep', () => {
   const startScript = readText(AGENT_START_SCRIPT);
 
   assert.match(startScript, /while \[ ! -S "\/run\/sandcastle\/docker\.sock" \]/);
@@ -65,7 +65,7 @@ test('Sandcastle has no derived Docker-capable Dockerfile', () => {
 });
 
 test('Sandcastle Compose runtime uses the host Docker socket through the agent shim', () => {
-  const composeText = readText(DINDTEST_COMPOSE_FILE);
+  const composeText = readText(SANDCASTLE_AGENT_COMPOSE_FILE);
   const agentService = composeServiceBlock(composeText, 'agent');
 
   assert.match(agentService, /DOCKER_HOST: unix:\/\/\/run\/sandcastle\/docker\.sock/);

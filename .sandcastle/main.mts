@@ -28,6 +28,7 @@ import { planSchema, type PlannedIssue } from './plan-output.mts';
 const PROJECT_NAME = 'sandcastle-llm-hanabi-main';
 const WORKER_PROJECT_PREFIX = 'sandcastle-llm-hanabi-worker';
 const DOCKER_SHIM_SOCKET = '/run/sandcastle/docker.sock';
+const HOST_DOCKER_SOCKET_GROUP = 991;
 const COMPLETE = 'COMPLETE';
 
 interface Options {
@@ -140,6 +141,7 @@ function sandbox(workerIndex?: number) {
     containerName,
     mountWorktreeAtHostPath: true,
     submodules: 'recursive',
+    groups: [HOST_DOCKER_SOCKET_GROUP],
     env: { GH_TOKEN: githubToken, ...dockerEnv },
     mounts: [
       {
