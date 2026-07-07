@@ -8,8 +8,8 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
   && apt-get update && apt-get install -y --no-install-recommends gh \
   && rm -rf /var/lib/apt/lists/*
 
-# Install Docker client tooling. The Docker daemon for Docker-capable mode runs
-# in the privileged docker:dind sidecar declared by Compose.
+# Install Docker client tooling. Docker-capable mode talks to the host daemon
+# through a per-agent socket shim declared by Compose.
 RUN set -eux; \
   apt-get update; \
   apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
@@ -21,6 +21,10 @@ RUN set -eux; \
   apt-get update; \
   apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin; \
   rm -rf /var/lib/apt/lists/*
+
+COPY .sandcastle/docker-socket-shim.mjs /usr/local/lib/sandcastle-docker-socket-shim.mjs
+COPY .sandcastle/sandcastle-agent-start /usr/local/bin/sandcastle-agent-start
+RUN chmod 0755 /usr/local/bin/sandcastle-agent-start
 
 # Build-args for UID/GID alignment: sandcastle docker build-image
 # defaults these to the host user's UID/GID so image-built files
@@ -34,7 +38,8 @@ RUN set -eux; \
   fi; \
   useradd --uid "${AGENT_UID}" --gid "${AGENT_GID}" --create-home --shell /bin/bash agent; \
   mkdir -p /home/agent/.codex; \
-  chown -R "${AGENT_UID}:${AGENT_GID}" /home/agent/.codex
+  mkdir -p /run/sandcastle; \
+  chown -R "${AGENT_UID}:${AGENT_GID}" /home/agent/.codex /run/sandcastle
 
 # Install Codex CLI (run as root before USER agent)
 RUN npm install -g @openai/codex \
@@ -46,8 +51,8 @@ USER ${AGENT_UID}:${AGENT_GID}
 
 WORKDIR /home/agent
 
-# In worktree sandbox mode, Sandcastle bind-mounts the git worktree at /home/agent/workspace
-# and overrides the working directory to /home/agent/workspace at container start.
-# Structure your Dockerfile so that /home/agent/workspace can serve as the project root.
+# In worktree sandbox mode, Sandcastle bind-mounts the git worktree and
+# overrides the working directory at container start. Host-daemon Docker mode
+# mounts that worktree at the same absolute host path inside the agent.
 # Keep this as CMD so Compose or Docker callers can override it without appending arguments.
 CMD ["sleep", "infinity"]

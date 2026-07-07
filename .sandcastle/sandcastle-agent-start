@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+rm -f /run/sandcastle/docker.sock
+node /usr/local/lib/sandcastle-docker-socket-shim.mjs &
+shim_pid=$!
+
+attempts=0
+while [ ! -S "/run/sandcastle/docker.sock" ]; do
+  if ! kill -0 "$shim_pid" 2>/dev/null; then
+    wait "$shim_pid"
+    exit 1
+  fi
+  attempts=$((attempts + 1))
+  if [ "$attempts" -ge 100 ]; then
+    echo "timed out waiting for /run/sandcastle/docker.sock" >&2
+    kill "$shim_pid" 2>/dev/null || true
+    wait "$shim_pid" 2>/dev/null || true
+    exit 1
+  fi
+  sleep 0.05
+done
+
+sleep infinity &
+sleep_pid=$!
+
+cleanup() {
+  kill "$sleep_pid" 2>/dev/null || true
+  kill "$shim_pid" 2>/dev/null || true
+  wait "$sleep_pid" 2>/dev/null || true
+  wait "$shim_pid" 2>/dev/null || true
+}
+
+trap cleanup INT TERM EXIT
+wait "$sleep_pid"

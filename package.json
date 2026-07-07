@@ -3,11 +3,11 @@
   "private": true,
   "scripts": {
     "test": "make test-local",
-    "test:sandcastle": "node --import tsx --test .sandcastle/main.test.mts .sandcastle/DockerComposeLifecycle.test.ts .sandcastle/docker-compose.test.ts .sandcastle/dindtest*.test.mts",
+    "test:sandcastle": "node --import tsx --test --test-concurrency=1 .sandcastle/main.test.mts .sandcastle/DockerComposeLifecycle.test.ts .sandcastle/docker-compose.test.ts .sandcastle/docker-socket-shim.test.mjs .sandcastle/dindtest*.test.mts",
     "typecheck": "uv run python -m compileall -q src tests",
     "sandcastle": "tsx .sandcastle/main.mts",
     "sandcastle_dindtest": "tsx .sandcastle/dindtest.mts",
-    "sandcastle:docker-reset": "tsx .sandcastle/main.mts docker-reset"
+    "sandcastle:docker-reset": "node .sandcastle/docker-reset.mjs"
   },
   "devDependencies": {
     "@ai-hero/sandcastle": "^0.12.0",

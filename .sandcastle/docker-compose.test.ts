@@ -398,6 +398,50 @@ test('dockerCompose starts Compose with worktree, auth, and skills mounts', asyn
   }
 });
 
+test('dockerCompose can launch a stable worker agent with the worktree mounted at its host path', async (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const {worktreePath} = createHostMounts(t);
+  const projectName = 'sandcastle-llm-hanabi-worker-1';
+  const containerName = `${projectName}-agent`;
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    projectName,
+    containerName,
+    mountWorktreeAtHostPath: true,
+    env: {
+      COMPOSE_PROJECT_NAME: projectName,
+      DOCKER_HOST: 'unix:///run/sandcastle/docker.sock',
+      SANDCASTLE_AGENT_CONTAINER_NAME: containerName,
+    },
+  });
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: provider.env,
+  });
+
+  try {
+    assert.equal(handle.worktreePath, worktreePath);
+    const args = composeRunCall(fakeDocker.readCalls()).args;
+    assert.equal(composeProjectName(args), projectName);
+    assert.equal(args[args.indexOf('--name') + 1], containerName);
+    assert.ok(args.includes(`COMPOSE_PROJECT_NAME=${projectName}`));
+    assert.ok(args.includes('DOCKER_HOST=unix:///run/sandcastle/docker.sock'));
+    assert.ok(args.includes(`SANDCASTLE_AGENT_CONTAINER_NAME=${containerName}`));
+    assert.ok(args.includes(`${worktreePath}:${worktreePath}`));
+    assert.equal(args[args.indexOf('--workdir') + 1], worktreePath);
+  } finally {
+    await handle.close();
+  }
+});
+
 test('dockerCompose mounts the worktree into requested dependency services through an override file', async (t) => {
   const fakeDocker = createFakeDocker(t);
   const {worktreePath} = createHostMounts(t);

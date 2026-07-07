@@ -26,6 +26,8 @@ import {
 import { planSchema, type PlannedIssue } from './plan-output.mts';
 
 const PROJECT_NAME = 'sandcastle-llm-hanabi-main';
+const WORKER_PROJECT_PREFIX = 'sandcastle-llm-hanabi-worker';
+const DOCKER_SHIM_SOCKET = '/run/sandcastle/docker.sock';
 const COMPLETE = 'COMPLETE';
 
 interface Options {
@@ -33,6 +35,7 @@ interface Options {
   readonly iterations?: number;
   readonly issue?: number;
   readonly prd?: number;
+  readonly parallelWorkers: number;
 }
 
 interface CompletedIssue {
@@ -67,6 +70,12 @@ function parseOptions(): Options {
       '--prd <number>',
       'Restrict planner selection to issues whose parent is this PRD issue.',
       positiveInteger,
+    )
+    .option(
+      '--parallel-workers <count>',
+      'Maximum number of issue implement/review pipelines to run at once.',
+      positiveInteger,
+      1,
     )
     .exitOverride()
     .parse(process.argv.slice(2), { from: 'user' });
@@ -111,13 +120,27 @@ function promptPath(filename: string): string {
   return fileURLToPath(new URL(filename, import.meta.url));
 }
 
-function sandbox() {
+function workerProjectName(workerIndex: number): string {
+  return `${WORKER_PROJECT_PREFIX}-${workerIndex}`;
+}
+
+function sandbox(workerIndex?: number) {
   const githubToken = readGithubToken();
+  const projectName =
+    workerIndex === undefined ? PROJECT_NAME : workerProjectName(workerIndex);
+  const containerName = `${projectName}-agent`;
+  const dockerEnv = {
+    COMPOSE_PROJECT_NAME: projectName,
+    DOCKER_HOST: `unix://${DOCKER_SHIM_SOCKET}`,
+    SANDCASTLE_AGENT_CONTAINER_NAME: containerName,
+  };
 
   return dockerCompose({
-    projectName: PROJECT_NAME,
+    projectName,
+    containerName,
+    mountWorktreeAtHostPath: true,
     submodules: 'recursive',
-    env: { GH_TOKEN: githubToken },
+    env: { GH_TOKEN: githubToken, ...dockerEnv },
     mounts: [
       {
         hostPath: '~/.codex/auth.json',
@@ -130,7 +153,6 @@ function sandbox() {
         readonly: true,
       },
     ],
-    worktreeMountServices: ['docker'],
   });
 }
 
@@ -188,20 +210,19 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
   return plan.output.issues;
 }
 
-async function workIssue(
+async function implementAndReviewIssue(
   issue: PlannedIssue,
   options: Options,
+  baseBranch: string,
+  workerIndex: number,
 ): Promise<CompletedIssue | undefined> {
-  const baseBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-    encoding: 'utf8',
-  }).trim();
   let issueSandbox: Sandbox | undefined;
 
   try {
     issueSandbox = await createSandbox({
       branch: issue.branch,
       baseBranch,
-      sandbox: sandbox(),
+      sandbox: sandbox(workerIndex),
       hooks: installHooks(),
     });
 
@@ -243,12 +264,49 @@ async function workIssue(
       issue,
       commits: [...commits, ...(review.commits ?? [])],
     };
-  } catch (error) {
-    console.error(`Issue #${issue.number} failed: ${error}`);
-    return undefined;
   } finally {
     await issueSandbox?.close();
   }
+}
+
+async function implementAndReview(
+  issues: readonly PlannedIssue[],
+  options: Options,
+): Promise<readonly CompletedIssue[]> {
+  const baseBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  const results: Array<CompletedIssue | undefined> = new Array(issues.length);
+  let nextIssueIndex = 0;
+
+  const workerCount = Math.min(options.parallelWorkers, issues.length);
+  const workers = Array.from({ length: workerCount }, async (_, index) => {
+    const workerIndex = index + 1;
+    while (true) {
+      const issueIndex = nextIssueIndex;
+      nextIssueIndex += 1;
+      const issue = issues[issueIndex];
+      if (issue === undefined) {
+        return;
+      }
+
+      try {
+        results[issueIndex] = await implementAndReviewIssue(
+          issue,
+          options,
+          baseBranch,
+          workerIndex,
+        );
+      } catch (error) {
+        console.error(`Issue #${issue.number} failed: ${error}`);
+      }
+    }
+  });
+
+  await Promise.all(workers);
+  return results.filter(
+    (result): result is CompletedIssue => result !== undefined,
+  );
 }
 
 async function mergeIssues(
@@ -280,10 +338,8 @@ async function mergeIssues(
 
 async function main() {
   const options = parseOptions();
-  let cycleLimit = 1;
-  if (options.issue === undefined) {
-    cycleLimit = options.iterations;
-  }
+  const cycleLimit =
+    options.issue === undefined ? (options.iterations ?? 1) : 1;
 
   for (let cycle = 1; cycle <= cycleLimit; cycle += 1) {
     const issues = await planIssues(options);
@@ -291,14 +347,7 @@ async function main() {
       break;
     }
 
-    const completed: CompletedIssue[] = [];
-    for (const issue of issues) {
-      const result = await workIssue(issue, options);
-      if (result !== undefined) {
-        completed.push(result);
-      }
-    }
-
+    const completed = await implementAndReview(issues, options);
     await mergeIssues(completed, options);
   }
 }

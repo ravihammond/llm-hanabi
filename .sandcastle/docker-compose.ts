@@ -229,6 +229,17 @@ export interface DockerComposeOptions {
    */
   readonly projectName?: string;
   /**
+   * Docker container name passed to `docker compose run --name`. When omitted,
+   * the provider supplies a unique per-run Sandcastle name.
+   */
+  readonly containerName?: string;
+  /**
+   * Mount the Sandcastle worktree at the same absolute path inside the sandbox.
+   * This keeps bind mounts compatible with host-daemon Docker access because
+   * Docker resolves bind sources on the daemon host, not the client container.
+   */
+  readonly mountWorktreeAtHostPath?: boolean;
+  /**
    * Additional host directories to bind-mount into the sandbox.
    *
    * Each entry specifies a `hostPath` (tilde-expanded) and `sandboxPath`.
@@ -307,13 +318,15 @@ export const dockerCompose = (
     create: async (
       createOptions: BindMountCreateOptions,
     ): Promise<BindMountSandboxHandle> => {
-      const containerName = `sandcastle-${randomUUID()}`;
+      const containerName =
+        options?.containerName ?? `sandcastle-${randomUUID()}`;
       const projectName = options?.projectName ?? containerName;
 
-      const worktreePath =
-        createOptions.mounts.find(
+      const sandboxWorktreePath = options?.mountWorktreeAtHostPath
+        ? createOptions.worktreePath
+        : createOptions.mounts.find(
           (m) => m.hostPath === createOptions.worktreePath,
-        )?.sandboxPath ?? "/home/agent/workspace";
+        )?.sandboxPath ?? SANDBOX_REPO_DIR;
 
       if (options?.projectName !== undefined) {
         await Effect.runPromise(
@@ -324,6 +337,9 @@ export const dockerCompose = (
             projectName,
           }),
         );
+        if (options.containerName !== undefined) {
+          await Effect.runPromise(removeContainer(containerName));
+        }
       }
 
       await prepareSubmodules(
@@ -332,7 +348,13 @@ export const dockerCompose = (
         createOptions.hostRepoPath,
       );
 
-      const allMounts = [...createOptions.mounts, ...userMounts];
+      const sandcastleMounts = createOptions.mounts.map((mount) =>
+        mount.hostPath === createOptions.worktreePath &&
+        options?.mountWorktreeAtHostPath === true
+          ? { ...mount, sandboxPath: createOptions.worktreePath }
+          : mount,
+      );
+      const allMounts = [...sandcastleMounts, ...userMounts];
       const volumeMounts = allMounts.map((m) => ({
         hostPath: m.hostPath,
         sandboxPath: m.sandboxPath,
@@ -348,7 +370,7 @@ export const dockerCompose = (
         worktreeOverride = createWorktreeMountOverride(
           worktreeMountServices,
           createOptions.worktreePath,
-          worktreePath,
+          sandboxWorktreePath,
         );
         composeFiles = [
           composeFile,
@@ -365,7 +387,7 @@ export const dockerCompose = (
             },
             {
               volumeMounts,
-              workdir: worktreePath,
+              workdir: sandboxWorktreePath,
               composeFiles,
               projectDirectory,
               cwd: composeCwd,
@@ -437,7 +459,7 @@ export const dockerCompose = (
       process.on("SIGTERM", onSignal);
 
       const handle: BindMountSandboxHandle = {
-        worktreePath,
+        worktreePath: sandboxWorktreePath,
 
         exec: (
           command: string,

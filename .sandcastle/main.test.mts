@@ -20,8 +20,6 @@ import {
 } from './issues.mts';
 import { planSchema } from './plan-output.mts';
 
-const MAIN_PROJECT_NAME = 'sandcastle-llm-hanabi-main';
-
 function sandcastleFile(filename: string): string {
   return path.join(process.cwd(), '.sandcastle', filename);
 }
@@ -123,6 +121,11 @@ export async function createSandbox(options) {
     run: async (runOptions) => {
       record({type: 'sandboxRun', options: loggingOptions(runOptions)});
       if (runOptions.name === 'implement') {
+        if (process.env.MAIN_MOCK_IMPLEMENT_DELAY_MS) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, Number(process.env.MAIN_MOCK_IMPLEMENT_DELAY_MS)),
+          );
+        }
         const issue = runOptions.promptArgs.ISSUE_NUMBER;
         const commits = process.env.MAIN_MOCK_IMPLEMENT_COMMITS === '1'
           ? [{sha: 'impl-' + issue}]
@@ -372,6 +375,7 @@ test('production CLI rejects unsupported smoke mode', (t) => {
 test('production CLI rejects non-positive numeric options', (t) => {
   const prd = runMainCli(t, ['--prd', '0']).result;
   const iterations = runMainCli(t, ['--iterations', '0']).result;
+  const parallelWorkers = runMainCli(t, ['--parallel-workers', '0']).result;
 
   assert.equal(prd.status, 1);
   assert.match(prd.stderr, /option '--prd <number>' argument '0' is invalid/);
@@ -379,6 +383,11 @@ test('production CLI rejects non-positive numeric options', (t) => {
   assert.match(
     iterations.stderr,
     /option '--iterations <count>' argument '0' is invalid/,
+  );
+  assert.equal(parallelWorkers.status, 1);
+  assert.match(
+    parallelWorkers.stderr,
+    /option '--parallel-workers <count>' argument '0' is invalid/,
   );
 });
 
@@ -402,6 +411,34 @@ test('production CLI gives the planner filtered issues and structured output', (
   assert.match(planner.options.promptArgs.PRD_CONTEXT, /#50/);
   assert.match(planner.options.promptArgs.ELIGIBLE_ISSUES, /#51/);
   assert.doesNotMatch(planner.options.promptArgs.ELIGIBLE_ISSUES, /#99/);
+  assert.equal(
+    planner.options.sandbox.env.COMPOSE_PROJECT_NAME,
+    'sandcastle-llm-hanabi-main',
+  );
+  assert.equal(
+    planner.options.sandbox.env.DOCKER_HOST,
+    'unix:///run/sandcastle/docker.sock',
+  );
+  assert.equal(
+    planner.options.sandbox.env.SANDCASTLE_AGENT_CONTAINER_NAME,
+    'sandcastle-llm-hanabi-main-agent',
+  );
+});
+
+test('production CLI runs one planner cycle by default', (t) => {
+  const { events, result } = runMainCli(t, [], {
+    env: {
+      MAIN_MOCK_PLAN_ISSUES: '[]',
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'run')
+      .map((event) => event.options.name),
+    ['planner'],
+  );
 });
 
 test('production CLI forces a requested issue and bypasses the planner', (t) => {
@@ -506,7 +543,47 @@ test('production CLI works planned issues serially and merges completed branches
   });
 });
 
-test('production CLI uses the Docker-capable sandbox project name', (t) => {
+test('production CLI works planned issues in bounded parallel worker slots and merges in planner order', (t) => {
+  const { events, result } = runMainCli(
+    t,
+    ['--iterations', '1', '--parallel-workers', '2'],
+    {
+      env: {
+        MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+        MAIN_MOCK_REVIEW_COMMITS: '1',
+        MAIN_MOCK_IMPLEMENT_DELAY_MS: '50',
+        MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+          { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
+          { number: 8, title: 'Add cache', branch: 'sandcastle/issue-8' },
+          { number: 9, title: 'Tighten logs', branch: 'sandcastle/issue-9' },
+        ]),
+      },
+    },
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  const pipelineEvents = events
+    .filter((event) => event.type === 'sandboxRun')
+    .map((event) => `${event.options.name}:${event.options.promptArgs.ISSUE_NUMBER}`);
+  assert.deepEqual(pipelineEvents.slice(0, 2), ['implement:7', 'implement:8']);
+  assert.equal(
+    pipelineEvents.indexOf('implement:9') > pipelineEvents.indexOf('review:7') ||
+      pipelineEvents.indexOf('implement:9') > pipelineEvents.indexOf('review:8'),
+    true,
+  );
+
+  const merge = events.find(
+    (event) => event.type === 'run' && event.options.name === 'merge',
+  );
+  assert.ok(merge);
+  assert.deepEqual(merge.options.promptArgs, {
+    BRANCHES:
+      '- sandcastle/issue-7\n- sandcastle/issue-8\n- sandcastle/issue-9',
+    ISSUES: '- #7: Fix auth\n- #8: Add cache\n- #9: Tighten logs',
+  });
+});
+
+test('production CLI uses a worker Docker project for a forced issue', (t) => {
   const fakeDocker = createFakeDocker(t);
   const { result } = runMainCli(t, ['--issue', '37'], {
     pathEntries: [fakeDocker.pathEntry],
@@ -521,9 +598,63 @@ test('production CLI uses the Docker-capable sandbox project name', (t) => {
     .readCalls()
     .find((call) => call.args[0] === 'compose' && call.args.includes('run'));
   assert.ok(composeRunCall, 'Expected docker compose run to start the agent.');
-  assert.equal(composeProjectName(composeRunCall.args), MAIN_PROJECT_NAME);
+  assert.equal(composeProjectName(composeRunCall.args), 'sandcastle-llm-hanabi-worker-1');
   assert.ok(composeRunCall.args.includes('GH_TOKEN=gh-token'));
+  assert.ok(composeRunCall.args.includes('DOCKER_HOST=unix:///run/sandcastle/docker.sock'));
   assert.ok(composeRunCall.args.includes('HOME=/home/agent'));
+});
+
+test('production CLI gives parallel issue workers stable Docker identity', (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const { result } = runMainCli(
+    t,
+    ['--iterations', '1', '--parallel-workers', '2'],
+    {
+      pathEntries: [fakeDocker.pathEntry],
+      env: {
+        FAKE_MAIN_DOCKER_LOG: fakeDocker.logPath,
+        MAIN_MOCK_TOUCH_SANDBOX_PROVIDER: '1',
+        MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+          { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
+          { number: 8, title: 'Add cache', branch: 'sandcastle/issue-8' },
+        ]),
+      },
+    },
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  const composeRunCalls = fakeDocker
+    .readCalls()
+    .filter((call) => call.args[0] === 'compose' && call.args.includes('run'));
+  assert.equal(composeRunCalls.length, 2);
+  const workerRuns = composeRunCalls;
+  assert.deepEqual(
+    workerRuns.map((call) => composeProjectName(call.args)).sort(),
+    ['sandcastle-llm-hanabi-worker-1', 'sandcastle-llm-hanabi-worker-2'],
+  );
+  assert.deepEqual(
+    workerRuns
+      .map((call) => call.args[call.args.indexOf('--name') + 1])
+      .sort(),
+    [
+      'sandcastle-llm-hanabi-worker-1-agent',
+      'sandcastle-llm-hanabi-worker-2-agent',
+    ],
+  );
+  for (const call of workerRuns) {
+    const worktreeMount = call.args.find((arg) =>
+      /sandcastle-main-worktree-.*:.*sandcastle-main-worktree-/.test(arg),
+    );
+    assert.ok(worktreeMount, 'Expected worktree to be mounted at the host path.');
+    const [hostPath, sandboxPath] = worktreeMount.split(':');
+    assert.equal(sandboxPath, hostPath);
+    assert.ok(call.args.includes('DOCKER_HOST=unix:///run/sandcastle/docker.sock'));
+    assert.ok(
+      call.args.some((arg) =>
+        arg.startsWith('COMPOSE_PROJECT_NAME=sandcastle-llm-hanabi-worker-'),
+      ),
+    );
+  }
 });
 
 test('parentIssue reads the number under the Parent section', () => {

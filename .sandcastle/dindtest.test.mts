@@ -76,7 +76,13 @@ const {appendFileSync, readFileSync} = require('node:fs');
 
 const args = process.argv.slice(2);
 const composeFiles = [];
-for (let i = 0; i < args.length; i += 1) {
+const composeCommandIndex = args[0] === 'compose'
+  ? args.findIndex((arg, index) =>
+      index > 0 && ['down', 'logs', 'ps', 'rm', 'run', 'stop', 'up'].includes(arg),
+    )
+  : -1;
+const composeOptionsEnd = composeCommandIndex === -1 ? args.length : composeCommandIndex;
+for (let i = 0; i < composeOptionsEnd; i += 1) {
   if (args[i] === '-f') {
     composeFiles.push({
       path: args[i + 1],
@@ -541,9 +547,9 @@ test('dindtest --exec starts Compose with worktree, auth, and skills mounts', (t
   );
 });
 
-test('dindtest --exec mounts the worktree into the DinD sidecar through a provider override', (t) => {
+test('dindtest --exec mounts the worktree at the host path for host-daemon Docker', (t) => {
   const fakeDocker = createFakeDocker(t);
-  const {result} = runDindtestWithMock(
+  const {result, worktreePath} = runDindtestWithMock(
     t,
     [
       '--config',
@@ -562,12 +568,12 @@ test('dindtest --exec mounts the worktree into the DinD sidecar through a provid
 
   const files = composeFiles(composeRunCall.args);
   assert.equal(files[0], 'compose.yaml');
-  assert.equal(files.length, 2);
-
-  const overrideText = composeRunCall.composeFiles?.[1]?.text ?? '';
-  assert.match(overrideText, /  "docker":\n/);
-  assert.match(overrideText, /target: "\/home\/agent\/workspace"/);
-  assert.doesNotMatch(overrideText, /  "agent":\n/);
+  assert.equal(files.length, 1);
+  assert.ok(composeRunCall.args.includes(`${worktreePath}:${worktreePath}`));
+  assert.equal(
+    composeRunCall.args[composeRunCall.args.indexOf('--workdir') + 1],
+    worktreePath,
+  );
 });
 
 test('dindtest --exec prepares declared submodules through the Compose provider', (t) => {
@@ -610,7 +616,7 @@ test('dindtest --exec prepares declared submodules through the Compose provider'
   ]);
 });
 
-test('dindtest gives Sandcastle the Compose provider without provider env', (t) => {
+test('dindtest gives Sandcastle the Compose provider with host-socket shim env', (t) => {
   const {result, events} = runDindtestWithMock(t, [
     '--config',
     'configs/hanabi_live/docker_willflame.yaml',
@@ -624,7 +630,11 @@ test('dindtest gives Sandcastle the Compose provider without provider env', (t) 
   );
   assert.ok(createSandbox);
   assert.equal(createSandbox.options.sandbox.name, 'docker-compose');
-  assert.deepEqual(createSandbox.options.sandbox.env, {});
+  assert.deepEqual(createSandbox.options.sandbox.env, {
+    COMPOSE_PROJECT_NAME: DINDTEST_PROJECT_NAME,
+    DOCKER_HOST: 'unix:///run/sandcastle/docker.sock',
+    SANDCASTLE_AGENT_CONTAINER_NAME: `${DINDTEST_PROJECT_NAME}-agent`,
+  });
 });
 
 test('dindtest prompt mode starts a Sandcastle run with the Hanabi command and Compose provider', (t) => {
@@ -684,25 +694,25 @@ test('dindtest Compose topology keeps static services separate from dynamic Sand
     topology,
     /agent:\n(?:.*\n)*?\s+image: sandcastle:llm-hanabi$/m,
   );
+  assert.doesNotMatch(topology, /depends_on:/);
+  assert.doesNotMatch(topology, /^\s+container_name:/m);
+  assert.match(topology, /DOCKER_HOST: unix:\/\/\/run\/sandcastle\/docker\.sock/);
+  assert.match(topology, /SANDCASTLE_HOST_DOCKER_SOCKET: \/run\/host-docker\.sock/);
   assert.match(
     topology,
-    /depends_on:\n\s+docker:\n\s+condition: service_healthy/,
+    /\$\{SANDCASTLE_HOST_DOCKER_SOCKET:-\/var\/run\/docker\.sock\}:\/run\/host-docker\.sock/,
   );
-  assert.doesNotMatch(topology, /^\s+container_name:/m);
-  assert.match(topology, /DOCKER_HOST: tcp:\/\/localhost:2375/);
-  assert.match(topology, /network_mode: service:docker/);
+  assert.match(topology, /command: \["\/usr\/local\/bin\/sandcastle-agent-start"\]/);
+  assert.doesNotMatch(topology, /network_mode:/);
   assert.doesNotMatch(topology, /^\s+working_dir:/m);
   assert.doesNotMatch(topology, /GH_TOKEN:/);
   assert.doesNotMatch(topology, /\.codex-host/);
   assert.doesNotMatch(topology, /\.agents/);
 
-  assert.match(topology, /docker:\n(?:.*\n)*?\s+image: docker:dind/);
-  assert.match(topology, /privileged: true/);
-  assert.match(topology, /command: \["--tls=false"\]/);
-  assert.match(
-    topology,
-    /healthcheck:\n\s+test: \["CMD", "docker", "info"\]/,
-  );
+  assert.doesNotMatch(topology, /^  docker:/m);
+  assert.doesNotMatch(topology, /docker:dind/);
+  assert.doesNotMatch(topology, /privileged: true/);
+  assert.doesNotMatch(topology, /healthcheck:/);
 
   assert.doesNotMatch(topology, /^\s*ports:/m);
   assert.doesNotMatch(topology, /2375:2375/);
@@ -715,9 +725,7 @@ test('dindtest Compose topology keeps static services separate from dynamic Sand
     countOccurrences(topology, 'target: ${SANDCASTLE_CONTAINER_WORKTREE_PATH:'),
     0,
   );
-  assert.match(topology, /docker-cache:\/var\/lib\/docker/);
-  assert.match(topology, /^  docker-cache:$/m);
-  assert.match(topology, /name: sandcastle-llm-hanabi-dind-cache/);
+  assert.doesNotMatch(topology, /docker-cache/);
 });
 
 test('dindtest requires a config', () => {
@@ -728,6 +736,56 @@ test('dindtest requires a config', () => {
   assert.match(
     result.stderr,
     /required option '--config <path-to-yaml>' not specified/,
+  );
+});
+
+test('sandcastle docker reset stops the stable Compose project and agent service', (t) => {
+  const fakeDocker = createFakeDocker(t);
+
+  const result = spawnSync(process.execPath, ['.sandcastle/docker-reset.mjs'], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+    env: process.env,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    fakeDocker.readCalls().map((call) => call.args),
+    [
+      [
+        'compose',
+        '-f',
+        '.sandcastle/compose.yaml',
+        '--project-directory',
+        '.sandcastle',
+        '-p',
+        DINDTEST_PROJECT_NAME,
+        'down',
+        '--remove-orphans',
+      ],
+      [
+        'compose',
+        '-f',
+        '.sandcastle/compose.yaml',
+        '--project-directory',
+        '.sandcastle',
+        '-p',
+        DINDTEST_PROJECT_NAME,
+        'rm',
+        '--stop',
+        '-f',
+        'agent',
+      ],
+    ],
+  );
+});
+
+test('package sandcastle docker reset script uses the reset helper', () => {
+  const packageJson = JSON.parse(readFileSync('package.json', 'utf8'));
+
+  assert.equal(
+    packageJson.scripts['sandcastle:docker-reset'],
+    'node .sandcastle/docker-reset.mjs',
   );
 });
 

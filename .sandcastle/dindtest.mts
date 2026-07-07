@@ -10,11 +10,20 @@ import { Command, CommanderError } from '@commander-js/extra-typings';
 import { dockerCompose } from './docker-compose.ts';
 
 const DINDTEST_PROJECT_NAME = 'sandcastle-llm-hanabi-dindtest';
+const DINDTEST_AGENT_CONTAINER_NAME = `${DINDTEST_PROJECT_NAME}-agent`;
+const DOCKER_SHIM_SOCKET = '/run/sandcastle/docker.sock';
 
 function createDindtestSandbox() {
   return dockerCompose({
     projectName: DINDTEST_PROJECT_NAME,
+    containerName: DINDTEST_AGENT_CONTAINER_NAME,
+    mountWorktreeAtHostPath: true,
     submodules: 'recursive',
+    env: {
+      COMPOSE_PROJECT_NAME: DINDTEST_PROJECT_NAME,
+      DOCKER_HOST: `unix://${DOCKER_SHIM_SOCKET}`,
+      SANDCASTLE_AGENT_CONTAINER_NAME: DINDTEST_AGENT_CONTAINER_NAME,
+    },
     mounts: [
       {
         hostPath: '~/.codex/auth.json',
@@ -27,7 +36,6 @@ function createDindtestSandbox() {
         readonly: true,
       },
     ],
-    worktreeMountServices: ['docker'],
   });
 }
 

@@ -1,5 +1,7 @@
 # Docker-capable Sandcastle Uses a Compose-owned DinD Topology
 
+Status: Superseded by ADR 0069.
+
 Hanabi live-stack startup is Compose-only: `hanabi-live` starts Docker Compose and no longer carries a native no-Docker stack path for Sandcastle. The Standard Sandcastle Sandbox and Docker-capable Sandcastle Sandbox use the same `sandcastle:llm-hanabi` agent image, which includes Docker CLI and Compose plugin tooling. Standard mode remains non-Docker-capable because it is not wired to a Docker daemon. The Docker-capable Sandcastle Sandbox is an explicitly trusted mode for workflows that need Docker or Docker Compose. A privileged DinD service enables nested Docker for trusted local automation; it is not a hard security boundary.
 
 Compose owns the Docker-capable `dindtest` topology and lifecycle. The repo-owned `.sandcastle/compose.yaml` file declares the Docker-client-only agent service, the privileged DinD sidecar service, shared network namespace from agent to sidecar, the loopback Docker daemon endpoint, the shared worktree mount, and the named nested Docker cache volume. The provider supplies runtime values such as the host worktree path and the container worktree path, then executes Sandcastle commands in the resolved agent container.

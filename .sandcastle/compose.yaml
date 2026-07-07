@@ -1,27 +1,9 @@
 services:
   agent:
     image: sandcastle:llm-hanabi
-    depends_on:
-      docker:
-        condition: service_healthy
-    network_mode: service:docker
     environment:
-      DOCKER_HOST: tcp://localhost:2375
-
-  docker:
-    image: docker:dind
-    privileged: true
-    command: ["--tls=false"]
-    environment:
-      DOCKER_TLS_CERTDIR: ""
-    healthcheck:
-      test: ["CMD", "docker", "info"]
-      interval: 2s
-      timeout: 5s
-      retries: 30
+      DOCKER_HOST: unix:///run/sandcastle/docker.sock
+      SANDCASTLE_HOST_DOCKER_SOCKET: /run/host-docker.sock
     volumes:
-      - docker-cache:/var/lib/docker
-
-volumes:
-  docker-cache:
-    name: sandcastle-llm-hanabi-dind-cache
+      - ${SANDCASTLE_HOST_DOCKER_SOCKET:-/var/run/docker.sock}:/run/host-docker.sock
+    command: ["/usr/local/bin/sandcastle-agent-start"]
