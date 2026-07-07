@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { resolve as resolvePath } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
@@ -27,9 +28,19 @@ import { planSchema, type PlannedIssue } from './plan-output.mts';
 
 const PROJECT_NAME = 'sandcastle-llm-hanabi-main';
 const WORKER_PROJECT_PREFIX = 'sandcastle-llm-hanabi-worker';
+const SANDCASTLE_IMAGE_NAME = 'sandcastle:llm-hanabi';
+const SANDCASTLE_DOCKERFILE = '.sandcastle/Dockerfile';
+const SANDCASTLE_AGENT_START = '.sandcastle/sandcastle-agent-start';
+const SANDCASTLE_DOCKER_SOCKET_SHIM = '.sandcastle/docker-socket-shim.mjs';
 const DOCKER_SHIM_SOCKET = '/run/sandcastle/docker.sock';
 const HOST_DOCKER_SOCKET_GROUP = 991;
 const COMPLETE = 'COMPLETE';
+const IMAGE_READY_CHECK = [
+  'test -x /usr/local/bin/sandcastle-agent-start',
+  'test -f /usr/local/lib/sandcastle-docker-socket-shim.mjs',
+  'cmp -s /usr/local/bin/sandcastle-agent-start /tmp/sandcastle-agent-start',
+  'cmp -s /usr/local/lib/sandcastle-docker-socket-shim.mjs /tmp/docker-socket-shim.mjs',
+].join(' && ');
 
 interface Options {
   readonly stdout: boolean;
@@ -123,6 +134,50 @@ function promptPath(filename: string): string {
 
 function workerProjectName(workerIndex: number): string {
   return `${WORKER_PROJECT_PREFIX}-${workerIndex}`;
+}
+
+function sandcastleImageIsReady(): boolean {
+  try {
+    execFileSync(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '-v',
+        `${resolvePath(SANDCASTLE_AGENT_START)}:/tmp/sandcastle-agent-start:ro`,
+        '-v',
+        `${resolvePath(SANDCASTLE_DOCKER_SOCKET_SHIM)}:/tmp/docker-socket-shim.mjs:ro`,
+        '--entrypoint',
+        'sh',
+        SANDCASTLE_IMAGE_NAME,
+        '-c',
+        IMAGE_READY_CHECK,
+      ],
+      { stdio: 'ignore' },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureSandcastleImage(): void {
+  if (sandcastleImageIsReady()) {
+    return;
+  }
+
+  execFileSync(
+    'sandcastle',
+    [
+      'docker',
+      'build-image',
+      '--image-name',
+      SANDCASTLE_IMAGE_NAME,
+      '--dockerfile',
+      SANDCASTLE_DOCKERFILE,
+    ],
+    { stdio: 'inherit' },
+  );
 }
 
 function sandbox(workerIndex?: number) {
@@ -339,6 +394,8 @@ async function mergeIssues(
 }
 
 async function main() {
+  await ensureSandcastleImage();
+
   const options = parseOptions();
   const cycleLimit =
     options.issue === undefined ? (options.iterations ?? 1) : 1;

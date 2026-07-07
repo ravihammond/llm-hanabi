@@ -33,6 +33,11 @@ interface FakeDockerCall {
   }[];
 }
 
+interface FakeSandcastleCall {
+  readonly args: readonly string[];
+  readonly cwd: string;
+}
+
 function createMainMockLoader(): string {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'sandcastle-main-mock-'));
   const loaderPath = path.join(testRoot, 'loader.mjs');
@@ -47,6 +52,9 @@ import path from 'node:path';
 
 const record = (event) => {
   appendFileSync(process.env.MAIN_MOCK_LOG, JSON.stringify(event) + '\\n');
+  if (process.env.MAIN_SEQUENCE_LOG) {
+    appendFileSync(process.env.MAIN_SEQUENCE_LOG, JSON.stringify(event) + '\\n');
+  }
 };
 
 const loggingOptions = (options) => ({
@@ -266,6 +274,7 @@ for (let i = 0; i < args.length; i += 1) {
 appendFileSync(
   process.env.FAKE_MAIN_DOCKER_LOG,
   JSON.stringify({
+    type: 'dockerCli',
     args,
     cwd: process.cwd(),
     composeFiles: composeFiles.map((file) => ({
@@ -274,6 +283,19 @@ appendFileSync(
     })),
   }) + '\\n',
 );
+if (process.env.MAIN_SEQUENCE_LOG) {
+  appendFileSync(
+    process.env.MAIN_SEQUENCE_LOG,
+    JSON.stringify({type: 'dockerCli', args, cwd: process.cwd()}) + '\\n',
+  );
+}
+if (
+  args[0] === 'run' &&
+  args.includes('--entrypoint') &&
+  args.includes('sandcastle:llm-hanabi')
+) {
+  process.exit(process.env.FAKE_MAIN_IMAGE_READY === '0' ? 1 : 0);
+}
 process.exit(0);
 `,
     'utf8',
@@ -290,6 +312,47 @@ process.exit(0);
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line) as FakeDockerCall),
+  };
+}
+
+function createFakeSandcastle(t: TestContext) {
+  const testRoot = mkdtempSync(path.join(tmpdir(), 'sandcastle-main-cli-'));
+  const sandcastlePath = path.join(testRoot, 'sandcastle');
+  const logPath = path.join(testRoot, 'sandcastle.jsonl');
+  writeFileSync(logPath, '', 'utf8');
+
+  writeFileSync(
+    sandcastlePath,
+    `#!/usr/bin/env node
+const {appendFileSync} = require('node:fs');
+
+const args = process.argv.slice(2);
+appendFileSync(
+  process.env.FAKE_MAIN_SANDCASTLE_LOG,
+  JSON.stringify({args, cwd: process.cwd()}) + '\\n',
+);
+if (process.env.MAIN_SEQUENCE_LOG) {
+  appendFileSync(
+    process.env.MAIN_SEQUENCE_LOG,
+    JSON.stringify({type: 'sandcastleCli', args, cwd: process.cwd()}) + '\\n',
+  );
+}
+process.exit(0);
+`,
+    'utf8',
+  );
+  chmodSync(sandcastlePath, 0o755);
+  t.after(() => rmSync(testRoot, { recursive: true, force: true }));
+
+  return {
+    pathEntry: testRoot,
+    logPath,
+    readCalls: (): FakeSandcastleCall[] =>
+      readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as FakeSandcastleCall),
   };
 }
 
@@ -339,6 +402,7 @@ function runMainCli(
   },
 ) {
   const loaderPath = createMainMockLoader();
+  const defaultDocker = createFakeDocker(t);
   const host = createFakeMainHost(t);
   const homePath = createMainCliHome(t);
   const logPath = path.join(path.dirname(loaderPath), 'events.jsonl');
@@ -346,6 +410,7 @@ function runMainCli(
 
   const pathEntries = [
     ...(options?.pathEntries ?? []),
+    defaultDocker.pathEntry,
     host.pathEntry,
     process.env.PATH ?? '',
   ];
@@ -365,6 +430,8 @@ function runMainCli(
       encoding: 'utf8',
       env: {
         ...process.env,
+        FAKE_MAIN_DOCKER_LOG: defaultDocker.logPath,
+        FAKE_MAIN_IMAGE_READY: '1',
         ...options?.env,
         HOME: homePath,
         PATH: pathEntries.join(path.delimiter),
@@ -455,6 +522,64 @@ test('production CLI runs one planner cycle by default', (t) => {
       .filter((event) => event.type === 'run')
       .map((event) => event.options.name),
     ['planner'],
+  );
+});
+
+test('production CLI rebuilds the Sandcastle image before planner work when the image is stale', (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const fakeSandcastle = createFakeSandcastle(t);
+  const sequenceRoot = mkdtempSync(
+    path.join(tmpdir(), 'sandcastle-main-sequence-'),
+  );
+  const sequencePath = path.join(sequenceRoot, 'sequence.jsonl');
+  writeFileSync(sequencePath, '', 'utf8');
+  t.after(() => rmSync(sequenceRoot, { recursive: true, force: true }));
+
+  const { result } = runMainCli(t, ['--iterations', '1'], {
+    pathEntries: [fakeDocker.pathEntry, fakeSandcastle.pathEntry],
+    env: {
+      FAKE_MAIN_DOCKER_LOG: fakeDocker.logPath,
+      FAKE_MAIN_IMAGE_READY: '0',
+      FAKE_MAIN_SANDCASTLE_LOG: fakeSandcastle.logPath,
+      MAIN_MOCK_PLAN_ISSUES: '[]',
+      MAIN_SEQUENCE_LOG: sequencePath,
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fakeSandcastle.readCalls(), [
+    {
+      args: [
+        'docker',
+        'build-image',
+        '--image-name',
+        'sandcastle:llm-hanabi',
+        '--dockerfile',
+        '.sandcastle/Dockerfile',
+      ],
+      cwd: process.cwd(),
+    },
+  ]);
+  const dockerImageCheck = fakeDocker
+    .readCalls()
+    .find(
+      (call) =>
+        call.args[0] === 'run' && call.args.includes('sandcastle:llm-hanabi'),
+    );
+  assert.ok(dockerImageCheck, 'Expected the main runner to check the Sandcastle image.');
+  assert.ok(
+    dockerImageCheck.args.some((arg) =>
+      arg.endsWith('/.sandcastle/sandcastle-agent-start:/tmp/sandcastle-agent-start:ro'),
+    ),
+  );
+  assert.ok(
+    dockerImageCheck.args.some((arg) =>
+      arg.endsWith('/.sandcastle/docker-socket-shim.mjs:/tmp/docker-socket-shim.mjs:ro'),
+    ),
+  );
+  assert.deepEqual(
+    readJsonl(sequencePath).map((event) => event.type),
+    ['dockerCli', 'sandcastleCli', 'run'],
   );
 });
 
