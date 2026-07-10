@@ -4,6 +4,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEGACY_TOOL = "po" + "etry"
 LEGACY_LOCK = f"{LEGACY_TOOL}.lock"
@@ -129,15 +130,11 @@ def test_uv_lock_captures_cuda_jax_extra_without_changing_default_jax() -> None:
     assert {
         "name": "jax",
         "specifier": "==0.4.33",
-    } in root_package[
-        "metadata"
-    ]["requires-dist"]
+    } in root_package["metadata"]["requires-dist"]
     assert {
         "name": "jaxlib",
         "specifier": "==0.4.33",
-    } in root_package[
-        "metadata"
-    ]["requires-dist"]
+    } in root_package["metadata"]["requires-dist"]
     assert {
         "name": "jax",
         "extras": ["cuda12"],
@@ -174,7 +171,9 @@ def test_shared_test_base_image_owns_agent_and_hanabi_live_toolchain() -> None:
     go_version = re.search(
         r"(?m)^FROM golang:(?P<version>\d+\.\d+)-", hanabi_live_dockerfile
     )
-    postgres_major = re.search(r"FROM postgres:(?P<major>\d+)", hanabi_live_dockerfile)
+    postgres_major = re.search(
+        r"FROM postgres:(?P<major>\d+)", hanabi_live_dockerfile
+    )
 
     assert go_version is not None
     assert postgres_major is not None
@@ -231,9 +230,7 @@ def test_sandcastle_image_builds_single_agent_image_from_test_base() -> None:
     assert "mkdir -p /home/agent/.codex" in dockerfile
     assert 'CMD ["sleep", "infinity"]' in dockerfile
     assert "ENTRYPOINT" not in dockerfile
-    assert all(
-        fragment not in dockerfile for fragment in duplicated_toolchain_fragments
-    )
+    assert all(fragment not in dockerfile for fragment in duplicated_toolchain_fragments)
 
 
 def test_sandcastle_image_does_not_prewarm_project_uv_environment() -> None:
@@ -243,7 +240,7 @@ def test_sandcastle_image_does_not_prewarm_project_uv_environment() -> None:
     assert "UV_CACHE_DIR=/home/agent/.cache/uv" not in dockerfile
     assert "pyproject.toml uv.lock README.md LICENSE /tmp/llm-hanabi/" not in dockerfile
     assert "uv sync --locked --no-install-project" not in dockerfile
-    assert 'chown -R "${AGENT_UID}:${AGENT_GID}" /home/agent/.cache' not in dockerfile
+    assert "chown -R \"${AGENT_UID}:${AGENT_GID}\" /home/agent/.cache" not in dockerfile
 
 
 def test_single_sandcastle_image_installs_only_docker_client_tooling() -> None:
@@ -281,7 +278,10 @@ def test_sandcastle_scripts_keep_single_public_run_command() -> None:
     scripts = package_json["scripts"]
 
     assert scripts["sandcastle"] == "tsx .sandcastle/main.mts"
-    assert scripts["sandcastle:docker-reset"] == "tsx .sandcastle/main.mts docker-reset"
+    assert (
+        scripts["sandcastle:docker-reset"]
+        == "tsx .sandcastle/main.mts docker-reset"
+    )
     assert (
         scripts["test:sandcastle"]
         == "node --import tsx --test .sandcastle/*.test.mts .sandcastle/*.test.ts"
@@ -292,7 +292,10 @@ def test_sandcastle_scripts_keep_single_public_run_command() -> None:
 def test_docker_capable_sandcastle_docs_cover_socket_shim_and_reset() -> None:
     text = (REPO_ROOT / "docs" / "sandcastle.md").read_text()
     adr = (
-        REPO_ROOT / "docs" / "adr" / "0012-sandcastle-uses-host-docker-socket-shim.md"
+        REPO_ROOT
+        / "docs"
+        / "adr"
+        / "0012-sandcastle-uses-host-docker-socket-shim.md"
     ).read_text()
     required_fragments = [
         "Standard Sandcastle Sandbox",
@@ -403,7 +406,7 @@ def test_make_build_defaults_to_gpu_and_exposes_runtime_gpu_assertion() -> None:
 def test_mutagen_sync_tracks_uv_lock_bidirectionally() -> None:
     sync_script = (REPO_ROOT / "scripts" / "mutagen_sync.sh").read_text()
 
-    assert '--ignore="$IGNORES,uv.lock,' in sync_script
+    assert "--ignore=\"$IGNORES,uv.lock," in sync_script
     assert '--ignore="*,!uv.lock"' in sync_script
     assert LEGACY_LOCK not in sync_script
 
@@ -429,11 +432,7 @@ def test_make_and_shell_entrypoints_run_python_through_uv() -> None:
 
     for path in checked_paths:
         for line_number, line in enumerate(path.read_text().splitlines(), start=1):
-            if (
-                python_call.search(line)
-                and "uv run" not in line
-                and "$(UV_RUN)" not in line
-            ):
+            if python_call.search(line) and "uv run" not in line and "$(UV_RUN)" not in line:
                 offenders.append(f"{path.relative_to(REPO_ROOT)}:{line_number}")
 
     assert offenders == []
