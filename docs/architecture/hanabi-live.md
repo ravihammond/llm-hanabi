@@ -18,7 +18,7 @@ See [ADR-0001](../adr/0001-game-authority-is-workflow-specific.md) and [ADR-0002
 4. The control API creates a Single Game or Pregame Table from the resolved layout and roster.
 5. Humans receive Roster-Player Join Links. External bot clients receive separately minted Research Bot Join Sessions.
 6. Repository-owned bot runtimes receive explicit game boundaries and Canonical Public Events. Their Bot Game Mirrors reconstruct policy-facing state from the injected layout.
-7. Completed games write Saved Replays containing the resolved layout and runtime metadata.
+7. Completed bot-driven Single Games and Pregame Table games write Saved Replays containing the resolved layout and runtime metadata. Human-only Single Games currently end when the operator interrupts the command and do not write a replay.
 
 ## Component responsibilities
 

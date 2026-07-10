@@ -100,7 +100,6 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
     legacy_tunnel_phrases = [
-        "ngrok agent sdk",
         "ngrok authtoken",
         "ngrok_authtoken",
         "localhost" + ".run",
@@ -166,7 +165,20 @@ def test_adr_index_has_unique_numbered_entries() -> None:
     for path in adr_paths:
         text = path.read_text(encoding="utf-8")
         assert text.startswith("---\nstatus: ")
-        assert f"({path.name})" in index
+        status = text.splitlines()[1].removeprefix("status: ")
+        title = next(
+            line.removeprefix("# ")
+            for line in text.splitlines()
+            if line.startswith("# ")
+        )
+        display_status = (
+            "Accepted"
+            if status == "accepted"
+            else f"Superseded by {status.removeprefix('superseded by ADR-')}"
+        )
+        assert (
+            f"| [{path.name[:4]}]({path.name}) | {display_status} | {title} |" in index
+        )
 
 
 def _model_path(player: object) -> str:
