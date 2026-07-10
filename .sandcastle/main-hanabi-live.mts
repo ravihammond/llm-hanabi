@@ -165,8 +165,8 @@ async function runViaAgentPrompt(
   await run({
     name: 'hanabi-live',
     sandbox: createHanabiLiveSandbox(workerIndex),
-    agent: codex('gpt-5.5', {
-      effort: 'xhigh',
+    agent: codex('gpt-5.6-sol', {
+      effort: 'medium',
       env: { CODEX_HOME: '/home/agent/.codex' },
     }),
     prompt,

@@ -50,11 +50,11 @@
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues for this repo. See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues for this repo; external PRs are not a triage surface. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Triage uses the default mattpocock/skills label vocabulary. See `docs/agents/triage-labels.md`.
+Triage uses the default mattpocock/skills label vocabulary in GitHub. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

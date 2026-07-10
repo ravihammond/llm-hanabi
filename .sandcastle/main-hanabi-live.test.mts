@@ -813,9 +813,9 @@ test('main-hanabi-live prompt mode starts a Sandcastle run with the Hanabi comma
   assert.deepEqual(run.options.logging, {type: 'stdout'});
   assert.deepEqual(run.options.agent, {
     type: 'codex',
-    model: 'gpt-5.5',
+    model: 'gpt-5.6-sol',
     options: {
-      effort: 'xhigh',
+      effort: 'medium',
       env: {CODEX_HOME: '/home/agent/.codex'},
     },
   });

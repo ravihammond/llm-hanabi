@@ -122,8 +122,8 @@ function loggingOptions(options: Options) {
 }
 
 function codexAgent() {
-  return codex('gpt-5.5', {
-    effort: 'xhigh',
+  return codex('gpt-5.6-sol', {
+    effort: 'medium',
     env: { CODEX_HOME: '/home/agent/.codex' },
   });
 }
