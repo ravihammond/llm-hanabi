@@ -4,9 +4,9 @@ This document records current user-visible session behavior. Architectural ratio
 
 ## Single Game
 
-A Single Game resolves one Game Seed and layout, creates one live research game, and writes one Saved Replay. If no seed is supplied, the generated seed is printed and persisted. The browser remains suitable for completed-game inspection rather than entering a repeated-game workflow.
+A Single Game resolves one Game Seed and layout and creates one live research game. If no seed is supplied, the generated seed is printed and persisted. A bot-driven Single Game writes a Saved Replay after the live runner observes completion; a human-only game currently waits until the operator interrupts the command and does not write a replay.
 
-Repository-owned bot subprocesses receive one game lifecycle and then shut down. Willflame services stop with the live session. A remote-human tunnel, when present, also stops with the session.
+Repository-owned bot subprocesses receive one game lifecycle and then shut down. Willflame services, an owned local stack, and any remote-human tunnel stop when the command exits.
 
 ## Pregame Table
 

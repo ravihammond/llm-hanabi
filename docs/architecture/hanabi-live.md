@@ -30,7 +30,7 @@ See [ADR-0001](../adr/0001-game-authority-is-workflow-specific.md) and [ADR-0002
 
 **Bot subprocess bridge** isolates repository-owned random and trained-model runtimes behind a JSON-lines protocol. It translates failures into auditable session failures.
 
-**Vendored Willflame client** is used for live play because its native client owns websocket and per-player state. The separate oracle adapter remains dedicated to JAXMARL-authoritative headless evaluation.
+**Vendored Willflame client** is used for live play because its native client owns websocket and per-player state. The separate oracle adapter remains dedicated to JAXMARL-authoritative headless evaluation. The CLI starts the base stack, creates the research session and scoped bot credentials, and only then starts the generated Willflame services.
 
 ## Identity and seating
 

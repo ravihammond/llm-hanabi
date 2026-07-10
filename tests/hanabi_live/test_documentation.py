@@ -95,7 +95,7 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
         *sorted(
             path
             for path in (REPO_ROOT / "docs").rglob("*.md")
-            if "adr" not in path.relative_to(REPO_ROOT / "docs").parts
+            if not _is_superseded_adr(path)
         ),
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
@@ -176,3 +176,10 @@ def _model_path(player: object) -> str:
             return str(model.get("path", ""))
         return str(model)
     return ""
+
+
+def _is_superseded_adr(path: Path) -> bool:
+    adr_dir = REPO_ROOT / "docs" / "adr"
+    return path.parent == adr_dir and path.read_text(encoding="utf-8").startswith(
+        "---\nstatus: superseded by ADR-"
+    )
