@@ -42,4 +42,4 @@ Display names are cosmetic. Join credentials, protocol messages, artifacts, and 
 
 The research control API listens only on localhost and requires a per-run admin token. Participant join credentials do not grant control-plane access. Remote-human play tunnels only the Hanabi.live UI; neither the control port nor admin token is exposed.
 
-See [ADR-0008](../adr/0008-research-control-plane-is-local.md) and [ADR-0067](../adr/0067-remote-human-tunnel-uses-cloudflare-quick-tunnel.md).
+See [ADR-0004](../adr/0004-research-control-plane-is-local.md) and [ADR-0011](../adr/0011-remote-human-tunnel-uses-cloudflare-quick-tunnel.md).

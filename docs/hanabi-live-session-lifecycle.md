@@ -1,6 +1,6 @@
 # Hanabi.live Session Lifecycle
 
-This document records current user-visible session behavior. Architectural rationale lives in [ADR-0004](adr/0004-live-play-has-two-session-lifecycles.md).
+This document records current user-visible session behavior. Architectural rationale lives in [ADR-0003](adr/0003-live-play-has-two-session-lifecycles.md).
 
 ## Single Game
 

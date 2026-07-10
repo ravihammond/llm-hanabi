@@ -2,7 +2,7 @@
 
 Repository-owned random and trained-model bots communicate with the live orchestrator through one JSON object per line on standard input and output. The protocol is scoped to one stable Bot Roster Player; the player's current Seat ID may change between games.
 
-Willflame live clients do not use this protocol. They use the vendored Hanabi.live client and Research Bot Join Sessions described in [ADR-0051](../adr/0051-willflame-live-clients-are-compose-managed.md).
+Willflame live clients do not use this protocol. They use the vendored Hanabi.live client and Research Bot Join Sessions described in [ADR-0010](../adr/0010-willflame-live-clients-are-compose-managed.md).
 
 ## Process boundary
 

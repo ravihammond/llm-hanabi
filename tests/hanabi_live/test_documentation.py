@@ -122,7 +122,7 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
             REPO_ROOT
             / "docs"
             / "adr"
-            / "0067-remote-human-tunnel-uses-cloudflare-quick-tunnel.md"
+            / "0011-remote-human-tunnel-uses-cloudflare-quick-tunnel.md"
         )
         .read_text(encoding="utf-8")
         .lower()
@@ -153,7 +153,7 @@ def test_hanabi_live_has_no_active_retired_tunnel_provider_artifacts() -> None:
             assert phrase not in text
 
 
-def test_adr_index_has_unique_numbered_entries() -> None:
+def test_adr_index_has_contiguous_numbered_entries() -> None:
     adr_dir = REPO_ROOT / "docs" / "adr"
     adr_paths = sorted(
         path for path in adr_dir.glob("*.md") if path.name != "README.md"
@@ -161,7 +161,7 @@ def test_adr_index_has_unique_numbered_entries() -> None:
     numbers = [path.name.split("-", 1)[0] for path in adr_paths]
     index = (adr_dir / "README.md").read_text(encoding="utf-8")
 
-    assert len(numbers) == len(set(numbers))
+    assert numbers == [f"{number:04d}" for number in range(1, len(numbers) + 1)]
     for path in adr_paths:
         text = path.read_text(encoding="utf-8")
         assert text.startswith("---\nstatus: ")
