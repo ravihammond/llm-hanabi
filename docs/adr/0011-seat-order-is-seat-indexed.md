@@ -1,3 +1,0 @@
-# Seat Order Is Seat-Indexed
-
-The Seeded Initial Layout represents Seat Order as a seat-indexed list: the list index is the physical game seat index and the value is the Roster Player index assigned to that seat. JAXMARL keeps API keys such as `agent_0` stable as roster-player/model keys, then uses Seat Order to route observations, legal moves, and actions between those player keys and the current physical seats. Protocol and control API payloads may also include a derived Roster Player-to-Seat assignment map for convenience, but that map must be derived from Seat Order rather than replacing it.

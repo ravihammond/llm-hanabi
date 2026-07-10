@@ -1,3 +1,0 @@
-# Bot Runtime Receives Canonical Public Events
-
-The bot bridge translates Hanabi.live WebSocket messages into repo-owned Canonical Public Events before sending data to subprocess bot runtimes. Bot runtimes should depend on stable Roster Player identity, current assigned Seat ID, Seeded Initial Layout, public event sequence, legal actions, request IDs, and timeout metadata, not on Hanabi.live raw wire-protocol messages; they must receive an explicit `start_game` message before public events for a game and an explicit `end_game` message after terminal events, and must not infer reset or cleanup boundaries from public events or seat assignment alone.

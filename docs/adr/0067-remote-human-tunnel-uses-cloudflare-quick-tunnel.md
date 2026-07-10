@@ -1,9 +1,7 @@
+---
+status: accepted
+---
+
 # Remote Human Tunnel Uses Cloudflare Quick Tunnel
 
-Remote-human play exposes only the Hanabi.live UI through a session-scoped Cloudflare Quick Tunnel, replacing the retired token-prompt tunnel setup. The active tunnel manager lives at `src/hanabi_live/cloudflare.py` so the migration can restore and modernize the earlier committed Cloudflare implementation instead of inheriting an aborted host-installed `cloudflared` attempt.
-
-The tunnel is Docker Compose-only: the CLI starts and stops a `cloudflared` sidecar in the Hanabi.live Compose stack and does not ask users to install a host `cloudflared` binary.
-
-Cloudflare Quick Tunnel is the only active provider. The CLI does not retain retired provider-selection or fallback behavior.
-
-Historical retired-provider references are not kept as active project documentation or tests. Existing ADRs, docs, and tests that describe retired tunnel providers should be deleted or rewritten during the migration rather than preserved as current guidance.
+Remote-human play exposes only the Hanabi.live UI through a session-scoped Cloudflare Quick Tunnel running `cloudflared` as a Docker Compose sidecar. It starts only when a remote human is rostered, remains stable for the session, is published only after HTTP and WebSocket verification, and never exposes the localhost research control API. Cloudflare was chosen over the previously tried ngrok integration and a host-installed tunnel binary because it requires neither an account token nor a host installation.

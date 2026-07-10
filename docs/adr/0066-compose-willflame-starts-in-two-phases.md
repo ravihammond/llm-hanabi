@@ -1,3 +1,0 @@
-# Compose Willflame Starts in Two Phases
-
-The CLI starts Docker Compose in two phases when a play session includes Willflame players. First it starts the Hanabi.live server and database and waits for the research control API to become healthy; then it creates the research game or table, mints per-player Willflame bot join sessions, writes a temporary Compose override with the Willflame services for that session, and starts those services. This separates Hanabi.live stack health failures from Willflame startup failures and respects that join credentials do not exist until after session creation.

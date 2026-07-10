@@ -1,3 +1,0 @@
-# Bot Identity Is Roster-Player-Scoped
-
-Bot identity should be Roster-Player-scoped in both `single_game` and `pregame_table`, matching the human identity model. The orchestrator starts each bot bridge for a stable Roster Player, then assigns that bot's current Seat ID after resolving each game's Seeded Initial Layout, so both live modes can share the same game/session code path. In `single_game`, bot processes shut down after `end_game`; in `pregame_table`, one long-lived bot bridge process should be reused across games and receive a new per-game Seat ID assignment and policy-state reset instead of restarting the bot.

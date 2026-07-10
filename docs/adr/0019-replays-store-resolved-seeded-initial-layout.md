@@ -1,3 +1,7 @@
-# Replays Store Resolved Seeded Initial Layout
+---
+status: accepted
+---
 
-Every completed `single_game` and `pregame_table` game writes one replay file containing the resolved Seeded Initial Layout, including `seed`, `game_index`, `game_seed`, Deck Order, Seat Order, and players by seat. For `pregame_table`, MVP may also write a minimal session manifest listing completed games, scores, and replay paths, but should avoid a replay database or richer indexing until needed; this keeps replay inspection independent of future JAXMARL RNG behavior, dependency versions, or adapter changes.
+# Replays Store the Resolved Seeded Initial Layout
+
+Each Saved Replay stores the resolved Seeded Initial Layout and players by seat in addition to seed metadata and actions. Replay inspection trusts the stored layout rather than recomputing it from the Game Seed, so old evidence remains inspectable after RNG behavior, dependencies, or layout adapters change.

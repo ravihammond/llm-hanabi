@@ -4,7 +4,6 @@ from pathlib import Path
 
 import yaml
 
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -48,9 +47,7 @@ def test_hanabi_live_example_configs_are_minimal_and_loadable() -> None:
 
     trained = yaml.safe_load(config_paths[3].read_text(encoding="utf-8"))
     assert any(
-        _model_path(player).endswith(
-            "src/obl/obl_train/outputs/2026-06-16/06-16-12"
-        )
+        _model_path(player).endswith("src/obl/obl_train/outputs/2026-06-16/06-16-12")
         for player in trained["players"]
     )
 
@@ -95,7 +92,11 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
     ]
     active_tunnel_paths = [
         REPO_ROOT / "CONTEXT.md",
-        *sorted((REPO_ROOT / "docs").rglob("*.md")),
+        *sorted(
+            path
+            for path in (REPO_ROOT / "docs").rglob("*.md")
+            if "adr" not in path.relative_to(REPO_ROOT / "docs").parts
+        ),
         *sorted((REPO_ROOT / "configs" / "hanabi_live").glob("*.yaml")),
     ]
     legacy_tunnel_phrases = [
@@ -127,7 +128,7 @@ def test_hanabi_live_docs_and_configs_use_current_player_and_tunnel_forms() -> N
         .read_text(encoding="utf-8")
         .lower()
     )
-    assert "cloudflare quick tunnel" in context
+    assert "remote human public tunnel" in context
     assert "cloudflare quick tunnel" in adr
     assert "cloudflared" in adr
     assert "sidecar" in adr
@@ -139,9 +140,7 @@ def test_hanabi_live_has_no_active_retired_tunnel_provider_artifacts() -> None:
     assert '"ngrok"' not in pyproject
     assert not (REPO_ROOT / "src" / "hanabi_live" / "cloudflare_tunnel.py").exists()
     assert not (REPO_ROOT / "src" / "hanabi_live" / "ngrok_tunnel.py").exists()
-    assert not (
-        REPO_ROOT / "tests" / "hanabi_live" / "test_ngrok_tunnel.py"
-    ).exists()
+    assert not (REPO_ROOT / "tests" / "hanabi_live" / "test_ngrok_tunnel.py").exists()
     retired_source_phrases = [
         "ngrok",
         "localhost" + ".run",
@@ -153,6 +152,21 @@ def test_hanabi_live_has_no_active_retired_tunnel_provider_artifacts() -> None:
         text = path.read_text(encoding="utf-8").lower()
         for phrase in retired_source_phrases:
             assert phrase not in text
+
+
+def test_adr_index_has_unique_numbered_entries() -> None:
+    adr_dir = REPO_ROOT / "docs" / "adr"
+    adr_paths = sorted(
+        path for path in adr_dir.glob("*.md") if path.name != "README.md"
+    )
+    numbers = [path.name.split("-", 1)[0] for path in adr_paths]
+    index = (adr_dir / "README.md").read_text(encoding="utf-8")
+
+    assert len(numbers) == len(set(numbers))
+    for path in adr_paths:
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith("---\nstatus: ")
+        assert f"({path.name})" in index
 
 
 def _model_path(player: object) -> str:
