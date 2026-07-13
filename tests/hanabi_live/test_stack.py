@@ -3,6 +3,8 @@ from __future__ import annotations
 import http.client
 import json
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,15 @@ from hanabi_live.stack import (
     DockerHealthError,
     DockerStackError,
 )
+
+
+def _as_compose_runner(
+    command_runner: stack_module.CommandRunner,
+) -> stack_module.ComposeRunner:
+    def run(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        return command_runner(command)
+
+    return run
 
 
 def test_repo_compose_file_builds_hanabi_live_targets_from_one_dockerfile() -> None:
@@ -89,6 +100,216 @@ def test_default_stack_command_runner_captures_successful_command_output(
             "text": True,
         }
     ]
+
+
+def test_compose_streaming_runner_observes_merged_json_progress_before_exit(
+    tmp_path: Path,
+) -> None:
+    process_finished = tmp_path / "process-finished"
+    script = (
+        "import json, pathlib, sys, time; "
+        "print(json.dumps({'id': 'Network project_default', "
+        "'status': 'Working', 'text': 'Creating'}), file=sys.stderr, flush=True); "
+        "time.sleep(0.02); "
+        "print(json.dumps({'id': 'Network project_default', "
+        "'status': 'Done', 'text': 'Created'}), flush=True); "
+        "time.sleep(0.02); "
+        "pathlib.Path(sys.argv[1]).touch()"
+    )
+    observed: list[tuple[str, str, str, int, bool]] = []
+
+    def observe(event) -> None:
+        observed.append(
+            (
+                event.resource_id,
+                event.status,
+                event.text,
+                event.observed_ns,
+                process_finished.exists(),
+            )
+        )
+
+    completed = stack_module.run_compose_streaming(
+        [sys.executable, "-c", script, str(process_finished)],
+        on_event=observe,
+    )
+
+    assert completed.returncode == 0
+    assert completed.stderr == ""
+    assert [line[0:3] for line in observed] == [
+        ("Network project_default", "Working", "Creating"),
+        ("Network project_default", "Done", "Created"),
+    ]
+    assert observed[0][3] <= observed[1][3]
+    assert [line[4] for line in observed] == [False, False]
+    assert completed.stdout.splitlines() == [
+        '{"id": "Network project_default", "status": "Working", "text": "Creating"}',
+        '{"id": "Network project_default", "status": "Done", "text": "Created"}',
+    ]
+
+
+def test_stack_start_reports_compose_progress_as_nested_semantic_spans(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    quiet_calls: list[list[str]] = []
+    compose_calls: list[list[str]] = []
+    progress = [
+        ("Network project_default", "Working", "Creating"),
+        ("Network project_default", "Done", "Created"),
+        ("Volume project_hanabi_live_pgdata", "Working", "Creating"),
+        ("Volume project_hanabi_live_pgdata", "Done", "Created"),
+        ("Container project-hanabi-live-db-1", "Working", "Creating"),
+        ("Container project-hanabi-live-db-1", "Done", "Created"),
+        ("Container project-hanabi-live-server-1", "Working", "Creating"),
+        ("Container project-hanabi-live-server-1", "Done", "Created"),
+        ("Image project-untracked", "Working", "Pulling"),
+        ("Image project-untracked", "Done", "Pulled"),
+        ("Container project-hanabi-live-db-1", "Working", "Starting"),
+        ("Container project-hanabi-live-db-1", "Done", "Started"),
+        ("Container project-hanabi-live-db-1", "Working", "Waiting"),
+        ("Container project-hanabi-live-db-1", "Done", "Healthy"),
+        ("Container project-hanabi-live-server-1", "Working", "Starting"),
+        ("Container project-hanabi-live-server-1", "Done", "Started"),
+    ]
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        quiet_calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def run_compose(command, *, on_event) -> subprocess.CompletedProcess:
+        compose_calls.append(command)
+        for resource_id, status, text in progress:
+            on_event(
+                stack_module.ComposeProgressEvent(
+                    resource_id=resource_id,
+                    status=status,
+                    text=text,
+                    observed_ns=time.perf_counter_ns(),
+                )
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    port_results = [True, False]
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        health_checker=lambda url: True,
+        port_checker=lambda host, port: port_results.pop(0),
+    )
+
+    timing.enable()
+    try:
+        stack.start()
+        timing.mark("operational_ready")
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert quiet_calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "--profile",
+            "remote",
+            "down",
+            "--remove-orphans",
+            "-v",
+        ]
+    ]
+    assert compose_calls == [
+        [
+            "docker",
+            "compose",
+            "--progress",
+            "json",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
+        ]
+    ]
+    expected_details = [
+        "stack.compose.network_create",
+        "stack.compose.volume_create",
+        "stack.compose.db_create",
+        "stack.compose.server_create",
+        "stack.compose.db_start",
+        "stack.compose.db_wait_healthy",
+        "stack.compose.server_start",
+    ]
+    compose_detail_rows = [
+        line.split(maxsplit=1)[0]
+        for line in report.splitlines()
+        if line.startswith("stack.compose.")
+    ]
+    assert compose_detail_rows == expected_details
+    assert report.index("stack.compose_up") < report.index(expected_details[0])
+    assert report.index(expected_details[-1]) < report.index("stack.wait_control_api")
+
+
+def test_stack_start_closes_compose_detail_when_progress_reports_error(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+
+    def run_compose(command, *, on_event) -> subprocess.CompletedProcess:
+        resource_id = "Container project-hanabi-live-db-1"
+        on_event(
+            stack_module.ComposeProgressEvent(
+                resource_id=resource_id,
+                status="Working",
+                text="Waiting",
+                observed_ns=time.perf_counter_ns(),
+            )
+        )
+        on_event(
+            stack_module.ComposeProgressEvent(
+                resource_id=resource_id,
+                status="Error",
+                text="dependency failed to start: container is unhealthy",
+                observed_ns=time.perf_counter_ns(),
+            )
+        )
+        return subprocess.CompletedProcess(
+            command,
+            1,
+            "dependency failed to start: container is unhealthy\n",
+            "",
+        )
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
+        compose_runner=run_compose,
+        port_checker=lambda host, port: True,
+    )
+
+    timing.enable()
+    try:
+        with pytest.raises(DockerStackError, match="container is unhealthy"):
+            stack.start()
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert "stack.compose.db_wait_healthy" in report
 
 
 def test_compose_server_image_matches_live_stack_assumptions() -> None:
@@ -354,6 +575,7 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
         env_file=env_file,
         control_port=8081,
         command_runner=runner,
+        compose_runner=_as_compose_runner(runner),
         health_checker=lambda url: False,
         port_checker=lambda host, port: True,
         startup_timeout_seconds=0,
@@ -379,6 +601,8 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -437,12 +661,16 @@ def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> 
         sleeps.append(seconds)
         clock += seconds
 
+    def runner(command: list[str]) -> subprocess.CompletedProcess:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
         control_port=8081,
-        command_runner=lambda command: calls.append(command)
-        or subprocess.CompletedProcess(command, 0, "", ""),
+        command_runner=runner,
+        compose_runner=_as_compose_runner(runner),
         health_checker=lambda url: health_results.pop(0),
         port_checker=lambda host, port: port_results.pop(0),
         startup_timeout_seconds=2,
@@ -472,6 +700,8 @@ def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> 
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -521,12 +751,16 @@ def test_stack_start_reuses_compose_images_by_default(tmp_path: Path) -> None:
     env_file.write_text("HANABI_LIVE_PORT=1212\n")
     calls: list[list[str]] = []
 
+    def runner(command: list[str]) -> subprocess.CompletedProcess:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
         control_port=8081,
-        command_runner=lambda command: calls.append(command)
-        or subprocess.CompletedProcess(command, 0, "", ""),
+        command_runner=runner,
+        compose_runner=_as_compose_runner(runner),
         health_checker=lambda url: True,
         port_checker=lambda host, port: [True, False][len(calls) - 1],
     )
@@ -550,6 +784,8 @@ def test_stack_start_reuses_compose_images_by_default(tmp_path: Path) -> None:
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -653,12 +889,16 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
     calls: list[list[str]] = []
     port_results = [True, False]
 
+    def runner(command: list[str]) -> subprocess.CompletedProcess:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
         control_port=8081,
-        command_runner=lambda command: calls.append(command)
-        or subprocess.CompletedProcess(command, 0, "", ""),
+        command_runner=runner,
+        compose_runner=_as_compose_runner(runner),
         health_checker=lambda url: url == "http://127.0.0.1:8081/health",
         port_checker=lambda host, port: port_results.pop(0),
     )
@@ -682,6 +922,8 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -699,10 +941,14 @@ def test_stack_start_reports_constituent_lifecycle_phases(tmp_path: Path) -> Non
     env_file.write_text("HANABI_LIVE_PORT=1212\n")
     port_results = [True, False]
 
+    def runner(command: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(command, 0, "", "")
+
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
-        command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
+        command_runner=runner,
+        compose_runner=_as_compose_runner(runner),
         health_checker=lambda url: url == "http://127.0.0.1:8081/health",
         port_checker=lambda host, port: port_results.pop(0),
     )

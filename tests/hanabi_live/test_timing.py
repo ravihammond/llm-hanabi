@@ -109,6 +109,44 @@ def test_render_reports_the_failed_phase_and_completed_teardown(monkeypatch) -> 
     )
 
 
+def test_render_reports_slowest_compose_detail_separately_from_aggregate(
+    monkeypatch,
+) -> None:
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_001_000_000,
+            1_002_000_000,
+            1_004_000_000,
+            1_005_000_000,
+            1_009_000_000,
+            1_010_000_000,
+            1_012_000_000,
+            1_012_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+
+    timing.enable()
+    try:
+        with timing.span("stack.compose_up"):
+            with timing.span("stack.compose.network_create"):
+                pass
+            with timing.span("stack.compose.db_wait_healthy"):
+                pass
+        timing.mark("operational_ready")
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert "Slowest startup phase: stack.compose_up (0.009s, 75.0%)" in report
+    assert (
+        "Slowest startup detail: stack.compose.db_wait_healthy (0.004s, 33.3%)"
+        in report
+    )
+
+
 def test_timing_operations_are_no_ops_when_disabled(monkeypatch) -> None:
     timing.disable()
     monkeypatch.setattr(

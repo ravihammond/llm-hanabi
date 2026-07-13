@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import http.client
+import json
 import socket
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 from urllib import error, request
 
 from hanabi_live import timing
@@ -27,12 +28,173 @@ Sleeper = Callable[[float], None]
 MonotonicClock = Callable[[], float]
 
 
+@dataclass(frozen=True)
+class ComposeProgressEvent:
+    """One Docker Compose JSON progress event observed from the live stream."""
+
+    resource_id: str
+    status: str
+    text: str
+    observed_ns: int
+
+
+class ComposeRunner(Protocol):
+    """Run Docker Compose while emitting its progress events."""
+
+    def __call__(
+        self,
+        command: list[str],
+        *,
+        on_event: Callable[[ComposeProgressEvent], None],
+    ) -> subprocess.CompletedProcess: ...
+
+
 def _run_quiet(command: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+    )
+
+
+def run_compose_streaming(
+    command: list[str],
+    *,
+    on_event: Callable[[ComposeProgressEvent], None],
+) -> subprocess.CompletedProcess:
+    """Run Compose while delivering JSON progress events as they arrive."""
+
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    if process.stdout is None:
+        raise RuntimeError("Docker Compose progress stream is unavailable.")
+
+    output_lines: list[str] = []
+    for line in process.stdout:
+        observed_ns = time.perf_counter_ns()
+        output_lines.append(line)
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        resource_id = payload.get("id")
+        status = payload.get("status")
+        text = payload.get("text")
+        if not all(isinstance(value, str) for value in (resource_id, status, text)):
+            continue
+        on_event(
+            ComposeProgressEvent(
+                resource_id=resource_id,
+                status=status,
+                text=text,
+                observed_ns=observed_ns,
+            )
+        )
+
+    return subprocess.CompletedProcess(
+        command,
+        process.wait(),
+        stdout="".join(output_lines),
+        stderr="",
+    )
+
+
+@dataclass(frozen=True)
+class _ObservedComposeSpan:
+    name: str
+    start_ns: int
+
+
+class _ComposeProgressRecorder:
+    """Translate supported Compose resource operations into semantic spans."""
+
+    def __init__(self) -> None:
+        self._open_spans: dict[str, _ObservedComposeSpan] = {}
+
+    def observe(self, event: ComposeProgressEvent) -> None:
+        if event.status == "Working":
+            span_name = _compose_span_name(event.resource_id, event.text)
+            if span_name is not None:
+                self._open_spans[event.resource_id] = _ObservedComposeSpan(
+                    name=span_name,
+                    start_ns=event.observed_ns,
+                )
+            return
+
+        if event.status == "Error":
+            observed = self._open_spans.pop(event.resource_id, None)
+            if observed is not None:
+                timing.record_span(
+                    observed.name,
+                    start_ns=observed.start_ns,
+                    end_ns=event.observed_ns,
+                )
+            return
+
+        if event.status != "Done":
+            return
+        working_text = {
+            "Created": "Creating",
+            "Started": "Starting",
+            "Healthy": "Waiting",
+        }.get(event.text)
+        if working_text is None:
+            return
+        span_name = _compose_span_name(event.resource_id, working_text)
+        observed = self._open_spans.get(event.resource_id)
+        if observed is None or observed.name != span_name:
+            return
+        self._open_spans.pop(event.resource_id)
+        timing.record_span(
+            observed.name,
+            start_ns=observed.start_ns,
+            end_ns=event.observed_ns,
+        )
+
+
+def _compose_span_name(resource_id: str, working_text: str) -> str | None:
+    if resource_id.startswith("Network ") and resource_id.endswith("_default"):
+        if working_text == "Creating":
+            return "stack.compose.network_create"
+        return None
+    if resource_id.startswith("Volume ") and resource_id.endswith(
+        "_hanabi_live_pgdata"
+    ):
+        if working_text == "Creating":
+            return "stack.compose.volume_create"
+        return None
+    if _is_service_container(resource_id, "hanabi-live-db"):
+        return {
+            "Creating": "stack.compose.db_create",
+            "Starting": "stack.compose.db_start",
+            "Waiting": "stack.compose.db_wait_healthy",
+        }.get(working_text)
+    if _is_service_container(resource_id, "hanabi-live-server"):
+        return {
+            "Creating": "stack.compose.server_create",
+            "Starting": "stack.compose.server_start",
+        }.get(working_text)
+    return None
+
+
+def _is_service_container(resource_id: str, service_name: str) -> bool:
+    prefix = "Container "
+    if not resource_id.startswith(prefix):
+        return False
+    container_name = resource_id.removeprefix(prefix)
+    name_without_index, separator, index = container_name.rpartition("-")
+    return (
+        bool(separator)
+        and index.isdigit()
+        and name_without_index.endswith(f"-{service_name}")
     )
 
 
@@ -45,6 +207,7 @@ class DockerComposeStack:
     control_port: int = 8081
     control_host: str = "127.0.0.1"
     command_runner: CommandRunner = _run_quiet
+    compose_runner: ComposeRunner = run_compose_streaming
     health_checker: HealthChecker | None = None
     port_checker: PortChecker | None = None
     startup_timeout_seconds: float = 60.0
@@ -97,6 +260,8 @@ class DockerComposeStack:
         command = [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(self.env_file),
             "-f",
@@ -104,8 +269,12 @@ class DockerComposeStack:
             "up",
             "-d",
         ]
+        progress_recorder = _ComposeProgressRecorder()
         with timing.span("stack.compose_up"):
-            completed = self.command_runner(command)
+            completed = self.compose_runner(
+                command,
+                on_event=progress_recorder.observe,
+            )
             if completed.returncode != 0:
                 output = _completed_output(completed)
                 raise DockerStackError(f"Docker Compose startup failed: {output}")

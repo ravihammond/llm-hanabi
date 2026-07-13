@@ -139,6 +139,23 @@ def mark(name: str) -> None:
         )
 
 
+def record_span(name: str, *, start_ns: int, end_ns: int) -> None:
+    """Record a semantic span whose boundaries came from an external event stream."""
+
+    with _LOCK:
+        if not _ENABLED:
+            return
+        _SPANS.append(
+            _SpanRecord(
+                name=name,
+                start_ns=start_ns,
+                duration_ns=max(0, end_ns - start_ns),
+                sequence=_next_sequence(),
+                error=None,
+            )
+        )
+
+
 def render() -> str:
     """Render the current lifecycle recording as one terminal report."""
 
@@ -222,6 +239,25 @@ def render() -> str:
                 f"{slowest.name} ({duration_seconds:.3f}s, {percentage:.1f}%)",
             ]
         )
+        compose_details = [
+            record
+            for record in startup_spans
+            if record.name.startswith("stack.compose.")
+        ]
+        if compose_details:
+            slowest_detail = max(
+                compose_details,
+                key=lambda item: item.duration_ns,
+            )
+            detail_seconds = _seconds(slowest_detail.duration_ns)
+            detail_percentage = (
+                0.0 if startup_seconds == 0 else detail_seconds / startup_seconds * 100
+            )
+            lines.append(
+                "Slowest startup detail: "
+                f"{slowest_detail.name} "
+                f"({detail_seconds:.3f}s, {detail_percentage:.1f}%)"
+            )
     return "\n".join(lines)
 
 
