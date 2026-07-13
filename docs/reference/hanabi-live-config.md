@@ -19,11 +19,11 @@ players:
 
 ## Session modes
 
-`single_game` runs one game. `game.game_index` is optional and defaults to `0`.
+`single_game` starts a persistent, manually advanced run with one active game at a time. `game.game_index` selects its initial game and defaults to `0`. The Restart Controller receives a New Game menu that can replay that exact Seeded Initial Layout or advance to the next Game Index without restarting the command. All joined humans remain subject to the Single-Game Attendance Lock until run shutdown.
 
 `pregame_table` uses a stable roster for a sequence of games. Its game index starts at `0`, advances monotonically, and cannot be set in YAML.
 
-If `game.seed` is omitted, the CLI generates and records one. Each game uses `game_seed = seed + game_index`, and the resolved Game Seed and layout are written to artifacts.
+If `game.seed` is omitted, the CLI generates and records one Run Seed. Each game uses `game_seed = seed + game_index`, and the resolved Game Seed and layout are written to artifacts. “Start new game” in a Single Game retains this Run Seed and increments only the Game Index.
 
 ## Game fields
 

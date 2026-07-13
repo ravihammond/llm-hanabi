@@ -12,6 +12,14 @@ _Avoid_: Generic seed, random seed
 The public value that identifies one reproducible Hanabi game layout.
 _Avoid_: Base seed, replay seed, server seed
 
+**Run Seed**:
+The stable seed anchor for a live run; adding a Game Index produces that game's Game Seed.
+_Avoid_: Random seed, current seed, Game Seed
+
+**Game Index**:
+The non-negative offset from a Run Seed that identifies a game in the run's reproducible sequence.
+_Avoid_: Attempt number, round number, seed counter
+
 **Seeded Initial Layout**:
 The Deck Order and Seat Order associated with one Game Seed.
 _Avoid_: Metadata, shuffled setup, random layout
@@ -49,8 +57,28 @@ _Avoid_: Blinded mode, transparent mode, username mode
 ## Live research sessions
 
 **Single Game**:
-A one-off live Hanabi game that ends without starting another game for the same roster.
-_Avoid_: One-shot table, seed replay table, temporary room
+A persistent live run with one active Hanabi game at a time and manual controller-driven continuation.
+_Avoid_: One-off game, Pregame Table, temporary room
+
+**Game Attempt**:
+One play of a Game Seed within a Single Game; the same Game Seed may have multiple completed attempts.
+_Avoid_: Game Index, run, replay
+
+**Restart Controller**:
+The first configured human Roster Player, solely authorized to choose how the current Game Attempt is replaced for the whole Single Game. Other Roster Players have no continuation authority.
+_Avoid_: Table owner, current player, replay leader
+
+**Single-Game Attendance Lock**:
+The session rule that keeps every joined human Roster Player attached to the current Single Game until run shutdown; lobby and unattend transitions are unavailable.
+_Avoid_: Hidden Lobby button, client-only lock, table ownership
+
+**Same-Seed Restart**:
+A replacement Game Attempt using the current Game Index and exact Seeded Initial Layout.
+_Avoid_: Rematch, reshuffle, new seed
+
+**Next-Index Game**:
+A replacement game whose Game Index is one greater than the current game under the same Run Seed.
+_Avoid_: Random game, fresh seed, next attempt
 
 **Pregame Table**:
 A live session with a stable roster that plays a reproducible sequence of games without using the public lobby workflow.

@@ -8,7 +8,7 @@ The `hanabi-live` command exposes live play, local replay inspection, and enviro
 uv run hanabi-live play --config path/to/game.yaml
 ```
 
-`play` resolves configuration and Roster Players, resolves the Seeded Initial Layout, starts the local stack unless disabled, creates the research session, and opens or prints participant links. See [Hanabi.live configuration](hanabi-live-config.md) and [session lifecycle](../hanabi-live-session-lifecycle.md).
+`play` resolves configuration and Roster Players, resolves the Seeded Initial Layout, starts the local stack unless disabled, creates the research session, and opens or prints participant links. A Single Game command stays alive after completion so the Restart Controller can use the controller-only New Game menu to replay the current seed or start the next-index game. Single Game participants remain attached to that run instead of returning to the Hanabi.live lobby; Ctrl-C ends the run and cleans up owned resources. See [Hanabi.live configuration](hanabi-live-config.md) and [session lifecycle](../hanabi-live-session-lifecycle.md).
 
 ## Replay
 

@@ -8,7 +8,6 @@ import secrets
 import signal
 import sys
 import threading
-import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -25,8 +24,10 @@ from hanabi_live.config import (
     parse_override_value,
     resolve_play_config,
 )
-from hanabi_live.control_api import (
+from hanabi_live.control_api import (  # noqa: F401 - compatibility re-export.
     CreatedBotJoinSession,
+)
+from hanabi_live.control_api import (
     ControlApiError,
     CreatedPregameTable,
     CreatedSingleGame,
@@ -37,7 +38,7 @@ from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.replay import ReplayOpenError, load_saved_replay
 from hanabi_live.single_game import (
     DEFAULT_BOT_ACTION_DELAY_SECONDS,
-    run_single_game_live_slice,
+    run_persistent_single_game,
 )
 from hanabi_live.stack import DockerComposeStack
 from hanabi_live.willflame import (
@@ -225,10 +226,7 @@ def _run_play(args: argparse.Namespace) -> int:
                 _print_remote_next_steps()
                 if not args.no_browser:
                     _open_local_human_links(created_game, payload)
-            if not _has_bot_player(payload):
-                _wait_for_manual_single_game()
-                return 0
-            live_slice_kwargs = {
+            persistent_run_kwargs = {
                 "created_game": created_game,
                 "payload": payload,
                 "replay_dir": Path(args.replay_dir),
@@ -237,11 +235,10 @@ def _run_play(args: argparse.Namespace) -> int:
                 "bot_action_delay_seconds": args.bot_action_delay,
             }
             if willflame_specs:
-                live_slice_kwargs["willflame_runtime"] = willflame_runtime
-                live_slice_kwargs["willflame_specs"] = willflame_specs
-                live_slice_kwargs["willflame_runtime_started"] = True
-            replay_path = run_single_game_live_slice(**live_slice_kwargs)
-            _print_done("replay written", str(replay_path))
+                persistent_run_kwargs["willflame_runtime"] = willflame_runtime
+                persistent_run_kwargs["willflame_specs"] = willflame_specs
+                persistent_run_kwargs["willflame_runtime_started"] = True
+            run_persistent_single_game(**persistent_run_kwargs)
         except KeyboardInterrupt:
             interrupted = True
             raise
@@ -1455,11 +1452,6 @@ def _willflame_compose_environment(
         "HANABI_LIVE_LOCALHOST_PORT": control_port,
         "LOCALHOST_PORT": control_port,
     }
-
-
-def _wait_for_manual_single_game() -> None:
-    while True:
-        time.sleep(3600)
 
 
 def _print_remote_setup_summary(

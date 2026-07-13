@@ -34,7 +34,7 @@ The bot replies with `started`. This message resets the Bot Game Mirror, recurre
 
 ### `end_game`
 
-Every completed game ends with `end_game`, including final score, terminal reason, replay path or identifier, and summary metadata. The bot replies with `ended`. A long-lived Pregame Table subprocess may then receive another `start_game`.
+Every Game Attempt ends with `end_game`, including final score, terminal reason, replay path or identifier, and summary metadata. An unfinished attempt replaced by the Restart Controller uses terminal reason `restarted` and has no replay path. The bot replies with `ended`. A persistent Single Game or Pregame Table subprocess may then receive another `start_game`, which resets all per-game state.
 
 ## Layout contract
 

@@ -117,6 +117,17 @@ class ResearchControlClient:
             "pregame_table layout update",
         )
 
+    def restart_single_game(
+        self, game_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Apply one pending persistent Single Game restart request."""
+
+        return self._post_json(
+            f"/research/sessions/{game_id}/restart",
+            payload,
+            "single_game restart",
+        )
+
     def get_session_status(self, game_id: str) -> dict[str, Any]:
         """Fetch live research session status from the control API."""
 

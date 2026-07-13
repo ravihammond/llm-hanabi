@@ -448,7 +448,7 @@ def test_local_model_bot_configs_run_through_compose_stack(
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     for config_path in config_paths:
         exit_code = cli.main(
@@ -551,7 +551,7 @@ players:
     monkeypatch.setattr(cli, "DockerComposeStack", ExistingStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "fresh-token")
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -644,7 +644,7 @@ players:
     monkeypatch.setattr(cli, "DockerComposeStack", ExistingStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "fresh-token")
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -1071,12 +1071,14 @@ players:
         bot_action_delay_seconds,
     ) -> Path:
         live_slice_delays.append(bot_action_delay_seconds)
-        return tmp_path / "replay.json"
+        replay_path = tmp_path / "replay.json"
+        print(f"replay written: {replay_path}")
+        return replay_path
 
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -1217,7 +1219,7 @@ players:
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "DockerComposeWillflameRuntime", FakeWillflameRuntime)
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
     exit_code = cli.main(
@@ -1356,7 +1358,7 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "DockerComposeWillflameRuntime", FakeWillflameRuntime)
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr("hanabi_live.config.secrets.randbelow", lambda _n: 4242)
 
@@ -1622,7 +1624,7 @@ players:
     monkeypatch.setattr(
         cli, "DockerComposeWillflameRuntime", FakeComposeWillflameRuntime
     )
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
     exit_code = cli.main(
@@ -1799,17 +1801,15 @@ players:
                 },
             )
 
-    def fail_if_bot_runner_called(**_kwargs) -> Path:
-        raise AssertionError("human-only games should not use the bot replay runner")
-
-    def interrupt_after_manual_wait() -> None:
+    def interrupt_persistent_runner(**_kwargs) -> None:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_bot_runner_called)
-    monkeypatch.setattr(cli, "_wait_for_manual_single_game", interrupt_after_manual_wait)
+    monkeypatch.setattr(
+        cli, "run_persistent_single_game", interrupt_persistent_runner
+    )
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
@@ -1932,7 +1932,7 @@ players:
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -2045,8 +2045,8 @@ players:
         opened_urls.append(url)
         events.append("open_local")
 
-    def interrupt_after_manual_wait() -> None:
-        events.append("manual_wait")
+    def interrupt_persistent_runner(**_kwargs) -> None:
+        events.append("persistent_runner")
         raise KeyboardInterrupt
 
     monkeypatch.setattr(builtins, "print", recording_print)
@@ -2055,7 +2055,7 @@ players:
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(
-        cli, "_wait_for_manual_single_game", interrupt_after_manual_wait
+        cli, "run_persistent_single_game", interrupt_persistent_runner
     )
     monkeypatch.setattr(cli.webbrowser, "open", open_browser)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
@@ -2326,7 +2326,7 @@ players:
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FailingTunnel)
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fail_if_called)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fail_if_called)
 
     exit_code = cli.main(["play", "--config", str(config_path), "--no-browser"])
 
@@ -2428,7 +2428,7 @@ players:
         cli, "CloudflareQuickTunnel", FakeCloudflareTunnel, raising=False
     )
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -2546,7 +2546,7 @@ players:
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -2676,7 +2676,7 @@ players:
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     exit_code = cli.main(
         [
@@ -2946,7 +2946,7 @@ players:
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", UnexpectedTunnel)
-    monkeypatch.setattr(cli, "run_single_game_live_slice", fake_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", fake_live_slice)
 
     exit_code = cli.main(["play", "--config", str(config_path), "--no-browser"])
 
@@ -3014,6 +3014,8 @@ players:
         def get_session_status(self, game_id: str) -> dict:
             assert game_id == "single_game_407"
             self.status_calls += 1
+            if self.status_calls > 2:
+                raise KeyboardInterrupt
             if not self.submitted_actions:
                 return {
                     "game_id": game_id,
@@ -3076,7 +3078,7 @@ players:
         ]
     )
 
-    assert exit_code == 0
+    assert exit_code == 130
     output = capsys.readouterr().out
     assert "  join Local Human: http://127.0.0.1:8081/join/local-human" in output
     assert "replay written:" in output
@@ -3084,7 +3086,7 @@ players:
     replay_paths = list(replay_dir.glob("*.json"))
     assert len(replay_paths) == 1
     replay = json.loads(replay_paths[0].read_text())
-    assert replay["game_id"] == "single_game_407"
+    assert replay["game_id"] == "single_game_407_game_0007_attempt_0001"
     assert replay["seed"] == 400
     assert replay["game_index"] == 7
     assert replay["game_seed"] == 407
@@ -3178,7 +3180,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "run_single_game_live_slice", interrupting_live_slice)
+    monkeypatch.setattr(cli, "run_persistent_single_game", interrupting_live_slice)
     monkeypatch.setattr(cli.webbrowser, "open", lambda _url: None)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 

@@ -18,7 +18,7 @@ See [ADR-0001](../adr/0001-game-authority-is-workflow-specific.md) and [ADR-0002
 4. The control API creates a Single Game or Pregame Table from the resolved layout and roster.
 5. Humans receive Roster-Player Join Links. External bot clients receive separately minted Research Bot Join Sessions.
 6. Repository-owned bot runtimes receive explicit game boundaries and Canonical Public Events. Their Bot Game Mirrors reconstruct policy-facing state from the injected layout.
-7. Completed bot-driven Single Games and Pregame Table games write Saved Replays containing the resolved layout and runtime metadata. Human-only Single Games currently end when the operator interrupts the command and do not write a replay.
+7. Completed Single Game attempts and Pregame Table games write Saved Replays containing the resolved layout and runtime metadata. Human-only Single Games use the same completion monitor, while unfinished attempts replaced by the Restart Controller are discarded.
 
 ## Component responsibilities
 
@@ -26,7 +26,7 @@ See [ADR-0001](../adr/0001-game-authority-is-workflow-specific.md) and [ADR-0002
 
 **JAXMARL adapter** owns the dependency boundary for translating a Game Seed into the canonical layout contract. CLI and Hanabi.live code do not depend directly on JAX internals.
 
-**Hanabi.live fork** owns interactive game truth, participant connections, seat enforcement, UI behavior, and validation of injected layouts. It sees humans and a uniform bot-player interface rather than repository runtime kinds.
+**Hanabi.live fork** owns interactive game truth, participant connections, seat enforcement, UI behavior, and validation of injected layouts. For a persistent Single Game it also enforces the Single-Game Attendance Lock at both the client navigation and server table-membership boundaries. It sees humans and a uniform bot-player interface rather than repository runtime kinds.
 
 **Bot subprocess bridge** isolates repository-owned random and trained-model runtimes behind a JSON-lines protocol. It translates failures into auditable session failures.
 

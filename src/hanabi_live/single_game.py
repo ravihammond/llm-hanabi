@@ -15,6 +15,10 @@ BotFactory = Callable[..., SubprocessBotBridge]
 DEFAULT_BOT_ACTION_DELAY_SECONDS = 2.0
 
 
+def _print_replay_written(path: Path) -> None:
+    print(f"replay written: {path}")
+
+
 @dataclass
 class BotGameMirror:
     """Policy-facing mirror initialized from the resolved game layout."""
@@ -614,6 +618,390 @@ def run_single_game_live_slice(
             bridge.shutdown()
         if willflame_runtime is not None and not willflame_runtime_started:
             willflame_runtime.shutdown()
+
+
+def run_persistent_single_game(
+    *,
+    created_game: CreatedSingleGame,
+    payload: dict,
+    replay_dir: Path,
+    control_client: ResearchControlClient,
+    layout_resolver: Callable[..., Any] | None = None,
+    bot_factory: BotFactory = SubprocessBotBridge.from_model_path,
+    poll_interval_seconds: float = 0.25,
+    timeout_seconds: float | None = None,
+    bot_action_delay_seconds: float = DEFAULT_BOT_ACTION_DELAY_SECONDS,
+    sleeper: Callable[[float], None] = time.sleep,
+    replay_written: Callable[[Path], None] | None = None,
+    willflame_runtime: Any | None = None,
+    willflame_specs: list[Any] | None = None,
+    willflame_runtime_started: bool = False,
+) -> None:
+    """Run a persistent Single Game session until the operator interrupts it."""
+
+    if layout_resolver is None:
+        from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
+
+        layout_resolver = resolve_seeded_initial_layout
+    if replay_written is None:
+        replay_written = _print_replay_written
+
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    all_bot_players = [
+        player for player in payload["roster_players"] if player.get("type") == "bot"
+    ]
+    willflame_players = [
+        player
+        for player in all_bot_players
+        if _bot_runtime_kind(player) == "willflame"
+    ]
+    bot_players = [
+        player
+        for player in all_bot_players
+        if _bot_runtime_kind(player) != "willflame"
+    ]
+    bridges = {
+        player["roster_player_id"]: bot_factory(
+            roster_player_id=player["roster_player_id"],
+            model_path=_bot_bridge_model_path(player),
+        )
+        for player in bot_players
+    }
+    attempt_counts: dict[int, int] = {}
+    current_payload = copy.deepcopy(payload)
+    session_id = created_game.game_id
+    willflame_started_here = False
+    active_context: tuple[CreatedSingleGame, dict, Path] | None = None
+
+    try:
+        if willflame_players and willflame_runtime is None:
+            raise BotFailureError(
+                "Willflame live runtime orchestration is required.",
+                report={
+                    "failure_type": "unsupported_bot_runtime",
+                    "roster_player_ids": [
+                        player["roster_player_id"] for player in willflame_players
+                    ],
+                    "message": "Willflame live runtime orchestration is required.",
+                },
+            )
+        if willflame_runtime is not None and not willflame_runtime_started:
+            willflame_runtime.start(willflame_specs or [])
+            willflame_started_here = True
+
+        while True:
+            game_index = int(current_payload["game"]["game_index"])
+            attempt_counts[game_index] = attempt_counts.get(game_index, 0) + 1
+            attempt_number = attempt_counts[game_index]
+            attempt_game = _persistent_attempt_game(
+                session=created_game,
+                payload=current_payload,
+                attempt_number=attempt_number,
+            )
+            replay_path = replay_dir / f"{attempt_game.game_id}.json"
+            active_context = (attempt_game, current_payload, replay_path)
+            bot_records = _start_persistent_attempt_bots(
+                bot_players=bot_players,
+                bridges=bridges,
+                created_game=attempt_game,
+                payload=current_payload,
+            )
+            next_payload = _run_persistent_attempt(
+                session_id=session_id,
+                created_game=attempt_game,
+                payload=current_payload,
+                replay_path=replay_path,
+                control_client=control_client,
+                layout_resolver=layout_resolver,
+                bot_records=bot_records,
+                poll_interval_seconds=poll_interval_seconds,
+                timeout_seconds=timeout_seconds,
+                bot_action_delay_seconds=bot_action_delay_seconds,
+                sleeper=sleeper,
+                replay_written=replay_written,
+                willflame_runtime=willflame_runtime,
+            )
+            current_payload = next_payload
+            active_context = None
+    except BotFailureError as exc:
+        if active_context is not None:
+            attempt_game, attempt_payload, replay_path = active_context
+            _write_failure_artifact(
+                created_game=attempt_game,
+                payload=attempt_payload,
+                actions=[],
+                replay_path=replay_path,
+                failure=exc.report,
+            )
+        raise
+    except Exception as exc:
+        failure = {"failure_type": "bot_failure", "message": str(exc)}
+        if active_context is not None:
+            attempt_game, attempt_payload, replay_path = active_context
+            _write_failure_artifact(
+                created_game=attempt_game,
+                payload=attempt_payload,
+                actions=[],
+                replay_path=replay_path,
+                failure=failure,
+            )
+        raise BotFailureError(str(exc), report=failure) from exc
+    finally:
+        for bridge in bridges.values():
+            bridge.shutdown()
+        if willflame_runtime is not None and willflame_started_here:
+            willflame_runtime.shutdown()
+
+
+def _persistent_attempt_game(
+    *,
+    session: CreatedSingleGame,
+    payload: dict,
+    attempt_number: int,
+) -> CreatedSingleGame:
+    game = payload["game"]
+    game_id = (
+        f"{session.game_id}_game_{int(game['game_index']):04d}"
+        f"_attempt_{attempt_number:04d}"
+    )
+    return CreatedSingleGame(
+        game_id=game_id,
+        mode="single_game",
+        game_seed=int(game["game_seed"]),
+        layout_source="payload",
+        seat_order=list(payload["seeded_initial_layout"]["seat_order"]),
+        join_links=session.join_links,
+        table_id=session.table_id,
+    )
+
+
+def _start_persistent_attempt_bots(
+    *,
+    bot_players: list[dict],
+    bridges: dict[str, SubprocessBotBridge],
+    created_game: CreatedSingleGame,
+    payload: dict,
+) -> dict[str, dict[str, Any]]:
+    bot_records: dict[str, dict[str, Any]] = {}
+    for player in bot_players:
+        bridge = bridges[player["roster_player_id"]]
+        start_game = _start_game_payload(created_game, payload, player)
+        requires_policy_inputs = _bot_runtime_kind(player) == "model"
+        mirror = BotGameMirror.from_start_game(
+            start_game,
+            enable_policy_inputs=requires_policy_inputs,
+        )
+        bridge.start_game(start_game)
+        bot_records[player["roster_player_id"]] = {
+            "player": player,
+            "bridge": bridge,
+            "mirror": mirror,
+            "requires_policy_inputs": requires_policy_inputs,
+            "last_policy_tick_key": None,
+        }
+    return bot_records
+
+
+def _run_persistent_attempt(
+    *,
+    session_id: str,
+    created_game: CreatedSingleGame,
+    payload: dict,
+    replay_path: Path,
+    control_client: ResearchControlClient,
+    layout_resolver: Callable[..., Any],
+    bot_records: dict[str, dict[str, Any]],
+    poll_interval_seconds: float,
+    timeout_seconds: float | None,
+    bot_action_delay_seconds: float,
+    sleeper: Callable[[float], None],
+    replay_written: Callable[[Path], None] | None,
+    willflame_runtime: Any | None,
+) -> dict:
+    last_event_count = 0
+    completed = False
+    deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+
+    while True:
+        if not completed and deadline is not None and time.monotonic() >= deadline:
+            raise BotFailureError(
+                "Timed out waiting for live Single Game completion.",
+                report={
+                    "failure_type": "live_game_timeout",
+                    "message": "Timed out waiting for live Single Game completion.",
+                    "game_id": created_game.game_id,
+                    "timeout_seconds": timeout_seconds,
+                },
+            )
+        if willflame_runtime is not None:
+            willflame_runtime.assert_healthy()
+        status = control_client.get_session_status(session_id)
+        events = list(status.get("canonical_public_events") or [])
+        for event in events[last_event_count:]:
+            for record in bot_records.values():
+                record["mirror"].apply_public_event(event)
+                record["bridge"].send_public_event(event)
+        last_event_count = len(events)
+
+        if status.get("game_finished") and not completed:
+            replay = _replay_payload(
+                created_game=created_game,
+                payload=payload,
+                actions=list(status.get("actions") or []),
+                replay_path=replay_path,
+                final_score=int(status.get("final_score") or 0),
+                terminal_reason=str(status.get("terminal_reason") or "completed"),
+            )
+            _end_persistent_attempt_bots(
+                bot_records,
+                final_score=replay["final_score"],
+                terminal_reason=replay["terminal_reason"],
+                replay_path=str(replay_path),
+                num_actions=len(replay["actions"]),
+            )
+            replay_path.write_text(
+                json.dumps(replay, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            completed = True
+            if replay_written is not None:
+                replay_written(replay_path)
+
+        restart_request = status.get("restart_request")
+        if isinstance(restart_request, dict):
+            if not completed:
+                _end_persistent_attempt_bots(
+                    bot_records,
+                    final_score=0,
+                    terminal_reason="restarted",
+                    replay_path=None,
+                    num_actions=len(status.get("actions") or []),
+                )
+            return _apply_persistent_restart(
+                session_id=session_id,
+                payload=payload,
+                restart_request=restart_request,
+                control_client=control_client,
+                layout_resolver=layout_resolver,
+            )
+
+        if completed:
+            sleeper(poll_interval_seconds)
+            continue
+
+        raw_roster_player_id = status.get("current_turn_roster_player_id")
+        roster_player_id = (
+            None if raw_roster_player_id is None else str(raw_roster_player_id)
+        )
+        _advance_trained_bot_policy_state_for_turn(
+            bot_records,
+            current_turn_roster_player_id=roster_player_id,
+            event_count=last_event_count,
+        )
+        if roster_player_id in bot_records:
+            legal_actions = list(status.get("legal_actions") or [])
+            if not legal_actions:
+                raise BotFailureError(
+                    f"Bot {roster_player_id} turn had no legal actions.",
+                    report={
+                        "failure_type": "mirror_event_mismatch",
+                        "message": "Bot turn had no legal actions.",
+                        "status": status,
+                    },
+                )
+            record = bot_records[roster_player_id]
+            action_request_payload: dict[str, Any] = {}
+            if "observation" in status and "legal_action_mask" in status:
+                action_request_payload["observation"] = status["observation"]
+                action_request_payload["legal_action_mask"] = status[
+                    "legal_action_mask"
+                ]
+            elif record["requires_policy_inputs"]:
+                action_request_payload.update(
+                    record["mirror"].policy_action_request_payload(
+                        roster_index=record["player"]["roster_index"],
+                    )
+                )
+            action = record["bridge"].request_action(
+                legal_actions,
+                **action_request_payload,
+            )
+            if bot_action_delay_seconds > 0:
+                sleeper(bot_action_delay_seconds)
+            control_client.submit_bot_action(
+                session_id,
+                roster_player_id=roster_player_id,
+                action=action,
+            )
+            continue
+
+        sleeper(poll_interval_seconds)
+
+
+def _end_persistent_attempt_bots(
+    bot_records: dict[str, dict[str, Any]],
+    *,
+    final_score: int,
+    terminal_reason: str,
+    replay_path: str | None,
+    num_actions: int,
+) -> None:
+    for record in bot_records.values():
+        record["bridge"].end_game(
+            {
+                "final_score": final_score,
+                "terminal_reason": terminal_reason,
+                "replay_path": replay_path,
+                "summary": {"num_actions": num_actions},
+            }
+        )
+
+
+def _apply_persistent_restart(
+    *,
+    session_id: str,
+    payload: dict,
+    restart_request: dict,
+    control_client: ResearchControlClient,
+    layout_resolver: Callable[..., Any],
+) -> dict:
+    restart_kind = restart_request.get("kind")
+    if restart_kind not in {"same_seed", "next_game"}:
+        raise BotFailureError(
+            f"Unknown Single Game restart kind {restart_kind!r}.",
+            report={
+                "failure_type": "invalid_restart_request",
+                "restart_request": restart_request,
+            },
+        )
+
+    next_payload = copy.deepcopy(payload)
+    game_index = int(payload["game"]["game_index"])
+    if restart_kind == "next_game":
+        game_index += 1
+    game_seed = int(payload["game"]["seed"]) + game_index
+    next_payload["game"] = {
+        **next_payload["game"],
+        "game_index": game_index,
+        "game_seed": game_seed,
+    }
+    if restart_kind == "next_game":
+        layout = layout_resolver(
+            game_seed,
+            num_players=len(payload["roster_players"]),
+        )
+        next_payload["seeded_initial_layout"] = layout.to_dict()
+
+    restart_payload = {
+        "request_id": int(restart_request["request_id"]),
+        "game_index": game_index,
+        "game_seed": game_seed,
+        "seeded_initial_layout": copy.deepcopy(
+            next_payload["seeded_initial_layout"]
+        ),
+    }
+    control_client.restart_single_game(session_id, restart_payload)
+    return next_payload
 
 
 def _advance_trained_bot_policy_state_for_turn(

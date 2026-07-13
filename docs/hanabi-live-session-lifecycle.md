@@ -4,9 +4,15 @@ This document records current user-visible session behavior. Architectural ratio
 
 ## Single Game
 
-A Single Game resolves one Game Seed and layout and creates one live research game. If no seed is supplied, the generated seed is printed and persisted. A bot-driven Single Game writes a Saved Replay after the live runner observes completion; a human-only game currently waits until the operator interrupts the command and does not write a replay.
+A Single Game is a persistent run with one active Game Attempt at a time. It resolves an initial Game Seed and Seeded Initial Layout, keeps its roster and participant links stable, and remains alive after a game finishes. If no Run Seed is supplied, the generated value is printed and persisted.
 
-Repository-owned bot subprocesses receive one game lifecycle and then shut down. Willflame services, an owned local stack, and any remote-human tunnel stop when the command exits.
+The first configured human is the Restart Controller. The circular-arrow control remains the in-game Replay control. In a Single Game, the controller instead receives a **New Game** button in the former Lobby slot; it remains available during active play, Replay and hypothetical views, and on the finished board. Other participants have no third bottom-left control. New Game opens the Cancel, Restart this seed, and Start new game choices. A Same-Seed Restart immediately replaces the current attempt with the exact same Game Index, Deck Order, and Seat Order. Starting a new game increments the Game Index once, derives `game_seed = seed + game_index`, and resolves that Seeded Initial Layout through the JAXMARL Seed Contract. Both choices automatically move connected participants into the replacement game; the same join links remain valid.
+
+The Single-Game Attendance Lock keeps every joined human attached to the run until shutdown. Single Game clients expose no Lobby button or pause-menu home action, lobby keyboard shortcuts do nothing, and the server rejects direct unattend commands. Non-Single-Game Hanabi.live sessions retain their ordinary lobby navigation.
+
+Every normally completed Game Attempt writes a distinct Saved Replay, including repeated completions of the same Game Seed. Restarting an unfinished attempt discards its partial replay data. Human-only games use the same completion monitor and replay path as bot games.
+
+Repository-owned bot subprocesses and Willflame clients stay alive across replacement games. Each replacement sends a fresh game lifecycle and resets policy and Bot Game Mirror state. The CLI, owned local stack, bot runtimes, and any remote-human tunnel remain active until the operator presses Ctrl-C. A bot-only Single Game has no Restart Controller and therefore waits for Ctrl-C after completion.
 
 ## Pregame Table
 
@@ -18,7 +24,7 @@ Research-mode tables bypass the public lobby and start once every reserved parti
 
 ## Participant access
 
-Human join links bind to a Roster Player rather than a Seat ID, allowing the same identity to follow a new Seat Order. Reopening the same link restores that session participant rather than creating a new roster entry.
+Human join links bind to a Roster Player rather than a Seat ID, allowing the same identity to follow a new Seat Order. Reopening the same link restores that session participant rather than creating a new roster entry. Connected participants transition automatically when a Single Game replacement starts.
 
 Local-human links open in the local browser. Remote-human links use the session's Cloudflare Quick Tunnel. External bots receive separate Research Bot Join Sessions and never receive the research control API admin token.
 
