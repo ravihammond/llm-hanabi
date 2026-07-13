@@ -1,70 +1,83 @@
-# H-Group intended system and current-state brief
+# H-Group intent and architecture reconstruction
 
-## Purpose and governing chronology
+## Purpose and decision precedence
 
-The target is a canonical H-Group Level-1 convention engine under `src/obl/obl_train/conventions/h_group/` for standard two-to-five-player Hanabi. It must reconstruct convention meaning over time, produce observation-sound card notes, compute convention signals for the acting player, and preserve both aggregate training surfaces and per-convention diagnostic detail. It is not an action-selection policy: reinforcement learning remains responsible for choosing among actions that convention rules do not distinguish.
+The canonical target is `src/obl/obl_train/conventions/h_group/**`: a Level-1 H-Group convention engine for standard two-to-five-player Hanabi that can inject convention shaping into RL while retaining both aggregate action classification and convention-specific evaluation detail. The direct modules under `src/obl/obl_train/conventions/*.py` are the currently active legacy verifier path, not the architecture to extend as the new HSM.
 
-The semantic baseline is the corpus under `docs/h-group/`. The flat modules directly under `src/obl/obl_train/conventions/*.py` are legacy verifier code, not implementation targets. `conventions/semantic.py` and `conventions/resolved.py` are conceptual and integration context only.
+The intent developed through four decisive refinements:
 
-The architecture evolved materially:
+1. The initial goal was persistent public H-Group reasoning rather than independent one-action predicates, with Play/Save ambiguity, waiting connections, obligations, aggregate training output, and per-convention diagnostics.
+2. Strategy ranking was then excluded. The engine determines hard convention meaning, explicit priorities, and violations; RL learns which of several convention-valid actions is strategically best. The proposed `not-followed`/missed-opportunity category was removed. Follow and violation became independent masks, so a legal action may be neutral.
+3. Local rule evidence and aggregate legality were separated. An action may locally express Play while locally violating Good Touch; peer Play/Save alternatives suppress one another’s failures, whereas higher-priority vetoes and explicit overrides resolve the aggregate result.
+4. The final architectural decision replaced persistent semantic families and incremental contradiction repair with per-turn reconstruction. Only physical history, stable card identity, grounded repairs, lengths, and faults persist. At the beginning of every acting player’s turn, one chronological JAX replay compiles a guarded temporal constraint program, exact interpretations are streamed through propagation and DFS, current-actor outputs are aggregated, and all transient semantics are discarded.
 
-- `agent-docs/audits/h-group-audit.md` established why flat, stateless, mostly two-player verifiers cannot express persistent public interpretations, waiting connections, observer-relative knowledge, reconciliation, or multiplayer layouts.
-- `agent-docs/plans/h-group-semantic-memory-subsystem-replacement-plan.md` and `agent-docs/plans/h-group-convention-injector-implementation-plan.md` then proposed a persistent current-state HSM containing families, exclusions, obligations, supports, contradictions, and derived notes, repaired by local invalidation rather than checkpoint rewind.
-- The current nested package implements part of that milestone architecture.
-- The decisive later design replaces the persistent semantic tree itself. The intended persistent state is now only a canonical physical event archive, stable card registry, and grounded repair tape. At the beginning of every acting turn, one chronological replay compiles a guarded temporal constraint program; exact interpretations are propagated and streamed through search; actor notes and masks are aggregated; all transient semantic branches, knowledge states, obligations, and provenance structures are then discarded.
+Later decisions also made these points final:
 
-This final replay design supersedes both existing plans wherever they require persistent semantic families, exclusions, obligations, contradiction records, derived notes, or local semantic mutation. It is not the rejected checkpoint/rewind design: it never restores an old semantic snapshot and never scans history backward during contradiction repair. It reconstructs from the immutable physical archive once per turn, then searches the compiled constraint program.
+- There is no separate Delayed Play type, family, mask, or note.
+- Tempo is legal by default and MCVP is disabled by default.
+- Trash may be established by grounded or convention-implied knowledge.
+- A known-trash discard does not end Early Game.
+- Save Principle does not erase the clue receiver’s observer-relative Good Touch inferences.
 
-## Semantic contract
+## Semantic boundary
 
-### Layout, identity, and observation boundary
+The engine is a convention reasoner and classifier, not a strategy engine or action chooser. It must encode hard convention licensing, explicit obligations, explicit overrides, and physical legality. It must distinguish those from soft preferences, unsupported behavior, and out-of-scope rules.
 
-The target is standard Hanabi:
+Preferences such as which teammate should save, whether Play is strategically better than Save, color-versus-rank efficiency, or which of several legal clues scores better belong to RL and environment return.
 
-- Two or three players have five-card hands.
-- Four or five players have four-card hands.
-- Slot `0` is the oldest/rightmost card.
-- The highest live slot is newest/leftmost.
-- Draws enter on the left and physical slots shift.
+Every card note, local diagnostic, and aggregate mask is computed from the current acting observer’s information. The actor’s hidden self-card identity, raw deck order, and favorable later outcomes may be available to physical simulation or debugging, but may never license or forgive an actor-facing action. Observation-equivalent states must produce identical HSM outputs.
 
-Every physical card therefore needs a stable ID from deal or draw until play or discard. Semantic constraints bind stable IDs, never mutable slots.
+The supported semantic baseline is standard Hanabi:
 
-Every card note and every follow/violation result is computed from the acting observer’s information boundary. A note is what that observer believes the card’s owner ought currently infer, not omniscient truth and not merely a literal clue record. Different observers may have different semantic views of the same card.
+- Five colors and ranks with standard copy multiplicities.
+- Five-card hands for two or three players and four-card hands for four or five.
+- Slot `0` is the oldest/rightmost card; the highest occupied slot is newest/leftmost.
+- Draws shift slots, so semantic claims must bind stable physical card IDs rather than mutable slots.
+- A turn is one complete nonempty clue, discard, or play, subject to ordinary Hanabi legality.
 
-Actor-facing reasoning may use public history, stacks, discards, clue tokens, direct positive and negative clue information, visible teammate cards, and convention-grounded deductions. It may not use the actor’s unrevealed self-card identity, raw deck order, or later outcomes as hindsight.
+Incomplete convention coverage must return `UNKNOWN` or `OUT_OF_SCOPE`, not `FORBIDDEN`. Only complete hard rules may prune retrospective worlds or emit convention-implied identity evidence. Otherwise an unimplemented convention could falsely turn a historical action into evidence about hidden cards.
 
-If two physical states are indistinguishable to the acting player under the same public history, their actor-facing notes, classifications, convention masks, and convention shaping must be identical. Cooperative environment outcomes and rewards may differ, as may explicitly omniscient debugging information. A lucky hidden-card gamble remains a convention violation when the actor’s information made it unsafe, even if it succeeds.
+## Notes, focus, and ambiguity
 
-Notes are current projections, not history and not semantic source-of-truth. Only active, surviving explanations affect current notes or legality. Explanations eliminated by later evidence must remain visible in bounded diagnostics with their source and elimination reason, but under the replay architecture this is reconstructed from event and provenance constraints rather than stored as persistent inactive family rows.
+A current note is an observer-relative projection of the surviving semantic explanations for a card, after positive and negative clue information, public stacks and discards, exhausted copies, copy limits, uselessness, and convention evidence have been applied.
 
-### Focus and convention-level touch
+Notes are not authoritative event logs and are not persisted. They are reconstructed current summaries. Eliminated explanations do not constrain current actions, although their source and rejection provenance remain recoverable through replay diagnostics.
 
-Every clue focuses exactly one touched card:
+Literal clue facts and semantic reasons remain distinct. A card may carry simultaneous reason-labelled possibilities such as unified Play, 5 Save, 2 Save, Critical Save, Prompt, Self-Prompt, Finesse, Good Touch, Tempo, or Trash. Unary note masks are projections only; legality must consult retained joint explanations and prerequisite paths.
+
+Every clue has one focus. At the historical pre-clue boundary:
 
 ```text
-if no previously-unclued card is touched:
+if no previously-unobtained card is touched:
     focus = leftmost re-touched card
-elif exactly one previously-unclued card is touched:
+elif exactly one previously-unobtained card is touched:
     focus = that card
-elif multiple previously-unclued cards are touched
-     and exactly one was chop immediately before the clue:
+elif multiple previously-unobtained cards are touched
+     and one was chop immediately before the clue:
     focus = that chop card
 else:
     focus = leftmost newly touched card
 ```
 
-“New” is semantic, not merely a literal clue bit. A finessed card counts as invisibly touched or obtained. If a player receives successive finesses, the first finesse obtains the first leftmost untouched finesse-position card; the next finesse advances to the next leftmost untouched card. Two obligations should not be merged onto the same finesse-position card.
+“Obtained” is semantic, not merely a positive clue bit: a Finesse can invisibly obtain a card. Focus should therefore normally be derived during replay, not stored as a universally authoritative event field.
 
-### One relational Play meaning
+When a card retains incompatible meanings, it must wait:
 
-There is no separate Delayed Play clue type, family, note category, or identity mask. There is one Play meaning:
+- A surviving protected Save meaning blocks both play and discard.
+- A surviving Play explanation with unmet prerequisites blocks play.
+- Mixed Save-or-Play ambiguity remains unsafe until actor-visible evidence removes the non-playable or protected alternatives.
+- A lucky successful play does not retroactively make that gamble convention-legal.
+
+## Unified Play and connections
+
+There is exactly one Play meaning:
 
 ```text
 this card is promised to become playable
 without requiring another clue
 ```
 
-Each surviving explanation retains the relation that makes the promise true:
+Immediate versus waiting is a derived property of a relational explanation, not a separate clue type, family, note label, or identity mask:
 
 ```text
 PlayExplanation:
@@ -77,249 +90,217 @@ PlayExplanation:
     provenance
 ```
 
-A zero-length prerequisite path is immediately ready. A nonempty path contains already-accounted-for connecting cards or Prompt, Self-Prompt, or Finesse obligations in play order. Immediate versus waiting is derived from prerequisite progress.
+A zero-length prerequisite path is ready now. A nonempty path contains already-accounted-for connecting cards or obligations. If any surviving Play interpretation still has an unsatisfied prerequisite, the target is not ready.
 
-A unary projection such as:
+A projection such as:
 
 ```text
 Play: {r4, y4}
 ```
 
-is not enough for legality; each identity’s joint path must remain available to the classifier. If any surviving Play explanation for the target still has an unsatisfied prerequisite, the target is not ready. A player must wait when immediate and waiting interpretations coexist.
+is insufficient to decide readiness. The mask must inspect each identity’s joint ordered path.
 
-For example, if red 1 is played and a focused rank-2 card could be immediate red 2 or yellow, green, or blue 2 connected through visible promised 1s, the player does not test red 2 while the connected alternatives remain live. Likewise, a card with live Play and Critical Save meanings cannot be played or discarded until public or convention evidence eliminates the protected meaning.
+One clue may jointly create a Play explanation and the Prompt/Finesse obligations that account for its connecting path. Those must be concrete dependency links, not a vague claim that the card is probably somewhere. Prompt, Self-Prompt, and Finesse are connection reasons and obligation types, not top-level focused alternatives to Play.
 
-One clue can jointly create a Play explanation and the Prompt/Finesse obligations that make its connection path valid. Those dependencies must be concrete links, not a vague claim that a connector is probably present. The exact mechanism for validating this joint same-event interpretation without circularly consuming evidence emitted by the action remains unresolved.
+Prompt is checked before Finesse:
 
-### Chop, grounded trash, and discard targets
+- Prompt uses an already-clued connecting card in another player’s hand.
+- Self-Prompt uses an already-clued connector in the clue recipient’s own hand.
+- If neither exists, Finesse may promise the reacting player’s leftmost untouched Finesse-position card as the blind connector.
 
-Chop is the oldest/rightmost unclued card. A player with all cards clued has no chop and convention does not license a normal discard.
+Ownership must be uniquely inferable:
 
-Trash Before Chop is evaluated first. `grounded_known_trash` includes cards proved useless from positive clues, negative clue information, stacks, discards, exhausted copies, or other grounded actor-visible facts; it does not require a direct positive touch.
+```text
+1. Enumerate valid Prompt candidates.
+2. If exactly one candidate can infer “this must be me,” create that Prompt.
+3. If more than one could own it, create no Prompt.
+4. If a Prompt was created, do not inspect Finesse candidates.
+5. Otherwise enumerate valid Finesse candidates.
+6. If exactly one can infer “this must be me,” create that Finesse.
+7. If more than one could own it, the Finesse interpretation is invalid.
+8. Do not create possible-owner branches or apply a hidden turn-order tie-breaker.
+```
 
-For example, negative white and green information can narrow a card to red, blue, or yellow, and completed red, blue, and yellow stacks can then prove it trash.
+An ambiguous connection with no other valid focused meaning makes that clue a focused-family violation. If another Play/Save meaning survives, classification proceeds through that meaning.
 
-The current trash discard target is a set:
+Prompt/Self-Prompt takes priority over Finesse on the reacting turn. A current connection obligation compels the required play and vetoes unrelated plays, clues, and discards, except an urgent Save Principle-protected clue.
+
+The semantic baseline specifies that Prompt candidates advance left-to-right: if the current matching candidate reveals as the wrong identity but nevertheless plays successfully, the chain continues to the next candidate.
+
+Finesses do not stack. Giving a second Finesse to a player who already has an unresolved Finesse is a violation or contradiction:
+
+- The original remains active.
+- The second is not moved to another card.
+- The obligations are not merged or narrowed.
+- The original is not overwritten.
+
+A Prompt and a Finesse may coexist in either order when they target different cards. The lifecycle and priority of multiple simultaneous Prompts remain unspecified.
+
+## Chop, Trash, and Early Game
+
+Chop is the oldest/rightmost unclued card. A fully clued hand has no chop and no normal convention discard. Known Trash is discarded before chop, but Trash never becomes or moves chop.
+
+Known Trash may follow from actor-visible grounded evidence:
+
+- Positive or negative clues.
+- Fireworks and discards.
+- Exhausted copies and copy feasibility.
+- Other grounded actor-visible facts.
+
+It may also follow from guarded convention-implied evidence. Convention evidence can establish that a physically possible identity is redundant because the conventionally needed copy is accounted for elsewhere and it would have been illegal to clue the actor’s card as that needed copy.
+
+A card classified as known Trash cannot simultaneously retain a playable meaning in the intended output.
+
+There is no invented ordering among multiple trash cards:
 
 ```text
 trash_discard_target_set[player] =
-    all live cards that player groundedly knows are trash
+    every card in that hand currently known to be Trash
+
+if target set is nonempty:
+    discarding any member follows Trash Before Chop
+    discarding chop instead violates Trash Before Chop
+    a protected chop card is not yet urgent for Save Principle
+else if chop exists:
+    chop is the convention discard target
+else:
+    there is no normal convention discard target
 ```
 
-If the set is nonempty:
+Early Game lasts until an actual chop/current non-trash chop card is discarded. Discarding known Trash does not end it.
 
-- Discarding any member follows Trash Before Chop.
-- There is no rightmost, oldest, or other ordering among them.
-- Discarding chop instead violates Trash Before Chop.
-- A protected chop card is structurally save-relevant but is not yet the current discard target, so it is not urgent enough to activate a Save Principle override.
+Before the first actual chop discard, a discard violates Early Game if a hierarchy-legal Play/Save clue remains. When no such clue remains, an appropriate Trash Before Chop or chop discard may follow.
 
-For the intended classifier, a card with a grounded `trash` meaning cannot simultaneously have a playable meaning. This narrows the guide’s broader Good Touch use of “trash,” which can label a duplicated touched card trash even while an instance is playable. That duplicate-risk state should not masquerade as `grounded_known_trash`; the vocabulary or semantic documentation needs normalization.
+Whether an always-legal but merely licensed Tempo clue counts as a clue that indefinitely blocks the first chop discard is unresolved.
 
-### Save meanings and Save Principle
+## Focused Play, Save, and Tempo meanings
 
-A Save meaning is structurally attached only to a focused chop card. Whether that Save is urgent enough to activate Save Principle’s override is a separate decision based on the current convention discard target after Trash Before Chop.
+Unified Play, 5 Save, 2 Save, and Critical Save are peer meanings of the focused clue. A clue follows the focused family if at least one supported peer meaning survives. It violates that family only when no supported focused meaning exists. A valid Save is not a failed Play, and failure of one peer branch is suppressed when another peer is valid.
 
-The prescribed mechanisms are:
+Tempo is also a legal focused clue shape under the current default. Its exact representation remains open: it may be a unified Play subtype, a separate diagnostic shape, or a merely licensed clue rather than a positively following focused meaning. It must not be silently treated as a violation while its restriction feature is disabled.
 
-```text
-all 5s
-    rank-5 Save only
+Save Clues are focused chop-card meanings:
 
-ordinary eligible 2
-    rank-2 Save only
+- Every 5 uses a rank-5 Save, including a 5 that is intrinsically critical.
+- An ordinary eligible 2 uses a rank-2 Save.
+- A critical non-5, including a 2 made critical by loss of its other copy, may use a color or rank Critical Save.
+- A unique playable card is obtained through unified Play, not a Save Clue.
 
-critical non-5, including a surviving 2 after its other copy is lost
-    color or rank Critical Save
-
-unique playable card at current discard risk
-    unified Play explanation, with zero or more prerequisites
-```
-
-A 2 is eligible for 2 Save, from the clue giver’s observation, when:
+The double-chop 2 exception is hard. From the clue giver’s actor-visible state, an identity is 2-Save eligible when:
 
 ```text
 visible copies of that identity = 1
 ```
 
-or under the explicit double-chop exception:
+or:
 
 ```text
 visible copies of that identity = 2
 and both visible copies are current chop/discard targets
 ```
 
-A rank-2 clue to either eligible target follows 2 Save. Once one copy is saved or clued, the other is no longer urgent because one copy is protected.
+A rank-2 clue to either eligible target follows 2 Save. Once one copy is saved or clued, the other is no longer urgent because a protected copy exists.
 
-In inverse reasoning, this may exclude that 2 identity from relevant visible nonchop cards, but never from the clue giver’s hidden cards without information the clue giver actually possessed.
+In retrospective licensing, this may exclude that 2 identity from historical non-chop cards visible to the clue giver, but it cannot exclude the identity from the clue giver’s own hidden cards without knowledge the giver actually possessed.
 
-Save ambiguity is conservative. A focused chop clue may simultaneously support Play, 5 Save, 2 Save, or Critical Save explanations. These are peers: failure to be Play is not a Play violation when a valid Save explanation survives. Any live protected alternative blocks unsafe play or discard until it is ruled out.
+## Good Touch, Save Principle, Tempo, and MCVP
 
-Save Principle is a legality override, not an action-ranking heuristic and not a rule that makes failure to save automatically punishable. Its override gate is active only when:
+Good Touch is a global clue veto applied after a valid focused meaning is found. It prevents useless, unsupported duplicate, or otherwise bad new touches from being treated as valid merely because the focus has a Play/Save explanation.
 
-```text
-the clue has a valid focused H-Group meaning
-and the focused card is the target player's current discard target
-    after Trash Before Chop
-and the card is a protected 5, eligible 2, critical card,
-    or unique playable card
-and the clue uses the correct mechanism for that category
-```
+There is a specific non-violation case: after interpreting the clue, if every newly touched non-focused card is known Trash, the clue does not violate Good Touch. Re-touched non-focused cards need not be known Trash. The rule exists because the receiver can discard the new side touches rather than leaving them stuck as presumed future plays.
 
-A valid protected clue may bypass Good Touch. The aggregate action follows and does not violate; the local Good Touch result is `overridden`, neither followed nor violated. Save Principle does not suppress MCVP unless a future explicit rule says so. It may also exempt a protected clue from an otherwise active Prompt/Finesse turn obligation because the protected clue is the higher-priority legality exception.
+Whether local Good Touch should be recorded as `followed`, neutral, or a distinct exemption in this case is unresolved.
 
-The override does not erase what the receiver reasonably inferred. If Bob receives an urgent blue Critical Save that bad-touches side cards, Bob’s observer-relative replay retains the receiver-facing Good Touch notes on those cards. An observer who can already prove the side touch bad retains only `overridden` diagnostic provenance, not an active constraint. Later evidence may eliminate Bob’s mistaken side-touch explanations.
+Save Clue and Save Principle are different:
 
-### Good Touch and MCVP
+- Save Clue is a focused semantic meaning.
+- Save Principle is a last-resort legality override.
 
-Good Touch is a global clue veto after a valid focused meaning is found. A clue bad-touches when it touches already-useless cards or creates unsupported duplicates. A clue can therefore locally follow Play while locally violating Good Touch; absent Save Principle override, the aggregate clue violates and does not follow.
+Apply Trash Before Chop first. Only a protected card that is the target player’s current convention discard target is urgent enough to activate the override. Protected categories are:
 
-Good Touch reasoning must be reversible and provenance-bearing because later evidence or a valid override can defeat its exclusions.
+- All 5s.
+- Eligible unique or double-chop 2s.
+- Critical cards.
+- Unique actor-visible playable cards.
 
-Minimum Clue Value rejects clues that have no valid Play/Save content and normally requires at least one previously ungotten card to be played or saved. A tempo clue that only re-touches or fills already-obtained cards is an MCVP violation by default. The engine may not infer that a re-clue merely “looks useful enough.”
-
-Tempo is legal only under a named exception:
-
-- **Forced tempo:** the actor cannot conventionally discard—for example, at eight clue tokens or with no legal discard target because all cards are clued/unplayable—and no normal Play/Save clue is available.
-- **Prompt-order correction:** without the tempo or Self-Prompt, a later Play clue would trigger a known bad Prompt/Self-Prompt order and immediate known misplay.
-- **Fresh finesse:** the tempo-looking clue creates a new valid Finesse obligation on the correct untouched finesse-position card; that invisible card is the newly obtained card.
-- **Playable fill-in:** an already-clued playable card is filled in when no legal new-card clue is available.
-
-No fresh Finesse obligation means no Finesse exception. MCVP must be configurable for ablation. Save Principle suppresses Good Touch violations, not MCVP violations.
-
-### Early Game
-
-Early Game lasts until an actual chop/current non-trash chop card is discarded. A grounded-known-trash discard under Trash Before Chop does not end it.
-
-Before the first actual chop discard, a discard violates Early Game when an already hierarchy-legal Play/Save clue is available. If no legal Level-1 clue exists, a valid trash or chop discard can follow. Only an actual chop discard transitions to Mid-Game.
-
-### Prompt, Self-Prompt, and Finesse
-
-Prompt, Self-Prompt, and Finesse are connection reasons and temporal obligations inside unified Play, not top-level focused clue meanings.
-
-Prompt beats Finesse:
-
-- A Prompt uses an already-clued matching connector.
-- A Self-Prompt uses an earlier clued connector in the clue recipient’s own hand.
-- When no valid Prompt exists, a Finesse may promise the reacting player’s leftmost untouched or unclued finesse-position card.
-- Prompt notes expose current versus waiting chain state.
-
-Ownership must be uniquely inferable:
+The override action must still use the correct H-Group mechanism:
 
 ```text
-1. Check valid Prompt candidates first.
-2. If exactly one candidate can infer “this must be me,” create it.
-3. If Prompt ownership is non-unique, create no Prompt.
-4. If a Prompt was created, do not check Finesse.
-5. Otherwise check Finesse candidates.
-6. If exactly one candidate can infer “this must be me,” create it.
-7. If Finesse ownership is non-unique, the Finesse is invalid:
-   create neither an obligation nor unresolved ownership branches.
+5                         -> rank-5 Save
+ordinary eligible 2       -> rank-2 Save
+critical non-5/critical 2 -> color or rank Critical Save
+unique playable           -> unified Play, with zero or more prerequisites
 ```
 
-There is no hidden seat-order tiebreaker and no deferred possible owner. An ambiguous connection clue with no other valid focused meaning violates the focused family; with another valid meaning, it is judged through that meaning.
+The gate does not say the actor was required to save, and failing to save is not automatically a violation. It allows a correctly formed urgent clue to survive a Good Touch violation and take precedence over an otherwise compelled Prompt/Finesse response.
 
-An active Prompt or Self-Prompt is a compelled current play and takes precedence over Finesse. An active Finesse likewise compels its required blind play. Unrelated plays, ordinary clues, and discards violate the obligation, except for a currently valid Save Principle protected clue. The engine must not rank unrelated convention-legal actions when no obligation applies.
+The bypassed Good Touch diagnostic is `overridden`: neither followed nor violated. Save Principle does not suppress MCVP if an optional profile later enables MCVP.
 
-The documented Prompt semantics require the player to use the leftmost matching clued candidate. If it reveals as the wrong identity but plays successfully, the promise advances left-to-right to the next candidate.
+Save Principle is observer-relative:
 
-If a compelled response later exposes a bad source clue, the reacting player’s original pre-action classification stays:
+- The clue giver may know that side touches are bad but legally overridden.
+- The receiver does not account for the giver’s Save Principle exception and retains the Good Touch meanings they would reasonably infer for those side-touched cards.
+- An observer who can already prove the touch bad keeps only override provenance, not an active Good Touch constraint.
+- Later replay can stop trusting the side-touch explanation without rewriting what the receiver historically knew.
 
-```text
-follow = true
-violation = false
-```
+This deliberate downstream risk lets environment return teach agents to reserve the override for genuinely dire states without inventing a separate strategy penalty.
 
-Future replay may distrust the source clue and disable dependent evidence without rewriting past reward or historical knowledge.
+Tempo clues are legal by default. MCVP is an optional feature and is disabled by default so RL learns clue efficiency from game return rather than hard-coded shaping.
 
-### No strategy engine
+The name and polarity of the Tempo/MCVP configuration flags and the exact rules when the optional profile is enabled remain unresolved. The earlier forced-tempo, Prompt-order-repair, and Finesse whitelist is not the current default and must not silently reappear.
 
-General strategic preferences are not convention classifications. If several actions are convention-legal and no explicit priority applies, they remain available without ranking; RL learns which is strategically stronger.
+## Classification and precedence
 
-Do not hard-code preferences such as:
-
-- which teammate ought to perform an otherwise valid save;
-- generic turn efficiency;
-- color-over-rank clue preference;
-- clue utility or urgency beyond explicit hard rules;
-- whether an unrelated legal clue is strategically better than a legal play.
-
-Explicit convention priorities—Save Principle overrides, active Prompt/Finesse obligations, Trash Before Chop, and Early Game’s discard gate—remain hard rules.
-
-## Classification and diagnostics
-
-### Independent masks, not a three-way label
-
-There is no `not_followed` or missed-opportunity label. The public surface computes two independent masks:
+Start with the environment legal-action mask and ignore NOOP for the acting player. For every action, compute local rule evidence and two independent aggregate booleans:
 
 ```text
 follow_mask[action]
 violation_mask[action]
 ```
 
-A Hanabi-legal action may be neutral:
+There is no `not_followed` label, and the masks are not complements. An action may be neutral:
 
 ```text
 follow = false
 violation = false
 ```
 
-Not explicitly following is not equivalent to violating. The violation mask is the punishment or cost surface. The follow mask is primarily for diagnostics, evaluation, ablations, and possible future positive shaping.
+The violation mask is the primary convention-cost/punishment surface. The follow mask primarily supports diagnostics, evaluation, ablations, and possible future positive shaping; the two need not be used symmetrically during training.
 
-The engine must preserve local/sub-convention evidence even when the hierarchy changes the aggregate. For example:
+Local diagnostics preserve mixed evidence. For example:
 
 ```text
 red clue focuses a playable r2
-and bad-touches duplicate/trash r4s
-```
+and newly bad-touches duplicate/trash r4s
 
-Local diagnostics:
-
-```text
-Play             follow=true,  violation=false
-Good Touch       follow=false, violation=true
-```
+Local:
+    Play family: follow
+    Good Touch: violation
 
 Aggregate:
-
-```text
-follow=false, violation=true
+    follow = false
+    violation = true
 ```
 
-Under an urgent valid Save Principle clue, the Good Touch row becomes `overridden` and the aggregate becomes:
+By contrast, peer suppression gives:
 
 ```text
-follow=true, violation=false
+valid Save meaning, invalid Play meaning
+    focused family follow = true
+    focused family violation = false
 ```
 
-Per-convention diagnostics must remain available for Play explanations, 5 Save, 2 Save, Critical Save, Good Touch, MCVP and tempo, chop, Trash Before Chop, Early Game, Prompt, Self-Prompt, Finesse, overrides, unsupported rules, invalidated sources, and solver/fallback status.
+The precedence structure is:
 
-They need stable links to source events, stable card IDs, identities or witnesses, prerequisite paths, and reasons. The precise fixed-shape diagnostic schema is not yet chosen.
+1. Save Principle computes its urgency-gated override helper; it does not itself make failure to save a violation.
+2. Current Prompt/Self-Prompt, otherwise Finesse, supplies a compelled turn action, with an urgent protected Save exception.
+3. Card-level gates block playing or discarding unresolved protected/Save cards, waiting Plays, unsafe mixed ambiguity, and unsupported blind plays.
+4. Good Touch vetoes bad clues unless the known-Trash side-touch rule or Save Principle applies. Optional MCVP would be another clue veto but is currently off.
+5. Unified Play, legal Tempo shape, and the three Save meanings resolve at the focused-meaning surface. Tempo’s exact positive-follow versus mere-license status is unresolved.
+6. Early Game controls discard availability before the first actual chop discard.
+7. Trash Before Chop, chop, and no-chop rules classify discard targets.
 
-### Hierarchy inside one complete interpretation
-
-Start from the environment legal-action mask and ignore acting-player NOOP. Resolve convention logic in this order:
-
-1. Compute the Save Principle override gate.
-2. Enforce current Prompt/Self-Prompt, otherwise Finesse, while permitting a valid protected Save Principle clue.
-3. Apply card-level Play, Save, and ambiguity gates to specific play and discard actions.
-4. For clues, resolve the focused peer meanings: unified Play, 5 Save, 2 Save, and Critical Save.
-5. Determine whether a tempo-shaped clue satisfies a whitelisted exception, without assuming Tempo is a separate semantic family.
-6. Apply global clue vetoes: Good Touch unless overridden, then MCVP.
-7. Apply the Early Game discard gate.
-8. Apply Trash Before Chop, then chop, then no convention discard when there is neither trash nor chop.
-
-A valid Save clue is not a failed Play clue. Peer branch failures are suppressed before focused-family output. The focused family follows when at least one supported explanation survives; it violates only when no supported focused meaning exists. Global vetoes can still turn a locally valid focused clue into aggregate violation.
-
-### Aggregation across exact interpretations
-
-For each viable, fully covered exact interpretation, the shared declarative rule classifies an action as:
-
-- positively following or required;
-- licensed but not positively following;
-- hard forbidden;
-- `UNKNOWN` or `OUT_OF_SCOPE`.
-
-Then:
+Across exact viable interpretations, aggregation is conservative:
 
 ```text
 follow_mask[A] = true
@@ -333,63 +314,90 @@ if any viable, fully covered interpretation
 hard-forbids A
 ```
 
-If an action follows in one interpretation but is merely licensed in another, it is neutral. If any required rule is unsupported or unknown, hard shaping for the affected action is disabled rather than treating missing implementation as a prohibition.
+If an action follows in one interpretation but is merely licensed in another, it is neutral. If any required rule is unsupported or classification is `UNKNOWN`, hard shaping for that action is disabled. An empty model set must not use vacuous truth; it enters explicit trust-relaxation or fallback handling.
 
-An empty model set must not trigger vacuous truth; it enters explicit trust-relaxation or safe fallback handling. This universal-safety rule applies both to current classification and to the historical actor-knowledge checks used by inverse reasoning.
+The exact declarative boundary between “positively follows” and “merely licensed,” and the fixed-shape per-convention diagnostic and metric schema, remain to be specified. It must be done rule by rule without recreating strategy ranking or a complement-based violation mask.
 
-## Replay architecture
+## Temporal model and immutable classification
 
-### Persistent archive, transient semantics
+Classification precedes the public transition and reveal:
+
+```text
+analysis_t =
+    evaluate history through t - 1
+    for acting_player_t
+
+classify chosen action_t using analysis_t
+apply convention shaping to acting_player_t only
+step the environment
+record literal event_t
+```
+
+The cooperative environment reward may stay shared. H-Group reward or cost is assigned only to the acting agent. Past classification and shaping are immutable.
+
+If Bob plays because his complete pre-action HSM says he is Prompted or Finessed, then:
+
+```text
+Bob follow = true
+Bob violation = false
+```
+
+A later reveal may show that Alice’s source clue was bad. Future replay can distrust Alice’s interpretation and remove its current evidence, but it cannot retroactively blame Bob, reveal Bob’s card to his earlier self, or change Bob’s reward. Literal history is never rewritten.
+
+Replay therefore separates:
+
+1. **Ontic state:** each stable card’s candidate physical identity throughout its lifetime.
+2. **Epistemic state:** what each historical player could know immediately before each action.
+
+A later grounded reveal constrains ontic identity from the card’s birth boundary but does not grant that knowledge earlier. Conversely, a historical teammate who could see the current observer’s hidden card may legitimately constrain its candidate identity through their action.
+
+Historical inverse licensing asks:
+
+```text
+Under which assignments to the current observer's hidden cards
+would the observed action have been conventionally licensed
+from the historical actor's complete pre-action knowledge?
+```
+
+It does not ask whether the action happened to work in the completed world. Forward current-action classification and inverse historical licensing must use the same declarative rules, including:
+
+```text
+POSSIBLE(P):
+    at least one assignment consistent with the actor's knowledge satisfies P
+
+KNOWN(P):
+    every assignment consistent with the actor's knowledge satisfies P
+```
+
+“Knows playable” requires `KNOWN(playable)`. A favorable eventual reveal cannot license a gamble that failed this test at action time.
+
+## Persistent archive and grounded repairs
 
 Per game, persistent HSM state contains only:
 
-- game layout and episode metadata;
-- stable physical card registry;
-- canonical fixed-capacity event tape;
-- grounded fixed-capacity repair tape;
-- valid lengths and numeric fault state;
-- optionally one cached exact result for the current actor, so all consumers use the same analysis.
+- Layout and episode metadata.
+- Stable physical-card registry.
+- Authoritative fixed-capacity canonical event tape.
+- Fixed-capacity grounded repair tape.
+- Valid lengths and numeric fault state.
+- Optionally the cached exact or fallback result for the current actor.
 
-It does not persist observer families, exclusions, Prompt/Finesse obligations, interpretation branches, projected notes, convention-derived identities, contradiction-repair trees, or completed interpretation leaves.
+It does not persist semantic families, exclusions, obligations, interpretation branches, projected notes, convention-derived identities, contradiction trees, completed leaves, or semantic checkpoints.
 
-```text
-canonical event history + grounded repair tape
-                    │
-                    ▼
-       chronological fixed-capacity scan
-   compile guarded temporal constraints
-                    │
-                    ▼
-      propagation + streamed exact DFS
-                    │
-                    ▼
- current actor notes, local diagnostics,
- follow/violation/neutral-or-unknown masks
-                    │
-                    ▼
-         discard transient semantics
-```
+The event tape must reconstruct every historical pre-action boundary. It records, where necessary:
 
-The history scan is chronological once. DFS operates on the compiled constraint program, not by moving backward through events.
+- Action kind, actor, target, and environment action ID.
+- Clue attribute/value and touched stable card IDs.
+- Acted stable card ID.
+- Revealed identity and play success.
+- New stable card ID and owner on draw.
+- Historical hand ordering.
+- Token, life, fireworks, discard, score, and deck effects where they cannot be derived safely.
+- Valid event count and explicit history-overflow fault.
 
-### Canonical event tape
+Stable IDs, not slots, anchor every constraint. The tape contains literal physical and observational facts, not hidden epistemic shortcuts. Raw deck order and the current observer’s unrevealed true hand never become knowledge inputs merely because the environment stores them.
 
-The event tape must be sufficient to reconstruct every historical pre-action boundary and include at least:
-
-- action kind, actor, target, and environment action ID;
-- clue attribute/value and touched stable card IDs;
-- acted stable card ID;
-- revealed identity and whether a play succeeded;
-- new stable card ID and owner after a draw;
-- historical hand ordering;
-- token, life, fireworks, discard, and other public effects when they cannot be safely derived;
-- valid event count and explicit history-overflow fault.
-
-Literal physical effects are always retained even when the action’s convention explanation is later rejected. Focus is normally derived during replay because whether a card was already obtained may depend on an earlier invisible connection.
-
-### Grounded repair tape
-
-The shared repair tape contains only grounded card-local ontic constraints:
+Grounded card-local identity repair uses a separate tape, conceptually:
 
 ```text
 repair_count                 [games, max_turns]
@@ -398,7 +406,7 @@ repair_allowed_identities    [games, max_turns, repairs_per_turn]
 repair_excluded_identities   [games, max_turns, repairs_per_turn]
 ```
 
-For 25 standard identities, allowed and excluded sets can be packed `uint32` bitsets.
+For 25 identities, allowed and excluded sets fit packed `uint32` masks. A row means:
 
 ```text
 new_domain =
@@ -407,161 +415,136 @@ new_domain =
     minus excluded_identities
 ```
 
-Neutral rows allow all 25 and exclude none. Rows at the same effective boundary for the same stable card coalesce by intersecting allowances and unioning exclusions. An empty result is a grounded contradiction or implementation fault.
+Neutral values are all identities allowed and none excluded. Rows for the same boundary and card coalesce by intersecting allowances and unioning exclusions. An empty result is a grounded contradiction or fault. A repair cannot apply before its card exists.
 
-A repair cannot precede the card’s birth. Initial-deal, pre-action, post-draw, and first-existence boundaries need one precise convention.
+Repairs constrain ontic truth; history determines when each player learned the fact. Repair rows are not public events and never:
 
-A repair is not an event. It never:
+- Advance the event cursor.
+- Consume a clue.
+- Touch or focus a card.
+- Create an obligation.
+- Trigger inverse licensing.
+- Count as a teammate action.
+- Produce shaping.
 
-- advances the event cursor;
-- spends a token;
-- touches or focuses a card;
-- creates an obligation;
-- triggers inverse licensing;
-- counts as a teammate action;
-- produces shaping.
+They contain grounded facts only. Convention-implied evidence stays transient, time-gated, guarded, and provenance-bearing. Every repair capacity has an explicit overflow fault.
 
-It may constrain latent identity from birth without becoming knowledge available to historical players at birth. Convention-implied evidence remains a separate transient, time-gated, provenance-bearing class. Every capacity overflow is explicit; no row may be silently dropped.
+The precise indexing convention for initial deal, pre-action, post-action draw, and first card-existence boundaries—and the producer/admission policy for repairs—remain unresolved.
 
-### Ontic truth versus historical knowledge
+## Replay compilation and joint constraints
 
-Replay maintains two planes:
-
-1. **Ontic candidate state:** what each stable card actually is in a retrospective candidate world.
-2. **Epistemic historical state:** what each player could know immediately before each historical action.
-
-A later reveal constrains a card’s latent identity throughout its lifetime but never gives its owner that identity before the reveal. Conversely, another historical actor could see the current observer’s hidden card; under candidate assignment `w`, that actor saw exactly that assigned identity, so the actor’s action may legitimately constrain it.
-
-Historical licensing uses:
+At the beginning of acting player `O`’s turn at cutoff `t`, replay consumes only real events through `t - 1`:
 
 ```text
-observed_action is licensed by
-historical_actor_pre_action_knowledge(event, w)
+canonical event history + grounded repair tape
+                    |
+                    v
+       one chronological JAX scan
+   compile a guarded temporal constraint program
+                    |
+                    v
+       propagation + streamed exact DFS
+                    |
+                    v
+ actor-O notes, local diagnostics, aggregate masks
+                    |
+                    v
+        discard all transient semantics
 ```
 
-not whether the action happened to work in `w`.
+The scan transiently reconstructs symbolic knowledge and obligations for every player, then returns only the current actor’s output. It does not restore checkpoints, rewind semantic snapshots, or run DFS backward through event history. DFS searches the compiled program after the one chronological scan.
 
-Under the assumption that historical teammates follow complete hard conventions, assignments incompatible with the observed action’s historical licensing are pruned from convention-consistent branches. The resulting evidence remains `CONVENTION_IMPLIED`; it never becomes literal clue, reveal, or grounded evidence.
-
-The same declarative rule must implement current forward classification and historical inverse licensing. It needs explicit epistemic predicates:
+Within each event:
 
 ```text
-POSSIBLE(P): some assignment in the actor's feasible knowledge satisfies P
-KNOWN(P):    every assignment in the actor's feasible knowledge satisfies P
+freeze historical actor's pre-action knowledge and obligations
+→ evaluate observed action licensing
+→ create guarded convention evidence
+→ apply the literal physical event regardless of trust
+→ update every player's available knowledge
 ```
 
-An actor knows a card is playable only when playability holds throughout their feasible knowledge set.
+An action cannot independently justify itself with evidence it emits. The exact atomic encoding that permits a clue to jointly establish its own Play path and Prompt/Finesse dependencies without circular self-licensing remains unresolved. The same boundary issue applies when Good Touch checks whether newly touched side cards are known Trash after the clue.
 
-### Chronological compilation boundary
+Independent unary domains are insufficient. The transient program must support:
 
-At acting observer `O`’s turn `t`, replay reads real events only through `t-1`. The scan must:
-
-1. Initialize latent domains, public physical state, copy counts, and symbolic knowledge for every player.
-2. Apply grounded repairs at their effective card boundaries.
-3. Reconstruct every player’s knowledge using only information available then.
-4. Freeze the historical actor’s complete pre-action knowledge and obligations.
-5. Generate every finite supported H-Group interpretation for the event.
-6. Emit guarded interpretation, connection, obligation, and provenance constraints.
-7. Evaluate the observed action through the shared licensing rule.
-8. Emit convention-implied evidence with source, actor, rule, availability turn, stable-card references, and prerequisite literals.
-9. Apply the literal physical event regardless of semantic survival.
-10. Update player knowledge from the event.
-11. Advance obligations.
-
-The critical within-event boundary is:
-
-```text
-freeze pre-action knowledge
-→ evaluate action licensing
-→ create convention evidence
-→ apply literal event
-→ update player knowledge
-```
-
-An action cannot justify itself using independent convention evidence produced by that action.
-
-### Joint temporal constraint program
-
-Independent per-card domains are insufficient. The transient program needs:
-
-- unary allowed and excluded identities;
-- equality and inequality;
-- global Hanabi copy limits;
-- existential, `AtLeast`, `AtMost`, and exact-cardinality constraints;
-- guarded disjunctions;
-- ordered stable-card witnesses;
-- obligation state and progress transitions;
-- earlier-interpretation prerequisites;
-- action-license assumptions;
-- source event, actor, rule, availability, and provenance links;
-- grounded versus `CONVENTION_IMPLIED` evidence classes.
+- Allowed and excluded identities.
+- Equality, inequality, and global Hanabi copy limits.
+- Existential, `AtLeast`, `AtMost`, and exact-cardinality constraints.
+- Guarded disjunctions and ordered stable-card witnesses.
+- Obligation state and progress.
+- Prerequisites on earlier interpretations.
+- Action-license assumptions.
+- Source event, actor, rule, availability turn, and provenance.
+- Distinct grounded and `CONVENTION_IMPLIED` evidence classes.
 
 For example:
 
 ```text
-exactly one card in this frozen historical hand is B5
-and exactly one other card is P5
+(a = R and b = B)
+or
+(a = B and b = R)
 ```
 
-cannot be reduced safely to two independent unary `{B5,P5}` domains. The same warning applies to saved-2 existentials, Prompt/Finesse witnesses, copy limits, and Play prerequisite paths.
+must not be flattened to:
 
-Only complete hard convention rules may prune candidate worlds or emit convention-implied identity evidence. Physical legality, hard licensing, hard obligations, explicit overrides, soft strategy preferences, and unsupported or out-of-scope behavior must be distinct. Missing implementation returns `UNKNOWN` or `OUT_OF_SCOPE`, never `FORBIDDEN`.
+```text
+a in {R, B}
+b in {R, B}
+```
 
-### Source trust, contradiction, and immutable past shaping
+because the latter admits both cards taking the same identity. The same requirement applies to copy limits, existential saved-2 claims, connection witnesses, and branch prerequisites.
 
-Every convention source is guarded from the beginning:
+Convention-implied evidence prunes assignments only inside a trusted-source branch under the assumption that teammates follow the implemented hard conventions. It remains tagged `CONVENTION_IMPLIED`, never becomes equivalent to grounded evidence, and disappears when the source becomes untrusted. Its downstream dependants must remain guarded by the same provenance chain.
+
+## Trust, contradiction, and fallback
+
+Every source convention action has a guarded trust variable from the beginning:
 
 ```text
 trusted(source_event)
-    → convention interpretation and derived evidence are active
+    -> its interpretation and derived convention evidence are active
 
 not trusted(source_event)
-    → retain only literal physical effects
+    -> retain only its literal physical effects
 ```
 
-Prefer interpretations with no violated source. If none exist:
+The solver should prefer explanations with no violated sources. If none exist:
 
-1. Minimize the number of untrusted or violated source events.
+1. Minimize the number of violated or untrusted source events.
 2. Retain all equally minimal explanations.
-3. Disable evidence derived from those sources.
+3. Disable convention evidence derived from violated sources.
 4. Preserve independent convention evidence.
 5. Preserve historical beliefs needed to explain downstream actors.
-6. Retain every literal physical effect.
-7. Never alter past rewards or costs.
+6. Preserve every literal physical effect.
+7. Never modify past rewards or costs.
 
-A compelled response cannot become independent proof of a false card identity when all its support came from a source later found invalid; provenance guards downstream inference.
+This prevents Bob’s response to Alice’s bad clue from becoming independent evidence for a false identity when all of Bob’s support came from Alice, while preserving why Bob’s action was licensed at the time.
 
-If exact minimum-violation handling is deferred, the permitted safe first fallback is a separate grounded-feasibility program. When the fully trusted convention program is unsatisfiable, return grounded-only current state with zero convention shaping. Never present a partial or exhausted search as exact.
+If selective minimum-violation solving is deferred, the safe fallback is a separate grounded feasibility program. When the fully trusted convention program is unsatisfiable, return grounded-only current state with zero convention shaping. Never label partial search as exact.
 
-Classification always happens before the public transition and reveal. If Bob’s complete pre-action actor-visible state requires a play, Bob receives:
+Whether minimum-source relaxation or grounded-only neutral fallback is mandatory for the first production implementation remains unresolved.
 
-```text
-follow = true
-violation = false
-```
+## Exact search, JAX shape, and failure behavior
 
-A later misplay never changes it. Later replay may mark Alice’s source clue untrusted for current reasoning while preserving the beliefs that explained Bob’s historical action.
+After compilation, the initial exact solver should:
 
-### Exact streamed search
-
-After compilation:
-
-1. Remove unary-domain values.
+1. Remove unary domain values.
 2. Resolve forced singleton decisions.
 3. Propagate guarded prerequisites.
-4. Propagate cardinality bounds.
-5. Enforce exact copy feasibility.
+4. Propagate lower and upper cardinality bounds.
+5. Apply exact copy-limit feasibility.
 6. Advance or reject obligations.
 7. Reject contradictions.
 8. Choose the next unresolved decision.
-9. Visit one interpretation at a time with a fixed-depth DFS stack.
-10. Verify exact constraints at each candidate leaf.
-11. Aggregate notes and action classifications.
+9. Visit interpretations with a fixed-depth DFS stack.
+10. Verify every exact constraint at a candidate leaf.
+11. Aggregate that leaf’s outputs.
 12. Discard the leaf and continue.
 
-There is no fixed `max_leaves` and no stored leaf array. DFS depth is bounded by the statically bounded number of decision variables, but completed interpretations are not capped.
+There is no stored leaf list and no semantic `max_leaves` cap. The stack depth is statically bounded by the number of decision variables, but the number of completed interpretations is not capped. Exact relevance analysis should aggregate don’t-care subtrees whose assignments cannot affect a constraint or requested output.
 
-Initial deterministic choice order is:
+The initial deterministic decision key is:
 
 ```text
 source event
@@ -570,19 +553,11 @@ source event
 → identity or witness value
 ```
 
-The first search optimization is most-constrained-first with the static key as a tiebreak. Both orders must produce bit-identical results. Exact relevance analysis should collapse don’t-care subtrees rather than enumerate irrelevant own-hand assignments.
+The first search optimization is most-constrained-first, breaking ties with that static key. Both orders must yield bit-identical outputs; a difference indicates order-dependent semantics or incomplete aggregation.
 
-Residual branches may merge only when identity domains, active guards, obligation state and progress, violation assumptions, future-relevant provenance, and output consequences are equivalent. Identical unary projections are insufficient:
+Initial branch merging is exact syntactic deduplication only. Two branches may merge only when their remaining domains, active guards, obligations and progress, violation assumptions, future-relevant provenance, and output consequences agree.
 
-```text
-(a=R and b=B) or (a=B and b=R)
-```
-
-is not independent `a,b ∈ {R,B}`.
-
-The first implementation should use exact syntactic deduplication only. A bounded cache may stop accepting entries and continue without merging; capacity may affect performance, never semantics.
-
-### JAX and failure semantics
+A bounded merge cache may stop taking entries when full and continue unmerged. Cache capacity may affect speed but never semantics.
 
 The intended compiled shape is:
 
@@ -594,33 +569,52 @@ jit(vmap(replay_one_game))
     └── pure result projection
 ```
 
-Use packed bitsets, integer rule and fault enums, fixed arrays, valid masks, guarded sentinel indices, monotone propagation, numeric diagnostics, and no Python strings or dynamic metadata in compiled state. Discrete HSM output is stopped from gradient propagation.
+Use:
 
-Exact search remains exponential. At 1,024 environments, 128 rollout steps, and a 108-row horizon, padded scans alone imply:
+- Packed identity bitsets.
+- Integer enums.
+- Fixed-shaped arrays.
+- Explicit valid masks.
+- Guarded sentinel indices.
+- Monotone propagation.
+- Numeric diagnostics.
+- No Python strings or dynamic metadata in compiled state.
+
+The player dimension stays within one game replay; batching is across games. Gradients stop through the discrete reasoning result.
+
+Exact search remains exponential in the worst case, and batched `while_loop` execution runs until the hardest lane finishes. The supplied workload illustrates the risk:
 
 ```text
-1024 × 128 × 108 = 14,155,776
+1024 environments × 128 rollout steps × 108 history rows
+= 14,155,776 event-lane iterations per PPO update
 ```
 
-event-lane iterations per PPO update before propagation or search. Approximate search work is:
+before propagation or DFS. Approximate search work is:
 
 ```text
-131,072 × N × C
+131,072 × average search nodes N × constraint rows C
 ```
 
-lane-constraint inspections.
+so `N = 100`, `C = 1000` is already roughly 13 billion simple lane-constraint inspections.
 
-A batched `while_loop` normally continues until the hardest game finishes. Completed lanes remain masked, so one pathologically ambiguous game can stall the batch. This makes straggler, microbatch, and `lax.map` benchmarks necessary.
+The archive must therefore live once per environment rather than be copied into all rollout transitions. Compute one result per game turn and reuse it for policy-side consumption, selected-action classification, shaping, and diagnostics.
 
-A 10–16 KiB archive per game is reasonable once per environment but would cost roughly 1.25–2 GiB if copied into all 128 transitions.
+Required engineering includes:
 
-The design therefore requires one replay per game turn, reuse of its result, packed storage, strong propagation, relevance pruning, exact don’t-care aggregation, straggler benchmarks, and compile-time, memory, and node-count instrumentation.
+- Packed masks.
+- Strong copy and cardinality propagation.
+- Relevance pruning.
+- Exact don’t-care aggregation.
+- Node, compile-time, and memory instrumentation.
+- Microbatch and `lax.map` straggler benchmarks.
 
-A watchdog may report `SEARCH_EXHAUSTED` but cannot return incomplete work as exact. History, repair, constraint, stack, provenance, or search faults neutralize HSM hard masks, rewards, and costs for the affected lane.
+A watchdog may return `SEARCH_EXHAUSTED`; it must never return incomplete work as exact. Any event, repair, constraint, stack, provenance, diagnostic, or search capacity fault must be numeric and explicit and must neutralize HSM-derived hard masks, rewards, and costs for that lane.
 
-### Deep public interface and timing
+Exact capacities and watchdog budgets remain unresolved.
 
-The semantic engine should expose only:
+## Deep module boundary and training timing
+
+The external HSM interface is intentionally small:
 
 ```text
 record_transition(
@@ -640,170 +634,135 @@ evaluate_turn(
 
 `HSMTurnResult` contains:
 
-- current-actor note projections;
-- aggregate follow, violation, and neutral-or-unknown masks;
-- per-convention diagnostics;
-- exact or fallback status;
-- semantic violation summary;
-- numeric fault;
-- bounded solver diagnostics.
+- Current-actor note projections.
+- Follow and violation masks plus neutral or unknown coverage.
+- Local per-convention diagnostics and hierarchy-resolved aggregate summaries.
+- Exact versus fallback status.
+- Semantic violation summary.
+- Numeric capacity or search fault.
+- Bounded solver diagnostics.
 
-Callers do not manipulate constraints, transient player knowledge, obligations, provenance graphs, DFS stacks, merging, or propagation.
+Callers do not manipulate constraint arrays, transient player knowledge, obligation automata, provenance graphs, DFS stacks, propagation state, or merge caches.
 
-Training, evaluation, and live-play adapters must produce the same canonical event encoding and call the same replay module. Current actor analysis is computed once and reused for current-action classification, shaping, diagnostics, and any configured policy use.
+Training, evaluation, and live or proxy play must produce the same canonical event encoding and invoke the same replay rules.
 
-Timing is fixed:
+Compute and cache one actor analysis for policy-side use, chosen-action classification, convention reward or cost, and diagnostics. The full archive stays once per environment; trajectories store compact outputs and any needed episode or prefix references.
 
-```text
-analysis_t = evaluate history through t-1 for acting_player_t
-classify chosen action_t using analysis_t
-apply convention shaping to acting_player_t only
-step the environment
-record literal event_t
-```
+For OBL fictitious states, observation-equivalent hidden-hand samples must receive identical HSM output, so the online actor-safe result may often be reused rather than recomputed. Archive ownership and caching rules for all fictitious-state cases remain to be specified.
 
-The cooperative environment reward may remain shared; H-Group shaping is actor-only. Past shaping is immutable.
+If the environment auto-resets in `step`, record the terminal action and reveal from the pre-state and raw transition before replacing them with the new episode, then reset the HSM archive in lockstep.
 
-Terminal transitions must be recorded from the pre-reset state and raw transition before an auto-reset replaces the episode, and the archive must then reset in lockstep.
+The engine must output violation masks, but whether any configuration hard-masks violating actions at training or inference versus using only convention cost remains unresolved.
 
-The archive lives once per environment. Learner trajectories store compact HSM outputs or references rather than full history copies. OBL fictitious-state handling must preserve observation equivalence: observation-equivalent sampled hidden hands should produce identical actor-safe output, allowing cached online analysis to be reused where valid.
+## Live package reality on the current branch
 
-## Current branch: what exists and what does not
+The current branch is `hgroup-ravi` at `589257b989d1c9443c4bc1ad4073bb594a1c048b`. The nested package is a well-tested component prototype, not a production HSM.
 
-At current HEAD `6bf1db0`, the nested package is a substantial but isolated milestone implementation aligned with the now-superseded persistent-store plan.
+Its useful foundations are real:
 
-### Reusable foundations
+- `config.py` derives two-to-five-player hand geometry and action-space sizes.
+- `action_codec.py` dynamically encodes and decodes discards, plays, relative-target color/rank clues, and NOOP without a hard-coded 21-action layout.
+- `transition.py` extracts and validates typed public transitions from pre-state, action, and post-state, including clue targets and touches, public removals, and identity-hidden draws.
+- `card_registry.py` assigns stable IDs at reset, follows cards through compaction and zones, and allocates draws.
+- `public_state.py` has fixed arrays for boards, stable-card locations, positive and negative clue masks, touch bundles, revealed identities, focus/chop-at-touch, and a small diagnostic trace.
+- `semantic_memory.py` constructs observer-safe base domains: visible opponent cards are singleton identities; self hands use only public clue and remaining-copy information.
+- `types.py` supplies registered-pytree fixed-capacity schemas for families, supports, exclusions, obligations, contradictions, and projected notes.
+- `rules/focus.py` and `rules/chop.py` implement the slot orientation and four-case focus/chop helpers.
+- `rules/play_clues.py`, `rules/save_clues.py`, the clue reducer, and `notes.py` provide a narrow first pass at direct or waiting Play, 5/2/Critical Save masks, family rows, and note projection.
+- The nested tests strongly exercise action geometry, two-to-five-player local transitions, stable IDs, compaction and draws, malformed-input rejection, hidden-information boundaries, fixed shapes, focus/chop, and current play/save mask arithmetic.
 
-- `config.py` and `action_codec.py` derive dynamic action layouts for two-to-five players and four/five-card hands instead of assuming 21 actions.
-- `card_registry.py` provides stable card IDs, slot compaction, draw assignment, and removed zones.
-- `transition.py` performs detailed public pre/action/post validation and deliberately omits a drawn card’s hidden identity.
-- `public_state.py` tracks board state, clue-positive and clue-negative domains, touch bundles, chop-at-touch, public reveals, stable locations, Early Game state, and an action trace.
-- `rules/focus.py` and `rules/chop.py` implement the documented focus and chop primitives.
-- `semantic_memory.py` computes observer-relative base domains: an observer’s own live cards remain clue/copy domains, visible opponent cards are exact, and removed public cards become exact.
-- Initial play/save interpretation, fixed-shape schemas, structured note projection, and the scenario/unit test corpus are useful reference material.
+These are reusable concepts and scenario tests, but most host implementations need translation into the new archive/replay core rather than incremental extension.
 
-These are reusable concepts and test cases, not a guarantee that the eager code can be lifted unchanged into the final compiled replay engine.
+Actual semantic behavior is shallow:
 
-### Current semantic behavior
+- `FamilyKind.PLAY` and `FamilyKind.DELAYED_PLAY` are separate, directly contradicting unified Play.
+- A clue appends independent soft rows for `PLAY`, `DELAYED_PLAY`, `FIVE_SAVE`, `TWO_SAVE`, and `CRITICAL_SAVE`; it does not compile one joint focused interpretation.
+- Waiting Play support is a narrow lookup against already-active Play rows. It creates no ordered connection path or dependency obligation and may reuse an ambiguous support card for several ranks.
+- `families.py`, `exclusions.py`, `obligations.py`, and `contradictions.py` are allocation or append scaffolds. Good Touch, Trash, Prompt, Self-Prompt, Finesse, exclusions, contradiction detection, provenance repair, and lifecycle transitions are absent.
+- Active possible and inferred domains are aliases of base domains; semantic evidence does not constrain them.
+- Play and discard transitions leave semantic stores unchanged. Families and supports are never satisfied, broken, invalidated, superseded, or consumed.
+- Note projection unions all active rows, including stale rows on cards already in discard or fireworks. It cannot express joint prerequisites.
+- The note renderer uses `R,Y,G,B,P` while the package’s environment mapping is `R,Y,G,W,B`, mislabelling indices 3 and 4.
+- Standard `[3,2,2,2,1]` copy counts are embedded in semantic logic, so the apparent layout abstraction does not imply variant support.
 
-`types.py` still defines separate `PLAY` and `DELAYED_PLAY` family kinds. On each clue, `semantic_memory.py` appends one generic clue support and separate soft family rows for Play, Delayed Play, 5 Save, 2 Save, and Critical Save.
+The current architecture is explicitly incremental and anti-replay. `update_hgroup_state` consumes one transition and carries semantic stores forward. `public_state.py` declares its trace diagnostic-only. Tests assert advancement without replay and explicitly forbid event or replay logs, checkpoints, previous inference, repair epochs, rewind, semantic history, or recomputation fields.
 
-Delayed grounding finds prerequisite family and card IDs, but the reducer discards that dependency provenance; it creates no ordered path or obligation.
+The diagnostic trace is not authoritative:
 
-The reducer actively uses only family and support stores. Exclusion, obligation, and contradiction schemas and helpers exist but production updates never call them. Non-clue transitions preserve semantic stores byte-for-byte, so:
+- It omits action, clue, removal, draw, and board facts required for replay.
+- It uses clue bundle counters rather than unique event IDs.
+- It silently stops recording after capacity while state continues.
 
-- played and discarded cards retain active families;
-- nothing is satisfied, consumed, invalidated, deduplicated, superseded, reconciled, or repaired;
-- re-clues append more rows.
+The code is JAX-shaped, not JAX-operational. State containers are pytrees, and tests only JIT an identity function over them. The actual path uses NumPy conversions, host dataclasses and registry objects, Python tuples, dictionaries, sets, loops, `int`, `bool`, data-dependent Python branches, and appenders that concretize counters.
 
-Notes project active family masks, but the active possible and inferred caches are essentially copied from base domains rather than reduced through full semantics. The renderer also hard-codes `R,Y,G,B,P` while the environment order is `R,Y,G,W,B`, so standard color indices render incorrectly.
+No test JITs, vmaps, or scans transition extraction, registry updates, rule interpretation, store updates, note projection, or `update_hgroup_state`. The package cannot enter the jitted and vmapped training step without redesign.
 
-The public action trace silently stops writing after `max_turns` while the turn counter continues; it does not raise the explicit overflow fault required by the final architecture. Other semantic-store overflow is a sticky root fault that freezes later appends.
+The nested package has no consumer outside its own source and tests. `conventions/utils.py` routes verifier type `h-group` to legacy flat Chop, Play, Save, Good Touch, and Prompt verifiers.
 
-The exposed layout permits arbitrary positive color and rank counts, while semantic initialization and save logic assume standard five-rank Hanabi. The final scope should make the standard-topology contract explicit.
+`train.py`, `BaseConventionRewardWrapper`, adaptive constraints, policy or loss masks, evaluation, and proxy evaluation all use that legacy route or the direct `conventions/resolved.py` classifier. The wrapper state contains only raw environment state, not an HSM archive. Adaptive constraints are two-player-only and reject Prompt. No bridge or parity suite connects the nested Python prototype to the bundled reference H-Group implementation.
 
-### Not production-JAX and not integrated
+The implementation history confirms the separation. The surviving nested core was added from April through the May focus, Play/Save, and note work. A nested resolved action classifier was briefly added and immediately reverted in June; subsequent constrained-RL integration developed the direct legacy convention path instead. Later training functionality therefore does not imply that the nested HSM advanced or became integrated.
 
-The fixed-shape state dataclasses are pytrees and can pass through an identity `jax.jit`, but the actual path is eager Python and NumPy:
+The tests are valuable component evidence but do not prove production behavior:
 
-- `PublicTransition` and `CardRegistry` are Python objects.
-- Extraction uses dataclasses, enums, tuples, sets, and Python validation.
-- Reducers use `int(...)`, `np.asarray`, NumPy mutation, and Python loops.
-- Reset and update are not exercised under `jit`, `vmap`, or `lax.scan`.
+- Many semantic tests seed fireworks, clues, or family rows directly instead of deriving them from chronological games.
+- Waiting and note tests often hand-insert family rows.
+- No nested test covers Good Touch, Prompt/Finesse obligations, contradictions, replay, candidate-action classification, production-wrapper/JaxMARL integration, JIT/vmap/scan execution, complete games, or parity scenarios.
+- One notes “reordering” test projects the same state twice without reordering.
+- Existing anti-replay tests must be replaced because they enforce the opposite target architecture.
 
-There is no composite wrapper that atomically carries environment, archive or registry, and H-Group state. Tests manually coordinate extraction, registry update, and semantic update.
+## Required change from current package to intended system
 
-No production consumer outside the nested package and tests imports `HGroupState`, `initialize_hgroup_state`, `update_hgroup_state`, notes, codec, or registry.
+The useful boundary is conceptual reuse, not preservation of the incremental core.
 
-`conventions/utils.py` maps every verifier type containing `h-group` to legacy flat Chop, Play, Save, GTP, and Prompt verifiers. `train.py`, `BaseConventionRewardWrapper`, evaluation, and cross-play therefore use the flat path.
+1. Retain or translate game geometry, dynamic action encoding, transition validation cases, stable-card identity, observer-safe information boundaries, focus/chop semantics, packed identity ideas, and useful scenario fixtures.
+2. Replace the diagnostic trace and carried semantic stores with the authoritative canonical archive, grounded repair tape, explicit lengths and faults, and optional cached turn result.
+3. Rebuild transition and registry state as self-contained fixed-shape JAX pytrees. Translate every reducer and rule from host NumPy or Python control flow to `jax.numpy`, `lax.scan`, and `lax.while_loop`, with genuinely static topology and capacities.
+4. Replace family-row append logic with the temporal compiler, joint guarded constraints, source trust, obligation automata, exact propagation and DFS, and conservative aggregation. Unified Play is foundational; do not preserve `DELAYED_PLAY` as an outward or internal semantic category.
+5. Encode focused Play/Save/Tempo handling, Good Touch and its Trash exception, Save Principle, Trash Before Chop, chop, Early Game, Prompt, Self-Prompt, Finesse, source trust, and actor-relative forward/inverse licensing as shared declarative rules.
+6. Make notes, local diagnostics, and aggregate masks pure projections of the exact current replay result. Preserve convention and family evaluation visibility without exposing solver internals.
+7. Replace canonical `h-group` routing so reset, raw terminal-transition capture, archive update, turn evaluation, policy-side consumption, shaping, training metrics, evaluation, and proxy/live play share the new module and event encoding.
+8. Add end-to-end chronological scenarios covering stale-source rejection, immutable historical classification, observer equivalence, Good Touch/Save override asymmetry, unique connection ownership, non-stacking Finesse, double-chop 2, convention-derived Trash, exact-search order invariance, fault neutralization, production-environment parity, and real JIT/vmap/scan behavior.
+9. Benchmark compile time, memory, node counts, microbatching, and pathological batch stragglers before calling the system production-ready.
 
-The active `conventions/resolved.py` composes legacy masks, hard-codes 21 actions and clue IDs 10–19, and rejects Prompt.
+Do not route the target through the old flat predicates, preserve persistent semantic trees as a compatibility layer, or let current tests dictate the new architecture. The current package is neither complete nor production-ready, but its codec, stable-card and public-transition concepts, observer-boundary tests, and fixed-shape discipline provide a credible base for the replacement.
 
-The nested suite has 15 modules and roughly 251 test functions covering codec and layout, transitions, registry, public state, hidden-information boundaries, store shapes and faults, focus and chop, initial play/save ambiguity, and notes. It does not cover:
+## Explicitly rejected alternatives and scope boundaries
 
-- production imports or integration;
-- replay;
-- action masks or rewards;
-- family lifecycle;
-- Good Touch;
-- Prompt or Finesse;
-- grounded trash;
-- exclusions, obligations, contradiction, or trust repair;
-- a complete-game semantic trace;
-- reducer execution under compiled JAX control flow.
+- No `not-followed` or missed-opportunity label.
+- No assumption that not-following equals violation.
+- No strategy ranking among convention-valid actions.
+- No use of hidden self-card truth or hindsight to forgive an action.
+- No rewriting past rewards or costs after later evidence.
+- No persistent semantic families, obligations, notes, convention identities, contradiction trees, leaf arrays, or semantic checkpoints.
+- No incremental branch mutation, recursive repair, checkpoint rewind, or backward DFS through history.
+- No separate Delayed Play clue, family, note, or mask.
+- No deterministic turn-order owner or unresolved possible-owner branches for ambiguous Prompt/Finesse connections.
+- No merging, moving, or overwriting a second unresolved Finesse.
+- No collapsing joint relations to independent unary domains.
+- No fixed cap on the number of completed exact interpretations and no “first explanation wins.”
+- No incomplete search presented as exact; faults neutralize shaping.
+- No unsupported convention treated as forbidden.
+- No global erasure of receiver-side Good Touch inference under Save Principle.
+- No rule that any discard ends Early Game; known-trash discard does not.
+- No restriction of Trash knowledge to positive clues or grounded evidence only.
+- No MCVP or old Tempo whitelist enabled by default.
+- No automatic hard masking of violating actions unless a later configuration decision explicitly selects it.
 
-Several tests preload families or mutate state instead of reaching cases through legal history. One note-invariance test does not actually reorder the claimed card, and some topology scenarios skip unavailable combinations.
+## Open decisions that must remain open
 
-Relevant history:
-
-- `a7936f6`: codec, transition, and registry;
-- `5fb2c32`: real-environment fixtures and zone/draw corrections;
-- `57b53f9`: persistent HSM schema and public layer;
-- `5349c50`: focus/chop, play/save interpretation, and notes.
-
-There have been no nested source or test changes since `5349c50`.
-
-A temporary nested `resolved.py` adapter was added in `86462e5` and reverted in `2edef42`. The current flat resolver is deliberately legacy-facing. The `h-group` factory route predates the nested package and was never switched.
-
-## Document and artifact status
-
-Keep `docs/h-group/` as the Level-1 semantic baseline, but align it explicitly with the later decisions:
-
-- Replace separate Delayed Play terminology and projections with one relational Play meaning and readiness/path display.
-- Reconcile the guide’s duplicate-based “trash can be playable” wording with the grounded-trash classifier invariant.
-- Encode unique Prompt/Finesse ownership, the double-chop 2 exception, actor-relative override notes, and exact tempo whitelist where absent.
-- Correct known Good Touch and Early Game example defects and formatting errors.
-
-Both current plans should be treated as superseded architecture documents, not edited as if their persistent current-state HSM were still the target. Their semantic vocabulary, stable-ID work, observation-safety requirements, provenance needs, and scenario corpus remain useful historical input.
-
-`agent-docs/audits/h-group-audit.md` remains useful as historical gap analysis, not current implementation status.
-
-The former milestone-3 audit is deleted at HEAD. Its historical content is available at:
-
-```text
-git show 6bf1db0^:agent-docs/audits/milestone-3-implementation-audit-2026-04-24.md
-```
-
-It must not be cited as current test or implementation evidence.
-
-Older exported paths under `docs/` resolve to current `agent-docs/plans/` and `agent-docs/audits/`. `third_party/hanabi-bot` is now `third_party/willflame-bot`.
-
-Willflame is a structural and scenario reference only. Do not import its rewind architecture, handcrafted clue ranking, urgency, move-selection policy, or higher-level conventions as Level-1 authority.
-
-## Scope boundaries and rejected alternatives
-
-The intended system excludes:
-
-- the old flat verifier modules as implementation targets;
-- a `not-followed` or missed-opportunity label;
-- treating every non-follow action as a violation;
-- strategy ranking among convention-legal actions, including “wrong teammate saved” or generic turn-efficiency penalties;
-- hidden self-card truth or eventual outcome in actor-facing classification;
-- deterministic ordering among known-trash cards;
-- hidden seat-order or unresolved possible-owner branches for Prompt/Finesse;
-- separate Delayed Play families, notes, masks, or clue types;
-- a persistent semantic tree of families, exclusions, obligations, and notes;
-- incremental branch mutation, recursive contradiction repair, checkpoint restoration, or retroactive reward repair;
-- stored leaf arrays or a fixed completed-interpretation cap;
-- treating missing rule implementation as proof of violation;
-- globally deleting receiver-facing Good Touch inference under Save override;
-- ending Early Game on a known-trash discard;
-- merging branches merely because unary note projections match;
-- allowing caches, overflow, or watchdogs to change exact semantics;
-- allowing repair rows to behave like public events;
-- letting an action consume independent convention evidence it just emitted;
-- arbitrary Willflame levels, variants, or action-choice heuristics.
-
-## Genuine unresolved decisions
-
-- **Same-event connection co-validation:** a clue may jointly create its Play path and Prompt/Finesse dependencies, but it cannot license itself from independent evidence it just emitted. An atomic guarded interpretation whose pieces are co-validated is the apparent representation, but this was not explicitly settled.
-- **Local Save meaning versus override urgency:** current discard-target status clearly controls Save Principle’s override. It remains unclear whether a structurally valid, clean Save clue to a chop card before it becomes the current discard target locally follows Save while merely lacking override authority, or whether it is not yet a valid Save action at all.
-- **Tempo representation:** tempo legality and its whitelist are settled; whether Tempo is a top-level focused meaning, a unified-Play subtype, or only an MCVP shape and exception flag is not.
-- **Policy masking:** violating actions remain selectable at inference and receive training cost, but cached output was also named for policy action masking. Whether hard masking is optional, training-only, or disallowed is unresolved.
-- **Grounded repair authority:** the repair tape’s shape and effect are settled, but who emits repairs and the exact admission criterion for grounded rows are not.
-- **Trust-relaxation phase:** minimum-violated-source solving is the full target, while grounded-only zero-shaping fallback is explicitly allowed initially if exact selective solving is deferred.
-- **Capacities and watchdog budgets:** every overflow and fault must be explicit, but event, repair, constraint, stack, provenance, diagnostic, cache, and search budgets are unset.
-- **Per-convention diagnostic schema:** detailed visibility and provenance are required, but row taxonomy, capacity, aggregation, and emitted metric names are unset.
-- **Tempo versus Early Game:** it is unclear whether every whitelisted tempo clue counts as an available hierarchy-legal clue that blocks an Early Game discard, or whether only ordinary Play/Save clues do.
-- **OBL history ownership:** observation equivalence is mandatory, but the exact archive, reference, and caching design for fictitious hidden-state samples is unsettled.
-- **Physical versus convention legality API:** the system must distinguish them, but guide language such as “illegal” and “not allowed” still needs a consistent mapping into statuses and masks.
+- Exact repair and event boundary indexing for initial deal, pre-action, post-action draw, and card birth.
+- Who may emit a grounded repair and the exact admission and coalescing contract.
+- Atomic same-event constraint semantics for a clue that jointly creates its Play explanation and connection obligations without circular self-evidence.
+- The analogous post-clue/non-circular boundary for proving every newly touched non-focused card Trash in the Good Touch exception.
+- Tempo’s exact relationship to unified Play and whether a legal Tempo clue positively follows or is merely licensed.
+- Optional Tempo/MCVP flag names, polarity, and enabled behavior; whether old exceptions have any future role.
+- Whether an always-legal Tempo clue counts against an Early Game discard.
+- The local diagnostic state for the known-Trash Good Touch exception.
+- Rule-by-rule meaning of positive follow versus mere license, plus the fixed-shape per-convention diagnostic and metric taxonomy.
+- Multiple simultaneous Prompt lifecycle and priority.
+- Whether violation output is ever a policy hard mask or only a cost and diagnostic surface.
+- Minimum hard-rule coverage required before exact convention shaping is enabled.
+- Whether the first production implementation must support minimum-untrusted-source relaxation or may initially use grounded-only zero-shaping fallback.
+- Concrete capacities and watchdog budgets for events, repairs, constraints, obligations, provenance, DFS, diagnostics, and caches.
+- Complete archive and result ownership and cache-reuse rules for OBL fictitious hidden-state samples.
