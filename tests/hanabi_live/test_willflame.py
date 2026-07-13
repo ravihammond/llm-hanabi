@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import yaml
@@ -9,6 +10,7 @@ import yaml
 from hanabi_live import timing
 from hanabi_live import willflame as willflame_module
 from hanabi_live.bot_protocol import BotFailureError
+from hanabi_live.compose_progress import ComposeProgressEvent
 from hanabi_live.control_api import CreatedBotJoinSession
 from hanabi_live.willflame import (
     DockerComposeWillflameRuntime,
@@ -28,6 +30,15 @@ def _join_session(
         server_url=server_url,
         our_player_index=0,
     )
+
+
+def _as_compose_runner(
+    command_runner: willflame_module.CommandRunner,
+) -> willflame_module.ComposeRunner:
+    def run(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        return command_runner(command)
+
+    return run
 
 
 def test_native_willflame_runtime_is_removed() -> None:
@@ -65,14 +76,20 @@ def test_compose_willflame_runtime_writes_session_override_and_starts_services(
     env_file = tmp_path / "hanabi-live.env"
     base_compose.write_text("services: {}\n", encoding="utf-8")
     env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
-    calls: list[list[str]] = []
+    quiet_calls: list[list[str]] = []
+    compose_calls: list[list[str]] = []
+
+    def run_compose(command, *, on_event) -> subprocess.CompletedProcess:
+        compose_calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
 
     runtime = DockerComposeWillflameRuntime(
         compose_file=base_compose,
         env_file=env_file,
         override_dir=tmp_path,
-        command_runner=lambda command: calls.append(command)
+        command_runner=lambda command: quiet_calls.append(command)
         or subprocess.CompletedProcess(command, 0, "", ""),
+        compose_runner=run_compose,
     )
 
     runtime.start(
@@ -116,10 +133,13 @@ def test_compose_willflame_runtime_writes_session_override_and_starts_services(
         "join_credential=token-2",
         "convention=RefSieve",
     ]
-    assert calls == [
+    assert quiet_calls == []
+    assert compose_calls == [
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -132,6 +152,203 @@ def test_compose_willflame_runtime_writes_session_override_and_starts_services(
             "willflame-roster-player-2",
         ]
     ]
+
+
+def test_compose_willflame_runtime_reports_streamed_resource_timing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    base_compose = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    base_compose.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_001_000_000,
+            1_020_000_000,
+            1_020_000_000,
+            1_021_000_000,
+            1_021_000_000,
+        ]
+    )
+    monkeypatch.setattr(time, "perf_counter_ns", lambda: next(clock_values))
+    progress = [
+        ("Image node:22-bookworm", "Working", "Pulling", 1_002_000_000),
+        ("Container project-hanabi-live-db-1", "Working", "Waiting", 1_003_000_000),
+        (
+            "Container project-hanabi-live-server-1",
+            "Working",
+            "Waiting",
+            1_004_000_000,
+        ),
+        (
+            "Container project-willflame-roster-player-1-1",
+            "Working",
+            "Creating",
+            1_005_000_000,
+        ),
+        ("Image node:22-bookworm", "Done", "Pulled", 1_006_000_000),
+        (
+            "Container project-willflame-roster-player-2-1",
+            "Working",
+            "Creating",
+            1_006_000_000,
+        ),
+        ("Container project-hanabi-live-db-1", "Done", "Healthy", 1_008_000_000),
+        (
+            "Container project-willflame-roster-player-1-1",
+            "Done",
+            "Created",
+            1_009_000_000,
+        ),
+        (
+            "Container project-hanabi-live-server-1",
+            "Done",
+            "Healthy",
+            1_010_000_000,
+        ),
+        (
+            "Container project-willflame-roster-player-1-1",
+            "Working",
+            "Starting",
+            1_011_000_000,
+        ),
+        (
+            "Container project-willflame-roster-player-2-1",
+            "Done",
+            "Created",
+            1_012_000_000,
+        ),
+        (
+            "Container project-willflame-roster-player-2-1",
+            "Working",
+            "Starting",
+            1_012_000_000,
+        ),
+        (
+            "Container project-untracked-1",
+            "Working",
+            "Starting",
+            1_013_000_000,
+        ),
+        (
+            "Container project-willflame-roster-player-1-1",
+            "Done",
+            "Started",
+            1_014_000_000,
+        ),
+        (
+            "Container project-untracked-1",
+            "Done",
+            "Started",
+            1_015_000_000,
+        ),
+        (
+            "Container project-willflame-roster-player-2-1",
+            "Done",
+            "Started",
+            1_019_000_000,
+        ),
+        (
+            "Container project-willflame-roster-player-2-1",
+            "Done",
+            "Running",
+            1_019_500_000,
+        ),
+    ]
+
+    def run_compose(command, *, on_event) -> subprocess.CompletedProcess:
+        for resource_id, status, text, observed_ns in progress:
+            on_event(
+                ComposeProgressEvent(
+                    resource_id=resource_id,
+                    status=status,
+                    text=text,
+                    observed_ns=observed_ns,
+                )
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    runtime = DockerComposeWillflameRuntime(
+        compose_file=base_compose,
+        env_file=env_file,
+        override_dir=tmp_path,
+        command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
+        compose_runner=run_compose,
+    )
+    specs = [
+        WillflameRuntimeSpec(
+            roster_player_id="roster_player_1",
+            runtime={"kind": "willflame", "convention": "h-group", "level": 1},
+            join_session=_join_session("roster_player_1", "token-1"),
+        ),
+        WillflameRuntimeSpec(
+            roster_player_id="roster_player_2",
+            runtime={"kind": "willflame", "convention": "ref-sieve"},
+            join_session=_join_session("roster_player_2", "token-2"),
+        ),
+    ]
+
+    timing.enable()
+    try:
+        runtime.start(specs)
+        timing.mark("operational_ready")
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    expected_details = [
+        "willflame.compose.image_pull",
+        "willflame.compose.db_wait_healthy",
+        "willflame.compose.server_wait_healthy",
+        "willflame.roster_player_1.create",
+        "willflame.roster_player_2.create",
+        "willflame.roster_player_1.start",
+        "willflame.roster_player_2.start",
+    ]
+    detail_rows = [
+        name
+        for line in report.splitlines()
+        for name in expected_details
+        if line.startswith(name)
+    ]
+    assert detail_rows == expected_details
+    player_1_start = next(
+        line
+        for line in report.splitlines()
+        if line.startswith("willflame.roster_player_1.start")
+    )
+    player_2_start = next(
+        line
+        for line in report.splitlines()
+        if line.startswith("willflame.roster_player_2.start")
+    )
+    server_wait = next(
+        line
+        for line in report.splitlines()
+        if line.startswith("willflame.compose.server_wait_healthy")
+    )
+    assert server_wait.split() == [
+        "willflame.compose.server_wait_healthy",
+        "0.004s",
+        "0.006s",
+    ]
+    assert player_1_start.split() == [
+        "willflame.roster_player_1.start",
+        "0.011s",
+        "0.003s",
+    ]
+    assert player_2_start.split() == [
+        "willflame.roster_player_2.start",
+        "0.012s",
+        "0.007s",
+    ]
+    assert "project-untracked" not in report
+    assert (
+        "Slowest startup detail: willflame.roster_player_2.start (0.007s, 33.3%)"
+        in report
+    )
 
 
 def test_compose_willflame_runtime_preserves_stack_environment(
@@ -153,6 +370,7 @@ def test_compose_willflame_runtime_preserves_stack_environment(
         env_file=env_file,
         override_dir=tmp_path,
         command_runner=fake_runner,
+        compose_runner=_as_compose_runner(fake_runner),
         compose_environment={"HANABI_LIVE_ADMIN_TOKEN": "fresh-token"},
     )
 
@@ -185,6 +403,10 @@ def test_compose_willflame_runtime_shutdown_is_idempotent(tmp_path: Path) -> Non
         override_dir=tmp_path,
         command_runner=lambda command: calls.append(command)
         or subprocess.CompletedProcess(command, 0, "", ""),
+        compose_runner=_as_compose_runner(
+            lambda command: calls.append(command)
+            or subprocess.CompletedProcess(command, 0, "", "")
+        ),
     )
     runtime.start(
         [
@@ -217,6 +439,9 @@ def test_willflame_runtime_reports_compose_started_without_claiming_joined(
         env_file=env_file,
         override_dir=tmp_path,
         command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
+        compose_runner=_as_compose_runner(
+            lambda command: subprocess.CompletedProcess(command, 0, "", "")
+        ),
     )
 
     timing.enable()
@@ -258,11 +483,11 @@ def test_compose_willflame_runtime_reports_startup_failures(tmp_path: Path) -> N
         compose_file=base_compose,
         env_file=env_file,
         override_dir=tmp_path,
-        command_runner=lambda command: subprocess.CompletedProcess(
-            command,
-            1,
-            "",
-            "willflame service failed",
+        command_runner=lambda command: (_ for _ in ()).throw(
+            AssertionError(f"unexpected quiet command: {command}")
+        ),
+        compose_runner=lambda command, *, on_event: subprocess.CompletedProcess(
+            command, 1, "willflame service failed\n", ""
         ),
     )
 
@@ -287,6 +512,7 @@ def test_compose_willflame_runtime_reports_startup_failures(tmp_path: Path) -> N
 
     assert failure.report["failure_type"] == "willflame_compose_startup_failure"
     assert failure.report["services"] == ["willflame-roster-player-1"]
+    assert failure.report["stdout_excerpt"] == "willflame service failed"
     assert failure.report["stderr_excerpt"] == "willflame service failed"
 
 
@@ -310,6 +536,7 @@ def test_compose_willflame_runtime_reports_exited_services(tmp_path: Path) -> No
         env_file=env_file,
         override_dir=tmp_path,
         command_runner=fake_runner,
+        compose_runner=_as_compose_runner(fake_runner),
     )
     runtime.start(
         [
@@ -373,6 +600,7 @@ def test_compose_willflame_runtime_reports_health_check_output(
         env_file=env_file,
         override_dir=tmp_path,
         command_runner=fake_runner,
+        compose_runner=_as_compose_runner(fake_runner),
     )
     runtime.start(
         [

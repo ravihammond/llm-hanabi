@@ -12,6 +12,13 @@ import yaml
 
 from hanabi_live import timing
 from hanabi_live.bot_protocol import BotFailureError
+from hanabi_live.compose_progress import (
+    ComposeProgressEvent,
+    ComposeProgressSpanRecorder,
+    ComposeRunner,
+    is_compose_service_container,
+    run_compose_streaming,
+)
 from hanabi_live.control_api import CreatedBotJoinSession
 
 WILLFLAME_CONVENTION_TO_NATIVE = {
@@ -64,6 +71,7 @@ class DockerComposeWillflameRuntime:
     env_file: Path = Path("configs/hanabi_live/hanabi-live.local.env")
     override_dir: Path = Path("artifacts/hanabi-live")
     command_runner: CommandRunner = _run_quiet
+    compose_runner: ComposeRunner = run_compose_streaming
     compose_server_url: str = DEFAULT_COMPOSE_WILLFLAME_SERVER_URL
     compose_environment: Mapping[str, str] = field(default_factory=dict)
     _override_file: Path | None = field(default=None, init=False)
@@ -75,7 +83,11 @@ class DockerComposeWillflameRuntime:
         if not specs:
             return
         self.override_dir.mkdir(parents=True, exist_ok=True)
-        self._services = [_service_name(spec.roster_player_id) for spec in specs]
+        service_to_roster = {
+            _service_name(spec.roster_player_id): spec.roster_player_id
+            for spec in specs
+        }
+        self._services = list(service_to_roster)
         self._override_file = self.override_dir / (
             f"willflame-{_safe_name(specs[0].join_session.game_id)}.compose.yml"
         )
@@ -104,6 +116,8 @@ class DockerComposeWillflameRuntime:
         command = [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(self.env_file),
             "-f",
@@ -114,18 +128,30 @@ class DockerComposeWillflameRuntime:
             "-d",
             *self._services,
         ]
+        progress_recorder = ComposeProgressSpanRecorder(
+            parent_name="willflame.compose_up",
+            span_name_for_working=lambda event: _willflame_compose_span_name(
+                event,
+                service_to_roster=service_to_roster,
+            ),
+        )
         with timing.span("willflame.compose_up"):
-            completed = self._run_compose_command(command)
+            with _temporary_environment(self.compose_environment):
+                completed = self.compose_runner(
+                    command,
+                    on_event=progress_recorder.observe,
+                )
             if completed.returncode != 0:
-                output = _completed_process_output(completed)
+                combined_excerpt = _completed_process_output(completed)
+                stderr_excerpt = _completed_text(completed.stderr)
                 raise BotFailureError(
-                    f"Willflame Compose startup failed: {output}",
+                    f"Willflame Compose startup failed: {combined_excerpt}",
                     report={
                         "failure_type": "willflame_compose_startup_failure",
                         "services": self._services,
                         "command": command,
                         "stdout_excerpt": _completed_text(completed.stdout),
-                        "stderr_excerpt": _completed_text(completed.stderr),
+                        "stderr_excerpt": stderr_excerpt or combined_excerpt,
                     },
                 )
         timing.mark("willflame.compose_started")
@@ -203,6 +229,36 @@ class DockerComposeWillflameRuntime:
     def _run_compose_command(self, command: list[str]) -> subprocess.CompletedProcess:
         with _temporary_environment(self.compose_environment):
             return self.command_runner(command)
+
+
+def _willflame_compose_span_name(
+    event: ComposeProgressEvent,
+    *,
+    service_to_roster: Mapping[str, str],
+) -> str | None:
+    if event.resource_id.startswith("Image ") and event.text == "Pulling":
+        return "willflame.compose.image_pull"
+    if (
+        is_compose_service_container(event.resource_id, "hanabi-live-db")
+        and event.text == "Waiting"
+    ):
+        return "willflame.compose.db_wait_healthy"
+    if (
+        is_compose_service_container(event.resource_id, "hanabi-live-server")
+        and event.text == "Waiting"
+    ):
+        return "willflame.compose.server_wait_healthy"
+
+    operation = {
+        "Creating": "create",
+        "Starting": "start",
+    }.get(event.text)
+    if operation is None:
+        return None
+    for service_name, roster_player_id in service_to_roster.items():
+        if is_compose_service_container(event.resource_id, service_name):
+            return f"willflame.{roster_player_id}.{operation}"
+    return None
 
 
 def _willflame_client_args(

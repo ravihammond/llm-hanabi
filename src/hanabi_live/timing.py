@@ -14,6 +14,7 @@ class _SpanRecord:
     duration_ns: int
     sequence: int
     error: BaseException | None
+    parent_name: str | None
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,7 @@ def span(name: str) -> Iterator[None]:
                         duration_ns=finished_ns - started_ns,
                         sequence=_next_sequence(),
                         error=failure,
+                        parent_name=None,
                     )
                 )
 
@@ -139,8 +141,14 @@ def mark(name: str) -> None:
         )
 
 
-def record_span(name: str, *, start_ns: int, end_ns: int) -> None:
-    """Record a semantic span whose boundaries came from an external event stream."""
+def record_span(
+    name: str,
+    *,
+    start_ns: int,
+    end_ns: int,
+    parent_name: str | None = None,
+) -> None:
+    """Record a semantic span bounded by an external event stream."""
 
     with _LOCK:
         if not _ENABLED:
@@ -152,6 +160,7 @@ def record_span(name: str, *, start_ns: int, end_ns: int) -> None:
                 duration_ns=max(0, end_ns - start_ns),
                 sequence=_next_sequence(),
                 error=None,
+                parent_name=parent_name,
             )
         )
 
@@ -239,14 +248,10 @@ def render() -> str:
                 f"{slowest.name} ({duration_seconds:.3f}s, {percentage:.1f}%)",
             ]
         )
-        compose_details = [
-            record
-            for record in startup_spans
-            if record.name.startswith("stack.compose.")
-        ]
-        if compose_details:
+        startup_details = [span for span in startup_spans if span.parent_name]
+        if startup_details:
             slowest_detail = max(
-                compose_details,
+                startup_details,
                 key=lambda item: item.duration_ns,
             )
             detail_seconds = _seconds(slowest_detail.duration_ns)
@@ -289,12 +294,20 @@ def _table_header(label: str) -> str:
 def _format_span(record: _SpanRecord, origin_ns: int) -> str:
     start_seconds = _seconds(record.start_ns - origin_ns)
     duration_seconds = _seconds(record.duration_ns)
-    return f"{record.name:<37}{start_seconds:.3f}s{duration_seconds:>11.3f}s"
+    name_column = _name_column(record.name)
+    return f"{name_column}{start_seconds:.3f}s{duration_seconds:>11.3f}s"
 
 
 def _format_mark(record: _MarkRecord, origin_ns: int) -> str:
     start_seconds = _seconds(record.at_ns - origin_ns)
-    return f"{record.name:<37}{start_seconds:.3f}s{0.0:>11.3f}s"
+    name_column = _name_column(record.name)
+    return f"{name_column}{start_seconds:.3f}s{0.0:>11.3f}s"
+
+
+def _name_column(name: str) -> str:
+    if len(name) >= 37:
+        return f"{name} "
+    return f"{name:<37}"
 
 
 def _format_phase_rows(

@@ -258,6 +258,7 @@ def test_stack_start_reports_compose_progress_as_nested_semantic_spans(
     assert compose_detail_rows == expected_details
     assert report.index("stack.compose_up") < report.index(expected_details[0])
     assert report.index(expected_details[-1]) < report.index("stack.wait_control_api")
+    assert "Slowest startup detail: stack.compose." in report
 
 
 def test_stack_start_closes_compose_detail_when_progress_reports_error(

@@ -115,12 +115,6 @@ def test_render_reports_slowest_compose_detail_separately_from_aggregate(
     clock_values = iter(
         [
             1_000_000_000,
-            1_001_000_000,
-            1_002_000_000,
-            1_004_000_000,
-            1_005_000_000,
-            1_009_000_000,
-            1_010_000_000,
             1_012_000_000,
             1_012_000_000,
         ]
@@ -129,11 +123,28 @@ def test_render_reports_slowest_compose_detail_separately_from_aggregate(
 
     timing.enable()
     try:
-        with timing.span("stack.compose_up"):
-            with timing.span("stack.compose.network_create"):
-                pass
-            with timing.span("stack.compose.db_wait_healthy"):
-                pass
+        timing.record_span(
+            "stack.compose_up",
+            start_ns=1_001_000_000,
+            end_ns=1_010_000_000,
+        )
+        timing.record_span(
+            "stack.compose.network_create",
+            start_ns=1_002_000_000,
+            end_ns=1_004_000_000,
+            parent_name="stack.compose_up",
+        )
+        timing.record_span(
+            "stack.compose.db_wait_healthy",
+            start_ns=1_005_000_000,
+            end_ns=1_009_000_000,
+            parent_name="stack.compose_up",
+        )
+        timing.record_span(
+            "stack.compose.unparented",
+            start_ns=1_001_000_000,
+            end_ns=1_007_000_000,
+        )
         timing.mark("operational_ready")
         timing.mark("process.exit")
         report = timing.render()
@@ -143,6 +154,60 @@ def test_render_reports_slowest_compose_detail_separately_from_aggregate(
     assert "Slowest startup phase: stack.compose_up (0.009s, 75.0%)" in report
     assert (
         "Slowest startup detail: stack.compose.db_wait_healthy (0.004s, 33.3%)"
+        in report
+    )
+
+
+def test_render_chooses_slowest_explicit_startup_child_across_parents(
+    monkeypatch,
+) -> None:
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_020_000_000,
+            1_020_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+
+    timing.enable()
+    try:
+        timing.record_span(
+            "stack.compose_up",
+            start_ns=1_001_000_000,
+            end_ns=1_008_000_000,
+        )
+        timing.record_span(
+            "stack.compose.db_wait_healthy",
+            start_ns=1_002_000_000,
+            end_ns=1_006_000_000,
+            parent_name="stack.compose_up",
+        )
+        timing.record_span(
+            "willflame.compose_up",
+            start_ns=1_008_000_000,
+            end_ns=1_019_000_000,
+        )
+        timing.record_span(
+            "willflame.roster_player_2.start",
+            start_ns=1_009_000_000,
+            end_ns=1_017_000_000,
+            parent_name="willflame.compose_up",
+        )
+        timing.record_span(
+            "willflame.unparented.start",
+            start_ns=1_001_000_000,
+            end_ns=1_010_000_000,
+        )
+        timing.mark("operational_ready")
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert "Slowest startup phase: willflame.compose_up (0.011s, 55.0%)" in report
+    assert (
+        "Slowest startup detail: willflame.roster_player_2.start (0.008s, 40.0%)"
         in report
     )
 
