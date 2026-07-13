@@ -384,8 +384,7 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
             str(compose_file),
             "up",
             "-d",
-            "--build",
-        ]
+        ],
     ]
 
 
@@ -478,7 +477,6 @@ def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> 
             str(compose_file),
             "up",
             "-d",
-            "--build",
         ],
     ]
 
@@ -515,9 +513,7 @@ def test_stack_detects_existing_compose_services_before_start(tmp_path: Path) ->
     ]
 
 
-def test_stack_can_start_from_prebuilt_images_without_forcing_build(
-    tmp_path: Path,
-) -> None:
+def test_stack_start_reuses_compose_images_by_default(tmp_path: Path) -> None:
     compose_file = tmp_path / "compose.yml"
     env_file = tmp_path / "hanabi-live.env"
     compose_file.write_text("services: {}\n")
@@ -528,7 +524,6 @@ def test_stack_can_start_from_prebuilt_images_without_forcing_build(
         compose_file=compose_file,
         env_file=env_file,
         control_port=8081,
-        build_images=False,
         command_runner=lambda command: calls.append(command)
         or subprocess.CompletedProcess(command, 0, "", ""),
         health_checker=lambda url: True,
@@ -562,6 +557,59 @@ def test_stack_can_start_from_prebuilt_images_without_forcing_build(
             "-d",
         ],
     ]
+
+
+def test_stack_build_builds_compose_images_on_demand(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    calls: list[list[str]] = []
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+    )
+
+    stack.build()
+
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "build",
+        ]
+    ]
+
+
+def test_stack_build_reports_compose_failures(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: subprocess.CompletedProcess(
+            command,
+            1,
+            "",
+            "network unavailable",
+        ),
+    )
+
+    with pytest.raises(
+        DockerStackError,
+        match="Docker Compose build failed: network unavailable",
+    ):
+        stack.build()
 
 
 def test_http_health_check_treats_remote_disconnect_as_not_ready(
@@ -639,7 +687,6 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
             str(compose_file),
             "up",
             "-d",
-            "--build",
         ],
     ]
 

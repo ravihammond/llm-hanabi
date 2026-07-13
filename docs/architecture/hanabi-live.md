@@ -14,7 +14,7 @@ See [ADR-0001](../adr/0001-game-authority-is-workflow-specific.md) and [ADR-0002
 
 1. The CLI loads YAML, applies named, numbered-player, and dot-path overrides, and resolves stable Roster Players.
 2. The JAXMARL adapter resolves the Game Seed into Deck Order and seat-indexed Seat Order.
-3. The CLI starts the Docker Compose stack and waits for the localhost research control API.
+3. The CLI starts the Docker Compose stack with ordinary image reuse and waits for the localhost research control API. Image building and refresh are a separate, intentional CLI operation.
 4. The control API creates a Single Game or Pregame Table from the resolved layout and roster.
 5. Humans receive Roster-Player Join Links. External bot clients receive separately minted Research Bot Join Sessions.
 6. Repository-owned bot runtimes receive explicit game boundaries and Canonical Public Events. Their Bot Game Mirrors reconstruct policy-facing state from the injected layout.

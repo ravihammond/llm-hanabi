@@ -69,20 +69,7 @@ Legacy/current convention code used by the active constrained-RL PRD lives direc
 - `src/obl/obl_train/conventions/*.py`
 - `tests/obl/obl_train/conventions/test_*.py`
 
-The nested `h_group` package is a newer/in-progress implementation and is not part of the default validation scope:
+The nested `h_group` package is a newer/HSM/in-progress implementation and is not part of the default validation scope:
 
 - `src/obl/obl_train/conventions/h_group/**`
 - `tests/obl/obl_train/conventions/h_group/**`
-
-For changes to direct convention modules, do not run the recursive convention directory target:
-
-- Do not run `uv run pytest tests/obl/obl_train/conventions -q`
-
-Use the non-recursive direct-module glob instead:
-
-- `uv run pytest tests/obl/obl_train/conventions/test_*.py -q`
-
-Only run nested h_group tests when the task explicitly modifies or asks to validate the nested h_group
-implementation:
-
-- `uv run pytest tests/obl/obl_train/conventions/h_group/ -q`

@@ -3,6 +3,7 @@ from __future__ import annotations
 import builtins
 import io
 import json
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from hanabi_live import cli
+from hanabi_live import stack as stack_module
 from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
 from hanabi_live.layout import SeededInitialLayout
 
@@ -193,20 +195,37 @@ def test_setup_reporter_reveals_tasks_in_running_order_for_interactive_terminal(
     )
 
 
-def test_play_no_build_stack_flows_to_compose_stack() -> None:
-    args = cli._build_parser().parse_args(["play", "--no-build-stack"])
+def test_build_command_builds_compose_images(monkeypatch) -> None:
+    calls: list[list[str]] = []
 
-    stack = cli._build_stack(args)
+    def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
 
-    assert stack.build_images is False
+    monkeypatch.setattr(stack_module.subprocess, "run", fake_run)
+
+    assert cli.main(["build"]) == 0
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            "configs/hanabi_live/hanabi-live.local.env",
+            "-f",
+            "docker-compose.hanabi-live.yml",
+            "build",
+        ]
+    ]
 
 
-def test_play_builds_stack_images_by_default() -> None:
-    args = cli._build_parser().parse_args(["play"])
+def test_play_help_does_not_expose_build_cache_flags(capsys) -> None:
+    with pytest.raises(SystemExit) as help_exit:
+        cli.main(["play", "--help"])
 
-    stack = cli._build_stack(args)
-
-    assert stack.build_images is True
+    assert help_exit.value.code == 0
+    help_output = capsys.readouterr().out
+    assert "--no-build-stack" not in help_output
+    assert "--build-stack" not in help_output
 
 
 def test_cli_links_are_clickable_and_colored_in_interactive_terminal(

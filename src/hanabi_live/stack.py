@@ -49,13 +49,29 @@ class DockerComposeStack:
     poll_interval_seconds: float = 1.0
     sleep: Sleeper = time.sleep
     monotonic: MonotonicClock = time.monotonic
-    build_images: bool = True
 
     @property
     def control_base_url(self) -> str:
         """Return the localhost research control API base URL."""
 
         return f"http://{self.control_host}:{self.control_port}"
+
+    def build(self) -> None:
+        """Build the local Hanabi.live images through Docker Compose."""
+
+        command = [
+            "docker",
+            "compose",
+            "--env-file",
+            str(self.env_file),
+            "-f",
+            str(self.compose_file),
+            "build",
+        ]
+        completed = self.command_runner(command)
+        if completed.returncode != 0:
+            output = _completed_output(completed)
+            raise DockerStackError(f"Docker Compose build failed: {output}")
 
     def start(self) -> None:
         """Start Docker Compose and verify the research control API health."""
@@ -82,8 +98,6 @@ class DockerComposeStack:
             "up",
             "-d",
         ]
-        if self.build_images:
-            command.append("--build")
         completed = self.command_runner(command)
         if completed.returncode != 0:
             output = _completed_output(completed)

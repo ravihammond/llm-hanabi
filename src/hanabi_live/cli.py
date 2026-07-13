@@ -90,6 +90,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(_normalize_argv(argv))
     try:
+        if args.command == "build":
+            return _run_build(args)
         if args.command == "play":
             return _run_play(args)
         if args.command == "doctor":
@@ -782,6 +784,12 @@ def _run_replay_open(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_build(args: argparse.Namespace) -> int:
+    stack = DockerComposeStack(compose_file=Path(args.compose_file))
+    stack.build()
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hanabi-live")
     subparsers = parser.add_subparsers(dest="command")
@@ -813,7 +821,6 @@ def _build_parser() -> argparse.ArgumentParser:
     play.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
     play.add_argument("--control-port", type=int, default=8081)
     play.add_argument("--no-start-stack", action="store_true")
-    play.add_argument("--no-build-stack", action="store_true")
     play.add_argument("--no-browser", action="store_true")
     play.add_argument("--game-timeout", type=float)
     play.add_argument(
@@ -829,6 +836,9 @@ def _build_parser() -> argparse.ArgumentParser:
     replay_open.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
     replay_open.add_argument("--control-port", type=int, default=8081)
     replay_open.add_argument("--no-browser", action="store_true")
+
+    build = subparsers.add_parser("build")
+    build.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
 
     subparsers.add_parser("doctor")
     return parser
@@ -927,7 +937,7 @@ def _prepare_control_api_stack(
     os.environ["LOCALHOST_PORT"] = str(args.control_port)
     try:
         try:
-            _setup_update("stack", "running", "building local server")
+            _setup_update("stack", "running", "starting local server")
             stack.start()
             _setup_update("stack", "done", stack.control_base_url)
         except KeyboardInterrupt:
@@ -955,13 +965,10 @@ def _replace_existing_control_api_stack(stack: DockerComposeStack) -> None:
 
 
 def _build_stack(args: argparse.Namespace) -> DockerComposeStack:
-    stack_kwargs = {
-        "compose_file": Path(args.compose_file),
-        "control_port": args.control_port,
-    }
-    if getattr(args, "no_build_stack", False):
-        stack_kwargs["build_images"] = False
-    return DockerComposeStack(**stack_kwargs)
+    return DockerComposeStack(
+        compose_file=Path(args.compose_file),
+        control_port=args.control_port,
+    )
 
 
 def _stack_is_running(stack: DockerComposeStack) -> bool:
