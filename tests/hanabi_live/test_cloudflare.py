@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hanabi_live import cloudflare
+from hanabi_live import cloudflare, timing
 
 
 def _remote_compose_command(
@@ -72,6 +72,45 @@ def test_quick_tunnel_extracts_trycloudflare_url_from_sidecar_logs(
         ),
         _remote_compose_command(env_file, compose_file, "ps", "-a", "-q", "cloudflared"),
     ]
+
+
+def test_quick_tunnel_reports_start_verify_and_shutdown_phases(
+    tmp_path: Path, monkeypatch
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+
+    def runner(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+        stdout = (
+            "INF https://quiet-river-123.trycloudflare.com\n"
+            if "logs" in command
+            else ""
+        )
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr(cloudflare, "verify_cloudflare_reachability", lambda _url: None)
+    tunnel = cloudflare.CloudflareQuickTunnel(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=runner,
+        log_timeout_seconds=0,
+    )
+
+    timing.enable()
+    try:
+        tunnel.start()
+        tunnel.verify()
+        timing.mark("operational_ready")
+        tunnel.shutdown()
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert report.index("tunnel.start") < report.index("tunnel.verify")
+    assert "shutdown.tunnel" in report
 
 
 def test_quick_tunnel_directly_removes_leftover_sidecar_after_compose_rm(

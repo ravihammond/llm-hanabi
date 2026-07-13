@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from hanabi_live import timing
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
 from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
@@ -636,8 +637,9 @@ def run_persistent_single_game(
     willflame_runtime: Any | None = None,
     willflame_specs: list[Any] | None = None,
     willflame_runtime_started: bool = False,
+    stop_after_ready: bool = False,
 ) -> None:
-    """Run a persistent Single Game session until the operator interrupts it."""
+    """Run a persistent Single Game session until interruption or readiness."""
 
     if layout_resolver is None:
         from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
@@ -660,13 +662,7 @@ def run_persistent_single_game(
         for player in all_bot_players
         if _bot_runtime_kind(player) != "willflame"
     ]
-    bridges = {
-        player["roster_player_id"]: bot_factory(
-            roster_player_id=player["roster_player_id"],
-            model_path=_bot_bridge_model_path(player),
-        )
-        for player in bot_players
-    }
+    bridges: dict[str, SubprocessBotBridge] = {}
     attempt_counts: dict[int, int] = {}
     current_payload = copy.deepcopy(payload)
     session_id = created_game.game_id
@@ -688,6 +684,12 @@ def run_persistent_single_game(
         if willflame_runtime is not None and not willflame_runtime_started:
             willflame_runtime.start(willflame_specs or [])
             willflame_started_here = True
+        for player in bot_players:
+            roster_player_id = player["roster_player_id"]
+            bridges[roster_player_id] = bot_factory(
+                roster_player_id=roster_player_id,
+                model_path=_bot_bridge_model_path(player),
+            )
 
         while True:
             game_index = int(current_payload["game"]["game_index"])
@@ -706,6 +708,10 @@ def run_persistent_single_game(
                 created_game=attempt_game,
                 payload=current_payload,
             )
+            if not willflame_players:
+                timing.mark("operational_ready")
+            if stop_after_ready:
+                return
             next_payload = _run_persistent_attempt(
                 session_id=session_id,
                 created_game=attempt_game,
@@ -747,8 +753,9 @@ def run_persistent_single_game(
             )
         raise BotFailureError(str(exc), report=failure) from exc
     finally:
-        for bridge in bridges.values():
-            bridge.shutdown()
+        for roster_player_id, bridge in bridges.items():
+            with timing.span(f"shutdown.bot.{roster_player_id}"):
+                bridge.shutdown()
         if willflame_runtime is not None and willflame_started_here:
             willflame_runtime.shutdown()
 
@@ -791,7 +798,8 @@ def _start_persistent_attempt_bots(
             start_game,
             enable_policy_inputs=requires_policy_inputs,
         )
-        bridge.start_game(start_game)
+        with timing.span(f"bot.{player['roster_player_id']}.start_game"):
+            bridge.start_game(start_game)
         bot_records[player["roster_player_id"]] = {
             "player": player,
             "bridge": bridge,

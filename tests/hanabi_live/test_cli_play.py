@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import builtins
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import os
+import socket
 import subprocess
 import threading
 import time
@@ -29,6 +32,395 @@ def _valid_deck() -> list[tuple[int, int]]:
         for rank, count in enumerate(CARD_COUNTS_BY_RANK):
             deck.extend((color, rank) for _ in range(count))
     return deck
+
+
+def test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "profile.yaml"
+    config_path.write_text(
+        json.dumps(
+            {
+                "mode": "single_game",
+                "game": {"seed": 300},
+                "players": ["human", "random"],
+                "seeded_initial_layout": {
+                    "deck_order": [
+                        {"color": color, "rank": rank} for color, rank in _valid_deck()
+                    ],
+                    "seat_order": [0, 1],
+                    "roster_player_to_seat_id": {
+                        "0": "seat_0",
+                        "1": "seat_1",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    docker_dir = tmp_path / "bin"
+    docker_dir.mkdir()
+    compose_up_marker = tmp_path / "compose-up"
+    fake_docker = docker_dir / "docker"
+    fake_docker.write_text(
+        "#!/bin/sh\n"
+        'for argument in "$@"; do\n'
+        '  if [ "$argument" = "up" ]; then\n'
+        '    : > "$FAKE_DOCKER_UP_MARKER"\n'
+        "  fi\n"
+        "done\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+    monkeypatch.setenv(
+        "PATH",
+        f"{docker_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+    )
+    monkeypatch.setenv("FAKE_DOCKER_UP_MARKER", str(compose_up_marker))
+
+    with socket.socket() as port_reservation:
+        port_reservation.bind(("127.0.0.1", 0))
+        control_port = int(port_reservation.getsockname()[1])
+
+    class ControlApiHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - stdlib handler contract.
+            assert self.path == "/health"
+            self._send_json({"status": "ok"})
+
+        def do_POST(self) -> None:  # noqa: N802 - stdlib handler contract.
+            assert self.path == "/research/single-game"
+            content_length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(content_length))
+            assert payload["mode"] == "single_game"
+            assert payload["roster_players"][1]["runtime"]["kind"] == "random"
+            self._send_json(
+                {
+                    "game_id": "single_game_300",
+                    "mode": "single_game",
+                    "game_seed": 300,
+                    "layout_source": "payload",
+                    "seat_order": [0, 1],
+                    "join_links": {"roster_player_0": "http://localhost/join/human"},
+                    "table_id": 1,
+                },
+                status=201,
+            )
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return None
+
+        def _send_json(self, payload: dict, *, status: int = 200) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    stop_server = threading.Event()
+    server_started = threading.Event()
+    servers: list[ThreadingHTTPServer] = []
+    server_errors: list[BaseException] = []
+
+    def serve_after_compose_up() -> None:
+        while not compose_up_marker.exists():
+            if stop_server.wait(0.01):
+                return
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", control_port), ControlApiHandler)
+            servers.append(server)
+            server_started.set()
+            server.serve_forever()
+        except BaseException as exc:
+            server_errors.append(exc)
+            server_started.set()
+
+    server_thread = threading.Thread(target=serve_after_compose_up, daemon=True)
+    server_thread.start()
+    try:
+        exit_code = cli.main(
+            [
+                "profile",
+                "--config",
+                str(config_path),
+                "--control-port",
+                str(control_port),
+                "--replay-dir",
+                str(tmp_path / "replays"),
+            ]
+        )
+    finally:
+        stop_server.set()
+        if servers:
+            servers[0].shutdown()
+            servers[0].server_close()
+        server_thread.join(timeout=2)
+
+    assert server_started.is_set()
+    assert server_errors == []
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.count("HANABI LIVE LIFECYCLE TIMING") == 1
+    for phase in (
+        "config.load",
+        "config.resolve",
+        "previous_stack.inspect",
+        "stack.stop_existing",
+        "stack.compose_up",
+        "stack.wait_control_api",
+        "session.create",
+        "bot.roster_player_1.start_process",
+        "bot.roster_player_1.wait_ready",
+        "bot.roster_player_1.start_game",
+        "shutdown.bot.roster_player_1",
+        "shutdown.stack",
+    ):
+        assert phase in captured.out
+    assert "Result: OK" in captured.out
+    assert "OPERATIONALLY READY" in captured.out
+    assert "Configuration\n" not in captured.out
+
+
+def test_profile_does_not_repeat_stack_cleanup_after_play_cleanup_started(
+    monkeypatch, capsys
+) -> None:
+    class FakeStack:
+        def __init__(self) -> None:
+            self.stop_calls = 0
+
+        def stop(self) -> None:
+            self.stop_calls += 1
+
+    stack = FakeStack()
+
+    def fail_after_play_cleanup(args) -> None:
+        args._profile_cleanup_started = True
+        with cli.timing.span("shutdown.stack"):
+            stack.stop()
+        raise RuntimeError("bot startup failed")
+
+    monkeypatch.setattr(cli, "_build_stack", lambda _args: stack)
+    monkeypatch.setattr(cli, "_run_play", fail_after_play_cleanup)
+
+    exit_code = cli.main(["profile", "--config", "profile.yaml"])
+
+    assert exit_code == 1
+    assert stack.stop_calls == 2  # Cold preparation plus normal play cleanup.
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.count("shutdown.stack") == 1
+
+
+def test_profile_compose_failure_prints_one_partial_report_and_cleans_up_once(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "profile.yaml"
+    config_path.write_text(
+        json.dumps(
+            {
+                "mode": "single_game",
+                "game": {"seed": 300},
+                "players": ["human", "human"],
+                "seeded_initial_layout": {
+                    "deck_order": [
+                        {"color": color, "rank": rank} for color, rank in _valid_deck()
+                    ],
+                    "seat_order": [0, 1],
+                    "roster_player_to_seat_id": {
+                        "0": "seat_0",
+                        "1": "seat_1",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    docker_dir = tmp_path / "bin"
+    docker_dir.mkdir()
+    docker_log = tmp_path / "docker.log"
+    fake_docker = docker_dir / "docker"
+    fake_docker.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >> "$FAKE_DOCKER_LOG"\n'
+        'for argument in "$@"; do\n'
+        '  if [ "$argument" = "up" ]; then\n'
+        "    echo 'simulated compose failure' >&2\n"
+        "    exit 42\n"
+        "  fi\n"
+        "done\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+    monkeypatch.setenv(
+        "PATH",
+        f"{docker_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+    )
+    monkeypatch.setenv("FAKE_DOCKER_LOG", str(docker_log))
+    with socket.socket() as port_reservation:
+        port_reservation.bind(("127.0.0.1", 0))
+        control_port = int(port_reservation.getsockname()[1])
+
+    exit_code = cli.main(
+        [
+            "profile",
+            "--config",
+            str(config_path),
+            "--control-port",
+            str(control_port),
+        ]
+    )
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.count("HANABI LIVE LIFECYCLE TIMING") == 1
+    assert "Result: FAILED" in captured.out
+    assert "Failure phase: stack.compose_up" in captured.out
+    assert (
+        "Error: Docker Compose startup failed: simulated compose failure"
+        in captured.out
+    )
+    assert (
+        "OPERATIONALLY READY                              NOT REACHED" in captured.out
+    )
+    assert captured.out.count("shutdown.stack") == 1
+    assert "process.exit" in captured.out
+    docker_commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert sum(" down " in f" {command} " for command in docker_commands) == 3
+
+
+def test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "profile.yaml"
+    config_path.write_text(
+        json.dumps(
+            {
+                "mode": "single_game",
+                "game": {"seed": 300},
+                "players": ["human", {"human": "remote"}],
+                "seeded_initial_layout": {
+                    "deck_order": [
+                        {"color": color, "rank": rank} for color, rank in _valid_deck()
+                    ],
+                    "seat_order": [0, 1],
+                    "roster_player_to_seat_id": {
+                        "0": "seat_0",
+                        "1": "seat_1",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    docker_dir = tmp_path / "bin"
+    docker_dir.mkdir()
+    docker_log = tmp_path / "docker.log"
+    compose_up_marker = tmp_path / "compose-up"
+    fake_docker = docker_dir / "docker"
+    fake_docker.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >> "$FAKE_DOCKER_LOG"\n'
+        "remote=0\n"
+        "up=0\n"
+        'for argument in "$@"; do\n'
+        '  if [ "$argument" = "remote" ]; then remote=1; fi\n'
+        '  if [ "$argument" = "up" ]; then up=1; fi\n'
+        "done\n"
+        'if [ "$remote" = 1 ] && [ "$up" = 1 ]; then\n'
+        "  echo 'simulated tunnel failure' >&2\n"
+        "  exit 42\n"
+        "fi\n"
+        'if [ "$up" = 1 ]; then : > "$FAKE_DOCKER_UP_MARKER"; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+    monkeypatch.setenv(
+        "PATH",
+        f"{docker_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+    )
+    monkeypatch.setenv("FAKE_DOCKER_LOG", str(docker_log))
+    monkeypatch.setenv("FAKE_DOCKER_UP_MARKER", str(compose_up_marker))
+    with socket.socket() as port_reservation:
+        port_reservation.bind(("127.0.0.1", 0))
+        control_port = int(port_reservation.getsockname()[1])
+
+    class ControlApiHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - stdlib handler contract.
+            self._send_json({"status": "ok"})
+
+        def do_POST(self) -> None:  # noqa: N802 - stdlib handler contract.
+            content_length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(content_length)
+            self._send_json(
+                {
+                    "game_id": "single_game_300",
+                    "mode": "single_game",
+                    "game_seed": 300,
+                    "layout_source": "payload",
+                    "seat_order": [0, 1],
+                    "join_links": {
+                        "roster_player_0": "http://localhost/join/local",
+                        "roster_player_1": "http://localhost/join/remote",
+                    },
+                    "table_id": 1,
+                },
+                status=201,
+            )
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return None
+
+        def _send_json(self, payload: dict, *, status: int = 200) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    stop_server = threading.Event()
+    servers: list[ThreadingHTTPServer] = []
+
+    def serve_after_compose_up() -> None:
+        while not compose_up_marker.exists():
+            if stop_server.wait(0.01):
+                return
+        server = ThreadingHTTPServer(("127.0.0.1", control_port), ControlApiHandler)
+        servers.append(server)
+        server.serve_forever()
+
+    server_thread = threading.Thread(target=serve_after_compose_up, daemon=True)
+    server_thread.start()
+    try:
+        exit_code = cli.main(
+            [
+                "profile",
+                "--config",
+                str(config_path),
+                "--control-port",
+                str(control_port),
+            ]
+        )
+    finally:
+        stop_server.set()
+        if servers:
+            servers[0].shutdown()
+            servers[0].server_close()
+        server_thread.join(timeout=2)
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "Failure phase: tunnel.start" in captured.out
+    assert captured.out.count("shutdown.stack") == 1
+    docker_commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert sum(" down " in f" {command} " for command in docker_commands) == 3
 
 
 def test_play_prints_overview_before_resolving_seeded_layout(

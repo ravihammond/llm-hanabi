@@ -11,6 +11,8 @@ from typing import Callable
 from urllib import error, request
 from urllib.parse import urlparse, urlunparse
 
+from hanabi_live import timing
+
 
 class CloudflareTunnelError(RuntimeError):
     """Raised when a Cloudflare Quick Tunnel cannot be started or verified."""
@@ -52,6 +54,10 @@ class CloudflareQuickTunnel:
     def start(self) -> None:
         """Start the sidecar and discover its public Quick Tunnel URL."""
 
+        with timing.span("tunnel.start"):
+            self._start()
+
+    def _start(self) -> None:
         if not self.compose_file.exists():
             raise CloudflareTunnelError(
                 f"Docker Compose file not found: {self.compose_file}"
@@ -97,13 +103,18 @@ class CloudflareQuickTunnel:
             raise CloudflareTunnelError(
                 "Cloudflare Quick Tunnel URL has not been discovered."
             )
-        verify_cloudflare_reachability(self.public_base_url)
+        with timing.span("tunnel.verify"):
+            verify_cloudflare_reachability(self.public_base_url)
 
     def shutdown(self) -> None:
         """Stop and remove the Cloudflare sidecar container if it was started."""
 
         if not self._started:
             return
+        with timing.span("shutdown.tunnel"):
+            self._shutdown()
+
+    def _shutdown(self) -> None:
         stop = self._run(
             [*self._compose_remote_profile_prefix(), "stop", self.service_name]
         )

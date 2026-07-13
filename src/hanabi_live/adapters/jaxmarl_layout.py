@@ -5,9 +5,9 @@ import io
 from pathlib import Path
 from typing import Any
 
-import jax
 import numpy as np
 
+from hanabi_live import timing
 from hanabi_live.layout import (
     SeededInitialLayout,
     assignment_map_from_seat_order,
@@ -20,24 +20,30 @@ def resolve_seeded_initial_layout(
 ) -> SeededInitialLayout:
     """Resolve a Seeded Initial Layout through active JAXMARL Hanabi."""
 
-    with contextlib.redirect_stdout(io.StringIO()):
-        from jaxmarl.environments.hanabi import Hanabi
+    with timing.span("layout.import_jax"):
+        import jax
 
-    env = Hanabi(num_agents=num_players, shuffle_player_order=True)
-    _, state = env.reset(jax.random.PRNGKey(seed))
-    if not hasattr(state, "seat_order"):
-        raise RuntimeError("Active JAXMARL Hanabi state does not expose seat_order.")
+        with contextlib.redirect_stdout(io.StringIO()):
+            from jaxmarl.environments.hanabi import Hanabi
 
-    deck_order = _extract_deck_order(
-        state, num_players=num_players, hand_size=env.hand_size
-    )
-    seat_order = [int(value) for value in np.asarray(state.seat_order).tolist()]
-    layout = SeededInitialLayout(
-        deck_order=deck_order,
-        seat_order=seat_order,
-        roster_player_to_seat_id=assignment_map_from_seat_order(seat_order),
-    )
-    return validate_seeded_initial_layout(layout, num_players=num_players)
+    with timing.span("layout.resolve"):
+        env = Hanabi(num_agents=num_players, shuffle_player_order=True)
+        _, state = env.reset(jax.random.PRNGKey(seed))
+        if not hasattr(state, "seat_order"):
+            raise RuntimeError(
+                "Active JAXMARL Hanabi state does not expose seat_order."
+            )
+
+        deck_order = _extract_deck_order(
+            state, num_players=num_players, hand_size=env.hand_size
+        )
+        seat_order = [int(value) for value in np.asarray(state.seat_order).tolist()]
+        layout = SeededInitialLayout(
+            deck_order=deck_order,
+            seat_order=seat_order,
+            roster_player_to_seat_id=assignment_map_from_seat_order(seat_order),
+        )
+        return validate_seeded_initial_layout(layout, num_players=num_players)
 
 
 def classify_jaxmarl_source() -> tuple[str, str]:

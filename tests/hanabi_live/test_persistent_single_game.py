@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from hanabi_live import cli
+from hanabi_live import timing
+from hanabi_live.bot_protocol import BotFailureError
 from hanabi_live.control_api import CreatedSingleGame
 from hanabi_live.layout import SeededInitialLayout
 from hanabi_live.single_game import run_persistent_single_game
@@ -44,6 +46,129 @@ def _human_payload() -> dict:
             "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
         },
     }
+
+
+def test_profile_boundary_waits_for_bot_start_game_and_then_shuts_it_down(
+    tmp_path: Path,
+) -> None:
+    payload = _human_payload()
+    payload["roster_players"][1] = {
+        "roster_index": 1,
+        "roster_player_id": "roster_player_1",
+        "type": "bot",
+        "runtime": {"kind": "random"},
+    }
+    events: list[str] = []
+
+    class ReadyBridge:
+        def start_game(self, start_payload: dict) -> None:
+            assert start_payload["roster_player_id"] == "roster_player_1"
+            events.append("start_game_acknowledged")
+
+        def shutdown(self) -> None:
+            events.append("shutdown")
+
+    def bot_factory(*, roster_player_id: str, model_path: str) -> ReadyBridge:
+        assert (roster_player_id, model_path) == (
+            "roster_player_1",
+            "builtin://random",
+        )
+        events.append("process_ready")
+        return ReadyBridge()
+
+    class UnusedControlClient:
+        def get_session_status(self, _game_id: str) -> dict:
+            raise AssertionError("profile must stop before gameplay polling")
+
+    timing.enable()
+    try:
+        run_persistent_single_game(
+            created_game=CreatedSingleGame(
+                game_id="single_game_102",
+                mode="single_game",
+                game_seed=102,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={"roster_player_0": "http://localhost/join/controller"},
+                table_id=1,
+            ),
+            payload=payload,
+            replay_dir=tmp_path,
+            control_client=UnusedControlClient(),  # type: ignore[arg-type]
+            layout_resolver=lambda *_args, **_kwargs: pytest.fail(
+                "layout resolution is not part of the readiness boundary"
+            ),
+            bot_factory=bot_factory,
+            stop_after_ready=True,
+        )
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert events == ["process_ready", "start_game_acknowledged", "shutdown"]
+    assert "OPERATIONALLY READY" in report
+    assert "NOT REACHED" not in report
+    assert "bot.roster_player_1.start_game" in report
+    assert "shutdown.bot.roster_player_1" in report
+
+
+def test_partial_repository_bot_startup_shuts_down_bridges_already_started(
+    tmp_path: Path,
+) -> None:
+    payload = _human_payload()
+    payload["roster_players"][1] = {
+        "roster_index": 1,
+        "roster_player_id": "roster_player_1",
+        "type": "bot",
+        "runtime": {"kind": "random"},
+    }
+    payload["roster_players"].append(
+        {
+            "roster_index": 2,
+            "roster_player_id": "roster_player_2",
+            "type": "bot",
+            "runtime": {"kind": "random"},
+        }
+    )
+    payload["seeded_initial_layout"]["seat_order"] = [0, 1, 2]
+    payload["seeded_initial_layout"]["roster_player_to_seat_id"] = {
+        "0": "seat_0",
+        "1": "seat_1",
+        "2": "seat_2",
+    }
+    shutdowns: list[str] = []
+
+    class StartedBridge:
+        def shutdown(self) -> None:
+            shutdowns.append("roster_player_1")
+
+    def bot_factory(*, roster_player_id: str, model_path: str):
+        assert model_path == "builtin://random"
+        if roster_player_id == "roster_player_1":
+            return StartedBridge()
+        raise BotFailureError("roster_player_2 failed during startup")
+
+    with pytest.raises(BotFailureError, match="roster_player_2"):
+        run_persistent_single_game(
+            created_game=CreatedSingleGame(
+                game_id="single_game_102",
+                mode="single_game",
+                game_seed=102,
+                layout_source="payload",
+                seat_order=[0, 1, 2],
+                join_links={"roster_player_0": "http://localhost/join/controller"},
+                table_id=1,
+            ),
+            payload=payload,
+            replay_dir=tmp_path,
+            control_client=object(),  # type: ignore[arg-type]
+            layout_resolver=lambda *_args, **_kwargs: None,
+            bot_factory=bot_factory,
+            stop_after_ready=True,
+        )
+
+    assert shutdowns == ["roster_player_1"]
 
 
 def test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt(

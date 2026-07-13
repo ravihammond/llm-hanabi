@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterator, Mapping, Protocol
 
 import yaml
 
+from hanabi_live import timing
 from hanabi_live.bot_protocol import BotFailureError
 from hanabi_live.control_api import CreatedBotJoinSession
 
@@ -113,25 +114,31 @@ class DockerComposeWillflameRuntime:
             "-d",
             *self._services,
         ]
-        completed = self._run_compose_command(command)
-        if completed.returncode != 0:
-            output = _completed_process_output(completed)
-            raise BotFailureError(
-                f"Willflame Compose startup failed: {output}",
-                report={
-                    "failure_type": "willflame_compose_startup_failure",
-                    "services": self._services,
-                    "command": command,
-                    "stdout_excerpt": _completed_text(completed.stdout),
-                    "stderr_excerpt": _completed_text(completed.stderr),
-                },
-            )
+        with timing.span("willflame.compose_up"):
+            completed = self._run_compose_command(command)
+            if completed.returncode != 0:
+                output = _completed_process_output(completed)
+                raise BotFailureError(
+                    f"Willflame Compose startup failed: {output}",
+                    report={
+                        "failure_type": "willflame_compose_startup_failure",
+                        "services": self._services,
+                        "command": command,
+                        "stdout_excerpt": _completed_text(completed.stdout),
+                        "stderr_excerpt": _completed_text(completed.stderr),
+                    },
+                )
+        timing.mark("willflame.compose_started")
 
     def assert_healthy(self) -> None:
         """Raise if any generated Compose Willflame service has exited."""
 
         if self._override_file is None or not self._services:
             return
+        with timing.span("willflame.check_healthy"):
+            self._assert_healthy()
+
+    def _assert_healthy(self) -> None:
         command = [
             *self._compose_base_command(),
             "ps",
@@ -175,10 +182,11 @@ class DockerComposeWillflameRuntime:
 
         if self._override_file is None or not self._services:
             return
-        base_command = self._compose_base_command()
-        self._run_compose_command([*base_command, "stop", *self._services])
-        self._run_compose_command([*base_command, "rm", "-f", *self._services])
-        self._services = []
+        with timing.span("shutdown.willflame"):
+            base_command = self._compose_base_command()
+            self._run_compose_command([*base_command, "stop", *self._services])
+            self._run_compose_command([*base_command, "rm", "-f", *self._services])
+            self._services = []
 
     def _compose_base_command(self) -> list[str]:
         return [

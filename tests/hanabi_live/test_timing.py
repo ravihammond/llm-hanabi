@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+import pytest
+
+from hanabi_live import timing
+
+
+def test_render_reports_startup_and_teardown_from_semantic_boundaries(
+    monkeypatch,
+) -> None:
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_004_000_000,
+            1_015_000_000,
+            1_020_000_000,
+            1_020_000_000,
+            1_030_000_000,
+            1_030_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+
+    timing.enable(initial_state="prepared-cold")
+    try:
+        with timing.span("config.load"):
+            pass
+        timing.mark("operational_ready")
+        with timing.span("shutdown.stack"):
+            pass
+        timing.mark("process.exit")
+
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert report == (
+        "HANABI LIVE LIFECYCLE TIMING\n"
+        "Result: OK\n"
+        "Initial state: prepared-cold\n"
+        "\n"
+        "STARTUP                              Start     Duration\n"
+        "config.load                          0.004s      0.011s\n"
+        "\n"
+        "OPERATIONALLY READY                              0.020s\n"
+        "\n"
+        "TEARDOWN                             Start     Duration\n"
+        "shutdown.stack                       0.020s      0.010s\n"
+        "\n"
+        "process.exit                         0.030s      0.000s\n"
+        "\n"
+        "Startup                              0.020s\n"
+        "Teardown                             0.010s\n"
+        "Total                                0.030s\n"
+        "\n"
+        "Slowest startup phase: config.load (0.011s, 55.0%)"
+    )
+
+
+def test_render_reports_the_failed_phase_and_completed_teardown(monkeypatch) -> None:
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_002_000_000,
+            1_010_000_000,
+            1_010_000_000,
+            1_014_000_000,
+            1_014_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+
+    timing.enable(initial_state="prepared-cold")
+    try:
+        with pytest.raises(RuntimeError, match="Health check failed") as error:
+            with timing.span("stack.wait_control_api"):
+                raise RuntimeError("Health check failed\nretry exhausted")
+        timing.fail("profile.lifecycle", error.value)
+        with timing.span("shutdown.stack"):
+            pass
+        timing.mark("process.exit")
+
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert report == (
+        "HANABI LIVE LIFECYCLE TIMING\n"
+        "Result: FAILED\n"
+        "Failure phase: stack.wait_control_api\n"
+        "Error: Health check failed retry exhausted\n"
+        "Initial state: prepared-cold\n"
+        "\n"
+        "STARTUP                              Start     Duration\n"
+        "stack.wait_control_api               0.002s      0.008s\n"
+        "\n"
+        "OPERATIONALLY READY                              NOT REACHED\n"
+        "\n"
+        "TEARDOWN                             Start     Duration\n"
+        "shutdown.stack                       0.010s      0.004s\n"
+        "\n"
+        "process.exit                         0.014s      0.000s\n"
+        "\n"
+        "Startup                              0.010s\n"
+        "Teardown                             0.004s\n"
+        "Total                                0.014s\n"
+        "\n"
+        "Slowest startup phase: stack.wait_control_api (0.008s, 80.0%)"
+    )
+
+
+def test_timing_operations_are_no_ops_when_disabled(monkeypatch) -> None:
+    timing.disable()
+    monkeypatch.setattr(
+        timing.time,
+        "perf_counter_ns",
+        lambda: pytest.fail("disabled timing must not read the clock"),
+    )
+
+    with timing.span("config.load"):
+        pass
+    timing.mark("operational_ready")
+
+    assert timing.render() == ""
+
+
+def test_recovered_span_failure_does_not_fail_the_lifecycle(monkeypatch) -> None:
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_001_000_000,
+            1_002_000_000,
+            1_003_000_000,
+            1_004_000_000,
+            1_005_000_000,
+            1_006_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+
+    timing.enable()
+    try:
+        with pytest.raises(RuntimeError, match="temporary DNS failure"):
+            with timing.span("tunnel.verify"):
+                raise RuntimeError("temporary DNS failure")
+        with timing.span("tunnel.verify"):
+            pass
+        timing.mark("operational_ready")
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert "Result: OK" in report
+    assert sum(line.startswith("tunnel.verify") for line in report.splitlines()) == 2
+
+
+def test_report_classifies_retry_cleanup_by_when_it_happened(monkeypatch) -> None:
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_001_000_000,
+            1_002_000_000,
+            1_002_000_000,
+            1_003_000_000,
+            1_003_000_000,
+            1_004_000_000,
+            1_005_000_000,
+            1_005_000_000,
+            1_006_000_000,
+            1_006_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+
+    timing.enable()
+    try:
+        with pytest.raises(RuntimeError):
+            with timing.span("tunnel.verify"):
+                raise RuntimeError("retry this URL")
+        with timing.span("shutdown.tunnel"):
+            pass
+        with timing.span("tunnel.verify"):
+            pass
+        timing.mark("operational_ready")
+        with timing.span("shutdown.tunnel"):
+            pass
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    startup_section = report.split("STARTUP", 1)[1].split("OPERATIONALLY READY", 1)[0]
+    teardown_section = report.split("TEARDOWN", 1)[1].split("process.exit", 1)[0]
+    assert startup_section.count("shutdown.tunnel") == 1
+    assert teardown_section.count("shutdown.tunnel") == 1

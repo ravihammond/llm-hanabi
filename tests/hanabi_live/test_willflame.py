@@ -6,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+from hanabi_live import timing
 from hanabi_live import willflame as willflame_module
 from hanabi_live.bot_protocol import BotFailureError
 from hanabi_live.control_api import CreatedBotJoinSession
@@ -202,6 +203,49 @@ def test_compose_willflame_runtime_shutdown_is_idempotent(tmp_path: Path) -> Non
     assert calls[0][-3:] == ["up", "-d", "willflame-roster-player-1"]
     assert calls[1][-2:] == ["stop", "willflame-roster-player-1"]
     assert calls[2][-3:] == ["rm", "-f", "willflame-roster-player-1"]
+
+
+def test_willflame_runtime_reports_compose_started_without_claiming_joined(
+    tmp_path: Path,
+) -> None:
+    base_compose = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    base_compose.write_text("services: {}\n", encoding="utf-8")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n", encoding="utf-8")
+    runtime = DockerComposeWillflameRuntime(
+        compose_file=base_compose,
+        env_file=env_file,
+        override_dir=tmp_path,
+        command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
+    )
+
+    timing.enable()
+    try:
+        runtime.start(
+            [
+                WillflameRuntimeSpec(
+                    roster_player_id="roster_player_1",
+                    runtime={
+                        "kind": "willflame",
+                        "convention": "h-group",
+                        "level": 1,
+                    },
+                    join_session=_join_session(),
+                )
+            ]
+        )
+        runtime.assert_healthy()
+        runtime.shutdown()
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert "willflame.compose_up" in report
+    assert "willflame.compose_started" in report
+    assert "willflame.check_healthy" in report
+    assert "OPERATIONALLY READY                              NOT OBSERVABLE" in report
+    assert "shutdown.willflame" in report
 
 
 def test_compose_willflame_runtime_reports_startup_failures(tmp_path: Path) -> None:

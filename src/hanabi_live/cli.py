@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
+import io
 import json
 import os
 import secrets
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
+from hanabi_live import timing
 from hanabi_live.cloudflare import CloudflareQuickTunnel, CloudflareTunnelError
 from hanabi_live.config import (
     ConfigError,
@@ -94,6 +97,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_build(args)
         if args.command == "play":
             return _run_play(args)
+        if args.command == "profile":
+            return _run_profile(args)
         if args.command == "doctor":
             return _run_doctor()
         if args.command == "replay" and args.replay_command == "open":
@@ -120,7 +125,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run_play(args: argparse.Namespace) -> int:
-    config = _load_play_config(args.config)
+    with timing.span("config.load"):
+        config = _load_play_config(args.config)
     named_overrides = {
         "mode": args.mode,
         "anonymous": args.anonymous,
@@ -141,12 +147,17 @@ def _run_play(args: argparse.Namespace) -> int:
         named_overrides=named_overrides,
         dot_path_overrides=dot_path_overrides,
     )
-    resolved = resolve_play_config(
-        config,
-        named_overrides=named_overrides,
-        dot_path_overrides=dot_path_overrides,
-        player_overrides=player_overrides,
-    )
+    with timing.span("config.resolve"):
+        resolved = resolve_play_config(
+            config,
+            named_overrides=named_overrides,
+            dot_path_overrides=dot_path_overrides,
+            player_overrides=player_overrides,
+        )
+        if getattr(args, "profile", False) and resolved["mode"] != "single_game":
+            raise ConfigError(
+                "Lifecycle profiling currently requires mode: single_game."
+            )
     game = resolved["game"]
     if args.bot_action_delay < 0:
         raise ConfigError("--bot-action-delay must be non-negative.")
@@ -240,18 +251,29 @@ def _run_play(args: argparse.Namespace) -> int:
                 persistent_run_kwargs["willflame_runtime"] = willflame_runtime
                 persistent_run_kwargs["willflame_specs"] = willflame_specs
                 persistent_run_kwargs["willflame_runtime_started"] = True
+            if getattr(args, "profile", False):
+                persistent_run_kwargs["stop_after_ready"] = True
             run_persistent_single_game(**persistent_run_kwargs)
         except KeyboardInterrupt:
             interrupted = True
             raise
         finally:
-            _cleanup_play_session(
-                tunnel=tunnel,
-                willflame_runtime=willflame_runtime,
-                stack=stack,
-                interrupted=interrupted,
-                owns_stack=owns_stack,
-            )
+            if getattr(args, "profile", False):
+                args._profile_cleanup_started = True
+                _cleanup_play_session_with_shutdown_reporter(
+                    tunnel=tunnel,
+                    willflame_runtime=willflame_runtime,
+                    stack=stack,
+                    owns_stack=owns_stack,
+                )
+            else:
+                _cleanup_play_session(
+                    tunnel=tunnel,
+                    willflame_runtime=willflame_runtime,
+                    stack=stack,
+                    interrupted=interrupted,
+                    owns_stack=owns_stack,
+                )
     elif not args.no_start_stack:
         assert startup_stack is not None
         _print_section("Startup")
@@ -331,6 +353,92 @@ def _run_play(args: argparse.Namespace) -> int:
                 owns_stack=owns_stack,
             )
     return 0
+
+
+def _run_profile(args: argparse.Namespace) -> int:
+    """Measure one real Single Game startup and its normal teardown path."""
+
+    stack = _build_stack(args)
+    try:
+        stack.stop()
+    except BaseException as exc:
+        return _print_profile_preparation_failure(exc)
+
+    timing.enable(initial_state="prepared-cold")
+    exit_code = 0
+    suppressed_output = io.StringIO()
+    play_args = _profile_play_args(args)
+    try:
+        with (
+            contextlib.redirect_stdout(suppressed_output),
+            contextlib.redirect_stderr(suppressed_output),
+        ):
+            try:
+                _run_play(play_args)
+            except BaseException as exc:
+                timing.fail("profile.lifecycle", exc)
+                exit_code = _profile_failure_exit_code(exc)
+                if not play_args._profile_cleanup_started:
+                    try:
+                        with timing.span("shutdown.stack"):
+                            stack.stop()
+                    except BaseException:
+                        pass
+        timing.mark("process.exit")
+        if timing.has_failed() and exit_code == 0:
+            exit_code = 1
+        report = timing.render()
+    finally:
+        timing.disable()
+    print(report)
+    return exit_code
+
+
+def _profile_play_args(args: argparse.Namespace) -> argparse.Namespace:
+    values = {
+        "command": "play",
+        "config": args.config,
+        "mode": None,
+        "anonymous": None,
+        "seed": None,
+        "game_index": None,
+        "identity_display": None,
+        "chat_enabled": None,
+        "set_overrides": [],
+        "write_artifact": None,
+        "replay_dir": args.replay_dir,
+        "pregame_games": 2,
+        "compose_file": args.compose_file,
+        "control_port": args.control_port,
+        "no_start_stack": False,
+        "no_browser": True,
+        "game_timeout": None,
+        "bot_action_delay": DEFAULT_BOT_ACTION_DELAY_SECONDS,
+        "profile": True,
+        "_profile_cleanup_started": False,
+    }
+    values.update({f"player{player_number}": None for player_number in range(1, 7)})
+    return argparse.Namespace(**values)
+
+
+def _print_profile_preparation_failure(error: BaseException) -> int:
+    timing.enable(initial_state="preparation-failed")
+    try:
+        timing.fail("prepare.clean_state", error)
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+    print(report)
+    return _profile_failure_exit_code(error)
+
+
+def _profile_failure_exit_code(error: BaseException) -> int:
+    if isinstance(error, KeyboardInterrupt):
+        return 130
+    if isinstance(error, ConfigError):
+        return 2
+    return 1
 
 
 def _run_doctor() -> int:
@@ -542,14 +650,16 @@ def _run_previous_session_cleanup(
     cleanup: _PreviousSessionCleanup,
 ) -> bool:
     try:
-        has_previous_services = _stack_has_existing_services(cleanup.stack)
+        with timing.span("previous_stack.inspect"):
+            has_previous_services = _stack_has_existing_services(cleanup.stack)
     except BaseException:
         cleanup.mark_checked(False)
         raise
     cleanup.mark_checked(has_previous_services)
     if not has_previous_services:
         return False
-    cleanup.stack.stop()
+    with timing.span("previous_stack.stop"):
+        cleanup.stack.stop()
     return True
 
 
@@ -829,6 +939,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_BOT_ACTION_DELAY_SECONDS,
     )
 
+    profile = subparsers.add_parser("profile")
+    profile.add_argument("--config", required=True)
+    profile.add_argument("--replay-dir", default="artifacts/hanabi-live/replays")
+    profile.add_argument("--compose-file", default="docker-compose.hanabi-live.yml")
+    profile.add_argument("--control-port", type=int, default=8081)
+
     replay = subparsers.add_parser("replay")
     replay_subparsers = replay.add_subparsers(dest="replay_command")
     replay_open = replay_subparsers.add_parser("open")
@@ -865,7 +981,8 @@ def _start_stack_and_create_single_game(
         admin_token=admin_token,
     )
     _setup_update("session", "running", "creating")
-    created_game = client.create_single_game(payload)
+    with timing.span("session.create"):
+        created_game = client.create_single_game(payload)
     _setup_update("session", "done", created_game.game_id)
     return created_game, client, stack, owns_stack
 
@@ -891,7 +1008,8 @@ def _start_stack_and_create_pregame_table(
         admin_token=admin_token,
     )
     _setup_update("session", "running", "creating")
-    created_table = client.create_pregame_table(payload)
+    with timing.span("session.create"):
+        created_table = client.create_pregame_table(payload)
     _setup_update("session", "done", created_table.table_id)
     return created_table, client, stack, owns_stack
 
@@ -941,11 +1059,13 @@ def _prepare_control_api_stack(
             stack.start()
             _setup_update("stack", "done", stack.control_base_url)
         except KeyboardInterrupt:
-            _stop_stack_after_interrupt(stack)
+            if not getattr(args, "profile", False):
+                _stop_stack_after_interrupt(stack)
             raise
         except Exception:
             _setup_update("stack", "failed", "startup failed")
-            _stop_stack_after_setup_failure(stack)
+            if not getattr(args, "profile", False):
+                _stop_stack_after_setup_failure(stack)
             raise
     finally:
         _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
@@ -956,7 +1076,8 @@ def _prepare_control_api_stack(
 
 def _replace_existing_control_api_stack(stack: DockerComposeStack) -> None:
     _setup_update("stack", "running", "stopping existing stack")
-    stack.stop()
+    with timing.span("stack.stop_existing"):
+        stack.stop()
     if _stack_is_running(stack):
         raise RuntimeError(
             "Local Hanabi.live control API is still running after stop; "
@@ -1041,7 +1162,7 @@ def _start_remote_human_setup(
     try:
         remote_access = _start_remote_join_access(tunnel)
     except BaseException:
-        if owns_stack:
+        if owns_stack and not getattr(args, "profile", False):
             _stop_stack_after_setup_failure(stack)
         raise
 
@@ -1202,10 +1323,11 @@ def _shutdown_tasks(
         def stop_stack() -> None:
             # Dedicated cleanup tasks own those services; stack down must avoid
             # racing them through the remote profile or orphan removal.
-            stack.stop(
-                include_remote_profile=tunnel is None,
-                remove_orphans=willflame_runtime is None,
-            )
+            with timing.span("shutdown.stack"):
+                stack.stop(
+                    include_remote_profile=tunnel is None,
+                    remove_orphans=willflame_runtime is None,
+                )
 
         tasks.append(
             _ShutdownTask(
@@ -1228,13 +1350,16 @@ def _run_shutdown_task(
     try:
         shutdown_task.action()
     except KeyboardInterrupt as exc:
+        timing.fail(f"shutdown.{task_id}", exc)
         reporter.update(task_id, "failed", "interrupted")
         return exc
     except Exception as exc:
+        timing.fail(f"shutdown.{task_id}", exc)
         reporter.update(task_id, "failed", "cleanup failed")
         print(f"warning: {shutdown_task.warning}: {exc}", file=sys.stderr)
         return None
     except BaseException as exc:
+        timing.fail(f"shutdown.{task_id}", exc)
         reporter.update(task_id, "failed", "cleanup failed")
         return exc
     reporter.update(task_id, "done", shutdown_task.done_detail)
@@ -1364,20 +1489,21 @@ def _mint_willflame_specs(
     session_id: str,
     payload: dict,
 ) -> list[WillflameRuntimeSpec]:
-    specs = []
-    for player in _willflame_players(payload):
-        join_session = control_client.create_bot_join_session(
-            session_id,
-            roster_player_id=player["roster_player_id"],
-        )
-        specs.append(
-            WillflameRuntimeSpec(
+    with timing.span("willflame.create_join_sessions"):
+        specs = []
+        for player in _willflame_players(payload):
+            join_session = control_client.create_bot_join_session(
+                session_id,
                 roster_player_id=player["roster_player_id"],
-                runtime=copy.deepcopy(player["runtime"]),
-                join_session=join_session,
             )
-        )
-    return specs
+            specs.append(
+                WillflameRuntimeSpec(
+                    roster_player_id=player["roster_player_id"],
+                    runtime=copy.deepcopy(player["runtime"]),
+                    join_session=join_session,
+                )
+            )
+        return specs
 
 
 def _start_willflame_runtime_for_session(

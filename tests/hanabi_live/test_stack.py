@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from hanabi_live import stack as stack_module
+from hanabi_live import timing
 from hanabi_live.stack import (
     DockerComposeStack,
     DockerHealthError,
@@ -689,6 +690,39 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
             "-d",
         ],
     ]
+
+
+def test_stack_start_reports_constituent_lifecycle_phases(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    port_results = [True, False]
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: subprocess.CompletedProcess(command, 0, "", ""),
+        health_checker=lambda url: url == "http://127.0.0.1:8081/health",
+        port_checker=lambda host, port: port_results.pop(0),
+    )
+
+    timing.enable()
+    try:
+        stack.start()
+        timing.mark("operational_ready")
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    phase_offsets = [
+        report.index("stack.preflight"),
+        report.index("stack.stop_existing"),
+        report.index("stack.compose_up"),
+        report.index("stack.wait_control_api"),
+    ]
+    assert phase_offsets == sorted(phase_offsets)
 
 
 def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:

@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Callable
 from urllib import error, request
 
+from hanabi_live import timing
+
 
 class DockerStackError(RuntimeError):
     """Raised when the Hanabi.live Docker stack cannot start."""
@@ -76,13 +78,17 @@ class DockerComposeStack:
     def start(self) -> None:
         """Start Docker Compose and verify the research control API health."""
 
-        if not self.compose_file.exists():
-            raise DockerStackError(
-                f"Docker Compose file not found: {self.compose_file}"
-            )
-        if not self.env_file.exists():
-            raise DockerStackError(f"Docker Compose env file not found: {self.env_file}")
-        self.stop()
+        with timing.span("stack.preflight"):
+            if not self.compose_file.exists():
+                raise DockerStackError(
+                    f"Docker Compose file not found: {self.compose_file}"
+                )
+            if not self.env_file.exists():
+                raise DockerStackError(
+                    f"Docker Compose env file not found: {self.env_file}"
+                )
+        with timing.span("stack.stop_existing"):
+            self.stop()
         if not self._control_port_is_available():
             raise DockerStackError(
                 f"Port {self.control_host}:{self.control_port} is unavailable."
@@ -98,14 +104,16 @@ class DockerComposeStack:
             "up",
             "-d",
         ]
-        completed = self.command_runner(command)
-        if completed.returncode != 0:
-            output = _completed_output(completed)
-            raise DockerStackError(f"Docker Compose startup failed: {output}")
+        with timing.span("stack.compose_up"):
+            completed = self.command_runner(command)
+            if completed.returncode != 0:
+                output = _completed_output(completed)
+                raise DockerStackError(f"Docker Compose startup failed: {output}")
 
-        if not self._wait_for_control_api():
-            health_url = f"{self.control_base_url}/health"
-            raise DockerHealthError(f"Health check failed for {health_url}.")
+        with timing.span("stack.wait_control_api"):
+            if not self._wait_for_control_api():
+                health_url = f"{self.control_base_url}/health"
+                raise DockerHealthError(f"Health check failed for {health_url}.")
 
     def has_existing_services(self) -> bool:
         """Return whether this Compose project has previous service containers."""

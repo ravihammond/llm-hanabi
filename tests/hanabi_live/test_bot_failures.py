@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from hanabi_live import timing
 from hanabi_live.bot_protocol import BotProtocolError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedSingleGame
 from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
@@ -975,6 +976,41 @@ def test_subprocess_bridge_launches_trained_runner_for_model_path(
             str(model_path),
         ]
     ]
+
+
+def test_subprocess_bridge_reports_process_launch_separately_from_readiness(
+    monkeypatch,
+) -> None:
+    class ReadyProcess:
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            self.stdin = _LineWriter()
+            self.stdout = _LineReader(['{"type": "ready"}\n'])
+            self.stderr = _LineReader([])
+
+        def poll(self) -> None:
+            return None
+
+    monkeypatch.setattr("hanabi_live.bot_protocol.subprocess.Popen", ReadyProcess)
+    monkeypatch.setattr(
+        "hanabi_live.bot_protocol._readline_with_timeout",
+        lambda stream, timeout: stream.readline(),
+    )
+
+    timing.enable()
+    try:
+        SubprocessBotBridge.from_model_path(
+            roster_player_id="roster_player_1",
+            model_path="builtin://random",
+        )
+        timing.mark("operational_ready")
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    launch_offset = report.index("bot.roster_player_1.start_process")
+    readiness_offset = report.index("bot.roster_player_1.wait_ready")
+    assert launch_offset < readiness_offset
 
 
 def test_subprocess_bridge_allows_slow_trained_model_readiness(

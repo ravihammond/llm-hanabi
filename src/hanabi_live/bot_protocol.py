@@ -8,6 +8,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, TextIO
 
+from hanabi_live import timing
+
 DEFAULT_ACTION_TIMEOUT_SECONDS = 5.0
 DEFAULT_STARTUP_TIMEOUT_SECONDS = 60.0
 
@@ -49,51 +51,55 @@ class SubprocessBotBridge:
 
         command = _command_for_model_path(model_path)
         cwd = Path.cwd()
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        with timing.span(f"bot.{roster_player_id}.start_process"):
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
         bridge = cls(roster_player_id=roster_player_id, process=process)
         try:
-            ready = bridge._read_message(timeout_seconds=startup_timeout_seconds)
-        except BotProtocolError as exc:
-            failure_type = (
-                "readiness_timeout"
-                if "Timed out waiting for bot response" in str(exc)
-                else "startup_failure"
-            )
-            failure = BotFailureError(
-                f"Bot {roster_player_id} startup failed: {exc}",
-                report=_startup_failure_report(
-                    failure_type=failure_type,
-                    roster_player_id=roster_player_id,
-                    command=command,
-                    cwd=cwd,
-                    process=process,
-                    message=str(exc),
-                    stderr_excerpt=exc.stderr_excerpt,
-                ),
-            )
+            with timing.span(f"bot.{roster_player_id}.wait_ready"):
+                try:
+                    ready = bridge._read_message(
+                        timeout_seconds=startup_timeout_seconds
+                    )
+                except BotProtocolError as exc:
+                    failure_type = (
+                        "readiness_timeout"
+                        if "Timed out waiting for bot response" in str(exc)
+                        else "startup_failure"
+                    )
+                    raise BotFailureError(
+                        f"Bot {roster_player_id} startup failed: {exc}",
+                        report=_startup_failure_report(
+                            failure_type=failure_type,
+                            roster_player_id=roster_player_id,
+                            command=command,
+                            cwd=cwd,
+                            process=process,
+                            message=str(exc),
+                            stderr_excerpt=exc.stderr_excerpt,
+                        ),
+                    ) from exc
+                if ready.get("type") != "ready":
+                    raise BotFailureError(
+                        f"Bot {roster_player_id} startup failed: did not become ready.",
+                        report=_startup_failure_report(
+                            failure_type="startup_failure",
+                            roster_player_id=roster_player_id,
+                            command=command,
+                            cwd=cwd,
+                            process=process,
+                            message="did not become ready",
+                            response=ready,
+                        ),
+                    )
+        except BotFailureError:
             _terminate_process(process, timeout_seconds=bridge.timeout_seconds)
-            raise failure from exc
-        if ready.get("type") != "ready":
-            failure = BotFailureError(
-                f"Bot {roster_player_id} startup failed: did not become ready.",
-                report=_startup_failure_report(
-                    failure_type="startup_failure",
-                    roster_player_id=roster_player_id,
-                    command=command,
-                    cwd=cwd,
-                    process=process,
-                    message="did not become ready",
-                    response=ready,
-                ),
-            )
-            _terminate_process(process, timeout_seconds=bridge.timeout_seconds)
-            raise failure
+            raise
         return bridge
 
     def start_game(self, payload: dict[str, Any]) -> None:
