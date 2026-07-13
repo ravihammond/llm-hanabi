@@ -749,7 +749,7 @@ Do not route the target through the old flat predicates, preserve persistent sem
 - No MCVP or old Tempo whitelist enabled by default.
 - No automatic hard masking of violating actions unless a later configuration decision explicitly selects it.
 
-## Open decisions that must remain open
+## Open decisions
 
 - Exact repair and event boundary indexing for initial deal, pre-action, post-action draw, and card birth.
 - Who may emit a grounded repair and the exact admission and coalescing contract.
