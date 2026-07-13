@@ -211,7 +211,11 @@ def test_profile_does_not_repeat_stack_cleanup_after_play_cleanup_started(
     assert stack.stop_calls == 2  # Cold preparation plus normal play cleanup.
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert captured.out.count("shutdown.stack") == 1
+    assert (
+        sum(line.startswith("shutdown.stack ") for line in captured.out.splitlines())
+        == 1
+    )
+    assert "Slowest teardown phase: shutdown.stack" in captured.out
 
 
 def test_profile_compose_failure_prints_one_partial_report_and_cleans_up_once(
@@ -287,7 +291,11 @@ def test_profile_compose_failure_prints_one_partial_report_and_cleans_up_once(
     assert (
         "OPERATIONALLY READY                              NOT REACHED" in captured.out
     )
-    assert captured.out.count("shutdown.stack") == 1
+    assert (
+        sum(line.startswith("shutdown.stack ") for line in captured.out.splitlines())
+        == 1
+    )
+    assert "Slowest teardown phase: shutdown.stack" in captured.out
     assert "process.exit" in captured.out
     docker_commands = docker_log.read_text(encoding="utf-8").splitlines()
     assert sum(" down " in f" {command} " for command in docker_commands) == 3
@@ -418,7 +426,11 @@ def test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert "Failure phase: tunnel.start" in captured.out
-    assert captured.out.count("shutdown.stack") == 1
+    assert (
+        sum(line.startswith("shutdown.stack ") for line in captured.out.splitlines())
+        == 1
+    )
+    assert "Slowest teardown phase: shutdown.stack" in captured.out
     docker_commands = docker_log.read_text(encoding="utf-8").splitlines()
     assert sum(" down " in f" {command} " for command in docker_commands) == 3
 

@@ -212,10 +212,13 @@ def test_stack_start_reports_compose_progress_as_nested_semantic_spans(
     finally:
         timing.disable()
 
-    assert quiet_calls == [
+    assert quiet_calls == []
+    assert compose_calls == [
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -225,9 +228,7 @@ def test_stack_start_reports_compose_progress_as_nested_semantic_spans(
             "down",
             "--remove-orphans",
             "-v",
-        ]
-    ]
-    assert compose_calls == [
+        ],
         [
             "docker",
             "compose",
@@ -239,7 +240,7 @@ def test_stack_start_reports_compose_progress_as_nested_semantic_spans(
             str(compose_file),
             "up",
             "-d",
-        ]
+        ],
     ]
     expected_details = [
         "stack.compose.network_create",
@@ -270,6 +271,8 @@ def test_stack_start_closes_compose_detail_when_progress_reports_error(
     env_file.write_text("HANABI_LIVE_PORT=1212\n")
 
     def run_compose(command, *, on_event) -> subprocess.CompletedProcess:
+        if "down" in command:
+            return subprocess.CompletedProcess(command, 0, "", "")
         resource_id = "Container project-hanabi-live-db-1"
         on_event(
             stack_module.ComposeProgressEvent(
@@ -311,6 +314,191 @@ def test_stack_start_closes_compose_detail_when_progress_reports_error(
         timing.disable()
 
     assert "stack.compose.db_wait_healthy" in report
+
+
+def test_stack_stop_streams_supported_resource_timing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    compose_calls: list[list[str]] = []
+    progress = [
+        (
+            "Container project-hanabi-live-server-1",
+            "Working",
+            "Stopping",
+            1_004_000_000,
+        ),
+        (
+            "Container project-hanabi-live-db-1",
+            "Working",
+            "Stopping",
+            1_005_000_000,
+        ),
+        (
+            "Container project-cloudflared-1",
+            "Working",
+            "Stopping",
+            1_006_000_000,
+        ),
+        (
+            "Container project-untracked-1",
+            "Working",
+            "Stopping",
+            1_007_000_000,
+        ),
+        ("Container project-cloudflared-1", "Done", "Stopped", 1_008_000_000),
+        ("Container project-hanabi-live-db-1", "Done", "Stopped", 1_009_000_000),
+        (
+            "Container project-hanabi-live-server-1",
+            "Done",
+            "Stopped",
+            1_014_000_000,
+        ),
+        (
+            "Container project-hanabi-live-server-1",
+            "Working",
+            "Removing",
+            1_015_000_000,
+        ),
+        (
+            "Container project-hanabi-live-db-1",
+            "Working",
+            "Removing",
+            1_016_000_000,
+        ),
+        (
+            "Container project-cloudflared-1",
+            "Working",
+            "Removing",
+            1_017_000_000,
+        ),
+        ("Network project_default", "Working", "Removing", 1_018_000_000),
+        (
+            "Volume project_hanabi_live_pgdata",
+            "Working",
+            "Removing",
+            1_019_000_000,
+        ),
+        (
+            "Container project-hanabi-live-server-1",
+            "Done",
+            "Removed",
+            1_020_000_000,
+        ),
+        (
+            "Container project-hanabi-live-db-1",
+            "Done",
+            "Removed",
+            1_021_000_000,
+        ),
+        (
+            "Container project-cloudflared-1",
+            "Done",
+            "Removed",
+            1_022_000_000,
+        ),
+        (
+            "Volume project_hanabi_live_pgdata",
+            "Done",
+            "Removed",
+            1_023_000_000,
+        ),
+        (
+            "Network project_default",
+            "Warning",
+            "Resource is still in use",
+            1_024_000_000,
+        ),
+    ]
+
+    def run_compose(command, *, on_event) -> subprocess.CompletedProcess:
+        compose_calls.append(command)
+        for resource_id, status, text, observed_ns in progress:
+            on_event(
+                stack_module.ComposeProgressEvent(
+                    resource_id=resource_id,
+                    status=status,
+                    text=text,
+                    observed_ns=observed_ns,
+                )
+            )
+        return subprocess.CompletedProcess(command, 0, "compose output\n", "")
+
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_001_000_000,
+            1_002_000_000,
+            1_003_000_000,
+            1_025_000_000,
+            1_026_000_000,
+            1_027_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: (_ for _ in ()).throw(
+            AssertionError(f"unexpected quiet command: {command}")
+        ),
+        compose_runner=run_compose,
+    )
+
+    timing.enable()
+    try:
+        timing.mark("operational_ready")
+        with timing.span("shutdown.stack"):
+            stack.stop()
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert compose_calls == [
+        [
+            "docker",
+            "compose",
+            "--progress",
+            "json",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "--profile",
+            "remote",
+            "down",
+            "--remove-orphans",
+            "-v",
+        ]
+    ]
+    expected_details = [
+        "stack.compose.server_stop",
+        "stack.compose.db_stop",
+        "stack.compose.cloudflared_stop",
+        "stack.compose.server_remove",
+        "stack.compose.db_remove",
+        "stack.compose.cloudflared_remove",
+        "stack.compose.network_remove",
+        "stack.compose.volume_remove",
+    ]
+    detail_rows = [
+        line.split(maxsplit=1)[0]
+        for line in report.splitlines()
+        if line.startswith("stack.compose.")
+        and not line.startswith("stack.compose_down")
+    ]
+    assert detail_rows == expected_details
+    server_stop = next(
+        line
+        for line in report.splitlines()
+        if line.startswith("stack.compose.server_stop")
+    )
+    assert server_stop.split() == ["stack.compose.server_stop", "0.004s", "0.010s"]
+    assert "project-untracked" not in report
 
 
 def test_compose_server_image_matches_live_stack_assumptions() -> None:
@@ -589,6 +777,8 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -623,11 +813,15 @@ def test_stack_stop_can_skip_remote_profile_and_orphan_removal(
     env_file.write_text("HANABI_LIVE_PORT=1212\n")
     calls: list[list[str]] = []
 
+    def runner(command: list[str]) -> subprocess.CompletedProcess:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
-        command_runner=lambda command: calls.append(command)
-        or subprocess.CompletedProcess(command, 0, "", ""),
+        command_runner=runner,
+        compose_runner=_as_compose_runner(runner),
     )
 
     stack.stop(include_remote_profile=False, remove_orphans=False)
@@ -636,6 +830,8 @@ def test_stack_stop_can_skip_remote_profile_and_orphan_removal(
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -688,6 +884,8 @@ def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> 
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -772,6 +970,8 @@ def test_stack_start_reuses_compose_images_by_default(tmp_path: Path) -> None:
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -910,6 +1110,8 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",
@@ -987,6 +1189,7 @@ def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:
         compose_file=compose_file,
         env_file=env_file,
         command_runner=runner,
+        compose_runner=_as_compose_runner(runner),
     )
 
     stack.stop()
@@ -995,6 +1198,8 @@ def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:
         [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(env_file),
             "-f",

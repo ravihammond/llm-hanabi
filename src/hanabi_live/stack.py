@@ -43,31 +43,57 @@ def _run_quiet(command: list[str]) -> subprocess.CompletedProcess:
     )
 
 
-def _compose_span_name(event: ComposeProgressEvent) -> str | None:
-    resource_id = event.resource_id
-    working_text = event.text
+_COMPOSE_STARTUP_SPANS = {
+    ("network", "Creating"): "stack.compose.network_create",
+    ("volume", "Creating"): "stack.compose.volume_create",
+    ("db", "Creating"): "stack.compose.db_create",
+    ("db", "Starting"): "stack.compose.db_start",
+    ("db", "Waiting"): "stack.compose.db_wait_healthy",
+    ("server", "Creating"): "stack.compose.server_create",
+    ("server", "Starting"): "stack.compose.server_start",
+}
+
+_COMPOSE_SHUTDOWN_SPANS = {
+    ("server", "Stopping"): "stack.compose.server_stop",
+    ("server", "Removing"): "stack.compose.server_remove",
+    ("db", "Stopping"): "stack.compose.db_stop",
+    ("db", "Removing"): "stack.compose.db_remove",
+    ("cloudflared", "Stopping"): "stack.compose.cloudflared_stop",
+    ("cloudflared", "Removing"): "stack.compose.cloudflared_remove",
+    ("network", "Removing"): "stack.compose.network_remove",
+    ("volume", "Removing"): "stack.compose.volume_remove",
+}
+
+
+def _compose_resource_name(resource_id: str) -> str | None:
     if resource_id.startswith("Network ") and resource_id.endswith("_default"):
-        if working_text == "Creating":
-            return "stack.compose.network_create"
-        return None
+        return "network"
     if resource_id.startswith("Volume ") and resource_id.endswith(
         "_hanabi_live_pgdata"
     ):
-        if working_text == "Creating":
-            return "stack.compose.volume_create"
-        return None
-    if is_compose_service_container(resource_id, "hanabi-live-db"):
-        return {
-            "Creating": "stack.compose.db_create",
-            "Starting": "stack.compose.db_start",
-            "Waiting": "stack.compose.db_wait_healthy",
-        }.get(working_text)
-    if is_compose_service_container(resource_id, "hanabi-live-server"):
-        return {
-            "Creating": "stack.compose.server_create",
-            "Starting": "stack.compose.server_start",
-        }.get(working_text)
+        return "volume"
+    for service_name, resource_name in (
+        ("hanabi-live-server", "server"),
+        ("hanabi-live-db", "db"),
+        ("cloudflared", "cloudflared"),
+    ):
+        if is_compose_service_container(resource_id, service_name):
+            return resource_name
     return None
+
+
+def _compose_startup_span_name(event: ComposeProgressEvent) -> str | None:
+    resource_name = _compose_resource_name(event.resource_id)
+    if resource_name is None:
+        return None
+    return _COMPOSE_STARTUP_SPANS.get((resource_name, event.text))
+
+
+def _compose_shutdown_span_name(event: ComposeProgressEvent) -> str | None:
+    resource_name = _compose_resource_name(event.resource_id)
+    if resource_name is None:
+        return None
+    return _COMPOSE_SHUTDOWN_SPANS.get((resource_name, event.text))
 
 
 @dataclass(frozen=True)
@@ -143,7 +169,7 @@ class DockerComposeStack:
         ]
         progress_recorder = ComposeProgressSpanRecorder(
             parent_name="stack.compose_up",
-            span_name_for_working=_compose_span_name,
+            span_name_for_working=_compose_startup_span_name,
         )
         with timing.span("stack.compose_up"):
             completed = self.compose_runner(
@@ -194,6 +220,8 @@ class DockerComposeStack:
         command = [
             "docker",
             "compose",
+            "--progress",
+            "json",
             "--env-file",
             str(self.env_file),
             "-f",
@@ -205,10 +233,19 @@ class DockerComposeStack:
         if remove_orphans:
             command.append("--remove-orphans")
         command.append("-v")
-        completed = self.command_runner(command)
-        if completed.returncode != 0:
-            output = _completed_output(completed)
-            raise DockerStackError(f"Docker Compose shutdown failed: {output}")
+        progress_recorder = ComposeProgressSpanRecorder(
+            parent_name="stack.compose_down",
+            span_name_for_working=_compose_shutdown_span_name,
+            terminal_statuses={"Done", "Warning", "Error"},
+        )
+        with timing.span("stack.compose_down"):
+            completed = self.compose_runner(
+                command,
+                on_event=progress_recorder.observe,
+            )
+            if completed.returncode != 0:
+                output = _completed_output(completed)
+                raise DockerStackError(f"Docker Compose shutdown failed: {output}")
 
     def is_control_api_running(self) -> bool:
         """Return whether the localhost control API is already healthy."""

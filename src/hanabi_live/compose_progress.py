@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
@@ -47,9 +48,11 @@ class ComposeProgressSpanRecorder:
         *,
         parent_name: str,
         span_name_for_working: SpanNameForWorking,
+        terminal_statuses: Collection[str] = frozenset({"Done", "Error"}),
     ) -> None:
         self._parent_name = parent_name
         self._span_name_for_working = span_name_for_working
+        self._terminal_statuses = frozenset(terminal_statuses)
         self._open_spans: dict[str, _ObservedComposeSpan] = {}
 
     def observe(self, event: ComposeProgressEvent) -> None:
@@ -64,7 +67,7 @@ class ComposeProgressSpanRecorder:
                 )
             return
 
-        if event.status not in {"Done", "Error"}:
+        if event.status not in self._terminal_statuses:
             return
         observed = self._open_spans.pop(event.resource_id, None)
         if observed is None:

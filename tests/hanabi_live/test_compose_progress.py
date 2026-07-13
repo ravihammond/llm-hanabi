@@ -160,3 +160,61 @@ def test_progress_recorder_closes_active_work_when_compose_reports_error(
         "0.002s",
         "0.003s",
     ]
+
+
+def test_progress_recorder_closes_active_work_on_configured_warning(
+    monkeypatch,
+) -> None:
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_010_000_000,
+            1_010_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+    resource_id = "Network project_default"
+    recorder = compose_progress.ComposeProgressSpanRecorder(
+        parent_name="stack.compose_down",
+        span_name_for_working=lambda event: (
+            "stack.compose.network_remove"
+            if event.resource_id == resource_id and event.text == "Removing"
+            else None
+        ),
+        terminal_statuses={"Done", "Warning", "Error"},
+    )
+
+    timing.enable()
+    try:
+        recorder.observe(
+            compose_progress.ComposeProgressEvent(
+                resource_id=resource_id,
+                status="Working",
+                text="Removing",
+                observed_ns=1_002_000_000,
+            )
+        )
+        recorder.observe(
+            compose_progress.ComposeProgressEvent(
+                resource_id=resource_id,
+                status="Warning",
+                text="Resource is still in use",
+                observed_ns=1_007_000_000,
+            )
+        )
+        timing.mark("operational_ready")
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    detail_row = next(
+        line
+        for line in report.splitlines()
+        if line.startswith("stack.compose.network_remove")
+    )
+    assert detail_row.split() == [
+        "stack.compose.network_remove",
+        "0.002s",
+        "0.005s",
+    ]

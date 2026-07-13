@@ -235,34 +235,41 @@ def render() -> str:
             _format_total("Total", total_seconds),
         ]
     )
-    if startup_spans:
-        slowest = max(startup_spans, key=lambda item: item.duration_ns)
-        duration_seconds = _seconds(slowest.duration_ns)
-        percentage = (
-            0.0 if startup_seconds == 0 else duration_seconds / startup_seconds * 100
+    startup_details = [span for span in startup_spans if span.parent_name]
+    teardown_phases = [
+        span
+        for span in teardown_spans
+        if span.parent_name is None and span.name.startswith("shutdown.")
+    ]
+    teardown_details = [span for span in teardown_spans if span.parent_name]
+    summaries = [
+        summary
+        for summary in (
+            _slowest_span_summary(
+                "startup phase",
+                spans=startup_spans,
+                total_seconds=startup_seconds,
+            ),
+            _slowest_span_summary(
+                "startup detail",
+                spans=startup_details,
+                total_seconds=startup_seconds,
+            ),
+            _slowest_span_summary(
+                "teardown phase",
+                spans=teardown_phases,
+                total_seconds=teardown_seconds,
+            ),
+            _slowest_span_summary(
+                "teardown detail",
+                spans=teardown_details,
+                total_seconds=teardown_seconds,
+            ),
         )
-        lines.extend(
-            [
-                "",
-                "Slowest startup phase: "
-                f"{slowest.name} ({duration_seconds:.3f}s, {percentage:.1f}%)",
-            ]
-        )
-        startup_details = [span for span in startup_spans if span.parent_name]
-        if startup_details:
-            slowest_detail = max(
-                startup_details,
-                key=lambda item: item.duration_ns,
-            )
-            detail_seconds = _seconds(slowest_detail.duration_ns)
-            detail_percentage = (
-                0.0 if startup_seconds == 0 else detail_seconds / startup_seconds * 100
-            )
-            lines.append(
-                "Slowest startup detail: "
-                f"{slowest_detail.name} "
-                f"({detail_seconds:.3f}s, {detail_percentage:.1f}%)"
-            )
+        if summary is not None
+    ]
+    if summaries:
+        lines.extend(["", *summaries])
     return "\n".join(lines)
 
 
@@ -285,6 +292,27 @@ def _mark_time(marks: list[_MarkRecord], name: str) -> int | None:
 
 def _seconds(nanoseconds: int) -> float:
     return nanoseconds / 1_000_000_000
+
+
+def _slowest_span_summary(
+    label: str,
+    *,
+    spans: list[_SpanRecord],
+    total_seconds: float,
+) -> str | None:
+    """Format the slowest span in one lifecycle report category."""
+
+    if not spans:
+        return None
+    slowest = max(spans, key=lambda item: item.duration_ns)
+    duration_seconds = _seconds(slowest.duration_ns)
+    percentage = (
+        0.0 if total_seconds == 0 else duration_seconds / total_seconds * 100
+    )
+    return (
+        f"Slowest {label}: {slowest.name} "
+        f"({duration_seconds:.3f}s, {percentage:.1f}%)"
+    )
 
 
 def _table_header(label: str) -> str:

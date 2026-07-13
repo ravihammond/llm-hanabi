@@ -53,7 +53,8 @@ def test_render_reports_startup_and_teardown_from_semantic_boundaries(
         "Teardown                             0.010s\n"
         "Total                                0.030s\n"
         "\n"
-        "Slowest startup phase: config.load (0.011s, 55.0%)"
+        "Slowest startup phase: config.load (0.011s, 55.0%)\n"
+        "Slowest teardown phase: shutdown.stack (0.010s, 100.0%)"
     )
 
 
@@ -105,7 +106,8 @@ def test_render_reports_the_failed_phase_and_completed_teardown(monkeypatch) -> 
         "Teardown                             0.004s\n"
         "Total                                0.014s\n"
         "\n"
-        "Slowest startup phase: stack.wait_control_api (0.008s, 80.0%)"
+        "Slowest startup phase: stack.wait_control_api (0.008s, 80.0%)\n"
+        "Slowest teardown phase: shutdown.stack (0.004s, 100.0%)"
     )
 
 
@@ -209,6 +211,75 @@ def test_render_chooses_slowest_explicit_startup_child_across_parents(
     assert (
         "Slowest startup detail: willflame.roster_player_2.start (0.008s, 40.0%)"
         in report
+    )
+
+
+def test_render_reports_slowest_teardown_phase_and_explicit_detail(
+    monkeypatch,
+) -> None:
+    clock_values = iter(
+        [
+            1_000_000_000,
+            1_010_000_000,
+            1_040_000_000,
+        ]
+    )
+    monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+
+    timing.enable()
+    try:
+        timing.record_span(
+            "config.load",
+            start_ns=1_001_000_000,
+            end_ns=1_006_000_000,
+        )
+        timing.mark("operational_ready")
+        timing.record_span(
+            "shutdown.willflame",
+            start_ns=1_011_000_000,
+            end_ns=1_030_000_000,
+        )
+        timing.record_span(
+            "shutdown.stack",
+            start_ns=1_012_000_000,
+            end_ns=1_040_000_000,
+        )
+        timing.record_span(
+            "shutdown.tunnel",
+            start_ns=1_013_000_000,
+            end_ns=1_020_000_000,
+        )
+        timing.record_span(
+            "stack.compose_down",
+            start_ns=1_011_000_000,
+            end_ns=1_040_000_000,
+        )
+        timing.record_span(
+            "willflame.roster_player_1.stop",
+            start_ns=1_014_000_000,
+            end_ns=1_024_000_000,
+            parent_name="willflame.compose_stop",
+        )
+        timing.record_span(
+            "stack.compose.server_stop",
+            start_ns=1_015_000_000,
+            end_ns=1_035_000_000,
+            parent_name="stack.compose_down",
+        )
+        timing.record_span(
+            "stack.compose.network_remove",
+            start_ns=1_034_000_000,
+            end_ns=1_039_000_000,
+            parent_name="stack.compose_down",
+        )
+        timing.mark("process.exit")
+        report = timing.render()
+    finally:
+        timing.disable()
+
+    assert "Slowest teardown phase: shutdown.stack (0.028s, 93.3%)" in report
+    assert (
+        "Slowest teardown detail: stack.compose.server_stop (0.020s, 66.7%)" in report
     )
 
 
