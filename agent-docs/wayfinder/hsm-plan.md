@@ -7,7 +7,7 @@ The canonical target is `src/obl/obl_train/conventions/h_group/**`: a Level-1 H-
 The intent developed through four decisive refinements:
 
 1. The initial goal was persistent public H-Group reasoning rather than independent one-action predicates, with Play/Save ambiguity, waiting connections, obligations, aggregate training output, and per-convention diagnostics.
-2. Strategy ranking was then excluded. The engine determines hard convention meaning, explicit priorities, and violations; RL learns which of several convention-valid actions is strategically best. The proposed `not-followed`/missed-opportunity category was removed. Follow and violation became independent masks, so a legal action may be neutral.
+2. Strategy ranking was then excluded. The engine determines hard convention meaning, explicit priorities, and violations; RL learns which of several convention-valid actions is strategically best. The proposed `not-followed`/missed-opportunity category was removed. Follow and violation became independent masks; actions outside both masks receive no classification.
 3. Local rule evidence and aggregate legality were separated. An action may locally express Play while locally violating Good Touch; peer Play/Save alternatives suppress one another’s failures, whereas higher-priority vetoes and explicit overrides resolve the aggregate result.
 4. The final architectural decision replaced persistent semantic families and incremental contradiction repair with per-turn reconstruction. Only physical history, stable card identity, grounded repairs, lengths, and faults persist. At the beginning of every acting player’s turn, one chronological JAX replay compiles a guarded temporal constraint program, exact interpretations are streamed through propagation and DFS, current-actor outputs are aggregated, and all transient semantics are discarded.
 
@@ -35,7 +35,7 @@ The supported semantic baseline is standard Hanabi:
 - Draws shift slots, so semantic claims must bind stable physical card IDs rather than mutable slots.
 - A turn is one complete nonempty clue, discard, or play, subject to ordinary Hanabi legality.
 
-Incomplete convention coverage must return `UNKNOWN` or `OUT_OF_SCOPE`, not `FORBIDDEN`. Only complete hard rules may prune retrospective worlds or emit convention-implied identity evidence. Otherwise an unimplemented convention could falsely turn a historical action into evidence about hidden cards.
+Incomplete convention reasoning leaves both action masks unset; it never invents a violation. Only complete hard rules may prune retrospective worlds or emit convention-implied identity evidence. Otherwise an unimplemented convention could falsely turn a historical action into evidence about hidden cards.
 
 ## Notes, focus, and ambiguity
 
@@ -43,7 +43,7 @@ A current note is an observer-relative projection of the surviving semantic expl
 
 Notes are not authoritative event logs and are not persisted. They are reconstructed current summaries. Eliminated explanations do not constrain current actions, although their source and rejection provenance remain recoverable through replay diagnostics.
 
-Literal clue facts and semantic reasons remain distinct. A card may carry simultaneous reason-labelled possibilities such as unified Play, 5 Save, 2 Save, Critical Save, Prompt, Self-Prompt, Finesse, Good Touch, Tempo, or Trash. Unary note masks are projections only; legality must consult retained joint explanations and prerequisite paths.
+Literal clue facts and semantic reasons remain distinct. A card may carry simultaneous reason-labelled possibilities such as Play, 5 Save, 2 Save, Critical Save, Prompt, Self-Prompt, Finesse, Good Touch, Tempo, or Trash. Unary note masks are projections only; legality must consult retained joint explanations and prerequisite paths.
 
 Every clue has one focus. At the historical pre-clue boundary:
 
@@ -68,7 +68,7 @@ When a card retains incompatible meanings, it must wait:
 - Mixed Save-or-Play ambiguity remains unsafe until actor-visible evidence removes the non-playable or protected alternatives.
 - A lucky successful play does not retroactively make that gamble convention-legal.
 
-## Unified Play and connections
+## Play and connections
 
 There is exactly one Play meaning:
 
@@ -171,20 +171,20 @@ Early Game lasts until an actual chop/current non-trash chop card is discarded. 
 
 Before the first actual chop discard, a discard violates Early Game if a hierarchy-legal Play/Save clue remains. When no such clue remains, an appropriate Trash Before Chop or chop discard may follow.
 
-Whether an always-legal but merely licensed Tempo clue counts as a clue that indefinitely blocks the first chop discard is unresolved.
+Tempo clues do not count as remaining clues for the Early Game discard gate.
 
 ## Focused Play, Save, and Tempo meanings
 
-Unified Play, 5 Save, 2 Save, and Critical Save are peer meanings of the focused clue. A clue follows the focused family if at least one supported peer meaning survives. It violates that family only when no supported focused meaning exists. A valid Save is not a failed Play, and failure of one peer branch is suppressed when another peer is valid.
+Play, 5 Save, 2 Save, and Critical Save are peer meanings of the focused clue. A clue follows the focused family if at least one supported peer meaning survives. It violates that family only when no supported focused meaning exists. A valid Save is not a failed Play, and failure of one peer branch is suppressed when another peer is valid.
 
-Tempo is also a legal focused clue shape under the current default. Its exact representation remains open: it may be a unified Play subtype, a separate diagnostic shape, or a merely licensed clue rather than a positively following focused meaning. It must not be silently treated as a violation while its restriction feature is disabled.
+Tempo is descriptive evidence on a supported Play meaning, follows Play by default, and has no separate note or classification mask. It does not become a violation unless enabled MCVP rejects it.
 
 Save Clues are focused chop-card meanings:
 
 - Every 5 uses a rank-5 Save, including a 5 that is intrinsically critical.
 - An ordinary eligible 2 uses a rank-2 Save.
 - A critical non-5, including a 2 made critical by loss of its other copy, may use a color or rank Critical Save.
-- A unique playable card is obtained through unified Play, not a Save Clue.
+- A unique playable card is obtained through Play, not a Save Clue.
 
 The double-chop 2 exception is hard. From the clue giver’s actor-visible state, an identity is 2-Save eligible when:
 
@@ -209,7 +209,7 @@ Good Touch is a global clue veto applied after a valid focused meaning is found.
 
 There is a specific non-violation case: after interpreting the clue, if every newly touched non-focused card is known Trash, the clue does not violate Good Touch. Re-touched non-focused cards need not be known Trash. The rule exists because the receiver can discard the new side touches rather than leaving them stuck as presumed future plays.
 
-Whether local Good Touch should be recorded as `followed`, neutral, or a distinct exemption in this case is unresolved.
+Known-Trash side touches pass Good Touch, so the Good Touch follow mask includes the clue when every other newly touched non-focused card has a supported future-play explanation.
 
 Save Clue and Save Principle are different:
 
@@ -229,12 +229,12 @@ The override action must still use the correct H-Group mechanism:
 5                         -> rank-5 Save
 ordinary eligible 2       -> rank-2 Save
 critical non-5/critical 2 -> color or rank Critical Save
-unique playable           -> unified Play, with zero or more prerequisites
+unique playable           -> Play, with zero or more prerequisites
 ```
 
 The gate does not say the actor was required to save, and failing to save is not automatically a violation. It allows a correctly formed urgent clue to survive a Good Touch violation and take precedence over an otherwise compelled Prompt/Finesse response.
 
-The bypassed Good Touch diagnostic is `overridden`: neither followed nor violated. Save Principle does not suppress MCVP if an optional profile later enables MCVP.
+When Save Principle takes priority over otherwise-bad Good Touch, neither Good Touch mask includes the clue; the Save Principle follow mask does. Save Principle does not suppress enabled MCVP.
 
 Save Principle is observer-relative:
 
@@ -258,12 +258,7 @@ follow_mask[action]
 violation_mask[action]
 ```
 
-There is no `not_followed` label, and the masks are not complements. An action may be neutral:
-
-```text
-follow = false
-violation = false
-```
+There is no `not_followed` label, and the masks are not complements. An action outside both masks receives no classification.
 
 The violation mask is the primary convention-cost/punishment surface. The follow mask primarily supports diagnostics, evaluation, ablations, and possible future positive shaping; the two need not be used symmetrically during training.
 
@@ -293,12 +288,11 @@ valid Save meaning, invalid Play meaning
 The precedence structure is:
 
 1. Save Principle computes its urgency-gated override helper; it does not itself make failure to save a violation.
-2. Current Prompt/Self-Prompt, otherwise Finesse, supplies a compelled turn action, with an urgent protected Save exception.
-3. Card-level gates block playing or discarding unresolved protected/Save cards, waiting Plays, unsafe mixed ambiguity, and unsupported blind plays.
-4. Good Touch vetoes bad clues unless the known-Trash side-touch rule or Save Principle applies. Optional MCVP would be another clue veto but is currently off.
-5. Unified Play, legal Tempo shape, and the three Save meanings resolve at the focused-meaning surface. Tempo’s exact positive-follow versus mere-license status is unresolved.
-6. Early Game controls discard availability before the first actual chop discard.
-7. Trash Before Chop, chop, and no-chop rules classify discard targets.
+2. Playing a card supported by an established Prompt or Finesse follows that convention; those meanings do not impose action priority or make unrelated actions violations.
+3. Good Touch vetoes bad clues unless the known-Trash side-touch rule or Save Principle applies. Optional MCVP is another clue veto when enabled.
+4. Play, Tempo evidence, and the three Save meanings resolve at the focused-meaning surface.
+5. Early Game controls discard availability before the first actual chop discard.
+6. Trash Before Chop, chop, and no-chop rules classify discard targets.
 
 Across exact viable interpretations, aggregation is conservative:
 
@@ -314,9 +308,49 @@ if any viable, fully covered interpretation
 hard-forbids A
 ```
 
-If an action follows in one interpretation but is merely licensed in another, it is neutral. If any required rule is unsupported or classification is `UNKNOWN`, hard shaping for that action is disabled. An empty model set must not use vacuous truth; it enters explicit trust-relaxation or fallback handling.
+If an action does not follow in every retained interpretation and no retained interpretation establishes a violation, neither mask includes it. Unsupported or incomplete reasoning never invents a violation. An empty model set must not use vacuous truth; it enters explicit trust-relaxation or fallback handling.
 
-The exact declarative boundary between “positively follows” and “merely licensed,” and the fixed-shape per-convention diagnostic and metric schema, remain to be specified. It must be done rule by rule without recreating strategy ranking or a complement-based violation mask.
+The fixed classifier rows are:
+
+```text
+FOCUSED_CLUE
+PLAY_RESPONSE
+PROMPT_RESPONSE
+FINESSE_RESPONSE
+GOOD_TOUCH
+SAVE_PRINCIPLE
+MCVP
+EARLY_GAME
+TRASH_BEFORE_CHOP
+```
+
+There is no generic card-safety classifier. Play, 5 Save, 2 Save, Critical Save, Tempo, waiting status, and similar facts are semantic evidence rather than additional classifiers.
+
+The HSM owns precedence and emits both final action masks and diagnostic rule masks:
+
+```text
+follow_mask[action]
+violation_mask[action]
+rule_follow_mask[rule, action]
+rule_violation_mask[rule, action]
+```
+
+Callers must not reconstruct the final masks from the rule rows. Fixed semantic evidence contains:
+
+```text
+focused_meaning_mask[meaning, action]
+    meaning = PLAY | FIVE_SAVE | TWO_SAVE | CRITICAL_SAVE
+
+evidence_flags[action]
+    TEMPO
+    PLAY_READY
+    PLAY_WAITING
+    SAVE_PRINCIPLE_APPLIED
+    KNOWN_TRASH_DISCARD
+    CHOP_DISCARD
+```
+
+Forward current-turn classification and inverse historical source evaluation use these same declarative rows against the relevant actor's pre-action knowledge. Only a positively supported source meaning may emit convention-implied evidence. A violation may participate in source-trust relaxation. An action in neither mask contributes only its literal physical effects.
 
 ## Temporal model and immutable classification
 
@@ -523,7 +557,7 @@ This prevents Bob’s response to Alice’s bad clue from becoming independent e
 
 If selective minimum-violation solving is deferred, the safe fallback is a separate grounded feasibility program. When the fully trusted convention program is unsatisfiable, return grounded-only current state with zero convention shaping. Never label partial search as exact.
 
-Whether minimum-source relaxation or grounded-only neutral fallback is mandatory for the first production implementation remains unresolved.
+Minimum-source relaxation is mandatory before grounded-only fallback. Grounded fallback clears all HSM follow and violation masks.
 
 ## Exact search, JAX shape, and failure behavior
 
@@ -608,7 +642,7 @@ Required engineering includes:
 - Node, compile-time, and memory instrumentation.
 - Microbatch and `lax.map` straggler benchmarks.
 
-A watchdog may return `SEARCH_EXHAUSTED`; it must never return incomplete work as exact. Any event, repair, constraint, stack, provenance, diagnostic, or search capacity fault must be numeric and explicit and must neutralize HSM-derived hard masks, rewards, and costs for that lane.
+A watchdog may return `SEARCH_EXHAUSTED`; it must never return incomplete work as exact. Any event, repair, constraint, stack, provenance, diagnostic, or search capacity fault must be numeric and explicit and must clear HSM-derived hard masks, rewards, and costs for that lane.
 
 Exact capacities and watchdog budgets remain unresolved.
 
@@ -634,21 +668,69 @@ evaluate_turn(
 
 `HSMTurnResult` contains:
 
-- Current-actor note projections.
-- Follow and violation masks plus neutral or unknown coverage.
-- Local per-convention diagnostics and hierarchy-resolved aggregate summaries.
-- Exact versus fallback status.
-- Semantic violation summary.
-- Numeric capacity or search fault.
-- Bounded solver diagnostics.
+```text
+current_actor_notes
+
+follow_mask[action]
+violation_mask[action]
+rule_follow_mask[rule, action]
+rule_violation_mask[rule, action]
+
+focused_meaning_mask[meaning, action]
+evidence_flags[action]
+
+status
+fault_code
+fault_boundary
+fault_rule
+fault_action
+fault_card_id
+
+minimum_relaxation_count
+relaxed_source_event_mask[max_events]
+
+solver_stats[stat]
+    NODES_VISITED
+    LEAVES_VISITED
+    PROPAGATION_PASSES
+    MAX_STACK_DEPTH
+
+capacity_usage[capacity_kind]
+```
+
+All fields are numeric, boolean, or fixed-shape note projections. Fault context reports the first fault with sentinel values for unused fields. The capacities decision owns the `capacity_kind` list and limits. There are no strings, free-form diagnostic dictionaries, stored solver branches, complete provenance graphs, chosen-action classification fields, or third action classification.
+
+Downstream metrics are derived from `HSMTurnResult` as counts, sums, and maxima:
+
+```text
+chosen_follow_count
+chosen_violation_count
+chosen_rule_follow_count[rule]
+chosen_rule_violation_count[rule]
+follow_action_count
+violation_action_count
+focused_meaning_count[meaning]
+evidence_flag_count[flag]
+status_count[status]
+fault_count[fault_code]
+minimum_relaxation_count_sum
+minimum_relaxation_count_max
+solver_stat_sum[stat]
+solver_stat_max[stat]
+capacity_usage_max[capacity_kind]
+```
+
+Ratios and averages are computed later with explicit denominators. No metric is emitted for actions outside both masks, and no metric ranks actions or strategies.
 
 Callers do not manipulate constraint arrays, transient player knowledge, obligation automata, provenance graphs, DFS stacks, propagation state, or merge caches.
 
 Training, evaluation, and live or proxy play must produce the same canonical event encoding and invoke the same replay rules.
 
-Compute and cache one actor analysis for policy-side use, chosen-action classification, convention reward or cost, and diagnostics. The full archive stays once per environment; trajectories store compact outputs and any needed episode or prefix references.
+Compute and cache one actor analysis for policy-side use, chosen-action classification, convention reward or cost, and diagnostics. The HSM archive stays once per environment and is separate from IPPO training memory.
 
-For OBL fictitious states, observation-equivalent hidden-hand samples must receive identical HSM output, so the online actor-safe result may often be reused rather than recomputed. Archive ownership and caching rules for all fictitious-state cases remain to be specified.
+IPPO training memory retains the complete pre-transition reconstruction record required by the learner and exact historical replay, including the full wrapped environment state, observations, actions, and every other training or transition input needed to reproduce the recorded step. HSM integration must not replace that record with compact HSM outputs or references. Stored HSM-derived values are detached snapshots for training and diagnostics; the mutable archive and actor-analysis cache are not trajectory-owned and are never dereferenced during gradient updates.
+
+OBL fictitious hidden-state sampling, branch archives, and HSM cache reuse are outside the initial production integration scope. The first integration target is IPPO high-entropy training.
 
 If the environment auto-resets in `step`, record the terminal action and reveal from the pre-state and raw transition before replacing them with the new episode, then reset the HSM archive in lockstep.
 
@@ -675,7 +757,7 @@ These are reusable concepts and scenario tests, but most host implementations ne
 
 Actual semantic behavior is shallow:
 
-- `FamilyKind.PLAY` and `FamilyKind.DELAYED_PLAY` are separate, directly contradicting unified Play.
+- `FamilyKind.PLAY` and `FamilyKind.DELAYED_PLAY` are separate, directly contradicting the single Play meaning.
 - A clue appends independent soft rows for `PLAY`, `DELAYED_PLAY`, `FIVE_SAVE`, `TWO_SAVE`, and `CRITICAL_SAVE`; it does not compile one joint focused interpretation.
 - Waiting Play support is a narrow lookup against already-active Play rows. It creates no ordered connection path or dependency obligation and may reuse an ambiguous support card for several ranks.
 - `families.py`, `exclusions.py`, `obligations.py`, and `contradictions.py` are allocation or append scaffolds. Good Touch, Trash, Prompt, Self-Prompt, Finesse, exclusions, contradiction detection, provenance repair, and lifecycle transitions are absent.
@@ -718,11 +800,11 @@ The useful boundary is conceptual reuse, not preservation of the incremental cor
 1. Retain or translate game geometry, dynamic action encoding, transition validation cases, stable-card identity, observer-safe information boundaries, focus/chop semantics, packed identity ideas, and useful scenario fixtures.
 2. Replace the diagnostic trace and carried semantic stores with the authoritative canonical archive, grounded repair tape, explicit lengths and faults, and optional cached turn result.
 3. Rebuild transition and registry state as self-contained fixed-shape JAX pytrees. Translate every reducer and rule from host NumPy or Python control flow to `jax.numpy`, `lax.scan`, and `lax.while_loop`, with genuinely static topology and capacities.
-4. Replace family-row append logic with the temporal compiler, joint guarded constraints, source trust, obligation automata, exact propagation and DFS, and conservative aggregation. Unified Play is foundational; do not preserve `DELAYED_PLAY` as an outward or internal semantic category.
+4. Replace family-row append logic with the temporal compiler, joint guarded constraints, source trust, obligation automata, exact propagation and DFS, and conservative aggregation. Play is foundational; do not preserve `DELAYED_PLAY` as an outward or internal semantic category.
 5. Encode focused Play/Save/Tempo handling, Good Touch and its Trash exception, Save Principle, Trash Before Chop, chop, Early Game, Prompt, Self-Prompt, Finesse, source trust, and actor-relative forward/inverse licensing as shared declarative rules.
 6. Make notes, local diagnostics, and aggregate masks pure projections of the exact current replay result. Preserve convention and family evaluation visibility without exposing solver internals.
 7. Replace canonical `h-group` routing so reset, raw terminal-transition capture, archive update, turn evaluation, policy-side consumption, shaping, training metrics, evaluation, and proxy/live play share the new module and event encoding.
-8. Add end-to-end chronological scenarios covering stale-source rejection, immutable historical classification, observer equivalence, Good Touch/Save override asymmetry, unique connection ownership, non-stacking Finesse, double-chop 2, convention-derived Trash, exact-search order invariance, fault neutralization, production-environment parity, and real JIT/vmap/scan behavior.
+8. Add end-to-end chronological scenarios covering stale-source rejection, immutable historical classification, observer equivalence, Good Touch/Save override asymmetry, unique connection ownership, non-stacking Finesse, double-chop 2, convention-derived Trash, exact-search order invariance, fault-driven mask clearing, production-environment parity, and real JIT/vmap/scan behavior.
 9. Benchmark compile time, memory, node counts, microbatching, and pathological batch stragglers before calling the system production-ready.
 
 Do not route the target through the old flat predicates, preserve persistent semantic trees as a compatibility layer, or let current tests dictate the new architecture. The current package is neither complete nor production-ready, but its codec, stable-card and public-transition concepts, observer-boundary tests, and fixed-shape discipline provide a credible base for the replacement.
@@ -741,7 +823,7 @@ Do not route the target through the old flat predicates, preserve persistent sem
 - No merging, moving, or overwriting a second unresolved Finesse.
 - No collapsing joint relations to independent unary domains.
 - No fixed cap on the number of completed exact interpretations and no “first explanation wins.”
-- No incomplete search presented as exact; faults neutralize shaping.
+- No incomplete search presented as exact; faults clear HSM shaping masks.
 - No unsupported convention treated as forbidden.
 - No global erasure of receiver-side Good Touch inference under Save Principle.
 - No rule that any discard ends Early Game; known-trash discard does not.
@@ -755,14 +837,11 @@ Do not route the target through the old flat predicates, preserve persistent sem
 - Who may emit a grounded repair and the exact admission and coalescing contract.
 - Atomic same-event constraint semantics for a clue that jointly creates its Play explanation and connection obligations without circular self-evidence.
 - The analogous post-clue/non-circular boundary for proving every newly touched non-focused card Trash in the Good Touch exception.
-- Tempo’s exact relationship to unified Play and whether a legal Tempo clue positively follows or is merely licensed.
 - Optional Tempo/MCVP flag names, polarity, and enabled behavior; whether old exceptions have any future role.
 - Whether an always-legal Tempo clue counts against an Early Game discard.
 - The local diagnostic state for the known-Trash Good Touch exception.
-- Rule-by-rule meaning of positive follow versus mere license, plus the fixed-shape per-convention diagnostic and metric taxonomy.
 - Multiple simultaneous Prompt lifecycle and priority.
 - Whether violation output is ever a policy hard mask or only a cost and diagnostic surface.
 - Minimum hard-rule coverage required before exact convention shaping is enabled.
 - Whether the first production implementation must support minimum-untrusted-source relaxation or may initially use grounded-only zero-shaping fallback.
 - Concrete capacities and watchdog budgets for events, repairs, constraints, obligations, provenance, DFS, diagnostics, and caches.
-- Complete archive and result ownership and cache-reuse rules for OBL fictitious hidden-state samples.

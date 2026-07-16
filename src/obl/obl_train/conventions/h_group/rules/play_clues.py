@@ -1,4 +1,4 @@
-"""Pure unified play-clue interpretation helpers for Milestone 3."""
+"""Pure Play-clue interpretation helpers for Milestone 3."""
 
 from __future__ import annotations
 

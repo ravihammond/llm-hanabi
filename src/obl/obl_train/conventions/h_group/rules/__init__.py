@@ -1,7 +1,7 @@
 """Pure Milestone 3 H-Group rule helpers.
 
 These helpers encode the doc-faithful rule logic for focus resolution, public
-chop resolution, unified play-clue interpretation, and focused save-family
+chop resolution, Play-clue interpretation, and focused save-family
 interpretation. They are intentionally pure and side-effect free so reducer
 integration can stay thin and testable.
 """

@@ -103,8 +103,122 @@ A policy-facing reconstruction of a live game initialized from a Seeded Initial 
 _Avoid_: Local game state, shadow state, replicated server
 
 **Canonical Public Event**:
-A repository-owned description of publicly visible game progress that is independent of Hanabi.live transport details and hidden state.
+A repository-owned, adapter-facing protocol message describing public game progress independently of a game authority's raw transport. It is source input to, and distinct from, an authoritative Canonical Transition.
 _Avoid_: Raw WebSocket message, transport event, server packet
+
+**Canonical Transition**:
+The immutable shared replay unit for one accepted, turn-advancing, non-NOOP player action whose public consequences are reconstructed deterministically from its pre-boundary HSM Archive State.
+_Avoid_: Canonical Public Event, lifecycle message, action attempt
+
+**Canonical Action ID**:
+A schema-versioned action-space index derived from a Canonical Transition's decomposed action facts; it is not an independent source of semantic meaning.
+_Avoid_: Source action ID, transport action value, alternate action description
+
+## H-Group semantics
+
+**H-Group Semantic Model (HSM)**:
+The observer-relative representation of Level-1 H-Group convention meaning for interpreting public game history and classifying actions.
+_Avoid_: H-Group Semantic Memory, H-Group convention engine
+
+**HSM Classification Row**:
+A fixed rule-and-action entry that records the rule's hierarchy-resolved follow and violation results without treating peer semantic meanings as independent violations.
+_Avoid_: Semantic meaning row, strategy score
+
+**HSM Semantic Evidence**:
+Fixed-shape explanatory evidence describing which peer meanings or derived properties support an HSM Classification Row, without independently classifying or ranking the action.
+_Avoid_: Classification row, action preference
+
+**Archive Generation**:
+One HSM archive lifetime covering a single initialized game from its initial deal through its final validated Replay Boundary, whether that boundary is terminal or nonterminal.
+_Avoid_: Episode identity, Game Seed, Game Attempt
+
+**Archive Generation ID**:
+The sole opaque identity of an Archive Generation and the identity paired with every persisted Replay Boundary.
+_Avoid_: Episode ID, game ID, boundary number alone
+
+**HSM Archive State**:
+The authority-neutral physical history and status of one Archive Generation that forms the persistent input to HSM replay.
+_Avoid_: Saved Replay, Archive Provenance, semantic memory
+
+**Archive Provenance**:
+Non-semantic source and audit metadata associated with an Archive Generation without participating in HSM replay.
+_Avoid_: HSM Archive State, replay input
+
+**Replay Boundary**:
+A zero-based position within one HSM archive after a specific number of accepted Canonical Transitions; boundary zero follows the initial deal and precedes the first action.
+_Avoid_: Environment turn number, rollout step, transport sequence number
+
+**HSM Hand Slot**:
+A canonical hand position in which slot zero is the oldest/rightmost card and increasing slots progress toward the newest/leftmost card.
+_Avoid_: Authority-specific hand position, transport order
+
+**Stable Card ID**:
+A semantically opaque, Archive-Generation-local identity assigned once at a physical card's birth and preserved across slot changes and zones.
+_Avoid_: HSM Hand Slot, card identity, source card order
+
+**Stable Card Registry**:
+The Archive-Generation-local record of every born card's immutable birth facts and current physical location, keyed by Stable Card ID.
+_Avoid_: Canonical Transition tape, semantic state, hand-location history
+
+**Physical Card Identity**:
+The normalized color-and-rank identity of a born card as physical truth, independent of what any observer knows.
+_Avoid_: Stable Card ID, inferred identity, Deck Order position
+
+**Candidate Identity Mask**:
+The nonempty set of possible Physical Card Identities for a valid semantic card or constraint; invalid or padded entries use structural validity rather than an uncertainty value.
+_Avoid_: Invalid identity sentinel, scalar physical identity
+
+**Grounded Repair**:
+A card-local restriction on latent Physical Card Identity, justified only by grounded facts available by a Replay Boundary and used during later retrospective replay without changing public history or historical player knowledge.
+_Avoid_: Corrected event, convention inference, retroactive clue
+
+**Observer Replay Projection**:
+The Replay-Boundary-specific and observer-specific view that exposes accessible physical facts while representing inaccessible identities symbolically; it is the only archive view semantic rules consume.
+_Avoid_: Raw archive state, omniscient game state
+
+**Counterfactual Post-Clue Projection**:
+The transient observer-relative knowledge state formed by hypothetically applying a candidate clue's literal information and jointly supported HSM interpretation before classifying that clue. It is not a Replay Boundary and excludes reveal, draw, turn-advance, and future-event consequences.
+_Avoid_: Post-action state, post-transition state, hindsight state
+
+**Guarded Temporal Constraint Program**:
+The transient replay model that preserves alternative H-Group interpretations, joint card relationships, temporal prerequisites, action licensing, source trust, and provenance until exact solving and projection.
+_Avoid_: Semantic tree, flattened card domains, persistent convention memory
+
+**Tempo Clue**:
+A clue with a supported Play meaning that touches only previously touched cards and causes no Prompt or Finesse connector to play.
+_Avoid_: Tempo meaning, Tempo note
+
+**Minimum Clue Value Principle (MCVP)**:
+An optional, default-off clue-value rule requiring a clue either to newly touch a non-Trash card with a surviving Play, Save, or Good Touch explanation or to create a new Prompt or Finesse connection.
+_Avoid_: Always-on clue efficiency, Tempo ban
+
+**Early Game**:
+The period before any current non-Trash chop card has been discarded. Known-Trash discards remain legal and do not end it.
+_Avoid_: Period before any discard, no-discard opening
+
+**Good Touch**:
+The clue-legality principle that checks every newly touched card: a newly touched focus is justified by its supported Play or Save meaning, while a newly touched non-focused card must have a supported future-play explanation or be known Trash. Known-Trash side touches are always permitted.
+_Avoid_: Focus-only clue validation
+
+**Play Connection**:
+The complete ordered prerequisite relationship retained by one Play explanation and required before its target card becomes ready. Its current readiness or loss of support is derived by replay rather than stored as connection state.
+_Avoid_: Individual prerequisite edge, connector guess
+
+**Prompt**:
+A Play Connection whose current obligation is assigned to the unique player with qualifying already-clued Connection Candidates, including when that player is the clue recipient. A clue cannot create a Prompt when multiple players visibly hold qualifying clued connectors.
+_Avoid_: Self-Prompt, possible-owner Prompt
+
+**Prompt Candidate Sequence**:
+The left-to-right sequence of qualifying clued cards that the unique Prompt owner plays until the required connector is found.
+_Avoid_: Prompt branches, possible owners
+
+**Connection Obligation**:
+A card-level Prompt or Finesse expectation associated with satisfying one prerequisite in a Play Connection.
+_Avoid_: Stored connection status, whole connection, generic action requirement
+
+**Connection Candidate**:
+A card that could satisfy the current Connection Obligation; a candidate is not itself a Play Connection.
+_Avoid_: Possible-owner connection, connection branch
 
 ## Evaluation and replay
 

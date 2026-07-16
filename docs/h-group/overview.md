@@ -99,19 +99,19 @@ This guide explains the H-Group Level 1 conventions and the order they should be
 Read the guide in this order:
 
 1. Overview
-1. Figure Layout
-1. The Chop
-1. Play Clues
-1. Delayed Play Clues
-1. The 5 Save
-1. The 2 Save
-1. The Critical Save
-1. Single Card Focus
-1. Clue Interpretation
-1. Good Touch Principle (GTP)
-1. Save Principle
-1. Minimum Clue Value Principle (MCVP)
-1. The Early Game
-1. Other General Strategy
-1. The Prompt
-1. The Finesse
+2. Figure Layout
+3. The Chop
+4. Play Clues
+5. Delayed Play Clues
+6. The 5 Save
+7. The 2 Save
+8. The Critical Save
+9. Single Card Focus
+10. Clue Interpretation
+11. Good Touch Principle (GTP)
+12. Save Principle
+13. Minimum Clue Value Principle (MCVP)
+14. The Early Game
+15. Other General Strategy
+16. The Prompt
+17. The Finesse
