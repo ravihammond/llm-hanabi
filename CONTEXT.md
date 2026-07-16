@@ -68,6 +68,18 @@ _Avoid_: Game Index, run, replay
 The first configured human Roster Player, solely authorized to choose how the current Game Attempt is replaced for the whole Single Game. Other Roster Players have no continuation authority.
 _Avoid_: Table owner, current player, replay leader
 
+**HSM Debug Participant**:
+A human Roster Player whose run-scoped authorization permits optional HSM inspection at their own observer perspective or, when explicitly configured, at switchable player perspectives without granting authority to act for another player.
+_Avoid_: Lead human, debug player, admin player
+
+**HSM Debug Spectator**:
+A seatless, read-only live-session participant with run-scoped authorization to inspect HSM diagnostics from switchable player perspectives without gaining Roster Player, Restart Controller, action, chat-as-player, or Grounded Repair authority.
+_Avoid_: Debug participant, ordinary spectator, admin spectator
+
+**HSM Debug Capability**:
+The server-enforced, run-scoped authorization level assigned by resolved configuration to a human participant or dedicated debug spectator.
+_Avoid_: UI flag, debug mode toggle, admin token
+
 **Single-Game Attendance Lock**:
 The session rule that keeps every joined human Roster Player attached to the current Single Game until run shutdown; lobby and unattend transitions are unavailable.
 _Avoid_: Hidden Lobby button, client-only lock, table ownership
@@ -175,6 +187,34 @@ _Avoid_: Corrected event, convention inference, retroactive clue
 **Observer Replay Projection**:
 The Replay-Boundary-specific and observer-specific view that exposes accessible physical facts while representing inaccessible identities symbolically; it is the only archive view semantic rules consume.
 _Avoid_: Raw archive state, omniscient game state
+
+**HSM Result**:
+The complete observer-relative HSM interpretation for one target Replay Boundary, evidence boundary, and player perspective, produced by the single evaluation path shared by training, evaluation, and live diagnostics.
+_Avoid_: HSMTurnResult, separate diagnostic result, workflow-specific HSM result
+
+**HSM Debug Perspective**:
+The selected Roster Player whose Observer Replay Projection and observer-relative HSM diagnostics are being inspected, independently of who owns the debug session.
+_Avoid_: Acting player, camera seat, impersonated player
+
+**Physical Truth Overlay**:
+An explicitly enabled omniscient debug display of authority-known card identities that never changes the selected HSM Debug Perspective, HSM result, historical knowledge, classification, reward, or cost.
+_Avoid_: Revealed perspective, corrected HSM, omniscient classification
+
+**HSM Historical Viewpoint**:
+A diagnostic interpretation of a target Replay Boundary using only grounded evidence available at that same boundary, from one selected HSM Debug Perspective.
+_Avoid_: Original HSM version, recorded action-time classification, hindsight view
+
+**HSM Hindsight Viewpoint**:
+A diagnostic reinterpretation of a target Replay Boundary from one selected HSM Debug Perspective, using grounded evidence available at a selected later Replay Boundary without granting that later evidence to historical actors.
+_Avoid_: Rewritten history, retroactive knowledge, omniscient classification
+
+**Action-Time Classification Record**:
+The immutable selected-action classification captured before a Canonical Transition and retained as the result actually used by training or live diagnostics at that time.
+_Avoid_: Recomputed classification, hindsight classification, Diagnostic Snapshot
+
+**Diagnostic Snapshot**:
+A cached HSM Result for one target Replay Boundary, evidence boundary, and HSM Debug Perspective, retained separately from the immutable Action-Time Classification Record.
+_Avoid_: Saved Replay, action-time classification, solver branch
 
 **Counterfactual Post-Clue Projection**:
 The transient observer-relative knowledge state formed by hypothetically applying a candidate clue's literal information and jointly supported HSM interpretation before classifying that clue. It is not a Replay Boundary and excludes reveal, draw, turn-advance, and future-event consequences.
