@@ -91,6 +91,86 @@ def test_streamed_aggregation_uses_all_verified_interpretations() -> None:
     jax.clear_caches()
 
 
+def test_streamed_output_retraction_survives_when_any_interpretation_disputes_it() -> (
+    None
+):
+    """A matching negative contribution retracts its asserted output destination."""
+
+    program = hsm.empty_constraint_program(hsm.generate_capacity_manifest(2))
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(hsm.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.guards.valid.at[0].set(True),
+        decision_id=program.guards.decision_id.at[0].set(0),
+        allowed_value_mask=program.guards.allowed_value_mask.at[0].set(2),
+    )
+    outputs = program.output_contributions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.output_contributions.valid.at[:2].set(True),
+        positive=program.output_contributions.positive.at[:2].set(
+            jnp.asarray((True, False))
+        ),
+        kind=program.output_contributions.kind.at[:2].set(hsm.OutputKind.CARD_NOTE),
+        target_index=program.output_contributions.target_index.at[:2].set(0),
+        auxiliary_index=program.output_contributions.auxiliary_index.at[:2].set(0),
+        guard_id=program.output_contributions.guard_id.at[:2].set(
+            jnp.asarray((-1, 0), dtype=jnp.int32)
+        ),
+        identity_mask=program.output_contributions.identity_mask.at[:2].set(1),
+    )
+
+    result = solve_exact_program(
+        program.replace(
+            decisions=decisions, guards=guards, output_contributions=outputs
+        ),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    assert bool(result.satisfiable)
+    assert not bool(result.output_active[0])
+    jax.clear_caches()
+
+
+def test_streamed_output_masks_retain_identity_ambiguity() -> None:
+    """Supported identities are unioned across every retained interpretation."""
+
+    program = hsm.empty_constraint_program(hsm.generate_capacity_manifest(2))
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(hsm.DecisionKind.IDENTITY),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+    )
+    outputs = program.output_contributions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.output_contributions.valid.at[0].set(True),
+        positive=program.output_contributions.positive.at[0].set(True),
+        kind=program.output_contributions.kind.at[0].set(hsm.OutputKind.CARD_NOTE),
+        target_index=program.output_contributions.target_index.at[0].set(0),
+        auxiliary_index=program.output_contributions.auxiliary_index.at[0].set(0),
+        identity_decision_id=program.output_contributions.identity_decision_id.at[
+            0
+        ].set(0),
+        identity_mask=program.output_contributions.identity_mask.at[0].set(3),
+    )
+
+    result = solve_exact_program(
+        program.replace(decisions=decisions, output_contributions=outputs),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    assert bool(result.output_active[0])
+    assert int(result.output_identity_mask[0]) == 3
+    jax.clear_caches()
+
+
 def test_exact_relevance_pruning_collapses_only_semantic_dont_cares() -> None:
     """An unreferenced decision cannot multiply the retained residual subtree."""
 
