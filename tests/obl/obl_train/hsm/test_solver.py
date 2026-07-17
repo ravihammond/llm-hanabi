@@ -8,19 +8,265 @@ from jax import lax
 import pytest
 
 from obl.obl_train import hsm
+from obl.obl_train.hsm.contract import ExactStatus
 from obl.obl_train.hsm.solver import (
     GuardStatus,
+    empty_residual_merge_cache,
     enforce_copy_feasibility,
     empty_knowledge_query_cache,
     initialize_solver_state,
     narrow_decision,
     query_cache_lookup,
     query_cache_store,
+    residual_cache_lookup,
+    residual_cache_store,
+    solve_exact_program,
     solve_knowledge_frame,
     solve_knowledge_queries,
     validate_query_dependencies,
     verify_candidate,
 )
+
+
+def test_streamed_aggregation_uses_all_verified_interpretations() -> None:
+    """Follow is universal, violation existential, and disagreement is neutral."""
+
+    program = hsm.empty_constraint_program(hsm.generate_capacity_manifest(2))
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(hsm.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.guards.valid.at[:2].set(True),
+        decision_id=program.guards.decision_id.at[:2].set(0),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(
+            jnp.asarray((1, 2), dtype=jnp.uint32)
+        ),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(4, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[:4].set(True),
+        positive=program.action_licenses.positive.at[:4].set(True),
+        action_id=program.action_licenses.action_id.at[:4].set(
+            jnp.asarray((0, 1, 2, 2), dtype=jnp.int32)
+        ),
+        classifier_id=program.action_licenses.classifier_id.at[:4].set(0),
+        guard_id=program.action_licenses.guard_id.at[:4].set(
+            jnp.asarray((0, 1, 0, 1), dtype=jnp.int32)
+        ),
+        kind=program.action_licenses.kind.at[:4].set(
+            jnp.asarray(
+                (
+                    hsm.LicenseKind.FOLLOW,
+                    hsm.LicenseKind.VIOLATION,
+                    hsm.LicenseKind.FOLLOW,
+                    hsm.LicenseKind.FOLLOW,
+                ),
+                dtype=jnp.uint8,
+            )
+        ),
+    )
+
+    result = solve_exact_program(
+        program.replace(
+            decisions=decisions,
+            guards=guards,
+            action_licenses=licenses,
+        ),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    assert bool(result.satisfiable)
+    assert int(result.retained_interpretation_count) == 2
+    assert not bool(result.rule_follow_mask[0, 0])
+    assert bool(result.rule_violation_mask[0, 1])
+    assert bool(result.rule_follow_mask[0, 2])
+    assert not bool(result.final_follow_mask[0])
+    assert bool(result.final_violation_mask[1])
+    assert bool(result.final_follow_mask[2])
+    jax.clear_caches()
+
+
+def test_exact_relevance_pruning_collapses_only_semantic_dont_cares() -> None:
+    """An unreferenced decision cannot multiply the retained residual subtree."""
+
+    program = hsm.empty_constraint_program(hsm.generate_capacity_manifest(2))
+    decisions = program.decisions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.decisions.valid.at[:2].set(True),
+        kind=program.decisions.kind.at[:2].set(hsm.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[:2].set(2),
+        domain_mask=program.decisions.domain_mask.at[:2].set(3),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.guards.valid.at[:2].set(True),
+        decision_id=program.guards.decision_id.at[:2].set(0),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(
+            jnp.asarray((1, 2), dtype=jnp.uint32)
+        ),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[:2].set(True),
+        positive=program.action_licenses.positive.at[:2].set(True),
+        action_id=program.action_licenses.action_id.at[:2].set(0),
+        classifier_id=program.action_licenses.classifier_id.at[:2].set(0),
+        guard_id=program.action_licenses.guard_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        kind=program.action_licenses.kind.at[:2].set(hsm.LicenseKind.FOLLOW),
+    )
+    program = program.replace(
+        decisions=decisions,
+        guards=guards,
+        action_licenses=licenses,
+    )
+
+    pruned = solve_exact_program(program, frame_id=jnp.asarray(0))
+    exhaustive = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0),
+        enable_relevance_pruning=False,
+    )
+    assert int(pruned.retained_interpretation_count) == 2
+    assert int(exhaustive.retained_interpretation_count) == 4
+    assert jnp.array_equal(pruned.final_follow_mask, exhaustive.final_follow_mask)
+    assert jnp.array_equal(pruned.final_violation_mask, exhaustive.final_violation_mask)
+    jax.clear_caches()
+
+
+def test_trusted_unsatisfiability_triggers_exact_minimum_source_relaxation() -> None:
+    """Literal truth wins by relaxing the minimum convention source event."""
+
+    program = hsm.empty_constraint_program(hsm.generate_capacity_manifest(2))
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(hsm.DecisionKind.SOURCE_TRUST),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+        source_id=program.decisions.source_id.at[0].set(0),
+    )
+    sources = program.sources.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.sources.valid.at[0].set(True),
+        literal=program.sources.literal.at[0].set(False),
+        source_transition_index=program.sources.source_transition_index.at[0].set(4),
+        trust_decision_id=program.sources.trust_decision_id.at[0].set(0),
+    )
+    restrictions = program.identity_restrictions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.identity_restrictions.valid.at[:2].set(True),
+        frame_id=program.identity_restrictions.frame_id.at[:2].set(0),
+        card_id=program.identity_restrictions.card_id.at[:2].set(0),
+        source_id=program.identity_restrictions.source_id.at[:2].set(
+            jnp.asarray((-1, 0), dtype=jnp.int32)
+        ),
+        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
+            :2
+        ].set(jnp.asarray((1, 2), dtype=jnp.uint32)),
+    )
+
+    result = solve_exact_program(
+        program.replace(
+            decisions=decisions,
+            sources=sources,
+            identity_restrictions=restrictions,
+        ),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    assert bool(result.satisfiable)
+    assert int(result.exact_status) == ExactStatus.EXACT_RELAXED
+    assert int(result.minimum_relaxed_source_count) == 1
+    assert int(result.retained_interpretation_count) == 1
+    assert result.relaxed_source_transition_index[
+        result.relaxed_source_valid
+    ].tolist() == [4]
+    jax.clear_caches()
+
+
+def test_relaxation_aggregates_every_interpretation_at_the_proven_optimum() -> None:
+    """Equal-cost source alternatives all contribute to semantic reducers."""
+
+    program = hsm.empty_constraint_program(hsm.generate_capacity_manifest(2))
+    decisions = program.decisions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.decisions.valid.at[:2].set(True),
+        kind=program.decisions.kind.at[:2].set(hsm.DecisionKind.SOURCE_TRUST),
+        domain_size=program.decisions.domain_size.at[:2].set(2),
+        domain_mask=program.decisions.domain_mask.at[:2].set(3),
+        source_id=program.decisions.source_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+    )
+    sources = program.sources.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.sources.valid.at[:2].set(True),
+        source_transition_index=program.sources.source_transition_index.at[:2].set(
+            jnp.asarray((2, 5), dtype=jnp.int16)
+        ),
+        trust_decision_id=program.sources.trust_decision_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+    )
+    restrictions = program.identity_restrictions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.identity_restrictions.valid.at[:2].set(True),
+        frame_id=program.identity_restrictions.frame_id.at[:2].set(0),
+        card_id=program.identity_restrictions.card_id.at[:2].set(0),
+        source_id=program.identity_restrictions.source_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
+            :2
+        ].set(jnp.asarray((1, 2), dtype=jnp.uint32)),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[:2].set(True),
+        positive=program.action_licenses.positive.at[:2].set(True),
+        action_id=program.action_licenses.action_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        classifier_id=program.action_licenses.classifier_id.at[:2].set(0),
+        source_id=program.action_licenses.source_id.at[:2].set(0),
+        kind=program.action_licenses.kind.at[:2].set(
+            jnp.asarray(
+                (hsm.LicenseKind.FOLLOW, hsm.LicenseKind.VIOLATION),
+                dtype=jnp.uint8,
+            )
+        ),
+    )
+    program = program.replace(
+        decisions=decisions,
+        sources=sources,
+        identity_restrictions=restrictions,
+        action_licenses=licenses,
+    )
+
+    forward = solve_exact_program(program, frame_id=jnp.asarray(0))
+    reverse = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0),
+        reverse_values=True,
+        most_constrained_first=True,
+    )
+
+    assert int(forward.minimum_relaxed_source_count) == 1
+    assert int(forward.retained_interpretation_count) == 2
+    assert not bool(forward.final_follow_mask[0])
+    assert bool(forward.final_violation_mask[1])
+    assert forward.relaxed_source_transition_index[
+        forward.relaxed_source_valid
+    ].tolist() == [2, 5]
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, forward, reverse))
+    jax.clear_caches()
 
 
 def _three_card_program():
@@ -535,3 +781,41 @@ def test_query_cache_uses_exact_keys_and_full_cache_falls_back() -> None:
     assert bool(exact_hit) and bool(exact_answer)
     assert not bool(context_hit)
     assert not bool(full_hit)
+
+
+def test_residual_cache_requires_hash_and_exact_future_state_equality() -> None:
+    """Hash collisions and cache fullness cannot merge distinct residuals."""
+
+    program = hsm.empty_constraint_program(hsm.generate_capacity_manifest(2))
+    state = initialize_solver_state(program)
+    cache = empty_residual_merge_cache(program, capacity=1)
+    cache = residual_cache_store(
+        cache,
+        residual_hash=jnp.asarray(7, dtype=jnp.uint32),
+        decision_domains=state.decision_domains,
+        source_cost=jnp.asarray(1, dtype=jnp.int16),
+    )
+    collision_domains = state.decision_domains.at[0].set(1)
+
+    exact_hit = residual_cache_lookup(
+        cache,
+        residual_hash=jnp.asarray(7, dtype=jnp.uint32),
+        decision_domains=state.decision_domains,
+        source_cost=jnp.asarray(1, dtype=jnp.int16),
+    )
+    collision_hit = residual_cache_lookup(
+        cache,
+        residual_hash=jnp.asarray(7, dtype=jnp.uint32),
+        decision_domains=collision_domains,
+        source_cost=jnp.asarray(1, dtype=jnp.int16),
+    )
+    full = residual_cache_store(
+        cache,
+        residual_hash=jnp.asarray(9, dtype=jnp.uint32),
+        decision_domains=collision_domains,
+        source_cost=jnp.asarray(2, dtype=jnp.int16),
+    )
+
+    assert bool(exact_hit)
+    assert not bool(collision_hit)
+    assert int(jnp.sum(full.valid)) == 1
