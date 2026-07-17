@@ -20,6 +20,7 @@ from llm_hanabi.game_seed import (
     keys_from_game_seed_range,
     runtime_key_from_game_seed_key,
 )
+from obl.obl_train import hsm as production_hsm
 from multi_layer_lstm import LstmCellWithHiddenStateReset
 
 """
@@ -39,6 +40,51 @@ def unwrap_state(s):
     while hasattr(s, "env_state"):
         s = getattr(s, "env_state")
     return s
+
+
+def _observe_hsm_decision(
+    archive,
+    totals,
+    raw_state,
+    legal_moves,
+    actions,
+    agents,
+    semantic_profile,
+):
+    """Observe an already-selected proxy action through the production HSM."""
+
+    actor_seat = archive.current_player[archive.transition_count]
+    authority_agent = raw_state.seat_order[actor_seat]
+    legal_by_agent = jnp.stack([legal_moves[agent] for agent in agents])
+    action_by_agent = jnp.stack([actions[agent] for agent in agents])
+    decision = production_hsm.evaluate_jaxmarl_diagnostic_decision(
+        production_hsm.ArchiveReplaySpine(),
+        archive,
+        authority_legal_mask=legal_by_agent[authority_agent].astype(jnp.bool_),
+        selected_action_id=action_by_agent[authority_agent].astype(jnp.int8),
+        semantic_profile=semantic_profile,
+    )
+    return decision.next_archive, production_hsm.add_evaluation_metrics(
+        totals, decision.metric_delta
+    )
+
+
+def _log_hsm_metrics(totals, *, workflow):
+    """Publish aggregate proxy diagnostics with their explicit denominator."""
+
+    rates = production_hsm.evaluation_metric_rates(totals)
+    jax.debug.print(
+        f"[hsm][{workflow}] decisions={{}} follow={{}} violation={{}} neutral={{}} "
+        "exact_trusted={} exact_relaxed={} rule_follow={} rule_violation={}",
+        rates.decision_denominator,
+        rates.follow_rate,
+        rates.violation_rate,
+        rates.neutral_rate,
+        rates.exact_trusted_rate,
+        rates.exact_relaxed_rate,
+        rates.rule_follow_rate,
+        rates.rule_violation_rate,
+    )
 
 
 def ensure_train_code_on_path():
@@ -935,11 +981,22 @@ def play_game(rng, args, env):
         hidden_states.append(agent.initialize_hidden_state(len(env.agents)))
 
     use_jit = bool(args.use_jit)
+    hsm_diagnostics = bool(getattr(args, "hsm_diagnostics", False))
+    hsm_profile = production_hsm.semantic_profile_from_config(
+        {"HSM_ENABLE_MCVP": bool(getattr(args, "hsm_enable_mcvp", False))}
+    )
     with jax.disable_jit(not use_jit):
         game_seed_key = rng
         rng = runtime_key_from_game_seed_key(game_seed_key)
         obs, env_state = env.reset(game_seed_key)
         legal_moves = env.get_legal_moves(unwrap_state(env_state))
+        if hsm_diagnostics:
+            hsm_archive = production_hsm.initialize_jaxmarl_evaluation_archive(
+                production_hsm.ArchiveReplaySpine(),
+                generation_id=jnp.bitwise_or(game_seed_key[0], 1).astype(jnp.uint32),
+                state=unwrap_state(env_state),
+            )
+            hsm_totals = production_hsm.empty_evaluation_metric_totals()
 
         @jax.jit
         def _step_env(rng, env_state, actions):
@@ -954,7 +1011,10 @@ def play_game(rng, args, env):
             return jnp.logical_not(done)
 
         def body_fn(val):
-            cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, hidden_states = val
+            base_val = val[:-2] if hsm_diagnostics else val
+            cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, hidden_states = base_val
+            if hsm_diagnostics:
+                hsm_archive, hsm_totals = val[-2:]
 
             rng, _rng = jax.random.split(rng)
             curr_player = jnp.argmax(unwrap_state(env_state).cur_player_idx)  # 0..B-1
@@ -1001,6 +1061,17 @@ def play_game(rng, args, env):
                 operand=None,
             )
 
+            if hsm_diagnostics:
+                hsm_archive, hsm_totals = _observe_hsm_decision(
+                    hsm_archive,
+                    hsm_totals,
+                    unwrap_state(env_state),
+                    legal_moves,
+                    actions,
+                    env.agents,
+                    hsm_profile,
+                )
+
             rng, env_state, obs, reward, dones, legal_moves, infos = _step_env(rng, env_state, actions)
             done = dones["__all__"]
 
@@ -1021,7 +1092,10 @@ def play_game(rng, args, env):
             else:
                 cum_rew = cum_rew + reward["__all__"]
 
-            return (cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, tuple(updated_hidden_states))
+            next_val = (cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, tuple(updated_hidden_states))
+            if hsm_diagnostics:
+                return (*next_val, hsm_archive, hsm_totals)
+            return next_val
 
         num_verifiers = getattr(args, "num_verifiers", 0)
         init_val = (
@@ -1035,7 +1109,12 @@ def play_game(rng, args, env):
             legal_moves,
             tuple(hidden_states),
         )
-        cum_rew, conv_sums, steps, *_ = jax.lax.while_loop(cond_fn, body_fn, init_val)
+        if hsm_diagnostics:
+            init_val = (*init_val, hsm_archive, hsm_totals)
+        loop_result = jax.lax.while_loop(cond_fn, body_fn, init_val)
+        cum_rew, conv_sums, steps = loop_result[:3]
+        if hsm_diagnostics:
+            _log_hsm_metrics(loop_result[-1], workflow="proxy")
 
         if getattr(args, "collect_convention_metrics", False) and num_verifiers > 0:
             # Match `utils.py` convention metric semantics per verifier:
@@ -1317,6 +1396,16 @@ def main():
     parser.add_argument("--num_rollouts", type=int, default=128)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--use_jit", type=int, default=1)
+    parser.add_argument(
+        "--hsm-diagnostics",
+        action="store_true",
+        help="Run production HSM as a diagnostic-only observer.",
+    )
+    parser.add_argument(
+        "--hsm-enable-mcvp",
+        action="store_true",
+        help="Enable MCVP in the diagnostic HSM semantic profile.",
+    )
 
     # Network architecture (must match checkpoints)
     parser.add_argument("--preprocessing_features", type=int, nargs="+", default=[1024])
