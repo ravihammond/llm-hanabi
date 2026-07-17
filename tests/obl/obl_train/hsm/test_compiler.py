@@ -1,0 +1,431 @@
+"""Chronological observer-knowledge tests through the public HSM operation."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import pytest
+
+from obl.obl_train import hsm
+from obl.obl_train.hsm.contract import (
+    MAX_ACTIONS,
+    MAX_CARDS,
+    MAX_HAND_SIZE,
+    MAX_PLAYERS,
+    NUM_IDENTITIES,
+    ActionKind,
+    BoundaryZeroGame,
+    CanonicalTransition,
+    GroundedRepair,
+    HSMEvaluationRequest,
+)
+from obl.obl_train.hsm.compiler import compile_chronological_knowledge
+
+
+def _standard_deck() -> list[int]:
+    deck: list[int] = []
+    for color in range(5):
+        for rank, copies in enumerate((3, 2, 2, 2, 1)):
+            deck.extend([color * 5 + rank] * copies)
+    return deck
+
+
+def _boundary_zero_game(num_players: int = 2) -> BoundaryZeroGame:
+    deck = _standard_deck()
+    for destination, identity in ((3, 5), (4, 6)):
+        source = deck.index(identity, 10)
+        deck[destination], deck[source] = deck[source], deck[destination]
+    hand_identity = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint8)
+    hand_valid = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
+    hand_size = 5 if num_players <= 3 else 4
+    for player in range(num_players):
+        for slot in range(hand_size):
+            hand_identity = hand_identity.at[player, slot].set(
+                deck[player * hand_size + slot]
+            )
+            hand_valid = hand_valid.at[player, slot].set(True)
+
+    draw_identity = jnp.zeros((MAX_CARDS,), dtype=jnp.uint8)
+    draw_valid = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
+    dealt = num_players * hand_size
+    for index, identity in enumerate(deck[dealt:]):
+        draw_identity = draw_identity.at[index].set(identity)
+        draw_valid = draw_valid.at[index].set(True)
+
+    return BoundaryZeroGame(
+        num_players=jnp.asarray(num_players, dtype=jnp.int8),
+        hand_size=jnp.asarray(hand_size, dtype=jnp.int8),
+        first_player=jnp.asarray(1, dtype=jnp.int8),
+        initial_hand_valid=hand_valid,
+        initial_hand_identity=hand_identity,
+        draw_pile_valid=draw_valid,
+        draw_pile_identity=draw_identity,
+    )
+
+
+def _evaluate(
+    implementation: hsm.ArchiveReplaySpine,
+    archive: hsm.HSMArchiveState,
+    *,
+    target_boundary: int,
+    evidence_boundary: int | None = None,
+    perspective_player: int = 0,
+    action_count: int = 21,
+) -> hsm.HSMResult:
+    if evidence_boundary is None:
+        evidence_boundary = target_boundary
+    return hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
+        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+        action_count=jnp.asarray(action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+
+
+def _request(
+    *,
+    target_boundary: int,
+    evidence_boundary: int,
+    perspective_player: int = 0,
+) -> HSMEvaluationRequest:
+    """Build a standard two-player compiler request."""
+
+    return HSMEvaluationRequest(
+        target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
+        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+
+
+def test_literal_clue_compiles_complete_positive_and_negative_self_knowledge() -> None:
+    """A recipient knows both which cards match a clue and which cards do not."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
+            card_id=jnp.asarray(-1, dtype=jnp.int8),
+            target_player=jnp.asarray(0, dtype=jnp.int8),
+            clue_value=jnp.asarray(0, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
+        ),
+    )
+
+    result = _evaluate(implementation, archive, target_boundary=1)
+
+    color_zero = sum(1 << identity for identity in range(5))
+    not_color_zero = ((1 << NUM_IDENTITIES) - 1) ^ color_zero
+    assert result.card_notes.valid.tolist() == [True] * 5
+    assert result.card_notes.stable_card_id.tolist() == [0, 1, 2, 3, 4]
+    assert result.card_notes.candidate_identity_mask.tolist() == [
+        color_zero,
+        color_zero,
+        color_zero,
+        not_color_zero,
+        not_color_zero,
+    ]
+    assert bool(result.action_classification.available)
+
+
+@pytest.mark.parametrize("num_players", (2, 3, 4, 5))
+def test_boundary_zero_projection_supports_every_standard_topology(
+    num_players: int,
+) -> None:
+    """The same fixed-shape compiler covers every supported player count."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(num_players),
+    )
+    hand_size = 5 if num_players <= 3 else 4
+    action_count = 2 * hand_size + 10 * (num_players - 1) + 1
+
+    result = _evaluate(
+        implementation,
+        archive,
+        target_boundary=0,
+        action_count=action_count,
+    )
+
+    full = (1 << NUM_IDENTITIES) - 1
+    assert result.card_notes.valid.tolist() == [True] * hand_size + [False] * (
+        MAX_HAND_SIZE - hand_size
+    )
+    assert result.card_notes.candidate_identity_mask.tolist() == [
+        *([full] * hand_size),
+        *([0] * (MAX_HAND_SIZE - hand_size)),
+    ]
+
+
+def test_real_chronological_compilation_runs_under_jit() -> None:
+    """The production evaluation path uses only fixed-shape JAX operations."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
+            card_id=jnp.asarray(-1, dtype=jnp.int8),
+            target_player=jnp.asarray(0, dtype=jnp.int8),
+            clue_value=jnp.asarray(0, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
+        ),
+    )
+    compiled = jax.jit(
+        lambda state: _evaluate(
+            implementation,
+            state,
+            target_boundary=1,
+            perspective_player=0,
+        )
+    )
+
+    result = compiled(archive)
+
+    assert result.card_notes.candidate_identity_mask.tolist() == [
+        31,
+        31,
+        31,
+        33_554_400,
+        33_554_400,
+    ]
+
+
+def test_terminal_boundary_has_no_pre_action_classification_frame() -> None:
+    """A completed archive has no actor-owned decision to classify."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    for _ in range(3):
+        boundary = int(archive.transition_count)
+        actor = int(archive.current_player[boundary])
+        card_id = next(
+            int(candidate)
+            for candidate in archive.hand_card_ids[boundary, actor].tolist()
+            if int(archive.card_identity[candidate]) % 5 != 0
+        )
+        archive = hsm.record_transition(
+            implementation,
+            archive,
+            CanonicalTransition(
+                action_kind=jnp.asarray(ActionKind.PLAY, dtype=jnp.uint8),
+                card_id=jnp.asarray(card_id, dtype=jnp.int8),
+                target_player=jnp.asarray(-1, dtype=jnp.int8),
+                clue_value=jnp.asarray(-1, dtype=jnp.int8),
+                clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+            ),
+        )
+
+    result = _evaluate(
+        implementation,
+        archive,
+        target_boundary=3,
+        perspective_player=0,
+    )
+
+    assert bool(archive.terminal[3])
+    assert not bool(result.action_classification.available)
+
+
+def test_selected_prefix_and_card_birth_gate_literal_clue_knowledge() -> None:
+    """Future clues and clues before a card's draw cannot alter its knowledge."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
+            card_id=jnp.asarray(-1, dtype=jnp.int8),
+            target_player=jnp.asarray(0, dtype=jnp.int8),
+            clue_value=jnp.asarray(0, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
+        ),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.DISCARD, dtype=jnp.uint8),
+            card_id=jnp.asarray(3, dtype=jnp.int8),
+            target_player=jnp.asarray(-1, dtype=jnp.int8),
+            clue_value=jnp.asarray(-1, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+    )
+
+    before_clue = _evaluate(implementation, archive, target_boundary=0)
+    after_draw = _evaluate(implementation, archive, target_boundary=2)
+
+    full = (1 << NUM_IDENTITIES) - 1
+    assert before_clue.card_notes.candidate_identity_mask.tolist() == [full] * 5
+    assert after_draw.card_notes.stable_card_id.tolist() == [0, 1, 2, 4, 10]
+    assert int(after_draw.card_notes.candidate_identity_mask[-1]) == full
+
+
+def test_hindsight_repair_does_not_become_historical_actor_knowledge() -> None:
+    """Later ontic evidence cannot narrow the recipient's frozen clue belief."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
+            card_id=jnp.asarray(-1, dtype=jnp.int8),
+            target_player=jnp.asarray(0, dtype=jnp.int8),
+            clue_value=jnp.asarray(0, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
+        ),
+    )
+    archive = hsm.admit_grounded_repair(
+        implementation,
+        archive,
+        GroundedRepair(
+            generation_id=jnp.asarray(17, dtype=jnp.uint32),
+            available_from_boundary=jnp.asarray(1, dtype=jnp.int16),
+            card_id=jnp.asarray(0, dtype=jnp.int8),
+            allowed_identity_mask=jnp.asarray(1, dtype=jnp.uint32),
+            excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+        ),
+    )
+
+    result = _evaluate(
+        implementation,
+        archive,
+        target_boundary=1,
+        evidence_boundary=1,
+    )
+
+    assert int(result.card_notes.candidate_identity_mask[0]) == 31
+
+
+def test_hidden_self_identity_substitution_preserves_actor_projection() -> None:
+    """Opaque hidden truth cannot change an observation-equivalent result."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    left_game = _boundary_zero_game()
+    right_game = left_game.replace(
+        initial_hand_identity=left_game.initial_hand_identity.at[0, 0]
+        .set(left_game.initial_hand_identity[0, 3])
+        .at[0, 3]
+        .set(left_game.initial_hand_identity[0, 0])
+    )
+
+    left = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=left_game,
+    )
+    right = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=right_game,
+    )
+
+    left_result = _evaluate(implementation, left, target_boundary=0)
+    right_result = _evaluate(implementation, right, target_boundary=0)
+
+    hsm.assert_hsm_results_equal(left_result, right_result)
+
+
+def test_hindsight_evidence_does_not_create_decisions_for_future_cards() -> None:
+    """A later evidence boundary cannot add future births to the target model."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.PLAY, dtype=jnp.uint8),
+            card_id=jnp.asarray(5, dtype=jnp.int8),
+            target_player=jnp.asarray(-1, dtype=jnp.int8),
+            clue_value=jnp.asarray(-1, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+    )
+
+    compilation = compile_chronological_knowledge(
+        archive,
+        _request(target_boundary=0, evidence_boundary=1),
+    )
+
+    assert int(compilation.program.decisions.count) == 10
+
+
+def test_copy_cardinalities_freeze_born_cards_at_each_replay_boundary() -> None:
+    """Each historical copy constraint contains only cards born by its boundary."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.PLAY, dtype=jnp.uint8),
+            card_id=jnp.asarray(5, dtype=jnp.int8),
+            target_player=jnp.asarray(-1, dtype=jnp.int8),
+            clue_value=jnp.asarray(-1, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+    )
+
+    compilation = compile_chronological_knowledge(
+        archive,
+        _request(target_boundary=1, evidence_boundary=1),
+    )
+    cardinalities = compilation.program.cardinalities
+
+    assert int(cardinalities.count) == 2 * NUM_IDENTITIES
+    assert cardinalities.member_count[:NUM_IDENTITIES].tolist() == [10] * NUM_IDENTITIES
+    assert (
+        cardinalities.member_count[NUM_IDENTITIES : 2 * NUM_IDENTITIES].tolist()
+        == [11] * NUM_IDENTITIES
+    )

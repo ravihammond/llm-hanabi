@@ -101,6 +101,7 @@ class CompilerEmissionSite(IntEnum):
     CARD_OUTPUT_CONTRIBUTION = 23
     CONNECTION_OUTPUT_CONTRIBUTION = 24
     OBLIGATION_OUTPUT_CONTRIBUTION = 25
+    COUNTERFACTUAL_CLUE_IDENTITY_RESTRICTION = 26
 
 
 class PropagatorSite(IntEnum):
@@ -374,6 +375,11 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
             LoopDomain.KNOWLEDGE_FRAME_KINDS,
             LoopDomain.CARDS,
         ),
+    ),
+    CompilerManifestEntry(
+        CompilerEmissionSite.COUNTERFACTUAL_CLUE_IDENTITY_RESTRICTION,
+        ProgramTable.IDENTITY_RESTRICTIONS,
+        (LoopDomain.ACTIONS, LoopDomain.HAND_SLOTS),
     ),
     CompilerManifestEntry(
         CompilerEmissionSite.EXACT_KNOWLEDGE_QUERY,

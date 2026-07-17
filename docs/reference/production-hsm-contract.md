@@ -74,11 +74,17 @@ An implementation supplies four operations through `HSMImplementation`:
    Replay Boundary, one perspective player, one legal-action mask, and one
    semantic profile.
 
-`ArchiveReplaySpine` implements the authority-neutral physical archive portion
-of this boundary: Boundary-0 initialization, deterministic accepted-transition
-replay, generation-scoped boundary lookup, and dense Grounded Repairs. Semantic
-evaluation and canonical-route wiring arrive in later tickets without changing
-the public operation boundary.
+`ArchiveReplaySpine` implements Boundary-0 initialization, deterministic
+accepted-transition replay, generation-scoped boundary lookup, dense Grounded
+Repairs, and observer-relative chronological knowledge compilation. Its
+`evaluate_hsm` path projects hand structure and complete positive and negative
+literal clue knowledge without exposing hidden self identity or future archive
+events. The transient compiler emits boundary/player Knowledge Frames, latent
+Identity decisions, observer and ontic restrictions, copy cardinalities, and
+guarded Counterfactual Post-Clue restrictions for every legal candidate clue.
+Exact solving, Level-1 rule output, and canonical-route wiring arrive in later
+tickets without changing the public operation boundary; the production route
+remains gated until that work passes the atomic cutover gate.
 
 `ChronologicalScenario` is the normative behavioral format. It contains a
 Boundary-0 game, a fixed-shape chronological transition sequence, one declared

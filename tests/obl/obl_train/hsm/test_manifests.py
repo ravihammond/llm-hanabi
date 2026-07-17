@@ -77,7 +77,7 @@ def test_frame_local_relations_cover_every_five_player_knowledge_frame() -> None
     manifest = hsm.generate_capacity_manifest(5)
 
     assert manifest.compiler.table_rows[hsm.ProgramTable.IDENTITY_RESTRICTIONS] == (
-        109 * 50 + 109 * 5 * 4 * 50
+        109 * 50 + 109 * 5 * 4 * 50 + 49 * 4
     )
     assert (
         manifest.compiler.table_rows[hsm.ProgramTable.KNOWLEDGE_QUERIES]
