@@ -39,6 +39,7 @@ from .program import (
     validate_constraint_program,
 )
 from .solver import (
+    SolverState,
     initialize_solver_state,
     solve_knowledge_frame,
     solve_knowledge_queries,
@@ -50,6 +51,30 @@ _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _SHARED_MANIFEST = generate_shared_capacity_manifest()
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
+
+
+def _trash_identity_mask(fireworks: jnp.ndarray) -> jnp.ndarray:
+    """Return identities already made useless by the current fireworks."""
+
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    colors = identity_axis // 5
+    ranks = identity_axis % 5
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
+    return jnp.bitwise_or.reduce(
+        jnp.where(ranks < fireworks[colors], identity_bits, jnp.uint32(0))
+    )
+
+
+def _known_trash(
+    candidate_masks: jnp.ndarray,
+    trash_identity_mask: jnp.ndarray,
+    valid: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return valid cards whose every possible identity is Trash."""
+
+    return (
+        valid & (candidate_masks != 0) & (candidate_masks & ~trash_identity_mask == 0)
+    )
 
 
 def _resolve_action_rules(
@@ -349,10 +374,7 @@ def _project_historical_card_notes(
     critical_masks = collect(critical_bits)
     play_masks = ready_masks | waiting_masks
     peer_masks = play_masks | five_masks | two_masks | critical_masks
-    current_fireworks = archive.fireworks[request.target_boundary]
-    trash_bits = jnp.bitwise_or.reduce(
-        jnp.where(ranks < current_fireworks[colors], identity_bits, jnp.uint32(0))
-    )
+    trash_bits = _trash_identity_mask(archive.fireworks[request.target_boundary])
     return card_notes.replace(
         play_identity_mask=play_masks,
         ready_play_identity_mask=ready_masks,
@@ -673,13 +695,7 @@ def _project_candidate_clues(
             post_clue_literal_mask,
         ),
     )
-    trash_identity_mask = jnp.bitwise_or.reduce(
-        jnp.where(
-            identity_ranks < fireworks[identity_colors],
-            identity_bits,
-            jnp.uint32(0),
-        )
-    )
+    trash_identity_mask = _trash_identity_mask(fireworks)
 
     # Future-play support comes only from earlier unambiguous ready Plays. For
     # the receiver's own cards, literal knowledge must fix the identity; other
@@ -950,9 +966,7 @@ def _project_play_responses(
     ]
     connections = result.play_connections
     connection_focus = connections.focus_card_id
-    focus_identity = archive.card_identity[
-        jnp.clip(connection_focus, 0, MAX_CARDS - 1)
-    ]
+    focus_identity = archive.card_identity[jnp.clip(connection_focus, 0, MAX_CARDS - 1)]
     focus_color = focus_identity // 5
     prerequisite_identity = archive.card_identity[
         jnp.clip(connections.prerequisite_card_ids, 0, MAX_CARDS - 1)
@@ -969,7 +983,8 @@ def _project_play_responses(
         ~prerequisite_valid | prerequisite_fulfilled, axis=1
     )
     ready_slot = jnp.any(
-        ready_connection[:, None] & (connection_focus[:, None] == current_hand[None, :]),
+        ready_connection[:, None]
+        & (connection_focus[:, None] == current_hand[None, :]),
         axis=0,
     )
     follows = (
@@ -996,6 +1011,8 @@ def _project_discards(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
     result: HSMResult,
+    program: GuardedTemporalConstraintProgram,
+    solver_state: SolverState,
 ) -> HSMResult:
     """Classify known-Trash and ordinary chop discard targets."""
 
@@ -1007,21 +1024,11 @@ def _project_discards(
         & request.legal_action_mask[slot_axis]
     )
     candidate_masks = result.card_notes.candidate_identity_mask
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
-    colors = identity_axis // 5
-    ranks = identity_axis % 5
-    fireworks = archive.fireworks[request.target_boundary]
-    trash_identity_mask = jnp.bitwise_or.reduce(
-        jnp.where(
-            ranks < fireworks[colors],
-            jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32)),
-            jnp.uint32(0),
-        )
+    trash_identity_mask = _trash_identity_mask(
+        archive.fireworks[request.target_boundary]
     )
-    known_trash = (
-        result.card_notes.valid
-        & (candidate_masks != 0)
-        & (candidate_masks & ~trash_identity_mask == 0)
+    known_trash = _known_trash(
+        candidate_masks, trash_identity_mask, result.card_notes.valid
     )
 
     current_cards = result.card_notes.stable_card_id
@@ -1032,10 +1039,10 @@ def _project_discards(
         & (transition_axis[:, None] < request.target_boundary),
         axis=0,
     )
-    chop_candidates = result.card_notes.valid & ~previously_touched_by_card[safe_cards]
-    chop_slot = jnp.min(
-        jnp.where(chop_candidates, slot_axis, MAX_HAND_SIZE), axis=0
+    chop_candidates = (
+        result.card_notes.valid & ~previously_touched_by_card[safe_cards] & ~known_trash
     )
+    chop_slot = jnp.min(jnp.where(chop_candidates, slot_axis, MAX_HAND_SIZE), axis=0)
     chop = result.card_notes.valid & (slot_axis == chop_slot)
     has_known_trash = jnp.any(known_trash)
     has_chop = chop_slot < archive.hand_size
@@ -1047,18 +1054,52 @@ def _project_discards(
     ]
     historical_valid = historical_hands >= 0
     historical_safe_cards = jnp.clip(historical_hands, 0, MAX_CARDS - 1)
-    touched_before = jnp.cumsum(
-        archive.touched_card_mask.astype(jnp.int16), axis=0
-    ) > 0
+    # Shift cumulative touches by one transition so historical chop and Trash
+    # are reconstructed strictly from the actor's pre-action Knowledge Frame.
+    touched_before = jnp.cumsum(archive.touched_card_mask.astype(jnp.int16), axis=0) > 0
     touched_before = jnp.concatenate(
         (jnp.zeros_like(touched_before[:1]), touched_before[:-1]), axis=0
     )
-    historical_touched = touched_before[
-        transition_axis[:, None], historical_safe_cards
-    ]
+    historical_touched = touched_before[transition_axis[:, None], historical_safe_cards]
+
+    # Re-solve only historical discard frames so negative clues and exact copy
+    # elimination are interpreted from each actor's pre-action knowledge.
+    historical_known_trash = jnp.zeros_like(historical_valid)
+
+    def classify_historical_trash(index: jnp.ndarray, rows: jnp.ndarray) -> jnp.ndarray:
+        is_prior_discard = (index < request.target_boundary) & (
+            archive.transition_action_kind[index] == int(ActionKind.DISCARD)
+        )
+
+        def solve(current: jnp.ndarray) -> jnp.ndarray:
+            actor = jnp.clip(archive.transition_actor[index], 0, MAX_PLAYERS - 1)
+            frame_id = _knowledge_frame_id(
+                index,
+                actor,
+                archive.num_players,
+                KnowledgeFrameKind.PRE_ACTION,
+            )
+            solution = solve_knowledge_frame(program, frame_id, solver_state)
+            cards = historical_safe_cards[index]
+            candidate_masks = solution.identity_domains[cards]
+            known = _known_trash(
+                candidate_masks,
+                _trash_identity_mask(archive.fireworks[index]),
+                historical_valid[index] & solution.card_valid[cards],
+            )
+            return current.at[index].set(known)
+
+        return lax.cond(is_prior_discard, solve, lambda current: current, rows)
+
+    historical_known_trash = lax.fori_loop(
+        0,
+        MAX_TRANSITIONS,
+        classify_historical_trash,
+        historical_known_trash,
+    )
     historical_chop_slot = jnp.min(
         jnp.where(
-            historical_valid & ~historical_touched,
+            historical_valid & ~historical_touched & ~historical_known_trash,
             slot_axis[None, :],
             MAX_HAND_SIZE,
         ),
@@ -1076,12 +1117,11 @@ def _project_discards(
         & (historical_chop_slot < archive.hand_size)
     )
     early_game = ~jnp.any(prior_chop_discard)
-    clue_meaning = jnp.any(
-        result.action_classification.focused_meaning_mask, axis=1
-    )
+    clue_meaning = jnp.any(result.action_classification.focused_meaning_mask, axis=1)
     tempo = result.action_classification.semantic_evidence_mask[
         :, int(EvidenceFlag.TEMPO)
     ]
+    # Tempo is Play metadata, but it is explicitly not a remaining Early Game clue.
     qualifying_clue_remains = jnp.any(
         result.action_classification.final_follow_mask & clue_meaning & ~tempo
     )
@@ -1098,8 +1138,8 @@ def _project_discards(
     rule_violation = result.action_classification.rule_violation_mask.at[
         int(Classifier.TRASH_BEFORE_CHOP)
     ].set(violation_mask)
-    early_follows = discard_legal & early_game & (
-        known_trash | (chop & ~qualifying_clue_remains)
+    early_follows = (
+        discard_legal & early_game & (known_trash | (chop & ~qualifying_clue_remains))
     )
     early_violations = (
         discard_legal & early_game & chop & qualifying_clue_remains & ~known_trash
@@ -1296,9 +1336,7 @@ def _project_historical_connections(
         identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
         identity_color = identity_axis // 5
         identity_rank = identity_axis % 5
-        identity_bits = jnp.left_shift(
-            jnp.uint32(1), identity_axis.astype(jnp.uint32)
-        )
+        identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
         prior_ready_card = _historical_unambiguous_ready_play_cards(archive, source)
         receiver_observes_identity = (owner[None, :] != recipient) | (
             recipient_masks[None, :] == identity_bits[:, None]
@@ -1399,9 +1437,7 @@ def _project_historical_connections(
             current_candidate_owner, 0, MAX_PLAYERS - 1
         )
         candidate_still_possible = (
-            target_literal_masks[
-                safe_current_candidate_owner, safe_active_candidate
-            ]
+            target_literal_masks[safe_current_candidate_owner, safe_active_candidate]
             & prerequisite_bits
             != 0
         )
@@ -1819,12 +1855,14 @@ class ChronologicalKnowledgeCompilation:
 
     Attributes:
         program: Fixed-shape guarded temporal constraints for the request.
+        solver_state: Query-resolved exact solver state shared by projections.
         hand_valid: Valid slots in the selected observer's current hand.
         hand_card_ids: Stable Card IDs occupying those hand slots.
         candidate_identity_masks: Literal actor knowledge for those cards.
     """
 
     program: GuardedTemporalConstraintProgram
+    solver_state: SolverState
     hand_valid: jnp.ndarray
     hand_card_ids: jnp.ndarray
     candidate_identity_masks: jnp.ndarray
@@ -2277,6 +2315,7 @@ def compile_chronological_knowledge(
     )
     return ChronologicalKnowledgeCompilation(
         program=program,
+        solver_state=solver_state,
         hand_valid=hand_valid,
         hand_card_ids=hand_card_ids,
         candidate_identity_masks=candidate_masks,
@@ -2339,7 +2378,13 @@ def project_compiled_knowledge(
     result = _project_historical_connections(archive, request, result)
     result = _project_play_responses(archive, request, result)
     result = _project_obligation_responses(archive, request, result)
-    return _project_discards(archive, request, result)
+    return _project_discards(
+        archive,
+        request,
+        result,
+        compilation.program,
+        compilation.solver_state,
+    )
 
 
 def validate_chronological_compilation(
