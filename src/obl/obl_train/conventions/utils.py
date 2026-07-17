@@ -2,11 +2,50 @@ from typing import Union
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
-from conventions.play import PlayConventionVerifier# , PlayANDGTPVerifier
-from conventions.save import CriticalSaveConventionVerifier, FiveSaveConventionVerifier, TwoSaveConventionVerifier
+from conventions.play import PlayConventionVerifier  # , PlayANDGTPVerifier
+from conventions.save import (
+    CriticalSaveConventionVerifier,
+    FiveSaveConventionVerifier,
+    TwoSaveConventionVerifier,
+)
 from conventions.gtp import GTPConventionVerifier
 from conventions.prompt import PromptConventionVerifier
 from omegaconf import DictConfig
+
+LEGACY_H_GROUP_FLAT = "legacy-h-group-flat"
+PRODUCTION_H_GROUP = "h-group"
+
+_PRODUCTION_HSM_FIELDS = frozenset(
+    {
+        "HSM_SEMANTIC_PROFILE",
+        "HSM_ENABLE_MCVP",
+    }
+)
+_LEGACY_H_GROUP_FIELDS = frozenset(
+    {
+        "CONVENTIONS",
+        "R_MIX",
+        "CONV_PI_INJECTION",
+        "CONV_ACTION_LOSS_MASKS",
+        "ACTION_LOSS_MASKS",
+        "CONV_ACTION_MASKING_COEF",
+        "CONVENTION_OPPORTUNITY",
+        "CONVENTION_NOT_FOLLOWED",
+        "RESOLVED_CONVENTION_CLASSIFIER",
+    }
+)
+
+
+def _reject_mixed_fields(config, *, forbidden_fields, route: str) -> None:
+    """Reject fields owned by a different semantic configuration family."""
+
+    mixed_fields = sorted(field for field in forbidden_fields if field in config)
+    if mixed_fields:
+        joined = ", ".join(mixed_fields)
+        raise ValueError(
+            f"{route} cannot be combined with configuration field(s): {joined}"
+        )
+
 
 def get_convention_str(type, convention) -> str:
     if type == "unit":
@@ -14,7 +53,10 @@ def get_convention_str(type, convention) -> str:
     else:
         raise ValueError(f"Invalid convention type: {type}")
 
-def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConventionVerifier]:
+
+def get_verifier(
+    config: DictConfig,
+) -> Union[BaseConventionVerifier, UnionConventionVerifier]:
     verifier_type = config.get("VERIFIER_TYPE", "unit")
     if verifier_type == "unit":
         conventions = config.get("CONVENTIONS", [])
@@ -27,7 +69,12 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
             verifiers.append(verifier)
             convention_strs.append(get_convention_str(verifier_type, convention))
         return UnionConventionVerifier(verifiers), convention_strs
-    elif "h-group" in verifier_type:
+    elif verifier_type == LEGACY_H_GROUP_FLAT:
+        _reject_mixed_fields(
+            config,
+            forbidden_fields=_PRODUCTION_HSM_FIELDS,
+            route=LEGACY_H_GROUP_FLAT,
+        )
         conventions = config.get("CONVENTIONS", [])
         assert isinstance(conventions, list), "conventions must be a list"
         assert len(conventions) > 0, "conventions must be a non-empty list"
@@ -68,7 +115,16 @@ def get_verifier(config: DictConfig) -> Union[BaseConventionVerifier, UnionConve
                 convention_strs.append("Prompt")
             else:
                 raise ValueError(f"Invalid convention: {convention}")
-
         return UnionConventionVerifier(verifiers), convention_strs
+    elif verifier_type == PRODUCTION_H_GROUP:
+        _reject_mixed_fields(
+            config,
+            forbidden_fields=_LEGACY_H_GROUP_FIELDS,
+            route=PRODUCTION_H_GROUP,
+        )
+        raise ValueError(
+            "h-group production execution is not available before atomic cutover; "
+            "use legacy-h-group-flat to reproduce flat-verifier experiments"
+        )
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

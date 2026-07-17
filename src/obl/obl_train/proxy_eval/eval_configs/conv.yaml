@@ -1,4 +1,4 @@
 # Convention parameters
-VERIFIER_TYPE: "h-group"
+VERIFIER_TYPE: "legacy-h-group-flat"
 CONVENTIONS: ["play", "chop", "gtp", "2save", "5save", "critical_save", "prompt"]
 

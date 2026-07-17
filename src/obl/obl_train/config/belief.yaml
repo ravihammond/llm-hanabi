@@ -22,5 +22,5 @@ defaults:
 "DEBUG": False
 
 # Convention Parameters
-"VERIFIER_TYPE": "h-group"
+"VERIFIER_TYPE": "legacy-h-group-flat"
 "CONVENTIONS": ["play", "chop"]

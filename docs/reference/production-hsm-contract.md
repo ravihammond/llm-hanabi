@@ -1,0 +1,70 @@
+# Production HSM contract
+
+The production H-Group Semantic Model (HSM) is an authority-neutral deep
+module. Its public Python surface is `obl.obl_train.hsm`. Training,
+evaluation, and live diagnostics must use the same `evaluate_hsm` operation
+and the same `HSMResult`; workflow-specific semantic evaluators and result
+types are not part of the contract.
+
+## Configuration identity
+
+`VERIFIER_TYPE: legacy-h-group-flat` explicitly selects the existing flat
+verifier and preserves its partial convention list, masks, metrics, and reward
+configuration. `VERIFIER_TYPE: h-group` is reserved exclusively for the
+production replay-and-solve HSM and remains unavailable until the atomic
+cutover gate. A configuration cannot combine fields from these two families.
+
+The production semantic profile is selected independently of reward shaping,
+constraint learning, and policy features:
+
+```yaml
+VERIFIER_TYPE: h-group
+HSM_SEMANTIC_PROFILE: level-1
+HSM_ENABLE_MCVP: false
+```
+
+`level-1` with MCVP disabled is profile ID 1. Enabling the independently
+selectable Minimum Clue Value Principle (MCVP) produces profile ID 2. MCVP is
+disabled by default.
+
+## Fixed axes
+
+The schemas cover standard two-to-five-player Hanabi and use canonical
+padding. Their fixed bounds are five players, five HSM Hand Slots, 25 Physical
+Card Identities, 49 Canonical Action IDs including NOOP, 50 Stable Card IDs,
+108 Canonical Transitions, and 109 Replay Boundaries. The semantic output axes
+contain nine HSM Classification Rows, four focused meanings, and six HSM
+Semantic Evidence flags.
+
+An `HSMResult` contains observer-relative card notes, complete bounded Play
+connections, Prompt/Finesse obligations, final and per-rule follow/violation
+masks, focused meanings, evidence, exact trusted/relaxed status, relaxed
+sources, and solver/capacity diagnostics. Final follow and violation masks are
+disjoint but not complementary. Neutral legal actions are valid output, and
+acting-player NOOP is always neutral.
+
+All compiled-path fields are numeric JAX arrays in registered pytrees. Literal
+clue knowledge remains in the Observer Replay Projection and is not duplicated
+as semantic card notes.
+
+## Public operations and scenarios
+
+An implementation supplies four operations through `HSMImplementation`:
+
+1. initialize an Archive Generation from a Boundary-0 physical game;
+2. record an accepted, turn-advancing, non-NOOP Canonical Transition;
+3. admit an authority-validated Grounded Repair; and
+4. evaluate an archive at a target Replay Boundary, an equal-or-later evidence
+   Replay Boundary, one perspective player, one legal-action mask, and one
+   semantic profile.
+
+The canonical route is intentionally not wired to a backend in this expand
+step. Archive replay and semantics arrive in later tickets without changing
+this boundary.
+
+`ChronologicalScenario` is the normative behavioral format. It contains a
+Boundary-0 game, a fixed-shape chronological transition sequence, one declared
+evaluation request, and one complete expected `HSMResult`. `run_scenario`
+builds the archive and records every transition only through the public
+operations, then compares every result leaf. Scenarios never seed private
+compiler rows, solver state, or incremental semantic memory.

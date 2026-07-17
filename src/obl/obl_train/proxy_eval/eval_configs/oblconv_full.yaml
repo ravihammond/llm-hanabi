@@ -101,4 +101,4 @@
 CONV_PI_INJECTION: ["None", "None"]
 # Must match policy training and env convention_cfg so masking has 2 verifiers
 CONVENTIONS: ["play", "chop"]
-VERIFIER_TYPE: "h-group"
+VERIFIER_TYPE: "legacy-h-group-flat"

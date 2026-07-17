@@ -19,4 +19,4 @@ OBL: false
 PUBLIC_RNN: false
 RNN: false
 TRAIN_BELIEF_MODEL: false
-VERIFIER_TYPE: h-group
+VERIFIER_TYPE: legacy-h-group-flat
