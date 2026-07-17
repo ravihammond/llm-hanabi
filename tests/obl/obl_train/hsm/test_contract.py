@@ -193,6 +193,24 @@ def test_result_validation_rejects_overlapping_final_masks() -> None:
         )
 
 
+def test_result_validation_rejects_capacity_overflow() -> None:
+    """A truncated fixed-shape semantic projection cannot be published."""
+
+    request = _request()
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(7, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    capacity = result.capacity_diagnostics.replace(
+        within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_),
+        connection_count=jnp.asarray(MAX_CONNECTIONS + 1, dtype=jnp.int8),
+    )
+
+    with pytest.raises(ValueError, match="capacity"):
+        validate_hsm_result(result.replace(capacity_diagnostics=capacity), request)
+
+
 def test_result_validation_rejects_per_rule_noop_classification() -> None:
     """NOOP cannot be classified by an individual HSM Classification Row."""
 

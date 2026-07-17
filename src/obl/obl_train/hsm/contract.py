@@ -533,9 +533,13 @@ def validate_hsm_result(
         request: Request whose legal-action geometry produced the result.
 
     Raises:
-        ValueError: If unavailable semantics are populated, masks overlap,
-            classify NOOP or illegal actions, or populate padded action slots.
+        ValueError: If capacity is exceeded, unavailable semantics are populated,
+            masks overlap, classify NOOP or illegal actions, or populate padded
+            action slots.
     """
+
+    if not bool(result.capacity_diagnostics.within_proven_capacity):
+        raise ValueError("HSM Result exceeds a proven structural capacity")
 
     classification = result.action_classification
     overlap = jnp.logical_and(

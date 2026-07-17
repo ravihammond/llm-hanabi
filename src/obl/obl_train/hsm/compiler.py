@@ -16,6 +16,7 @@ from .contract import (
     MAX_TRANSITIONS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
+    ActionClassification,
     ActionKind,
     CardNotes,
     Classifier,
@@ -49,6 +50,23 @@ _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _SHARED_MANIFEST = generate_shared_capacity_manifest()
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
+
+
+def _resolve_action_rules(
+    classification: ActionClassification,
+    rule_follow: jnp.ndarray,
+    rule_violation: jnp.ndarray,
+) -> ActionClassification:
+    """Apply the shared violation-wins hierarchy to per-rule action masks."""
+
+    any_violation = jnp.any(rule_violation, axis=0)
+    any_follow = jnp.any(rule_follow, axis=0)
+    return classification.replace(
+        final_follow_mask=any_follow & ~any_violation,
+        final_violation_mask=any_violation,
+        rule_follow_mask=rule_follow,
+        rule_violation_mask=rule_violation,
+    )
 
 
 @jit
@@ -779,13 +797,9 @@ def _project_candidate_clues(
     evidence = evidence.at[:, int(EvidenceFlag.TEMPO)].set(clue_valid & tempo)
     evidence = evidence.at[:, int(EvidenceFlag.SAVE_PRINCIPLE_APPLIED)].set(save_follow)
 
-    any_violation = jnp.any(rule_violation, axis=0)
-    any_follow = jnp.any(rule_follow, axis=0)
-    classification = result.action_classification.replace(
-        final_follow_mask=any_follow & ~any_violation,
-        final_violation_mask=any_violation,
-        rule_follow_mask=rule_follow,
-        rule_violation_mask=rule_violation,
+    classification = _resolve_action_rules(
+        result.action_classification, rule_follow, rule_violation
+    ).replace(
         focused_meaning_mask=focused_meanings,
         semantic_evidence_mask=evidence,
     )
@@ -931,11 +945,38 @@ def _project_play_responses(
     action_ids = archive.hand_size.astype(jnp.int32) + slot_axis
     action_in_topology = slot_axis < archive.hand_size
     safe_action_ids = jnp.clip(action_ids, 0, request.legal_action_mask.shape[0] - 1)
+    current_hand = archive.hand_card_ids[
+        request.target_boundary, request.perspective_player
+    ]
+    connections = result.play_connections
+    connection_focus = connections.focus_card_id
+    focus_identity = archive.card_identity[
+        jnp.clip(connection_focus, 0, MAX_CARDS - 1)
+    ]
+    focus_color = focus_identity // 5
+    prerequisite_identity = archive.card_identity[
+        jnp.clip(connections.prerequisite_card_ids, 0, MAX_CARDS - 1)
+    ]
+    prerequisite_rank = prerequisite_identity % 5
+    prerequisite_valid = (
+        jnp.arange(MAX_CARDS)[None, :] < connections.prerequisite_count[:, None]
+    )
+    prerequisite_fulfilled = (
+        archive.fireworks[request.target_boundary, focus_color][:, None]
+        > prerequisite_rank
+    )
+    ready_connection = connections.valid & jnp.all(
+        ~prerequisite_valid | prerequisite_fulfilled, axis=1
+    )
+    ready_slot = jnp.any(
+        ready_connection[:, None] & (connection_focus[:, None] == current_hand[None, :]),
+        axis=0,
+    )
     follows = (
         result.action_classification.available
         & action_in_topology
         & request.legal_action_mask[safe_action_ids]
-        & (result.card_notes.ready_play_identity_mask != 0)
+        & ready_slot
     )
     play_follow = (
         jnp.zeros_like(request.legal_action_mask).at[safe_action_ids].set(follows)
@@ -944,12 +985,8 @@ def _project_play_responses(
         int(Classifier.PLAY_RESPONSE)
     ].set(play_follow)
     rule_violation = result.action_classification.rule_violation_mask
-    any_violation = jnp.any(rule_violation, axis=0)
-    any_follow = jnp.any(rule_follow, axis=0)
-    classification = result.action_classification.replace(
-        rule_follow_mask=rule_follow,
-        final_follow_mask=any_follow & ~any_violation,
-        final_violation_mask=any_violation,
+    classification = _resolve_action_rules(
+        result.action_classification, rule_follow, rule_violation
     )
     return result.replace(action_classification=classification)
 
@@ -971,6 +1008,16 @@ def _project_historical_connections(
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
     player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
     slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)
+    target_literal_masks = jnp.stack(
+        tuple(
+            _literal_identity_masks_for_observer(
+                archive,
+                request.target_boundary,
+                jnp.asarray(player, dtype=jnp.int8),
+            )
+            for player in range(MAX_PLAYERS)
+        )
+    )
 
     def source_facts(source: jnp.ndarray):
         focus = archive.focus_card_id[source]
@@ -1088,7 +1135,73 @@ def _project_historical_connections(
         selected_card = jnp.where(finesse_found, finesse_card, selected_card)
         ready = prerequisite_count == 0
         waiting = (prerequisite_count > 0) & jnp.all(~prerequisite_needed | found)
-        established = past_clue[source] & (focus >= 0) & (ready | waiting)
+
+        # Re-evaluate Good Touch at the source boundary. Physical focus identity
+        # alone must not turn a clue rejected at action time into later Play
+        # evidence, especially when the clue also newly touched an unsupported
+        # side card.
+        recipient = jnp.clip(
+            archive.transition_target_player[source], 0, MAX_PLAYERS - 1
+        )
+        recipient_masks = _literal_identity_masks_for_observer(
+            archive, source, recipient
+        )
+        clue_mask = _clue_identity_mask(
+            jnp.clip(archive.transition_clue_value[source], 0, 4),
+            archive.transition_clue_is_color[source],
+        )
+        post_clue_masks = recipient_masks & jnp.where(
+            archive.touched_card_mask[source],
+            clue_mask,
+            jnp.bitwise_xor(clue_mask, jnp.uint32(_FULL_IDENTITY_MASK)),
+        )
+        identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
+        identity_color = identity_axis // 5
+        identity_rank = identity_axis % 5
+        identity_bits = jnp.left_shift(
+            jnp.uint32(1), identity_axis.astype(jnp.uint32)
+        )
+        prior_ready_card = _historical_unambiguous_ready_play_cards(archive, source)
+        receiver_observes_identity = (owner[None, :] != recipient) | (
+            recipient_masks[None, :] == identity_bits[:, None]
+        )
+        supported_identity_available = jnp.any(
+            prior_ready_card[None, :]
+            & in_hand[None, :]
+            & receiver_observes_identity
+            & (
+                archive.card_identity[None, :].astype(jnp.int16)
+                == identity_axis[:, None]
+            ),
+            axis=1,
+        )
+        needed_lower_identity = (
+            (identity_color[:, None] == identity_color[None, :])
+            & (identity_rank[None, :] >= fireworks[identity_color][:, None])
+            & (identity_rank[None, :] < identity_rank[:, None])
+        )
+        future_supported_identity = jnp.all(
+            supported_identity_available[None, :] | ~needed_lower_identity,
+            axis=1,
+        )
+        future_identity_mask = jnp.bitwise_or.reduce(
+            jnp.where(future_supported_identity, identity_bits, jnp.uint32(0))
+        )
+        trash_identity_mask = jnp.bitwise_or.reduce(
+            jnp.where(
+                identity_rank < fireworks[identity_color],
+                identity_bits,
+                jnp.uint32(0),
+            )
+        )
+        supported_side_mask = future_identity_mask | trash_identity_mask
+        newly_touched = archive.touched_card_mask[source] & ~touched_before
+        side_new = newly_touched & (card_axis != focus)
+        side_supported = (post_clue_masks != 0) & (
+            post_clue_masks & ~supported_side_mask == 0
+        )
+        good_touch = jnp.all(~side_new | side_supported)
+        established = past_clue[source] & (focus >= 0) & (ready | waiting) & good_touch
 
         target_fireworks = archive.fireworks[request.target_boundary, color]
         fulfilled = target_fireworks > prerequisite_rank
@@ -1111,6 +1224,9 @@ def _project_historical_connections(
             ),
             axis=2,
         )
+        # Prompt candidates remain in source-time left-to-right order. Only a
+        # successful play known not to match the prerequisite advances the
+        # current index; a misplay or removal makes the path unsupported below.
         successful_nonmatching = (
             candidate_valid
             & candidate_successful_play
@@ -1132,6 +1248,28 @@ def _project_historical_connections(
             safe_active_candidate_index[:, None],
             axis=1,
         )[:, 0] & (active_candidate_index < candidate_count)
+        active_candidate = jnp.take_along_axis(
+            ordered_candidates,
+            safe_active_candidate_index[:, None],
+            axis=1,
+        )[:, 0]
+        safe_active_candidate = jnp.clip(active_candidate, 0, MAX_CARDS - 1)
+        current_candidate_owner = archive.card_owner_seat[
+            request.target_boundary, safe_active_candidate
+        ]
+        safe_current_candidate_owner = jnp.clip(
+            current_candidate_owner, 0, MAX_PLAYERS - 1
+        )
+        candidate_still_possible = (
+            target_literal_masks[
+                safe_current_candidate_owner, safe_active_candidate
+            ]
+            & prerequisite_bits
+            != 0
+        )
+        # Later literal evidence can retract a source-dependent Prompt meaning,
+        # but it never mutates the source-boundary classification itself.
+        active_candidate_in_hand &= candidate_still_possible
         prerequisite_supported = (
             ~prerequisite_needed | fulfilled | active_candidate_in_hand
         )
@@ -1193,6 +1331,9 @@ def _project_historical_connections(
         source_active_candidate_index,
         source_current_prerequisite,
     ) = lax.map(source_facts, transition_axis)
+    # Non-stacking is judged at each later source boundary. Keeping the
+    # historical check separate from current support prevents a later loss of
+    # the first connector from retroactively legalizing the second clue.
     raw_finesse = (
         source_established
         & (source_prerequisite_count > 0)
@@ -1384,9 +1525,17 @@ def _project_historical_connections(
             result.obligations.candidate_identity_masks,
         ),
     )
+    total_connection_count = existing_count + source_count
+    total_obligation_count = existing_obligation_count + obligation_count
+    within_capacity = (
+        result.capacity_diagnostics.within_proven_capacity
+        & (total_connection_count <= connections.valid.shape[0])
+        & (total_obligation_count <= obligations.valid.shape[0])
+    )
     capacity = result.capacity_diagnostics.replace(
-        connection_count=jnp.sum(valid, dtype=jnp.int8),
-        obligation_count=jnp.sum(obligation_valid, dtype=jnp.int8),
+        within_proven_capacity=within_capacity,
+        connection_count=total_connection_count.astype(jnp.int8),
+        obligation_count=total_obligation_count.astype(jnp.int8),
     )
     current_hand = archive.hand_card_ids[
         request.target_boundary, request.perspective_player
@@ -1474,7 +1623,11 @@ def _project_obligation_responses(
     )
     action_id = archive.hand_size.astype(jnp.int32) + candidate_slot
     safe_action_id = jnp.clip(action_id, 0, request.legal_action_mask.shape[0] - 1)
-    legal = owned & request.legal_action_mask[safe_action_id]
+    legal = (
+        result.action_classification.available
+        & owned
+        & request.legal_action_mask[safe_action_id]
+    )
     prompt = legal & (result.obligations.kind == int(ObligationKind.PROMPT))
     finesse = legal & (result.obligations.kind == int(ObligationKind.FINESSE))
     prompt_follow = (
@@ -1487,12 +1640,8 @@ def _project_obligation_responses(
     rule_follow = rule_follow.at[int(Classifier.PROMPT_RESPONSE)].set(prompt_follow)
     rule_follow = rule_follow.at[int(Classifier.FINESSE_RESPONSE)].set(finesse_follow)
     rule_violation = result.action_classification.rule_violation_mask
-    any_violation = jnp.any(rule_violation, axis=0)
-    any_follow = jnp.any(rule_follow, axis=0)
-    classification = result.action_classification.replace(
-        rule_follow_mask=rule_follow,
-        final_follow_mask=any_follow & ~any_violation,
-        final_violation_mask=any_violation,
+    classification = _resolve_action_rules(
+        result.action_classification, rule_follow, rule_violation
     )
     candidate_mask = result.obligations.candidate_identity_masks[
         obligation_axis, current_index
