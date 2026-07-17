@@ -113,6 +113,22 @@ def _request(
     )
 
 
+def test_public_result_reports_the_exact_aggregate_it_projects() -> None:
+    """Unified evaluation publishes diagnostics from its exact solve."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+
+    result = _evaluate(implementation, archive, target_boundary=0)
+
+    assert int(result.solver_diagnostics.retained_interpretation_count) > 0
+    assert int(result.solver_diagnostics.decision_count) > 0
+
+
 def test_literal_clue_compiles_complete_positive_and_negative_self_knowledge() -> None:
     """A recipient knows both which cards match a clue and which cards do not."""
 

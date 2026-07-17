@@ -14,6 +14,7 @@ from obl.obl_train.hsm.contract import (
     Classifier,
     EvidenceFlag,
     FocusedMeaning,
+    GroundedRepair,
     ObligationKind,
     BoundaryZeroGame,
     CanonicalTransition,
@@ -881,3 +882,69 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 10])
     assert not bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 10])
     assert bool(classification.final_violation_mask[10])
+
+
+def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -> None:
+    """Grounded hindsight narrows truth but not the actor's historical belief."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(133, dtype=jnp.uint32),
+        boundary_zero_game=_game((5, 6, 7, 8, 9, 1, 2, 5, 3, 4)),
+    )
+    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[7].set(True)
+
+    def evaluate(evidence_boundary: int) -> hsm.HSMResult:
+        return hsm.evaluate_hsm(
+            implementation,
+            archive,
+            target_boundary=jnp.asarray(1, dtype=jnp.int16),
+            evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
+            perspective_player=jnp.asarray(1, dtype=jnp.int8),
+            action_count=jnp.asarray(21, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+            legal_action_mask=legal,
+            semantic_profile=hsm.semantic_profile_from_config({}),
+        )
+
+    historical = evaluate(1)
+    record = hsm.capture_action_time_classification(
+        historical,
+        selected_action_id=jnp.asarray(7, dtype=jnp.int8),
+    )
+    historical_candidates = int(historical.card_notes.candidate_identity_mask[2])
+    historical_play = int(historical.card_notes.play_identity_mask[2])
+    assert historical_play.bit_count() > 1
+
+    archive = hsm.record_transition(implementation, archive, _play(7))
+    future_literal_only = evaluate(2)
+    assert int(future_literal_only.card_notes.play_identity_mask[2]) == historical_play
+
+    archive = hsm.admit_grounded_repair(
+        implementation,
+        archive,
+        GroundedRepair(
+            generation_id=jnp.asarray(133, dtype=jnp.uint32),
+            available_from_boundary=jnp.asarray(2, dtype=jnp.int16),
+            card_id=jnp.asarray(7, dtype=jnp.int8),
+            allowed_identity_mask=jnp.asarray(1 << 5, dtype=jnp.uint32),
+            excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+        ),
+    )
+    hindsight = evaluate(2)
+
+    assert int(hindsight.card_notes.candidate_identity_mask[2]) == historical_candidates
+    assert int(hindsight.card_notes.play_identity_mask[2]) == 1 << 5
+    connection_rows = jnp.where(
+        hindsight.play_connections.valid
+        & (hindsight.play_connections.focus_card_id == 7)
+    )[0]
+    assert connection_rows.size > 0
+    assert jnp.all(
+        hindsight.play_connections.focus_identity_mask[connection_rows] == 1 << 5
+    )
+    assert bool(record.final_follow) == bool(
+        historical.action_classification.final_follow_mask[7]
+    )

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import inspect
 
+import jax
 import jax.numpy as jnp
+import pytest
 
 from obl.obl_train.hsm import api
 from obl.obl_train.hsm.config import semantic_profile_from_config
@@ -122,3 +124,129 @@ def test_public_operations_dispatch_through_one_authority_neutral_contract() -> 
     ]
     assert int(result.generation_id) == 9
     assert int(result.target_boundary) == 1
+
+
+def test_action_time_record_is_a_detached_projection_of_one_current_result() -> None:
+    """Selected action-time meaning is captured without semantic reevaluation."""
+
+    implementation = _RecordingImplementation()
+    archive = api.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(9, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    result = api.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=semantic_profile_from_config({}),
+    )
+    classification = result.action_classification.replace(
+        available=jnp.asarray(True, dtype=jnp.bool_),
+        final_follow_mask=result.action_classification.final_follow_mask.at[3].set(
+            True
+        ),
+        rule_follow_mask=result.action_classification.rule_follow_mask.at[2, 3].set(
+            True
+        ),
+        semantic_evidence_mask=result.action_classification.semantic_evidence_mask.at[
+            3, 1
+        ].set(True),
+    )
+    result = result.replace(action_classification=classification)
+
+    record = api.capture_action_time_classification(
+        result,
+        selected_action_id=jnp.asarray(3, dtype=jnp.int8),
+    )
+    changed = result.replace(
+        action_classification=classification.replace(
+            final_follow_mask=classification.final_follow_mask.at[3].set(False)
+        )
+    )
+
+    assert [call[0] for call in implementation.calls] == ["initialize", "evaluate"]
+    assert bool(record.final_follow)
+    assert bool(record.rule_follow_mask[2])
+    assert bool(record.semantic_evidence_mask[1])
+    assert not bool(changed.action_classification.final_follow_mask[3])
+    assert bool(record.final_follow)
+    assert all(
+        getattr(leaf, "dtype", None) is not None
+        for leaf in jax.tree_util.tree_leaves(record)
+    )
+
+
+def test_action_time_record_rejects_hindsight_and_non_actor_results() -> None:
+    """Only an actor's equal-boundary result can become action-time meaning."""
+
+    implementation = _RecordingImplementation()
+    archive = api.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(9, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    hindsight = api.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=semantic_profile_from_config({}),
+    )
+
+    with pytest.raises(ValueError, match="equal target and evidence"):
+        api.capture_action_time_classification(
+            hindsight.replace(
+                action_classification=hindsight.action_classification.replace(
+                    available=jnp.asarray(True, dtype=jnp.bool_)
+                )
+            ),
+            selected_action_id=jnp.asarray(3, dtype=jnp.int8),
+        )
+    with pytest.raises(ValueError, match="acting-player"):
+        api.capture_action_time_classification(
+            hindsight.replace(evidence_boundary=hindsight.target_boundary),
+            selected_action_id=jnp.asarray(3, dtype=jnp.int8),
+        )
+
+
+def test_action_time_record_rejects_noop() -> None:
+    """Acting-player NOOP never becomes an action-time classification."""
+
+    implementation = _RecordingImplementation()
+    archive = api.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(9, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    result = api.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=semantic_profile_from_config({}),
+    )
+    result = result.replace(
+        action_classification=result.action_classification.replace(
+            available=jnp.asarray(True, dtype=jnp.bool_)
+        )
+    )
+
+    with pytest.raises(ValueError, match="NOOP"):
+        api.capture_action_time_classification(
+            result,
+            selected_action_id=jnp.asarray(20, dtype=jnp.int8),
+        )
