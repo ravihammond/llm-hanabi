@@ -3,6 +3,7 @@
 from .api import (
     HSMImplementation,
     admit_grounded_repair,
+    capture_action_time_classification,
     evaluate_hsm,
     initialize_archive,
     record_transition,
@@ -16,6 +17,7 @@ from .archive import (
 )
 from .config import SemanticProfile, semantic_profile_from_config
 from .contract import (
+    ActionTimeClassificationRecord,
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
@@ -81,6 +83,7 @@ from .solver import (
 
 __all__ = [
     "BoundaryZeroGame",
+    "ActionTimeClassificationRecord",
     "ArchiveReplaySpine",
     "CardZone",
     "CanonicalTransition",
@@ -119,6 +122,7 @@ __all__ = [
     "allocate_solver_storage",
     "assert_hsm_results_equal",
     "capacity_manifest_artifact",
+    "capture_action_time_classification",
     "evaluate_hsm",
     "enforce_copy_feasibility",
     "empty_knowledge_query_cache",

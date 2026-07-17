@@ -2001,9 +2001,12 @@ def _grounded_domains(
 ) -> jnp.ndarray:
     """Accumulate evidence-bounded Grounded Repairs for Stable Cards."""
 
+    boundary_shape = (archive.grounded_repair_valid.shape[0],) + (1,) * card_ids.ndim
+    boundary_axis = jnp.arange(
+        archive.grounded_repair_valid.shape[0], dtype=jnp.int16
+    ).reshape(boundary_shape)
     applicable = archive.grounded_repair_valid[:, card_ids] & (
-        jnp.arange(archive.grounded_repair_valid.shape[0], dtype=jnp.int16)[:, None]
-        <= evidence_boundary
+        boundary_axis <= evidence_boundary
     )
     full = jnp.asarray(_FULL_IDENTITY_MASK, dtype=jnp.uint32)
     allowed = jnp.bitwise_and.reduce(
@@ -2023,6 +2026,87 @@ def _grounded_domains(
         axis=0,
     )
     return allowed & ~excluded & full
+
+
+@jit
+def _apply_evidence_grounding(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+) -> HSMResult:
+    """Narrow latent semantic identities without changing historical knowledge.
+
+    Candidate Identity Masks and Trash notes describe what the historical
+    observer could know and therefore remain frozen at the target boundary.
+    Possibility-bearing semantic fields instead describe surviving latent
+    explanations, so Grounded Repairs admitted by the evidence boundary narrow
+    them consistently across notes, connections, and obligations.
+    """
+
+    card_domains = _grounded_domains(
+        archive,
+        request.evidence_boundary,
+        jnp.arange(MAX_CARDS, dtype=jnp.int8),
+    )
+    note_cards = jnp.clip(result.card_notes.stable_card_id, 0, MAX_CARDS - 1)
+    note_domains = card_domains[note_cards]
+    note_domains = jnp.where(result.card_notes.valid, note_domains, jnp.uint32(0))
+    notes = result.card_notes.replace(
+        play_identity_mask=result.card_notes.play_identity_mask & note_domains,
+        ready_play_identity_mask=(
+            result.card_notes.ready_play_identity_mask & note_domains
+        ),
+        waiting_play_identity_mask=(
+            result.card_notes.waiting_play_identity_mask & note_domains
+        ),
+        five_save_identity_mask=(
+            result.card_notes.five_save_identity_mask & note_domains
+        ),
+        two_save_identity_mask=result.card_notes.two_save_identity_mask & note_domains,
+        critical_save_identity_mask=(
+            result.card_notes.critical_save_identity_mask & note_domains
+        ),
+        prompt_identity_mask=result.card_notes.prompt_identity_mask & note_domains,
+        finesse_identity_mask=result.card_notes.finesse_identity_mask & note_domains,
+        good_touch_identity_mask=(
+            result.card_notes.good_touch_identity_mask & note_domains
+        ),
+    )
+
+    focus_cards = jnp.clip(result.play_connections.focus_card_id, 0, MAX_CARDS - 1)
+    focus_domains = card_domains[focus_cards]
+    prerequisite_cards = jnp.clip(
+        result.play_connections.prerequisite_card_ids, 0, MAX_CARDS - 1
+    )
+    prerequisite_domains = card_domains[prerequisite_cards]
+    connections = result.play_connections.replace(
+        focus_identity_mask=(
+            result.play_connections.focus_identity_mask & focus_domains
+        ),
+        prerequisite_identity_masks=(
+            result.play_connections.prerequisite_identity_masks & prerequisite_domains
+        ),
+    )
+
+    obligation_focus_cards = jnp.clip(
+        result.obligations.focus_card_id, 0, MAX_CARDS - 1
+    )
+    obligation_focus_domains = card_domains[obligation_focus_cards]
+    candidate_cards = jnp.clip(result.obligations.candidate_card_ids, 0, MAX_CARDS - 1)
+    candidate_domains = card_domains[candidate_cards]
+    obligations = result.obligations.replace(
+        focus_identity_mask=(
+            result.obligations.focus_identity_mask & obligation_focus_domains
+        ),
+        candidate_identity_masks=(
+            result.obligations.candidate_identity_masks & candidate_domains
+        ),
+    )
+    return result.replace(
+        card_notes=notes,
+        play_connections=connections,
+        obligations=obligations,
+    )
 
 
 def _compile_knowledge_frames(
@@ -2477,13 +2561,14 @@ def project_compiled_knowledge(
     result = _project_historical_connections(archive, request, result)
     result = _project_play_responses(archive, request, result)
     result = _project_obligation_responses(archive, request, result)
-    return _project_discards(
+    result = _project_discards(
         archive,
         request,
         result,
         compilation.program,
         compilation.solver_state,
     )
+    return _apply_evidence_grounding(archive, request, result)
 
 
 def validate_chronological_compilation(

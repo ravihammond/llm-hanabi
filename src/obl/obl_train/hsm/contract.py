@@ -394,6 +394,51 @@ class HSMResult:
     capacity_diagnostics: CapacityDiagnostics
 
 
+@struct.dataclass
+class ActionTimeClassificationRecord:
+    """Detached selected-action meaning captured before its transition.
+
+    This is a pure projection of one current-turn :class:`HSMResult`. It stores
+    the classification that a workflow actually consumed, rather than a key
+    that could later be used to recompute meaning from a changed archive.
+
+    Attributes:
+        generation_id: Archive Generation ID of the action boundary.
+        target_boundary: Pre-transition Replay Boundary.
+        evidence_boundary: Equal action-time evidence boundary.
+        perspective_player: Acting player whose result was selected.
+        semantic_profile_id: Stable semantic profile used for classification.
+        exact_status: Exact Trusted or Exact Relaxed completion status.
+        selected_action_id: Canonical Action ID selected at the boundary.
+        final_follow: Final following classification for the selected action.
+        final_violation: Final violating classification for the selected action.
+        rule_follow_mask: Per-classifier following rows for the action.
+        rule_violation_mask: Per-classifier violating rows for the action.
+        focused_meaning_mask: Peer focused meanings for the action.
+        semantic_evidence_mask: Explanatory evidence flags for the action.
+        relaxed_source_count: Number of relaxed source events in the result.
+        relaxed_source_valid: Valid rows in the frozen relaxed-source detail.
+        relaxed_source_transition_index: Frozen relaxed source event indices.
+    """
+
+    generation_id: jnp.ndarray
+    target_boundary: jnp.ndarray
+    evidence_boundary: jnp.ndarray
+    perspective_player: jnp.ndarray
+    semantic_profile_id: jnp.ndarray
+    exact_status: jnp.ndarray
+    selected_action_id: jnp.ndarray
+    final_follow: jnp.ndarray
+    final_violation: jnp.ndarray
+    rule_follow_mask: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
+    focused_meaning_mask: jnp.ndarray
+    semantic_evidence_mask: jnp.ndarray
+    relaxed_source_count: jnp.ndarray
+    relaxed_source_valid: jnp.ndarray
+    relaxed_source_transition_index: jnp.ndarray
+
+
 def empty_hsm_result(
     *,
     generation_id: jnp.ndarray,
