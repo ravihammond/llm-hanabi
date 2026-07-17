@@ -110,10 +110,16 @@ def test_empty_result_exposes_the_complete_fixed_shape_contract() -> None:
         MAX_CONNECTIONS,
         MAX_CARDS,
     )
+    assert result.play_connections.source_transition_index.shape == (MAX_CONNECTIONS,)
+    assert result.play_connections.available_from_boundary.shape == (MAX_CONNECTIONS,)
+    assert result.play_connections.provenance_id.shape == (MAX_CONNECTIONS,)
     assert result.obligations.candidate_card_ids.shape == (
         MAX_OBLIGATIONS,
         MAX_HAND_SIZE,
     )
+    assert result.obligations.source_transition_index.shape == (MAX_OBLIGATIONS,)
+    assert result.obligations.available_from_boundary.shape == (MAX_OBLIGATIONS,)
+    assert result.obligations.provenance_id.shape == (MAX_OBLIGATIONS,)
     assert result.action_classification.rule_follow_mask.shape == (
         NUM_CLASSIFIERS,
         MAX_ACTIONS,
