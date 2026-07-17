@@ -11,6 +11,7 @@ from flax import struct
 
 from .contract import (
     MAX_BOUNDARIES,
+    MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
@@ -23,6 +24,7 @@ from .contract import (
     NULL_CARD_ID,
     NULL_PLAYER_ID,
     ActionKind,
+    validate_hsm_result,
 )
 
 
@@ -1102,17 +1104,67 @@ class ArchiveReplaySpine:
     def evaluate_hsm(
         self, archive: HSMArchiveState, request: HSMEvaluationRequest
     ) -> HSMResult:
-        """Reject semantic evaluation until the later HSM layer is installed.
+        """Compile observer-relative chronological knowledge for one request.
 
         Args:
             archive: Archive selected for semantic evaluation.
             request: Complete observer-relative evaluation coordinate.
 
         Returns:
-            This operation does not return in the replay-spine phase.
+            Fixed-shape observer-relative knowledge projected as an HSM Result.
 
         Raises:
-            NotImplementedError: Always; semantic solving is a later phase.
+            ValueError: If the request is outside the recorded archive prefix or
+                violates the fixed standard-Hanabi schema.
         """
 
-        raise NotImplementedError
+        from .compiler import (
+            compile_chronological_knowledge,
+            project_compiled_knowledge,
+            validate_chronological_compilation,
+        )
+
+        if request.legal_action_mask.shape != (MAX_ACTIONS,) or (
+            request.legal_action_mask.dtype != jnp.dtype(jnp.bool_)
+        ):
+            raise ValueError("legal action mask violates its fixed schema")
+        scalar_schema = (
+            (request.target_boundary, jnp.dtype(jnp.int16)),
+            (request.evidence_boundary, jnp.dtype(jnp.int16)),
+            (request.perspective_player, jnp.dtype(jnp.int8)),
+            (request.action_count, jnp.dtype(jnp.int8)),
+            (request.noop_action_id, jnp.dtype(jnp.int8)),
+        )
+        if any(
+            value.shape != () or value.dtype != dtype
+            for value, dtype in scalar_schema
+        ):
+            raise ValueError("evaluation request violates its fixed scalar schema")
+        if not isinstance(request.target_boundary, jax.core.Tracer):
+            target = int(request.target_boundary)
+            evidence = int(request.evidence_boundary)
+            perspective = int(request.perspective_player)
+            action_count = int(request.action_count)
+            expected_action_count = (
+                2 * int(archive.hand_size) + 10 * (int(archive.num_players) - 1) + 1
+            )
+            if (
+                target < 0
+                or evidence < target
+                or evidence > int(archive.transition_count)
+            ):
+                raise ValueError("evaluation boundaries must select the recorded prefix")
+            if perspective < 0 or perspective >= int(archive.num_players):
+                raise ValueError("perspective player is outside the live topology")
+            if action_count != expected_action_count:
+                raise ValueError("action count does not match the selected topology")
+            if int(request.noop_action_id) != action_count - 1:
+                raise ValueError("NOOP must be the final Canonical Action ID")
+
+        compilation = compile_chronological_knowledge(archive, request)
+        if not isinstance(request.target_boundary, jax.core.Tracer):
+            validate_chronological_compilation(compilation)
+        result = project_compiled_knowledge(archive, request, compilation)
+        if not isinstance(request.target_boundary, jax.core.Tracer):
+            validate_hsm_result(result, request)
+        return result
