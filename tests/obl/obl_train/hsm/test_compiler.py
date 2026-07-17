@@ -30,11 +30,18 @@ def _standard_deck() -> list[int]:
     return deck
 
 
-def _boundary_zero_game(num_players: int = 2) -> BoundaryZeroGame:
+def _boundary_zero_game(
+    num_players: int = 2, *, dealt_identities: tuple[int, ...] | None = None
+) -> BoundaryZeroGame:
     deck = _standard_deck()
-    for destination, identity in ((3, 5), (4, 6)):
-        source = deck.index(identity, 10)
-        deck[destination], deck[source] = deck[source], deck[destination]
+    if dealt_identities is None:
+        for destination, identity in ((3, 5), (4, 6)):
+            source = deck.index(identity, 10)
+            deck[destination], deck[source] = deck[source], deck[destination]
+    else:
+        for destination, identity in enumerate(dealt_identities):
+            source = deck.index(identity, destination)
+            deck[destination], deck[source] = deck[source], deck[destination]
     hand_identity = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint8)
     hand_valid = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
     hand_size = 5 if num_players <= 3 else 4
@@ -134,9 +141,9 @@ def test_literal_clue_compiles_complete_positive_and_negative_self_knowledge() -
     assert result.card_notes.valid.tolist() == [True] * 5
     assert result.card_notes.stable_card_id.tolist() == [0, 1, 2, 3, 4]
     assert result.card_notes.candidate_identity_mask.tolist() == [
-        color_zero,
-        color_zero,
-        color_zero,
+        3,
+        3,
+        3,
         not_color_zero,
         not_color_zero,
     ]
@@ -165,14 +172,101 @@ def test_boundary_zero_projection_supports_every_standard_topology(
         action_count=action_count,
     )
 
-    full = (1 << NUM_IDENTITIES) - 1
+    game = _boundary_zero_game(num_players)
+    visible_counts = [0] * NUM_IDENTITIES
+    for player in range(1, num_players):
+        for identity in game.initial_hand_identity[player, :hand_size].tolist():
+            visible_counts[int(identity)] += 1
+    copy_counts = (3, 2, 2, 2, 1) * 5
+    feasible = sum(
+        1 << identity
+        for identity, copy_count in enumerate(copy_counts)
+        if visible_counts[identity] < copy_count
+    )
     assert result.card_notes.valid.tolist() == [True] * hand_size + [False] * (
         MAX_HAND_SIZE - hand_size
     )
     assert result.card_notes.candidate_identity_mask.tolist() == [
-        *([full] * hand_size),
+        *([feasible] * hand_size),
         *([0] * (MAX_HAND_SIZE - hand_size)),
     ]
+
+
+def test_visible_copy_exhaustion_removes_impossible_hidden_identities() -> None:
+    """An actor excludes identities whose complete deck supply is visible."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+
+    result = _evaluate(implementation, archive, target_boundary=0)
+
+    exhausted = (1 << 2) | (1 << 3) | (1 << 4)
+    feasible = ((1 << NUM_IDENTITIES) - 1) ^ exhausted
+    assert result.card_notes.candidate_identity_mask.tolist() == [feasible] * 5
+
+
+def test_copy_knowledge_is_actor_relative_at_the_same_boundary() -> None:
+    """Each actor solves against the different physical cards they can see."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+
+    player_zero = _evaluate(
+        implementation, archive, target_boundary=0, perspective_player=0
+    )
+    player_one = _evaluate(
+        implementation, archive, target_boundary=0, perspective_player=1
+    )
+
+    full = (1 << NUM_IDENTITIES) - 1
+    assert (
+        player_zero.card_notes.candidate_identity_mask.tolist()
+        == [full ^ ((1 << 2) | (1 << 3) | (1 << 4))] * 5
+    )
+    assert player_one.card_notes.candidate_identity_mask.tolist() == [full ^ 1] * 5
+
+
+def test_rank_clue_and_copy_exhaustion_produce_actor_relative_knowledge() -> None:
+    """Public history can make an identity known to one actor but only possible to another."""
+
+    game = _boundary_zero_game(dealt_identities=(4, 0, 0, 0, 1, 9, 14, 19, 24, 1))
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.REVEAL_RANK, dtype=jnp.uint8),
+            card_id=jnp.asarray(-1, dtype=jnp.int8),
+            target_player=jnp.asarray(0, dtype=jnp.int8),
+            clue_value=jnp.asarray(4, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+    )
+
+    recipient = _evaluate(
+        implementation, archive, target_boundary=1, perspective_player=0
+    )
+    other_actor = _evaluate(
+        implementation, archive, target_boundary=1, perspective_player=1
+    )
+    rank_five_mask = sum(1 << identity for identity in range(4, NUM_IDENTITIES, 5))
+
+    assert int(recipient.card_notes.candidate_identity_mask[0]) == 1 << 4
+    assert int(other_actor.card_notes.candidate_identity_mask[0]) & rank_five_mask
+    assert int(other_actor.card_notes.candidate_identity_mask[0]) != 1 << 4
 
 
 def test_real_chronological_compilation_runs_under_jit() -> None:
@@ -207,9 +301,9 @@ def test_real_chronological_compilation_runs_under_jit() -> None:
     result = compiled(archive)
 
     assert result.card_notes.candidate_identity_mask.tolist() == [
-        31,
-        31,
-        31,
+        3,
+        3,
+        3,
         33_554_400,
         33_554_400,
     ]
@@ -290,10 +384,16 @@ def test_selected_prefix_and_card_birth_gate_literal_clue_knowledge() -> None:
     before_clue = _evaluate(implementation, archive, target_boundary=0)
     after_draw = _evaluate(implementation, archive, target_boundary=2)
 
-    full = (1 << NUM_IDENTITIES) - 1
-    assert before_clue.card_notes.candidate_identity_mask.tolist() == [full] * 5
+    feasible_at_boundary_zero = ((1 << NUM_IDENTITIES) - 1) ^ (
+        (1 << 2) | (1 << 3) | (1 << 4)
+    )
+    assert (
+        before_clue.card_notes.candidate_identity_mask.tolist()
+        == [feasible_at_boundary_zero] * 5
+    )
     assert after_draw.card_notes.stable_card_id.tolist() == [0, 1, 2, 4, 10]
-    assert int(after_draw.card_notes.candidate_identity_mask[-1]) == full
+    color_zero = sum(1 << identity for identity in range(5))
+    assert int(after_draw.card_notes.candidate_identity_mask[-1]) & ~color_zero
 
 
 def test_hindsight_repair_does_not_become_historical_actor_knowledge() -> None:
@@ -335,7 +435,7 @@ def test_hindsight_repair_does_not_become_historical_actor_knowledge() -> None:
         evidence_boundary=1,
     )
 
-    assert int(result.card_notes.candidate_identity_mask[0]) == 31
+    assert int(result.card_notes.candidate_identity_mask[0]) == 3
 
 
 def test_hidden_self_identity_substitution_preserves_actor_projection() -> None:

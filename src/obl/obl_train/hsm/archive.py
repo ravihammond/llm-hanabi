@@ -16,6 +16,7 @@ from .contract import (
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     NUM_IDENTITIES,
+    STANDARD_IDENTITY_COPY_COUNTS,
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
@@ -278,7 +279,7 @@ class ArchiveReplaySpine:
             ).astype(jnp.int32)
             if bool(jnp.any((all_identities < 0) | (all_identities >= NUM_IDENTITIES))):
                 raise ValueError("physical card identity is outside standard Hanabi")
-            expected_copies = jnp.tile(jnp.asarray((3, 2, 2, 2, 1)), 5)
+            expected_copies = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS)
             if not bool(
                 jnp.array_equal(
                     jnp.bincount(all_identities, length=NUM_IDENTITIES),
