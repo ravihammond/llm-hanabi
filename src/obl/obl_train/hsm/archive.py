@@ -801,8 +801,37 @@ class ArchiveReplaySpine:
             touched_slots[:, None] & (target_cards[:, None] == card_axis[None, :]),
             axis=0,
         )
-        focus_slot = jnp.max(
-            jnp.where(touched_slots, jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8), -1)
+        transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
+        previously_touched_by_card = jnp.any(
+            archive.touched_card_mask & (transition_axis[:, None] < index),
+            axis=0,
+        )
+        previously_touched_slots = previously_touched_by_card[safe_cards] & (
+            target_cards != NULL_CARD_ID
+        )
+        newly_touched_slots = touched_slots & ~previously_touched_slots
+        new_count = jnp.sum(newly_touched_slots)
+        slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)
+        chop_slot = jnp.min(
+            jnp.where(
+                (target_cards != NULL_CARD_ID) & ~previously_touched_slots,
+                slot_axis,
+                MAX_HAND_SIZE,
+            )
+        )
+        chop_is_newly_touched = (chop_slot < archive.hand_size) & newly_touched_slots[
+            jnp.clip(chop_slot, 0, MAX_HAND_SIZE - 1)
+        ]
+        last_touched = jnp.max(jnp.where(touched_slots, slot_axis, -1))
+        last_new = jnp.max(jnp.where(newly_touched_slots, slot_axis, -1))
+        focus_slot = jnp.where(
+            new_count == 0,
+            last_touched,
+            jnp.where(
+                new_count == 1,
+                last_new,
+                jnp.where(chop_is_newly_touched, chop_slot, last_new),
+            ),
         )
         focus = target_cards[jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)]
         prior_final_turns = archive.final_turns_remaining[index]

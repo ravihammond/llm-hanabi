@@ -274,7 +274,7 @@ def test_clue_derives_touched_stable_cards_focus_and_token_change() -> None:
         False,
         False,
     ]
-    assert int(archive.focus_card_id[0]) == 4
+    assert int(archive.focus_card_id[0]) == 0
     assert int(archive.information_tokens[1]) == 7
     assert int(archive.card_count) == 10
     assert int(archive.current_player[1]) == 0
@@ -300,7 +300,7 @@ def test_transition_recording_runs_under_jit() -> None:
     result = jax.jit(implementation.record_transition)(archive, transition)
 
     assert int(result.transition_count) == 1
-    assert int(result.focus_card_id[0]) == 4
+    assert int(result.focus_card_id[0]) == 0
     assert int(result.information_tokens[1]) == 7
 
 
