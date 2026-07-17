@@ -217,3 +217,36 @@ def test_action_time_record_rejects_hindsight_and_non_actor_results() -> None:
             hindsight.replace(evidence_boundary=hindsight.target_boundary),
             selected_action_id=jnp.asarray(3, dtype=jnp.int8),
         )
+
+
+def test_action_time_record_rejects_noop() -> None:
+    """Acting-player NOOP never becomes an action-time classification."""
+
+    implementation = _RecordingImplementation()
+    archive = api.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(9, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    result = api.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=semantic_profile_from_config({}),
+    )
+    result = result.replace(
+        action_classification=result.action_classification.replace(
+            available=jnp.asarray(True, dtype=jnp.bool_)
+        )
+    )
+
+    with pytest.raises(ValueError, match="NOOP"):
+        api.capture_action_time_classification(
+            result,
+            selected_action_id=jnp.asarray(20, dtype=jnp.int8),
+        )

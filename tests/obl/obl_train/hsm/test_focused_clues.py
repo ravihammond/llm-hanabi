@@ -937,6 +937,14 @@ def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -
 
     assert int(hindsight.card_notes.candidate_identity_mask[2]) == historical_candidates
     assert int(hindsight.card_notes.play_identity_mask[2]) == 1 << 5
+    connection_rows = jnp.where(
+        hindsight.play_connections.valid
+        & (hindsight.play_connections.focus_card_id == 7)
+    )[0]
+    assert connection_rows.size > 0
+    assert jnp.all(
+        hindsight.play_connections.focus_identity_mask[connection_rows] == 1 << 5
+    )
     assert bool(record.final_follow) == bool(
         historical.action_classification.final_follow_mask[7]
     )

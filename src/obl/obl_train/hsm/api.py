@@ -151,6 +151,9 @@ def capture_action_time_classification(
         jnp.int8
     ):
         raise ValueError("selected action ID violates its fixed scalar schema")
+    # Eager calls fail synchronously with actionable projection errors. Compiled
+    # callers validate at their action-authority boundary and execute only the
+    # fixed-shape projection below.
     if not isinstance(selected_action_id, jax.core.Tracer):
         if int(result.target_boundary) != int(result.evidence_boundary):
             raise ValueError(
@@ -165,6 +168,9 @@ def capture_action_time_classification(
             raise ValueError("selected action ID is outside the fixed action axis")
         if not bool(result.action_classification.action_valid[action_id]):
             raise ValueError("selected action ID is outside the topology action axis")
+        noop_action_id = int(jnp.sum(result.action_classification.action_valid)) - 1
+        if action_id == noop_action_id:
+            raise ValueError("acting-player NOOP has no action-time classification")
 
     action_id = selected_action_id.astype(jnp.int32)
     classification = result.action_classification

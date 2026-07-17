@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
+
 from flax import struct
 import jax.numpy as jnp
 from jax import jit, lax
@@ -9,11 +11,13 @@ from jax import jit, lax
 from .archive import CardZone, HSMArchiveState
 from .focused_clues import select_focus_slot
 from .contract import (
+    MAX_ACTIONS,
     MAX_CARDS,
     MAX_CONNECTIONS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     MAX_TRANSITIONS,
+    NUM_CLASSIFIERS,
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
     ActionClassification,
@@ -35,6 +39,8 @@ from .program import (
     GuardedTemporalConstraintProgram,
     KnowledgeFrameTable,
     KnowledgeFrameKind,
+    LicenseKind,
+    OutputKind,
     empty_constraint_program,
     validate_constraint_program,
 )
@@ -43,6 +49,7 @@ from .solver import (
     initialize_solver_state,
     solve_knowledge_frame,
     solve_knowledge_queries,
+    solve_exact_program,
     validate_query_dependencies,
 )
 
@@ -51,6 +58,7 @@ _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _SHARED_MANIFEST = generate_shared_capacity_manifest()
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
+_AGGREGATE_RESTRICTION_CAPACITY = MAX_CARDS + MAX_CONNECTIONS * (MAX_CARDS + 1)
 
 
 def _trash_identity_mask(fireworks: jnp.ndarray) -> jnp.ndarray:
@@ -2505,6 +2513,714 @@ def compile_chronological_knowledge(
     )
 
 
+def _truncate_program_table(table, capacity: int):
+    """Return canonical empty storage with a smaller static leading capacity."""
+
+    updates = {"count": jnp.asarray(0, dtype=jnp.int32)}
+    for field in fields(table):
+        value = getattr(table, field.name)
+        if field.name == "count" or not hasattr(value, "ndim") or value.ndim == 0:
+            continue
+        updates[field.name] = value[:capacity]
+    return table.replace(**updates)
+
+
+def _empty_aggregate_program(
+    request: HSMEvaluationRequest,
+) -> GuardedTemporalConstraintProgram:
+    """Build the compact exact program used only for final result reducers."""
+
+    program = empty_constraint_program(_SHARED_MANIFEST)
+    frames = _truncate_program_table(program.knowledge_frames, 1).replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=jnp.ones((1,), dtype=jnp.bool_),
+        kind=jnp.full((1,), int(KnowledgeFrameKind.CURRENT_ACTOR), dtype=jnp.uint8),
+        boundary=request.target_boundary.reshape((1,)),
+        observer_player=request.perspective_player.reshape((1,)),
+    )
+    return program.replace(
+        decisions=_truncate_program_table(program.decisions, MAX_TRANSITIONS),
+        guards=_truncate_program_table(program.guards, 1),
+        knowledge_frames=frames,
+        identity_restrictions=_truncate_program_table(
+            program.identity_restrictions, _AGGREGATE_RESTRICTION_CAPACITY
+        ),
+        knowledge_queries=_truncate_program_table(program.knowledge_queries, 1),
+        cardinalities=_truncate_program_table(program.cardinalities, 1),
+        focused_interpretations=_truncate_program_table(
+            program.focused_interpretations, 1
+        ),
+        play_connections=_truncate_program_table(program.play_connections, 1),
+        play_prerequisites=_truncate_program_table(program.play_prerequisites, 1),
+        witnesses=_truncate_program_table(program.witnesses, 1),
+        obligations=_truncate_program_table(program.obligations, 1),
+        progress=_truncate_program_table(program.progress, 1),
+        action_licenses=_truncate_program_table(
+            program.action_licenses, program.action_licenses.valid.size
+        ),
+        sources=_truncate_program_table(program.sources, program.sources.valid.size),
+        evidence_availability=_truncate_program_table(program.evidence_availability, 1),
+        provenance=_truncate_program_table(program.provenance, 1),
+        output_contributions=_truncate_program_table(
+            program.output_contributions,
+            program.output_contributions.valid.size,
+        ),
+    )
+
+
+def _aggregate_projected_action_semantics(
+    program: GuardedTemporalConstraintProgram,
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+) -> HSMResult:
+    """Run projected action meaning through the shared exact reducers.
+
+    The chronological compiler has already solved physical and counterfactual
+    frames. This compact program contains only the semantic contributions for
+    the selected replay coordinate, so final reduction cannot enumerate
+    hypothetical clue combinations a second time.
+    """
+
+    represented_decision_count = program.decisions.count
+    represented_query_count = program.knowledge_queries.count
+    program = _empty_aggregate_program(request)
+    classification = result.action_classification
+    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int32)
+    past_clue = (transition_axis < request.target_boundary) & (
+        (archive.transition_action_kind == int(ActionKind.REVEAL_COLOR))
+        | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
+    )
+    referenced_source_transition = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
+    safe_connection_transitions = jnp.clip(
+        result.play_connections.source_transition_index,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    referenced_source_transition = referenced_source_transition.at[
+        safe_connection_transitions
+    ].max(
+        result.play_connections.valid
+        & (result.play_connections.source_transition_index >= 0),
+        mode="drop",
+    )
+    safe_obligation_transitions = jnp.clip(
+        result.obligations.source_transition_index,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    referenced_source_transition = referenced_source_transition.at[
+        safe_obligation_transitions
+    ].max(
+        result.obligations.valid & (result.obligations.source_transition_index >= 0),
+        mode="drop",
+    )
+    semantic_source = past_clue & referenced_source_transition
+    source_capacity = program.sources.valid.size
+    source_count = jnp.sum(semantic_source, dtype=jnp.int32)
+    source_transition_indices = jnp.nonzero(
+        semantic_source,
+        size=source_capacity,
+        fill_value=0,
+    )[0]
+    source_axis = jnp.arange(source_capacity, dtype=jnp.int32)
+    source_valid = source_axis < source_count
+    source_by_transition = (
+        jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int32)
+        .at[jnp.where(source_valid, source_transition_indices, MAX_TRANSITIONS)]
+        .set(
+            source_axis,
+            mode="drop",
+        )
+    )
+    initial_decision_count = program.decisions.count
+    trust_decision_ids = initial_decision_count + source_axis
+    decisions = program.decisions.replace(
+        count=initial_decision_count + source_count,
+        valid=program.decisions.valid.at[trust_decision_ids].set(
+            source_valid, mode="drop"
+        ),
+        kind=program.decisions.kind.at[trust_decision_ids].set(
+            jnp.where(source_valid, int(DecisionKind.SOURCE_TRUST), 0), mode="drop"
+        ),
+        domain_size=program.decisions.domain_size.at[trust_decision_ids].set(
+            jnp.where(source_valid, 2, 0), mode="drop"
+        ),
+        domain_mask=program.decisions.domain_mask.at[trust_decision_ids].set(
+            jnp.where(source_valid, jnp.uint32(3), jnp.uint32(0)), mode="drop"
+        ),
+        source_id=program.decisions.source_id.at[trust_decision_ids].set(
+            jnp.where(source_valid, source_axis, -1), mode="drop"
+        ),
+    )
+    sources = program.sources.replace(
+        count=source_count,
+        valid=source_valid,
+        literal=jnp.zeros_like(program.sources.literal),
+        source_transition_index=jnp.where(
+            source_valid, source_transition_indices, 0
+        ).astype(jnp.int16),
+        available_from_boundary=jnp.where(
+            source_valid, source_transition_indices + 1, 0
+        ).astype(jnp.int16),
+        trust_decision_id=jnp.where(source_valid, trust_decision_ids, -1),
+    )
+    contribution_shape = NUM_CLASSIFIERS * MAX_ACTIONS
+    asserted = jnp.concatenate(
+        (
+            classification.rule_follow_mask.reshape(-1),
+            classification.rule_violation_mask.reshape(-1),
+        )
+    )
+    license_capacity = program.action_licenses.valid.shape[0]
+    license_count = jnp.sum(asserted, dtype=jnp.int32)
+    selected = jnp.nonzero(asserted, size=license_capacity, fill_value=0)[0]
+    selected_local = selected % contribution_shape
+    license_axis = jnp.arange(license_capacity, dtype=jnp.int32)
+    license_valid = license_axis < license_count
+    licenses = program.action_licenses.replace(
+        count=license_count,
+        valid=license_valid,
+        positive=license_valid,
+        action_id=jnp.where(license_valid, selected_local % MAX_ACTIONS, -1),
+        classifier_id=jnp.where(license_valid, selected_local // MAX_ACTIONS, -1),
+        kind=jnp.where(
+            license_valid,
+            jnp.where(
+                selected < contribution_shape,
+                int(LicenseKind.FOLLOW),
+                int(LicenseKind.VIOLATION),
+            ),
+            0,
+        ).astype(jnp.uint8),
+    )
+
+    note_masks = jnp.stack(
+        (
+            result.card_notes.play_identity_mask,
+            result.card_notes.ready_play_identity_mask,
+            result.card_notes.waiting_play_identity_mask,
+            result.card_notes.five_save_identity_mask,
+            result.card_notes.two_save_identity_mask,
+            result.card_notes.critical_save_identity_mask,
+            result.card_notes.prompt_identity_mask,
+            result.card_notes.finesse_identity_mask,
+            result.card_notes.good_touch_identity_mask,
+        )
+    )
+    note_fields, note_slots = jnp.indices(note_masks.shape, dtype=jnp.int32)
+    note_output_valid = result.card_notes.valid[None, :] & (note_masks != 0)
+
+    connection_rows, prerequisite_rows = jnp.indices(
+        result.play_connections.prerequisite_identity_masks.shape,
+        dtype=jnp.int32,
+    )
+    connection_focus_valid = result.play_connections.valid & (
+        result.play_connections.focus_identity_mask != 0
+    )
+    prerequisite_output_valid = (
+        result.play_connections.valid[:, None]
+        & (prerequisite_rows < result.play_connections.prerequisite_count[:, None])
+        & (result.play_connections.prerequisite_identity_masks != 0)
+    )
+
+    obligation_rows, candidate_rows = jnp.indices(
+        result.obligations.candidate_identity_masks.shape,
+        dtype=jnp.int32,
+    )
+    obligation_focus_valid = result.obligations.valid & (
+        result.obligations.focus_identity_mask != 0
+    )
+    candidate_output_valid = (
+        result.obligations.valid[:, None]
+        & (candidate_rows < result.obligations.candidate_count[:, None])
+        & (result.obligations.candidate_identity_masks != 0)
+    )
+
+    focused_actions, focused_fields = jnp.indices(
+        classification.focused_meaning_mask.shape,
+        dtype=jnp.int32,
+    )
+    evidence_actions, evidence_fields = jnp.indices(
+        classification.semantic_evidence_mask.shape,
+        dtype=jnp.int32,
+    )
+    output_valid_opportunities = jnp.concatenate(
+        (
+            note_output_valid.reshape(-1),
+            connection_focus_valid,
+            prerequisite_output_valid.reshape(-1),
+            obligation_focus_valid,
+            candidate_output_valid.reshape(-1),
+            classification.focused_meaning_mask.reshape(-1),
+            classification.semantic_evidence_mask.reshape(-1),
+        )
+    )
+    output_kind_opportunities = jnp.concatenate(
+        (
+            jnp.full(note_masks.size, int(OutputKind.CARD_NOTE), dtype=jnp.uint8),
+            jnp.full(
+                result.play_connections.focus_identity_mask.size,
+                int(OutputKind.PLAY_CONNECTION),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                result.play_connections.prerequisite_identity_masks.size,
+                int(OutputKind.PLAY_CONNECTION),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                result.obligations.focus_identity_mask.size,
+                int(OutputKind.OBLIGATION),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                result.obligations.candidate_identity_masks.size,
+                int(OutputKind.OBLIGATION),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                classification.focused_meaning_mask.size,
+                int(OutputKind.FOCUSED_MEANING),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                classification.semantic_evidence_mask.size,
+                int(OutputKind.SEMANTIC_EVIDENCE),
+                dtype=jnp.uint8,
+            ),
+        )
+    )
+    output_target_opportunities = jnp.concatenate(
+        (
+            note_slots.reshape(-1),
+            jnp.arange(result.play_connections.valid.size, dtype=jnp.int32),
+            connection_rows.reshape(-1),
+            jnp.arange(result.obligations.valid.size, dtype=jnp.int32),
+            obligation_rows.reshape(-1),
+            focused_actions.reshape(-1),
+            evidence_actions.reshape(-1),
+        )
+    )
+    output_auxiliary_opportunities = jnp.concatenate(
+        (
+            note_fields.reshape(-1),
+            jnp.zeros(result.play_connections.valid.size, dtype=jnp.int32),
+            (prerequisite_rows + 1).reshape(-1),
+            jnp.zeros(result.obligations.valid.size, dtype=jnp.int32),
+            (candidate_rows + 1).reshape(-1),
+            focused_fields.reshape(-1),
+            evidence_fields.reshape(-1),
+        )
+    )
+    output_mask_opportunities = jnp.concatenate(
+        (
+            note_masks.reshape(-1),
+            result.play_connections.focus_identity_mask,
+            result.play_connections.prerequisite_identity_masks.reshape(-1),
+            result.obligations.focus_identity_mask,
+            result.obligations.candidate_identity_masks.reshape(-1),
+            jnp.zeros(classification.focused_meaning_mask.size, dtype=jnp.uint32),
+            jnp.zeros(classification.semantic_evidence_mask.size, dtype=jnp.uint32),
+        )
+    ).astype(jnp.uint32)
+    safe_connection_sources = jnp.clip(
+        result.play_connections.source_transition_index,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    connection_source_ids = jnp.where(
+        result.play_connections.source_transition_index >= 0,
+        source_by_transition[safe_connection_sources],
+        -1,
+    )
+    safe_obligation_sources = jnp.clip(
+        result.obligations.source_transition_index,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    obligation_source_ids = jnp.where(
+        result.obligations.source_transition_index >= 0,
+        source_by_transition[safe_obligation_sources],
+        -1,
+    )
+    prerequisite_axis = jnp.arange(
+        result.play_connections.prerequisite_identity_masks.shape[1],
+        dtype=jnp.int32,
+    )
+    focus_claim_valid = result.play_connections.valid & (connection_source_ids >= 0)
+    prerequisite_claim_valid = focus_claim_valid[:, None] & (
+        prerequisite_axis[None, :] < result.play_connections.prerequisite_count[:, None]
+    )
+    claim_valid = jnp.concatenate(
+        (focus_claim_valid, prerequisite_claim_valid.reshape(-1))
+    )
+    claim_card_ids = jnp.concatenate(
+        (
+            result.play_connections.focus_card_id,
+            result.play_connections.prerequisite_card_ids.reshape(-1),
+        )
+    ).astype(jnp.int32)
+    claim_identity_masks = jnp.concatenate(
+        (
+            result.play_connections.focus_identity_mask,
+            result.play_connections.prerequisite_identity_masks.reshape(-1),
+        )
+    ).astype(jnp.uint32)
+    claim_source_ids = jnp.concatenate(
+        (
+            connection_source_ids,
+            jnp.broadcast_to(
+                connection_source_ids[:, None],
+                result.play_connections.prerequisite_identity_masks.shape,
+            ).reshape(-1),
+        )
+    )
+    safe_claim_cards = jnp.clip(claim_card_ids, 0, MAX_CARDS - 1)
+    referenced_cards = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
+        .at[safe_claim_cards]
+        .max(claim_valid, mode="drop")
+    )
+    base_card_count = jnp.sum(referenced_cards, dtype=jnp.int32)
+    base_card_ids = jnp.nonzero(referenced_cards, size=MAX_CARDS, fill_value=0)[0]
+    base_card_valid = jnp.arange(MAX_CARDS, dtype=jnp.int32) < base_card_count
+    restriction_opportunity_valid = jnp.concatenate((base_card_valid, claim_valid))
+    restriction_card_opportunities = jnp.concatenate((base_card_ids, claim_card_ids))
+    restriction_source_opportunities = jnp.concatenate(
+        (jnp.full((MAX_CARDS,), -1, dtype=jnp.int32), claim_source_ids)
+    )
+    restriction_mask_opportunities = jnp.concatenate(
+        (
+            jnp.full((MAX_CARDS,), _FULL_IDENTITY_MASK, dtype=jnp.uint32),
+            claim_identity_masks,
+        )
+    )
+    restriction_capacity = program.identity_restrictions.valid.size
+    restriction_count = jnp.sum(restriction_opportunity_valid, dtype=jnp.int32)
+    packed_restrictions = jnp.nonzero(
+        restriction_opportunity_valid,
+        size=restriction_capacity,
+        fill_value=0,
+    )[0]
+    restriction_axis = jnp.arange(restriction_capacity, dtype=jnp.int32)
+    restriction_valid = restriction_axis < restriction_count
+    restrictions = program.identity_restrictions.replace(
+        count=restriction_count,
+        valid=restriction_valid,
+        frame_id=jnp.where(restriction_valid, 0, -1),
+        card_id=jnp.where(
+            restriction_valid,
+            restriction_card_opportunities[packed_restrictions],
+            -1,
+        ),
+        source_id=jnp.where(
+            restriction_valid,
+            restriction_source_opportunities[packed_restrictions],
+            -1,
+        ),
+        allowed_identity_mask=jnp.where(
+            restriction_valid,
+            restriction_mask_opportunities[packed_restrictions],
+            jnp.uint32(0),
+        ),
+    )
+    selected_license_classifier = jnp.where(
+        license_valid, selected_local // MAX_ACTIONS, -1
+    )
+    selected_license_action = jnp.where(license_valid, selected_local % MAX_ACTIONS, -1)
+    selected_play_slot = selected_license_action - archive.hand_size.astype(jnp.int32)
+    selected_is_play = (selected_play_slot >= 0) & (
+        selected_play_slot < archive.hand_size.astype(jnp.int32)
+    )
+    selected_action_card = archive.hand_card_ids[
+        request.target_boundary,
+        request.perspective_player,
+        jnp.clip(selected_play_slot, 0, MAX_HAND_SIZE - 1),
+    ]
+    connection_support = (
+        selected_is_play[:, None]
+        & result.play_connections.valid[None, :]
+        & (connection_source_ids[None, :] >= 0)
+        & (
+            result.play_connections.focus_card_id[None, :]
+            == selected_action_card[:, None]
+        )
+    )
+    candidate_axis_for_support = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    obligation_candidate_valid = (
+        candidate_axis_for_support[None, :]
+        < result.obligations.candidate_count[:, None]
+    )
+    obligation_support = (
+        selected_is_play[:, None]
+        & result.obligations.valid[None, :]
+        & (obligation_source_ids[None, :] >= 0)
+        & jnp.any(
+            obligation_candidate_valid[None, :, :]
+            & (
+                result.obligations.candidate_card_ids[None, :, :]
+                == selected_action_card[:, None, None]
+            ),
+            axis=2,
+        )
+    )
+    prompt_support = obligation_support & (
+        result.obligations.kind[None, :] == int(ObligationKind.PROMPT)
+    )
+    finesse_support = obligation_support & (
+        result.obligations.kind[None, :] == int(ObligationKind.FINESSE)
+    )
+    response_support = jnp.where(
+        selected_license_classifier[:, None] == int(Classifier.PLAY_RESPONSE),
+        connection_support,
+        jnp.where(
+            selected_license_classifier[:, None] == int(Classifier.PROMPT_RESPONSE),
+            prompt_support,
+            jnp.where(
+                selected_license_classifier[:, None]
+                == int(Classifier.FINESSE_RESPONSE),
+                finesse_support,
+                False,
+            ),
+        ),
+    )
+    response_source_ids = jnp.where(
+        selected_license_classifier[:, None] == int(Classifier.PLAY_RESPONSE),
+        connection_source_ids[None, :],
+        obligation_source_ids[None, :],
+    )
+    response_support_count = jnp.sum(response_support, axis=1, dtype=jnp.int32)
+    response_source_id = jnp.min(
+        jnp.where(response_support, response_source_ids, source_capacity), axis=1
+    )
+    source_dependent_response = (
+        (selected_license_classifier == int(Classifier.PLAY_RESPONSE))
+        | (selected_license_classifier == int(Classifier.PROMPT_RESPONSE))
+        | (selected_license_classifier == int(Classifier.FINESSE_RESPONSE))
+    )
+    licenses = licenses.replace(
+        source_id=jnp.where(
+            license_valid & source_dependent_response & (response_support_count == 1),
+            response_source_id,
+            -1,
+        )
+    )
+
+    output_source_opportunities = jnp.concatenate(
+        (
+            jnp.full(note_masks.size, -1, dtype=jnp.int32),
+            connection_source_ids,
+            jnp.broadcast_to(
+                connection_source_ids[:, None],
+                result.play_connections.prerequisite_identity_masks.shape,
+            ).reshape(-1),
+            obligation_source_ids,
+            jnp.broadcast_to(
+                obligation_source_ids[:, None],
+                result.obligations.candidate_identity_masks.shape,
+            ).reshape(-1),
+            jnp.full(classification.focused_meaning_mask.size, -1, dtype=jnp.int32),
+            jnp.full(classification.semantic_evidence_mask.size, -1, dtype=jnp.int32),
+        )
+    )
+    output_capacity = program.output_contributions.valid.size
+    output_count = jnp.sum(output_valid_opportunities, dtype=jnp.int32)
+    packed_output_ids = jnp.nonzero(
+        output_valid_opportunities,
+        size=output_capacity,
+        fill_value=0,
+    )[0]
+    output_axis = jnp.arange(output_capacity, dtype=jnp.int32)
+    output_valid = output_axis < output_count
+    outputs = program.output_contributions.replace(
+        count=output_count,
+        valid=output_valid,
+        positive=output_valid,
+        kind=jnp.where(
+            output_valid, output_kind_opportunities[packed_output_ids], 0
+        ).astype(jnp.uint8),
+        target_index=jnp.where(
+            output_valid, output_target_opportunities[packed_output_ids], -1
+        ),
+        auxiliary_index=jnp.where(
+            output_valid, output_auxiliary_opportunities[packed_output_ids], -1
+        ),
+        identity_mask=jnp.where(
+            output_valid, output_mask_opportunities[packed_output_ids], jnp.uint32(0)
+        ).astype(jnp.uint32),
+        source_id=jnp.where(
+            output_valid, output_source_opportunities[packed_output_ids], -1
+        ),
+    )
+    exact = solve_exact_program(
+        program.replace(
+            decisions=decisions,
+            action_licenses=licenses,
+            sources=sources,
+            identity_restrictions=restrictions,
+            output_contributions=outputs,
+        ),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+    exact_classification = classification.replace(
+        rule_follow_mask=exact.rule_follow_mask,
+        rule_violation_mask=exact.rule_violation_mask,
+        final_follow_mask=exact.final_follow_mask,
+        final_violation_mask=exact.final_violation_mask,
+    )
+    exact_output_active = exact.output_active & output_valid
+    exact_output_kind = outputs.kind
+    exact_output_target = jnp.maximum(outputs.target_index, 0)
+    exact_output_auxiliary = jnp.maximum(outputs.auxiliary_index, 0)
+
+    note_output = exact_output_active & (exact_output_kind == int(OutputKind.CARD_NOTE))
+    exact_note_masks = (
+        jnp.zeros_like(note_masks)
+        .at[
+            jnp.where(note_output, exact_output_auxiliary, note_masks.shape[0]),
+            jnp.where(note_output, exact_output_target, note_masks.shape[1]),
+        ]
+        .set(
+            exact.output_identity_mask,
+            mode="drop",
+        )
+    )
+    notes = result.card_notes.replace(
+        play_identity_mask=exact_note_masks[0],
+        ready_play_identity_mask=exact_note_masks[1],
+        waiting_play_identity_mask=exact_note_masks[2],
+        five_save_identity_mask=exact_note_masks[3],
+        two_save_identity_mask=exact_note_masks[4],
+        critical_save_identity_mask=exact_note_masks[5],
+        prompt_identity_mask=exact_note_masks[6],
+        finesse_identity_mask=exact_note_masks[7],
+        good_touch_identity_mask=exact_note_masks[8],
+    )
+    connection_output = exact_output_active & (
+        exact_output_kind == int(OutputKind.PLAY_CONNECTION)
+    )
+    exact_connection_masks = (
+        jnp.zeros(
+            (
+                result.play_connections.valid.size,
+                result.play_connections.prerequisite_identity_masks.shape[1] + 1,
+            ),
+            dtype=jnp.uint32,
+        )
+        .at[
+            jnp.where(
+                connection_output,
+                exact_output_target,
+                result.play_connections.valid.size,
+            ),
+            jnp.where(
+                connection_output,
+                exact_output_auxiliary,
+                result.play_connections.prerequisite_identity_masks.shape[1] + 1,
+            ),
+        ]
+        .set(
+            exact.output_identity_mask,
+            mode="drop",
+        )
+    )
+    connections = result.play_connections.replace(
+        valid=result.play_connections.valid & (exact_connection_masks[:, 0] != 0),
+        focus_identity_mask=exact_connection_masks[:, 0],
+        prerequisite_identity_masks=exact_connection_masks[:, 1:],
+    )
+    obligation_output = exact_output_active & (
+        exact_output_kind == int(OutputKind.OBLIGATION)
+    )
+    exact_obligation_masks = (
+        jnp.zeros(
+            (
+                result.obligations.valid.size,
+                result.obligations.candidate_identity_masks.shape[1] + 1,
+            ),
+            dtype=jnp.uint32,
+        )
+        .at[
+            jnp.where(
+                obligation_output,
+                exact_output_target,
+                result.obligations.valid.size,
+            ),
+            jnp.where(
+                obligation_output,
+                exact_output_auxiliary,
+                result.obligations.candidate_identity_masks.shape[1] + 1,
+            ),
+        ]
+        .set(
+            exact.output_identity_mask,
+            mode="drop",
+        )
+    )
+    obligations = result.obligations.replace(
+        valid=result.obligations.valid & (exact_obligation_masks[:, 0] != 0),
+        focus_identity_mask=exact_obligation_masks[:, 0],
+        candidate_identity_masks=exact_obligation_masks[:, 1:],
+    )
+    focused_meanings = (
+        jnp.zeros_like(classification.focused_meaning_mask)
+        .at[exact_output_target, exact_output_auxiliary]
+        .max(
+            exact_output_active
+            & (exact_output_kind == int(OutputKind.FOCUSED_MEANING)),
+            mode="drop",
+        )
+    )
+    semantic_evidence = (
+        jnp.zeros_like(classification.semantic_evidence_mask)
+        .at[exact_output_target, exact_output_auxiliary]
+        .max(
+            exact_output_active
+            & (exact_output_kind == int(OutputKind.SEMANTIC_EVIDENCE)),
+            mode="drop",
+        )
+    )
+    exact_classification = exact_classification.replace(
+        focused_meaning_mask=focused_meanings,
+        semantic_evidence_mask=semantic_evidence,
+    )
+    relaxed_sources = result.relaxed_sources.replace(
+        count=jnp.sum(exact.relaxed_source_valid, dtype=jnp.int16),
+        valid=exact.relaxed_source_valid,
+        source_transition_index=exact.relaxed_source_transition_index,
+    )
+    solver_diagnostics = result.solver_diagnostics.replace(
+        retained_interpretation_count=exact.retained_interpretation_count,
+        decision_count=represented_decision_count + source_count,
+        propagation_count=exact.propagation_count,
+        exact_knowledge_query_count=represented_query_count,
+        minimum_relaxed_source_count=exact.minimum_relaxed_source_count,
+    )
+    exact_capacity_proven = (
+        exact.satisfiable
+        & (initial_decision_count + source_count <= decisions.valid.size)
+        & (license_count <= license_capacity)
+        & (output_count <= output_capacity)
+        & (restriction_count <= restriction_capacity)
+    )
+    capacity_diagnostics = result.capacity_diagnostics.replace(
+        within_proven_capacity=(
+            result.capacity_diagnostics.within_proven_capacity & exact_capacity_proven
+        )
+    )
+    return result.replace(
+        exact_status=exact.exact_status,
+        card_notes=notes,
+        play_connections=connections,
+        obligations=obligations,
+        action_classification=exact_classification,
+        relaxed_sources=relaxed_sources,
+        solver_diagnostics=solver_diagnostics,
+        capacity_diagnostics=capacity_diagnostics,
+    )
+
+
 def project_compiled_knowledge(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
@@ -2568,7 +3284,13 @@ def project_compiled_knowledge(
         compilation.program,
         compilation.solver_state,
     )
-    return _apply_evidence_grounding(archive, request, result)
+    result = _apply_evidence_grounding(archive, request, result)
+    return _aggregate_projected_action_semantics(
+        compilation.program,
+        archive,
+        request,
+        result,
+    )
 
 
 def validate_chronological_compilation(
@@ -2585,3 +3307,4 @@ def validate_chronological_compilation(
 
     validate_constraint_program(compilation.program, _SHARED_MANIFEST)
     validate_query_dependencies(compilation.program)
+    NUM_CLASSIFIERS,
