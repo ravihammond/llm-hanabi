@@ -9,8 +9,14 @@ from typing import Any
 import jax.numpy as jnp
 from flax import struct
 
-from .contract import MAX_CARDS, MAX_TRANSITIONS, NUM_CLASSIFIERS, NUM_FOCUSED_MEANINGS
-from .manifests import CapacityManifest
+from .contract import (
+    MAX_CARDS,
+    MAX_TRANSITIONS,
+    NUM_CLASSIFIERS,
+    NUM_FOCUSED_MEANINGS,
+    NUM_IDENTITIES,
+)
+from .manifests import CapacityManifest, ProgramTable
 
 NULL_ROW_ID = -1
 
@@ -78,7 +84,16 @@ class OutputKind(IntEnum):
 
 @struct.dataclass
 class DecisionTable:
-    """Finite Identity, Branch, Witness, Owner, Progress, and Trust decisions."""
+    """Finite Identity, Branch, Witness, Owner, Progress, and Trust decisions.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        kind: Numeric Decision kind.
+        domain_size: Number of values in the finite domain axis.
+        domain_mask: Currently allowed values in that axis.
+        source_id: Optional owning Source row.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -90,7 +105,15 @@ class DecisionTable:
 
 @struct.dataclass
 class GuardTable:
-    """Decision-domain predicates guarding relational rows."""
+    """Decision-domain predicates guarding relational rows.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        decision_id: Referenced Decision row.
+        allowed_value_mask: Decision values that activate the guard.
+        source_id: Optional owning Source row.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -101,7 +124,16 @@ class GuardTable:
 
 @struct.dataclass
 class KnowledgeFrameTable:
-    """Ontic and observer-relative temporal reasoning frames."""
+    """Ontic and observer-relative temporal reasoning frames.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        kind: Numeric Knowledge Frame kind.
+        boundary: Replay Boundary interpreted by the frame.
+        observer_player: Perspective player for the frame.
+        source_id: Optional owning Source row.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -113,7 +145,18 @@ class KnowledgeFrameTable:
 
 @struct.dataclass
 class IdentityRestrictionTable:
-    """Frame-local joint Physical Identity restrictions."""
+    """Frame-local joint Physical Card Identity restrictions.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        frame_id: Owning Knowledge Frame row.
+        card_id: Restricted Stable Card ID.
+        guard_id: Optional activating Guard row.
+        evidence_id: Optional Evidence Availability row.
+        source_id: Optional owning Source row.
+        allowed_identity_mask: Allowed Physical Card Identities.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -127,7 +170,19 @@ class IdentityRestrictionTable:
 
 @struct.dataclass
 class KnowledgeQueryTable:
-    """Exact POSSIBLE and KNOWN query requests."""
+    """Exact POSSIBLE and KNOWN query requests.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        kind: Numeric exact-query kind.
+        frame_id: Queried Knowledge Frame row.
+        card_id: Queried Stable Card ID.
+        result_decision_id: Decision row receiving the Boolean result.
+        guard_id: Optional activating Guard row.
+        source_id: Optional owning Source row.
+        identity_mask: Physical Card Identities being queried.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -142,7 +197,20 @@ class KnowledgeQueryTable:
 
 @struct.dataclass
 class CardinalityTable:
-    """Joint copy-limit and general cardinality constraints."""
+    """Joint copy-limit and general cardinality constraints.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        frame_id: Owning Knowledge Frame row.
+        guard_id: Optional activating Guard row.
+        source_id: Optional owning Source row.
+        member_count: Length of the member-card prefix.
+        member_card_ids: Joint Stable Card ID members.
+        minimum_count: Inclusive lower cardinality bound.
+        maximum_count: Inclusive upper cardinality bound.
+        identity_mask: Physical Card Identities counted jointly.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -158,7 +226,20 @@ class CardinalityTable:
 
 @struct.dataclass
 class FocusedInterpretationTable:
-    """Guarded peer focused-meaning packages."""
+    """Guarded peer focused-meaning packages.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        source_id: Owning Source row.
+        action_id: Canonical Action ID being interpreted.
+        focus_card_id: Focused Stable Card ID.
+        meaning_decision_id: Decision selecting the peer meaning.
+        guard_id: Optional activating Guard row.
+        provenance_id: Supporting Provenance row.
+        output_start: First associated Output Contribution row.
+        meaning: Numeric focused meaning.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -174,7 +255,20 @@ class FocusedInterpretationTable:
 
 @struct.dataclass
 class PlayConnectionTable:
-    """Complete Play relationships with ordered child slices."""
+    """Complete Play relationships with ordered child slices.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        source_id: Owning Source row.
+        focus_card_id: Promised Stable Card ID.
+        identity_decision_id: Decision for the promised identity.
+        prerequisite_start: First ordered prerequisite row.
+        prerequisite_count: Number of ordered prerequisite rows.
+        progress_decision_id: Decision for replay-derived progress.
+        guard_id: Optional activating Guard row.
+        focus_identity_mask: Candidate identities for the focused card.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -190,7 +284,21 @@ class PlayConnectionTable:
 
 @struct.dataclass
 class PlayPrerequisiteTable:
-    """Ordered prerequisite rows owned by Play connections."""
+    """Ordered prerequisite rows owned by Play connections.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        connection_id: Owning Play Connection row.
+        order: Zero-based position in the prerequisite path.
+        card_id: Prerequisite Stable Card ID.
+        identity_decision_id: Decision for its identity.
+        witness_decision_id: Decision selecting a witness.
+        guard_id: Optional activating Guard row.
+        source_id: Owning Source row.
+        kind: Numeric witness kind.
+        identity_mask: Candidate identities for the prerequisite.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -207,7 +315,21 @@ class PlayPrerequisiteTable:
 
 @struct.dataclass
 class WitnessTable:
-    """Prompt and Finesse witness alternatives."""
+    """Prompt and Finesse witness alternatives.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        source_id: Owning Source row.
+        connection_id: Related Play Connection row.
+        owner_decision_id: Decision selecting the witness owner.
+        card_id: Candidate Stable Card ID.
+        identity_decision_id: Decision for its identity.
+        guard_id: Optional activating Guard row.
+        provenance_id: Supporting Provenance row.
+        kind: Numeric witness kind.
+        identity_mask: Candidate identities for the witness.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -224,7 +346,21 @@ class WitnessTable:
 
 @struct.dataclass
 class ObligationTable:
-    """Prompt and Finesse obligations with ordered witness slices."""
+    """Prompt and Finesse obligations with ordered witness slices.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        source_id: Owning Source row.
+        connection_id: Related Play Connection row.
+        owner_decision_id: Decision selecting the obligated player.
+        progress_decision_id: Decision for replay-derived progress.
+        witness_start: First ordered Witness row.
+        witness_count: Number of ordered Witness rows.
+        guard_id: Optional activating Guard row.
+        provenance_id: Supporting Provenance row.
+        kind: Numeric obligation kind.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -241,7 +377,18 @@ class ObligationTable:
 
 @struct.dataclass
 class ProgressTable:
-    """Replay-derived connection and obligation progress."""
+    """Replay-derived connection and obligation progress.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        connection_id: Related Play Connection row.
+        progress_decision_id: Decision for the progress state.
+        satisfied_prefix: Completed prerequisite prefix length.
+        active_witness_id: Optional current Witness row.
+        guard_id: Optional activating Guard row.
+        state: Numeric progress state.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -255,7 +402,19 @@ class ProgressTable:
 
 @struct.dataclass
 class ActionLicenseTable:
-    """Guarded follow and violation action licenses."""
+    """Guarded follow and violation action licenses.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        positive: Whether this contribution asserts rather than retracts.
+        action_id: Canonical Action ID being licensed.
+        classifier_id: HSM Classification Row receiving the license.
+        decision_id: Referenced licensing Decision row.
+        guard_id: Optional activating Guard row.
+        source_id: Owning Source row.
+        kind: Numeric follow or violation license kind.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -270,7 +429,17 @@ class ActionLicenseTable:
 
 @struct.dataclass
 class SourceTable:
-    """Boundary-aware literal and convention sources with Trust decisions."""
+    """Boundary-aware literal and convention sources with Trust decisions.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        literal: Whether the source records immutable literal history.
+        source_transition_index: Emitting Canonical Transition index.
+        available_from_boundary: First Replay Boundary containing the source.
+        trust_decision_id: Source Trust Decision row.
+        provenance_id: Supporting Provenance row.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -283,7 +452,17 @@ class SourceTable:
 
 @struct.dataclass
 class EvidenceAvailabilityTable:
-    """Frame-specific source-evidence availability."""
+    """Frame-specific source-evidence availability.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        available: Whether the source is evidence in this frame.
+        source_id: Evaluated Source row.
+        frame_id: Evaluating Knowledge Frame row.
+        guard_id: Optional activating Guard row.
+        provenance_id: Supporting Provenance row.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -296,7 +475,20 @@ class EvidenceAvailabilityTable:
 
 @struct.dataclass
 class ProvenanceTable:
-    """Acyclic source-guarded provenance with bounded parent slices."""
+    """Acyclic source-guarded provenance with bounded parent slices.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        source_id: Owning Source row.
+        guard_id: Optional activating Guard row.
+        parent_count: Length of the parent-ID prefix.
+        output_row_id: Derived Output Contribution row.
+        inherited_decision_id: Optional inherited Decision row.
+        evidence_id: Optional Evidence Availability row.
+        boundary: Replay Boundary at which the relation applies.
+        parent_ids: Earlier supporting Provenance rows.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -312,7 +504,21 @@ class ProvenanceTable:
 
 @struct.dataclass
 class OutputContributionTable:
-    """Guarded contributions to fixed-shape HSM Result reducers."""
+    """Guarded contributions to fixed-shape HSM Result reducers.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        positive: Whether this contribution asserts rather than retracts.
+        kind: Numeric output reducer destination.
+        target_index: Primary fixed-result axis index.
+        identity_decision_id: Optional contributing Identity Decision row.
+        guard_id: Optional activating Guard row.
+        provenance_id: Supporting Provenance row.
+        source_id: Owning Source row.
+        auxiliary_index: Secondary fixed-result axis index.
+        identity_mask: Contributed Physical Card Identity mask.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -329,7 +535,27 @@ class OutputContributionTable:
 
 @struct.dataclass
 class GuardedTemporalConstraintProgram:
-    """Complete typed transient program consumed by the exact solver."""
+    """Complete typed transient program consumed by the exact solver.
+
+    Attributes:
+        decisions: Shared finite-domain decisions.
+        guards: Decision predicates guarding relational rows.
+        knowledge_frames: Ontic and observer-relative temporal frames.
+        identity_restrictions: Frame-local Physical Card Identity restrictions.
+        knowledge_queries: Exact POSSIBLE and KNOWN queries.
+        cardinalities: Joint cardinality and copy-limit constraints.
+        focused_interpretations: Peer focused-meaning packages.
+        play_connections: Complete Play relationships.
+        play_prerequisites: Ordered Play prerequisite rows.
+        witnesses: Prompt and Finesse witness alternatives.
+        obligations: Prompt and Finesse obligations.
+        progress: Replay-derived connection progress.
+        action_licenses: Guarded follow and violation licenses.
+        sources: Boundary-aware literal and convention sources.
+        evidence_availability: Frame-specific evidence availability.
+        provenance: Acyclic source-guarded provenance.
+        output_contributions: Fixed-result reducer contributions.
+    """
 
     decisions: DecisionTable
     guards: GuardTable
@@ -363,172 +589,188 @@ def _refs(capacity: int, amount: int = 1) -> jnp.ndarray:
 
 
 def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgram:
-    c = capacities
+    capacity = capacities[ProgramTable.DECISIONS]
     decisions = DecisionTable(
-        **_base(c[0]),
-        kind=jnp.zeros(c[0], jnp.uint8),
-        domain_size=jnp.zeros(c[0], jnp.uint8),
-        domain_mask=jnp.zeros(c[0], jnp.uint32),
-        source_id=_refs(c[0]),
+        **_base(capacity),
+        kind=jnp.zeros(capacity, jnp.uint8),
+        domain_size=jnp.zeros(capacity, jnp.uint8),
+        domain_mask=jnp.zeros(capacity, jnp.uint32),
+        source_id=_refs(capacity),
     )
+    capacity = capacities[ProgramTable.GUARDS]
     guards = GuardTable(
-        **_base(c[1]),
-        decision_id=_refs(c[1]),
-        allowed_value_mask=jnp.zeros(c[1], jnp.uint32),
-        source_id=_refs(c[1]),
+        **_base(capacity),
+        decision_id=_refs(capacity),
+        allowed_value_mask=jnp.zeros(capacity, jnp.uint32),
+        source_id=_refs(capacity),
     )
+    capacity = capacities[ProgramTable.KNOWLEDGE_FRAMES]
     frames = KnowledgeFrameTable(
-        **_base(c[2]),
-        kind=jnp.zeros(c[2], jnp.uint8),
-        boundary=jnp.zeros(c[2], jnp.int16),
-        observer_player=jnp.zeros(c[2], jnp.int8),
-        source_id=_refs(c[2]),
+        **_base(capacity),
+        kind=jnp.zeros(capacity, jnp.uint8),
+        boundary=jnp.zeros(capacity, jnp.int16),
+        observer_player=jnp.zeros(capacity, jnp.int8),
+        source_id=_refs(capacity),
     )
+    capacity = capacities[ProgramTable.IDENTITY_RESTRICTIONS]
     restrictions = IdentityRestrictionTable(
-        **_base(c[3]),
-        frame_id=_refs(c[3]),
-        card_id=_refs(c[3]),
-        guard_id=_refs(c[3]),
-        evidence_id=_refs(c[3]),
-        source_id=_refs(c[3]),
-        allowed_identity_mask=jnp.zeros(c[3], jnp.uint32),
+        **_base(capacity),
+        frame_id=_refs(capacity),
+        card_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        evidence_id=_refs(capacity),
+        source_id=_refs(capacity),
+        allowed_identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
+    capacity = capacities[ProgramTable.KNOWLEDGE_QUERIES]
     queries = KnowledgeQueryTable(
-        **_base(c[4]),
-        kind=jnp.zeros(c[4], jnp.uint8),
-        frame_id=_refs(c[4]),
-        card_id=_refs(c[4]),
-        result_decision_id=_refs(c[4]),
-        guard_id=_refs(c[4]),
-        source_id=_refs(c[4]),
-        identity_mask=jnp.zeros(c[4], jnp.uint32),
+        **_base(capacity),
+        kind=jnp.zeros(capacity, jnp.uint8),
+        frame_id=_refs(capacity),
+        card_id=_refs(capacity),
+        result_decision_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        source_id=_refs(capacity),
+        identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
+    capacity = capacities[ProgramTable.CARDINALITIES]
     cardinalities = CardinalityTable(
-        **_base(c[5]),
-        frame_id=_refs(c[5]),
-        guard_id=_refs(c[5]),
-        source_id=_refs(c[5]),
-        member_count=jnp.zeros(c[5], jnp.int32),
-        member_card_ids=_refs(c[5], MAX_CARDS),
-        minimum_count=jnp.zeros(c[5], jnp.uint8),
-        maximum_count=jnp.zeros(c[5], jnp.uint8),
-        identity_mask=jnp.zeros(c[5], jnp.uint32),
+        **_base(capacity),
+        frame_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        source_id=_refs(capacity),
+        member_count=jnp.zeros(capacity, jnp.int32),
+        member_card_ids=_refs(capacity, MAX_CARDS),
+        minimum_count=jnp.zeros(capacity, jnp.uint8),
+        maximum_count=jnp.zeros(capacity, jnp.uint8),
+        identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
+    capacity = capacities[ProgramTable.FOCUSED_INTERPRETATIONS]
     focused = FocusedInterpretationTable(
-        **_base(c[6]),
-        source_id=_refs(c[6]),
-        action_id=_refs(c[6]),
-        focus_card_id=_refs(c[6]),
-        meaning_decision_id=_refs(c[6]),
-        guard_id=_refs(c[6]),
-        provenance_id=_refs(c[6]),
-        output_start=_refs(c[6]),
-        meaning=jnp.zeros(c[6], jnp.uint8),
+        **_base(capacity),
+        source_id=_refs(capacity),
+        action_id=_refs(capacity),
+        focus_card_id=_refs(capacity),
+        meaning_decision_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        provenance_id=_refs(capacity),
+        output_start=_refs(capacity),
+        meaning=jnp.zeros(capacity, jnp.uint8),
     )
+    capacity = capacities[ProgramTable.PLAY_CONNECTIONS]
     connections = PlayConnectionTable(
-        **_base(c[7]),
-        source_id=_refs(c[7]),
-        focus_card_id=_refs(c[7]),
-        identity_decision_id=_refs(c[7]),
-        prerequisite_start=_refs(c[7]),
-        prerequisite_count=jnp.zeros(c[7], jnp.int32),
-        progress_decision_id=_refs(c[7]),
-        guard_id=_refs(c[7]),
-        focus_identity_mask=jnp.zeros(c[7], jnp.uint32),
+        **_base(capacity),
+        source_id=_refs(capacity),
+        focus_card_id=_refs(capacity),
+        identity_decision_id=_refs(capacity),
+        prerequisite_start=_refs(capacity),
+        prerequisite_count=jnp.zeros(capacity, jnp.int32),
+        progress_decision_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        focus_identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
+    capacity = capacities[ProgramTable.PLAY_PREREQUISITES]
     prerequisites = PlayPrerequisiteTable(
-        **_base(c[8]),
-        connection_id=_refs(c[8]),
-        order=_refs(c[8]),
-        card_id=_refs(c[8]),
-        identity_decision_id=_refs(c[8]),
-        witness_decision_id=_refs(c[8]),
-        guard_id=_refs(c[8]),
-        source_id=_refs(c[8]),
-        kind=jnp.zeros(c[8], jnp.uint8),
-        identity_mask=jnp.zeros(c[8], jnp.uint32),
+        **_base(capacity),
+        connection_id=_refs(capacity),
+        order=_refs(capacity),
+        card_id=_refs(capacity),
+        identity_decision_id=_refs(capacity),
+        witness_decision_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        source_id=_refs(capacity),
+        kind=jnp.zeros(capacity, jnp.uint8),
+        identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
+    capacity = capacities[ProgramTable.WITNESSES]
     witnesses = WitnessTable(
-        **_base(c[9]),
-        source_id=_refs(c[9]),
-        connection_id=_refs(c[9]),
-        owner_decision_id=_refs(c[9]),
-        card_id=_refs(c[9]),
-        identity_decision_id=_refs(c[9]),
-        guard_id=_refs(c[9]),
-        provenance_id=_refs(c[9]),
-        kind=jnp.zeros(c[9], jnp.uint8),
-        identity_mask=jnp.zeros(c[9], jnp.uint32),
+        **_base(capacity),
+        source_id=_refs(capacity),
+        connection_id=_refs(capacity),
+        owner_decision_id=_refs(capacity),
+        card_id=_refs(capacity),
+        identity_decision_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        provenance_id=_refs(capacity),
+        kind=jnp.zeros(capacity, jnp.uint8),
+        identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
+    capacity = capacities[ProgramTable.OBLIGATIONS]
     obligations = ObligationTable(
-        **_base(c[10]),
-        source_id=_refs(c[10]),
-        connection_id=_refs(c[10]),
-        owner_decision_id=_refs(c[10]),
-        progress_decision_id=_refs(c[10]),
-        witness_start=_refs(c[10]),
-        witness_count=jnp.zeros(c[10], jnp.int32),
-        guard_id=_refs(c[10]),
-        provenance_id=_refs(c[10]),
-        kind=jnp.zeros(c[10], jnp.uint8),
+        **_base(capacity),
+        source_id=_refs(capacity),
+        connection_id=_refs(capacity),
+        owner_decision_id=_refs(capacity),
+        progress_decision_id=_refs(capacity),
+        witness_start=_refs(capacity),
+        witness_count=jnp.zeros(capacity, jnp.int32),
+        guard_id=_refs(capacity),
+        provenance_id=_refs(capacity),
+        kind=jnp.zeros(capacity, jnp.uint8),
     )
+    capacity = capacities[ProgramTable.PROGRESS]
     progress = ProgressTable(
-        **_base(c[11]),
-        connection_id=_refs(c[11]),
-        progress_decision_id=_refs(c[11]),
-        satisfied_prefix=jnp.zeros(c[11], jnp.int32),
-        active_witness_id=_refs(c[11]),
-        guard_id=_refs(c[11]),
-        state=jnp.zeros(c[11], jnp.uint8),
+        **_base(capacity),
+        connection_id=_refs(capacity),
+        progress_decision_id=_refs(capacity),
+        satisfied_prefix=jnp.zeros(capacity, jnp.int32),
+        active_witness_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        state=jnp.zeros(capacity, jnp.uint8),
     )
+    capacity = capacities[ProgramTable.ACTION_LICENSES]
     licenses = ActionLicenseTable(
-        **_base(c[12]),
-        positive=jnp.zeros(c[12], jnp.bool_),
-        action_id=_refs(c[12]),
-        classifier_id=_refs(c[12]),
-        decision_id=_refs(c[12]),
-        guard_id=_refs(c[12]),
-        source_id=_refs(c[12]),
-        kind=jnp.zeros(c[12], jnp.uint8),
+        **_base(capacity),
+        positive=jnp.zeros(capacity, jnp.bool_),
+        action_id=_refs(capacity),
+        classifier_id=_refs(capacity),
+        decision_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        source_id=_refs(capacity),
+        kind=jnp.zeros(capacity, jnp.uint8),
     )
+    capacity = capacities[ProgramTable.SOURCES]
     sources = SourceTable(
-        **_base(c[13]),
-        literal=jnp.zeros(c[13], jnp.bool_),
-        source_transition_index=jnp.zeros(c[13], jnp.int16),
-        available_from_boundary=jnp.zeros(c[13], jnp.int16),
-        trust_decision_id=_refs(c[13]),
-        provenance_id=_refs(c[13]),
+        **_base(capacity),
+        literal=jnp.zeros(capacity, jnp.bool_),
+        source_transition_index=jnp.zeros(capacity, jnp.int16),
+        available_from_boundary=jnp.zeros(capacity, jnp.int16),
+        trust_decision_id=_refs(capacity),
+        provenance_id=_refs(capacity),
     )
+    capacity = capacities[ProgramTable.EVIDENCE_AVAILABILITY]
     evidence = EvidenceAvailabilityTable(
-        **_base(c[14]),
-        available=jnp.zeros(c[14], jnp.bool_),
-        source_id=_refs(c[14]),
-        frame_id=_refs(c[14]),
-        guard_id=_refs(c[14]),
-        provenance_id=_refs(c[14]),
+        **_base(capacity),
+        available=jnp.zeros(capacity, jnp.bool_),
+        source_id=_refs(capacity),
+        frame_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        provenance_id=_refs(capacity),
     )
+    capacity = capacities[ProgramTable.PROVENANCE]
     provenance = ProvenanceTable(
-        **_base(c[15]),
-        source_id=_refs(c[15]),
-        guard_id=_refs(c[15]),
-        parent_count=jnp.zeros(c[15], jnp.int32),
-        output_row_id=_refs(c[15]),
-        inherited_decision_id=_refs(c[15]),
-        evidence_id=_refs(c[15]),
-        boundary=jnp.zeros(c[15], jnp.int16),
-        parent_ids=_refs(c[15], 4),
+        **_base(capacity),
+        source_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        parent_count=jnp.zeros(capacity, jnp.int32),
+        output_row_id=_refs(capacity),
+        inherited_decision_id=_refs(capacity),
+        evidence_id=_refs(capacity),
+        boundary=jnp.zeros(capacity, jnp.int16),
+        parent_ids=_refs(capacity, 4),
     )
+    capacity = capacities[ProgramTable.OUTPUT_CONTRIBUTIONS]
     outputs = OutputContributionTable(
-        **_base(c[16]),
-        positive=jnp.zeros(c[16], jnp.bool_),
-        kind=jnp.zeros(c[16], jnp.uint8),
-        target_index=_refs(c[16]),
-        identity_decision_id=_refs(c[16]),
-        guard_id=_refs(c[16]),
-        provenance_id=_refs(c[16]),
-        source_id=_refs(c[16]),
-        auxiliary_index=_refs(c[16]),
-        identity_mask=jnp.zeros(c[16], jnp.uint32),
+        **_base(capacity),
+        positive=jnp.zeros(capacity, jnp.bool_),
+        kind=jnp.zeros(capacity, jnp.uint8),
+        target_index=_refs(capacity),
+        identity_decision_id=_refs(capacity),
+        guard_id=_refs(capacity),
+        provenance_id=_refs(capacity),
+        source_id=_refs(capacity),
+        auxiliary_index=_refs(capacity),
+        identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
     return GuardedTemporalConstraintProgram(
         decisions,
@@ -554,7 +796,14 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
 def empty_constraint_program(
     manifest: CapacityManifest,
 ) -> GuardedTemporalConstraintProgram:
-    """Allocate canonical padding for a generated compiler manifest."""
+    """Allocate canonical padding for a generated compiler manifest.
+
+    Args:
+        manifest: Generated compiler capacities for the selected topology.
+
+    Returns:
+        An empty numeric program with invalid, canonically padded rows.
+    """
 
     return _empty_tables(manifest.compiler.table_rows)
 
@@ -582,7 +831,17 @@ def _make_valid(table: Any) -> Any:
 def maximum_constraint_program(
     manifest: CapacityManifest,
 ) -> GuardedTemporalConstraintProgram:
-    """Construct a structurally valid program that reaches every final row."""
+    """Construct a structurally valid program that reaches every final row.
+
+    Args:
+        manifest: Generated compiler capacities for the selected topology.
+
+    Returns:
+        A valid program whose explicit prefixes fill every table.
+
+    Raises:
+        ValueError: If a generated child capacity cannot cover its parents.
+    """
 
     program = empty_constraint_program(manifest)
     updates = {
@@ -614,6 +873,18 @@ def maximum_constraint_program(
             maximum_count=jnp.full(
                 program.cardinalities.valid.shape, MAX_CARDS, dtype=jnp.uint8
             ),
+            identity_mask=jnp.full(
+                program.cardinalities.valid.shape,
+                (1 << NUM_IDENTITIES) - 1,
+                dtype=jnp.uint32,
+            ),
+        ),
+        identity_restrictions=program.identity_restrictions.replace(
+            allowed_identity_mask=jnp.full(
+                program.identity_restrictions.valid.shape,
+                (1 << NUM_IDENTITIES) - 1,
+                dtype=jnp.uint32,
+            )
         ),
         knowledge_frames=program.knowledge_frames.replace(
             kind=jnp.arange(frame_count, dtype=jnp.uint32).astype(jnp.uint8)
@@ -628,14 +899,32 @@ def maximum_constraint_program(
                 program.knowledge_queries.valid.shape[0], dtype=jnp.uint32
             ).astype(jnp.uint8)
             % len(KnowledgeQueryKind),
+            identity_mask=jnp.full(
+                program.knowledge_queries.valid.shape,
+                (1 << NUM_IDENTITIES) - 1,
+                dtype=jnp.uint32,
+            ),
         ),
         play_connections=program.play_connections.replace(
             prerequisite_start=jnp.arange(connection_count, dtype=jnp.int32) * 4,
             prerequisite_count=jnp.full((connection_count,), 4, dtype=jnp.int32),
+            focus_identity_mask=jnp.full(
+                (connection_count,), (1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32
+            ),
         ),
         play_prerequisites=program.play_prerequisites.replace(
             connection_id=jnp.arange(prerequisite_count, dtype=jnp.int32) // 4,
             order=jnp.arange(prerequisite_count, dtype=jnp.int32) % 4,
+            identity_mask=jnp.full(
+                (prerequisite_count,), (1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32
+            ),
+        ),
+        witnesses=program.witnesses.replace(
+            identity_mask=jnp.full(
+                program.witnesses.valid.shape,
+                (1 << NUM_IDENTITIES) - 1,
+                dtype=jnp.uint32,
+            )
         ),
         obligations=program.obligations.replace(
             witness_start=jnp.arange(
@@ -718,10 +1007,35 @@ def _validate_enum(values: jnp.ndarray, count: int, size: int, label: str) -> No
         raise ValueError(f"{label} is not a recognized numeric enum")
 
 
+def _validate_integer_range(
+    values: jnp.ndarray, count: int, upper_bound: int, label: str
+) -> None:
+    active = values[:count]
+    if not bool(jnp.all(jnp.logical_and(active >= 0, active < upper_bound))):
+        raise ValueError(f"{label} is outside its declared range")
+
+
+def _validate_nonempty_mask(
+    values: jnp.ndarray, count: int, width: int, label: str
+) -> None:
+    active = values[:count]
+    valid_bits = (1 << width) - 1
+    if not bool(jnp.all(jnp.logical_and(active != 0, (active & ~valid_bits) == 0))):
+        raise ValueError(f"{label} is empty or exceeds its declared axis")
+
+
 def validate_constraint_program(
     program: GuardedTemporalConstraintProgram, manifest: CapacityManifest
 ) -> None:
-    """Reject capacity, prefix, reference, padding, and provenance defects."""
+    """Reject capacity, prefix, range, padding, and provenance defects.
+
+    Args:
+        program: Guarded Temporal Constraint Program to validate.
+        manifest: Generated capacities and topology bounds for the program.
+
+    Raises:
+        ValueError: If any structural invariant is violated.
+    """
 
     counts: dict[str, int] = {}
     for index, name in enumerate(_TABLE_NAMES):
@@ -882,6 +1196,96 @@ def validate_constraint_program(
     for values, count, size, label in enum_specs:
         _validate_enum(values, count, size, label)
 
+    decisions = program.decisions
+    for row in range(counts["decisions"]):
+        domain_size = int(decisions.domain_size[row])
+        domain_mask = int(decisions.domain_mask[row])
+        if (
+            domain_size < 1
+            or domain_size > 32
+            or domain_mask == 0
+            or domain_mask >= 1 << domain_size
+        ):
+            raise ValueError("decision domain mask is inconsistent with its size")
+
+    guards = program.guards
+    guard_count = counts["guards"]
+    guarded_domain_masks = decisions.domain_mask[guards.decision_id[:guard_count]]
+    if not bool(
+        jnp.all((guards.allowed_value_mask[:guard_count] & ~guarded_domain_masks) == 0)
+    ):
+        raise ValueError("guard value mask exceeds its decision domain")
+
+    card_reference_specs = (
+        (program.identity_restrictions.card_id, counts["identity_restrictions"]),
+        (program.knowledge_queries.card_id, counts["knowledge_queries"]),
+        (
+            program.focused_interpretations.focus_card_id,
+            counts["focused_interpretations"],
+        ),
+        (program.play_connections.focus_card_id, counts["play_connections"]),
+        (program.play_prerequisites.card_id, counts["play_prerequisites"]),
+        (program.witnesses.card_id, counts["witnesses"]),
+    )
+    for values, count in card_reference_specs:
+        _validate_integer_range(values, count, MAX_CARDS, "Stable Card ID")
+
+    identity_mask_specs = (
+        (
+            program.identity_restrictions.allowed_identity_mask,
+            counts["identity_restrictions"],
+        ),
+        (program.knowledge_queries.identity_mask, counts["knowledge_queries"]),
+        (program.cardinalities.identity_mask, counts["cardinalities"]),
+        (program.play_connections.focus_identity_mask, counts["play_connections"]),
+        (program.play_prerequisites.identity_mask, counts["play_prerequisites"]),
+        (program.witnesses.identity_mask, counts["witnesses"]),
+    )
+    for values, count in identity_mask_specs:
+        _validate_nonempty_mask(values, count, NUM_IDENTITIES, "identity mask")
+
+    _validate_integer_range(
+        program.focused_interpretations.action_id,
+        counts["focused_interpretations"],
+        manifest.topology.action_count,
+        "focused action",
+    )
+
+    _validate_integer_range(
+        program.knowledge_frames.boundary,
+        counts["knowledge_frames"],
+        MAX_TRANSITIONS + 1,
+        "Knowledge Frame boundary",
+    )
+    _validate_integer_range(
+        program.knowledge_frames.observer_player,
+        counts["knowledge_frames"],
+        manifest.topology.num_players,
+        "Knowledge Frame observer player",
+    )
+
+    sources = program.sources
+    source_count = counts["sources"]
+    _validate_integer_range(
+        sources.source_transition_index,
+        source_count,
+        MAX_TRANSITIONS,
+        "source transition index",
+    )
+    _validate_integer_range(
+        sources.available_from_boundary,
+        source_count,
+        MAX_TRANSITIONS + 1,
+        "source availability boundary",
+    )
+    if not bool(
+        jnp.all(
+            sources.available_from_boundary[:source_count]
+            > sources.source_transition_index[:source_count]
+        )
+    ):
+        raise ValueError("source availability must follow its emitting transition")
+
     licenses = program.action_licenses
     if counts["action_licenses"]:
         if bool(
@@ -895,6 +1299,23 @@ def validate_constraint_program(
             )
         ):
             raise ValueError("action license range exceeds the selected topology")
+
+    outputs = program.output_contributions
+    result_row_output_kinds = {
+        OutputKind.CARD_NOTE,
+        OutputKind.PLAY_CONNECTION,
+        OutputKind.OBLIGATION,
+    }
+    for row in range(counts["output_contributions"]):
+        kind = OutputKind(int(outputs.kind[row]))
+        target_limit = (
+            MAX_CARDS
+            if kind in result_row_output_kinds
+            else manifest.topology.action_count
+        )
+        target_index = int(outputs.target_index[row])
+        if target_index < 0 or target_index >= target_limit:
+            raise ValueError("output target is outside its fixed result axis")
 
     provenance = program.provenance
     for row in range(counts["provenance"]):
@@ -917,6 +1338,10 @@ def validate_constraint_program(
         member_count = int(cardinalities.member_count[row])
         if member_count < 0 or member_count > MAX_CARDS:
             raise ValueError("cardinality member range exceeds fixed arity")
+        minimum_count = int(cardinalities.minimum_count[row])
+        maximum_count = int(cardinalities.maximum_count[row])
+        if minimum_count > maximum_count or maximum_count > member_count:
+            raise ValueError("cardinality bounds must fit their member range")
         members = cardinalities.member_card_ids[row, :member_count]
         if bool(jnp.any(members < 0)) or bool(jnp.any(members >= MAX_CARDS)):
             raise ValueError("cardinality contains an invalid Stable Card ID")

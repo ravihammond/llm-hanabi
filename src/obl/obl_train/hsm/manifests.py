@@ -123,7 +123,13 @@ class PropagatorSite(IntEnum):
 
 @dataclass(frozen=True)
 class TopologyShape:
-    """Static standard-Hanabi geometry used during generation."""
+    """Static standard-Hanabi geometry used during generation.
+
+    Attributes:
+        num_players: Number of players in the selected topology.
+        hand_size: HSM Hand Slots per player.
+        action_count: Canonical Action IDs including NOOP.
+    """
 
     num_players: int
     hand_size: int
@@ -132,7 +138,15 @@ class TopologyShape:
 
 @dataclass(frozen=True)
 class CompilerManifestEntry:
-    """One compiler emission proof term."""
+    """One compiler emission proof term.
+
+    Attributes:
+        site: Reviewed chronological emission site.
+        table: Typed table emitted by the site.
+        loop_domains: Fixed loop axes covering every emission opportunity.
+        rows_per_iteration: Maximum rows emitted per loop iteration.
+        child_reference_arity: Maximum referenced children per parent row.
+    """
 
     site: CompilerEmissionSite
     table: ProgramTable
@@ -143,7 +157,14 @@ class CompilerManifestEntry:
 
 @dataclass(frozen=True)
 class PropagatorManifestEntry:
-    """One solver storage proof term."""
+    """One solver storage proof term.
+
+    Attributes:
+        site: Reviewed exact-solver propagator site.
+        tables: Program tables consumed by the propagator.
+        queue_slots_per_row: Propagation queue slots required per covered row.
+        mutable_cells_per_row: Reversibly trailed cells per covered row.
+    """
 
     site: PropagatorSite
     tables: tuple[ProgramTable, ...]
@@ -153,14 +174,31 @@ class PropagatorManifestEntry:
 
 @dataclass(frozen=True)
 class CompilerCapacityManifest:
-    """Generated row capacities indexed by :class:`ProgramTable`."""
+    """Generated row capacities indexed by :class:`ProgramTable`.
+
+    Attributes:
+        table_rows: Per-table valid-row capacities.
+    """
 
     table_rows: tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class SolverCapacityManifest:
-    """Generated correctness-bearing exact-solver storage capacities."""
+    """Generated correctness-bearing exact-solver storage capacities.
+
+    Attributes:
+        decision_domains: Mutable finite Decision domains.
+        propagation_queue_slots: Propagator queue capacity.
+        dfs_frames: Deterministic streamed-search frames.
+        trail_checkpoints: Reversible trail checkpoints.
+        trail_entries: Reversible mutable-cell entries.
+        gcc_card_slots: Copy-feasibility card nodes.
+        gcc_identity_slots: Copy-feasibility identity nodes.
+        gcc_edge_slots: Copy-feasibility graph edges.
+        verification_rows: Reusable exact-verification row arena.
+        aggregation_rows: Reusable output aggregation rows.
+    """
 
     decision_domains: int
     propagation_queue_slots: int
@@ -176,7 +214,13 @@ class SolverCapacityManifest:
 
 @dataclass(frozen=True)
 class DTypeBytes:
-    """Element and byte counts for one numeric dtype."""
+    """Element and byte counts for one numeric dtype.
+
+    Attributes:
+        dtype: Canonical dtype name.
+        elements: Number of fixed-shape elements.
+        bytes: Total bytes occupied by those elements.
+    """
 
     dtype: str
     elements: int
@@ -185,7 +229,12 @@ class DTypeBytes:
 
 @dataclass(frozen=True)
 class ByteAccounting:
-    """Deterministic memory accounting grouped by dtype."""
+    """Deterministic memory accounting grouped by dtype.
+
+    Attributes:
+        by_dtype: Per-dtype element and byte counts.
+        total: Total bytes across all dtypes.
+    """
 
     by_dtype: tuple[DTypeBytes, ...]
     total: int
@@ -193,7 +242,14 @@ class ByteAccounting:
 
 @dataclass(frozen=True)
 class CacheCapacities:
-    """Performance-only cache capacities; zero always enables uncached work."""
+    """Performance-only cache capacities; zero always enables uncached work.
+
+    Attributes:
+        knowledge_queries: Exact-query cache rows.
+        merges: Residual-merge cache rows.
+        results: HSM Result cache rows.
+        indexes: Hash/index cache rows.
+    """
 
     knowledge_queries: int = 0
     merges: int = 0
@@ -203,7 +259,17 @@ class CacheCapacities:
 
 @dataclass(frozen=True)
 class CapacityManifest:
-    """Complete generated compiler, solver, and memory manifest."""
+    """Complete generated compiler, solver, and memory manifest.
+
+    Attributes:
+        topology: Standard-Hanabi geometry represented by the manifest.
+        compiler: Generated typed-table row capacities.
+        solver: Generated correctness-bearing solver capacities.
+        program_bytes: Fixed program storage accounting.
+        solver_bytes: Fixed solver storage accounting.
+        caches: Optional performance-only cache capacities.
+        cache_bytes: Optional cache storage accounting.
+    """
 
     topology: TopologyShape
     compiler: CompilerCapacityManifest
@@ -216,7 +282,25 @@ class CapacityManifest:
 
 @struct.dataclass
 class SolverStorage:
-    """Fixed correctness-bearing storage whose shape is solver-generated."""
+    """Fixed correctness-bearing storage whose shape is solver-generated.
+
+    Attributes:
+        decision_domains: Current finite-domain masks.
+        propagation_queue: Queued propagator row IDs.
+        propagation_queue_active: Queue-slot validity flags.
+        dfs_decision_id: Decision selected at each DFS frame.
+        dfs_next_value: Next decision value at each DFS frame.
+        dfs_trail_checkpoint: Trail checkpoint owned by each DFS frame.
+        trail_checkpoints: Reversible trail boundaries.
+        trail_cell_id: Mutated cell IDs in the trail.
+        trail_owner_decision: Decision responsible for each mutation.
+        trail_previous_value: Previous mutable-cell values.
+        gcc_card_nodes: Copy-feasibility card scratch.
+        gcc_identity_nodes: Copy-feasibility identity scratch.
+        gcc_edges: Copy-feasibility graph scratch.
+        verification_rows: Reusable exact-verification arena.
+        aggregation_rows: Reusable output aggregation arena.
+    """
 
     decision_domains: jnp.ndarray
     propagation_queue: jnp.ndarray
@@ -284,7 +368,12 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.OBSERVER_IDENTITY_RESTRICTION,
         ProgramTable.IDENTITY_RESTRICTIONS,
-        (LoopDomain.BOUNDARIES, LoopDomain.PLAYERS, LoopDomain.CARDS),
+        (
+            LoopDomain.BOUNDARIES,
+            LoopDomain.PLAYERS,
+            LoopDomain.KNOWLEDGE_FRAME_KINDS,
+            LoopDomain.CARDS,
+        ),
     ),
     CompilerManifestEntry(
         CompilerEmissionSite.EXACT_KNOWLEDGE_QUERY,
@@ -292,6 +381,7 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
         (
             LoopDomain.BOUNDARIES,
             LoopDomain.PLAYERS,
+            LoopDomain.KNOWLEDGE_FRAME_KINDS,
             LoopDomain.CARDS,
             LoopDomain.KNOWLEDGE_QUERY_KINDS,
         ),
@@ -347,7 +437,12 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.EVIDENCE_AVAILABILITY,
         ProgramTable.EVIDENCE_AVAILABILITY,
-        (LoopDomain.TRANSITIONS, LoopDomain.KNOWLEDGE_FRAME_KINDS),
+        (
+            LoopDomain.TRANSITIONS,
+            LoopDomain.BOUNDARIES,
+            LoopDomain.PLAYERS,
+            LoopDomain.KNOWLEDGE_FRAME_KINDS,
+        ),
     ),
     CompilerManifestEntry(
         CompilerEmissionSite.SOURCE_PROVENANCE,
@@ -437,25 +532,72 @@ PROPAGATOR_MANIFEST: tuple[PropagatorManifestEntry, ...] = (
 _DTYPE_SIZES = {"bool": 1, "uint8": 1, "int8": 1, "int16": 2, "uint32": 4, "int32": 4}
 
 # Per-row fixed-shape leaves. Multipliers account for bounded child arrays.
-_PROGRAM_ROW_LAYOUT: tuple[tuple[tuple[str, int], ...], ...] = (
-    (("bool", 1), ("uint8", 2), ("uint32", 1), ("int32", 1)),
-    (("bool", 1), ("int32", 2), ("uint32", 1)),
-    (("bool", 1), ("uint8", 1), ("int16", 1), ("int8", 1), ("int32", 1)),
-    (("bool", 1), ("int32", 5), ("uint32", 1)),
-    (("bool", 1), ("uint8", 1), ("int32", 5), ("uint32", 1)),
-    (("bool", 1), ("int32", 4 + MAX_CARDS), ("uint8", 2), ("uint32", 1)),
-    (("bool", 1), ("int32", 7), ("uint8", 1)),
-    (("bool", 1), ("int32", 7), ("uint32", 1)),
-    (("bool", 1), ("int32", 7), ("uint8", 1), ("uint32", 1)),
-    (("bool", 1), ("int32", 7), ("uint8", 1), ("uint32", 1)),
-    (("bool", 1), ("int32", 8), ("uint8", 1)),
-    (("bool", 1), ("int32", 5), ("uint8", 1)),
-    (("bool", 2), ("int32", 5), ("uint8", 1)),
-    (("bool", 2), ("int16", 2), ("int32", 2)),
-    (("bool", 2), ("int32", 4)),
-    (("bool", 1), ("int32", 6 + 4), ("int16", 1)),
-    (("bool", 2), ("uint8", 1), ("int32", 6), ("uint32", 1)),
-)
+_PROGRAM_ROW_LAYOUT: dict[ProgramTable, tuple[tuple[str, int], ...]] = {
+    ProgramTable.DECISIONS: (("bool", 1), ("uint8", 2), ("uint32", 1), ("int32", 1)),
+    ProgramTable.GUARDS: (("bool", 1), ("int32", 2), ("uint32", 1)),
+    ProgramTable.KNOWLEDGE_FRAMES: (
+        ("bool", 1),
+        ("uint8", 1),
+        ("int16", 1),
+        ("int8", 1),
+        ("int32", 1),
+    ),
+    ProgramTable.IDENTITY_RESTRICTIONS: (
+        ("bool", 1),
+        ("int32", 5),
+        ("uint32", 1),
+    ),
+    ProgramTable.KNOWLEDGE_QUERIES: (
+        ("bool", 1),
+        ("uint8", 1),
+        ("int32", 5),
+        ("uint32", 1),
+    ),
+    ProgramTable.CARDINALITIES: (
+        ("bool", 1),
+        ("int32", 4 + MAX_CARDS),
+        ("uint8", 2),
+        ("uint32", 1),
+    ),
+    ProgramTable.FOCUSED_INTERPRETATIONS: (
+        ("bool", 1),
+        ("int32", 7),
+        ("uint8", 1),
+    ),
+    ProgramTable.PLAY_CONNECTIONS: (
+        ("bool", 1),
+        ("int32", 7),
+        ("uint32", 1),
+    ),
+    ProgramTable.PLAY_PREREQUISITES: (
+        ("bool", 1),
+        ("int32", 7),
+        ("uint8", 1),
+        ("uint32", 1),
+    ),
+    ProgramTable.WITNESSES: (
+        ("bool", 1),
+        ("int32", 7),
+        ("uint8", 1),
+        ("uint32", 1),
+    ),
+    ProgramTable.OBLIGATIONS: (("bool", 1), ("int32", 8), ("uint8", 1)),
+    ProgramTable.PROGRESS: (("bool", 1), ("int32", 5), ("uint8", 1)),
+    ProgramTable.ACTION_LICENSES: (
+        ("bool", 2),
+        ("int32", 5),
+        ("uint8", 1),
+    ),
+    ProgramTable.SOURCES: (("bool", 2), ("int16", 2), ("int32", 2)),
+    ProgramTable.EVIDENCE_AVAILABILITY: (("bool", 2), ("int32", 4)),
+    ProgramTable.PROVENANCE: (("bool", 1), ("int32", 6 + 4), ("int16", 1)),
+    ProgramTable.OUTPUT_CONTRIBUTIONS: (
+        ("bool", 2),
+        ("uint8", 1),
+        ("int32", 6),
+        ("uint32", 1),
+    ),
+}
 
 
 def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
@@ -566,7 +708,18 @@ def generate_capacity_manifest(
     *,
     caches: CacheCapacities = CacheCapacities(),
 ) -> CapacityManifest:
-    """Generate the exact reviewed structural manifest for one topology."""
+    """Generate the exact reviewed structural manifest for one topology.
+
+    Args:
+        num_players: Supported standard-Hanabi player count.
+        caches: Optional performance-only cache capacities.
+
+    Returns:
+        Generated compiler, solver, cache, and byte capacities.
+
+    Raises:
+        ValueError: If the topology or a cache capacity is unsupported.
+    """
 
     if any(
         value < 0
@@ -595,7 +748,11 @@ def generate_capacity_manifest(
 
 
 def generate_shared_capacity_manifest() -> CapacityManifest:
-    """Generate the elementwise maximum layout shared across topologies."""
+    """Generate the elementwise maximum layout shared across topologies.
+
+    Returns:
+        A manifest whose correctness-bearing shapes cover every topology.
+    """
 
     manifests = tuple(generate_capacity_manifest(players) for players in range(2, 6))
     compiler = CompilerCapacityManifest(
@@ -617,7 +774,14 @@ def generate_shared_capacity_manifest() -> CapacityManifest:
 
 
 def allocate_solver_storage(manifest: CapacityManifest) -> SolverStorage:
-    """Allocate canonical exact-solver storage from its generated manifest."""
+    """Allocate canonical exact-solver storage from its generated manifest.
+
+    Args:
+        manifest: Generated capacities that determine every storage shape.
+
+    Returns:
+        Canonically zero-initialized fixed-shape solver storage.
+    """
 
     solver = manifest.solver
     return SolverStorage(
@@ -642,7 +806,14 @@ def allocate_solver_storage(manifest: CapacityManifest) -> SolverStorage:
 
 
 def account_pytree_bytes(pytree: object) -> ByteAccounting:
-    """Measure exact leaf elements and bytes in a fixed-shape numeric pytree."""
+    """Measure exact leaf elements and bytes in a fixed-shape numeric pytree.
+
+    Args:
+        pytree: Numeric pytree whose leaves have dtype and size attributes.
+
+    Returns:
+        Element and byte totals grouped by dtype.
+    """
 
     elements: dict[str, int] = {}
     for leaf in jax.tree_util.tree_leaves(pytree):
@@ -656,7 +827,16 @@ def validate_manifest_registry(
     propagator_entries: tuple[PropagatorManifestEntry, ...],
     manifest: CapacityManifest,
 ) -> None:
-    """Statically validate reviewed-site coverage and representable ranges."""
+    """Statically validate reviewed-site coverage and representable ranges.
+
+    Args:
+        compiler_entries: Reviewed chronological compiler emission entries.
+        propagator_entries: Reviewed solver propagator entries.
+        manifest: Generated capacities against which ranges are checked.
+
+    Raises:
+        ValueError: If site coverage, multiplicity, or an integer range is invalid.
+    """
 
     compiler_counts = Counter(entry.site for entry in compiler_entries)
     if set(compiler_counts) != set(CompilerEmissionSite) or any(
@@ -705,7 +885,11 @@ def _bytes_artifact(accounting: ByteAccounting) -> dict[str, object]:
 
 
 def capacity_manifest_artifact() -> dict[str, object]:
-    """Return the reproducible, human-reviewable generated artifact payload."""
+    """Return the reproducible, human-reviewable generated artifact payload.
+
+    Returns:
+        JSON-compatible compiler, solver, and byte manifests for each topology.
+    """
 
     topologies: dict[str, object] = {}
     for players in range(2, 6):
@@ -758,6 +942,10 @@ def capacity_manifest_artifact() -> dict[str, object]:
 
 
 def render_capacity_manifest_artifact() -> str:
-    """Render generated manifests deterministically as checked-in JSON."""
+    """Render generated manifests deterministically as checked-in JSON.
+
+    Returns:
+        Compact JSON with a trailing newline.
+    """
 
     return json.dumps(capacity_manifest_artifact(), separators=(",", ":")) + "\n"

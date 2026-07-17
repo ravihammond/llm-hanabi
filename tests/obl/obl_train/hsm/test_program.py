@@ -189,3 +189,196 @@ def test_program_validation_rejects_unknown_numeric_enum() -> None:
 
     with pytest.raises(ValueError, match="decision kind"):
         hsm.validate_constraint_program(program.replace(decisions=decisions), manifest)
+
+
+@pytest.mark.parametrize(
+    ("table_name", "field_name"),
+    (
+        ("identity_restrictions", "card_id"),
+        ("knowledge_queries", "card_id"),
+        ("focused_interpretations", "focus_card_id"),
+        ("play_connections", "focus_card_id"),
+        ("play_prerequisites", "card_id"),
+        ("witnesses", "card_id"),
+    ),
+)
+def test_program_validation_rejects_out_of_range_stable_card_references(
+    table_name: str, field_name: str
+) -> None:
+    """Stable Card references must fit the standard 50-card registry."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    table = getattr(program, table_name)
+    invalid_table = table.replace(
+        **{field_name: getattr(table, field_name).at[0].set(50)}
+    )
+
+    with pytest.raises(ValueError, match="Stable Card ID"):
+        hsm.validate_constraint_program(
+            program.replace(**{table_name: invalid_table}), manifest
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"), (("boundary", 109), ("observer_player", 2))
+)
+def test_program_validation_rejects_out_of_range_knowledge_frame_coordinates(
+    field_name: str, value: int
+) -> None:
+    """Knowledge Frames remain within the archive and selected player topology."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    frames = program.knowledge_frames
+    invalid_frames = frames.replace(
+        **{field_name: getattr(frames, field_name).at[0].set(value)}
+    )
+
+    with pytest.raises(ValueError, match="Knowledge Frame"):
+        hsm.validate_constraint_program(
+            program.replace(knowledge_frames=invalid_frames), manifest
+        )
+
+
+def test_program_validation_rejects_source_availability_before_its_transition() -> None:
+    """A source cannot be available before its emitting transition completes."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    sources = program.sources.replace(
+        source_transition_index=program.sources.source_transition_index.at[0].set(1),
+        available_from_boundary=program.sources.available_from_boundary.at[0].set(1),
+    )
+
+    with pytest.raises(ValueError, match="source availability"):
+        hsm.validate_constraint_program(program.replace(sources=sources), manifest)
+
+
+@pytest.mark.parametrize(
+    ("domain_size", "domain_mask"),
+    ((0, 0), (2, 0), (2, 4), (33, 1)),
+)
+def test_program_validation_rejects_inconsistent_decision_domains(
+    domain_size: int, domain_mask: int
+) -> None:
+    """Finite decisions have a nonempty mask bounded by their declared domain."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    decisions = program.decisions.replace(
+        domain_size=program.decisions.domain_size.at[0].set(domain_size),
+        domain_mask=program.decisions.domain_mask.at[0].set(domain_mask),
+    )
+
+    with pytest.raises(ValueError, match="decision domain"):
+        hsm.validate_constraint_program(program.replace(decisions=decisions), manifest)
+
+
+@pytest.mark.parametrize(
+    ("table_name", "field_name"),
+    (
+        ("identity_restrictions", "allowed_identity_mask"),
+        ("knowledge_queries", "identity_mask"),
+        ("cardinalities", "identity_mask"),
+        ("play_connections", "focus_identity_mask"),
+        ("play_prerequisites", "identity_mask"),
+        ("witnesses", "identity_mask"),
+    ),
+)
+def test_program_validation_rejects_identity_masks_outside_the_identity_axis(
+    table_name: str, field_name: str
+) -> None:
+    """Constraint identity masks are nonempty subsets of the 25 identities."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    table = getattr(program, table_name)
+    invalid_table = table.replace(
+        **{field_name: getattr(table, field_name).at[0].set(1 << 25)}
+    )
+
+    with pytest.raises(ValueError, match="identity mask"):
+        hsm.validate_constraint_program(
+            program.replace(**{table_name: invalid_table}), manifest
+        )
+
+
+@pytest.mark.parametrize(
+    ("member_count", "minimum_count", "maximum_count"),
+    ((50, 51, 50), (50, 0, 51)),
+)
+def test_program_validation_rejects_inconsistent_cardinality_bounds(
+    member_count: int, minimum_count: int, maximum_count: int
+) -> None:
+    """Cardinality bounds form an ordered interval within the member set."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    cardinalities = program.cardinalities.replace(
+        member_count=program.cardinalities.member_count.at[0].set(member_count),
+        minimum_count=program.cardinalities.minimum_count.at[0].set(minimum_count),
+        maximum_count=program.cardinalities.maximum_count.at[0].set(maximum_count),
+    )
+
+    with pytest.raises(ValueError, match="cardinality bounds"):
+        hsm.validate_constraint_program(
+            program.replace(cardinalities=cardinalities), manifest
+        )
+
+
+def test_program_validation_rejects_out_of_range_focused_action() -> None:
+    """Focused interpretation actions fit the selected topology's action axis."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    focused = program.focused_interpretations.replace(
+        action_id=program.focused_interpretations.action_id.at[0].set(21)
+    )
+
+    with pytest.raises(ValueError, match="focused action"):
+        hsm.validate_constraint_program(
+            program.replace(focused_interpretations=focused), manifest
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "target_index"),
+    (
+        (hsm.OutputKind.CARD_NOTE, 50),
+        (hsm.OutputKind.PLAY_CONNECTION, 50),
+        (hsm.OutputKind.OBLIGATION, 50),
+        (hsm.OutputKind.ACTION_CLASSIFICATION, 21),
+        (hsm.OutputKind.FOCUSED_MEANING, 21),
+        (hsm.OutputKind.SEMANTIC_EVIDENCE, 21),
+    ),
+)
+def test_program_validation_rejects_out_of_range_output_targets(
+    kind: hsm.OutputKind, target_index: int
+) -> None:
+    """Output contributions fit their fixed HSM Result destination axes."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    outputs = program.output_contributions.replace(
+        kind=program.output_contributions.kind.at[0].set(int(kind)),
+        target_index=program.output_contributions.target_index.at[0].set(target_index),
+    )
+
+    with pytest.raises(ValueError, match="output target"):
+        hsm.validate_constraint_program(
+            program.replace(output_contributions=outputs), manifest
+        )
+
+
+def test_program_validation_rejects_guard_values_outside_its_decision_domain() -> None:
+    """A guard cannot admit a value absent from its referenced decision."""
+
+    manifest = hsm.generate_capacity_manifest(2)
+    program = hsm.maximum_constraint_program(manifest)
+    guards = program.guards.replace(
+        allowed_value_mask=program.guards.allowed_value_mask.at[0].set(4)
+    )
+
+    with pytest.raises(ValueError, match="guard value mask"):
+        hsm.validate_constraint_program(program.replace(guards=guards), manifest)

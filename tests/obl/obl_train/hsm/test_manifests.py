@@ -71,6 +71,24 @@ def test_shared_manifest_is_the_elementwise_topology_maximum() -> None:
     )
 
 
+def test_frame_local_relations_cover_every_five_player_knowledge_frame() -> None:
+    """Every frame can own restrictions, exact queries, and source availability."""
+
+    manifest = hsm.generate_capacity_manifest(5)
+
+    assert manifest.compiler.table_rows[hsm.ProgramTable.IDENTITY_RESTRICTIONS] == (
+        109 * 50 + 109 * 5 * 4 * 50
+    )
+    assert (
+        manifest.compiler.table_rows[hsm.ProgramTable.KNOWLEDGE_QUERIES]
+        == 109 * 5 * 4 * 50 * 2
+    )
+    assert (
+        manifest.compiler.table_rows[hsm.ProgramTable.EVIDENCE_AVAILABILITY]
+        == 108 * 109 * 5 * 4
+    )
+
+
 @pytest.mark.parametrize("num_players", (1, 6))
 def test_manifest_generation_rejects_unsupported_topologies(num_players: int) -> None:
     """A manifest cannot silently assign shapes to nonstandard topologies."""
