@@ -20,13 +20,14 @@ from .contract import (
 )
 from .manifests import ProgramTable, generate_shared_capacity_manifest
 from .program import (
+    CardinalityTable,
     DecisionKind,
     GuardedTemporalConstraintProgram,
+    KnowledgeFrameTable,
     KnowledgeFrameKind,
     empty_constraint_program,
     validate_constraint_program,
 )
-
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -65,6 +66,20 @@ def _clue_identity_mask(clue_value: jnp.ndarray, is_color: jnp.ndarray) -> jnp.n
     )
 
 
+def _knowledge_frame_id(
+    boundary: jnp.ndarray,
+    observer_player: jnp.ndarray,
+    num_players: jnp.ndarray,
+    kind: KnowledgeFrameKind,
+) -> jnp.ndarray:
+    """Encode one dense Knowledge Frame row ID."""
+
+    return (
+        boundary.astype(jnp.int32) * num_players.astype(jnp.int32)
+        + observer_player.astype(jnp.int32)
+    ) * _FRAME_KIND_COUNT + int(kind)
+
+
 def _grounded_domains(
     archive: HSMArchiveState,
     evidence_boundary: jnp.ndarray,
@@ -96,6 +111,85 @@ def _grounded_domains(
     return allowed & ~excluded & full
 
 
+def _compile_knowledge_frames(
+    program: GuardedTemporalConstraintProgram,
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+) -> KnowledgeFrameTable:
+    """Enumerate every Knowledge Frame through the target boundary."""
+
+    capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.KNOWLEDGE_FRAMES]
+    axis = jnp.arange(capacity, dtype=jnp.int32)
+    count = (
+        (request.target_boundary.astype(jnp.int32) + 1)
+        * archive.num_players.astype(jnp.int32)
+        * _FRAME_KIND_COUNT
+    )
+    valid = axis < count
+    kind = axis % _FRAME_KIND_COUNT
+    observer = (axis // _FRAME_KIND_COUNT) % archive.num_players
+    boundary = axis // (archive.num_players.astype(jnp.int32) * _FRAME_KIND_COUNT)
+    return program.knowledge_frames.replace(
+        count=count,
+        valid=valid,
+        kind=jnp.where(valid, kind, 0).astype(jnp.uint8),
+        boundary=jnp.where(valid, boundary, 0).astype(jnp.int16),
+        observer_player=jnp.where(valid, observer, 0).astype(jnp.int8),
+    )
+
+
+def _compile_copy_cardinalities(
+    program: GuardedTemporalConstraintProgram,
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+) -> CardinalityTable:
+    """Emit boundary-local standard-deck copy constraints."""
+
+    capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.CARDINALITIES]
+    axis = jnp.arange(capacity, dtype=jnp.int32)
+    count = (request.target_boundary.astype(jnp.int32) + 1) * NUM_IDENTITIES
+    valid = axis < count
+    boundary = axis // NUM_IDENTITIES
+    identity = axis % NUM_IDENTITIES
+    card_count = jnp.sum(
+        (archive.card_birth_boundary[None, :] >= 0)
+        & (archive.card_birth_boundary[None, :] <= boundary[:, None]),
+        axis=1,
+        dtype=jnp.int32,
+    )
+    frame_id = _knowledge_frame_id(
+        boundary,
+        jnp.asarray(0, dtype=jnp.int32),
+        archive.num_players,
+        KnowledgeFrameKind.ONTIC,
+    )
+    member_ids = jnp.broadcast_to(
+        jnp.arange(MAX_CARDS, dtype=jnp.int32),
+        (capacity, MAX_CARDS),
+    )
+    member_ids = jnp.where(
+        member_ids < card_count[:, None],
+        member_ids,
+        jnp.asarray(-1, dtype=jnp.int32),
+    )
+    return program.cardinalities.replace(
+        count=count,
+        valid=valid,
+        frame_id=jnp.where(valid, frame_id, -1),
+        member_count=jnp.where(valid, card_count, 0),
+        member_card_ids=jnp.where(valid[:, None], member_ids, -1),
+        minimum_count=jnp.zeros((capacity,), dtype=jnp.uint8),
+        maximum_count=jnp.where(valid, _COPY_COUNTS[identity], 0).astype(jnp.uint8),
+        identity_mask=jnp.where(
+            valid,
+            jnp.left_shift(
+                jnp.asarray(1, dtype=jnp.uint32), identity.astype(jnp.uint32)
+            ),
+            jnp.uint32(0),
+        ),
+    )
+
+
 def _compile_guarded_program(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
@@ -103,28 +197,8 @@ def _compile_guarded_program(
     """Compile temporal Knowledge Frames and identity constraints."""
 
     program = empty_constraint_program(_SHARED_MANIFEST)
-    frame_capacity = _SHARED_MANIFEST.compiler.table_rows[
-        ProgramTable.KNOWLEDGE_FRAMES
-    ]
-    frame_axis = jnp.arange(frame_capacity, dtype=jnp.int32)
-    frame_count = (
-        (request.target_boundary.astype(jnp.int32) + 1)
-        * archive.num_players.astype(jnp.int32)
-        * _FRAME_KIND_COUNT
-    )
-    frame_valid = frame_axis < frame_count
-    frame_kind = frame_axis % _FRAME_KIND_COUNT
-    frame_observer = (frame_axis // _FRAME_KIND_COUNT) % archive.num_players
-    frame_boundary = frame_axis // (
-        archive.num_players.astype(jnp.int32) * _FRAME_KIND_COUNT
-    )
-    frames = program.knowledge_frames.replace(
-        count=frame_count,
-        valid=frame_valid,
-        kind=jnp.where(frame_valid, frame_kind, 0).astype(jnp.uint8),
-        boundary=jnp.where(frame_valid, frame_boundary, 0).astype(jnp.int16),
-        observer_player=jnp.where(frame_valid, frame_observer, 0).astype(jnp.int8),
-    )
+    frames = _compile_knowledge_frames(program, archive, request)
+    frame_capacity = frames.valid.shape[0]
 
     restriction_capacity = _SHARED_MANIFEST.compiler.table_rows[
         ProgramTable.IDENTITY_RESTRICTIONS
@@ -138,9 +212,7 @@ def _compile_guarded_program(
     opportunity_boundary = frames.boundary[opportunity_frame]
     born = archive.card_birth_boundary[opportunity_card]
     opportunity_valid = (
-        frames.valid[opportunity_frame]
-        & (born >= 0)
-        & (born <= opportunity_boundary)
+        frames.valid[opportunity_frame] & (born >= 0) & (born <= opportunity_boundary)
     )
     restriction_count = jnp.sum(opportunity_valid, dtype=jnp.int32)
     selected = jnp.nonzero(
@@ -160,18 +232,14 @@ def _compile_guarded_program(
         (restriction_capacity,), _FULL_IDENTITY_MASK, dtype=jnp.uint32
     )
 
-    def apply_literal_clue(
-        index: jnp.ndarray, current: jnp.ndarray
-    ) -> jnp.ndarray:
+    def apply_literal_clue(index: jnp.ndarray, current: jnp.ndarray) -> jnp.ndarray:
         kind = archive.transition_action_kind[index]
         is_clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
             kind == int(ActionKind.REVEAL_RANK)
         )
         was_in_hand = (
             archive.card_zone[index, selected_cards] == int(CardZone.HAND)
-        ) & (
-            archive.card_owner_seat[index, selected_cards] == selected_observers
-        )
+        ) & (archive.card_owner_seat[index, selected_cards] == selected_observers)
         applies = (
             (index < selected_boundaries)
             & is_clue
@@ -205,9 +273,7 @@ def _compile_guarded_program(
         jnp.asarray(1, dtype=jnp.uint32),
         archive.card_identity[selected_cards].astype(jnp.uint32),
     )
-    observer_domains = jnp.where(
-        hidden_from_observer, literal_domains, physical_masks
-    )
+    observer_domains = jnp.where(hidden_from_observer, literal_domains, physical_masks)
     ontic_domains = _grounded_domains(
         archive, request.evidence_boundary, selected_cards
     )
@@ -228,18 +294,16 @@ def _compile_guarded_program(
 
     decision_capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.DECISIONS]
     decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
-    born_at_evidence = (
-        (archive.card_birth_boundary >= 0)
-        & (archive.card_birth_boundary <= request.evidence_boundary)
+    born_at_target = (archive.card_birth_boundary >= 0) & (
+        archive.card_birth_boundary <= request.target_boundary
     )
-    identity_decision_count = jnp.sum(born_at_evidence, dtype=jnp.int32)
+    identity_decision_count = jnp.sum(born_at_target, dtype=jnp.int32)
     hand_size = archive.hand_size.astype(jnp.int32)
     action_axis = jnp.arange(request.legal_action_mask.shape[0], dtype=jnp.int32)
     clue_start = 2 * hand_size
     clue_end = request.noop_action_id.astype(jnp.int32)
     owns_decision = (
-        archive.current_player[request.target_boundary]
-        == request.perspective_player
+        archive.current_player[request.target_boundary] == request.perspective_player
     ) & ~archive.terminal[request.target_boundary]
     candidate_action_valid = (
         (action_axis >= clue_start)
@@ -285,12 +349,8 @@ def _compile_guarded_program(
     guards = program.guards.replace(
         count=candidate_action_count,
         valid=guard_valid,
-        decision_id=jnp.where(
-            guard_valid, identity_decision_count + guard_axis, -1
-        ),
-        allowed_value_mask=jnp.where(
-            guard_valid, jnp.uint32(2), jnp.uint32(0)
-        ),
+        decision_id=jnp.where(guard_valid, identity_decision_count + guard_axis, -1),
+        allowed_value_mask=jnp.where(guard_valid, jnp.uint32(2), jnp.uint32(0)),
     )
 
     # Canonical clue actions group colors, then ranks, in relative-recipient
@@ -324,9 +384,7 @@ def _compile_guarded_program(
         & (candidate_slot < hand_size)
         & (candidate_card >= 0)
     )
-    candidate_restriction_count = jnp.sum(
-        candidate_opportunity_valid, dtype=jnp.int32
-    )
+    candidate_restriction_count = jnp.sum(candidate_opportunity_valid, dtype=jnp.int32)
     packed_candidates = jnp.nonzero(
         candidate_opportunity_valid,
         size=candidate_opportunity_count,
@@ -362,14 +420,11 @@ def _compile_guarded_program(
         candidate_positive,
         candidate_negative,
     )
-    candidate_frame = (
-        (
-            request.target_boundary.astype(jnp.int32)
-            * archive.num_players.astype(jnp.int32)
-            + packed_candidate_recipient
-        )
-        * _FRAME_KIND_COUNT
-        + int(KnowledgeFrameKind.COUNTERFACTUAL_POST_CLUE)
+    candidate_frame = _knowledge_frame_id(
+        request.target_boundary,
+        packed_candidate_recipient,
+        archive.num_players,
+        KnowledgeFrameKind.COUNTERFACTUAL_POST_CLUE,
     )
     append_axis = jnp.arange(candidate_opportunity_count, dtype=jnp.int32)
     append_valid = append_axis < candidate_restriction_count
@@ -391,55 +446,7 @@ def _compile_guarded_program(
         ),
     )
 
-    current_frame_id = (
-        (
-            request.target_boundary.astype(jnp.int32)
-            * archive.num_players.astype(jnp.int32)
-            + request.perspective_player.astype(jnp.int32)
-        )
-        * _FRAME_KIND_COUNT
-        + int(KnowledgeFrameKind.CURRENT_ACTOR)
-    )
-    cardinality_capacity = _SHARED_MANIFEST.compiler.table_rows[
-        ProgramTable.CARDINALITIES
-    ]
-    cardinality_axis = jnp.arange(cardinality_capacity, dtype=jnp.int32)
-    cardinality_valid = cardinality_axis < NUM_IDENTITIES
-    target_card_count = jnp.sum(
-        (archive.card_birth_boundary >= 0)
-        & (archive.card_birth_boundary <= request.target_boundary),
-        dtype=jnp.int32,
-    )
-    member_ids = jnp.broadcast_to(
-        jnp.arange(MAX_CARDS, dtype=jnp.int32),
-        (cardinality_capacity, MAX_CARDS),
-    )
-    member_ids = jnp.where(
-        member_ids < target_card_count,
-        member_ids,
-        jnp.asarray(-1, dtype=jnp.int32),
-    )
-    cardinalities = program.cardinalities.replace(
-        count=jnp.asarray(NUM_IDENTITIES, dtype=jnp.int32),
-        valid=cardinality_valid,
-        frame_id=jnp.where(cardinality_valid, current_frame_id, -1),
-        member_count=jnp.where(cardinality_valid, target_card_count, 0),
-        member_card_ids=jnp.where(cardinality_valid[:, None], member_ids, -1),
-        minimum_count=jnp.zeros((cardinality_capacity,), dtype=jnp.uint8),
-        maximum_count=jnp.where(
-            cardinality_valid,
-            _COPY_COUNTS[jnp.clip(cardinality_axis, 0, NUM_IDENTITIES - 1)],
-            0,
-        ).astype(jnp.uint8),
-        identity_mask=jnp.where(
-            cardinality_valid,
-            jnp.left_shift(
-                jnp.asarray(1, dtype=jnp.uint32),
-                jnp.clip(cardinality_axis, 0, NUM_IDENTITIES - 1).astype(jnp.uint32),
-            ),
-            jnp.uint32(0),
-        ),
-    )
+    cardinalities = _compile_copy_cardinalities(program, archive, request)
     return program.replace(
         decisions=decisions,
         guards=guards,
@@ -472,14 +479,11 @@ def compile_chronological_knowledge(
     ]
     hand_valid = hand_card_ids >= 0
     program = _compile_guarded_program(archive, request)
-    current_frame_id = (
-        (
-            request.target_boundary.astype(jnp.int32)
-            * archive.num_players.astype(jnp.int32)
-            + request.perspective_player.astype(jnp.int32)
-        )
-        * _FRAME_KIND_COUNT
-        + int(KnowledgeFrameKind.CURRENT_ACTOR)
+    current_frame_id = _knowledge_frame_id(
+        request.target_boundary,
+        request.perspective_player,
+        archive.num_players,
+        KnowledgeFrameKind.CURRENT_ACTOR,
     )
     restrictions = program.identity_restrictions
     matches = (
@@ -512,7 +516,16 @@ def project_compiled_knowledge(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
 ) -> HSMResult:
-    """Project compiled chronological knowledge into the public HSM Result."""
+    """Project compiled chronological knowledge into the public HSM Result.
+
+    Args:
+        archive: Fixed-shape chronological HSM Archive State.
+        request: Target/evidence boundaries and selected observer perspective.
+        compilation: Transient program and observer-facing hand projection.
+
+    Returns:
+        A fixed-shape HSM Result for the selected evaluation coordinate.
+    """
 
     result = empty_hsm_result(
         generation_id=archive.generation_id,
@@ -554,6 +567,13 @@ def project_compiled_knowledge(
 def validate_chronological_compilation(
     compilation: ChronologicalKnowledgeCompilation,
 ) -> None:
-    """Validate every emitted row against the shared reviewed manifest."""
+    """Validate every emitted row against the shared reviewed manifest.
+
+    Args:
+        compilation: Transient program and observer-facing hand projection.
+
+    Raises:
+        ValueError: If any row violates the reviewed structural manifest.
+    """
 
     validate_constraint_program(compilation.program, _SHARED_MANIFEST)

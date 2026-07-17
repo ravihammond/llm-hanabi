@@ -17,7 +17,9 @@ from obl.obl_train.hsm.contract import (
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
+    HSMEvaluationRequest,
 )
+from obl.obl_train.hsm.compiler import compile_chronological_knowledge
 
 
 def _standard_deck() -> list[int]:
@@ -80,6 +82,25 @@ def _evaluate(
         perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
         action_count=jnp.asarray(action_count, dtype=jnp.int8),
         noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+
+
+def _request(
+    *,
+    target_boundary: int,
+    evidence_boundary: int,
+    perspective_player: int = 0,
+) -> HSMEvaluationRequest:
+    """Build a standard two-player compiler request."""
+
+    return HSMEvaluationRequest(
+        target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
+        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=hsm.semantic_profile_from_config({}),
     )
@@ -344,3 +365,67 @@ def test_hidden_self_identity_substitution_preserves_actor_projection() -> None:
     right_result = _evaluate(implementation, right, target_boundary=0)
 
     hsm.assert_hsm_results_equal(left_result, right_result)
+
+
+def test_hindsight_evidence_does_not_create_decisions_for_future_cards() -> None:
+    """A later evidence boundary cannot add future births to the target model."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.PLAY, dtype=jnp.uint8),
+            card_id=jnp.asarray(5, dtype=jnp.int8),
+            target_player=jnp.asarray(-1, dtype=jnp.int8),
+            clue_value=jnp.asarray(-1, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+    )
+
+    compilation = compile_chronological_knowledge(
+        archive,
+        _request(target_boundary=0, evidence_boundary=1),
+    )
+
+    assert int(compilation.program.decisions.count) == 10
+
+
+def test_copy_cardinalities_freeze_born_cards_at_each_replay_boundary() -> None:
+    """Each historical copy constraint contains only cards born by its boundary."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.PLAY, dtype=jnp.uint8),
+            card_id=jnp.asarray(5, dtype=jnp.int8),
+            target_player=jnp.asarray(-1, dtype=jnp.int8),
+            clue_value=jnp.asarray(-1, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+    )
+
+    compilation = compile_chronological_knowledge(
+        archive,
+        _request(target_boundary=1, evidence_boundary=1),
+    )
+    cardinalities = compilation.program.cardinalities
+
+    assert int(cardinalities.count) == 2 * NUM_IDENTITIES
+    assert cardinalities.member_count[:NUM_IDENTITIES].tolist() == [10] * NUM_IDENTITIES
+    assert (
+        cardinalities.member_count[NUM_IDENTITIES : 2 * NUM_IDENTITIES].tolist()
+        == [11] * NUM_IDENTITIES
+    )
