@@ -23,7 +23,15 @@ from .workflow_adapters import (
 
 @dataclass(frozen=True)
 class WillflameComparisonScenario:
-    """Repository-owned chronological input for one deferred comparison."""
+    """Repository-owned chronological input for one deferred comparison.
+
+    Attributes:
+        scenario_id: Stable synthetic fixture identifier.
+        generation_id: Opaque archive generation identifier.
+        boundary_zero_game: Normalized initial physical game.
+        transitions: Chronological canonical transition sequence.
+        request: Complete HSM evaluation coordinate and options.
+    """
 
     scenario_id: str
     generation_id: jnp.ndarray
@@ -34,7 +42,15 @@ class WillflameComparisonScenario:
 
 @dataclass(frozen=True)
 class WillflameComparisonRecord:
-    """HSM output and separately retained synthetic partner classifications."""
+    """HSM output and separately retained synthetic partner classifications.
+
+    Attributes:
+        hsm_result: Normative repository HSM result.
+        partner_follow_mask: Synthetic partner follow classifications.
+        partner_violation_mask: Synthetic partner violation classifications.
+        follow_disagreement_mask: Actions whose follow classification differs.
+        violation_disagreement_mask: Actions whose violation classification differs.
+    """
 
     hsm_result: HSMResult
     partner_follow_mask: jnp.ndarray
@@ -51,6 +67,15 @@ def translate_willflame_comparison_scenario(
     The fixture uses repository Canonical Action IDs and JAXMARL-colored Deck
     Order. It is deliberately not a parser for a real Willflame installation or
     replay format.
+
+    Args:
+        fixture: Versioned synthetic comparison fixture.
+
+    Returns:
+        Validated chronological scenario using repository-owned contracts.
+
+    Raises:
+        ValueError: If the fixture schema, history, or coordinates are invalid.
     """
 
     if fixture.get("schema_version") != 1:
@@ -151,6 +176,17 @@ def run_willflame_comparison(
 
     Partner output cannot alter the scenario, HSM request, HSM result, or any
     normative expectation. This function has no Willflame runtime dependency.
+
+    Args:
+        implementation: HSM implementation used for normative evaluation.
+        scenario: Validated chronological synthetic scenario.
+        synthetic_partner: Stub invoked with the translated partner request.
+
+    Returns:
+        Normative result, partner masks, and disagreement masks.
+
+    Raises:
+        ValueError: If the synthetic partner response violates its contract.
     """
 
     archive = api.initialize_archive(

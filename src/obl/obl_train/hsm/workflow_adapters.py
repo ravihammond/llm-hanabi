@@ -32,16 +32,29 @@ from .contract import (
 
 @dataclass(frozen=True)
 class ArchiveProvenance:
-    """Non-semantic authority and audit metadata for an Archive Generation."""
+    """Non-semantic authority and audit metadata for an Archive Generation.
+
+    Attributes:
+        authority: Repository authority that produced the history.
+        source_id: Authority-local game or environment-lane identifier.
+        terminal_reason: Optional authority-specific ending reason.
+        authority_ended: Whether the authority has ended this generation.
+    """
 
     authority: str
     source_id: str
     terminal_reason: str | None = None
+    authority_ended: bool = False
 
 
 @dataclass(frozen=True)
 class NormalizedHSMHistory:
-    """One authority-neutral archive paired with non-semantic provenance."""
+    """One authority-neutral archive paired with non-semantic provenance.
+
+    Attributes:
+        archive: Authority-neutral physical and accepted-action history.
+        provenance: Non-semantic metadata retained outside HSM meaning.
+    """
 
     archive: HSMArchiveState
     provenance: ArchiveProvenance
@@ -49,7 +62,13 @@ class NormalizedHSMHistory:
 
 @dataclass(frozen=True)
 class JAXMARLStepNormalization:
-    """A recorded step and, when terminal, its replacement generation."""
+    """A recorded step and, when terminal, its replacement generation.
+
+    Attributes:
+        active_history: History that remains active after the step.
+        completed_history: Terminal pre-reset history, when auto-reset occurred.
+        did_reset: Whether the step initialized a replacement generation.
+    """
 
     active_history: NormalizedHSMHistory
     completed_history: NormalizedHSMHistory | None
@@ -57,7 +76,18 @@ class JAXMARLStepNormalization:
 
 
 def canonical_action_count(num_players: int, hand_size: int) -> int:
-    """Return the topology's real action count, including NOOP."""
+    """Return the topology's real action count, including NOOP.
+
+    Args:
+        num_players: Number of seats in the game.
+        hand_size: Live hand slots per seat.
+
+    Returns:
+        Number of topology actions including the NOOP sentinel.
+
+    Raises:
+        ValueError: If the values do not describe standard Hanabi geometry.
+    """
 
     _validate_geometry(num_players, hand_size)
     return 2 * hand_size + (num_players - 1) * 10 + 1
@@ -69,7 +99,19 @@ def boundary_zero_from_deck_order(
     num_players: int,
     first_player: int = 0,
 ) -> BoundaryZeroGame:
-    """Normalize a complete JAXMARL-colored Deck Order into Boundary 0."""
+    """Normalize a complete JAXMARL-colored Deck Order into Boundary 0.
+
+    Args:
+        deck_order: Complete deck in sequential deal and draw order.
+        num_players: Number of seats in the game.
+        first_player: Seat that acts at Boundary 0.
+
+    Returns:
+        Fixed-shape authority-neutral initial game state.
+
+    Raises:
+        ValueError: If the geometry, first player, or deck shape is invalid.
+    """
 
     hand_size = 5 if num_players <= 3 else 4
     _validate_geometry(num_players, hand_size)
@@ -120,7 +162,16 @@ def assert_hsm_archives_equal(
     *,
     ignore_generation_id: bool = False,
 ) -> None:
-    """Compare every semantic archive leaf, optionally mapping opaque identity."""
+    """Compare every semantic archive leaf, optionally mapping opaque identity.
+
+    Args:
+        actual: Archive produced by one workflow.
+        expected: Archive to compare against.
+        ignore_generation_id: Whether to map the opaque generation identifier.
+
+    Raises:
+        AssertionError: If structures or correctness-bearing leaves differ.
+    """
 
     if ignore_generation_id:
         expected = expected.replace(generation_id=actual.generation_id)
@@ -155,7 +206,21 @@ class _AuthorityAdapter:
         source_id: str,
         first_player: int = 0,
     ) -> NormalizedHSMHistory:
-        """Initialize one normalized Archive Generation."""
+        """Initialize one normalized Archive Generation.
+
+        Args:
+            generation_id: Nonzero opaque generation identifier.
+            deck_order: Complete deck in sequential deal and draw order.
+            num_players: Number of seats in the game.
+            source_id: Authority-local game or lane identifier.
+            first_player: Seat that acts at Boundary 0.
+
+        Returns:
+            Initialized normalized history with authority provenance.
+
+        Raises:
+            ValueError: If the generation or physical layout is invalid.
+        """
 
         game = boundary_zero_from_deck_order(
             deck_order,
@@ -185,7 +250,22 @@ class _AuthorityAdapter:
         legal_action_mask: jnp.ndarray,
         semantic_profile: SemanticProfile,
     ) -> HSMResult:
-        """Evaluate the normalized archive through the sole HSM operation."""
+        """Evaluate the normalized archive through the sole HSM operation.
+
+        Args:
+            history: Normalized history to evaluate.
+            target_boundary: Replay boundary whose meaning is requested.
+            evidence_boundary: Equal or later boundary supplying evidence.
+            perspective_player: Observer seat for the result.
+            legal_action_mask: Authority legal actions on the canonical axis.
+            semantic_profile: Convention profile used by the HSM.
+
+        Returns:
+            Complete HSM result for the requested coordinate.
+
+        Raises:
+            ValueError: If the legal-action projection is malformed.
+        """
 
         num_players = int(history.archive.num_players)
         hand_size = int(history.archive.hand_size)
@@ -208,7 +288,18 @@ class _AuthorityAdapter:
         history: NormalizedHSMHistory,
         repair: GroundedRepair,
     ) -> NormalizedHSMHistory:
-        """Submit one validated physical restriction from this authority."""
+        """Submit one validated physical restriction from this authority.
+
+        Args:
+            history: History whose physical identity is restricted.
+            repair: Authority-validated grounded restriction.
+
+        Returns:
+            History containing the admitted restriction.
+
+        Raises:
+            ValueError: If the repair is malformed or physically inconsistent.
+        """
 
         archive = api.admit_grounded_repair(
             self._implementation,
@@ -241,7 +332,18 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
         *,
         action_id: int,
     ) -> NormalizedHSMHistory:
-        """Record one accepted JAXMARL action-space index."""
+        """Record one accepted JAXMARL action-space index.
+
+        Args:
+            history: History at the pre-action boundary.
+            action_id: Accepted acting-player action index.
+
+        Returns:
+            History advanced by one canonical transition.
+
+        Raises:
+            ValueError: If the action is outside the canonical acting geometry.
+        """
 
         archive = self.record_action_archive(history.archive, action_id)
         return replace(history, archive=archive)
@@ -251,7 +353,19 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
         archive: HSMArchiveState,
         action_id: int | jnp.ndarray,
     ) -> HSMArchiveState:
-        """Record an accepted action through the archive-only compiled path."""
+        """Record an accepted action through the archive-only compiled path.
+
+        Args:
+            archive: Archive at the pre-action boundary.
+            action_id: Authority-validated acting-player action index.
+
+        Returns:
+            Archive advanced by one canonical transition. Invalid traced
+            sentinels and padding leave the archive unchanged.
+
+        Raises:
+            ValueError: If an eager action is invalid or physically impossible.
+        """
 
         transition = canonical_transition_from_action_id(archive, action_id)
         return self._implementation.record_transition(archive, transition)
@@ -261,7 +375,18 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
         history: NormalizedHSMHistory,
         authority_mask: jnp.ndarray,
     ) -> jnp.ndarray:
-        """Project an acting seat's JAXMARL mask onto the fixed HSM axis."""
+        """Project an acting seat's JAXMARL mask onto the fixed HSM axis.
+
+        Args:
+            history: Current normalized history.
+            authority_mask: JAXMARL legal mask for the acting player.
+
+        Returns:
+            Boolean legal mask padded to the fixed HSM action axis.
+
+        Raises:
+            ValueError: If the mask schema, padding, or NOOP entry is invalid.
+        """
 
         action_count = canonical_action_count(
             int(history.archive.num_players), int(history.archive.hand_size)
@@ -279,7 +404,20 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
         auto_reset_generation_id: int | None = None,
         auto_reset_deck_order: Sequence[Sequence[int]] | None = None,
     ) -> JAXMARLStepNormalization:
-        """Record a step before starting any auto-reset replacement generation."""
+        """Record a step before starting any auto-reset replacement generation.
+
+        Args:
+            history: Active pre-action history.
+            action_id: Accepted acting-player action index.
+            auto_reset_generation_id: Optional replacement generation identifier.
+            auto_reset_deck_order: Optional replacement physical deck.
+
+        Returns:
+            Step normalization retaining any terminal pre-reset history.
+
+        Raises:
+            ValueError: If replacement inputs are incomplete or invalid.
+        """
 
         if (auto_reset_generation_id is None) != (auto_reset_deck_order is None):
             raise ValueError(
@@ -330,7 +468,18 @@ class HanabiLiveHSMAdapter(_AuthorityAdapter):
         history: NormalizedHSMHistory,
         event: Mapping[str, Any],
     ) -> NormalizedHSMHistory:
-        """Consume one event, recording only a complete accepted action."""
+        """Consume one event, recording only a complete accepted action.
+
+        Args:
+            history: Current normalized live history.
+            event: One Canonical Public Event.
+
+        Returns:
+            Updated history or the unchanged history for non-actions.
+
+        Raises:
+            ValueError: If traffic is malformed, stale, or unsupported.
+        """
 
         event_type = event.get("type")
         if event_type == "game_finished":
@@ -340,12 +489,15 @@ class HanabiLiveHSMAdapter(_AuthorityAdapter):
                 provenance=replace(
                     history.provenance,
                     terminal_reason=None if reason is None else str(reason),
+                    authority_ended=True,
                 ),
             )
         if event_type in self._IGNORED_EVENT_TYPES:
             return history
         if event_type != "action_applied":
             raise ValueError(f"unsupported Hanabi.live public event {event_type!r}")
+        if history.provenance.authority_ended:
+            raise ValueError("Hanabi.live Archive Generation has already ended")
 
         expected_index = int(history.archive.transition_count)
         if event.get("turn_index") != expected_index:
@@ -361,7 +513,18 @@ class HanabiLiveHSMAdapter(_AuthorityAdapter):
         history: NormalizedHSMHistory,
         legal_actions: Sequence[Mapping[str, Any] | str],
     ) -> jnp.ndarray:
-        """Translate authority legal actions without enum or slot assumptions."""
+        """Translate authority legal actions without enum or slot assumptions.
+
+        Args:
+            history: Current normalized live history.
+            legal_actions: Hanabi.live action objects or encoded JSON objects.
+
+        Returns:
+            Boolean legal mask on the fixed canonical action axis.
+
+        Raises:
+            ValueError: If any live action is malformed or not acting-player legal.
+        """
 
         action_count = canonical_action_count(
             int(history.archive.num_players), int(history.archive.hand_size)
@@ -389,7 +552,18 @@ def canonical_transition_from_action_id(
     archive: HSMArchiveState,
     action_id: int | jnp.ndarray,
 ) -> CanonicalTransition:
-    """Translate one canonical/JAXMARL action index into accepted action facts."""
+    """Translate one canonical/JAXMARL action index into accepted action facts.
+
+    Args:
+        archive: Archive at the pre-action boundary.
+        action_id: Canonical acting-player action index.
+
+    Returns:
+        Minimal accepted-action facts for the archive reducer.
+
+    Raises:
+        ValueError: If an eager action is outside acting geometry or names padding.
+    """
 
     if isinstance(archive.transition_count, jax.core.Tracer) or isinstance(
         action_id, jax.core.Tracer
@@ -442,6 +616,8 @@ def _canonical_transition_from_action_id_jax(
     actor = archive.current_player[boundary]
     hand_size = archive.hand_size.astype(jnp.int32)
     num_players = archive.num_players.astype(jnp.int32)
+    action_count = 2 * hand_size + (num_players - 1) * 10 + 1
+    is_accepted_action = (action >= 0) & (action < action_count - 1)
     is_discard = action < hand_size
     is_play = (action >= hand_size) & (action < 2 * hand_size)
     is_card = is_discard | is_play
@@ -473,8 +649,11 @@ def _canonical_transition_from_action_id_jax(
             ),
         ),
     )
+    # Eager callers raise for NOOP and padded IDs. Traced callers arrive after
+    # authority validation, but keep an invalid kind as a final guard so an
+    # accidental sentinel or padded entry can never become a transition.
     return CanonicalTransition(
-        action_kind=action_kind.astype(jnp.uint8),
+        action_kind=jnp.where(is_accepted_action, action_kind, 255).astype(jnp.uint8),
         card_id=jnp.where(is_card, card_id, NULL_CARD_ID).astype(jnp.int8),
         target_player=jnp.where(is_card, NULL_PLAYER_ID, target).astype(jnp.int8),
         clue_value=jnp.where(is_card, NULL_CLUE_VALUE, clue_value).astype(jnp.int8),

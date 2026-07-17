@@ -124,6 +124,27 @@ def test_jaxmarl_action_normalization_composes_with_jit() -> None:
     assert int(archive.transition_clue_value[0]) == 3
 
 
+def test_jaxmarl_compiled_padding_never_becomes_a_transition() -> None:
+    """A padded action-axis entry cannot advance a compiled archive."""
+
+    adapter = hsm.JAXMARLHSMAdapter()
+    history = adapter.initialize_history(
+        generation_id=32,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="lane",
+    )
+    action_count = hsm.canonical_action_count(num_players=2, hand_size=5)
+    padded_action_id = action_count + 6
+
+    archive = jax.jit(adapter.record_action_archive)(
+        history.archive,
+        jnp.asarray(padded_action_id, dtype=jnp.int32),
+    )
+
+    assert int(archive.transition_count) == 0
+
+
 @pytest.mark.parametrize("num_players", (2, 3, 4, 5))
 def test_legal_actions_share_canonical_geometry_for_every_topology(
     num_players: int,
@@ -185,13 +206,11 @@ def test_live_non_actions_never_become_transitions_or_shared_terminal_state() ->
         {"type": "turn_started"},
         {"type": "noop"},
         {"type": "padding"},
-        {"type": "game_finished", "terminal_reason": "terminated_by_vote"},
     ):
         history = adapter.consume_public_event(history, event)
 
     assert int(history.archive.transition_count) == 0
     assert not bool(history.archive.terminal[0])
-    assert history.provenance.terminal_reason == "terminated_by_vote"
     with pytest.raises(ValueError, match="incomplete"):
         adapter.consume_public_event(
             history,
@@ -203,6 +222,38 @@ def test_live_non_actions_never_become_transitions_or_shared_terminal_state() ->
             {
                 "type": "action_applied",
                 "turn_index": 7,
+                "action": {"type": 0, "target": 0, "value": 0},
+            },
+        )
+    history = adapter.consume_public_event(
+        history,
+        {"type": "game_finished", "terminal_reason": "terminated_by_vote"},
+    )
+    assert history.provenance.terminal_reason == "terminated_by_vote"
+    assert not bool(history.archive.terminal[0])
+
+
+def test_live_authority_ending_rejects_later_accepted_actions() -> None:
+    """An ended live generation cannot be mutated by stale accepted traffic."""
+
+    adapter = hsm.HanabiLiveHSMAdapter()
+    history = adapter.initialize_history(
+        generation_id=4,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="game",
+    )
+    history = adapter.consume_public_event(
+        history,
+        {"type": "game_finished", "terminal_reason": "terminated_by_vote"},
+    )
+
+    with pytest.raises(ValueError, match="already ended"):
+        adapter.consume_public_event(
+            history,
+            {
+                "type": "action_applied",
+                "turn_index": 0,
                 "action": {"type": 0, "target": 0, "value": 0},
             },
         )
