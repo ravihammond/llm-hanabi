@@ -7,6 +7,13 @@ from .api import (
     initialize_archive,
     record_transition,
 )
+from .archive import (
+    ArchiveReplaySpine,
+    CardZone,
+    HSMArchiveState,
+    ReplayBoundaryRef,
+    ReplayBoundaryState,
+)
 from .config import SemanticProfile, semantic_profile_from_config
 from .contract import (
     BoundaryZeroGame,
@@ -25,14 +32,19 @@ from .scenarios import (
 
 __all__ = [
     "BoundaryZeroGame",
+    "ArchiveReplaySpine",
+    "CardZone",
     "CanonicalTransition",
     "CanonicalTransitionSequence",
     "ChronologicalScenario",
     "GroundedRepair",
     "HSMEvaluationRequest",
     "HSMImplementation",
+    "HSMArchiveState",
     "HSMResult",
     "SemanticProfile",
+    "ReplayBoundaryRef",
+    "ReplayBoundaryState",
     "admit_grounded_repair",
     "assert_hsm_results_equal",
     "evaluate_hsm",

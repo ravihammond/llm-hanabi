@@ -58,9 +58,11 @@ An implementation supplies four operations through `HSMImplementation`:
    Replay Boundary, one perspective player, one legal-action mask, and one
    semantic profile.
 
-The canonical route is intentionally not wired to a backend in this expand
-step. Archive replay and semantics arrive in later tickets without changing
-this boundary.
+`ArchiveReplaySpine` implements the authority-neutral physical archive portion
+of this boundary: Boundary-0 initialization, deterministic accepted-transition
+replay, generation-scoped boundary lookup, and dense Grounded Repairs. Semantic
+evaluation and canonical-route wiring arrive in later tickets without changing
+the public operation boundary.
 
 `ChronologicalScenario` is the normative behavioral format. It contains a
 Boundary-0 game, a fixed-shape chronological transition sequence, one declared
