@@ -12,6 +12,7 @@ from .contract import (
     MAX_HAND_SIZE,
     MAX_TRANSITIONS,
     NUM_IDENTITIES,
+    STANDARD_IDENTITY_COPY_COUNTS,
     ActionKind,
     ExactStatus,
     HSMEvaluationRequest,
@@ -39,7 +40,7 @@ _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _SHARED_MANIFEST = generate_shared_capacity_manifest()
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
-_COPY_COUNTS = jnp.asarray((3, 2, 2, 2, 1) * 5, dtype=jnp.uint8)
+_COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 
 
 @struct.dataclass

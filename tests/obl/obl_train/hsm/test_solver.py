@@ -156,6 +156,40 @@ def test_exact_query_uses_complete_relational_frame(
     assert int(state.decision_domains[0]) == expected_domain
 
 
+def test_exact_query_rejects_a_conflicting_singleton_result() -> None:
+    """Required exact work cannot trust a pre-narrowed incorrect answer."""
+
+    program = _three_card_program()
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+    )
+    queries = program.knowledge_queries.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.knowledge_queries.valid.at[0].set(True),
+        kind=program.knowledge_queries.kind.at[0].set(hsm.KnowledgeQueryKind.POSSIBLE),
+        frame_id=program.knowledge_queries.frame_id.at[0].set(0),
+        card_id=program.knowledge_queries.card_id.at[0].set(0),
+        result_decision_id=program.knowledge_queries.result_decision_id.at[0].set(0),
+        identity_mask=program.knowledge_queries.identity_mask.at[0].set(1),
+    )
+    program = program.replace(decisions=decisions, knowledge_queries=queries)
+    incorrect_state = narrow_decision(
+        initialize_solver_state(program),
+        program,
+        jnp.asarray(0),
+        jnp.asarray(1),
+    )
+
+    solved = solve_knowledge_queries(program, incorrect_state)
+    solution = solve_knowledge_frame(program, jnp.asarray(0), solved)
+
+    assert not bool(solved.consistent)
+    assert not bool(solution.satisfiable)
+
+
 def test_copy_filter_detects_a_hall_set_missed_by_scalar_counts() -> None:
     """Two singleton-capacity identities reserved by two cards leave a third."""
 
@@ -221,6 +255,63 @@ def test_query_dependency_cycle_is_an_invariant_defect() -> None:
         )
 
 
+def test_query_dependency_cycle_through_frame_constraints_is_a_defect() -> None:
+    """Query cycles mediated by guarded frame restrictions are rejected."""
+
+    program = hsm.empty_constraint_program(hsm.generate_capacity_manifest(2))
+    decisions = program.decisions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.decisions.valid.at[:2].set(True),
+        domain_size=program.decisions.domain_size.at[:2].set(2),
+        domain_mask=program.decisions.domain_mask.at[:2].set(3),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.guards.valid.at[:2].set(True),
+        decision_id=program.guards.decision_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(2),
+    )
+    queries = program.knowledge_queries.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.knowledge_queries.valid.at[:2].set(True),
+        kind=program.knowledge_queries.kind.at[:2].set(hsm.KnowledgeQueryKind.POSSIBLE),
+        frame_id=program.knowledge_queries.frame_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        card_id=program.knowledge_queries.card_id.at[:2].set(0),
+        result_decision_id=program.knowledge_queries.result_decision_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        identity_mask=program.knowledge_queries.identity_mask.at[:2].set(1),
+    )
+    restrictions = program.identity_restrictions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.identity_restrictions.valid.at[:2].set(True),
+        frame_id=program.identity_restrictions.frame_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        card_id=program.identity_restrictions.card_id.at[:2].set(0),
+        guard_id=program.identity_restrictions.guard_id.at[:2].set(
+            jnp.asarray((1, 0), dtype=jnp.int32)
+        ),
+        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
+            :2
+        ].set(1),
+    )
+
+    with pytest.raises(ValueError, match="query dependency cycle"):
+        validate_query_dependencies(
+            program.replace(
+                decisions=decisions,
+                guards=guards,
+                knowledge_queries=queries,
+                identity_restrictions=restrictions,
+            )
+        )
+
+
 def test_candidate_verification_independently_rechecks_joint_constraints() -> None:
     """A completed assignment is checked against raw cardinality rows."""
 
@@ -258,6 +349,57 @@ def test_candidate_verification_independently_rechecks_joint_constraints() -> No
     assert bool(verify_candidate(program, jnp.asarray(0, dtype=jnp.int32), satisfying))
     assert not bool(
         verify_candidate(program, jnp.asarray(0, dtype=jnp.int32), violating)
+    )
+
+
+def test_candidate_verification_rejects_an_incorrect_query_answer() -> None:
+    """Candidate verification independently rechecks exact query decisions."""
+
+    program = _three_card_program()
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+    )
+    queries = program.knowledge_queries.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.knowledge_queries.valid.at[0].set(True),
+        kind=program.knowledge_queries.kind.at[0].set(hsm.KnowledgeQueryKind.POSSIBLE),
+        frame_id=program.knowledge_queries.frame_id.at[0].set(0),
+        card_id=program.knowledge_queries.card_id.at[0].set(0),
+        result_decision_id=program.knowledge_queries.result_decision_id.at[0].set(0),
+        identity_mask=program.knowledge_queries.identity_mask.at[0].set(1),
+    )
+    program = program.replace(decisions=decisions, knowledge_queries=queries)
+    incorrect_state = narrow_decision(
+        initialize_solver_state(program),
+        program,
+        jnp.asarray(0),
+        jnp.asarray(1),
+    )
+    candidate = (
+        jnp.full((50,), -1, dtype=jnp.int8)
+        .at[:3]
+        .set(jnp.asarray((0, 1, 1), dtype=jnp.int8))
+    )
+    correct_state = solve_knowledge_queries(program, initialize_solver_state(program))
+
+    assert not bool(
+        verify_candidate(
+            program,
+            jnp.asarray(0, dtype=jnp.int32),
+            candidate,
+            incorrect_state,
+        )
+    )
+    assert bool(
+        verify_candidate(
+            program,
+            jnp.asarray(0, dtype=jnp.int32),
+            candidate,
+            correct_state,
+        )
     )
 
 

@@ -30,11 +30,18 @@ def _standard_deck() -> list[int]:
     return deck
 
 
-def _boundary_zero_game(num_players: int = 2) -> BoundaryZeroGame:
+def _boundary_zero_game(
+    num_players: int = 2, *, dealt_identities: tuple[int, ...] | None = None
+) -> BoundaryZeroGame:
     deck = _standard_deck()
-    for destination, identity in ((3, 5), (4, 6)):
-        source = deck.index(identity, 10)
-        deck[destination], deck[source] = deck[source], deck[destination]
+    if dealt_identities is None:
+        for destination, identity in ((3, 5), (4, 6)):
+            source = deck.index(identity, 10)
+            deck[destination], deck[source] = deck[source], deck[destination]
+    else:
+        for destination, identity in enumerate(dealt_identities):
+            source = deck.index(identity, destination)
+            deck[destination], deck[source] = deck[source], deck[destination]
     hand_identity = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint8)
     hand_valid = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
     hand_size = 5 if num_players <= 3 else 4
@@ -225,6 +232,41 @@ def test_copy_knowledge_is_actor_relative_at_the_same_boundary() -> None:
         == [full ^ ((1 << 2) | (1 << 3) | (1 << 4))] * 5
     )
     assert player_one.card_notes.candidate_identity_mask.tolist() == [full ^ 1] * 5
+
+
+def test_rank_clue_and_copy_exhaustion_produce_actor_relative_knowledge() -> None:
+    """Public history can make an identity known to one actor but only possible to another."""
+
+    game = _boundary_zero_game(dealt_identities=(4, 0, 0, 0, 1, 9, 14, 19, 24, 1))
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = hsm.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.REVEAL_RANK, dtype=jnp.uint8),
+            card_id=jnp.asarray(-1, dtype=jnp.int8),
+            target_player=jnp.asarray(0, dtype=jnp.int8),
+            clue_value=jnp.asarray(4, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+    )
+
+    recipient = _evaluate(
+        implementation, archive, target_boundary=1, perspective_player=0
+    )
+    other_actor = _evaluate(
+        implementation, archive, target_boundary=1, perspective_player=1
+    )
+    rank_five_mask = sum(1 << identity for identity in range(4, NUM_IDENTITIES, 5))
+
+    assert int(recipient.card_notes.candidate_identity_mask[0]) == 1 << 4
+    assert int(other_actor.card_notes.candidate_identity_mask[0]) & rank_five_mask
+    assert int(other_actor.card_notes.candidate_identity_mask[0]) != 1 << 4
 
 
 def test_real_chronological_compilation_runs_under_jit() -> None:

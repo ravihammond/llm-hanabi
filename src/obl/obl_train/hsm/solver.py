@@ -10,13 +10,16 @@ import jax.numpy as jnp
 from jax import lax
 import numpy as np
 
-from .contract import MAX_CARDS, NUM_IDENTITIES
+from .contract import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
 from .program import GuardedTemporalConstraintProgram, KnowledgeQueryKind
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
-_COPY_COUNTS = (3, 2, 2, 2, 1) * 5
 _COPY_SLOT_IDENTITIES = jnp.asarray(
-    [identity for identity, count in enumerate(_COPY_COUNTS) for _ in range(count)],
+    [
+        identity
+        for identity, count in enumerate(STANDARD_IDENTITY_COPY_COUNTS)
+        for _ in range(count)
+    ],
     dtype=jnp.int8,
 )
 
@@ -31,7 +34,13 @@ class GuardStatus(IntEnum):
 
 @struct.dataclass
 class SolverState:
-    """Explicitly threaded monotone state for one exact search node."""
+    """Explicitly threaded monotone state for one exact search node.
+
+    Attributes:
+        decision_domains: Current allowed-value masks for every Decision row.
+        guard_status: Current three-valued status for every Guard row.
+        consistent: Whether all narrowing performed at this node is consistent.
+    """
 
     decision_domains: jnp.ndarray
     guard_status: jnp.ndarray
@@ -40,7 +49,17 @@ class SolverState:
 
 @struct.dataclass
 class KnowledgeQueryCache:
-    """Optional collision-safe exact-query cache with fixed capacity."""
+    """Optional collision-safe exact-query cache with fixed capacity.
+
+    Attributes:
+        valid: Rows containing a stored exact answer.
+        kind: Knowledge Query kind component of each key.
+        frame_id: Owning Knowledge Frame component of each key.
+        card_id: Stable Card ID component of each key.
+        identity_mask: Candidate Identity Mask component of each key.
+        decision_domains: Complete decision context component of each key.
+        answer: Exact Boolean answer stored for each valid row.
+    """
 
     valid: jnp.ndarray
     kind: jnp.ndarray
@@ -71,7 +90,15 @@ def empty_knowledge_query_cache(
     *,
     capacity: int,
 ) -> KnowledgeQueryCache:
-    """Allocate an optional performance cache; zero disables caching."""
+    """Allocate an optional performance cache; zero disables caching.
+
+    Args:
+        program: Program whose Decision capacity determines exact-key shape.
+        capacity: Maximum number of cached answers.
+
+    Returns:
+        An empty fixed-capacity Knowledge Query cache.
+    """
 
     decision_capacity = program.decisions.domain_mask.shape[0]
     return KnowledgeQueryCache(
@@ -94,7 +121,19 @@ def query_cache_lookup(
     identity_mask: jnp.ndarray,
     decision_domains: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return a cached answer only after collision-safe exact-key equality."""
+    """Return a cached answer only after collision-safe exact-key equality.
+
+    Args:
+        cache: Fixed-capacity Knowledge Query cache.
+        kind: Requested Knowledge Query kind.
+        frame_id: Requested owning Knowledge Frame.
+        card_id: Requested Stable Card ID.
+        identity_mask: Requested Candidate Identity Mask.
+        decision_domains: Complete current decision context.
+
+    Returns:
+        A pair containing the exact-key hit flag and cached answer.
+    """
 
     if cache.valid.shape[0] == 0:
         return jnp.asarray(False), jnp.asarray(False)
@@ -121,7 +160,20 @@ def query_cache_store(
     decision_domains: jnp.ndarray,
     answer: jnp.ndarray,
 ) -> KnowledgeQueryCache:
-    """Store into the first free row, leaving a full cache unchanged."""
+    """Store into the first free row, leaving a full cache unchanged.
+
+    Args:
+        cache: Fixed-capacity Knowledge Query cache.
+        kind: Knowledge Query kind to include in the key.
+        frame_id: Owning Knowledge Frame to include in the key.
+        card_id: Stable Card ID to include in the key.
+        identity_mask: Candidate Identity Mask to include in the key.
+        decision_domains: Complete decision context to include in the key.
+        answer: Exact Boolean query answer.
+
+    Returns:
+        The updated cache, or the original cache when no row is free.
+    """
 
     if cache.valid.shape[0] == 0:
         return cache
@@ -174,7 +226,14 @@ def _guard_statuses(
 def initialize_solver_state(
     program: GuardedTemporalConstraintProgram,
 ) -> SolverState:
-    """Initialize one immutable root search node from compiled decisions."""
+    """Initialize one immutable root search node from compiled decisions.
+
+    Args:
+        program: Compiled Guarded Temporal Constraint Program.
+
+    Returns:
+        The root Solver State with all guards classified.
+    """
 
     domains = program.decisions.domain_mask
     consistent = jnp.all(jnp.where(program.decisions.valid, domains != 0, True))
@@ -191,7 +250,17 @@ def narrow_decision(
     decision_id: jnp.ndarray,
     allowed_value_mask: jnp.ndarray,
 ) -> SolverState:
-    """Return a child node narrowed by an assumption, preserving the parent."""
+    """Return a child node narrowed by an assumption, preserving the parent.
+
+    Args:
+        state: Parent Solver State.
+        program: Compiled Guarded Temporal Constraint Program.
+        decision_id: Decision row to narrow.
+        allowed_value_mask: Values retained by the child assumption.
+
+    Returns:
+        A new child Solver State; the parent remains unchanged.
+    """
 
     safe_decision = jnp.maximum(decision_id, 0)
     narrowed = state.decision_domains[safe_decision] & allowed_value_mask.astype(
@@ -213,6 +282,9 @@ def _augment_matching(
     """Find and apply one augmenting path without recursion."""
 
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
+    # Breadth-first state records the alternating path in reverse: each newly
+    # reached slot remembers its source card, and each displaced card remembers
+    # the occupied slot through which it was reached.
     frontier = card_axis == start_card
     seen_cards = frontier
     seen_slots = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
@@ -285,6 +357,8 @@ def _augment_matching(
     )
 
     def flip(_, state):
+        # Walk those reverse links from the free slot and flip every alternating
+        # edge. MAX_CARDS bounds the path length and keeps control flow static.
         matching, slot = state
         active = slot >= 0
         safe_slot = jnp.maximum(slot, 0)
@@ -341,6 +415,13 @@ def enforce_copy_feasibility(
     Each retained card--Identity edge is independently forced and kept only
     when a complete capacitated matching exists. This detects copy exhaustion,
     multiplicity conflicts, and Hall sets without relying on scalar counts.
+
+    Args:
+        identity_domains: Candidate Identity Mask for every Stable Card row.
+        card_valid: Stable Cards participating in the selected frame.
+
+    Returns:
+        Frame feasibility and exactly supported card--Identity edges.
     """
 
     base_satisfiable = _has_complete_copy_assignment(identity_domains, card_valid)
@@ -644,7 +725,18 @@ def solve_knowledge_frame(
     assumed_card_id: jnp.ndarray | None = None,
     assumed_identity_mask: jnp.ndarray | None = None,
 ) -> FrameSolution:
-    """Solve exact Physical Card Identity feasibility for one frame."""
+    """Solve exact Physical Card Identity feasibility for one frame.
+
+    Args:
+        program: Compiled Guarded Temporal Constraint Program.
+        frame_id: Knowledge Frame row to solve.
+        state: Optional already-narrowed Solver State.
+        assumed_card_id: Optional Stable Card constrained by a subsolve.
+        assumed_identity_mask: Candidate Identity Mask required by the subsolve.
+
+    Returns:
+        Frame satisfiability and exactly supported identity domains.
+    """
 
     if state is None:
         state = initialize_solver_state(program)
@@ -710,7 +802,12 @@ def solve_knowledge_frame(
     )
     solution = enforce_copy_feasibility(domains, card_valid)
     return solution.replace(
-        satisfiable=(solution.satisfiable & nonempty & cardinalities_consistent)
+        satisfiable=(
+            solution.satisfiable
+            & state.consistent
+            & nonempty
+            & cardinalities_consistent
+        )
     )
 
 
@@ -718,18 +815,21 @@ def solve_knowledge_queries(
     program: GuardedTemporalConstraintProgram,
     state: SolverState,
 ) -> SolverState:
-    """Resolve acyclic POSSIBLE and KNOWN rows by exact subsolves."""
+    """Resolve acyclic POSSIBLE and KNOWN rows by exact subsolves.
+
+    Args:
+        program: Compiled Guarded Temporal Constraint Program.
+        state: Solver State supplying the owning frame context.
+
+    Returns:
+        State narrowed by every active exact query answer.
+    """
 
     queries = program.knowledge_queries
 
     def solve_query(index, current_state):
-        result_decision = queries.result_decision_id[index]
-        safe_result = jnp.maximum(result_decision, 0)
-        result_domain = current_state.decision_domains[safe_result]
-        unresolved = (result_domain & (result_domain - jnp.uint32(1))) != 0
         active = (
             queries.valid[index]
-            & unresolved
             & _guard_is_true(
                 program, current_state.decision_domains, queries.guard_id[index]
             )
@@ -797,10 +897,13 @@ def solve_knowledge_queries(
 def validate_query_dependencies(
     program: GuardedTemporalConstraintProgram,
 ) -> None:
-    """Reject cycles between exact-query result decisions and query guards.
+    """Reject cycles in complete exact-query frame dependencies.
 
     This is a compile-time invariant check. Runtime solving remains pure JAX
     and assumes the compiler has supplied an acyclic dependency graph.
+
+    Args:
+        program: Compiled Guarded Temporal Constraint Program to validate.
 
     Raises:
         ValueError: If query result ownership is ambiguous or cyclic.
@@ -810,7 +913,6 @@ def validate_query_dependencies(
     query_count = int(queries.count)
     valid = np.asarray(queries.valid[:query_count], dtype=bool)
     results = np.asarray(queries.result_decision_id[:query_count], dtype=np.int32)
-    guard_ids = np.asarray(queries.guard_id[:query_count], dtype=np.int32)
     guard_decisions = np.asarray(program.guards.decision_id, dtype=np.int32)
     producers: dict[int, int] = {}
     for query_id in range(query_count):
@@ -822,13 +924,97 @@ def validate_query_dependencies(
         producers[decision_id] = query_id
 
     dependencies: list[list[int]] = [[] for _ in range(query_count)]
+
+    def dependency_decisions(query_id: int) -> set[int]:
+        """Collect decisions consumed by one query's complete frame subsolve."""
+
+        frame_id = int(queries.frame_id[query_id])
+        queried_card = int(queries.card_id[query_id])
+        decisions: set[int] = set()
+        visited_provenance: set[int] = set()
+
+        def add_decision(decision_id: int) -> None:
+            if decision_id >= 0:
+                decisions.add(decision_id)
+
+        def add_guard(guard_id: int) -> None:
+            if guard_id >= 0:
+                add_decision(int(guard_decisions[guard_id]))
+                add_source(int(program.guards.source_id[guard_id]))
+
+        def add_provenance(provenance_id: int) -> None:
+            if provenance_id < 0 or provenance_id in visited_provenance:
+                return
+            visited_provenance.add(provenance_id)
+            row = program.provenance
+            add_guard(int(row.guard_id[provenance_id]))
+            add_source(int(row.source_id[provenance_id]))
+            add_decision(int(row.inherited_decision_id[provenance_id]))
+            add_evidence(int(row.evidence_id[provenance_id]))
+            parent_count = int(row.parent_count[provenance_id])
+            for parent_id in np.asarray(
+                row.parent_ids[provenance_id, :parent_count], dtype=np.int32
+            ):
+                add_provenance(int(parent_id))
+
+        def add_source(source_id: int) -> None:
+            if source_id < 0:
+                return
+            add_decision(int(program.sources.trust_decision_id[source_id]))
+            add_provenance(int(program.sources.provenance_id[source_id]))
+
+        def add_evidence(evidence_id: int) -> None:
+            if evidence_id < 0:
+                return
+            row = program.evidence_availability
+            add_guard(int(row.guard_id[evidence_id]))
+            add_source(int(row.source_id[evidence_id]))
+            add_provenance(int(row.provenance_id[evidence_id]))
+
+        add_guard(int(queries.guard_id[query_id]))
+        add_source(int(queries.source_id[query_id]))
+
+        relevant_cards = {queried_card}
+        restrictions = program.identity_restrictions
+        for row_id in np.flatnonzero(np.asarray(restrictions.valid, dtype=bool)):
+            if int(restrictions.frame_id[row_id]) != frame_id:
+                continue
+            relevant_cards.add(int(restrictions.card_id[row_id]))
+            add_guard(int(restrictions.guard_id[row_id]))
+            add_source(int(restrictions.source_id[row_id]))
+            add_evidence(int(restrictions.evidence_id[row_id]))
+
+        cardinalities = program.cardinalities
+        for row_id in np.flatnonzero(np.asarray(cardinalities.valid, dtype=bool)):
+            if int(cardinalities.frame_id[row_id]) == frame_id:
+                add_guard(int(cardinalities.guard_id[row_id]))
+                add_source(int(cardinalities.source_id[row_id]))
+
+        relation_specs = (
+            (program.play_connections, "focus_card_id", "identity_decision_id", None),
+            (program.play_prerequisites, "card_id", "identity_decision_id", None),
+            (program.witnesses, "card_id", "identity_decision_id", "provenance_id"),
+        )
+        for table, card_field, decision_field, provenance_field in relation_specs:
+            table_cards = getattr(table, card_field)
+            for row_id in np.flatnonzero(np.asarray(table.valid, dtype=bool)):
+                if int(table_cards[row_id]) not in relevant_cards:
+                    continue
+                add_guard(int(table.guard_id[row_id]))
+                add_source(int(table.source_id[row_id]))
+                add_decision(int(getattr(table, decision_field)[row_id]))
+                if provenance_field is not None:
+                    add_provenance(int(getattr(table, provenance_field)[row_id]))
+        return decisions
+
     for query_id in range(query_count):
-        if not valid[query_id] or guard_ids[query_id] < 0:
+        if not valid[query_id]:
             continue
-        decision_id = int(guard_decisions[guard_ids[query_id]])
-        producer = producers.get(decision_id)
-        if producer is not None:
-            dependencies[query_id].append(producer)
+        dependencies[query_id].extend(
+            producer
+            for decision_id in dependency_decisions(query_id)
+            if (producer := producers.get(decision_id)) is not None
+        )
 
     colors = [0] * query_count
 
@@ -907,7 +1093,9 @@ def _verify_candidate_with_state(
         jnp.where(card_valid, safe_assignment, NUM_IDENTITIES),
         length=NUM_IDENTITIES + 1,
     )[:NUM_IDENTITIES]
-    copy_limits_hold = jnp.all(copy_counts <= jnp.asarray(_COPY_COUNTS))
+    copy_limits_hold = jnp.all(
+        copy_counts <= jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS)
+    )
 
     provenance_active = _provenance_activation(program, state, frame_id)
 
@@ -1037,6 +1225,9 @@ def _has_verified_frame_candidate(
         return ~found & ~done
 
     def body(search_state):
+        # Each depth owns a next-identity cursor. Choosing advances the cursor
+        # before descending; exhaustion clears the card and returns to the
+        # parent, so restoration needs no Python stack or dynamic allocation.
         depth, current_assignment, current_cursors, _, _ = search_state
 
         def empty_frame(_):
@@ -1111,13 +1302,92 @@ def _has_verified_frame_candidate(
     return found
 
 
+def _knowledge_query_answers_hold(
+    program: GuardedTemporalConstraintProgram,
+    state: SolverState,
+) -> jnp.ndarray:
+    """Independently recompute every active exact-query result decision."""
+
+    queries = program.knowledge_queries
+
+    def verify_query(index, currently_valid):
+        result_decision = queries.result_decision_id[index]
+        safe_result = jnp.maximum(result_decision, 0)
+        active = (
+            queries.valid[index]
+            & _guard_is_true(program, state.decision_domains, queries.guard_id[index])
+            & _source_is_active(
+                program,
+                state,
+                queries.source_id[index],
+                queries.frame_id[index],
+            )
+        )
+
+        def recompute(_):
+            # The stored answer must not constrain its own subsolve. Restore
+            # that result to its root domain while retaining its dependencies.
+            verification_domains = state.decision_domains.at[safe_result].set(
+                program.decisions.domain_mask[safe_result]
+            )
+            verification_state = state.replace(
+                decision_domains=verification_domains,
+                guard_status=_guard_statuses(program, verification_domains),
+            )
+            query_mask = queries.identity_mask[index]
+            is_possible = queries.kind[index] == int(KnowledgeQueryKind.POSSIBLE)
+            assumption = jnp.where(
+                is_possible,
+                query_mask,
+                jnp.uint32(_FULL_IDENTITY_MASK) & ~query_mask,
+            )
+            subsolve = solve_knowledge_frame(
+                program,
+                queries.frame_id[index],
+                verification_state,
+                assumed_card_id=queries.card_id[index],
+                assumed_identity_mask=assumption,
+            )
+            satisfiable = subsolve.satisfiable & _has_verified_frame_candidate(
+                program, queries.frame_id[index], verification_state, subsolve
+            )
+            answer = jnp.where(is_possible, satisfiable, ~satisfiable)
+            expected_domain = jnp.where(answer, jnp.uint32(2), jnp.uint32(1))
+            return state.decision_domains[safe_result] == expected_domain
+
+        answer_holds = lax.cond(
+            active,
+            recompute,
+            lambda _: jnp.asarray(True, dtype=jnp.bool_),
+            operand=None,
+        )
+        return currently_valid & answer_holds
+
+    return lax.fori_loop(
+        0,
+        queries.valid.shape[0],
+        verify_query,
+        jnp.asarray(True, dtype=jnp.bool_),
+    )
+
+
 def verify_candidate(
     program: GuardedTemporalConstraintProgram,
     frame_id: jnp.ndarray,
     identity_assignment: jnp.ndarray,
     state: SolverState | None = None,
 ) -> jnp.ndarray:
-    """Independently verify one completed candidate from raw program rows."""
+    """Independently verify one completed candidate from raw program rows.
+
+    Args:
+        program: Compiled Guarded Temporal Constraint Program.
+        frame_id: Knowledge Frame owning the candidate.
+        identity_assignment: Completed Physical Card Identity assignment.
+        state: Optional already-narrowed Solver State.
+
+    Returns:
+        Whether the assignment and every active exact query independently hold.
+    """
 
     if state is None:
         state = initialize_solver_state(program)
@@ -1127,4 +1397,6 @@ def verify_candidate(
             lambda value: value,
             state,
         )
-    return _verify_candidate_with_state(program, frame_id, identity_assignment, state)
+    return _verify_candidate_with_state(
+        program, frame_id, identity_assignment, state
+    ) & _knowledge_query_answers_hold(program, state)
