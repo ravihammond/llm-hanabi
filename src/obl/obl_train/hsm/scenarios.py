@@ -28,7 +28,17 @@ from .contract import (
 
 @struct.dataclass
 class CanonicalTransitionSequence:
-    """Canonically padded chronological Canonical Transition tape."""
+    """Canonically padded chronological Canonical Transition tape.
+
+    Attributes:
+        count: Number of accepted transitions in the valid prefix.
+        valid: Validity mask over the fixed transition axis.
+        action_kind: Numeric action kind for each transition.
+        card_id: Guarded Stable Card ID payload for each transition.
+        target_player: Guarded clue-recipient payload for each transition.
+        clue_value: Guarded zero-based clue value for each transition.
+        clue_is_color: Whether each guarded clue payload names a color.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -39,7 +49,14 @@ class CanonicalTransitionSequence:
     clue_is_color: jnp.ndarray
 
     def transition_at(self, index: int) -> CanonicalTransition:
-        """Return one scalar transition from the valid prefix."""
+        """Return one scalar transition from the valid prefix.
+
+        Args:
+            index: Zero-based position in the valid transition prefix.
+
+        Returns:
+            The Canonical Transition stored at the selected position.
+        """
 
         return CanonicalTransition(
             action_kind=self.action_kind[index],
@@ -52,7 +69,15 @@ class CanonicalTransitionSequence:
 
 @struct.dataclass
 class ChronologicalScenario:
-    """One Boundary-0 history, evaluation coordinate, and complete result."""
+    """One Boundary-0 history, evaluation coordinate, and complete result.
+
+    Attributes:
+        generation_id: Nonzero Archive Generation ID for the scenario.
+        boundary_zero_game: Authority-neutral Boundary-0 physical game.
+        transitions: Accepted actions ordered chronologically.
+        request: Declared evaluation boundary and perspective coordinates.
+        expected_result: Complete independently specified HSM Result.
+    """
 
     generation_id: jnp.ndarray
     boundary_zero_game: BoundaryZeroGame
@@ -136,8 +161,18 @@ def assert_hsm_results_equal(actual: HSMResult, expected: HSMResult) -> None:
                 f"{jax.tree_util.keystr(actual_path)} != "
                 f"{jax.tree_util.keystr(expected_path)}"
             )
+        path = jax.tree_util.keystr(actual_path)
+        if actual_leaf.shape != expected_leaf.shape:
+            raise AssertionError(
+                f"HSM Result shape differs at {path}: "
+                f"{actual_leaf.shape} != {expected_leaf.shape}"
+            )
+        if actual_leaf.dtype != expected_leaf.dtype:
+            raise AssertionError(
+                f"HSM Result dtype differs at {path}: "
+                f"{actual_leaf.dtype} != {expected_leaf.dtype}"
+            )
         if not bool(jnp.array_equal(actual_leaf, expected_leaf)):
-            path = jax.tree_util.keystr(actual_path)
             raise AssertionError(
                 f"HSM Result differs at {path}: {actual_leaf!r} != {expected_leaf!r}"
             )
@@ -147,7 +182,18 @@ def run_scenario(
     implementation: HSMImplementation,
     scenario: ChronologicalScenario,
 ) -> HSMResult:
-    """Run one chronological scenario solely through public HSM operations."""
+    """Run one chronological scenario solely through public HSM operations.
+
+    Args:
+        implementation: HSM backend exercised by the scenario.
+        scenario: Boundary-0 game, chronological history, and expected result.
+
+    Returns:
+        The backend's complete HSM Result after successful comparison.
+
+    Raises:
+        AssertionError: If the actual result differs from the expected result.
+    """
 
     archive = initialize_archive(
         implementation,

@@ -96,6 +96,15 @@ class BoundaryZeroGame:
 
     HSM Hand Slot zero is the oldest/rightmost card. Invalid hand and draw
     entries are canonical padding and their identity entries must be zero.
+
+    Attributes:
+        num_players: Number of seats in the standard Hanabi topology.
+        hand_size: Live HSM Hand Slots per player for this topology.
+        first_player: Seat that acts at Boundary 0.
+        initial_hand_valid: Validity mask over player and hand-slot axes.
+        initial_hand_identity: Physical Card Identity for each initial slot.
+        draw_pile_valid: Validity mask over the canonically padded draw pile.
+        draw_pile_identity: Physical Card Identity for each draw-pile entry.
     """
 
     num_players: jnp.ndarray
@@ -109,7 +118,15 @@ class BoundaryZeroGame:
 
 @struct.dataclass
 class CanonicalTransition:
-    """Minimal accepted action payload recorded between Replay Boundaries."""
+    """Minimal accepted action payload recorded between Replay Boundaries.
+
+    Attributes:
+        action_kind: Numeric accepted-action kind.
+        card_id: Stable Card ID for a guarded play or discard payload.
+        target_player: Absolute clue recipient seat for a guarded clue payload.
+        clue_value: Zero-based color or rank value for a guarded clue payload.
+        clue_is_color: Whether a guarded clue payload names a color.
+    """
 
     action_kind: jnp.ndarray
     card_id: jnp.ndarray
@@ -120,7 +137,15 @@ class CanonicalTransition:
 
 @struct.dataclass
 class GroundedRepair:
-    """Card-local Physical Identity restriction available from one boundary."""
+    """Card-local Physical Identity restriction available from one boundary.
+
+    Attributes:
+        generation_id: Archive Generation ID to which the repair applies.
+        available_from_boundary: First evidence boundary that admits the repair.
+        card_id: Stable Card ID constrained by the repair.
+        allowed_identity_mask: Allowed Physical Card Identities.
+        excluded_identity_mask: Excluded Physical Card Identities.
+    """
 
     generation_id: jnp.ndarray
     available_from_boundary: jnp.ndarray
@@ -131,7 +156,17 @@ class GroundedRepair:
 
 @struct.dataclass
 class HSMEvaluationRequest:
-    """Complete input selecting one observer-relative semantic evaluation."""
+    """Complete input selecting one observer-relative semantic evaluation.
+
+    Attributes:
+        target_boundary: Replay Boundary whose meaning is interpreted.
+        evidence_boundary: Equal-or-later boundary supplying grounded evidence.
+        perspective_player: Player whose Observer Replay Projection is used.
+        action_count: Number of Canonical Action IDs in the selected topology.
+        noop_action_id: Topology's Canonical NOOP Action ID.
+        legal_action_mask: Sole physical-legality mask over the fixed action axis.
+        semantic_profile: Stable Level-1 semantic configuration.
+    """
 
     target_boundary: jnp.ndarray
     evidence_boundary: jnp.ndarray
@@ -144,7 +179,23 @@ class HSMEvaluationRequest:
 
 @struct.dataclass
 class CardNotes:
-    """Observer-relative semantic identity masks for current HSM Hand Slots."""
+    """Observer-relative semantic identity masks for current HSM Hand Slots.
+
+    Attributes:
+        valid: Valid current HSM Hand Slots.
+        stable_card_id: Stable Card ID occupying each valid slot.
+        candidate_identity_mask: Observer-possible identities for each card.
+        play_identity_mask: Identities supported by the unified Play meaning.
+        ready_play_identity_mask: Play identities with no unmet prerequisite.
+        waiting_play_identity_mask: Play identities with ordered prerequisites.
+        five_save_identity_mask: Identities supported by 5 Save.
+        two_save_identity_mask: Identities supported by 2 Save.
+        critical_save_identity_mask: Identities supported by Critical Save.
+        prompt_identity_mask: Identities supported by a Prompt obligation.
+        finesse_identity_mask: Identities supported by a Finesse obligation.
+        good_touch_identity_mask: Identities supported by Good Touch.
+        trash_identity_mask: Identities known to be Trash.
+    """
 
     valid: jnp.ndarray
     stable_card_id: jnp.ndarray
@@ -163,7 +214,16 @@ class CardNotes:
 
 @struct.dataclass
 class PlayConnections:
-    """Complete bounded Play paths and their ordered prerequisites."""
+    """Complete bounded Play paths and their ordered prerequisites.
+
+    Attributes:
+        valid: Valid Play connection rows.
+        focus_card_id: Stable Card ID promised to become playable.
+        focus_identity_mask: Supported identities for the focused card.
+        prerequisite_count: Number of ordered prerequisites in each row.
+        prerequisite_card_ids: Ordered prerequisite Stable Card IDs.
+        prerequisite_identity_masks: Supported identities for prerequisites.
+    """
 
     valid: jnp.ndarray
     focus_card_id: jnp.ndarray
@@ -175,7 +235,19 @@ class PlayConnections:
 
 @struct.dataclass
 class Obligations:
-    """Complete bounded Prompt and Finesse obligation projections."""
+    """Complete bounded Prompt and Finesse obligation projections.
+
+    Attributes:
+        valid: Valid obligation rows.
+        kind: Numeric Prompt or Finesse obligation kind.
+        owner_player: Unique player that owns the obligation.
+        focus_card_id: Stable Card ID whose Play path owns the obligation.
+        focus_identity_mask: Supported identities for the focused card.
+        candidate_count: Number of ordered candidates in the owner's hand.
+        current_candidate_index: Candidate currently expected to respond.
+        candidate_card_ids: Ordered candidate Stable Card IDs.
+        candidate_identity_masks: Supported identities for candidates.
+    """
 
     valid: jnp.ndarray
     kind: jnp.ndarray
@@ -190,7 +262,18 @@ class Obligations:
 
 @struct.dataclass
 class ActionClassification:
-    """Final, per-rule, focused-meaning, and evidence action axes."""
+    """Final, per-rule, focused-meaning, and evidence action axes.
+
+    Attributes:
+        available: Whether the perspective owns the decision boundary.
+        action_valid: Valid Canonical Action IDs for the selected topology.
+        final_follow_mask: Final convention-following actions.
+        final_violation_mask: Final convention-violating actions.
+        rule_follow_mask: Per-classifier convention-following actions.
+        rule_violation_mask: Per-classifier convention-violating actions.
+        focused_meaning_mask: Peer focused meanings by action.
+        semantic_evidence_mask: Explanatory evidence flags by action.
+    """
 
     available: jnp.ndarray
     action_valid: jnp.ndarray
@@ -204,7 +287,13 @@ class ActionClassification:
 
 @struct.dataclass
 class RelaxedSources:
-    """Exact minimum-relaxation source information."""
+    """Exact minimum-relaxation source information.
+
+    Attributes:
+        count: Number of relaxed convention sources.
+        valid: Valid relaxed-source rows.
+        source_transition_index: Canonical Transition that emitted each source.
+    """
 
     count: jnp.ndarray
     valid: jnp.ndarray
@@ -213,7 +302,15 @@ class RelaxedSources:
 
 @struct.dataclass
 class SolverDiagnostics:
-    """Correctness-bearing exact-solver completion diagnostics."""
+    """Correctness-bearing exact-solver completion diagnostics.
+
+    Attributes:
+        retained_interpretation_count: Exact interpretations aggregated.
+        decision_count: Finite-domain decisions represented by the solve.
+        propagation_count: Propagation work performed.
+        exact_knowledge_query_count: Exact POSSIBLE/KNOWN queries performed.
+        minimum_relaxed_source_count: Proven minimum source relaxation count.
+    """
 
     retained_interpretation_count: jnp.ndarray
     decision_count: jnp.ndarray
@@ -224,7 +321,19 @@ class SolverDiagnostics:
 
 @struct.dataclass
 class CapacityDiagnostics:
-    """Structural usage reported against the frozen contract bounds."""
+    """Structural usage reported against the frozen contract bounds.
+
+    Attributes:
+        within_proven_capacity: Whether all structural proofs remain satisfied.
+        transition_count: Canonical Transitions used.
+        card_count: Stable Card IDs used.
+        connection_count: Play connection rows used.
+        obligation_count: Prompt/Finesse obligation rows used.
+        transition_capacity: Frozen Canonical Transition capacity.
+        card_capacity: Frozen Stable Card capacity.
+        connection_capacity: Frozen Play connection capacity.
+        obligation_capacity: Frozen obligation capacity.
+    """
 
     within_proven_capacity: jnp.ndarray
     transition_count: jnp.ndarray
@@ -239,7 +348,23 @@ class CapacityDiagnostics:
 
 @struct.dataclass
 class HSMResult:
-    """The sole complete semantic result shared by every workflow."""
+    """The sole complete semantic result shared by every workflow.
+
+    Attributes:
+        generation_id: Archive Generation ID interpreted by this result.
+        target_boundary: Replay Boundary whose meaning was interpreted.
+        evidence_boundary: Boundary supplying grounded evidence.
+        perspective_player: Player perspective used for replay projection.
+        semantic_profile_id: Stable identity of the semantic configuration.
+        exact_status: Exact Trusted or Exact Relaxed completion status.
+        card_notes: Observer-relative current-hand semantic notes.
+        play_connections: Complete bounded Play paths.
+        obligations: Complete bounded Prompt/Finesse obligations.
+        action_classification: Final, per-rule, meaning, and evidence axes.
+        relaxed_sources: Exact minimum-relaxation source details.
+        solver_diagnostics: Exact-solver completion diagnostics.
+        capacity_diagnostics: Frozen-capacity usage diagnostics.
+    """
 
     generation_id: jnp.ndarray
     target_boundary: jnp.ndarray
@@ -389,8 +514,8 @@ def validate_hsm_result(
         request: Request whose legal-action geometry produced the result.
 
     Raises:
-        ValueError: If masks overlap, classify NOOP, classify illegal actions,
-            or populate padded action slots.
+        ValueError: If unavailable semantics are populated, masks overlap,
+            classify NOOP or illegal actions, or populate padded action slots.
     """
 
     classification = result.action_classification
@@ -401,10 +526,30 @@ def validate_hsm_result(
     if bool(jnp.any(overlap)):
         raise ValueError("final follow and violation masks must be disjoint")
 
-    classified = jnp.logical_or(
+    final_classified = jnp.logical_or(
         classification.final_follow_mask,
         classification.final_violation_mask,
     )
+    rule_classified = jnp.any(
+        jnp.logical_or(
+            classification.rule_follow_mask,
+            classification.rule_violation_mask,
+        ),
+        axis=0,
+    )
+    classified = jnp.logical_or(final_classified, rule_classified)
+    action_semantics_populated = jnp.logical_or(
+        jnp.any(classified),
+        jnp.logical_or(
+            jnp.any(classification.focused_meaning_mask),
+            jnp.any(classification.semantic_evidence_mask),
+        ),
+    )
+    if not bool(classification.available) and bool(action_semantics_populated):
+        raise ValueError(
+            "action semantics must be empty when classification is unavailable"
+        )
+
     noop_action_id = int(request.noop_action_id)
     if bool(classified[noop_action_id]):
         raise ValueError("acting-player NOOP must remain semantically neutral")

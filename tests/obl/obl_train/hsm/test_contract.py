@@ -145,6 +145,7 @@ def test_final_masks_are_disjoint_non_complementary_and_noop_neutral() -> None:
         exact_status=ExactStatus.EXACT_TRUSTED,
     )
     classification = result.action_classification.replace(
+        available=jnp.asarray(True, dtype=jnp.bool_),
         final_follow_mask=result.action_classification.final_follow_mask.at[0].set(
             True
         ),
@@ -183,4 +184,83 @@ def test_result_validation_rejects_overlapping_final_masks() -> None:
         validate_hsm_result(
             result.replace(action_classification=classification),
             _request(),
+        )
+
+
+def test_result_validation_rejects_per_rule_noop_classification() -> None:
+    """NOOP cannot be classified by an individual HSM Classification Row."""
+
+    request = _request()
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(7, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    classification = result.action_classification.replace(
+        available=jnp.asarray(True, dtype=jnp.bool_),
+        rule_follow_mask=result.action_classification.rule_follow_mask.at[0, 20].set(
+            True
+        ),
+    )
+
+    with pytest.raises(ValueError, match="NOOP"):
+        validate_hsm_result(
+            result.replace(action_classification=classification),
+            request,
+        )
+
+
+def test_result_validation_rejects_rows_when_classification_is_unavailable() -> None:
+    """A non-acting perspective cannot publish hypothetical action semantics."""
+
+    request = _request()
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(7, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    classification = result.action_classification.replace(
+        rule_violation_mask=result.action_classification.rule_violation_mask.at[
+            0, 0
+        ].set(True),
+    )
+
+    with pytest.raises(ValueError, match="unavailable"):
+        validate_hsm_result(
+            result.replace(action_classification=classification),
+            request,
+        )
+
+
+@pytest.mark.parametrize(
+    ("action_id", "legal_action_mask", "match"),
+    [
+        (2, jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_).at[2].set(False), "legal"),
+        (21, jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_), "padded"),
+    ],
+)
+def test_result_validation_rejects_per_rule_rows_outside_the_action_projection(
+    action_id: int,
+    legal_action_mask: jnp.ndarray,
+    match: str,
+) -> None:
+    """Per-rule classification stays within legal, topology-valid actions."""
+
+    request = _request().replace(legal_action_mask=legal_action_mask)
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(7, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    classification = result.action_classification.replace(
+        available=jnp.asarray(True, dtype=jnp.bool_),
+        rule_follow_mask=result.action_classification.rule_follow_mask.at[
+            0, action_id
+        ].set(True),
+    )
+
+    with pytest.raises(ValueError, match=match):
+        validate_hsm_result(
+            result.replace(action_classification=classification),
+            request,
         )

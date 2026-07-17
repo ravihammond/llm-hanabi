@@ -127,3 +127,18 @@ def test_scenario_comparison_checks_every_hsm_result_leaf() -> None:
             _ScenarioImplementation(),
             scenario.replace(expected_result=expected),
         )
+
+
+def test_scenario_comparison_rejects_a_result_leaf_with_the_wrong_dtype() -> None:
+    """Fixed result schemas include each public leaf's numeric dtype."""
+
+    scenario = _scenario()
+    expected = scenario.expected_result.replace(
+        exact_status=jnp.asarray(ExactStatus.EXACT_TRUSTED, dtype=jnp.int16)
+    )
+
+    with pytest.raises(AssertionError, match="dtype"):
+        run_scenario(
+            _ScenarioImplementation(),
+            scenario.replace(expected_result=expected),
+        )

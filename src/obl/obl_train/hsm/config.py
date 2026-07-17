@@ -17,12 +17,20 @@ class SemanticProfile:
     """Numeric semantic identity passed to every HSM evaluation.
 
     Attributes:
-        profile_id: Stable identity for the complete semantic configuration.
         mcvp_enabled: Whether the Minimum Clue Value Principle is enabled.
     """
 
-    profile_id: jnp.ndarray
     mcvp_enabled: jnp.ndarray
+
+    @property
+    def profile_id(self) -> jnp.ndarray:
+        """Return the stable identity derived from the semantic options."""
+
+        return jnp.where(
+            self.mcvp_enabled,
+            jnp.asarray(LEVEL1_MCVP_PROFILE_ID, dtype=jnp.uint8),
+            jnp.asarray(LEVEL1_PROFILE_ID, dtype=jnp.uint8),
+        )
 
 
 def semantic_profile_from_config(config: Any) -> SemanticProfile:
@@ -52,8 +60,6 @@ def semantic_profile_from_config(config: Any) -> SemanticProfile:
     if not isinstance(mcvp_enabled, bool):
         raise ValueError(f"HSM_ENABLE_MCVP must be a boolean, got {mcvp_enabled!r}")
 
-    profile_id = LEVEL1_MCVP_PROFILE_ID if mcvp_enabled else LEVEL1_PROFILE_ID
     return SemanticProfile(
-        profile_id=jnp.asarray(profile_id, dtype=jnp.uint8),
         mcvp_enabled=jnp.asarray(mcvp_enabled, dtype=jnp.bool_),
     )
