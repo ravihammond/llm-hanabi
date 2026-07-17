@@ -110,10 +110,16 @@ def test_empty_result_exposes_the_complete_fixed_shape_contract() -> None:
         MAX_CONNECTIONS,
         MAX_CARDS,
     )
+    assert result.play_connections.source_transition_index.shape == (MAX_CONNECTIONS,)
+    assert result.play_connections.available_from_boundary.shape == (MAX_CONNECTIONS,)
+    assert result.play_connections.provenance_id.shape == (MAX_CONNECTIONS,)
     assert result.obligations.candidate_card_ids.shape == (
         MAX_OBLIGATIONS,
         MAX_HAND_SIZE,
     )
+    assert result.obligations.source_transition_index.shape == (MAX_OBLIGATIONS,)
+    assert result.obligations.available_from_boundary.shape == (MAX_OBLIGATIONS,)
+    assert result.obligations.provenance_id.shape == (MAX_OBLIGATIONS,)
     assert result.action_classification.rule_follow_mask.shape == (
         NUM_CLASSIFIERS,
         MAX_ACTIONS,
@@ -185,6 +191,24 @@ def test_result_validation_rejects_overlapping_final_masks() -> None:
             result.replace(action_classification=classification),
             _request(),
         )
+
+
+def test_result_validation_rejects_capacity_overflow() -> None:
+    """A truncated fixed-shape semantic projection cannot be published."""
+
+    request = _request()
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(7, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    capacity = result.capacity_diagnostics.replace(
+        within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_),
+        connection_count=jnp.asarray(MAX_CONNECTIONS + 1, dtype=jnp.int8),
+    )
+
+    with pytest.raises(ValueError, match="capacity"):
+        validate_hsm_result(result.replace(capacity_diagnostics=capacity), request)
 
 
 def test_result_validation_rejects_per_rule_noop_classification() -> None:

@@ -219,6 +219,9 @@ class PlayConnections:
 
     Attributes:
         valid: Valid Play connection rows.
+        source_transition_index: Canonical Transition that established the Play.
+        available_from_boundary: First Replay Boundary containing its evidence.
+        provenance_id: Stable bounded provenance row for the explanation.
         focus_card_id: Stable Card ID promised to become playable.
         focus_identity_mask: Supported identities for the focused card.
         prerequisite_count: Number of ordered prerequisites in each row.
@@ -227,6 +230,9 @@ class PlayConnections:
     """
 
     valid: jnp.ndarray
+    source_transition_index: jnp.ndarray
+    available_from_boundary: jnp.ndarray
+    provenance_id: jnp.ndarray
     focus_card_id: jnp.ndarray
     focus_identity_mask: jnp.ndarray
     prerequisite_count: jnp.ndarray
@@ -240,6 +246,9 @@ class Obligations:
 
     Attributes:
         valid: Valid obligation rows.
+        source_transition_index: Canonical Transition that established the obligation.
+        available_from_boundary: First Replay Boundary containing its evidence.
+        provenance_id: Stable bounded provenance row for the obligation.
         kind: Numeric Prompt or Finesse obligation kind.
         owner_player: Unique player that owns the obligation.
         focus_card_id: Stable Card ID whose Play path owns the obligation.
@@ -251,6 +260,9 @@ class Obligations:
     """
 
     valid: jnp.ndarray
+    source_transition_index: jnp.ndarray
+    available_from_boundary: jnp.ndarray
+    provenance_id: jnp.ndarray
     kind: jnp.ndarray
     owner_player: jnp.ndarray
     focus_card_id: jnp.ndarray
@@ -441,6 +453,9 @@ def empty_hsm_result(
         ),
         play_connections=PlayConnections(
             valid=connection_bool,
+            source_transition_index=jnp.full((MAX_CONNECTIONS,), -1, dtype=jnp.int16),
+            available_from_boundary=jnp.full((MAX_CONNECTIONS,), -1, dtype=jnp.int16),
+            provenance_id=jnp.full((MAX_CONNECTIONS,), -1, dtype=jnp.int16),
             focus_card_id=connection_ids,
             focus_identity_mask=connection_masks,
             prerequisite_count=jnp.zeros((MAX_CONNECTIONS,), dtype=jnp.int8),
@@ -449,6 +464,9 @@ def empty_hsm_result(
         ),
         obligations=Obligations(
             valid=obligation_bool,
+            source_transition_index=jnp.full((MAX_OBLIGATIONS,), -1, dtype=jnp.int16),
+            available_from_boundary=jnp.full((MAX_OBLIGATIONS,), -1, dtype=jnp.int16),
+            provenance_id=jnp.full((MAX_OBLIGATIONS,), -1, dtype=jnp.int16),
             kind=jnp.zeros((MAX_OBLIGATIONS,), dtype=jnp.uint8),
             owner_player=jnp.full((MAX_OBLIGATIONS,), NULL_PLAYER_ID, dtype=jnp.int8),
             focus_card_id=obligation_ids,
@@ -515,9 +533,13 @@ def validate_hsm_result(
         request: Request whose legal-action geometry produced the result.
 
     Raises:
-        ValueError: If unavailable semantics are populated, masks overlap,
-            classify NOOP or illegal actions, or populate padded action slots.
+        ValueError: If capacity is exceeded, unavailable semantics are populated,
+            masks overlap, classify NOOP or illegal actions, or populate padded
+            action slots.
     """
+
+    if not bool(result.capacity_diagnostics.within_proven_capacity):
+        raise ValueError("HSM Result exceeds a proven structural capacity")
 
     classification = result.action_classification
     overlap = jnp.logical_and(
