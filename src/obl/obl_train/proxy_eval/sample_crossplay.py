@@ -1392,7 +1392,7 @@ def main():
         default=None,
         help=(
             "Optional YAML providing VERIFIER_TYPE / CONVENTIONS / R_MIX for convention metrics. "
-            "If omitted but --convention_metrics is set, defaults to VERIFIER_TYPE='h-group', CONVENTIONS=['play']."
+            "If omitted but --convention_metrics is set, defaults to VERIFIER_TYPE='legacy-h-group-flat', CONVENTIONS=['play']."
         ),
     )
 
@@ -1456,7 +1456,7 @@ def main():
         # Priority:
         # - explicit --convention_cfg
         # - inferred from conv policy cfg (if present)
-        # - default h-group/play
+        # - default legacy-h-group-flat/play
         conv_cfg = None
         if args.convention_cfg:
             conv_raw = load_yaml_dict_resolved(args.convention_cfg)
@@ -1473,7 +1473,7 @@ def main():
         else:
             conv_cfg = infer_convention_cfg_from_policy_cfg(args.pol1_cfg) or infer_convention_cfg_from_policy_cfg(args.pol2_cfg)
             if conv_cfg is None:
-                conv_cfg = {"VERIFIER_TYPE": "h-group", "CONVENTIONS": ["play"], "R_MIX": None}
+                conv_cfg = {"VERIFIER_TYPE": "legacy-h-group-flat", "CONVENTIONS": ["play"], "R_MIX": None}
 
         # Metrics do not require reward shaping; pass None so wrapper uses [(0,0,0)]*n_verifiers.
         conv_cfg = dict(conv_cfg)

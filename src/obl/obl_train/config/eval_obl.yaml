@@ -8,7 +8,7 @@ defaults:
 "BELIEF_MODEL_FOLDER": False
 
 # Convention Parameters
-"VERIFIER_TYPE": "h-group"
+"VERIFIER_TYPE": "legacy-h-group-flat"
 "CONVENTIONS": ["chop"]
 
 # Debug

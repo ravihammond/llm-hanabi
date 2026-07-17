@@ -224,7 +224,7 @@ def test_legacy_reward_mix_path_is_unchanged_when_mode_is_r_mix() -> None:
 
 def test_real_hanabi_adaptive_constraint_smoke_uses_resolved_legal_masks() -> None:
     config = {
-        "VERIFIER_TYPE": "h-group",
+        "VERIFIER_TYPE": "legacy-h-group-flat",
         "CONVENTIONS": ["play", "critical_save", "gtp", "chop", "2save", "5save"],
     }
     verifier, _ = get_verifier(config)

@@ -77,11 +77,11 @@
 # Convention Parameters (from base.yaml, with ippo.yaml overrides)
 # "R_MIX": [0.0, 0.0, 0.0]
 CONVENTIONS: ["play", "chop"]
-VERIFIER_TYPE: "h-group"
+VERIFIER_TYPE: "legacy-h-group-flat"
 # "CONV_AWARE_OBS": False
 # "INCLUDE_DISCARD": False
 # "CONV_WEIGHT": 1.0
-# "VERIFIER_TYPE": "h-group"
+# "VERIFIER_TYPE": "legacy-h-group-flat"
 
 # DEBUG (from base.yaml + ippo.yaml)
 "DEBUG": False

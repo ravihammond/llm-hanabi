@@ -23,5 +23,5 @@ network:
   act_fn: gelu
 
 # Convention parameters
-VERIFIER_TYPE: "h-group"
+VERIFIER_TYPE: "legacy-h-group-flat"
 CONVENTIONS: ["play"]

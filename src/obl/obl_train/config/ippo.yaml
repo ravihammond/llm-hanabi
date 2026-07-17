@@ -12,7 +12,7 @@ defaults:
 
 # Convention Parameters
 "CONVENTIONS": ["play"]
-"VERIFIER_TYPE": "h-group"
+"VERIFIER_TYPE": "legacy-h-group-flat"
 "R_MIX": [0.0, 0.0, -0.5]
 
 # DEBUG

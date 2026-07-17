@@ -491,7 +491,7 @@ def _minimal_rcpo_config(checkpoint_dir: Path) -> dict:
         "ACTOR_CRITIC_FOLDER": str(checkpoint_dir),
         "GREEDY_EVAL": True,
         "CONSTRAINT_CONTROLLER": "rcpo",
-        "VERIFIER_TYPE": "h-group",
+        "VERIFIER_TYPE": "legacy-h-group-flat",
         "CONVENTIONS": ["play"],
         "CONV_PI_INJECTION": False,
     }

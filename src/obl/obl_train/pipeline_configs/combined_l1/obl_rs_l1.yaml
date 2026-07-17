@@ -7,7 +7,7 @@ resume: true
 start_level: 1
 start_type: obl
 conventions: ["play", "chop", "gtp", "2save", "5save", "critical_save", "prompt"]
-verifier_type: "h-group"
+verifier_type: "legacy-h-group-flat"
 wandb_project: pipeline-v2
 rnn: GRU
 num_rnn_layers: 1

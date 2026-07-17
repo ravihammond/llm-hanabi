@@ -6,7 +6,7 @@ resume: true
 start_level: 0
 start_type: bm
 conventions: ["play", "gtp"]
-verifier_type: "h-group"
+verifier_type: "legacy-h-group-flat"
 wandb_project: pipeline-v2
 rnn: GRU
 num_rnn_layers: 1

@@ -317,7 +317,7 @@ def main():
         else:
             conv_cfg = infer_convention_cfg_from_policy_cfg(args.player0_cfg) or infer_convention_cfg_from_policy_cfg(args.player1_cfg)
             if conv_cfg is None:
-                conv_cfg = {"VERIFIER_TYPE": "h-group", "CONVENTIONS": ["play"], "R_MIX": [0.0, 0.0, 0.0]}
+                conv_cfg = {"VERIFIER_TYPE": "legacy-h-group-flat", "CONVENTIONS": ["play"], "R_MIX": [0.0, 0.0, 0.0]}
             else:
                 conv_cfg = dict(conv_cfg)
                 conv_cfg["R_MIX"] = [0.0, 0.0, 0.0]

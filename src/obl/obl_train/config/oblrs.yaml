@@ -22,11 +22,11 @@ defaults:
 # Convention
 "CONV_AWARE_OBS": False
 
-# "VERIFIER_TYPE": "h-group"
+# "VERIFIER_TYPE": "legacy-h-group-flat"
 # "CONVENTIONS": ["play"]
 # "R_MIX": [[0.0, 0.2, 0.0]]
 # "CONV_PI_INJECTION": ["None"]
-"VERIFIER_TYPE": "h-group"
+"VERIFIER_TYPE": "legacy-h-group-flat"
 "CONVENTIONS": ["play", "chop"]
 "R_MIX": [
   [0.0, 0.2, 0.0],
