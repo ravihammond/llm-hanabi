@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import IntEnum
+from functools import partial
 
 from flax import struct
 import jax
@@ -10,8 +11,20 @@ import jax.numpy as jnp
 from jax import lax
 import numpy as np
 
-from .contract import MAX_CARDS, NUM_IDENTITIES, STANDARD_IDENTITY_COPY_COUNTS
-from .program import GuardedTemporalConstraintProgram, KnowledgeQueryKind
+from .contract import (
+    MAX_ACTIONS,
+    MAX_CARDS,
+    MAX_TRANSITIONS,
+    NUM_CLASSIFIERS,
+    NUM_IDENTITIES,
+    STANDARD_IDENTITY_COPY_COUNTS,
+    ExactStatus,
+)
+from .program import (
+    GuardedTemporalConstraintProgram,
+    KnowledgeQueryKind,
+    LicenseKind,
+)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _COPY_SLOT_IDENTITIES = jnp.asarray(
@@ -71,6 +84,23 @@ class KnowledgeQueryCache:
 
 
 @struct.dataclass
+class ResidualMergeCache:
+    """Collision-safe fixed-capacity keys for syntactic residual merging.
+
+    Attributes:
+        valid: Rows containing an exact residual key.
+        residual_hash: Fast hash used only to shortlist possible matches.
+        decision_domains: Complete future-relevant Decision domains.
+        source_cost: Unique relaxed-source-event cost for the residual.
+    """
+
+    valid: jnp.ndarray
+    residual_hash: jnp.ndarray
+    decision_domains: jnp.ndarray
+    source_cost: jnp.ndarray
+
+
+@struct.dataclass
 class FrameSolution:
     """Exact feasible identity edges for one Knowledge Frame.
 
@@ -83,6 +113,64 @@ class FrameSolution:
     satisfiable: jnp.ndarray
     card_valid: jnp.ndarray
     identity_domains: jnp.ndarray
+
+
+@struct.dataclass
+class ExactSolveResult:
+    """Fixed-shape aggregate produced by exact streamed interpretation search.
+
+    Attributes:
+        satisfiable: Whether at least one independently verified interpretation
+            was retained.
+        exact_status: Exact Trusted or Exact Relaxed completion status.
+        retained_interpretation_count: Saturating diagnostic count of verified
+            interpretations consumed by the reducers.
+        rule_follow_mask: Per-rule actions supported by every interpretation.
+        rule_violation_mask: Per-rule actions supported by any interpretation.
+        final_follow_mask: Hierarchy-resolved universal follow actions.
+        final_violation_mask: Hierarchy-resolved existential violations.
+        output_active: Output rows active in every retained interpretation.
+        output_identity_mask: Identity support shared across interpretations.
+        relaxed_source_valid: Minimum-relaxation source event diagnostics.
+        relaxed_source_transition_index: Canonically ordered relaxed events.
+        minimum_relaxed_source_count: Proven minimum untrusted source-event cost.
+        decision_count: Number of finite decisions represented by the solve.
+        propagation_count: Saturating diagnostic propagation-work count.
+    """
+
+    satisfiable: jnp.ndarray
+    exact_status: jnp.ndarray
+    retained_interpretation_count: jnp.ndarray
+    rule_follow_mask: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
+    final_follow_mask: jnp.ndarray
+    final_violation_mask: jnp.ndarray
+    output_active: jnp.ndarray
+    output_identity_mask: jnp.ndarray
+    relaxed_source_valid: jnp.ndarray
+    relaxed_source_transition_index: jnp.ndarray
+    minimum_relaxed_source_count: jnp.ndarray
+    decision_count: jnp.ndarray
+    propagation_count: jnp.ndarray
+
+
+@struct.dataclass
+class _InterpretationAggregate:
+    """Named reducer state threaded through exact JAX control flow."""
+
+    count: jnp.ndarray
+    follow: jnp.ndarray
+    violation: jnp.ndarray
+    output_active: jnp.ndarray
+    output_identity_mask: jnp.ndarray
+    relaxed_events: jnp.ndarray
+
+
+def _saturating_add_count(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
+    """Add nonnegative interpretation counts without diagnostic overflow."""
+
+    maximum = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+    return jnp.where(left > maximum - right, maximum, left + right)
 
 
 def empty_knowledge_query_cache(
@@ -109,6 +197,98 @@ def empty_knowledge_query_cache(
         identity_mask=jnp.zeros((capacity,), dtype=jnp.uint32),
         decision_domains=jnp.zeros((capacity, decision_capacity), dtype=jnp.uint32),
         answer=jnp.zeros((capacity,), dtype=jnp.bool_),
+    )
+
+
+def empty_residual_merge_cache(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    capacity: int,
+) -> ResidualMergeCache:
+    """Allocate an optional residual cache; zero disables merging.
+
+    Args:
+        program: Program whose Decision capacity determines exact-key shape.
+        capacity: Maximum number of cached residual keys.
+
+    Returns:
+        An empty fixed-capacity residual cache.
+    """
+
+    return ResidualMergeCache(
+        valid=jnp.zeros((capacity,), dtype=jnp.bool_),
+        residual_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
+        decision_domains=jnp.zeros(
+            (capacity, program.decisions.domain_mask.shape[0]), dtype=jnp.uint32
+        ),
+        source_cost=jnp.zeros((capacity,), dtype=jnp.int16),
+    )
+
+
+def residual_cache_lookup(
+    cache: ResidualMergeCache,
+    *,
+    residual_hash: jnp.ndarray,
+    decision_domains: jnp.ndarray,
+    source_cost: jnp.ndarray,
+) -> jnp.ndarray:
+    """Accept a merge only after hash and every future field are equal.
+
+    Args:
+        cache: Fixed-capacity residual cache.
+        residual_hash: Hash of the future-relevant residual fields.
+        decision_domains: Complete future-relevant Decision domains.
+        source_cost: Unique relaxed-source-event cost.
+
+    Returns:
+        Whether an exactly equal residual key is already cached.
+    """
+
+    if cache.valid.shape[0] == 0:
+        return jnp.asarray(False)
+    matches = (
+        cache.valid
+        & (cache.residual_hash == residual_hash)
+        & (cache.source_cost == source_cost)
+        & jnp.all(cache.decision_domains == decision_domains[None, :], axis=1)
+    )
+    return jnp.any(matches)
+
+
+def residual_cache_store(
+    cache: ResidualMergeCache,
+    *,
+    residual_hash: jnp.ndarray,
+    decision_domains: jnp.ndarray,
+    source_cost: jnp.ndarray,
+) -> ResidualMergeCache:
+    """Store one exact residual key, or continue unchanged when full.
+
+    Args:
+        cache: Fixed-capacity residual cache.
+        residual_hash: Hash of the future-relevant residual fields.
+        decision_domains: Complete future-relevant Decision domains.
+        source_cost: Unique relaxed-source-event cost.
+
+    Returns:
+        Updated cache, or the original cache when it is full or disabled.
+    """
+
+    if cache.valid.shape[0] == 0:
+        return cache
+    free = ~cache.valid
+    has_free = jnp.any(free)
+    row = jnp.argmax(free).astype(jnp.int32)
+    return lax.cond(
+        has_free,
+        lambda value: value.replace(
+            valid=value.valid.at[row].set(True),
+            residual_hash=value.residual_hash.at[row].set(residual_hash),
+            decision_domains=value.decision_domains.at[row].set(decision_domains),
+            source_cost=value.source_cost.at[row].set(source_cost),
+        ),
+        lambda value: value,
+        cache,
     )
 
 
@@ -244,6 +424,29 @@ def initialize_solver_state(
     )
 
 
+def _restore_solver_state(
+    program: GuardedTemporalConstraintProgram,
+    decision_domains: jnp.ndarray,
+) -> SolverState:
+    """Restore a checkpoint and conservatively reschedule dependent work.
+
+    Guard status and domain consistency are materialized search state, so they
+    are rebuilt immediately. All remaining propagator families are stateless:
+    Knowledge Queries, identity/cardinality relations, provenance, licenses,
+    verification, and output reducers reread these restored domains when the
+    residual is evaluated. Recomputing from the checkpoint therefore avoids
+    carrying any child-derived state into a sibling.
+    """
+
+    return SolverState(
+        decision_domains=decision_domains,
+        guard_status=_guard_statuses(program, decision_domains),
+        consistent=jnp.all(
+            jnp.where(program.decisions.valid, decision_domains != 0, True)
+        ),
+    )
+
+
 def narrow_decision(
     state: SolverState,
     program: GuardedTemporalConstraintProgram,
@@ -267,11 +470,8 @@ def narrow_decision(
         jnp.uint32
     )
     domains = state.decision_domains.at[safe_decision].set(narrowed)
-    return SolverState(
-        decision_domains=domains,
-        guard_status=_guard_statuses(program, domains),
-        consistent=state.consistent & (narrowed != 0),
-    )
+    child = _restore_solver_state(program, domains)
+    return child.replace(consistent=state.consistent & child.consistent)
 
 
 def _augment_matching(
@@ -1400,3 +1600,982 @@ def verify_candidate(
     return _verify_candidate_with_state(
         program, frame_id, identity_assignment, state
     ) & _knowledge_query_answers_hold(program, state)
+
+
+def _interpretation_reducers(
+    program: GuardedTemporalConstraintProgram,
+    frame_id: jnp.ndarray,
+    state: SolverState,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Evaluate one verified interpretation's fixed-shape reducer inputs."""
+
+    licenses = program.action_licenses
+    safe_guards = jnp.maximum(licenses.guard_id, 0)
+    guard_active = (licenses.guard_id < 0) | (
+        program.guards.valid[safe_guards]
+        & (state.guard_status[safe_guards] == int(GuardStatus.TRUE))
+    )
+    source_active = jax.vmap(
+        lambda source_id: _source_is_active(program, state, source_id, frame_id)
+    )(licenses.source_id)
+    safe_decisions = jnp.maximum(licenses.decision_id, 0)
+    decision_active = (licenses.decision_id < 0) | (
+        state.decision_domains[safe_decisions] == jnp.uint32(2)
+    )
+    active = licenses.valid & guard_active & source_active & decision_active
+    safe_actions = jnp.maximum(licenses.action_id, 0)
+    safe_classifiers = jnp.maximum(licenses.classifier_id, 0)
+    positive = active & licenses.positive
+    negative = active & ~licenses.positive
+
+    def scatter_kind(kind: LicenseKind) -> jnp.ndarray:
+        selected = licenses.kind == int(kind)
+        asserted = (
+            jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
+            .at[safe_classifiers, safe_actions]
+            .max(positive & selected, mode="drop")
+        )
+        retracted = (
+            jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
+            .at[safe_classifiers, safe_actions]
+            .max(negative & selected, mode="drop")
+        )
+        return asserted & ~retracted
+
+    outputs = program.output_contributions
+    safe_output_guards = jnp.maximum(outputs.guard_id, 0)
+    output_guard_active = (outputs.guard_id < 0) | (
+        program.guards.valid[safe_output_guards]
+        & (state.guard_status[safe_output_guards] == int(GuardStatus.TRUE))
+    )
+    output_source_active = jax.vmap(
+        lambda source_id: _source_is_active(program, state, source_id, frame_id)
+    )(outputs.source_id)
+    safe_provenance = jnp.maximum(outputs.provenance_id, 0)
+    provenance_active = _provenance_activation(program, state, frame_id)
+    output_provenance_active = (outputs.provenance_id < 0) | provenance_active[
+        safe_provenance
+    ]
+    output_contribution_active = (
+        outputs.valid
+        & output_guard_active
+        & output_source_active
+        & output_provenance_active
+    )
+    safe_identity_decisions = jnp.maximum(outputs.identity_decision_id, 0)
+    selected_identity_mask = jnp.where(
+        outputs.identity_decision_id >= 0,
+        state.decision_domains[safe_identity_decisions],
+        outputs.identity_mask,
+    )
+    contributed_identity_mask = outputs.identity_mask & selected_identity_mask
+
+    # Sort once by destination, reduce each contiguous group, then scatter the
+    # result back to compiler row order. This avoids quadratic pairwise row
+    # comparisons at every retained interpretation.
+    row_ids = jnp.arange(outputs.valid.shape[0], dtype=jnp.int32)
+    order = jnp.lexsort(
+        (
+            row_ids,
+            outputs.auxiliary_index,
+            outputs.target_index,
+            outputs.kind.astype(jnp.int32),
+            ~outputs.valid,
+        )
+    )
+    ordered_valid = outputs.valid[order]
+    ordered_kind = outputs.kind[order]
+    ordered_target = outputs.target_index[order]
+    ordered_auxiliary = outputs.auxiliary_index[order]
+    ordered_active = output_contribution_active[order]
+    ordered_positive = outputs.positive[order]
+    ordered_masks = contributed_identity_mask[order]
+
+    def accumulate_destination(carry, row):
+        (
+            previous_valid,
+            previous_kind,
+            previous_target,
+            previous_auxiliary,
+            previous_asserted,
+            previous_retracted,
+            previous_mask,
+        ) = carry
+        valid, kind, target, auxiliary, active, positive, identity_mask = row
+        same_destination = (
+            valid
+            & previous_valid
+            & (kind == previous_kind)
+            & (target == previous_target)
+            & (auxiliary == previous_auxiliary)
+        )
+        asserted_here = active & positive
+        retracted_here = active & ~positive
+        mask_here = jnp.where(asserted_here, identity_mask, jnp.uint32(0))
+        asserted = jnp.where(
+            same_destination, previous_asserted | asserted_here, asserted_here
+        )
+        retracted = jnp.where(
+            same_destination, previous_retracted | retracted_here, retracted_here
+        )
+        identity_mask = jnp.where(
+            same_destination, previous_mask | mask_here, mask_here
+        )
+        next_carry = (
+            valid,
+            kind,
+            target,
+            auxiliary,
+            asserted,
+            retracted,
+            identity_mask,
+        )
+        return next_carry, (asserted, retracted, identity_mask)
+
+    initial_destination = (
+        jnp.asarray(False),
+        jnp.asarray(0, dtype=ordered_kind.dtype),
+        jnp.asarray(0, dtype=ordered_target.dtype),
+        jnp.asarray(0, dtype=ordered_auxiliary.dtype),
+        jnp.asarray(False),
+        jnp.asarray(False),
+        jnp.asarray(0, dtype=jnp.uint32),
+    )
+    _, cumulative = lax.scan(
+        accumulate_destination,
+        initial_destination,
+        (
+            ordered_valid,
+            ordered_kind,
+            ordered_target,
+            ordered_auxiliary,
+            ordered_active,
+            ordered_positive,
+            ordered_masks,
+        ),
+    )
+
+    def broadcast_destination(carry, row):
+        (
+            next_valid,
+            next_kind,
+            next_target,
+            next_auxiliary,
+            next_asserted,
+            next_retracted,
+            next_mask,
+        ) = carry
+        valid, kind, target, auxiliary, asserted, retracted, identity_mask = row
+        same_destination = (
+            valid
+            & next_valid
+            & (kind == next_kind)
+            & (target == next_target)
+            & (auxiliary == next_auxiliary)
+        )
+        final_asserted = jnp.where(same_destination, next_asserted, asserted)
+        final_retracted = jnp.where(same_destination, next_retracted, retracted)
+        final_mask = jnp.where(same_destination, next_mask, identity_mask)
+        next_carry = (
+            valid,
+            kind,
+            target,
+            auxiliary,
+            final_asserted,
+            final_retracted,
+            final_mask,
+        )
+        return next_carry, (final_asserted, final_retracted, final_mask)
+
+    _, destination = lax.scan(
+        broadcast_destination,
+        initial_destination,
+        (
+            ordered_valid,
+            ordered_kind,
+            ordered_target,
+            ordered_auxiliary,
+            cumulative[0],
+            cumulative[1],
+            cumulative[2],
+        ),
+        reverse=True,
+    )
+    reduced_active = ordered_valid & ordered_positive & destination[0] & ~destination[1]
+    reduced_masks = jnp.where(reduced_active, destination[2], jnp.uint32(0))
+    output_active = jnp.zeros_like(outputs.valid).at[order].set(reduced_active)
+    output_identity_mask = (
+        jnp.zeros_like(outputs.identity_mask).at[order].set(reduced_masks)
+    )
+    return (
+        scatter_kind(LicenseKind.FOLLOW),
+        scatter_kind(LicenseKind.VIOLATION),
+        output_active,
+        output_identity_mask,
+    )
+
+
+def _relaxed_source_events(
+    program: GuardedTemporalConstraintProgram,
+    state: SolverState,
+) -> jnp.ndarray:
+    """Return the unique Canonical Transition events distrusted at one leaf."""
+
+    sources = program.sources
+    safe_trust_decisions = jnp.maximum(sources.trust_decision_id, 0)
+    source_relaxed = (
+        sources.valid
+        & ~sources.literal
+        & (sources.trust_decision_id >= 0)
+        & (state.decision_domains[safe_trust_decisions] == jnp.uint32(1))
+    )
+    event_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    return jnp.any(
+        source_relaxed[:, None]
+        & (sources.source_transition_index[:, None] == event_axis[None, :]),
+        axis=0,
+    )
+
+
+def _future_relevant_decisions(
+    program: GuardedTemporalConstraintProgram,
+) -> jnp.ndarray:
+    """Prove syntactic relevance to feasibility, provenance, cost, or output."""
+
+    relevant = jnp.zeros_like(program.decisions.valid)
+
+    def include(current, table, field: str):
+        decision_ids = getattr(table, field)
+        safe_ids = jnp.maximum(decision_ids, 0)
+        return current.at[safe_ids].max(table.valid & (decision_ids >= 0), mode="drop")
+
+    references = (
+        (program.guards, "decision_id"),
+        (program.knowledge_queries, "result_decision_id"),
+        (program.focused_interpretations, "meaning_decision_id"),
+        (program.play_connections, "identity_decision_id"),
+        (program.play_connections, "progress_decision_id"),
+        (program.play_prerequisites, "identity_decision_id"),
+        (program.play_prerequisites, "witness_decision_id"),
+        (program.witnesses, "owner_decision_id"),
+        (program.witnesses, "identity_decision_id"),
+        (program.obligations, "owner_decision_id"),
+        (program.obligations, "progress_decision_id"),
+        (program.progress, "progress_decision_id"),
+        (program.action_licenses, "decision_id"),
+        (program.sources, "trust_decision_id"),
+        (program.provenance, "inherited_decision_id"),
+        (program.output_contributions, "identity_decision_id"),
+    )
+    for table, field in references:
+        relevant = include(relevant, table, field)
+    return relevant
+
+
+def _canonical_decision_keys(
+    program: GuardedTemporalConstraintProgram,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Build the PRD's deterministic semantic tie-break fields."""
+
+    capacity = program.decisions.valid.shape[0]
+    sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+    event = jnp.full((capacity,), sentinel, dtype=jnp.int32)
+    rule = jnp.full((capacity,), sentinel, dtype=jnp.int32)
+    card = jnp.full((capacity,), sentinel, dtype=jnp.int32)
+
+    def scatter_min(current, decision_ids, values, valid):
+        safe_ids = jnp.maximum(decision_ids, 0)
+        contributions = jnp.where(valid & (decision_ids >= 0), values, sentinel)
+        return current.at[safe_ids].min(contributions, mode="drop")
+
+    sources = program.sources
+    safe_decision_sources = jnp.maximum(program.decisions.source_id, 0)
+    direct_source_events = sources.source_transition_index[
+        safe_decision_sources
+    ].astype(jnp.int32)
+    event = scatter_min(
+        event,
+        jnp.arange(capacity, dtype=jnp.int32),
+        direct_source_events,
+        program.decisions.valid
+        & (program.decisions.source_id >= 0)
+        & sources.valid[safe_decision_sources],
+    )
+    event = scatter_min(
+        event,
+        sources.trust_decision_id,
+        sources.source_transition_index.astype(jnp.int32),
+        sources.valid,
+    )
+
+    guards = program.guards
+    safe_guard_sources = jnp.maximum(guards.source_id, 0)
+    event = scatter_min(
+        event,
+        guards.decision_id,
+        sources.source_transition_index[safe_guard_sources].astype(jnp.int32),
+        guards.valid & (guards.source_id >= 0) & sources.valid[safe_guard_sources],
+    )
+
+    licenses = program.action_licenses
+    rule = scatter_min(
+        rule,
+        licenses.decision_id,
+        licenses.classifier_id.astype(jnp.int32),
+        licenses.valid,
+    )
+    safe_license_guards = jnp.maximum(licenses.guard_id, 0)
+    rule = scatter_min(
+        rule,
+        guards.decision_id[safe_license_guards],
+        licenses.classifier_id.astype(jnp.int32),
+        licenses.valid & (licenses.guard_id >= 0) & guards.valid[safe_license_guards],
+    )
+
+    def include_card(table, decision_field: str, card_values):
+        return scatter_min(
+            card,
+            getattr(table, decision_field),
+            jnp.asarray(card_values, dtype=jnp.int32),
+            table.valid,
+        )
+
+    focused = program.focused_interpretations
+    card = include_card(focused, "meaning_decision_id", focused.focus_card_id)
+    connections = program.play_connections
+    card = include_card(connections, "identity_decision_id", connections.focus_card_id)
+    card = include_card(connections, "progress_decision_id", connections.focus_card_id)
+    prerequisites = program.play_prerequisites
+    card = include_card(prerequisites, "identity_decision_id", prerequisites.card_id)
+    card = include_card(prerequisites, "witness_decision_id", prerequisites.card_id)
+    witnesses = program.witnesses
+    card = include_card(witnesses, "owner_decision_id", witnesses.card_id)
+    card = include_card(witnesses, "identity_decision_id", witnesses.card_id)
+
+    # Guard-owned decisions inherit the smallest Stable Card ID of the guarded
+    # semantic rows. This keeps equivalent compiler layouts on the same order.
+    guard_card = jnp.full_like(guards.decision_id, sentinel, dtype=jnp.int32)
+
+    def include_guard_card(current, table, card_values):
+        guard_ids = table.guard_id
+        safe_guards = jnp.maximum(guard_ids, 0)
+        contributions = jnp.where(
+            table.valid & (guard_ids >= 0),
+            jnp.asarray(card_values, dtype=jnp.int32),
+            sentinel,
+        )
+        return current.at[safe_guards].min(contributions, mode="drop")
+
+    guard_card = include_guard_card(guard_card, focused, focused.focus_card_id)
+    guard_card = include_guard_card(guard_card, connections, connections.focus_card_id)
+    guard_card = include_guard_card(guard_card, prerequisites, prerequisites.card_id)
+    guard_card = include_guard_card(guard_card, witnesses, witnesses.card_id)
+    restrictions = program.identity_restrictions
+    guard_card = include_guard_card(guard_card, restrictions, restrictions.card_id)
+    card = scatter_min(card, guards.decision_id, guard_card, guards.valid)
+
+    return (
+        event,
+        rule,
+        card,
+        program.decisions.kind.astype(jnp.int32),
+        jnp.arange(capacity, dtype=jnp.int32),
+    )
+
+
+def _stream_verified_frame_candidates(
+    program: GuardedTemporalConstraintProgram,
+    frame_id: jnp.ndarray,
+    state: SolverState,
+    aggregate: _InterpretationAggregate,
+    cache: ResidualMergeCache,
+    required_source_cost: jnp.ndarray,
+    enable_relevance_pruning: bool,
+    collect_semantic_output: bool,
+) -> tuple[_InterpretationAggregate, ResidualMergeCache]:
+    """Stream every complete frame assignment into the shared reducers."""
+
+    relevant = _future_relevant_decisions(program)
+    residual_domains = jnp.where(
+        relevant, state.decision_domains, program.decisions.domain_mask
+    )
+    source_cost = jnp.sum(_relaxed_source_events(program, state), dtype=jnp.int16)
+    weights = jnp.arange(
+        1, residual_domains.shape[0] + 1, dtype=jnp.uint32
+    ) * jnp.uint32(0x9E3779B1)
+    residual_hash = jnp.bitwise_xor.reduce(
+        residual_domains * weights
+    ) ^ source_cost.astype(jnp.uint32)
+    cache_hit = residual_cache_lookup(
+        cache,
+        residual_hash=residual_hash,
+        decision_domains=residual_domains,
+        source_cost=source_cost,
+    )
+    next_cache = residual_cache_store(
+        cache,
+        residual_hash=residual_hash,
+        decision_domains=residual_domains,
+        source_cost=source_cost,
+    )
+    solution = solve_knowledge_frame(program, frame_id, state)
+    cards = jnp.nonzero(solution.card_valid, size=MAX_CARDS, fill_value=0)[0]
+    card_count = jnp.sum(solution.card_valid, dtype=jnp.int32)
+    assignment = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
+    cursors = jnp.zeros((MAX_CARDS,), dtype=jnp.int8)
+
+    def retain_verified(value, verified):
+        leaf_relaxed_events = _relaxed_source_events(program, state)
+        leaf_source_cost = jnp.sum(leaf_relaxed_events, dtype=jnp.int16)
+        cost_matches = (required_source_cost < 0) | (
+            leaf_source_cost == required_source_cost
+        )
+        verified = verified & cost_matches
+
+        if collect_semantic_output:
+            leaf_follow, leaf_violation, leaf_active, leaf_masks = (
+                _interpretation_reducers(program, frame_id, state)
+            )
+        else:
+            leaf_follow = jnp.zeros_like(value.follow)
+            leaf_violation = jnp.zeros_like(value.violation)
+            leaf_active = jnp.zeros_like(value.output_active)
+            leaf_masks = jnp.zeros_like(value.output_identity_mask)
+
+        def retain(current):
+            first = current.count == 0
+            next_count = _saturating_add_count(current.count, jnp.int32(1))
+            if not collect_semantic_output:
+                return current.replace(count=next_count)
+            return current.replace(
+                count=next_count,
+                follow=jnp.where(first, leaf_follow, current.follow & leaf_follow),
+                violation=current.violation | leaf_violation,
+                output_active=jnp.where(
+                    first, leaf_active, current.output_active & leaf_active
+                ),
+                # Identity masks preserve every supported possibility across
+                # retained worlds while row survival remains universal.
+                output_identity_mask=jnp.where(
+                    first,
+                    leaf_masks,
+                    current.output_identity_mask | leaf_masks,
+                ),
+                relaxed_events=current.relaxed_events | leaf_relaxed_events,
+            )
+
+        return lax.cond(verified, retain, lambda current: current, value)
+
+    def condition(search_state):
+        _, _, _, _, done = search_state
+        return ~done
+
+    def body(search_state):
+        depth, current_assignment, current_cursors, current_aggregate, _ = search_state
+
+        def retain_candidate(candidate, value):
+            return retain_verified(
+                value,
+                verify_candidate(program, frame_id, candidate, state),
+            )
+
+        def empty_frame(_):
+            return (
+                depth,
+                current_assignment,
+                current_cursors,
+                retain_candidate(current_assignment, current_aggregate),
+                jnp.asarray(True),
+            )
+
+        def nonempty_frame(_):
+            card = cards[depth]
+            identities = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+            bits = jnp.left_shift(jnp.uint32(1), identities.astype(jnp.uint32))
+            eligible = (identities >= current_cursors[depth].astype(jnp.int32)) & (
+                (solution.identity_domains[card] & bits) != 0
+            )
+            has_value = jnp.any(eligible)
+            identity = jnp.argmax(eligible).astype(jnp.int8)
+
+            def choose(_):
+                next_assignment = current_assignment.at[card].set(identity)
+                next_cursors = current_cursors.at[depth].set(identity + 1)
+                leaf = depth + 1 == card_count
+                next_aggregate = lax.cond(
+                    leaf,
+                    lambda value: retain_candidate(next_assignment, value),
+                    lambda value: value,
+                    current_aggregate,
+                )
+                next_depth = jnp.where(leaf, depth, depth + 1)
+                next_cursors = lax.cond(
+                    leaf,
+                    lambda value: value,
+                    lambda value: value.at[next_depth].set(0),
+                    next_cursors,
+                )
+                return (
+                    next_depth,
+                    next_assignment,
+                    next_cursors,
+                    next_aggregate,
+                    jnp.asarray(False),
+                )
+
+            def backtrack(_):
+                next_assignment = current_assignment.at[card].set(-1)
+                next_cursors = current_cursors.at[depth].set(0)
+                exhausted = depth == 0
+                return (
+                    jnp.maximum(depth - 1, 0),
+                    next_assignment,
+                    next_cursors,
+                    current_aggregate,
+                    exhausted,
+                )
+
+            return lax.cond(has_value, choose, backtrack, operand=None)
+
+        return lax.cond(card_count == 0, empty_frame, nonempty_frame, operand=None)
+
+    def prune_irrelevant_residual(value):
+        # Feasibility and complete Knowledge Query answers are independently
+        # rechecked before the syntactically irrelevant subtree contributes.
+        verified = (
+            solution.satisfiable
+            & _has_verified_frame_candidate(program, frame_id, state, solution)
+            & _knowledge_query_answers_hold(program, state)
+        )
+        return retain_verified(value, verified)
+
+    def enumerate_identity_residual(value):
+        _, _, _, result, _ = lax.while_loop(
+            condition,
+            body,
+            (
+                jnp.asarray(0, dtype=jnp.int32),
+                assignment,
+                cursors,
+                value,
+                ~solution.satisfiable,
+            ),
+        )
+        return result
+
+    retained = lax.cond(
+        cache_hit,
+        lambda value: value,
+        lambda value: lax.cond(
+            jnp.asarray(enable_relevance_pruning),
+            prune_irrelevant_residual,
+            enumerate_identity_residual,
+            value,
+        ),
+        aggregate,
+    )
+    return retained, next_cache
+
+
+def _enumerate_exact_program(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    frame_id: jnp.ndarray,
+    initial_decision_domains: jnp.ndarray,
+    required_source_cost: jnp.ndarray,
+    reverse_values: bool = False,
+    most_constrained_first: bool = False,
+    enable_relevance_pruning: bool = True,
+    merge_cache_capacity: int = 0,
+    collect_semantic_output: bool = True,
+) -> ExactSolveResult:
+    """Exactly enumerate and aggregate a compiled HSM program.
+
+    Search uses a fixed-depth iterative DFS. Each depth trails the one mutable
+    Decision-domain cell it owns; restoring that checkpoint recomputes all
+    guards, which reschedules every relation affected by the restored domain.
+    Verified frame assignments stream directly into reducers and are discarded.
+
+    Args:
+        program: Valid compiled Guarded Temporal Constraint Program.
+        frame_id: Knowledge Frame whose physical assignments are verified.
+        initial_decision_domains: Root finite domains for this solve phase.
+        required_source_cost: Exact unique relaxed-source-event cost to retain.
+        reverse_values: Enumerate each finite domain in descending order. This
+            semantics-preserving option supports branch-order invariance checks.
+        most_constrained_first: Whether narrower domains precede the canonical
+            deterministic tie-break order.
+        enable_relevance_pruning: Whether proven semantic don't-cares are
+            collapsed into one reducer contribution.
+        merge_cache_capacity: Fixed collision-safe residual cache capacity.
+        collect_semantic_output: Whether retained candidates update semantic
+            reducers; false is used by relaxation phase one.
+
+    Returns:
+        Exact fixed-shape semantic aggregate. Source relaxation is added by the
+        trusted-first outer solve once trusted unsatisfiability is established.
+    """
+
+    decision_capacity = program.decisions.valid.shape[0]
+    relevant = _future_relevant_decisions(program)
+    search_mask = program.decisions.valid & (
+        relevant | ~jnp.asarray(enable_relevance_pruning)
+    )
+    domain_width = lax.population_count(initial_decision_domains).astype(jnp.int32)
+    event_key, rule_key, card_key, kind_key, decision_key = _canonical_decision_keys(
+        program
+    )
+    sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+
+    def masked(key):
+        return jnp.where(search_mask, key, sentinel)
+
+    width_key = jnp.where(
+        search_mask & jnp.asarray(most_constrained_first), domain_width, 0
+    )
+    decision_ids = jnp.lexsort(
+        (
+            masked(decision_key),
+            masked(kind_key),
+            masked(card_key),
+            masked(rule_key),
+            masked(event_key),
+            masked(width_key),
+        )
+    )
+    search_decision_count = jnp.sum(search_mask, dtype=jnp.int32)
+    represented_decision_count = jnp.sum(program.decisions.valid, dtype=jnp.int32)
+    root = _restore_solver_state(program, initial_decision_domains)
+    cursors = jnp.zeros((decision_capacity,), dtype=jnp.int8)
+    trail_domains = jnp.zeros((decision_capacity,), dtype=jnp.uint32)
+    empty_aggregate = _InterpretationAggregate(
+        count=jnp.asarray(0, dtype=jnp.int32),
+        follow=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
+        violation=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
+        output_active=jnp.zeros_like(program.output_contributions.valid),
+        output_identity_mask=jnp.zeros_like(program.output_contributions.identity_mask),
+        relaxed_events=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
+    )
+    empty_cache = empty_residual_merge_cache(program, capacity=merge_cache_capacity)
+
+    def condition(search_state):
+        _, _, _, _, _, _, done = search_state
+        return ~done
+
+    def body(search_state):
+        depth, state, current_cursors, current_trail, aggregate, cache, _ = search_state
+
+        def leaf_without_decisions(_):
+            solved = lax.cond(
+                program.knowledge_queries.count > 0,
+                lambda value: solve_knowledge_queries(program, value),
+                lambda value: value,
+                state,
+            )
+            retained, next_cache = lax.cond(
+                solved.consistent,
+                lambda value: _stream_verified_frame_candidates(
+                    program,
+                    frame_id,
+                    solved,
+                    value[0],
+                    value[1],
+                    required_source_cost,
+                    enable_relevance_pruning,
+                    collect_semantic_output,
+                ),
+                lambda value: value,
+                (aggregate, cache),
+            )
+            return (
+                depth,
+                state,
+                current_cursors,
+                current_trail,
+                retained,
+                next_cache,
+                True,
+            )
+
+        def search_decisions(_):
+            decision_id = decision_ids[depth]
+            domain = current_trail[depth]
+            domain = jnp.where(
+                current_cursors[depth] == 0, state.decision_domains[decision_id], domain
+            )
+            values = jnp.arange(32, dtype=jnp.int32)
+            value_order = jnp.where(reverse_values, 31 - values, values)
+            bits = jnp.left_shift(jnp.uint32(1), value_order.astype(jnp.uint32))
+            eligible = (values >= current_cursors[depth].astype(jnp.int32)) & (
+                (domain & bits) != 0
+            )
+            has_value = jnp.any(eligible)
+            cursor = jnp.argmax(eligible).astype(jnp.int8)
+            bit = bits[cursor.astype(jnp.int32)]
+
+            def choose(_):
+                checkpointed_trail = current_trail.at[depth].set(domain)
+                next_cursors = current_cursors.at[depth].set(cursor + 1)
+                child = narrow_decision(state, program, decision_id, bit)
+                leaf = depth + 1 == search_decision_count
+
+                def retain(value):
+                    solved = lax.cond(
+                        program.knowledge_queries.count > 0,
+                        lambda node: solve_knowledge_queries(program, node),
+                        lambda node: node,
+                        child,
+                    )
+                    return lax.cond(
+                        solved.consistent,
+                        lambda current: _stream_verified_frame_candidates(
+                            program,
+                            frame_id,
+                            solved,
+                            current[0],
+                            current[1],
+                            required_source_cost,
+                            enable_relevance_pruning,
+                            collect_semantic_output,
+                        ),
+                        lambda current: current,
+                        value,
+                    )
+
+                next_aggregate, next_cache = lax.cond(
+                    leaf,
+                    retain,
+                    lambda value: value,
+                    (aggregate, cache),
+                )
+                next_depth = jnp.where(leaf, depth, depth + 1)
+                restored_domains = child.decision_domains.at[decision_id].set(domain)
+                restored_child = _restore_solver_state(program, restored_domains)
+                next_state = lax.cond(leaf, lambda: restored_child, lambda: child)
+                next_cursors = lax.cond(
+                    leaf,
+                    lambda value: value,
+                    lambda value: value.at[next_depth].set(0),
+                    next_cursors,
+                )
+                return (
+                    next_depth,
+                    next_state,
+                    next_cursors,
+                    checkpointed_trail,
+                    next_aggregate,
+                    next_cache,
+                    jnp.asarray(False),
+                )
+
+            def backtrack(_):
+                restored_domains = state.decision_domains.at[decision_id].set(domain)
+                restored = _restore_solver_state(program, restored_domains)
+                next_cursors = current_cursors.at[depth].set(0)
+                exhausted = depth == 0
+                parent_depth = jnp.maximum(depth - 1, 0)
+                parent_decision = decision_ids[parent_depth]
+                parent_domain = current_trail[parent_depth]
+                parent_domains = restored.decision_domains.at[parent_decision].set(
+                    parent_domain
+                )
+                parent = _restore_solver_state(program, parent_domains)
+                return (
+                    parent_depth,
+                    lax.cond(exhausted, lambda: restored, lambda: parent),
+                    next_cursors,
+                    current_trail,
+                    aggregate,
+                    cache,
+                    exhausted,
+                )
+
+            return lax.cond(has_value, choose, backtrack, operand=None)
+
+        return lax.cond(
+            search_decision_count == 0,
+            leaf_without_decisions,
+            search_decisions,
+            operand=None,
+        )
+
+    _, _, _, _, aggregate, _, _ = lax.while_loop(
+        condition,
+        body,
+        (
+            jnp.asarray(0, dtype=jnp.int32),
+            root,
+            cursors,
+            trail_domains,
+            empty_aggregate,
+            empty_cache,
+            jnp.asarray(False),
+        ),
+    )
+    count = aggregate.count
+    follow = aggregate.follow
+    violation = aggregate.violation
+    output_active = aggregate.output_active
+    output_masks = aggregate.output_identity_mask
+    relaxed_events = aggregate.relaxed_events
+    final_violation = jnp.any(violation, axis=0)
+    final_follow = jnp.any(follow, axis=0) & ~final_violation
+    counter_max = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+    work_per_interpretation = jnp.maximum(represented_decision_count, jnp.int32(1))
+    propagation_count = jnp.where(
+        count > counter_max // work_per_interpretation,
+        counter_max,
+        count * work_per_interpretation,
+    )
+    return ExactSolveResult(
+        satisfiable=count > 0,
+        exact_status=jnp.asarray(int(ExactStatus.EXACT_TRUSTED), dtype=jnp.uint8),
+        retained_interpretation_count=count,
+        rule_follow_mask=follow,
+        rule_violation_mask=violation,
+        final_follow_mask=final_follow,
+        final_violation_mask=final_violation,
+        output_active=output_active,
+        output_identity_mask=output_masks,
+        relaxed_source_valid=jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+        < jnp.sum(relaxed_events, dtype=jnp.int16),
+        relaxed_source_transition_index=jnp.where(
+            jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+            < jnp.sum(relaxed_events, dtype=jnp.int16),
+            jnp.nonzero(relaxed_events, size=MAX_TRANSITIONS, fill_value=-1)[0].astype(
+                jnp.int16
+            ),
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        minimum_relaxed_source_count=jnp.maximum(
+            required_source_cost, jnp.asarray(0, dtype=jnp.int16)
+        ).astype(jnp.int16),
+        decision_count=represented_decision_count,
+        propagation_count=propagation_count,
+    )
+
+
+@partial(
+    jax.jit,
+    static_argnames=("merge_cache_capacity",),
+)
+def solve_exact_program(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    frame_id: jnp.ndarray,
+    reverse_values: bool = False,
+    most_constrained_first: bool = True,
+    enable_relevance_pruning: bool = True,
+    merge_cache_capacity: int = 0,
+) -> ExactSolveResult:
+    """Solve trusted semantics first, then exact minimum-source relaxation.
+
+    The trusted phase fixes every convention Source Trust decision to trusted
+    and must finish unsatisfiable before relaxation begins. Relaxation phase one
+    searches increasing unique source-event costs and discards its semantic
+    aggregates. Phase two reruns the proven optimum and publishes the aggregate
+    of every independently verified optimum interpretation.
+
+    Args:
+        program: Valid compiled Guarded Temporal Constraint Program.
+        frame_id: Knowledge Frame whose physical assignments are verified.
+        reverse_values: Whether finite values are enumerated in reverse order.
+        most_constrained_first: Choose narrower finite domains before canonical
+            source-event, rule, Stable Card ID, Decision-kind, and row-ID ties.
+        enable_relevance_pruning: Collapse decisions proven syntactically
+            irrelevant to feasibility, knowledge, source cost, provenance, and
+            every requested output.
+        merge_cache_capacity: Optional fixed residual-key rows. Zero disables
+            merging; cache fullness continues exact uncached enumeration.
+
+    Returns:
+        Exact Trusted or Exact Relaxed fixed-shape aggregate. An inconsistent
+        literal program returns ``satisfiable=False`` and must not be projected
+        into an HSM Result.
+    """
+
+    sources = program.sources
+    safe_trust_decisions = jnp.maximum(sources.trust_decision_id, 0)
+    trust_owned = (
+        jnp.zeros_like(program.decisions.valid)
+        .at[safe_trust_decisions]
+        .max(
+            sources.valid & ~sources.literal & (sources.trust_decision_id >= 0),
+            mode="drop",
+        )
+    )
+    trusted_domains = jnp.where(
+        trust_owned,
+        program.decisions.domain_mask & jnp.uint32(2),
+        program.decisions.domain_mask,
+    )
+
+    def enumerate_with(domains, source_cost, *, collect_semantic_output=True):
+        """Run one solve phase with the shared deterministic search options."""
+
+        return _enumerate_exact_program(
+            program,
+            frame_id=frame_id,
+            initial_decision_domains=domains,
+            required_source_cost=source_cost,
+            reverse_values=reverse_values,
+            most_constrained_first=most_constrained_first,
+            enable_relevance_pruning=enable_relevance_pruning,
+            merge_cache_capacity=merge_cache_capacity,
+            collect_semantic_output=collect_semantic_output,
+        )
+
+    trusted = enumerate_with(
+        trusted_domains,
+        jnp.asarray(0, dtype=jnp.int16),
+    )
+
+    event_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    relaxable_events = jnp.any(
+        (sources.valid & ~sources.literal & (sources.trust_decision_id >= 0))[:, None]
+        & (sources.source_transition_index[:, None] == event_axis[None, :]),
+        axis=0,
+    )
+    maximum_cost = jnp.sum(relaxable_events, dtype=jnp.int16)
+
+    def find_condition(search_state):
+        cost, result = search_state
+        return ~result.satisfiable & (cost <= maximum_cost)
+
+    def find_body(search_state):
+        cost, _ = search_state
+        result = enumerate_with(
+            program.decisions.domain_mask,
+            cost,
+            collect_semantic_output=False,
+        )
+        return cost + jnp.int16(1), result
+
+    next_cost, phase_one = lax.while_loop(
+        find_condition,
+        find_body,
+        (jnp.asarray(1, dtype=jnp.int16), trusted),
+    )
+    minimum_cost = next_cost - jnp.int16(1)
+
+    def relaxed_phase_two(_):
+        result = enumerate_with(
+            program.decisions.domain_mask,
+            minimum_cost,
+        )
+        return result.replace(
+            exact_status=jnp.asarray(int(ExactStatus.EXACT_RELAXED), dtype=jnp.uint8),
+            minimum_relaxed_source_count=minimum_cost,
+        )
+
+    return lax.cond(
+        trusted.satisfiable,
+        lambda _: trusted,
+        lambda _: lax.cond(
+            phase_one.satisfiable,
+            relaxed_phase_two,
+            lambda __: phase_one,
+            operand=None,
+        ),
+        operand=None,
+    )
