@@ -6,6 +6,7 @@
     "test:sandcastle": "node --import tsx --test --test-concurrency=1 .sandcastle/main.test.mts .sandcastle/DockerComposeLifecycle.test.ts .sandcastle/docker-compose.test.ts .sandcastle/docker-socket-shim.test.mjs .sandcastle/main-hanabi-live.test.mts .sandcastle/sandcastle-agent-keepalive.test.mts",
     "typecheck": "uv run python -m compileall -q src tests",
     "sandcastle": "tsx .sandcastle/main.mts",
+    "sandcastle:build": "docker build --no-cache -t sandcastle:llm-hanabi --build-arg AGENT_UID=$(id -u) --build-arg AGENT_GID=$(id -g) -f .sandcastle/Dockerfile .",
     "sandcastle_hanabi_live": "tsx .sandcastle/main-hanabi-live.mts",
     "sandcastle:docker-reset": "node .sandcastle/docker-reset.mjs"
   },
