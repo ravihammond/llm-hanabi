@@ -4,20 +4,16 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-import re
 
 import pytest
+import yaml
 
-TRAIN_SRC = Path(__file__).resolve().parents[4] / "src" / "obl" / "obl_train"
+REPO_ROOT = Path(__file__).resolve().parents[4]
+TRAIN_SRC = REPO_ROOT / "src" / "obl" / "obl_train"
 if str(TRAIN_SRC) not in sys.path:
     sys.path.insert(0, str(TRAIN_SRC))
 
 from conventions.utils import get_verifier
-
-_AMBIGUOUS_H_GROUP_VALUE = re.compile(
-    r"(?:VERIFIER_TYPE|verifier_type)(?:['\"])?\s*[:=]\s*['\"]h-group['\"]"
-)
-
 
 def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
     """The explicit legacy route must retain the historical verifier meaning."""
@@ -64,14 +60,31 @@ def test_repository_flat_experiment_configs_use_explicit_legacy_route() -> None:
         TRAIN_SRC / "config",
         TRAIN_SRC / "pipeline_configs",
         TRAIN_SRC / "proxy_eval" / "eval_configs",
+        REPO_ROOT / "tests" / "fixtures",
     ]
     ambiguous = []
     for root in roots:
-        for path in root.rglob("*.yaml"):
-            if _AMBIGUOUS_H_GROUP_VALUE.search(path.read_text()):
-                ambiguous.append(path.relative_to(TRAIN_SRC))
+        for pattern in ("*.yaml", "*.yml"):
+            for path in root.rglob(pattern):
+                documents = yaml.safe_load_all(path.read_text())
+                if any(_contains_ambiguous_h_group(document) for document in documents):
+                    ambiguous.append(path.relative_to(REPO_ROOT))
 
     assert ambiguous == []
+
+
+def _contains_ambiguous_h_group(value: object) -> bool:
+    """Return whether structured config data selects the ambiguous route name."""
+
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in {"VERIFIER_TYPE", "verifier_type"} and item == "h-group":
+                return True
+            if _contains_ambiguous_h_group(item):
+                return True
+    elif isinstance(value, list):
+        return any(_contains_ambiguous_h_group(item) for item in value)
+    return False
 
 
 @pytest.mark.parametrize(

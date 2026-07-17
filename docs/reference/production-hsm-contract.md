@@ -27,6 +27,22 @@ HSM_ENABLE_MCVP: false
 selectable Minimum Clue Value Principle (MCVP) produces profile ID 2. MCVP is
 disabled by default.
 
+### Legacy reproduction and migration
+
+Checked-in flat-verifier experiments, evaluation configurations, and checkpoint
+fixtures use `legacy-h-group-flat`. That route is reproduction-only: it retains
+the historical partial-convention, reward-mix, opportunity/not-followed,
+resolved-classifier, injection, and convention action-masking surfaces. Those
+fields do not configure the production HSM.
+
+Historical configuration containing `VERIFIER_TYPE: h-group` is ambiguous until
+its provenance is established. Migrate it to `legacy-h-group-flat` only when it
+is known to have been produced by the flat verifier. Otherwise retain or add
+artifact/schema provenance that identifies its producer before choosing a route.
+The runtime deliberately rejects canonical `h-group` before cutover and rejects
+mixed legacy and production fields; it never guesses an implementation from
+legacy fields.
+
 ## Fixed axes
 
 The schemas cover standard two-to-five-player Hanabi and use canonical
