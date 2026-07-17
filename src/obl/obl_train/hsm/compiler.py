@@ -28,6 +28,12 @@ from .program import (
     empty_constraint_program,
     validate_constraint_program,
 )
+from .solver import (
+    initialize_solver_state,
+    solve_knowledge_frame,
+    solve_knowledge_queries,
+    validate_query_dependencies,
+)
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
@@ -485,21 +491,16 @@ def compile_chronological_knowledge(
         archive.num_players,
         KnowledgeFrameKind.CURRENT_ACTOR,
     )
-    restrictions = program.identity_restrictions
-    matches = (
-        restrictions.valid[:, None]
-        & (restrictions.frame_id[:, None] == current_frame_id)
-        & (restrictions.card_id[:, None] == hand_card_ids[None, :])
-        & (restrictions.guard_id[:, None] < 0)
+    solver_state = initialize_solver_state(program)
+    solver_state = lax.cond(
+        program.knowledge_queries.count > 0,
+        lambda state: solve_knowledge_queries(program, state),
+        lambda state: state,
+        solver_state,
     )
-    candidate_masks = jnp.bitwise_and.reduce(
-        jnp.where(
-            matches,
-            restrictions.allowed_identity_mask[:, None],
-            jnp.uint32(_FULL_IDENTITY_MASK),
-        ),
-        axis=0,
-    )
+    solution = solve_knowledge_frame(program, current_frame_id, solver_state)
+    safe_hand_card_ids = jnp.maximum(hand_card_ids, 0)
+    candidate_masks = solution.identity_domains[safe_hand_card_ids]
     candidate_masks = jnp.where(
         hand_valid, candidate_masks, jnp.asarray(0, dtype=jnp.uint32)
     )
@@ -577,3 +578,4 @@ def validate_chronological_compilation(
     """
 
     validate_constraint_program(compilation.program, _SHARED_MANIFEST)
+    validate_query_dependencies(compilation.program)
