@@ -43,47 +43,38 @@ def unwrap_state(s):
 
 
 def _observe_hsm_decision(
-    archive,
-    totals,
+    state,
     raw_state,
     legal_moves,
     actions,
     agents,
     semantic_profile,
 ):
-    """Observe an already-selected proxy action through the production HSM."""
+    """Observe an already-selected proxy action through the production HSM.
 
-    actor_seat = archive.current_player[archive.transition_count]
+    Args:
+        state: Current compiled HSM evaluation state.
+        raw_state: Authoritative pre-action JAXMARL state.
+        legal_moves: Unmodified authority legal moves by agent.
+        actions: Actions already selected by the proxy policies.
+        agents: Stable JAXMARL agent identifiers.
+        semantic_profile: Production semantic profile.
+
+    Returns:
+        Compiled evaluation state advanced by the valid acting decision.
+    """
+
+    actor_seat = state.archive.current_player[state.archive.transition_count]
     authority_agent = raw_state.seat_order[actor_seat]
     legal_by_agent = jnp.stack([legal_moves[agent] for agent in agents])
     action_by_agent = jnp.stack([actions[agent] for agent in agents])
-    decision = production_hsm.evaluate_jaxmarl_diagnostic_decision(
+    return production_hsm.observe_jaxmarl_diagnostic_decision(
         production_hsm.ArchiveReplaySpine(),
-        archive,
+        state,
         authority_legal_mask=legal_by_agent[authority_agent].astype(jnp.bool_),
         selected_action_id=action_by_agent[authority_agent].astype(jnp.int8),
         semantic_profile=semantic_profile,
-    )
-    return decision.next_archive, production_hsm.add_evaluation_metrics(
-        totals, decision.metric_delta
-    )
-
-
-def _log_hsm_metrics(totals, *, workflow):
-    """Publish aggregate proxy diagnostics with their explicit denominator."""
-
-    rates = production_hsm.evaluation_metric_rates(totals)
-    jax.debug.print(
-        f"[hsm][{workflow}] decisions={{}} follow={{}} violation={{}} neutral={{}} "
-        "exact_trusted={} exact_relaxed={} rule_follow={} rule_violation={}",
-        rates.decision_denominator,
-        rates.follow_rate,
-        rates.violation_rate,
-        rates.neutral_rate,
-        rates.exact_trusted_rate,
-        rates.exact_relaxed_rate,
-        rates.rule_follow_rate,
-        rates.rule_violation_rate,
+        workflow="proxy",
     )
 
 
@@ -993,10 +984,12 @@ def play_game(rng, args, env):
         if hsm_diagnostics:
             hsm_archive = production_hsm.initialize_jaxmarl_evaluation_archive(
                 production_hsm.ArchiveReplaySpine(),
-                generation_id=jnp.bitwise_or(game_seed_key[0], 1).astype(jnp.uint32),
+                generation_id=production_hsm.evaluation_generation_id(game_seed_key),
                 state=unwrap_state(env_state),
             )
-            hsm_totals = production_hsm.empty_evaluation_metric_totals()
+            hsm_state = production_hsm.initialize_jaxmarl_evaluation_state(
+                hsm_archive
+            )
 
         @jax.jit
         def _step_env(rng, env_state, actions):
@@ -1011,10 +1004,10 @@ def play_game(rng, args, env):
             return jnp.logical_not(done)
 
         def body_fn(val):
-            base_val = val[:-2] if hsm_diagnostics else val
+            base_val = val[:-1] if hsm_diagnostics else val
             cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, hidden_states = base_val
             if hsm_diagnostics:
-                hsm_archive, hsm_totals = val[-2:]
+                hsm_state = val[-1]
 
             rng, _rng = jax.random.split(rng)
             curr_player = jnp.argmax(unwrap_state(env_state).cur_player_idx)  # 0..B-1
@@ -1062,9 +1055,8 @@ def play_game(rng, args, env):
             )
 
             if hsm_diagnostics:
-                hsm_archive, hsm_totals = _observe_hsm_decision(
-                    hsm_archive,
-                    hsm_totals,
+                hsm_state = _observe_hsm_decision(
+                    hsm_state,
                     unwrap_state(env_state),
                     legal_moves,
                     actions,
@@ -1094,7 +1086,7 @@ def play_game(rng, args, env):
 
             next_val = (cum_rew, conv_sums, steps, done, rng, env_state, obs, legal_moves, tuple(updated_hidden_states))
             if hsm_diagnostics:
-                return (*next_val, hsm_archive, hsm_totals)
+                return (*next_val, hsm_state)
             return next_val
 
         num_verifiers = getattr(args, "num_verifiers", 0)
@@ -1110,11 +1102,16 @@ def play_game(rng, args, env):
             tuple(hidden_states),
         )
         if hsm_diagnostics:
-            init_val = (*init_val, hsm_archive, hsm_totals)
+            init_val = (*init_val, hsm_state)
         loop_result = jax.lax.while_loop(cond_fn, body_fn, init_val)
         cum_rew, conv_sums, steps = loop_result[:3]
         if hsm_diagnostics:
-            _log_hsm_metrics(loop_result[-1], workflow="proxy")
+            hsm_state = loop_result[-1]
+            production_hsm.log_evaluation_metrics(
+                hsm_state.metric_totals,
+                workflow="proxy",
+                valid=hsm_state.valid,
+            )
 
         if getattr(args, "collect_convention_metrics", False) and num_verifiers > 0:
             # Match `utils.py` convention metric semantics per verifier:
@@ -1130,13 +1127,19 @@ def play_game(rng, args, env):
             conv_rates = jnp.stack(
                 [applies_rate, play_rate, broken_rate, action_taken_rate], axis=-1
             )
-            return cum_rew, conv_rates
-        return cum_rew, jnp.zeros((4,), dtype=jnp.float32)
+            result = (cum_rew, conv_rates)
+        else:
+            result = (cum_rew, jnp.zeros((4,), dtype=jnp.float32))
+        if hsm_diagnostics:
+            return (*result, hsm_state.valid)
+        return result
 
 
 def play_games(rng_keys, args, env):
     play_game_vec = jax.vmap(lambda r: play_game(r, args, env), in_axes=(0,))
     results = play_game_vec(rng_keys)
+    if getattr(args, "hsm_diagnostics", False):
+        production_hsm.require_valid_evaluation(results[2])
     returns = results[0]
     conv_fracs = results[1]
 
