@@ -14,15 +14,14 @@ from obl.obl_train.hsm.contract import (
     Classifier,
     EvidenceFlag,
     FocusedMeaning,
+    ObligationKind,
     BoundaryZeroGame,
     CanonicalTransition,
     ActionKind,
 )
 
 
-def _game(
-    dealt_identities: tuple[int, ...], num_players: int = 2
-) -> BoundaryZeroGame:
+def _game(dealt_identities: tuple[int, ...], num_players: int = 2) -> BoundaryZeroGame:
     """Build a valid standard deck with the requested initial deal."""
 
     deck = [
@@ -48,9 +47,7 @@ def _game(
     draw = jnp.zeros((MAX_CARDS,), dtype=jnp.uint8)
     valid_draw = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
     dealt = num_players * hand_size
-    draw = draw.at[: 50 - dealt].set(
-        jnp.asarray(deck[dealt:], dtype=jnp.uint8)
-    )
+    draw = draw.at[: 50 - dealt].set(jnp.asarray(deck[dealt:], dtype=jnp.uint8))
     valid_draw = valid_draw.at[: 50 - dealt].set(True)
     return BoundaryZeroGame(
         num_players=jnp.asarray(num_players, dtype=jnp.int8),
@@ -253,12 +250,278 @@ def test_waiting_play_projects_one_ordered_prerequisite() -> None:
         semantic_profile=hsm.semantic_profile_from_config({}),
     )
 
-    assert bool(result.action_classification.focused_meaning_mask[26, FocusedMeaning.PLAY])
-    assert bool(result.action_classification.semantic_evidence_mask[26, EvidenceFlag.PLAY_WAITING])
+    assert bool(
+        result.action_classification.focused_meaning_mask[26, FocusedMeaning.PLAY]
+    )
+    assert bool(
+        result.action_classification.semantic_evidence_mask[
+            26, EvidenceFlag.PLAY_WAITING
+        ]
+    )
     assert bool(result.play_connections.valid[0])
     assert int(result.play_connections.focus_card_id[0]) == 6
     assert int(result.play_connections.prerequisite_count[0]) == 1
     assert int(result.play_connections.prerequisite_card_ids[0, 0]) == 5
+    assert bool(result.obligations.valid[0])
+    assert int(result.obligations.kind[0]) == int(ObligationKind.PROMPT)
+    assert int(result.obligations.owner_player[0]) == 1
+    assert int(result.obligations.focus_card_id[0]) == 6
+    assert int(result.obligations.candidate_count[0]) == 1
+    assert int(result.obligations.candidate_card_ids[0, 0]) == 5
+
+
+def test_waiting_play_is_independent_of_actor_hidden_card_truth() -> None:
+    """Observer-equivalent hidden hands cannot change clue classification."""
+
+    def evaluate(actor_hidden_rank_one: int) -> hsm.HSMResult:
+        implementation = hsm.ArchiveReplaySpine()
+        archive = hsm.initialize_archive(
+            implementation,
+            generation_id=jnp.asarray(130, dtype=jnp.uint32),
+            boundary_zero_game=_game(
+                (
+                    actor_hidden_rank_one,
+                    1,
+                    2,
+                    3,
+                    4,
+                    6,
+                    9,
+                    10,
+                    11,
+                    12,
+                )
+            ),
+        )
+        # Both histories expose the same literal clues and touched slots to
+        # player 0. Only the hidden color of their rank-1 card differs.
+        archive = hsm.record_transition(implementation, archive, _clue(1, 4))
+        archive = hsm.record_transition(implementation, archive, _clue(0, 0))
+        legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True)
+        return hsm.evaluate_hsm(
+            implementation,
+            archive,
+            target_boundary=jnp.asarray(2, dtype=jnp.int16),
+            evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+            perspective_player=jnp.asarray(0, dtype=jnp.int8),
+            action_count=jnp.asarray(21, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+            legal_action_mask=legal,
+            semantic_profile=hsm.semantic_profile_from_config({}),
+        )
+
+    green_rank_one = evaluate(5).action_classification
+    red_rank_one = evaluate(0).action_classification
+
+    assert (
+        green_rank_one.final_follow_mask.tolist()
+        == red_rank_one.final_follow_mask.tolist()
+    )
+    assert (
+        green_rank_one.final_violation_mask.tolist()
+        == red_rank_one.final_violation_mask.tolist()
+    )
+    assert (
+        green_rank_one.focused_meaning_mask.tolist()
+        == red_rank_one.focused_meaning_mask.tolist()
+    )
+
+
+def test_play_or_save_ambiguity_cannot_license_a_waiting_play() -> None:
+    """A protected ambiguous card is not a concrete Play prerequisite."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=_game((5, 4, 0, 2, 3, 6, 7, 10, 11, 12)),
+    )
+    archive = hsm.record_transition(implementation, archive, _clue(1, 1))
+    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
+    archive = hsm.record_transition(implementation, archive, _play(0))
+    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[17].set(True)
+
+    result = hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(4, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(4, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert not bool(classification.focused_meaning_mask[17, FocusedMeaning.PLAY])
+    assert not bool(
+        classification.semantic_evidence_mask[17, EvidenceFlag.PLAY_WAITING]
+    )
+    assert bool(classification.final_violation_mask[17])
+
+
+def test_waiting_play_rejects_prompt_candidates_split_across_players() -> None:
+    """A Prompt package requires one uniquely inferable owner."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (
+                0,
+                10,
+                11,
+                12,
+                13,
+                16,
+                0,
+                1,
+                17,
+                18,
+                20,
+                21,
+                22,
+                23,
+                24,
+            ),
+            num_players=3,
+        ),
+    )
+    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
+    archive = hsm.record_transition(implementation, archive, _clue(0, 0))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
+
+    result = hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+
+    assert not bool(
+        result.action_classification.focused_meaning_mask[15, FocusedMeaning.PLAY]
+    )
+    assert not bool(jnp.any(result.obligations.valid))
+    assert bool(result.action_classification.final_violation_mask[15])
+
+
+@pytest.mark.parametrize("num_players", (3, 4, 5))
+def test_waiting_play_projects_a_concrete_finesse_obligation(
+    num_players: int,
+) -> None:
+    """With no Prompt, the next player's finesse-position card can connect."""
+
+    hand_size = 5 if num_players == 3 else 4
+    hands = [
+        [10, 11, 12, 13, 14][:hand_size],
+        [15, 16, 17] + ([18] if hand_size == 5 else []) + [0],
+        [5, 1, 6, 7, 8][:hand_size],
+        [20, 21, 22, 23],
+        [4, 9, 19, 24],
+    ]
+    dealt_identities = tuple(
+        identity for hand in hands[:num_players] for identity in hand
+    )
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=_game(dealt_identities, num_players=num_players),
+    )
+    action_id = 2 * hand_size + 5
+    action_count = 2 * hand_size + 10 * (num_players - 1) + 1
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
+
+    result = hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+
+    assert bool(
+        result.action_classification.focused_meaning_mask[
+            action_id, FocusedMeaning.PLAY
+        ]
+    )
+    assert bool(
+        result.action_classification.semantic_evidence_mask[
+            action_id, EvidenceFlag.PLAY_WAITING
+        ]
+    )
+    assert bool(result.obligations.valid[0])
+    assert int(result.obligations.kind[0]) == int(ObligationKind.FINESSE)
+    assert int(result.obligations.owner_player[0]) == 1
+    assert int(result.obligations.focus_card_id[0]) == 2 * hand_size + 1
+    assert int(result.obligations.candidate_card_ids[0, 0]) == 2 * hand_size - 1
+
+    # Two-player Hanabi has no third seat to own this concrete Finesse; its
+    # distinctive connector limit is therefore not applicable to this scenario.
+
+
+def test_finesse_position_skips_already_touched_leftmost_cards() -> None:
+    """The Finesse position slides to the leftmost still-unclued card."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+                16,
+                17,
+                0,
+                4,
+                5,
+                1,
+                6,
+                7,
+                8,
+            ),
+            num_players=3,
+        ),
+    )
+    archive = hsm.record_transition(implementation, archive, _clue(1, 4))
+    archive = hsm.record_transition(implementation, archive, _clue(2, 0))
+    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
+
+    result = hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(3, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+
+    assert bool(
+        result.action_classification.focused_meaning_mask[15, FocusedMeaning.PLAY]
+    )
+    assert int(result.obligations.kind[0]) == int(ObligationKind.FINESSE)
+    assert int(result.obligations.candidate_card_ids[0, 0]) == 8
 
 
 def test_recorded_clue_projects_focused_play_into_recipient_card_notes() -> None:
@@ -373,9 +636,7 @@ def test_recorded_rank_two_clue_retains_play_or_save_ambiguity() -> None:
     assert int(result.card_notes.ready_play_identity_mask[0]) & (1 << 1)
     assert int(result.card_notes.two_save_identity_mask[0]) & (1 << 6)
     assert int(result.card_notes.play_identity_mask[0]) & (1 << 1)
-    assert int(result.card_notes.good_touch_identity_mask[0]) & (
-        (1 << 1) | (1 << 6)
-    )
+    assert int(result.card_notes.good_touch_identity_mask[0]) & ((1 << 1) | (1 << 6))
 
 
 def test_known_trash_side_touch_is_retained_without_future_play_promise() -> None:
@@ -440,6 +701,37 @@ def test_good_touch_rejects_side_card_without_prior_future_play_support() -> Non
     assert bool(classification.rule_follow_mask[Classifier.FOCUSED_CLUE, 10])
     assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 10])
     assert not bool(classification.final_follow_mask[10])
+    assert bool(classification.final_violation_mask[10])
+
+
+def test_good_touch_requires_receiver_to_know_a_trash_side_touch() -> None:
+    """Physical Trash alone cannot justify a newly touched side card."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=_game((0, 4, 5, 6, 7, 10, 0, 1, 11, 12)),
+    )
+    archive = hsm.record_transition(implementation, archive, _play(0))
+    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
+
+    result = hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert bool(classification.focused_meaning_mask[10, FocusedMeaning.PLAY])
+    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 10])
     assert bool(classification.final_violation_mask[10])
 
 
@@ -513,9 +805,7 @@ def test_save_principle_neutralizes_bad_good_touch_for_urgent_chop_save() -> Non
     assert not bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 19])
     assert bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 19])
     assert bool(
-        classification.semantic_evidence_mask[
-            19, EvidenceFlag.SAVE_PRINCIPLE_APPLIED
-        ]
+        classification.semantic_evidence_mask[19, EvidenceFlag.SAVE_PRINCIPLE_APPLIED]
     )
     assert bool(classification.final_follow_mask[19])
 

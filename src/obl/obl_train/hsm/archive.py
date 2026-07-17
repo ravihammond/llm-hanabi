@@ -27,6 +27,7 @@ from .contract import (
     ActionKind,
     validate_hsm_result,
 )
+from .focused_clues import select_focus_slot
 
 
 class CardZone(IntEnum):
@@ -809,29 +810,11 @@ class ArchiveReplaySpine:
         previously_touched_slots = previously_touched_by_card[safe_cards] & (
             target_cards != NULL_CARD_ID
         )
-        newly_touched_slots = touched_slots & ~previously_touched_slots
-        new_count = jnp.sum(newly_touched_slots)
-        slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)
-        chop_slot = jnp.min(
-            jnp.where(
-                (target_cards != NULL_CARD_ID) & ~previously_touched_slots,
-                slot_axis,
-                MAX_HAND_SIZE,
-            )
-        )
-        chop_is_newly_touched = (chop_slot < archive.hand_size) & newly_touched_slots[
-            jnp.clip(chop_slot, 0, MAX_HAND_SIZE - 1)
-        ]
-        last_touched = jnp.max(jnp.where(touched_slots, slot_axis, -1))
-        last_new = jnp.max(jnp.where(newly_touched_slots, slot_axis, -1))
-        focus_slot = jnp.where(
-            new_count == 0,
-            last_touched,
-            jnp.where(
-                new_count == 1,
-                last_new,
-                jnp.where(chop_is_newly_touched, chop_slot, last_new),
-            ),
+        focus_slot = select_focus_slot(
+            touched_slots,
+            previously_touched_slots,
+            target_cards != NULL_CARD_ID,
+            archive.hand_size,
         )
         focus = target_cards[jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)]
         prior_final_turns = archive.final_turns_remaining[index]
@@ -1166,8 +1149,7 @@ class ArchiveReplaySpine:
             (request.noop_action_id, jnp.dtype(jnp.int8)),
         )
         if any(
-            value.shape != () or value.dtype != dtype
-            for value, dtype in scalar_schema
+            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
         ):
             raise ValueError("evaluation request violates its fixed scalar schema")
         if not isinstance(request.target_boundary, jax.core.Tracer):
@@ -1183,7 +1165,9 @@ class ArchiveReplaySpine:
                 or evidence < target
                 or evidence > int(archive.transition_count)
             ):
-                raise ValueError("evaluation boundaries must select the recorded prefix")
+                raise ValueError(
+                    "evaluation boundaries must select the recorded prefix"
+                )
             if perspective < 0 or perspective >= int(archive.num_players):
                 raise ValueError("perspective player is outside the live topology")
             if action_count != expected_action_count:
