@@ -239,6 +239,41 @@ def test_every_known_trash_card_precedes_chop_without_becoming_chop() -> None:
     assert not bool(classification.semantic_evidence_mask[0, EvidenceFlag.CHOP_DISCARD])
 
 
+def test_duplicate_clued_copy_is_known_trash_before_chop() -> None:
+    """Good Touch duplication makes an exactly known card a Trash target."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(132, dtype=jnp.uint32),
+        boundary_zero_game=_game((3, 5, 6, 7, 8, 3, 10, 11, 12, 13)),
+    )
+    archive = hsm.record_transition(implementation, archive, _clue(1, 3))
+    archive = hsm.record_transition(implementation, archive, _clue(0, 3))
+    archive = hsm.record_transition(implementation, archive, _clue(1, 0, color=True))
+    archive = hsm.record_transition(implementation, archive, _clue(0, 0, color=True))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[1].set(True)
+
+    result = hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(4, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(4, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert bool(
+        classification.semantic_evidence_mask[0, EvidenceFlag.KNOWN_TRASH_DISCARD]
+    )
+    assert bool(classification.rule_follow_mask[Classifier.TRASH_BEFORE_CHOP, 0])
+    assert bool(classification.rule_violation_mask[Classifier.TRASH_BEFORE_CHOP, 1])
+
+
 def test_early_game_chop_discard_violates_while_play_clue_remains() -> None:
     """A qualifying clue vetoes the otherwise-correct opening chop discard."""
 
@@ -268,6 +303,35 @@ def test_early_game_chop_discard_violates_while_play_clue_remains() -> None:
     assert bool(classification.final_violation_mask[0])
     assert not bool(classification.final_follow_mask[0])
     assert bool(classification.semantic_evidence_mask[0, EvidenceFlag.CHOP_DISCARD])
+
+
+def test_early_game_chop_discard_violates_while_save_clue_remains() -> None:
+    """A surviving 5 Save vetoes the opening chop discard."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(132, dtype=jnp.uint32),
+        boundary_zero_game=_game((5, 6, 7, 8, 9, 4, 11, 12, 13, 14)),
+    )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[19].set(True)
+
+    result = hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert bool(classification.final_follow_mask[19])
+    assert bool(classification.rule_violation_mask[Classifier.EARLY_GAME, 0])
+    assert bool(classification.final_violation_mask[0])
 
 
 def test_chop_discard_follows_without_a_clue_and_ends_early_game() -> None:
@@ -351,8 +415,8 @@ def test_tempo_clue_does_not_block_early_game_chop_discard() -> None:
     assert bool(classification.final_follow_mask[0])
 
 
-def test_trash_and_chop_preserve_stable_card_identity_after_compaction() -> None:
-    """Discard and draw move slots without moving Trash or chop semantics."""
+def test_trash_and_chop_preserve_stable_card_ids_after_compaction() -> None:
+    """Discard and draw preserve Stable Card IDs and their semantic notes."""
 
     implementation = hsm.ArchiveReplaySpine()
     archive = hsm.initialize_archive(

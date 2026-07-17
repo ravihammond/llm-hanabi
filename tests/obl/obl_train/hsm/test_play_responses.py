@@ -131,6 +131,52 @@ def test_recorded_ready_play_positively_classifies_the_response() -> None:
     assert int(result.play_connections.provenance_id[0]) >= 0
 
 
+def test_ready_play_response_is_independent_of_hidden_focus_truth() -> None:
+    """Observer-equivalent hidden cards receive the same action-time license."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    ready_game = _game((10, 11, 12, 13, 14, 0, 5, 6, 7, 8))
+    swapped_draw_index = ready_game.draw_pile_identity.tolist().index(2)
+    waiting_game = ready_game.replace(
+        initial_hand_identity=ready_game.initial_hand_identity.at[1, 0].set(2),
+        draw_pile_identity=ready_game.draw_pile_identity.at[swapped_draw_index].set(0),
+    )
+
+    def evaluate(game: BoundaryZeroGame) -> hsm.HSMResult:
+        archive = hsm.initialize_archive(
+            implementation,
+            generation_id=jnp.asarray(132, dtype=jnp.uint32),
+            boundary_zero_game=game,
+        )
+        archive = hsm.record_transition(implementation, archive, _color_clue(1, 0))
+        return hsm.evaluate_hsm(
+            implementation,
+            archive,
+            target_boundary=jnp.asarray(1, dtype=jnp.int16),
+            evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+            perspective_player=jnp.asarray(1, dtype=jnp.int8),
+            action_count=jnp.asarray(21, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
+            semantic_profile=hsm.semantic_profile_from_config({}),
+        )
+
+    ready_truth = evaluate(ready_game)
+    waiting_truth = evaluate(waiting_game)
+
+    assert bool(
+        ready_truth.action_classification.rule_follow_mask[Classifier.PLAY_RESPONSE, 5]
+    )
+    assert (
+        ready_truth.action_classification.rule_follow_mask.tolist()
+        == waiting_truth.action_classification.rule_follow_mask.tolist()
+    )
+    assert (
+        ready_truth.action_classification.final_follow_mask.tolist()
+        == waiting_truth.action_classification.final_follow_mask.tolist()
+    )
+
+
 def test_rejected_clue_does_not_establish_a_play_response() -> None:
     """A physically playable focus cannot survive a rejected source clue."""
 
@@ -494,6 +540,40 @@ def test_fulfilled_prerequisite_makes_the_waiting_play_ready() -> None:
     assert bool(
         result.action_classification.rule_follow_mask[Classifier.PLAY_RESPONSE, 6]
     )
+
+
+def test_fulfilled_prerequisite_does_not_resolve_play_or_save_ambiguity() -> None:
+    """Stack progress cannot turn an unresolved Save peer into a safe Play."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    archive = hsm.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(132, dtype=jnp.uint32),
+        boundary_zero_game=_game((0, 5, 7, 8, 9, 6, 10, 12, 13, 14)),
+    )
+    archive = hsm.record_transition(implementation, archive, _play(0))
+    archive = hsm.record_transition(implementation, archive, _color_clue(0, 1))
+    archive = hsm.record_transition(implementation, archive, _rank_clue(1, 1))
+    archive = hsm.record_transition(implementation, archive, _rank_clue(0, 4))
+    archive = hsm.record_transition(implementation, archive, _play(1))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    result = hsm.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(5, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(5, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=hsm.semantic_profile_from_config({}),
+    )
+
+    assert not bool(
+        result.action_classification.rule_follow_mask[Classifier.PLAY_RESPONSE, 5]
+    )
+    assert not bool(result.action_classification.final_follow_mask[5])
 
 
 def test_second_unresolved_level_one_finesse_is_not_established() -> None:

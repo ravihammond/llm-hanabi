@@ -77,6 +77,45 @@ def _known_trash(
     )
 
 
+def _known_duplicate_trash_identity_mask(
+    archive: HSMArchiveState,
+    boundary: jnp.ndarray,
+    observer: jnp.ndarray,
+    observer_hand_masks: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return identities with at least two currently clued known copies."""
+
+    hands = archive.hand_card_ids[boundary]
+    valid = hands >= 0
+    safe_hands = jnp.clip(hands, 0, MAX_CARDS - 1)
+    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    touched = jnp.any(
+        archive.touched_card_mask & (transition_axis[:, None] < boundary), axis=0
+    )
+    clued = valid & touched[safe_hands]
+    physical_masks = jnp.left_shift(
+        jnp.uint32(1), archive.card_identity[safe_hands].astype(jnp.uint32)
+    )
+    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+    known_masks = jnp.where(
+        player_axis[:, None] == observer,
+        observer_hand_masks[None, :],
+        physical_masks,
+    )
+    exact = (known_masks != 0) & ((known_masks & (known_masks - 1)) == 0)
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+    known_clued_copy_count = jnp.sum(
+        clued[:, :, None]
+        & exact[:, :, None]
+        & (known_masks[:, :, None] == identity_bits[None, None, :]),
+        axis=(0, 1),
+    )
+    return jnp.bitwise_or.reduce(
+        jnp.where(known_clued_copy_count >= 2, identity_bits, jnp.uint32(0))
+    )
+
+
 def _resolve_action_rules(
     classification: ActionClassification,
     rule_follow: jnp.ndarray,
@@ -375,6 +414,12 @@ def _project_historical_card_notes(
     play_masks = ready_masks | waiting_masks
     peer_masks = play_masks | five_masks | two_masks | critical_masks
     trash_bits = _trash_identity_mask(archive.fireworks[request.target_boundary])
+    trash_bits |= _known_duplicate_trash_identity_mask(
+        archive,
+        request.target_boundary,
+        request.perspective_player,
+        card_notes.candidate_identity_mask,
+    )
     return card_notes.replace(
         play_identity_mask=play_masks,
         ready_play_identity_mask=ready_masks,
@@ -987,11 +1032,17 @@ def _project_play_responses(
         & (connection_focus[:, None] == current_hand[None, :]),
         axis=0,
     )
+    save_peer = (
+        (result.card_notes.five_save_identity_mask != 0)
+        | (result.card_notes.two_save_identity_mask != 0)
+        | (result.card_notes.critical_save_identity_mask != 0)
+    )
     follows = (
         result.action_classification.available
         & action_in_topology
         & request.legal_action_mask[safe_action_ids]
         & ready_slot
+        & ~save_peer
     )
     play_follow = (
         jnp.zeros_like(request.legal_action_mask).at[safe_action_ids].set(follows)
@@ -1026,6 +1077,12 @@ def _project_discards(
     candidate_masks = result.card_notes.candidate_identity_mask
     trash_identity_mask = _trash_identity_mask(
         archive.fireworks[request.target_boundary]
+    )
+    trash_identity_mask |= _known_duplicate_trash_identity_mask(
+        archive,
+        request.target_boundary,
+        request.perspective_player,
+        candidate_masks,
     )
     known_trash = _known_trash(
         candidate_masks, trash_identity_mask, result.card_notes.valid
@@ -1066,12 +1123,14 @@ def _project_discards(
     # elimination are interpreted from each actor's pre-action knowledge.
     historical_known_trash = jnp.zeros_like(historical_valid)
 
-    def classify_historical_trash(index: jnp.ndarray, rows: jnp.ndarray) -> jnp.ndarray:
+    def classify_historical_trash(
+        index: jnp.ndarray, known_trash_by_transition: jnp.ndarray
+    ) -> jnp.ndarray:
         is_prior_discard = (index < request.target_boundary) & (
             archive.transition_action_kind[index] == int(ActionKind.DISCARD)
         )
 
-        def solve(current: jnp.ndarray) -> jnp.ndarray:
+        def solve(current_known_trash: jnp.ndarray) -> jnp.ndarray:
             actor = jnp.clip(archive.transition_actor[index], 0, MAX_PLAYERS - 1)
             frame_id = _knowledge_frame_id(
                 index,
@@ -1082,14 +1141,25 @@ def _project_discards(
             solution = solve_knowledge_frame(program, frame_id, solver_state)
             cards = historical_safe_cards[index]
             candidate_masks = solution.identity_domains[cards]
-            known = _known_trash(
+            historical_trash_identity_mask = _trash_identity_mask(
+                archive.fireworks[index]
+            )
+            historical_trash_identity_mask |= _known_duplicate_trash_identity_mask(
+                archive, index, actor, candidate_masks
+            )
+            known_trash_for_hand = _known_trash(
                 candidate_masks,
-                _trash_identity_mask(archive.fireworks[index]),
+                historical_trash_identity_mask,
                 historical_valid[index] & solution.card_valid[cards],
             )
-            return current.at[index].set(known)
+            return current_known_trash.at[index].set(known_trash_for_hand)
 
-        return lax.cond(is_prior_discard, solve, lambda current: current, rows)
+        return lax.cond(
+            is_prior_discard,
+            solve,
+            lambda current_known_trash: current_known_trash,
+            known_trash_by_transition,
+        )
 
     historical_known_trash = lax.fori_loop(
         0,
@@ -1377,7 +1447,30 @@ def _project_historical_connections(
             post_clue_masks & ~supported_side_mask == 0
         )
         good_touch = jnp.all(~side_new | side_supported)
-        established = past_clue[source] & (focus >= 0) & (ready | waiting) & good_touch
+        focus_post_clue_mask = post_clue_masks[safe_focus]
+        ready_identity = fireworks[identity_color] == identity_rank
+        observer_ready_mask = focus_post_clue_mask & jnp.bitwise_or.reduce(
+            jnp.where(ready_identity, identity_bits, jnp.uint32(0))
+        )
+        observer_ready = (observer_ready_mask != 0) & ~waiting
+        observer_ready_identity = jnp.argmax(
+            (observer_ready_mask & identity_bits) != 0
+        ).astype(jnp.int16)
+        semantic_identity = jnp.where(observer_ready, observer_ready_identity, identity)
+        semantic_identity_mask = jnp.where(
+            observer_ready,
+            observer_ready_mask,
+            jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32)),
+        )
+        semantic_prerequisite_count = jnp.where(
+            observer_ready, jnp.int16(0), prerequisite_count
+        )
+        established = (
+            past_clue[source]
+            & (focus >= 0)
+            & (observer_ready | ready | waiting)
+            & good_touch
+        )
 
         target_fireworks = archive.fireworks[request.target_boundary, color]
         fulfilled = target_fireworks > prerequisite_rank
@@ -1450,7 +1543,11 @@ def _project_historical_connections(
         focus_in_hand = archive.card_zone[request.target_boundary, safe_focus] == int(
             CardZone.HAND
         )
-        supported = established & focus_in_hand & jnp.all(prerequisite_supported)
+        supported = (
+            established
+            & focus_in_hand
+            & (observer_ready | jnp.all(prerequisite_supported))
+        )
         current_prerequisite = jnp.min(
             jnp.where(prerequisite_needed & ~fulfilled, prerequisite_axis, MAX_CARDS)
         )
@@ -1472,8 +1569,9 @@ def _project_historical_connections(
             supported,
             established,
             focus,
-            identity,
-            prerequisite_count,
+            semantic_identity,
+            semantic_identity_mask,
+            semantic_prerequisite_count,
             selected_card,
             prerequisite_identity,
             obligation_valid,
@@ -1492,6 +1590,7 @@ def _project_historical_connections(
         source_established,
         source_focus,
         source_identity,
+        source_identity_mask,
         source_prerequisite_count,
         source_prerequisite_cards,
         source_prerequisite_identities,
@@ -1549,7 +1648,7 @@ def _project_historical_connections(
     safe_appended_axis = jnp.clip(appended_axis, 0, MAX_CONNECTIONS - 1)
     selected_source = source_indices[safe_appended_axis]
     selected_focus = source_focus[selected_source]
-    selected_identity = source_identity[selected_source]
+    selected_identity_mask = source_identity_mask[selected_source]
     selected_prerequisite_count = source_prerequisite_count[selected_source]
     selected_prerequisite_cards = source_prerequisite_cards[selected_source]
     selected_prerequisite_identities = source_prerequisite_identities[selected_source]
@@ -1579,7 +1678,7 @@ def _project_historical_connections(
         ).astype(jnp.int8),
         focus_identity_mask=jnp.where(
             appended_valid,
-            jnp.left_shift(jnp.uint32(1), selected_identity),
+            selected_identity_mask,
             result.play_connections.focus_identity_mask,
         ),
         prerequisite_count=jnp.where(
