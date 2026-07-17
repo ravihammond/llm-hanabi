@@ -992,6 +992,144 @@ def _project_play_responses(
 
 
 @jit
+def _project_discards(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+) -> HSMResult:
+    """Classify known-Trash and ordinary chop discard targets."""
+
+    slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    action_in_topology = slot_axis < archive.hand_size
+    discard_legal = (
+        result.action_classification.available
+        & action_in_topology
+        & request.legal_action_mask[slot_axis]
+    )
+    candidate_masks = result.card_notes.candidate_identity_mask
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    colors = identity_axis // 5
+    ranks = identity_axis % 5
+    fireworks = archive.fireworks[request.target_boundary]
+    trash_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            ranks < fireworks[colors],
+            jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32)),
+            jnp.uint32(0),
+        )
+    )
+    known_trash = (
+        result.card_notes.valid
+        & (candidate_masks != 0)
+        & (candidate_masks & ~trash_identity_mask == 0)
+    )
+
+    current_cards = result.card_notes.stable_card_id
+    safe_cards = jnp.clip(current_cards, 0, MAX_CARDS - 1)
+    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    previously_touched_by_card = jnp.any(
+        archive.touched_card_mask
+        & (transition_axis[:, None] < request.target_boundary),
+        axis=0,
+    )
+    chop_candidates = result.card_notes.valid & ~previously_touched_by_card[safe_cards]
+    chop_slot = jnp.min(
+        jnp.where(chop_candidates, slot_axis, MAX_HAND_SIZE), axis=0
+    )
+    chop = result.card_notes.valid & (slot_axis == chop_slot)
+    has_known_trash = jnp.any(known_trash)
+    has_chop = chop_slot < archive.hand_size
+    discard_target = jnp.where(has_known_trash, known_trash, chop & has_chop)
+    target_established = has_known_trash | has_chop
+
+    historical_hands = archive.hand_card_ids[
+        transition_axis, jnp.clip(archive.transition_actor, 0, MAX_PLAYERS - 1)
+    ]
+    historical_valid = historical_hands >= 0
+    historical_safe_cards = jnp.clip(historical_hands, 0, MAX_CARDS - 1)
+    touched_before = jnp.cumsum(
+        archive.touched_card_mask.astype(jnp.int16), axis=0
+    ) > 0
+    touched_before = jnp.concatenate(
+        (jnp.zeros_like(touched_before[:1]), touched_before[:-1]), axis=0
+    )
+    historical_touched = touched_before[
+        transition_axis[:, None], historical_safe_cards
+    ]
+    historical_chop_slot = jnp.min(
+        jnp.where(
+            historical_valid & ~historical_touched,
+            slot_axis[None, :],
+            MAX_HAND_SIZE,
+        ),
+        axis=1,
+    )
+    historical_chop_card = jnp.take_along_axis(
+        historical_hands,
+        jnp.clip(historical_chop_slot, 0, MAX_HAND_SIZE - 1)[:, None],
+        axis=1,
+    )[:, 0]
+    prior_chop_discard = (
+        (transition_axis < request.target_boundary)
+        & (archive.transition_action_kind == int(ActionKind.DISCARD))
+        & (archive.transition_card_id == historical_chop_card)
+        & (historical_chop_slot < archive.hand_size)
+    )
+    early_game = ~jnp.any(prior_chop_discard)
+    clue_meaning = jnp.any(
+        result.action_classification.focused_meaning_mask, axis=1
+    )
+    tempo = result.action_classification.semantic_evidence_mask[
+        :, int(EvidenceFlag.TEMPO)
+    ]
+    qualifying_clue_remains = jnp.any(
+        result.action_classification.final_follow_mask & clue_meaning & ~tempo
+    )
+
+    follows = discard_legal & discard_target
+    violations = discard_legal & target_established & ~discard_target
+    follow_mask = jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(follows)
+    violation_mask = (
+        jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(violations)
+    )
+    rule_follow = result.action_classification.rule_follow_mask.at[
+        int(Classifier.TRASH_BEFORE_CHOP)
+    ].set(follow_mask)
+    rule_violation = result.action_classification.rule_violation_mask.at[
+        int(Classifier.TRASH_BEFORE_CHOP)
+    ].set(violation_mask)
+    early_follows = discard_legal & early_game & (
+        known_trash | (chop & ~qualifying_clue_remains)
+    )
+    early_violations = (
+        discard_legal & early_game & chop & qualifying_clue_remains & ~known_trash
+    )
+    early_follow_mask = (
+        jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(early_follows)
+    )
+    early_violation_mask = (
+        jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(early_violations)
+    )
+    rule_follow = rule_follow.at[int(Classifier.EARLY_GAME)].set(early_follow_mask)
+    rule_violation = rule_violation.at[int(Classifier.EARLY_GAME)].set(
+        early_violation_mask
+    )
+    evidence = result.action_classification.semantic_evidence_mask
+    evidence = evidence.at[slot_axis, int(EvidenceFlag.KNOWN_TRASH_DISCARD)].set(
+        discard_legal & known_trash
+    )
+    evidence = evidence.at[slot_axis, int(EvidenceFlag.CHOP_DISCARD)].set(
+        discard_legal & chop & has_chop
+    )
+    classification = _resolve_action_rules(
+        result.action_classification.replace(semantic_evidence_mask=evidence),
+        rule_follow,
+        rule_violation,
+    )
+    return result.replace(action_classification=classification)
+
+
+@jit
 def _project_historical_connections(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
@@ -2200,7 +2338,8 @@ def project_compiled_knowledge(
     result = _project_candidate_clues(archive, request, result, compilation.program)
     result = _project_historical_connections(archive, request, result)
     result = _project_play_responses(archive, request, result)
-    return _project_obligation_responses(archive, request, result)
+    result = _project_obligation_responses(archive, request, result)
+    return _project_discards(archive, request, result)
 
 
 def validate_chronological_compilation(

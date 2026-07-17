@@ -360,8 +360,18 @@ def test_independent_prompt_and_finesse_obligations_coexist_without_priority() -
     assert bool(
         result.action_classification.rule_follow_mask[Classifier.FINESSE_RESPONSE, 9]
     )
-    assert not bool(result.action_classification.final_follow_mask[2])
-    assert not bool(result.action_classification.final_violation_mask[2])
+    assert not bool(
+        result.action_classification.rule_follow_mask[Classifier.PROMPT_RESPONSE, 2]
+    )
+    assert not bool(
+        result.action_classification.rule_follow_mask[Classifier.FINESSE_RESPONSE, 2]
+    )
+    assert bool(
+        result.action_classification.rule_follow_mask[
+            Classifier.TRASH_BEFORE_CHOP, 2
+        ]
+    )
+    assert bool(result.action_classification.final_follow_mask[2])
 
 
 def test_recorded_finesse_positively_classifies_the_response() -> None:
@@ -399,8 +409,15 @@ def test_recorded_finesse_positively_classifies_the_response() -> None:
         result.action_classification.rule_follow_mask[Classifier.FINESSE_RESPONSE, 9]
     )
     assert bool(result.action_classification.final_follow_mask[9])
-    assert not bool(result.action_classification.final_follow_mask[0])
-    assert not bool(result.action_classification.final_violation_mask[0])
+    assert not bool(
+        result.action_classification.rule_follow_mask[Classifier.FINESSE_RESPONSE, 0]
+    )
+    assert bool(
+        result.action_classification.rule_follow_mask[
+            Classifier.TRASH_BEFORE_CHOP, 0
+        ]
+    )
+    assert bool(result.action_classification.final_follow_mask[0])
 
 
 def test_obligation_owner_has_no_hypothetical_response_rows_off_turn() -> None:
