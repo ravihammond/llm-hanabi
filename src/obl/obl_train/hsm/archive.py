@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from enum import IntEnum
 
+import jax
 import jax.numpy as jnp
+from jax import lax
 from flax import struct
 
 from .contract import (
@@ -12,6 +14,7 @@ from .contract import (
     MAX_CARDS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
+    NUM_IDENTITIES,
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
@@ -34,7 +37,12 @@ class CardZone(IntEnum):
 
 @struct.dataclass
 class ReplayBoundaryRef:
-    """Generation-scoped address of one persisted Replay Boundary."""
+    """Generation-scoped address of one persisted Replay Boundary.
+
+    Attributes:
+        generation_id: Archive Generation ID owning the boundary.
+        boundary: Zero-based boundary within the recorded prefix.
+    """
 
     generation_id: jnp.ndarray
     boundary: jnp.ndarray
@@ -42,7 +50,29 @@ class ReplayBoundaryRef:
 
 @struct.dataclass
 class ReplayBoundaryState:
-    """Complete deterministic physical state at one Replay Boundary."""
+    """Complete deterministic physical state at one Replay Boundary.
+
+    Attributes:
+        generation_id: Archive Generation ID owning the boundary.
+        boundary: Zero-based boundary within the recorded prefix.
+        current_player: Seat ID of the next actor.
+        information_tokens: Available information-token count.
+        life_tokens: Remaining life-token count.
+        fireworks: Played rank count for each color.
+        discard_counts: Discard multiplicity for each Physical Card Identity.
+        terminal: Whether the generation ends at this boundary.
+        final_turns_remaining: Turns left after the final draw, or minus one.
+        terminal_life_exhausted: Whether life exhaustion ended the game.
+        terminal_fireworks_complete: Whether completed fireworks ended the game.
+        terminal_deck_exhausted: Whether the final round ended the game.
+        hand_card_ids: Stable Card IDs in every HSM Hand Slot.
+        card_valid: Whether each Stable Card ID has been born.
+        card_identity: Physical Card Identity for each born card.
+        card_zone: Physical zone occupied by each born card.
+        card_owner_seat: Seat ID owning each card currently in hand.
+        card_slot: HSM Hand Slot occupied by each card currently in hand.
+        card_destination: Zone-local destination index for cards that left hands.
+    """
 
     generation_id: jnp.ndarray
     boundary: jnp.ndarray
@@ -60,14 +90,59 @@ class ReplayBoundaryState:
     card_valid: jnp.ndarray
     card_identity: jnp.ndarray
     card_zone: jnp.ndarray
-    card_owner: jnp.ndarray
+    card_owner_seat: jnp.ndarray
     card_slot: jnp.ndarray
     card_destination: jnp.ndarray
 
 
 @struct.dataclass
 class HSMArchiveState:
-    """Fixed-shape physical history for one Archive Generation."""
+    """Fixed-shape physical history for one Archive Generation.
+
+    Attributes:
+        generation_id: Opaque nonzero Archive Generation ID.
+        num_players: Number of live seats.
+        hand_size: Live HSM Hand Slots per seat.
+        transition_count: Length of the authoritative transition prefix.
+        card_count: Number of born Stable Cards.
+        boundary_valid: Validity mask for persisted Replay Boundaries.
+        current_player: Next-actor Seat ID at each boundary.
+        information_tokens: Information-token count at each boundary.
+        life_tokens: Life-token count at each boundary.
+        hand_card_ids: Stable Card IDs by boundary, seat, and HSM Hand Slot.
+        card_zone: Physical card zones at each boundary.
+        card_owner_seat: Owning Seat IDs at each boundary.
+        card_slot: HSM Hand Slots at each boundary.
+        card_destination: Zone-local destination indices at each boundary.
+        card_birth_boundary: Immutable birth Replay Boundary per card.
+        card_birth_seat: Immutable birth Seat ID per card.
+        card_birth_slot: Immutable birth HSM Hand Slot per card.
+        card_identity: Immutable Physical Card Identity per born card.
+        draw_pile_identity: Canonically padded draw order.
+        draw_count: Number of valid cards in the draw order.
+        draw_cursor: Number of cards consumed from the draw order.
+        fireworks: Played rank count by boundary and color.
+        discard_counts: Discard multiplicity by boundary and identity.
+        terminal: Terminal-state mask by boundary.
+        final_turns_remaining: Final-round countdown by boundary.
+        terminal_life_exhausted: Life-exhaustion terminal bit by boundary.
+        terminal_fireworks_complete: Firework-completion terminal bit by boundary.
+        terminal_deck_exhausted: Final-round terminal bit by boundary.
+        transition_action_kind: Accepted action kind for each transition.
+        transition_card_id: Guarded Stable Card ID action fact.
+        transition_target_player: Guarded clue-recipient seat action fact.
+        transition_clue_value: Guarded clue-value action fact.
+        transition_clue_is_color: Guarded clue-kind action fact.
+        transition_actor: Derived acting Seat ID.
+        revealed_identity: Derived played or discarded identity.
+        play_successful: Derived play outcome.
+        drawn_card_id: Derived replacement-card Stable Card ID.
+        touched_card_mask: Derived clue-touch mask over Stable Card IDs.
+        focus_card_id: Derived clue-focus Stable Card ID.
+        grounded_repair_valid: Validity of dense boundary/card repair cells.
+        grounded_allowed_identity_mask: Allowed identities in repair cells.
+        grounded_excluded_identity_mask: Excluded identities in repair cells.
+    """
 
     generation_id: jnp.ndarray
     num_players: jnp.ndarray
@@ -80,11 +155,11 @@ class HSMArchiveState:
     life_tokens: jnp.ndarray
     hand_card_ids: jnp.ndarray
     card_zone: jnp.ndarray
-    card_owner: jnp.ndarray
+    card_owner_seat: jnp.ndarray
     card_slot: jnp.ndarray
     card_destination: jnp.ndarray
     card_birth_boundary: jnp.ndarray
-    card_birth_player: jnp.ndarray
+    card_birth_seat: jnp.ndarray
     card_birth_slot: jnp.ndarray
     card_identity: jnp.ndarray
     draw_pile_identity: jnp.ndarray
@@ -121,25 +196,18 @@ class ArchiveReplaySpine:
         generation_id: jnp.ndarray,
         boundary_zero_game: BoundaryZeroGame,
     ) -> HSMArchiveState:
-        """Validate and initialize Replay Boundary zero."""
+        """Validate and initialize Replay Boundary zero.
 
-        generation = int(generation_id)
-        if generation == 0:
-            raise ValueError("Archive Generation ID must be nonzero")
+        Args:
+            generation_id: Nonzero Archive Generation ID to assign.
+            boundary_zero_game: Complete standard-Hanabi initial state.
 
-        num_players = int(boundary_zero_game.num_players)
-        hand_size = int(boundary_zero_game.hand_size)
-        expected_hand_size = 5 if num_players in (2, 3) else 4
-        if num_players < 2 or num_players > MAX_PLAYERS:
-            raise ValueError("standard Hanabi requires two to five players")
-        if hand_size != expected_hand_size:
-            raise ValueError(
-                f"{num_players}-player standard Hanabi requires hand size "
-                f"{expected_hand_size}"
-            )
-        first_player = int(boundary_zero_game.first_player)
-        if first_player < 0 or first_player >= num_players:
-            raise ValueError("first player must name a live seat")
+        Returns:
+            A fixed-shape archive containing Replay Boundary zero.
+
+        Raises:
+            ValueError: If the generation or initial game is malformed.
+        """
 
         hand_valid = boundary_zero_game.initial_hand_valid
         hand_identity = boundary_zero_game.initial_hand_identity
@@ -152,116 +220,149 @@ class ArchiveReplaySpine:
         if draw_valid.shape != (MAX_CARDS,) or draw_identity.shape != (MAX_CARDS,):
             raise ValueError("draw pile has the wrong fixed shape")
 
-        expected_hand_valid = jnp.zeros_like(hand_valid).at[
-            :num_players, :hand_size
-        ].set(True)
-        if not bool(jnp.array_equal(hand_valid, expected_hand_valid)):
-            raise ValueError("initial hands must be complete with canonical padding")
-        draw_count = MAX_CARDS - num_players * hand_size
-        expected_draw_valid = jnp.arange(MAX_CARDS) < draw_count
-        if not bool(jnp.array_equal(draw_valid, expected_draw_valid)):
-            raise ValueError("draw pile must be complete and canonically padded")
-        if bool(jnp.any(jnp.logical_and(~hand_valid, hand_identity != 0))):
-            raise ValueError("padded initial-hand identities must be zero")
-        if bool(jnp.any(jnp.logical_and(~draw_valid, draw_identity != 0))):
-            raise ValueError("padded draw-pile identities must be zero")
-
-        all_identities = jnp.concatenate(
-            (hand_identity[hand_valid], draw_identity[draw_valid])
-        ).astype(jnp.int32)
-        if bool(jnp.any((all_identities < 0) | (all_identities >= 25))):
-            raise ValueError("physical card identity is outside standard Hanabi")
-        expected_copies = jnp.tile(jnp.asarray((3, 2, 2, 2, 1)), 5)
-        if not bool(
-            jnp.array_equal(jnp.bincount(all_identities, length=25), expected_copies)
+        scalar_schema = (
+            (generation_id, jnp.dtype(jnp.uint32)),
+            (boundary_zero_game.num_players, jnp.dtype(jnp.int8)),
+            (boundary_zero_game.hand_size, jnp.dtype(jnp.int8)),
+            (boundary_zero_game.first_player, jnp.dtype(jnp.int8)),
+        )
+        if any(
+            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
         ):
-            raise ValueError("cards must form one complete standard-Hanabi deck")
+            raise ValueError("Boundary-0 input violates its fixed scalar schema")
 
+        num_players = boundary_zero_game.num_players
+        hand_size = boundary_zero_game.hand_size
+        first_player = boundary_zero_game.first_player
+        player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)[:, None]
+        slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)[None, :]
+        expected_hand_valid = (player_axis < num_players) & (slot_axis < hand_size)
         initial_card_count = num_players * hand_size
-        initial_ids = jnp.arange(initial_card_count, dtype=jnp.int8).reshape(
-            num_players, hand_size
-        )
-        hands = jnp.full(
-            (MAX_BOUNDARIES, MAX_PLAYERS, MAX_HAND_SIZE),
+        draw_count = MAX_CARDS - initial_card_count
+        expected_draw_valid = jnp.arange(MAX_CARDS) < draw_count
+
+        # Eager calls fail synchronously with actionable input errors. Compiled
+        # callers validate at their authority boundary and execute only the
+        # fixed-shape reducer below.
+        if not isinstance(generation_id, jax.core.Tracer):
+            generation = int(generation_id)
+            concrete_num_players = int(num_players)
+            concrete_hand_size = int(hand_size)
+            expected_hand_size = 5 if concrete_num_players in (2, 3) else 4
+            if generation == 0:
+                raise ValueError("Archive Generation ID must be nonzero")
+            if concrete_num_players < 2 or concrete_num_players > MAX_PLAYERS:
+                raise ValueError("standard Hanabi requires two to five players")
+            if concrete_hand_size != expected_hand_size:
+                raise ValueError(
+                    f"{concrete_num_players}-player standard Hanabi requires hand "
+                    f"size {expected_hand_size}"
+                )
+            if int(first_player) < 0 or int(first_player) >= concrete_num_players:
+                raise ValueError("first player must name a live seat")
+            if not bool(jnp.array_equal(hand_valid, expected_hand_valid)):
+                raise ValueError(
+                    "initial hands must be complete with canonical padding"
+                )
+            if not bool(jnp.array_equal(draw_valid, expected_draw_valid)):
+                raise ValueError("draw pile must be complete and canonically padded")
+            if bool(jnp.any(jnp.logical_and(~hand_valid, hand_identity != 0))):
+                raise ValueError("padded initial-hand identities must be zero")
+            if bool(jnp.any(jnp.logical_and(~draw_valid, draw_identity != 0))):
+                raise ValueError("padded draw-pile identities must be zero")
+
+            all_identities = jnp.concatenate(
+                (hand_identity[hand_valid], draw_identity[draw_valid])
+            ).astype(jnp.int32)
+            if bool(jnp.any((all_identities < 0) | (all_identities >= NUM_IDENTITIES))):
+                raise ValueError("physical card identity is outside standard Hanabi")
+            expected_copies = jnp.tile(jnp.asarray((3, 2, 2, 2, 1)), 5)
+            if not bool(
+                jnp.array_equal(
+                    jnp.bincount(all_identities, length=NUM_IDENTITIES),
+                    expected_copies,
+                )
+            ):
+                raise ValueError("cards must form one complete standard-Hanabi deck")
+
+        initial_ids = jnp.where(
+            expected_hand_valid,
+            player_axis * hand_size + slot_axis,
             NULL_CARD_ID,
-            dtype=jnp.int8,
-        ).at[0, :num_players, :hand_size].set(initial_ids)
-        zones = jnp.zeros((MAX_BOUNDARIES, MAX_CARDS), dtype=jnp.uint8).at[
-            0, :initial_card_count
-        ].set(int(CardZone.HAND))
-        owners = jnp.full(
-            (MAX_BOUNDARIES, MAX_CARDS), NULL_PLAYER_ID, dtype=jnp.int8
         )
-        slots = jnp.full(
-            (MAX_BOUNDARIES, MAX_CARDS), -1, dtype=jnp.int8
+        hands = (
+            jnp.full(
+                (MAX_BOUNDARIES, MAX_PLAYERS, MAX_HAND_SIZE),
+                NULL_CARD_ID,
+                dtype=jnp.int8,
+            )
+            .at[0]
+            .set(initial_ids)
         )
-        birth_players = jnp.full((MAX_CARDS,), NULL_PLAYER_ID, dtype=jnp.int8)
-        birth_slots = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
-        for player in range(num_players):
-            start = player * hand_size
-            stop = start + hand_size
-            owners = owners.at[0, start:stop].set(player)
-            slots = slots.at[0, start:stop].set(
-                jnp.arange(hand_size, dtype=jnp.int8)
-            )
-            birth_players = birth_players.at[start:stop].set(player)
-            birth_slots = birth_slots.at[start:stop].set(
-                jnp.arange(hand_size, dtype=jnp.int8)
-            )
-        birth_boundary = jnp.full((MAX_CARDS,), -1, dtype=jnp.int16).at[
-            :initial_card_count
-        ].set(0)
-        identities = jnp.zeros((MAX_CARDS,), dtype=jnp.uint8).at[
-            :initial_card_count
-        ].set(hand_identity[:num_players, :hand_size].reshape(-1))
+        card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
+        initially_born = card_axis < initial_card_count
+        zones = (
+            jnp.zeros((MAX_BOUNDARIES, MAX_CARDS), dtype=jnp.uint8)
+            .at[0]
+            .set(jnp.where(initially_born, int(CardZone.HAND), int(CardZone.UNBORN)))
+        )
+        owners = (
+            jnp.full((MAX_BOUNDARIES, MAX_CARDS), NULL_PLAYER_ID, dtype=jnp.int8)
+            .at[0]
+            .set(jnp.where(initially_born, card_axis // hand_size, NULL_PLAYER_ID))
+        )
+        initial_slots = jnp.where(initially_born, card_axis % hand_size, -1)
+        slots = (
+            jnp.full((MAX_BOUNDARIES, MAX_CARDS), -1, dtype=jnp.int8)
+            .at[0]
+            .set(initial_slots)
+        )
+        birth_seats = jnp.where(initially_born, card_axis // hand_size, NULL_PLAYER_ID)
+        birth_slots = initial_slots
+        birth_boundary = jnp.where(initially_born, 0, -1).astype(jnp.int16)
+        identity_players = jnp.clip(card_axis // hand_size, 0, MAX_PLAYERS - 1)
+        identity_slots = jnp.clip(card_axis % hand_size, 0, MAX_HAND_SIZE - 1)
+        identities = jnp.where(
+            initially_born,
+            hand_identity[identity_players, identity_slots],
+            0,
+        ).astype(jnp.uint8)
 
         return HSMArchiveState(
-            generation_id=jnp.asarray(generation, dtype=jnp.uint32),
-            num_players=jnp.asarray(num_players, dtype=jnp.int8),
-            hand_size=jnp.asarray(hand_size, dtype=jnp.int8),
+            generation_id=generation_id,
+            num_players=num_players,
+            hand_size=hand_size,
             transition_count=jnp.asarray(0, dtype=jnp.int16),
-            card_count=jnp.asarray(initial_card_count, dtype=jnp.int8),
-            boundary_valid=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_).at[0].set(
-                True
-            ),
-            current_player=jnp.full(
-                (MAX_BOUNDARIES,), NULL_PLAYER_ID, dtype=jnp.int8
-            ).at[0].set(first_player),
-            information_tokens=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.int8).at[
-                0
-            ].set(8),
+            card_count=initial_card_count.astype(jnp.int8),
+            boundary_valid=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_)
+            .at[0]
+            .set(True),
+            current_player=jnp.full((MAX_BOUNDARIES,), NULL_PLAYER_ID, dtype=jnp.int8)
+            .at[0]
+            .set(first_player),
+            information_tokens=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.int8)
+            .at[0]
+            .set(8),
             life_tokens=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.int8).at[0].set(3),
             hand_card_ids=hands,
             card_zone=zones,
-            card_owner=owners,
+            card_owner_seat=owners,
             card_slot=slots,
-            card_destination=jnp.full(
-                (MAX_BOUNDARIES, MAX_CARDS), -1, dtype=jnp.int8
-            ),
+            card_destination=jnp.full((MAX_BOUNDARIES, MAX_CARDS), -1, dtype=jnp.int8),
             card_birth_boundary=birth_boundary,
-            card_birth_player=birth_players,
+            card_birth_seat=birth_seats,
             card_birth_slot=birth_slots,
             card_identity=identities,
             draw_pile_identity=draw_identity,
-            draw_count=jnp.asarray(draw_count, dtype=jnp.int8),
+            draw_count=draw_count.astype(jnp.int8),
             draw_cursor=jnp.asarray(0, dtype=jnp.int8),
             fireworks=jnp.zeros((MAX_BOUNDARIES, 5), dtype=jnp.int8),
-            discard_counts=jnp.zeros(
-                (MAX_BOUNDARIES, 25), dtype=jnp.int8
-            ),
+            discard_counts=jnp.zeros((MAX_BOUNDARIES, NUM_IDENTITIES), dtype=jnp.int8),
             terminal=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_),
-            final_turns_remaining=jnp.full(
-                (MAX_BOUNDARIES,), -1, dtype=jnp.int8
-            ),
-            terminal_life_exhausted=jnp.zeros(
-                (MAX_BOUNDARIES,), dtype=jnp.bool_
-            ),
-            terminal_fireworks_complete=jnp.zeros(
-                (MAX_BOUNDARIES,), dtype=jnp.bool_
-            ),
-            terminal_deck_exhausted=jnp.zeros(
-                (MAX_BOUNDARIES,), dtype=jnp.bool_
-            ),
+            final_turns_remaining=jnp.full((MAX_BOUNDARIES,), -1, dtype=jnp.int8),
+            terminal_life_exhausted=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_),
+            terminal_fireworks_complete=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_),
+            terminal_deck_exhausted=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.bool_),
             transition_action_kind=jnp.zeros((MAX_BOUNDARIES - 1,), dtype=jnp.uint8),
             transition_card_id=jnp.full(
                 (MAX_BOUNDARIES - 1,), NULL_CARD_ID, dtype=jnp.int8
@@ -269,30 +370,18 @@ class ArchiveReplaySpine:
             transition_target_player=jnp.full(
                 (MAX_BOUNDARIES - 1,), NULL_PLAYER_ID, dtype=jnp.int8
             ),
-            transition_clue_value=jnp.full(
-                (MAX_BOUNDARIES - 1,), -1, dtype=jnp.int8
-            ),
-            transition_clue_is_color=jnp.zeros(
-                (MAX_BOUNDARIES - 1,), dtype=jnp.bool_
-            ),
+            transition_clue_value=jnp.full((MAX_BOUNDARIES - 1,), -1, dtype=jnp.int8),
+            transition_clue_is_color=jnp.zeros((MAX_BOUNDARIES - 1,), dtype=jnp.bool_),
             transition_actor=jnp.full(
                 (MAX_BOUNDARIES - 1,), NULL_PLAYER_ID, dtype=jnp.int8
             ),
-            revealed_identity=jnp.full(
-                (MAX_BOUNDARIES - 1,), -1, dtype=jnp.int8
-            ),
-            play_successful=jnp.zeros(
-                (MAX_BOUNDARIES - 1,), dtype=jnp.bool_
-            ),
-            drawn_card_id=jnp.full(
-                (MAX_BOUNDARIES - 1,), NULL_CARD_ID, dtype=jnp.int8
-            ),
+            revealed_identity=jnp.full((MAX_BOUNDARIES - 1,), -1, dtype=jnp.int8),
+            play_successful=jnp.zeros((MAX_BOUNDARIES - 1,), dtype=jnp.bool_),
+            drawn_card_id=jnp.full((MAX_BOUNDARIES - 1,), NULL_CARD_ID, dtype=jnp.int8),
             touched_card_mask=jnp.zeros(
                 (MAX_BOUNDARIES - 1, MAX_CARDS), dtype=jnp.bool_
             ),
-            focus_card_id=jnp.full(
-                (MAX_BOUNDARIES - 1,), NULL_CARD_ID, dtype=jnp.int8
-            ),
+            focus_card_id=jnp.full((MAX_BOUNDARIES - 1,), NULL_CARD_ID, dtype=jnp.int8),
             grounded_repair_valid=jnp.zeros(
                 (MAX_BOUNDARIES, MAX_CARDS), dtype=jnp.bool_
             ),
@@ -309,19 +398,43 @@ class ArchiveReplaySpine:
         archive: HSMArchiveState,
         reference: ReplayBoundaryRef,
     ) -> ReplayBoundaryState:
-        """Resolve one exact generation-scoped boundary without clamping."""
+        """Resolve one exact generation-scoped boundary without clamping.
 
-        if int(reference.generation_id) != int(archive.generation_id):
-            raise ValueError("Archive Generation ID does not match the archive")
-        boundary = int(reference.boundary)
-        if boundary < 0 or boundary > int(archive.transition_count):
-            raise ValueError("Replay Boundary is outside the recorded prefix")
+        Args:
+            archive: Archive containing the requested boundary.
+            reference: Exact generation-scoped Replay Boundary coordinate.
+
+        Returns:
+            The deterministic physical state at the requested boundary.
+
+        Raises:
+            ValueError: If the reference is malformed or outside the archive.
+        """
+
+        scalar_schema = (
+            (reference.generation_id, jnp.dtype(jnp.uint32)),
+            (reference.boundary, jnp.dtype(jnp.int16)),
+        )
+        if any(
+            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
+        ):
+            raise ValueError(
+                "Replay Boundary reference violates its fixed scalar schema"
+            )
+        if not isinstance(reference.boundary, jax.core.Tracer):
+            if int(reference.generation_id) != int(archive.generation_id):
+                raise ValueError("Archive Generation ID does not match the archive")
+            if int(reference.boundary) < 0 or int(reference.boundary) > int(
+                archive.transition_count
+            ):
+                raise ValueError("Replay Boundary is outside the recorded prefix")
+        boundary = reference.boundary
         card_valid = (archive.card_birth_boundary >= 0) & (
             archive.card_birth_boundary <= boundary
         )
         return ReplayBoundaryState(
             generation_id=archive.generation_id,
-            boundary=jnp.asarray(boundary, dtype=jnp.int16),
+            boundary=boundary,
             current_player=archive.current_player[boundary],
             information_tokens=archive.information_tokens[boundary],
             life_tokens=archive.life_tokens[boundary],
@@ -336,7 +449,7 @@ class ArchiveReplaySpine:
             card_valid=card_valid,
             card_identity=jnp.where(card_valid, archive.card_identity, 0),
             card_zone=archive.card_zone[boundary],
-            card_owner=archive.card_owner[boundary],
+            card_owner_seat=archive.card_owner_seat[boundary],
             card_slot=archive.card_slot[boundary],
             card_destination=archive.card_destination[boundary],
         )
@@ -344,7 +457,41 @@ class ArchiveReplaySpine:
     def record_transition(
         self, archive: HSMArchiveState, transition: CanonicalTransition
     ) -> HSMArchiveState:
-        """Record one accepted transition."""
+        """Record one accepted transition.
+
+        Args:
+            archive: Archive whose recorded prefix is extended.
+            transition: Minimal accepted Canonical Transition facts.
+
+        Returns:
+            A new archive containing the complete post-action boundary.
+
+        Raises:
+            ValueError: If the action is malformed, rejected, or impossible.
+        """
+
+        scalar_schema = (
+            (transition.action_kind, jnp.dtype(jnp.uint8)),
+            (transition.card_id, jnp.dtype(jnp.int8)),
+            (transition.target_player, jnp.dtype(jnp.int8)),
+            (transition.clue_value, jnp.dtype(jnp.int8)),
+            (transition.clue_is_color, jnp.dtype(jnp.bool_)),
+        )
+        if any(
+            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
+        ):
+            raise ValueError("Canonical Transition violates its fixed scalar schema")
+
+        if isinstance(archive.transition_count, jax.core.Tracer):
+            index = archive.transition_count
+            valid = self._transition_is_valid_jax(archive, transition, index)
+            reduced = lax.cond(
+                transition.action_kind >= int(ActionKind.REVEAL_COLOR),
+                lambda operands: self._record_clue_jax(*operands),
+                lambda operands: self._record_card_jax(*operands),
+                (archive, transition, index),
+            )
+            return lax.cond(valid, lambda: reduced, lambda: archive)
 
         index = int(archive.transition_count)
         if index >= MAX_BOUNDARIES - 1:
@@ -358,30 +505,125 @@ class ArchiveReplaySpine:
         if kind not in (int(ActionKind.DISCARD), int(ActionKind.PLAY)):
             raise ValueError("unsupported Canonical Transition action kind")
         if (
+            kind == int(ActionKind.DISCARD)
+            and int(archive.information_tokens[index]) == 8
+        ):
+            raise ValueError("cannot discard at maximum information tokens")
+        if (
             int(transition.target_player) != NULL_PLAYER_ID
             or int(transition.clue_value) != -1
             or bool(transition.clue_is_color)
         ):
             raise ValueError("card transition contains noncanonical guarded fields")
 
-        post = index + 1
         actor = int(archive.current_player[index])
         card_id = int(transition.card_id)
         if card_id < 0 or card_id >= int(archive.card_count):
             raise ValueError("action Stable Card ID has not been born")
-        if int(archive.card_owner[index, card_id]) != actor:
+        if int(archive.card_owner_seat[index, card_id]) != actor:
             raise ValueError("action card is not in the acting seat")
         slot = int(archive.card_slot[index, card_id])
         if slot < 0:
             raise ValueError("action card is not in a live HSM Hand Slot")
+        return self._record_card_jax(
+            archive,
+            transition,
+            jnp.asarray(index, dtype=jnp.int16),
+        )
+
+    def _transition_is_valid_jax(
+        self,
+        archive: HSMArchiveState,
+        transition: CanonicalTransition,
+        index: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """Return physical validity for a compiled transition reduction."""
+
+        kind = transition.action_kind
+        actor = archive.current_player[index]
+        safe_card_id = jnp.clip(transition.card_id, 0, MAX_CARDS - 1)
+        is_card_action = (kind == int(ActionKind.DISCARD)) | (
+            kind == int(ActionKind.PLAY)
+        )
+        is_clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
+            kind == int(ActionKind.REVEAL_RANK)
+        )
+        guarded_card_fields = (
+            (transition.target_player == NULL_PLAYER_ID)
+            & (transition.clue_value == -1)
+            & ~transition.clue_is_color
+        )
+        valid_card = (
+            is_card_action
+            & guarded_card_fields
+            & (transition.card_id >= 0)
+            & (transition.card_id < archive.card_count)
+            & (archive.card_owner_seat[index, safe_card_id] == actor)
+            & (archive.card_slot[index, safe_card_id] >= 0)
+            & (
+                (kind != int(ActionKind.DISCARD))
+                | (archive.information_tokens[index] < 8)
+            )
+        )
+
+        target = transition.target_player
+        safe_target = jnp.clip(target, 0, MAX_PLAYERS - 1)
+        target_cards = archive.hand_card_ids[index, safe_target]
+        safe_target_cards = jnp.clip(target_cards, 0, MAX_CARDS - 1)
+        identities = archive.card_identity[safe_target_cards]
+        attributes = jnp.where(
+            transition.clue_is_color,
+            identities // 5,
+            identities % 5,
+        )
+        touches_card = (target_cards != NULL_CARD_ID) & (
+            attributes == transition.clue_value
+        )
+        valid_clue = (
+            is_clue
+            & (transition.card_id == NULL_CARD_ID)
+            & (target >= 0)
+            & (target < archive.num_players)
+            & (target != actor)
+            & (transition.clue_value >= 0)
+            & (transition.clue_value < 5)
+            & (transition.clue_is_color == (kind == int(ActionKind.REVEAL_COLOR)))
+            & (archive.information_tokens[index] > 0)
+            & jnp.any(touches_card)
+        )
+        return (
+            (index < MAX_BOUNDARIES - 1)
+            & ~archive.terminal[index]
+            & (valid_card | valid_clue)
+        )
+
+    def _record_card_jax(
+        self,
+        archive: HSMArchiveState,
+        transition: CanonicalTransition,
+        index: jnp.ndarray,
+    ) -> HSMArchiveState:
+        """Reduce one validated play or discard with fixed-shape JAX operations."""
+
+        post = index + 1
+        actor = archive.current_player[index]
+        card_id = jnp.clip(transition.card_id, 0, MAX_CARDS - 1)
+        slot = archive.card_slot[index, card_id]
+        slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8)
+        row = archive.hand_card_ids[index, actor]
+        source_slots = jnp.minimum(
+            jnp.where(slot_axis < slot, slot_axis, slot_axis + 1),
+            MAX_HAND_SIZE - 1,
+        )
+        compacted = jnp.where(
+            slot_axis < archive.hand_size - 1,
+            row[source_slots],
+            NULL_CARD_ID,
+        )
 
         hands = archive.hand_card_ids.at[post].set(archive.hand_card_ids[index])
-        row = archive.hand_card_ids[index, actor]
-        compacted = jnp.concatenate(
-            (row[:slot], row[slot + 1 :], jnp.asarray([NULL_CARD_ID], dtype=jnp.int8))
-        )
         zones = archive.card_zone.at[post].set(archive.card_zone[index])
-        owners = archive.card_owner.at[post].set(archive.card_owner[index])
+        owners = archive.card_owner_seat.at[post].set(archive.card_owner_seat[index])
         slots = archive.card_slot.at[post].set(archive.card_slot[index])
         destinations = archive.card_destination.at[post].set(
             archive.card_destination[index]
@@ -389,77 +631,91 @@ class ArchiveReplaySpine:
         fireworks = archive.fireworks.at[post].set(archive.fireworks[index])
         discards = archive.discard_counts.at[post].set(archive.discard_counts[index])
 
-        revealed = int(archive.card_identity[card_id])
-        color, rank = divmod(revealed, 5)
-        play_successful = kind == int(ActionKind.PLAY) and int(
-            archive.fireworks[index, color]
-        ) == rank
-        destination = (
-            rank if play_successful else int(jnp.sum(archive.discard_counts[index]))
+        revealed = archive.card_identity[card_id]
+        color, rank = revealed // 5, revealed % 5
+        play_successful = (transition.action_kind == int(ActionKind.PLAY)) & (
+            archive.fireworks[index, color] == rank
         )
-        destination_zone = CardZone.FIREWORK if play_successful else CardZone.DISCARD
-        zones = zones.at[post, card_id].set(int(destination_zone))
+        destination = jnp.where(
+            play_successful,
+            rank,
+            jnp.sum(archive.discard_counts[index]),
+        ).astype(jnp.int8)
+        destination_zone = jnp.where(
+            play_successful,
+            int(CardZone.FIREWORK),
+            int(CardZone.DISCARD),
+        )
+        zones = zones.at[post, card_id].set(destination_zone)
         owners = owners.at[post, card_id].set(NULL_PLAYER_ID)
         slots = slots.at[post, card_id].set(-1)
         destinations = destinations.at[post, card_id].set(destination)
-        if play_successful:
-            fireworks = fireworks.at[post, color].add(1)
-        else:
-            discards = discards.at[post, revealed].add(1)
+        fireworks = fireworks.at[post, color].add(play_successful.astype(jnp.int8))
+        discards = discards.at[post, revealed].add((~play_successful).astype(jnp.int8))
 
-        draw_cursor = int(archive.draw_cursor)
-        card_count = int(archive.card_count)
-        drawn_card_id = NULL_CARD_ID
-        identities = archive.card_identity
-        birth_boundary = archive.card_birth_boundary
-        birth_players = archive.card_birth_player
-        birth_slots = archive.card_birth_slot
-        if draw_cursor < int(archive.draw_count):
-            drawn_card_id = card_count
-            draw_slot = int(archive.hand_size) - 1
-            compacted = compacted.at[draw_slot].set(drawn_card_id)
-            identity = archive.draw_pile_identity[draw_cursor]
-            identities = identities.at[drawn_card_id].set(identity)
-            birth_boundary = birth_boundary.at[drawn_card_id].set(post)
-            birth_players = birth_players.at[drawn_card_id].set(actor)
-            birth_slots = birth_slots.at[drawn_card_id].set(draw_slot)
-            zones = zones.at[post, drawn_card_id].set(int(CardZone.HAND))
-            owners = owners.at[post, drawn_card_id].set(actor)
-            slots = slots.at[post, drawn_card_id].set(draw_slot)
-            card_count += 1
-            draw_cursor += 1
+        has_draw = archive.draw_cursor < archive.draw_count
+        safe_draw_id = jnp.minimum(archive.card_count, MAX_CARDS - 1)
+        drawn_card_id = jnp.where(has_draw, archive.card_count, NULL_CARD_ID).astype(
+            jnp.int8
+        )
+        draw_slot = archive.hand_size - 1
+        new_identity = archive.draw_pile_identity[archive.draw_cursor]
+        compacted = compacted.at[draw_slot].set(
+            jnp.where(has_draw, drawn_card_id, compacted[draw_slot])
+        )
+        identities = archive.card_identity.at[safe_draw_id].set(
+            jnp.where(has_draw, new_identity, archive.card_identity[safe_draw_id])
+        )
+        birth_boundary = archive.card_birth_boundary.at[safe_draw_id].set(
+            jnp.where(has_draw, post, archive.card_birth_boundary[safe_draw_id])
+        )
+        birth_seats = archive.card_birth_seat.at[safe_draw_id].set(
+            jnp.where(has_draw, actor, archive.card_birth_seat[safe_draw_id])
+        )
+        birth_slots = archive.card_birth_slot.at[safe_draw_id].set(
+            jnp.where(has_draw, draw_slot, archive.card_birth_slot[safe_draw_id])
+        )
+        zones = zones.at[post, safe_draw_id].set(
+            jnp.where(has_draw, int(CardZone.HAND), zones[post, safe_draw_id])
+        )
         hands = hands.at[post, actor].set(compacted)
 
-        for current_slot in range(int(archive.hand_size)):
-            occupant = int(compacted[current_slot])
-            if occupant != NULL_CARD_ID:
-                owners = owners.at[post, occupant].set(actor)
-                slots = slots.at[post, occupant].set(current_slot)
+        card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
+        occupancy = compacted[:, None] == card_axis[None, :]
+        in_hand = jnp.any(occupancy, axis=0)
+        occupied_slot = jnp.argmax(occupancy, axis=0).astype(jnp.int8)
+        owners = owners.at[post].set(jnp.where(in_hand, actor, owners[post]))
+        slots = slots.at[post].set(jnp.where(in_hand, occupied_slot, slots[post]))
 
-        information_tokens = int(archive.information_tokens[index])
-        life_tokens = int(archive.life_tokens[index])
-        if kind == int(ActionKind.DISCARD) or (play_successful and rank == 4):
-            information_tokens = min(8, information_tokens + 1)
-        if kind == int(ActionKind.PLAY) and not play_successful:
-            life_tokens -= 1
-        prior_final_turns = int(archive.final_turns_remaining[index])
-        if drawn_card_id != NULL_CARD_ID and draw_cursor == int(archive.draw_count):
-            final_turns = int(archive.num_players)
-        elif prior_final_turns > 0:
-            final_turns = prior_final_turns - 1
-        else:
-            final_turns = prior_final_turns
+        gains_token = (transition.action_kind == int(ActionKind.DISCARD)) | (
+            play_successful & (rank == 4)
+        )
+        information_tokens = jnp.minimum(
+            8,
+            archive.information_tokens[index] + gains_token.astype(jnp.int8),
+        )
+        loses_life = (transition.action_kind == int(ActionKind.PLAY)) & (
+            ~play_successful
+        )
+        life_tokens = archive.life_tokens[index] - loses_life.astype(jnp.int8)
+        next_draw_cursor = archive.draw_cursor + has_draw.astype(jnp.int8)
+        last_draw = has_draw & (next_draw_cursor == archive.draw_count)
+        prior_final_turns = archive.final_turns_remaining[index]
+        final_turns = jnp.where(
+            last_draw,
+            archive.num_players,
+            jnp.where(prior_final_turns > 0, prior_final_turns - 1, prior_final_turns),
+        ).astype(jnp.int8)
         life_exhausted = life_tokens == 0
-        fireworks_complete = bool(jnp.all(fireworks[post] == 5))
+        fireworks_complete = jnp.all(fireworks[post] == 5)
         deck_exhausted = final_turns == 0
-        terminal = life_exhausted or fireworks_complete or deck_exhausted
 
         return archive.replace(
-            transition_count=jnp.asarray(post, dtype=jnp.int16),
-            card_count=jnp.asarray(card_count, dtype=jnp.int8),
+            transition_count=post.astype(jnp.int16),
+            card_count=(archive.card_count + has_draw.astype(jnp.int8)),
             boundary_valid=archive.boundary_valid.at[post].set(True),
             current_player=archive.current_player.at[post].set(
-                (actor + 1) % int(archive.num_players)
+                (actor + 1) % archive.num_players
             ),
             information_tokens=archive.information_tokens.at[post].set(
                 information_tokens
@@ -467,17 +723,19 @@ class ArchiveReplaySpine:
             life_tokens=archive.life_tokens.at[post].set(life_tokens),
             hand_card_ids=hands,
             card_zone=zones,
-            card_owner=owners,
+            card_owner_seat=owners,
             card_slot=slots,
             card_destination=destinations,
             card_birth_boundary=birth_boundary,
-            card_birth_player=birth_players,
+            card_birth_seat=birth_seats,
             card_birth_slot=birth_slots,
             card_identity=identities,
-            draw_cursor=jnp.asarray(draw_cursor, dtype=jnp.int8),
+            draw_cursor=next_draw_cursor,
             fireworks=fireworks,
             discard_counts=discards,
-            terminal=archive.terminal.at[post].set(terminal),
+            terminal=archive.terminal.at[post].set(
+                life_exhausted | fireworks_complete | deck_exhausted
+            ),
             final_turns_remaining=archive.final_turns_remaining.at[post].set(
                 final_turns
             ),
@@ -490,8 +748,12 @@ class ArchiveReplaySpine:
             terminal_deck_exhausted=archive.terminal_deck_exhausted.at[post].set(
                 deck_exhausted
             ),
-            transition_action_kind=archive.transition_action_kind.at[index].set(kind),
-            transition_card_id=archive.transition_card_id.at[index].set(card_id),
+            transition_action_kind=archive.transition_action_kind.at[index].set(
+                transition.action_kind
+            ),
+            transition_card_id=archive.transition_card_id.at[index].set(
+                transition.card_id
+            ),
             transition_target_player=archive.transition_target_player.at[index].set(
                 transition.target_player
             ),
@@ -502,9 +764,102 @@ class ArchiveReplaySpine:
                 transition.clue_is_color
             ),
             transition_actor=archive.transition_actor.at[index].set(actor),
-            revealed_identity=archive.revealed_identity.at[index].set(revealed),
+            revealed_identity=archive.revealed_identity.at[index].set(
+                revealed.astype(jnp.int8)
+            ),
             play_successful=archive.play_successful.at[index].set(play_successful),
             drawn_card_id=archive.drawn_card_id.at[index].set(drawn_card_id),
+        )
+
+    def _record_clue_jax(
+        self,
+        archive: HSMArchiveState,
+        transition: CanonicalTransition,
+        index: jnp.ndarray,
+    ) -> HSMArchiveState:
+        """Reduce one validated clue with fixed-shape JAX operations."""
+
+        post = index + 1
+        actor = archive.current_player[index]
+        target = jnp.clip(transition.target_player, 0, MAX_PLAYERS - 1)
+        target_cards = archive.hand_card_ids[index, target]
+        safe_cards = jnp.clip(target_cards, 0, MAX_CARDS - 1)
+        identities = archive.card_identity[safe_cards]
+        attributes = jnp.where(
+            transition.clue_is_color,
+            identities // 5,
+            identities % 5,
+        )
+        touched_slots = (target_cards != NULL_CARD_ID) & (
+            attributes == transition.clue_value
+        )
+        card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
+        touched = jnp.any(
+            touched_slots[:, None] & (target_cards[:, None] == card_axis[None, :]),
+            axis=0,
+        )
+        focus_slot = jnp.max(
+            jnp.where(touched_slots, jnp.arange(MAX_HAND_SIZE, dtype=jnp.int8), -1)
+        )
+        focus = target_cards[jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)]
+        prior_final_turns = archive.final_turns_remaining[index]
+        final_turns = jnp.where(
+            prior_final_turns > 0,
+            prior_final_turns - 1,
+            prior_final_turns,
+        ).astype(jnp.int8)
+        deck_exhausted = final_turns == 0
+
+        return archive.replace(
+            transition_count=post.astype(jnp.int16),
+            boundary_valid=archive.boundary_valid.at[post].set(True),
+            current_player=archive.current_player.at[post].set(
+                (actor + 1) % archive.num_players
+            ),
+            information_tokens=archive.information_tokens.at[post].set(
+                archive.information_tokens[index] - 1
+            ),
+            life_tokens=archive.life_tokens.at[post].set(archive.life_tokens[index]),
+            hand_card_ids=archive.hand_card_ids.at[post].set(
+                archive.hand_card_ids[index]
+            ),
+            card_zone=archive.card_zone.at[post].set(archive.card_zone[index]),
+            card_owner_seat=archive.card_owner_seat.at[post].set(
+                archive.card_owner_seat[index]
+            ),
+            card_slot=archive.card_slot.at[post].set(archive.card_slot[index]),
+            card_destination=archive.card_destination.at[post].set(
+                archive.card_destination[index]
+            ),
+            fireworks=archive.fireworks.at[post].set(archive.fireworks[index]),
+            discard_counts=archive.discard_counts.at[post].set(
+                archive.discard_counts[index]
+            ),
+            terminal=archive.terminal.at[post].set(deck_exhausted),
+            final_turns_remaining=archive.final_turns_remaining.at[post].set(
+                final_turns
+            ),
+            terminal_deck_exhausted=archive.terminal_deck_exhausted.at[post].set(
+                deck_exhausted
+            ),
+            transition_action_kind=archive.transition_action_kind.at[index].set(
+                transition.action_kind
+            ),
+            transition_card_id=archive.transition_card_id.at[index].set(
+                transition.card_id
+            ),
+            transition_target_player=archive.transition_target_player.at[index].set(
+                transition.target_player
+            ),
+            transition_clue_value=archive.transition_clue_value.at[index].set(
+                transition.clue_value
+            ),
+            transition_clue_is_color=archive.transition_clue_is_color.at[index].set(
+                transition.clue_is_color
+            ),
+            transition_actor=archive.transition_actor.at[index].set(actor),
+            touched_card_mask=archive.touched_card_mask.at[index].set(touched),
+            focus_card_id=archive.focus_card_id.at[index].set(focus),
         )
 
     def _record_clue(
@@ -532,8 +887,7 @@ class ArchiveReplaySpine:
             raise ValueError("cannot record a clue without an information token")
 
         target_cards = archive.hand_card_ids[index, target]
-        touched = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-        focus = NULL_CARD_ID
+        touches_card = False
         for slot in range(int(archive.hand_size)):
             card_id = int(target_cards[slot])
             if card_id == NULL_CARD_ID:
@@ -541,68 +895,114 @@ class ArchiveReplaySpine:
             identity = int(archive.card_identity[card_id])
             attribute = identity // 5 if is_color else identity % 5
             if attribute == clue_value:
-                touched = touched.at[card_id].set(True)
-                # Increasing HSM Hand Slots run from oldest to newest.
-                focus = card_id
-        if focus == NULL_CARD_ID:
+                touches_card = True
+        if not touches_card:
             raise ValueError("a standard-Hanabi clue must touch at least one card")
-
-        post = index + 1
-        prior_final_turns = int(archive.final_turns_remaining[index])
-        final_turns = prior_final_turns - 1 if prior_final_turns > 0 else -1
-        deck_exhausted = final_turns == 0
-        return archive.replace(
-            transition_count=jnp.asarray(post, dtype=jnp.int16),
-            boundary_valid=archive.boundary_valid.at[post].set(True),
-            current_player=archive.current_player.at[post].set(
-                (actor + 1) % int(archive.num_players)
-            ),
-            information_tokens=archive.information_tokens.at[post].set(
-                int(archive.information_tokens[index]) - 1
-            ),
-            life_tokens=archive.life_tokens.at[post].set(archive.life_tokens[index]),
-            hand_card_ids=archive.hand_card_ids.at[post].set(
-                archive.hand_card_ids[index]
-            ),
-            card_zone=archive.card_zone.at[post].set(archive.card_zone[index]),
-            card_owner=archive.card_owner.at[post].set(archive.card_owner[index]),
-            card_slot=archive.card_slot.at[post].set(archive.card_slot[index]),
-            card_destination=archive.card_destination.at[post].set(
-                archive.card_destination[index]
-            ),
-            fireworks=archive.fireworks.at[post].set(archive.fireworks[index]),
-            discard_counts=archive.discard_counts.at[post].set(
-                archive.discard_counts[index]
-            ),
-            terminal=archive.terminal.at[post].set(deck_exhausted),
-            final_turns_remaining=archive.final_turns_remaining.at[post].set(
-                final_turns
-            ),
-            terminal_deck_exhausted=archive.terminal_deck_exhausted.at[post].set(
-                deck_exhausted
-            ),
-            transition_action_kind=archive.transition_action_kind.at[index].set(kind),
-            transition_card_id=archive.transition_card_id.at[index].set(
-                transition.card_id
-            ),
-            transition_target_player=archive.transition_target_player.at[index].set(
-                target
-            ),
-            transition_clue_value=archive.transition_clue_value.at[index].set(
-                clue_value
-            ),
-            transition_clue_is_color=archive.transition_clue_is_color.at[index].set(
-                is_color
-            ),
-            transition_actor=archive.transition_actor.at[index].set(actor),
-            touched_card_mask=archive.touched_card_mask.at[index].set(touched),
-            focus_card_id=archive.focus_card_id.at[index].set(focus),
+        return self._record_clue_jax(
+            archive,
+            transition,
+            jnp.asarray(index, dtype=jnp.int16),
         )
 
     def admit_grounded_repair(
         self, archive: HSMArchiveState, repair: GroundedRepair
     ) -> HSMArchiveState:
-        """Admit one grounded repair."""
+        """Admit one Grounded Repair.
+
+        Args:
+            archive: Archive whose dense repair table is refined.
+            repair: Generation- and boundary-scoped identity restriction.
+
+        Returns:
+            A new archive with the repair monotonically accumulated.
+
+        Raises:
+            ValueError: If the repair is malformed or physically inconsistent.
+        """
+
+        scalar_schema = (
+            (repair.generation_id, jnp.dtype(jnp.uint32)),
+            (repair.available_from_boundary, jnp.dtype(jnp.int16)),
+            (repair.card_id, jnp.dtype(jnp.int8)),
+            (repair.allowed_identity_mask, jnp.dtype(jnp.uint32)),
+            (repair.excluded_identity_mask, jnp.dtype(jnp.uint32)),
+        )
+        if any(
+            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
+        ):
+            raise ValueError("Grounded Repair violates its fixed scalar schema")
+
+        if isinstance(repair.generation_id, jax.core.Tracer):
+            boundary = repair.available_from_boundary
+            safe_boundary = jnp.clip(boundary, 0, MAX_BOUNDARIES - 1)
+            safe_card_id = jnp.clip(repair.card_id, 0, MAX_CARDS - 1)
+            full_domain = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
+            boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
+            prior_valid = archive.grounded_repair_valid[:, safe_card_id] & (
+                boundary_axis <= boundary
+            )
+            prior_allowed = jnp.bitwise_and.reduce(
+                jnp.where(
+                    prior_valid,
+                    archive.grounded_allowed_identity_mask[:, safe_card_id],
+                    full_domain,
+                )
+            )
+            prior_excluded = jnp.bitwise_or.reduce(
+                jnp.where(
+                    prior_valid,
+                    archive.grounded_excluded_identity_mask[:, safe_card_id],
+                    jnp.asarray(0, dtype=jnp.uint32),
+                )
+            )
+            same_boundary = archive.grounded_repair_valid[safe_boundary, safe_card_id]
+            allowed = jnp.where(
+                same_boundary,
+                archive.grounded_allowed_identity_mask[safe_boundary, safe_card_id]
+                & repair.allowed_identity_mask,
+                repair.allowed_identity_mask,
+            )
+            excluded = jnp.where(
+                same_boundary,
+                archive.grounded_excluded_identity_mask[safe_boundary, safe_card_id]
+                | repair.excluded_identity_mask,
+                repair.excluded_identity_mask,
+            )
+            accumulated = prior_allowed & allowed & ~(prior_excluded | excluded)
+            physical_identity_bit = jnp.left_shift(
+                jnp.asarray(1, dtype=jnp.uint32),
+                archive.card_identity[safe_card_id],
+            )
+            valid = (
+                (repair.generation_id == archive.generation_id)
+                & (boundary >= 0)
+                & (boundary <= archive.transition_count)
+                & (repair.card_id >= 0)
+                & (repair.card_id < MAX_CARDS)
+                & (archive.card_birth_boundary[safe_card_id] >= 0)
+                & (boundary >= archive.card_birth_boundary[safe_card_id])
+                & (repair.allowed_identity_mask != 0)
+                & ((repair.allowed_identity_mask & ~full_domain) == 0)
+                & ((repair.excluded_identity_mask & ~full_domain) == 0)
+                & (accumulated != 0)
+                & ((accumulated & physical_identity_bit) != 0)
+            )
+            repaired = archive.replace(
+                grounded_repair_valid=archive.grounded_repair_valid.at[
+                    safe_boundary, safe_card_id
+                ].set(True),
+                grounded_allowed_identity_mask=archive.grounded_allowed_identity_mask.at[
+                    safe_boundary, safe_card_id
+                ].set(
+                    allowed
+                ),
+                grounded_excluded_identity_mask=archive.grounded_excluded_identity_mask.at[
+                    safe_boundary, safe_card_id
+                ].set(
+                    excluded
+                ),
+            )
+            return lax.cond(valid, lambda: repaired, lambda: archive)
 
         if int(repair.generation_id) != int(archive.generation_id):
             raise ValueError("Grounded Repair Archive Generation ID does not match")
@@ -616,19 +1016,15 @@ class ArchiveReplaySpine:
         if birth_boundary < 0 or boundary < birth_boundary:
             raise ValueError("Grounded Repair cannot precede Stable Card birth")
 
-        full_domain = (1 << 25) - 1
+        full_domain = (1 << NUM_IDENTITIES) - 1
         allowed = int(repair.allowed_identity_mask)
         excluded = int(repair.excluded_identity_mask)
         if allowed == 0 or allowed & ~full_domain or excluded & ~full_domain:
             raise ValueError("Grounded Repair contains an invalid identity mask")
 
         if bool(archive.grounded_repair_valid[boundary, card_id]):
-            allowed &= int(
-                archive.grounded_allowed_identity_mask[boundary, card_id]
-            )
-            excluded |= int(
-                archive.grounded_excluded_identity_mask[boundary, card_id]
-            )
+            allowed &= int(archive.grounded_allowed_identity_mask[boundary, card_id])
+            excluded |= int(archive.grounded_excluded_identity_mask[boundary, card_id])
 
         accumulated = allowed & ~excluded & full_domain
         for earlier_boundary in range(boundary):
@@ -662,27 +1058,61 @@ class ArchiveReplaySpine:
         *,
         card_id: int,
     ) -> jnp.ndarray:
-        """Return the accumulated grounded domain at one evidence boundary."""
+        """Return the accumulated grounded domain at one evidence boundary.
+
+        Args:
+            archive: Archive containing admitted Grounded Repairs.
+            reference: Generation-scoped evidence boundary.
+            card_id: Stable Card ID whose identity domain is requested.
+
+        Returns:
+            A bit mask of identities allowed by all applicable repairs.
+
+        Raises:
+            ValueError: If the card does not exist at the evidence boundary.
+        """
 
         boundary_state = self.replay_boundary(archive, reference)
-        if card_id < 0 or card_id >= MAX_CARDS or not bool(
+        if card_id < 0 or card_id >= MAX_CARDS:
+            raise ValueError("Stable Card does not exist at the evidence boundary")
+        if not isinstance(reference.boundary, jax.core.Tracer) and not bool(
             boundary_state.card_valid[card_id]
         ):
             raise ValueError("Stable Card does not exist at the evidence boundary")
-        domain = (1 << 25) - 1
-        for boundary in range(int(reference.boundary) + 1):
-            if bool(archive.grounded_repair_valid[boundary, card_id]):
-                domain &= int(
-                    archive.grounded_allowed_identity_mask[boundary, card_id]
-                )
-                domain &= ~int(
-                    archive.grounded_excluded_identity_mask[boundary, card_id]
-                )
-        return jnp.asarray(domain, dtype=jnp.uint32)
+        full_domain = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
+        applicable = archive.grounded_repair_valid[:, card_id] & (
+            jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16) <= reference.boundary
+        )
+        allowed = jnp.bitwise_and.reduce(
+            jnp.where(
+                applicable,
+                archive.grounded_allowed_identity_mask[:, card_id],
+                full_domain,
+            )
+        )
+        excluded = jnp.bitwise_or.reduce(
+            jnp.where(
+                applicable,
+                archive.grounded_excluded_identity_mask[:, card_id],
+                jnp.asarray(0, dtype=jnp.uint32),
+            )
+        )
+        return allowed & ~excluded & full_domain
 
     def evaluate_hsm(
         self, archive: HSMArchiveState, request: HSMEvaluationRequest
     ) -> HSMResult:
-        """Semantic evaluation is implemented by a later HSM layer."""
+        """Reject semantic evaluation until the later HSM layer is installed.
+
+        Args:
+            archive: Archive selected for semantic evaluation.
+            request: Complete observer-relative evaluation coordinate.
+
+        Returns:
+            This operation does not return in the replay-spine phase.
+
+        Raises:
+            NotImplementedError: Always; semantic solving is a later phase.
+        """
 
         raise NotImplementedError
