@@ -97,3 +97,34 @@ def test_hsm_snapshot_serializer_exposes_complete_browser_contract() -> None:
         {"stableCardID": 13, "identity": 24},
     ]
     assert "target=2 evidence=4" in snapshot["plainText"]
+
+
+def test_hsm_snapshot_serializer_does_not_classify_a_terminal_boundary() -> None:
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(3, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.arange(MAX_ACTIONS) < 20,
+        semantic_profile=semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(7, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+
+    snapshot = serialize_hsm_snapshot(
+        result,
+        actor_player=0,
+        player_names=["Alice", "Bob"],
+        action_time_record=None,
+        physical_truth=None,
+    )
+
+    assert snapshot["legalActions"] == []
+    assert snapshot["ruleRows"] == []
+    assert snapshot["diagnosticInterpretation"] == (
+        "action classification unavailable outside an actual actor decision boundary"
+    )

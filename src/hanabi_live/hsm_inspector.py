@@ -59,7 +59,13 @@ def serialize_hsm_snapshot(
     cards = _serialize_cards(result, perspective, player_names)
     classification = result.action_classification
     valid = np.asarray(classification.action_valid, dtype=bool)
-    legal = valid if legal_action_mask is None else np.asarray(legal_action_mask)
+    legal = (
+        valid.copy()
+        if legal_action_mask is None
+        else np.asarray(legal_action_mask, dtype=bool)
+    )
+    # Canonical NOOP is structurally valid but is never a player decision.
+    legal &= np.arange(legal.shape[0]) < int(np.count_nonzero(valid)) - 1
     follow = np.asarray(classification.final_follow_mask, dtype=bool)
     violation = np.asarray(classification.final_violation_mask, dtype=bool)
     focused_meanings = np.asarray(classification.focused_meaning_mask, dtype=bool)
@@ -121,9 +127,12 @@ def serialize_hsm_snapshot(
     target = int(result.target_boundary)
     evidence = int(result.evidence_boundary)
     perspective_name = player_names[perspective]
+    classification_visible = (
+        bool(classification.available) and perspective == actor_player
+    )
     diagnostic = (
-        "action classification unavailable outside the actor's boundary"
-        if perspective != actor_player
+        "action classification unavailable outside an actual actor decision boundary"
+        if not classification_visible
         else _classification_summary(follow, violation)
     )
     snapshot = {
@@ -133,8 +142,8 @@ def serialize_hsm_snapshot(
         "perspectivePlayer": perspective,
         "actorPlayer": actor_player,
         "cards": cards,
-        "legalActions": legal_actions if perspective == actor_player else [],
-        "ruleRows": rule_rows if perspective == actor_player else [],
+        "legalActions": legal_actions if classification_visible else [],
+        "ruleRows": rule_rows if classification_visible else [],
         "relaxedSources": relaxed_sources,
         "solver": {
             "exactStatus": exact_name,
