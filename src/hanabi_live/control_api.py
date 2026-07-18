@@ -128,6 +128,21 @@ class ResearchControlClient:
             "single_game restart",
         )
 
+    def publish_hsm_snapshot(
+        self,
+        game_id: str,
+        *,
+        request_id: int,
+        snapshot: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Publish one completed authorized snapshot to waiting game clients."""
+
+        return self._post_json(
+            f"/research/sessions/{game_id}/hsm-snapshot",
+            {"request_id": request_id, "snapshot": snapshot},
+            "HSM snapshot publication",
+        )
+
     def get_session_status(self, game_id: str) -> dict[str, Any]:
         """Fetch live research session status from the control API."""
 

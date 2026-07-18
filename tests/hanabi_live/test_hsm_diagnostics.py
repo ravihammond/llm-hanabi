@@ -103,6 +103,13 @@ class _FailingSnapshotAdapter(_RecordingLiveAdapter):
         return super().evaluate(history, **kwargs)
 
 
+class _TerminalLiveAdapter(_RecordingLiveAdapter):
+    def consume_public_event(self, history, event):
+        history = super().consume_public_event(history, event)
+        history.archive.terminal = history.archive.terminal.at[1].set(True)
+        return history
+
+
 class _BlockingSnapshotAdapter(_RecordingLiveAdapter):
     def __init__(self) -> None:
         super().__init__()
@@ -341,6 +348,49 @@ def test_snapshot_requests_use_only_authority_published_legal_actions(tmp_path) 
     assert response.status == "pending"
     assert bool(adapter.evaluations[-1]["legal_action_mask"][3])
     assert bool(adapter.evaluations[-1]["legal_action_mask"][4])
+
+
+def test_terminal_boundary_has_no_fabricated_decision_actor(tmp_path) -> None:
+    adapter = _TerminalLiveAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "switchable"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.accept_action(
+        event={"type": "action_applied", "turn_index": 0, "action": {"id": 3}},
+        legal_actions=[{"id": 3}],
+    )
+    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
+        "/", 1
+    )[1]
+
+    response = diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=1,
+    )
+    diagnostics.resolve_pending_snapshots()
+    ready = diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=1,
+        evidence_boundary=1,
+        perspective_player=1,
+    )
+
+    assert response.status == "pending"
+    assert ready.result is not None
+    assert not bool(ready.result.action_classification.available)
+    assert not any(ready.legal_action_mask or ())
 
 
 def test_physical_truth_has_a_separate_role_and_context_gate(tmp_path) -> None:
