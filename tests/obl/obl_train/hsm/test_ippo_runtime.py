@@ -1,0 +1,296 @@
+"""Compiled IPPO ownership tests for live HSM runtime memory."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import pytest
+
+from obl.obl_train import hsm
+from obl.obl_train.hsm.contract import (
+    MAX_ACTIONS,
+    ExactStatus,
+    HSMEvaluationRequest,
+    HSMResult,
+    empty_hsm_result,
+)
+
+
+class _FastCompiledHSM(hsm.ArchiveReplaySpine):
+    """Minimal conforming evaluator for compiled lane-topology coverage."""
+
+    def evaluate_hsm(
+        self,
+        archive: hsm.HSMArchiveState,
+        request: HSMEvaluationRequest,
+    ) -> HSMResult:
+        result = empty_hsm_result(
+            generation_id=archive.generation_id,
+            request=request,
+            exact_status=ExactStatus.EXACT_TRUSTED,
+        )
+        return result.replace(
+            action_classification=result.action_classification.replace(
+                available=jnp.asarray(True, dtype=jnp.bool_)
+            )
+        )
+
+
+def _standard_deck() -> list[tuple[int, int]]:
+    return [
+        (color, rank)
+        for color in range(5)
+        for rank, copies in enumerate((3, 2, 2, 2, 1))
+        for _ in range(copies)
+    ]
+
+
+def _boundary_zero() -> hsm.BoundaryZeroGame:
+    return hsm.boundary_zero_from_deck_order(
+        _standard_deck(),
+        num_players=2,
+    )
+
+
+def _bomb_boundary_zero() -> hsm.BoundaryZeroGame:
+    deck = sorted(_standard_deck(), key=lambda card: card[1], reverse=True)
+    return hsm.boundary_zero_from_deck_order(deck, num_players=2)
+
+
+def _legal_mask(*action_ids: int) -> jnp.ndarray:
+    return (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray(action_ids)].set(True)
+    )
+
+
+def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> None:
+    """One lane caches its decision result and emits an immutable projection."""
+
+    implementation = hsm.ArchiveReplaySpine()
+    profile = hsm.semantic_profile_from_config({})
+    lane = hsm.initialize_ippo_hsm_lane(
+        implementation,
+        generation_id=jnp.asarray(41, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero(),
+        semantic_profile=profile,
+    )
+    legal = _legal_mask(0, 5, 10)
+
+    lane, first, first_hit = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=profile,
+    )
+    lane, second, second_hit = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=profile,
+    )
+
+    assert not bool(first_hit)
+    assert bool(second_hit)
+    hsm.assert_hsm_results_equal(first, second)
+    assert int(lane.archive.transition_count) == 0
+    assert int(lane.cached_result.target_boundary) == 0
+    assert lane.cached_result.card_notes.play_identity_mask.dtype == jnp.uint32
+
+    lane, action_time = hsm.record_ippo_hsm_action(
+        implementation,
+        lane,
+        selected_action_id=jnp.asarray(10, dtype=jnp.int8),
+    )
+
+    assert not bool(lane.cache_valid)
+    assert int(lane.archive.transition_count) == 1
+    assert int(action_time.generation_id) == 41
+    assert int(action_time.target_boundary) == 0
+    assert int(action_time.selected_action_id) == 10
+
+    lane, later, later_hit = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=profile,
+    )
+
+    assert not bool(later_hit)
+    assert int(later.target_boundary) == 1
+    assert int(action_time.target_boundary) == 0
+
+
+def test_ippo_lane_rejects_action_outside_cached_legal_mask() -> None:
+    """Action recording cannot bypass the decision's authority legal mask."""
+
+    implementation = _FastCompiledHSM()
+    profile = hsm.semantic_profile_from_config({})
+    lane = hsm.initialize_ippo_hsm_lane(
+        implementation,
+        generation_id=jnp.asarray(42, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero(),
+        semantic_profile=profile,
+    )
+    lane, _, _ = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        legal_action_mask=_legal_mask(0),
+        semantic_profile=profile,
+    )
+
+    with pytest.raises(ValueError, match="cached environment legal mask"):
+        hsm.record_ippo_hsm_action(
+            implementation,
+            lane,
+            selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        )
+
+    assert int(lane.archive.transition_count) == 0
+    assert bool(lane.cache_valid)
+
+
+def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> None:
+    """Compiled lane carry owns archives while outputs retain records only."""
+
+    implementation = _FastCompiledHSM()
+    profile = hsm.semantic_profile_from_config({})
+    games = jax.tree.map(lambda value: jnp.stack((value, value)), _bomb_boundary_zero())
+    replacement_games = jax.tree.map(
+        lambda value: jnp.stack((value, value)), _boundary_zero()
+    )
+    lanes = jax.vmap(
+        lambda generation_id, game: hsm.initialize_ippo_hsm_lane(
+            implementation,
+            generation_id=generation_id,
+            boundary_zero_game=game,
+            semantic_profile=profile,
+        )
+    )(jnp.asarray((51, 61), dtype=jnp.uint32), games)
+    legal = _legal_mask(5)
+
+    def rollout_step(lane_batch, step_index):
+        def lane_step(lane, replacement_game, lane_index):
+            actor = lane.archive.current_player[lane.archive.transition_count]
+            lane, _, first_hit = hsm.evaluate_ippo_hsm_lane(
+                implementation,
+                lane,
+                perspective_player=actor,
+                legal_action_mask=legal,
+                semantic_profile=profile,
+            )
+            lane, action_time_record, terminal = hsm.step_ippo_hsm_lane(
+                implementation,
+                lane,
+                selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+                replacement_generation_id=(
+                    jnp.asarray(100, dtype=jnp.uint32)
+                    + lane_index.astype(jnp.uint32)
+                    + step_index.astype(jnp.uint32)
+                ),
+                replacement_boundary_zero_game=replacement_game,
+                semantic_profile=profile,
+            )
+            return lane, (action_time_record, first_hit, terminal)
+
+        return jax.vmap(lane_step)(
+            lane_batch,
+            replacement_games,
+            jnp.arange(2, dtype=jnp.uint32),
+        )
+
+    final_lanes, (action_time_records, first_hits, terminals) = jax.jit(
+        lambda initial: jax.lax.scan(
+            rollout_step,
+            initial,
+            jnp.arange(3, dtype=jnp.uint32),
+        )
+    )(lanes)
+
+    assert first_hits.tolist() == [[False, False]] * 3
+    assert terminals.tolist() == [
+        [False, False],
+        [False, False],
+        [True, True],
+    ]
+    assert action_time_records.target_boundary.tolist() == [
+        [0, 0],
+        [1, 1],
+        [2, 2],
+    ]
+    assert action_time_records.selected_action_id.tolist() == [[5, 5]] * 3
+    assert final_lanes.archive.transition_count.tolist() == [0, 0]
+    assert final_lanes.archive.generation_id.tolist() == [102, 103]
+    assert not bool(jnp.any(final_lanes.cache_valid))
+
+
+def test_ippo_lane_cache_key_and_repair_invalidation_are_complete() -> None:
+    """Every semantic coordinate and archive mutation invalidates the cache."""
+
+    implementation = _FastCompiledHSM()
+    default_profile = hsm.semantic_profile_from_config({})
+    mcvp_profile = hsm.semantic_profile_from_config({"HSM_ENABLE_MCVP": True})
+    lane = hsm.initialize_ippo_hsm_lane(
+        implementation,
+        generation_id=jnp.asarray(71, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero(),
+        semantic_profile=default_profile,
+    )
+
+    lane, _, initial_hit = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        legal_action_mask=_legal_mask(0),
+        semantic_profile=default_profile,
+    )
+    lane, _, legal_mask_hit = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        legal_action_mask=_legal_mask(5),
+        semantic_profile=default_profile,
+    )
+    lane, _, profile_hit = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        legal_action_mask=_legal_mask(5),
+        semantic_profile=mcvp_profile,
+    )
+    lane, _, perspective_hit = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        legal_action_mask=_legal_mask(5),
+        semantic_profile=mcvp_profile,
+    )
+
+    assert not bool(initial_hit)
+    assert not bool(legal_mask_hit)
+    assert not bool(profile_hit)
+    assert not bool(perspective_hit)
+    assert int(lane.cache_key.generation_id) == 71
+    assert int(lane.cache_key.target_boundary) == 0
+    assert int(lane.cache_key.evidence_boundary) == 0
+    assert int(lane.cache_key.perspective_player) == 1
+    assert int(lane.cache_key.semantic_profile_id) == 2
+    assert jnp.array_equal(lane.cache_key.legal_action_mask, _legal_mask(5))
+
+    identity = int(lane.archive.card_identity[5])
+    lane = hsm.admit_ippo_hsm_repair(
+        implementation,
+        lane,
+        hsm.GroundedRepair(
+            generation_id=jnp.asarray(71, dtype=jnp.uint32),
+            available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+            card_id=jnp.asarray(5, dtype=jnp.int8),
+            allowed_identity_mask=jnp.asarray(1 << identity, dtype=jnp.uint32),
+            excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
+        ),
+    )
+
+    assert not bool(lane.cache_valid)
