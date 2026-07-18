@@ -289,6 +289,40 @@ def test_shared_rollout_constraint_update_matches_entry_point_contract(
     assert bool(updated_state.has_prev_j)
 
 
+def test_rcpo_update_consumes_acting_agent_hsm_violation() -> None:
+    """The production HSM field drives metrics and the RCPO multiplier."""
+
+    config = _adaptive_config(
+        CONSTRAINT_CONTROLLER="rcpo",
+        CONSTRAINT_OBJECTIVE="global_rate",
+        ALPHA_GLOBAL=0.25,
+        INITIAL_LAMBDA=0.5,
+        RCPO_LR=0.25,
+    )
+    state = init_controller_state(config)
+    info = {
+        "is_acting_player": jnp.asarray(
+            [[False, True], [True, False]], dtype=jnp.bool_
+        ),
+        "hsm_violation": jnp.asarray(
+            [[0.0, 1.0], [0.0, 0.0]], dtype=jnp.float32
+        ),
+    }
+
+    updated_state, metrics = update_adaptive_constraints_from_rollout(
+        state,
+        info,
+        jnp.zeros((2, 2), dtype=jnp.bool_),
+        config,
+    )
+
+    assert metrics["constraint_T"] == pytest.approx(2.0)
+    assert metrics["constraint_O"] == pytest.approx(2.0)
+    assert metrics["constraint_V"] == pytest.approx(1.0)
+    assert metrics["constraint_selected_objective"] == pytest.approx(2.0)
+    assert updated_state.lagrange_multiplier == pytest.approx(0.75)
+
+
 def test_shared_actor_advantage_helper_normalizes_rewards_and_applies_costs() -> None:
     reward_advantages = jnp.asarray([[1.0, 3.0], [5.0, 7.0]], dtype=jnp.float32)
     actor_mask = jnp.asarray([[1, 1], [1, 0]], dtype=jnp.float32)
@@ -360,3 +394,67 @@ def test_shared_cost_advantage_helper_uses_raw_costs_for_dynamic_controllers() -
         cost_advantages,
         jnp.asarray([[1.2025, 0.0], [0.45, 0.0], [1.0, 1.0]]),
     )
+
+
+def test_shared_cost_advantage_helper_uses_detached_hsm_costs() -> None:
+    """The production selected-action field reaches the actor loss unchanged."""
+
+    info = {
+        "hsm_violation": jax.lax.stop_gradient(
+            jnp.asarray(
+                [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0]],
+                dtype=jnp.float32,
+            )
+        )
+    }
+
+    cost_advantages = compute_training_cost_advantages(
+        info,
+        jnp.zeros((3, 2), dtype=jnp.bool_),
+        jnp.zeros((3, 2), dtype=jnp.float32),
+        _adaptive_config(CONSTRAINT_CONTROLLER="rcpo"),
+        gamma=0.5,
+        gae_lambda=1.0,
+    )
+
+    assert jnp.allclose(
+        cost_advantages,
+        jnp.asarray([[0.25, 1.0], [0.5, 0.0], [1.0, 0.0]]),
+    )
+
+
+def test_constraint_boundary_rejects_simultaneous_hsm_and_legacy_costs() -> None:
+    """A rollout cannot apply the selected violation through two sources."""
+
+    info = {
+        "is_acting_player": jnp.asarray([[True, False]]),
+        "resolved_opportunity": jnp.asarray([[True, True]]),
+        "hsm_violation": jnp.asarray([[1.0, 0.0]]),
+        "raw_explicit_violation_cost": jnp.asarray([[1.0, 1.0]]),
+    }
+
+    with pytest.raises(ValueError, match="both hsm_violation"):
+        update_adaptive_constraints_from_rollout(
+            init_controller_state(_adaptive_config()),
+            info,
+            jnp.zeros((1, 2), dtype=jnp.bool_),
+            _adaptive_config(),
+        )
+
+
+def test_constraint_boundary_rejects_legacy_opportunity_for_hsm_costs() -> None:
+    """Production HSM metrics cannot depend on a legacy opportunity signal."""
+
+    info = {
+        "is_acting_player": jnp.asarray([[True, False]]),
+        "hsm_violation": jnp.asarray([[1.0, 0.0]]),
+        "resolved_opportunity": jnp.asarray([[False, True]]),
+    }
+
+    with pytest.raises(ValueError, match="resolved_opportunity"):
+        update_adaptive_constraints_from_rollout(
+            init_controller_state(_adaptive_config()),
+            info,
+            jnp.zeros((1, 2), dtype=jnp.bool_),
+            _adaptive_config(),
+        )

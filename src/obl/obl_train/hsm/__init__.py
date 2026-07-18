@@ -41,6 +41,7 @@ from .ippo_runtime import (
     admit_ippo_hsm_repair,
     evaluate_ippo_hsm_lane,
     initialize_ippo_hsm_lane,
+    ippo_hsm_constraint_info,
     record_ippo_hsm_action,
     step_ippo_hsm_lane,
 )
@@ -205,6 +206,7 @@ __all__ = [
     "initialize_jaxmarl_evaluation_archive",
     "initialize_jaxmarl_evaluation_state",
     "initialize_ippo_hsm_lane",
+    "ippo_hsm_constraint_info",
     "initialize_solver_state",
     "make_transition_sequence",
     "log_evaluation_decision",

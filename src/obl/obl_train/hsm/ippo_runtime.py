@@ -185,6 +185,53 @@ def record_ippo_hsm_action(
     )
 
 
+def ippo_hsm_constraint_info(
+    action_time: ActionTimeClassificationRecord,
+    *,
+    num_agents: int,
+) -> dict[str, jnp.ndarray]:
+    """Project one detached selected-action record onto the RCPO boundary.
+
+    The production HSM supplies only semantic classification. This projection
+    therefore emits the raw binary violation and its acting-agent ownership;
+    it does not accept or modify environment rewards or legal-action masks.
+
+    Args:
+        action_time: Immutable pre-transition selected-action classification.
+        num_agents: Static number of agents in the IPPO environment.
+
+    Returns:
+        Stop-gradient rollout info containing ``hsm_violation`` and
+        ``is_acting_player`` vectors with shape ``[num_agents]``.
+
+    Raises:
+        ValueError: If eager code supplies an unsupported player count or an
+            action-time perspective outside that topology.
+    """
+
+    if num_agents < 2 or num_agents > 5:
+        raise ValueError("HSM constraint projection requires two to five agents")
+    perspective = action_time.perspective_player
+    # Eager validation gives callers an actionable error without attempting to
+    # concretize a dynamic player index while this projection is JAX-traced.
+    if not isinstance(perspective, jax.core.Tracer):
+        perspective_index = int(perspective)
+        if perspective_index < 0 or perspective_index >= num_agents:
+            raise ValueError("action-time perspective is outside the IPPO topology")
+
+    is_acting_player = jnp.arange(num_agents, dtype=jnp.int8) == perspective
+    hsm_violation = (
+        is_acting_player.astype(jnp.float32)
+        * action_time.final_violation.astype(jnp.float32)
+    )
+    return jax.lax.stop_gradient(
+        {
+            "is_acting_player": is_acting_player,
+            "hsm_violation": hsm_violation,
+        }
+    )
+
+
 def admit_ippo_hsm_repair(
     implementation: HSMImplementation[HSMArchiveState],
     lane: IPPOHSMLaneState,
