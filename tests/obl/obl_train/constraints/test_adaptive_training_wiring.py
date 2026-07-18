@@ -440,3 +440,21 @@ def test_constraint_boundary_rejects_simultaneous_hsm_and_legacy_costs() -> None
             jnp.zeros((1, 2), dtype=jnp.bool_),
             _adaptive_config(),
         )
+
+
+def test_constraint_boundary_rejects_legacy_opportunity_for_hsm_costs() -> None:
+    """Production HSM metrics cannot depend on a legacy opportunity signal."""
+
+    info = {
+        "is_acting_player": jnp.asarray([[True, False]]),
+        "hsm_violation": jnp.asarray([[1.0, 0.0]]),
+        "resolved_opportunity": jnp.asarray([[False, True]]),
+    }
+
+    with pytest.raises(ValueError, match="resolved_opportunity"):
+        update_adaptive_constraints_from_rollout(
+            init_controller_state(_adaptive_config()),
+            info,
+            jnp.zeros((1, 2), dtype=jnp.bool_),
+            _adaptive_config(),
+        )

@@ -212,6 +212,8 @@ def ippo_hsm_constraint_info(
     if num_agents < 2 or num_agents > 5:
         raise ValueError("HSM constraint projection requires two to five agents")
     perspective = action_time.perspective_player
+    # Eager validation gives callers an actionable error without attempting to
+    # concretize a dynamic player index while this projection is JAX-traced.
     if not isinstance(perspective, jax.core.Tracer):
         perspective_index = int(perspective)
         if perspective_index < 0 or perspective_index >= num_agents:

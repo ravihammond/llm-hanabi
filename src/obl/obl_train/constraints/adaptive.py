@@ -664,10 +664,15 @@ def _constraint_opportunity(
 ) -> jnp.ndarray:
     """Return external opportunity data, defaulting HSM to every decision."""
 
+    if "hsm_violation" in info:
+        if "resolved_opportunity" in info:
+            raise ValueError(
+                "HSM constraint rollout cannot contain legacy "
+                "resolved_opportunity"
+            )
+        return jnp.ones_like(raw_cost, dtype=jnp.float32)
     if "resolved_opportunity" in info:
         return info["resolved_opportunity"].astype(jnp.float32)
-    if "hsm_violation" in info:
-        return jnp.ones_like(raw_cost, dtype=jnp.float32)
     raise KeyError("legacy constraint rollout contains no resolved opportunity")
 
 
