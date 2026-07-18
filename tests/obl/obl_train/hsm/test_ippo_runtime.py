@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import pytest
 
 from obl.obl_train import hsm
 from obl.obl_train.hsm.contract import (
@@ -57,9 +58,9 @@ def _bomb_boundary_zero() -> hsm.BoundaryZeroGame:
 
 
 def _legal_mask(*action_ids: int) -> jnp.ndarray:
-    return jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray(action_ids)
-    ].set(True)
+    return (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray(action_ids)].set(True)
+    )
 
 
 def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> None:
@@ -122,8 +123,38 @@ def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> N
     assert int(action_time.target_boundary) == 0
 
 
+def test_ippo_lane_rejects_action_outside_cached_legal_mask() -> None:
+    """Action recording cannot bypass the decision's authority legal mask."""
+
+    implementation = _FastCompiledHSM()
+    profile = hsm.semantic_profile_from_config({})
+    lane = hsm.initialize_ippo_hsm_lane(
+        implementation,
+        generation_id=jnp.asarray(42, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero(),
+        semantic_profile=profile,
+    )
+    lane, _, _ = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        legal_action_mask=_legal_mask(0),
+        semantic_profile=profile,
+    )
+
+    with pytest.raises(ValueError, match="cached environment legal mask"):
+        hsm.record_ippo_hsm_action(
+            implementation,
+            lane,
+            selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        )
+
+    assert int(lane.archive.transition_count) == 0
+    assert bool(lane.cache_valid)
+
+
 def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> None:
-    """Compiled lane carry owns archives while outputs retain snapshots only."""
+    """Compiled lane carry owns archives while outputs retain records only."""
 
     implementation = _FastCompiledHSM()
     profile = hsm.semantic_profile_from_config({})
@@ -151,7 +182,7 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
                 legal_action_mask=legal,
                 semantic_profile=profile,
             )
-            lane, snapshot, terminal = hsm.step_ippo_hsm_lane(
+            lane, action_time_record, terminal = hsm.step_ippo_hsm_lane(
                 implementation,
                 lane,
                 selected_action_id=jnp.asarray(5, dtype=jnp.int8),
@@ -163,7 +194,7 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
                 replacement_boundary_zero_game=replacement_game,
                 semantic_profile=profile,
             )
-            return lane, (snapshot, first_hit, terminal)
+            return lane, (action_time_record, first_hit, terminal)
 
         return jax.vmap(lane_step)(
             lane_batch,
@@ -171,7 +202,7 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
             jnp.arange(2, dtype=jnp.uint32),
         )
 
-    final_lanes, (snapshots, first_hits, terminals) = jax.jit(
+    final_lanes, (action_time_records, first_hits, terminals) = jax.jit(
         lambda initial: jax.lax.scan(
             rollout_step,
             initial,
@@ -185,8 +216,12 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
         [False, False],
         [True, True],
     ]
-    assert snapshots.target_boundary.tolist() == [[0, 0], [1, 1], [2, 2]]
-    assert snapshots.selected_action_id.tolist() == [[5, 5]] * 3
+    assert action_time_records.target_boundary.tolist() == [
+        [0, 0],
+        [1, 1],
+        [2, 2],
+    ]
+    assert action_time_records.selected_action_id.tolist() == [[5, 5]] * 3
     assert final_lanes.archive.transition_count.tolist() == [0, 0]
     assert final_lanes.archive.generation_id.tolist() == [102, 103]
     assert not bool(jnp.any(final_lanes.cache_valid))

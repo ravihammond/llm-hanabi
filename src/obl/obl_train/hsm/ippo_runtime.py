@@ -155,17 +155,20 @@ def record_ippo_hsm_action(
         Advanced lane and detached immutable action-time projection.
 
     Raises:
-        ValueError: If eager code records without a current cached result.
+        ValueError: If eager code records without a current cached result or
+            selects an action outside its cached environment legal mask.
     """
 
-    if not isinstance(lane.cache_valid, jax.core.Tracer) and not bool(
-        lane.cache_valid
-    ):
+    if not isinstance(lane.cache_valid, jax.core.Tracer) and not bool(lane.cache_valid):
         raise ValueError("IPPO action recording requires a current HSM Result")
     action_time = capture_action_time_classification(
         lane.cached_result,
         selected_action_id=selected_action_id,
     )
+    if not isinstance(selected_action_id, jax.core.Tracer) and not bool(
+        lane.cache_key.legal_action_mask[int(selected_action_id)]
+    ):
+        raise ValueError("selected action is outside the cached environment legal mask")
     transition = canonical_transition_from_action_id(
         lane.archive,
         selected_action_id,
@@ -173,10 +176,13 @@ def record_ippo_hsm_action(
     archive = jax.lax.stop_gradient(
         implementation.record_transition(lane.archive, transition)
     )
-    return lane.replace(
-        archive=archive,
-        cache_valid=jnp.asarray(False, dtype=jnp.bool_),
-    ), action_time
+    return (
+        lane.replace(
+            archive=archive,
+            cache_valid=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+        action_time,
+    )
 
 
 def admit_ippo_hsm_repair(
@@ -327,8 +333,7 @@ def _validate_decision_schema(
         jnp.int8
     ):
         raise ValueError("perspective player violates its fixed scalar schema")
-    if (
-        legal_action_mask.shape != (MAX_ACTIONS,)
-        or legal_action_mask.dtype != jnp.dtype(jnp.bool_)
-    ):
+    if legal_action_mask.shape != (
+        MAX_ACTIONS,
+    ) or legal_action_mask.dtype != jnp.dtype(jnp.bool_):
         raise ValueError("legal action mask violates its fixed schema")
