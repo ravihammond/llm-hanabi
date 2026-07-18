@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 
+from hanabi_live.hsm_capability import HSM_DEBUG_CAPABILITIES
 from hanabi_live.layout import (
     SeededInitialLayout,
     seeded_initial_layout_from_mapping,
@@ -36,6 +37,7 @@ players:
   - human:
       location: remote
       name: Alicia
+      hsm_debug: own_perspective
   - random
   - random:
       name: Random Bot
@@ -137,6 +139,48 @@ def resolve_play_config(
         "game": game,
         "roster_players": roster_players,
     }
+    hsm_debug_spectator = mutable_config.get("hsm_debug_spectator", False)
+    if not isinstance(hsm_debug_spectator, bool):
+        raise ConfigError("hsm_debug_spectator must be a boolean.")
+    if hsm_debug_spectator:
+        resolved["hsm_debug_spectator"] = {
+            "identity": "hsm_debug_spectator",
+            "capability": "switchable",
+        }
+    raw_hsm_diagnostics = mutable_config.get("hsm_diagnostics")
+    if raw_hsm_diagnostics is not None:
+        if not isinstance(raw_hsm_diagnostics, Mapping):
+            raise ConfigError("hsm_diagnostics must be a mapping.")
+        unknown = set(raw_hsm_diagnostics) - {"retain", "retention_dir"}
+        if unknown:
+            raise ConfigError(
+                f"hsm_diagnostics has unsupported settings: {sorted(unknown)}."
+            )
+        retain = raw_hsm_diagnostics.get("retain", False)
+        if not isinstance(retain, bool):
+            raise ConfigError("hsm_diagnostics.retain must be a boolean.")
+        retention_dir = raw_hsm_diagnostics.get("retention_dir")
+        if retain and (not isinstance(retention_dir, str) or not retention_dir):
+            raise ConfigError(
+                "hsm_diagnostics.retention_dir is required when retain is true."
+            )
+        if not retain and retention_dir is not None:
+            raise ConfigError(
+                "hsm_diagnostics.retention_dir requires retain to be true."
+            )
+        resolved["hsm_diagnostics"] = {
+            "retain": retain,
+            **({"retention_dir": retention_dir} if retain else {}),
+        }
+    hsm_enabled = (
+        hsm_debug_spectator
+        or raw_hsm_diagnostics is not None
+        or any(
+            player.get("hsm_debug_capability") is not None for player in roster_players
+        )
+    )
+    if hsm_enabled and len(roster_players) > 5:
+        raise ConfigError("HSM diagnostics support two to five players.")
     raw_layout = mutable_config.get("seeded_initial_layout")
     if raw_layout is not None:
         if mode != "single_game":
@@ -189,9 +233,7 @@ def parse_player_override(raw_value: str) -> Any:
             return {"model": {"path": path}}
         if key == "model":
             return {"model": path}
-    raise _players_config_error(
-        f"Unsupported --playerN override value {raw_value!r}."
-    )
+    raise _players_config_error(f"Unsupported --playerN override value {raw_value!r}.")
 
 
 def _apply_player_overrides(
@@ -278,9 +320,7 @@ def _resolve_identity_display(
     anonymous = root_anonymous if root_anonymous is not None else game_anonymous
 
     if identity_display is None:
-        identity_display = (
-            "anonymous" if anonymous is True else "show_display_names"
-        )
+        identity_display = "anonymous" if anonymous is True else "show_display_names"
     if identity_display not in IDENTITY_DISPLAY_MODES:
         raise ConfigError(
             "game.identity_display must be one of "
@@ -421,7 +461,7 @@ def _resolve_human_player(
     elif isinstance(raw_settings, Mapping):
         _reject_unknown_player_settings(
             raw_settings,
-            allowed={"location"},
+            allowed={"location", "hsm_debug"},
             field_name=f"players.{roster_index}.human",
         )
         location = raw_settings.get("location", "local")
@@ -433,12 +473,25 @@ def _resolve_human_player(
         raise _players_config_error(
             f"players.{roster_index}.human must be local or remote."
         )
-    return {
+    capability = (
+        raw_settings.get("hsm_debug", "none")
+        if isinstance(raw_settings, Mapping)
+        else "none"
+    )
+    if capability not in HSM_DEBUG_CAPABILITIES:
+        raise _players_config_error(
+            f"players.{roster_index}.human.hsm_debug must be none, "
+            "own_perspective, or switchable."
+        )
+    player = {
         **base_player,
         "type": "human",
         "location": location,
         "runtime": {"kind": "human", "location": location},
     }
+    if capability != "none":
+        player["hsm_debug_capability"] = capability
+    return player
 
 
 def _resolve_random_player(
@@ -499,9 +552,7 @@ def _resolve_willflame_player(
     }
 
 
-def _resolve_willflame_settings(
-    raw_settings: Any, roster_index: int
-) -> dict[str, Any]:
+def _resolve_willflame_settings(raw_settings: Any, roster_index: int) -> dict[str, Any]:
     level_was_configured = False
     if raw_settings is None:
         convention = "h-group"

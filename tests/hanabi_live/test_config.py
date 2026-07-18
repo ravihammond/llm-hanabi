@@ -634,3 +634,98 @@ def test_config_rejects_float_seed_and_game_index() -> None:
                 "players": _players(),
             }
         )
+
+
+def test_config_resolves_run_scoped_hsm_debug_capabilities() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "hsm_debug_spectator": True,
+            "players": [
+                {"human": {"hsm_debug": "own_perspective"}},
+                {
+                    "human": {
+                        "location": "remote",
+                        "hsm_debug": "switchable",
+                    }
+                },
+            ],
+        }
+    )
+
+    assert [
+        player["hsm_debug_capability"] for player in resolved["roster_players"]
+    ] == ["own_perspective", "switchable"]
+    assert resolved["hsm_debug_spectator"] == {
+        "identity": "hsm_debug_spectator",
+        "capability": "switchable",
+    }
+
+
+def test_config_rejects_hsm_debug_authority_for_bots_or_unknown_capabilities() -> None:
+    for player, expected in [
+        ({"random": {"hsm_debug": "switchable"}}, "does not accept settings"),
+        (
+            {"human": {"hsm_debug": "administrator"}},
+            "hsm_debug must be none, own_perspective, or switchable",
+        ),
+    ]:
+        with pytest.raises(ConfigError, match=expected):
+            resolve_play_config(
+                {
+                    "mode": "single_game",
+                    "game": {"seed": 1},
+                    "players": ["human", player],
+                }
+            )
+
+
+def test_config_resolves_separate_optional_hsm_diagnostic_retention() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "hsm_diagnostics": {
+                "retain": True,
+                "retention_dir": "/research/hsm-diagnostics",
+            },
+            "players": [
+                {"human": {"hsm_debug": "own_perspective"}},
+                "random",
+            ],
+        }
+    )
+
+    assert resolved["hsm_diagnostics"] == {
+        "retain": True,
+        "retention_dir": "/research/hsm-diagnostics",
+    }
+
+    with pytest.raises(ConfigError, match="retention_dir is required"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 1},
+                "hsm_diagnostics": {"retain": True},
+                "players": ["human", "random"],
+            }
+        )
+
+
+def test_config_rejects_hsm_debug_for_six_player_live_variants() -> None:
+    with pytest.raises(ConfigError, match="HSM diagnostics support two to five"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 1},
+                "players": [
+                    {"human": {"hsm_debug": "own_perspective"}},
+                    "random",
+                    "random",
+                    "random",
+                    "random",
+                    "random",
+                ],
+            }
+        )

@@ -24,6 +24,15 @@ See [ADR-0001](../adr/0001-game-authority-is-workflow-specific.md) and [ADR-0002
 
 **Python orchestration** owns configuration, seed resolution, local process and Compose lifecycle, runtime-specific bot settings, artifact writing, and failure reporting.
 
+For an HSM-enabled run, Python orchestration also owns the sole live HSM archive
+and diagnostic cache for each active game. At the accepted-action boundary it
+evaluates the acting player's pre-action archive with the authority legal-action
+projection, detaches the selected Action-Time Classification Record, and only
+then advances the archive. Historical and explicit later-evidence hindsight
+coordinates enter one lazy, exact-key cache; duplicate in-flight requests stay
+pending instead of receiving stale data. Fatal HSM defects clear current
+availability and terminate later requests.
+
 **JAXMARL adapter** owns the dependency boundary for translating a Game Seed into the canonical layout contract. CLI and Hanabi.live code do not depend directly on JAX internals.
 
 **Hanabi.live fork** owns interactive game truth, participant connections, seat enforcement, UI behavior, and validation of injected layouts. For a persistent Single Game it also enforces the Single-Game Attendance Lock at both the client navigation and server table-membership boundaries. It sees humans and a uniform bot-player interface rather than repository runtime kinds.
@@ -41,5 +50,12 @@ Display names are cosmetic. Join credentials, protocol messages, artifacts, and 
 ## Security boundary
 
 The research control API listens only on localhost and requires a per-run admin token. Participant join credentials do not grant control-plane access. Remote-human play tunnels only the Hanabi.live UI; neither the control port nor admin token is exposed.
+
+HSM diagnostics use a separate run-scoped bearer capability. Links bind either
+one stable human Roster Player identity or the dedicated seatless HSM Debug
+Spectator. Perspective checks are performed by the diagnostic authority; bearer
+links do not carry or imply any game, chat, restart, repair, or control-plane
+authority. Requests without a valid bearer capability are treated as an absent
+diagnostic endpoint.
 
 See [ADR-0004](../adr/0004-research-control-plane-is-local.md) and [ADR-0011](../adr/0011-remote-human-tunnel-uses-cloudflare-quick-tunnel.md).

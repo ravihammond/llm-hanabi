@@ -70,6 +70,39 @@ Supported player kinds are `human`, `random`, `model`, and `willflame`. Legacy `
 
 Humans default to `location: local`; `remote` starts the remote-human tunnel. Random bots have no runtime settings. Model bots require a model-folder path.
 
+Human mapping forms may grant a run-scoped HSM Debug Capability:
+
+```yaml
+players:
+  - human:
+      location: local
+      hsm_debug: own_perspective
+  - human:
+      location: remote
+      hsm_debug: switchable
+hsm_debug_spectator: true
+```
+
+`hsm_debug` accepts `none` (the default), `own_perspective`, or `switchable`.
+The optional `hsm_debug_spectator` is a dedicated seatless, switchable,
+read-only identity. The live diagnostic authority mints opaque bearer links only
+for these resolved stable identities; debug access never grants action, restart,
+chat-as-player, research-control, or Grounded Repair authority.
+
+Full-fidelity diagnostic data uses a temporary per-run store by default. An
+explicit, separate retention directory may preserve it without changing Saved
+Replays:
+
+```yaml
+hsm_diagnostics:
+  retain: true
+  retention_dir: /research/hsm-diagnostics
+```
+
+Permanent retention records only requested snapshots, immutable action-time
+records, reconstruction inputs, semantic configuration, and provenance. It does
+not eagerly compute unopened views or persist solver work state.
+
 Willflame conventions use kebab-case names: `h-group`, `ref-sieve`, and `playful-sieve`. H-Group accepts levels 1 through 11 and 13 and defaults to level 1. The other conventions do not accept a level.
 
 ## Display names
