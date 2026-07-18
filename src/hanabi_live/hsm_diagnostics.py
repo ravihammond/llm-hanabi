@@ -87,6 +87,7 @@ class PhysicalTruthSnapshot:
 
     generation_id: int
     target_boundary: int
+    hand_card_ids: tuple[tuple[int, ...], ...]
     hand_identities: tuple[tuple[int, ...], ...]
 
 
@@ -345,7 +346,7 @@ class LiveHSMRunDiagnostics:
             raise ValueError("diagnostic temporal boundaries are invalid")
 
         generation_id = int(history.archive.generation_id)
-        actor = int(history.archive.current_player[target_boundary])
+        actor = _decision_actor(history.archive, target_boundary)
         if perspective_player == actor:
             legal_projection = self._legal_by_boundary.get(
                 (generation_id, target_boundary)
@@ -431,6 +432,9 @@ class LiveHSMRunDiagnostics:
             :num_players, :hand_size
         ]
         card_identity = np.asarray(archive.card_identity)
+        card_ids = tuple(
+            tuple(int(card_id) for card_id in hand) for hand in hand_card_ids
+        )
         hands = tuple(
             tuple(
                 -1 if int(card_id) < 0 else int(card_identity[int(card_id)])
@@ -441,6 +445,7 @@ class LiveHSMRunDiagnostics:
         return PhysicalTruthSnapshot(
             generation_id=int(archive.generation_id),
             target_boundary=target_boundary,
+            hand_card_ids=card_ids,
             hand_identities=hands,
         )
 
@@ -465,7 +470,7 @@ class LiveHSMRunDiagnostics:
                     legal_action_mask=legal_projection,
                     semantic_profile=self._semantic_profile,
                 )
-                actor = int(history.archive.current_player[key.target_boundary])
+                actor = _decision_actor(history.archive, key.target_boundary)
                 if key.perspective_player != actor:
                     # Observer-only results retain notes, connections, and
                     # obligations but must never fabricate action meaning.
@@ -621,3 +626,11 @@ def _empty_action_classification(classification: Any) -> Any:
         focused_meaning_mask=jnp.zeros_like(classification.focused_meaning_mask),
         semantic_evidence_mask=jnp.zeros_like(classification.semantic_evidence_mask),
     )
+
+
+def _decision_actor(archive: Any, boundary: int) -> int | None:
+    """Return the boundary actor only when a live decision actually exists."""
+
+    if bool(archive.terminal[boundary]):
+        return None
+    return int(archive.current_player[boundary])

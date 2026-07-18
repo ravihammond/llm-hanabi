@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
+from hanabi_live.hsm_diagnostics import PhysicalTruthSnapshot
 from hanabi_live.hsm_inspector import serialize_hsm_snapshot
 from obl.obl_train.hsm.config import semantic_profile_from_config
 from obl.obl_train.hsm.contract import (
     MAX_ACTIONS,
+    EvidenceFlag,
     ExactStatus,
+    FocusedMeaning,
     HSMEvaluationRequest,
     empty_hsm_result,
 )
@@ -38,12 +41,20 @@ def test_hsm_snapshot_serializer_exposes_complete_browser_contract() -> None:
         ),
         action_classification=result.action_classification.replace(
             available=jnp.asarray(True),
-            final_follow_mask=result.action_classification.final_follow_mask.at[
-                3
-            ].set(True),
+            final_follow_mask=result.action_classification.final_follow_mask.at[3].set(
+                True
+            ),
             final_violation_mask=result.action_classification.final_violation_mask.at[
                 4
             ].set(True),
+            focused_meaning_mask=result.action_classification.focused_meaning_mask.at[
+                3, int(FocusedMeaning.PLAY)
+            ].set(True),
+            semantic_evidence_mask=result.action_classification.semantic_evidence_mask.at[
+                3, int(EvidenceFlag.PLAY_READY)
+            ].set(
+                True
+            ),
         ),
     )
 
@@ -52,7 +63,12 @@ def test_hsm_snapshot_serializer_exposes_complete_browser_contract() -> None:
         actor_player=0,
         player_names=["Alice", "Bob"],
         action_time_record=None,
-        physical_truth=None,
+        physical_truth=PhysicalTruthSnapshot(
+            generation_id=7,
+            target_boundary=2,
+            hand_card_ids=((12,), (13,)),
+            hand_identities=((0,), (24,)),
+        ),
     )
 
     assert snapshot["targetBoundary"] == 2
@@ -70,6 +86,14 @@ def test_hsm_snapshot_serializer_exposes_complete_browser_contract() -> None:
         "obligations": [],
     }
     assert snapshot["legalActions"][3]["classification"] == "follow"
+    assert snapshot["legalActions"][3]["kind"] == "discard"
+    assert snapshot["legalActions"][3]["slot"] == 3
+    assert snapshot["legalActions"][3]["focusedMeanings"] == ["Play"]
+    assert snapshot["legalActions"][3]["semanticEvidence"] == ["Play Ready"]
     assert snapshot["legalActions"][4]["classification"] == "violation"
     assert snapshot["solver"]["exactStatus"] == "exact_relaxed"
+    assert snapshot["physicalTruth"]["cards"] == [
+        {"stableCardID": 12, "identity": 0},
+        {"stableCardID": 13, "identity": 24},
+    ]
     assert "target=2 evidence=4" in snapshot["plainText"]

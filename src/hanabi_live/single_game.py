@@ -35,6 +35,12 @@ def _create_hsm_diagnostics(
         return None, {}
     temporary_root = Path(tempfile.gettempdir()) / "llm-hanabi-hsm-diagnostics"
     temporary_root.mkdir(parents=True, exist_ok=True)
+    # A grace period avoids racing another process between directory creation
+    # and acquisition of its active-run lease.
+    LiveHSMRunDiagnostics.scavenge_abandoned(
+        temporary_root,
+        older_than_seconds=3600,
+    )
     retention = payload.get("hsm_diagnostics") or {}
     retention_root = (
         Path(str(retention["retention_dir"]))
@@ -951,7 +957,10 @@ def _run_persistent_attempt(
                 if legal_actions is None:
                     legal_actions = legal_by_boundary.get(boundary)
                 if legal_actions is None:
-                    legal_actions = [event["action"]]
+                    raise ValueError(
+                        "Hanabi.live omitted the authority legal-action projection "
+                        f"for Replay Boundary {boundary}"
+                    )
                 hsm_diagnostics.accept_action(
                     event=event,
                     legal_actions=list(legal_actions),

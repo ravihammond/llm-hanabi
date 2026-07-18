@@ -10,7 +10,9 @@ import numpy as np
 from obl.obl_train.hsm.contract import (
     ActionTimeClassificationRecord,
     Classifier,
+    EvidenceFlag,
     ExactStatus,
+    FocusedMeaning,
     HSMResult,
     ObligationKind,
 )
@@ -25,6 +27,20 @@ _RULE_NAMES = {
     Classifier.MCVP: "MCVP",
     Classifier.EARLY_GAME: "Early Game",
     Classifier.TRASH_BEFORE_CHOP: "Trash Before Chop",
+}
+_FOCUSED_MEANING_NAMES = {
+    FocusedMeaning.PLAY: "Play",
+    FocusedMeaning.FIVE_SAVE: "5 Save",
+    FocusedMeaning.TWO_SAVE: "2 Save",
+    FocusedMeaning.CRITICAL_SAVE: "Critical Save",
+}
+_EVIDENCE_NAMES = {
+    EvidenceFlag.TEMPO: "Tempo",
+    EvidenceFlag.PLAY_READY: "Play Ready",
+    EvidenceFlag.PLAY_WAITING: "Play Waiting",
+    EvidenceFlag.SAVE_PRINCIPLE_APPLIED: "Save Principle Applied",
+    EvidenceFlag.KNOWN_TRASH_DISCARD: "Known Trash Discard",
+    EvidenceFlag.CHOP_DISCARD: "Chop Discard",
 }
 
 
@@ -46,20 +62,34 @@ def serialize_hsm_snapshot(
     legal = valid if legal_action_mask is None else np.asarray(legal_action_mask)
     follow = np.asarray(classification.final_follow_mask, dtype=bool)
     violation = np.asarray(classification.final_violation_mask, dtype=bool)
+    focused_meanings = np.asarray(classification.focused_meaning_mask, dtype=bool)
+    semantic_evidence = np.asarray(classification.semantic_evidence_mask, dtype=bool)
     legal_actions = []
     for action_id in np.flatnonzero(legal):
         action = int(action_id)
-        state = "follow" if follow[action] else "violation" if violation[action] else "neutral"
+        state = (
+            "follow"
+            if follow[action]
+            else "violation" if violation[action] else "neutral"
+        )
         legal_actions.append(
             {
                 "actionID": action,
-                "label": _action_label(
+                **_action_presentation(
                     action,
                     action_count=int(np.count_nonzero(valid)),
                     actor_player=actor_player,
                     player_names=player_names,
                 ),
                 "classification": state,
+                "focusedMeanings": [
+                    _FOCUSED_MEANING_NAMES[FocusedMeaning(index)]
+                    for index in np.flatnonzero(focused_meanings[action])
+                ],
+                "semanticEvidence": [
+                    _EVIDENCE_NAMES[EvidenceFlag(index)]
+                    for index in np.flatnonzero(semantic_evidence[action])
+                ],
             }
         )
 
@@ -79,8 +109,7 @@ def serialize_hsm_snapshot(
     relaxed_indexes = np.asarray(relaxed.source_transition_index)
     relaxed_valid = np.asarray(relaxed.valid, dtype=bool)
     relaxed_sources = [
-        f"transition {int(index)}"
-        for index in relaxed_indexes[relaxed_valid]
+        f"transition {int(index)}" for index in relaxed_indexes[relaxed_valid]
     ]
     solver = result.solver_diagnostics
     capacity = result.capacity_diagnostics
@@ -133,7 +162,16 @@ def serialize_hsm_snapshot(
         snapshot["physicalTruth"] = {
             "generationID": int(physical_truth.generation_id),
             "targetBoundary": int(physical_truth.target_boundary),
-            "handIdentities": [list(hand) for hand in physical_truth.hand_identities],
+            "cards": [
+                {"stableCardID": int(card_id), "identity": int(identity)}
+                for card_ids, identities in zip(
+                    physical_truth.hand_card_ids,
+                    physical_truth.hand_identities,
+                    strict=True,
+                )
+                for card_id, identity in zip(card_ids, identities, strict=True)
+                if int(card_id) >= 0
+            ],
         }
     return snapshot
 
@@ -202,6 +240,10 @@ def _serialize_cards(
         labels = []
         ready = int(notes.ready_play_identity_mask[slot]) != 0
         waiting = int(notes.waiting_play_identity_mask[slot]) != 0
+        prompt = int(notes.prompt_identity_mask[slot]) != 0
+        finesse = int(notes.finesse_identity_mask[slot]) != 0
+        good_touch = int(notes.good_touch_identity_mask[slot]) != 0
+        trash = int(notes.trash_identity_mask[slot]) != 0
         if ready:
             labels.append("Play Ready")
         elif waiting:
@@ -217,13 +259,12 @@ def _serialize_cards(
             if int(getattr(notes, mask_name)[slot]) != 0:
                 saves.append(label)
                 labels.append(label)
-        if int(notes.prompt_identity_mask[slot]) != 0:
+        if prompt:
             labels.append("Prompt")
-        if int(notes.finesse_identity_mask[slot]) != 0:
+        if finesse:
             labels.append("Finesse")
-        if int(notes.good_touch_identity_mask[slot]) != 0:
+        if good_touch:
             labels.append("Good Touch")
-        trash = int(notes.trash_identity_mask[slot]) != 0
         if trash:
             labels.append("Trash")
         play = "ready" if ready else "waiting" if waiting else "none"
@@ -235,9 +276,9 @@ def _serialize_cards(
         elif waiting:
             summary_labels.append("Waiting Play")
         summary_labels.extend(saves)
-        if int(notes.prompt_identity_mask[slot]) != 0:
+        if prompt:
             summary_labels.append("Prompt")
-        if int(notes.finesse_identity_mask[slot]) != 0:
+        if finesse:
             summary_labels.append("Finesse")
         if trash:
             summary_labels.append("Trash")
@@ -288,7 +329,9 @@ def _obligations_for_card(
             str(int(value))
             for value in np.asarray(obligations.candidate_card_ids[row])[:count]
         ]
-        values.append(f"{kind} {player_names[owner]} candidates {', '.join(candidates)}")
+        values.append(
+            f"{kind} {player_names[owner]} candidates {', '.join(candidates)}"
+        )
     return values
 
 
@@ -299,19 +342,26 @@ def _classification_summary(follow: np.ndarray, violation: np.ndarray) -> str:
     )
 
 
-def _action_label(
+def _action_presentation(
     action_id: int,
     *,
     action_count: int,
     actor_player: int,
     player_names: Sequence[str],
-) -> str:
+) -> dict[str, Any]:
     num_players = len(player_names)
+    # The canonical standard-Hanabi action axis is discard slots, play slots,
+    # ten clue values per other player, then the acting-player NOOP.
     hand_size = (action_count - 1 - 10 * (num_players - 1)) // 2
     if action_id < hand_size:
-        return f"Discard slot {action_id}"
+        return {
+            "label": f"Discard slot {action_id}",
+            "kind": "discard",
+            "slot": action_id,
+        }
     if action_id < 2 * hand_size:
-        return f"Play slot {action_id - hand_size}"
+        slot = action_id - hand_size
+        return {"label": f"Play slot {slot}", "kind": "play", "slot": slot}
     clue_index = action_id - 2 * hand_size
     color_axis = 5 * (num_players - 1)
     clue_kind = "color" if clue_index < color_axis else "rank"
@@ -322,11 +372,20 @@ def _action_label(
     clue_value = ("red", "yellow", "green", "white", "blue")[value]
     if clue_kind == "rank":
         clue_value = str(value + 1)
-    return f"Clue {player_names[target]} {clue_value}"
+    return {
+        "label": f"Clue {player_names[target]} {clue_value}",
+        "kind": f"clue_{clue_kind}",
+        "targetPlayer": target,
+        "clueValue": value,
+    }
 
 
 def _record_summary(record: ActionTimeClassificationRecord | None) -> str | None:
     if record is None:
         return None
-    state = "follow" if bool(record.final_follow) else "violation" if bool(record.final_violation) else "neutral"
+    state = (
+        "follow"
+        if bool(record.final_follow)
+        else "violation" if bool(record.final_violation) else "neutral"
+    )
     return f"{state} (recorded action {int(record.selected_action_id)})"
