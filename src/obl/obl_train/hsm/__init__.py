@@ -16,6 +16,15 @@ from .archive import (
     ReplayBoundaryState,
 )
 from .config import SemanticProfile, semantic_profile_from_config
+from .ippo_runtime import (
+    IPPOHSMCacheKey,
+    IPPOHSMLaneState,
+    admit_ippo_hsm_repair,
+    evaluate_ippo_hsm_lane,
+    initialize_ippo_hsm_lane,
+    record_ippo_hsm_action,
+    step_ippo_hsm_lane,
+)
 from .contract import (
     ActionTimeClassificationRecord,
     BoundaryZeroGame,
@@ -119,6 +128,8 @@ __all__ = [
     "HSMImplementation",
     "HSMArchiveState",
     "HSMResult",
+    "IPPOHSMCacheKey",
+    "IPPOHSMLaneState",
     "HanabiLiveHSMAdapter",
     "FrameSolution",
     "KnowledgeQueryCache",
@@ -143,6 +154,7 @@ __all__ = [
     "ReplayBoundaryRef",
     "ReplayBoundaryState",
     "admit_grounded_repair",
+    "admit_ippo_hsm_repair",
     "allocate_solver_storage",
     "assert_hsm_results_equal",
     "assert_hsm_archives_equal",
@@ -152,6 +164,7 @@ __all__ = [
     "canonical_action_count",
     "canonical_transition_from_action_id",
     "evaluate_hsm",
+    "evaluate_ippo_hsm_lane",
     "enforce_copy_feasibility",
     "empty_knowledge_query_cache",
     "empty_residual_merge_cache",
@@ -159,6 +172,7 @@ __all__ = [
     "generate_capacity_manifest",
     "generate_shared_capacity_manifest",
     "initialize_archive",
+    "initialize_ippo_hsm_lane",
     "initialize_solver_state",
     "make_transition_sequence",
     "maximum_constraint_program",
@@ -168,6 +182,8 @@ __all__ = [
     "residual_cache_lookup",
     "residual_cache_store",
     "record_transition",
+    "record_ippo_hsm_action",
+    "step_ippo_hsm_lane",
     "render_capacity_manifest_artifact",
     "run_scenario",
     "run_willflame_comparison",

@@ -3086,6 +3086,7 @@ def _aggregate_projected_action_semantics(
             mode="drop",
         )
     )
+    exact_note_masks = exact_note_masks.astype(jnp.uint32)
     notes = result.card_notes.replace(
         play_identity_mask=exact_note_masks[0],
         ready_play_identity_mask=exact_note_masks[1],
