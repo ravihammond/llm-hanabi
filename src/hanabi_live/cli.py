@@ -1708,6 +1708,12 @@ def _join_link_rows(
     for roster_player_id, join_link in sorted(created_game.join_links.items()):
         player = human_players.get(roster_player_id)
         if player is None:
+            spectator = payload.get("hsm_debug_spectator")
+            if (
+                isinstance(spectator, dict)
+                and roster_player_id == spectator.get("identity")
+            ):
+                rows.append(("HSM Debug Spectator", join_link))
             continue
         location = player.get("location")
         if locations is not None and location not in locations:

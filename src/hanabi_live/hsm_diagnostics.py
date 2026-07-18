@@ -78,6 +78,7 @@ class DiagnosticSnapshotResponse:
     status: str
     result: HSMResult | None = None
     action_time_record: ActionTimeClassificationRecord | None = None
+    legal_action_mask: tuple[bool, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -375,6 +376,7 @@ class LiveHSMRunDiagnostics:
                     status="ready",
                     result=cached,
                     action_time_record=self._record_for(key),
+                    legal_action_mask=key.legal_action_projection,
                 )
             self._pending.setdefault(key, legal_projection)
             return DiagnosticSnapshotResponse(status="pending")
