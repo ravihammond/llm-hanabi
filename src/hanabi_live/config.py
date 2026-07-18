@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 
+from hanabi_live.hsm_capability import HSM_DEBUG_CAPABILITIES
 from hanabi_live.layout import (
     SeededInitialLayout,
     seeded_initial_layout_from_mapping,
@@ -19,7 +20,6 @@ from hanabi_live.layout import (
 SUPPORTED_MODES = {"single_game", "pregame_table"}
 IDENTITY_DISPLAY_MODES = {"anonymous", "show_display_names"}
 HUMAN_LOCATIONS = {"local", "remote"}
-HSM_DEBUG_CAPABILITIES = {"none", "own_perspective", "switchable"}
 PLAYER_KINDS = {"human", "random", "model", "willflame"}
 PLAYER_DISPLAY_NAME_KEYS = ("name", "display_name")
 PLAYER_TOP_LEVEL_DISPLAY_NAME_KEYS = ("display_name",)
@@ -176,8 +176,7 @@ def resolve_play_config(
         hsm_debug_spectator
         or raw_hsm_diagnostics is not None
         or any(
-            player.get("hsm_debug_capability") is not None
-            for player in roster_players
+            player.get("hsm_debug_capability") is not None for player in roster_players
         )
     )
     if hsm_enabled and len(roster_players) > 5:
@@ -234,9 +233,7 @@ def parse_player_override(raw_value: str) -> Any:
             return {"model": {"path": path}}
         if key == "model":
             return {"model": path}
-    raise _players_config_error(
-        f"Unsupported --playerN override value {raw_value!r}."
-    )
+    raise _players_config_error(f"Unsupported --playerN override value {raw_value!r}.")
 
 
 def _apply_player_overrides(
@@ -323,9 +320,7 @@ def _resolve_identity_display(
     anonymous = root_anonymous if root_anonymous is not None else game_anonymous
 
     if identity_display is None:
-        identity_display = (
-            "anonymous" if anonymous is True else "show_display_names"
-        )
+        identity_display = "anonymous" if anonymous is True else "show_display_names"
     if identity_display not in IDENTITY_DISPLAY_MODES:
         raise ConfigError(
             "game.identity_display must be one of "
@@ -557,9 +552,7 @@ def _resolve_willflame_player(
     }
 
 
-def _resolve_willflame_settings(
-    raw_settings: Any, roster_index: int
-) -> dict[str, Any]:
+def _resolve_willflame_settings(raw_settings: Any, roster_index: int) -> dict[str, Any]:
     level_was_configured = False
     if raw_settings is None:
         convention = "h-group"

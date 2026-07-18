@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import fcntl
+import hashlib
 import json
 import re
 import secrets
@@ -17,12 +19,16 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
+from hanabi_live.hsm_capability import HSM_DEBUG_CAPABILITIES
 from obl.obl_train.hsm import api
 from obl.obl_train.hsm.config import SemanticProfile
-from obl.obl_train.hsm.contract import ActionTimeClassificationRecord, HSMResult
+from obl.obl_train.hsm.contract import (
+    MAX_ACTIONS,
+    ActionTimeClassificationRecord,
+    HSMResult,
+)
 from obl.obl_train.hsm.workflow_adapters import HanabiLiveHSMAdapter
 
-HSM_DEBUG_CAPABILITIES = frozenset({"none", "own_perspective", "switchable"})
 _STORE_PREFIX = "hsm-diagnostics-"
 
 
@@ -74,6 +80,98 @@ class DiagnosticSnapshotResponse:
     action_time_record: ActionTimeClassificationRecord | None = None
 
 
+@dataclass(frozen=True)
+class PhysicalTruthSnapshot:
+    """Separately authorized physical identities for hands at one boundary."""
+
+    generation_id: int
+    target_boundary: int
+    hand_identities: tuple[tuple[int, ...], ...]
+
+
+class _DiagnosticArtifactStore:
+    """Own diagnostic artifact paths, retention writes, and the active lease."""
+
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        temporary_root: Path,
+        retention_root: Path | None,
+    ) -> None:
+        safe_run_id = re.sub(r"[^A-Za-z0-9_.-]", "_", run_id)
+        if safe_run_id != run_id or safe_run_id in {"", ".", ".."}:
+            prefix = safe_run_id.strip("._-") or "run"
+            digest = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:12]
+            safe_run_id = f"{prefix}-{digest}"
+        self.url_run_id = safe_run_id
+        self.temporary_path = temporary_root / (
+            f"{_STORE_PREFIX}{safe_run_id}-{secrets.token_hex(8)}"
+        )
+        self.temporary_path.mkdir(parents=True, exist_ok=False)
+        self._lease_stream = (self.temporary_path / ".active.lock").open("a+")
+        fcntl.flock(self._lease_stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self._retention_path = (
+            None if retention_root is None else retention_root / safe_run_id
+        )
+        if self._retention_path is not None:
+            self._retention_path.mkdir(parents=True, exist_ok=True)
+
+    def append(self, filename: str, value: Any) -> None:
+        """Append one JSON-lines artifact to temporary and retained stores."""
+
+        encoded = json.dumps(_jsonable(value), sort_keys=True) + "\n"
+        for root in (self.temporary_path, self._retention_path):
+            if root is None:
+                continue
+            with (root / filename).open("a", encoding="utf-8") as stream:
+                stream.write(encoded)
+
+    def close(self) -> None:
+        """Release the active lease and delete temporary artifacts."""
+
+        if not self._lease_stream.closed:
+            fcntl.flock(self._lease_stream.fileno(), fcntl.LOCK_UN)
+            self._lease_stream.close()
+        if self.temporary_path.exists():
+            shutil.rmtree(self.temporary_path)
+
+    @staticmethod
+    def scavenge_abandoned(
+        temporary_root: Path,
+        *,
+        older_than_seconds: float,
+        now: float | None,
+    ) -> tuple[Path, ...]:
+        """Remove aged stores only after acquiring their abandoned lease."""
+
+        if older_than_seconds < 0:
+            raise ValueError("abandoned-store age must be non-negative")
+        if not temporary_root.exists():
+            return ()
+        cutoff = (time.time() if now is None else now) - older_than_seconds
+        removed = []
+        for candidate in sorted(temporary_root.iterdir()):
+            if (
+                candidate.is_dir()
+                and not candidate.is_symlink()
+                and candidate.name.startswith(_STORE_PREFIX)
+                and candidate.stat().st_mtime <= cutoff
+            ):
+                lease_path = candidate / ".active.lock"
+                with lease_path.open("a+") as lease_stream:
+                    try:
+                        fcntl.flock(
+                            lease_stream.fileno(),
+                            fcntl.LOCK_EX | fcntl.LOCK_NB,
+                        )
+                    except BlockingIOError:
+                        continue
+                    shutil.rmtree(candidate)
+                    removed.append(candidate)
+        return tuple(removed)
+
+
 class LiveHSMRunDiagnostics:
     """Own one authoritative HSM archive and diagnostic store for a live run."""
 
@@ -96,17 +194,11 @@ class LiveHSMRunDiagnostics:
             raise ValueError(f"unsupported HSM Debug Capability: {sorted(invalid)}")
         self._semantic_profile = semantic_profile
         self._adapter = adapter or HanabiLiveHSMAdapter()
-        safe_run_id = re.sub(r"[^A-Za-z0-9_.-]", "_", self.run_id)
-        self._temporary_path = temporary_root / (
-            f"{_STORE_PREFIX}{safe_run_id}-{secrets.token_hex(8)}"
+        self._store = _DiagnosticArtifactStore(
+            run_id=self.run_id,
+            temporary_root=temporary_root,
+            retention_root=retention_root,
         )
-        self._url_run_id = safe_run_id
-        self._temporary_path.mkdir(parents=True, exist_ok=False)
-        self._retention_path = (
-            None if retention_root is None else retention_root / safe_run_id
-        )
-        if self._retention_path is not None:
-            self._retention_path.mkdir(parents=True, exist_ok=True)
         self._history: Any | None = None
         self._roster_player_to_seat: dict[str, int] = {}
         self._action_time_records: list[ActionTimeClassificationRecord] = []
@@ -132,7 +224,7 @@ class LiveHSMRunDiagnostics:
     def temporary_path(self) -> Path:
         """Return this run's isolated temporary diagnostic directory."""
 
-        return self._temporary_path
+        return self._store.temporary_path
 
     @property
     def action_time_records(self) -> tuple[ActionTimeClassificationRecord, ...]:
@@ -161,8 +253,7 @@ class LiveHSMRunDiagnostics:
         if generation_id in self._generation_ids:
             raise ValueError("Archive Generation ID must be unique within a live run")
         seats = {
-            str(identity): int(seat)
-            for identity, seat in roster_player_to_seat.items()
+            str(identity): int(seat) for identity, seat in roster_player_to_seat.items()
         }
         if sorted(seats.values()) != list(range(len(seats))):
             raise ValueError("Roster Player mapping must name every live seat once")
@@ -216,7 +307,7 @@ class LiveHSMRunDiagnostics:
             token = secrets.token_urlsafe(32)
             self._bearer_identity[token] = identity
             self._links_by_identity[identity] = (
-                f"{root}/hsm-debug/{self._url_run_id}/{token}"
+                f"{root}/hsm-debug/{self._store.url_run_id}/{token}"
             )
         return dict(self._links_by_identity)
 
@@ -227,14 +318,13 @@ class LiveHSMRunDiagnostics:
         target_boundary: int,
         evidence_boundary: int,
         perspective_player: int,
-        legal_actions: Sequence[Mapping[str, Any] | str] | None = None,
     ) -> DiagnosticSnapshotResponse:
         """Authorize and request one lazy historical or hindsight snapshot."""
 
-        history = self._active_history()
         identity = self._bearer_identity.get(bearer_token)
         if identity is None:
             raise DiagnosticNotFoundError("diagnostic endpoint is not available")
+        history = self._active_history()
         capability = self._capabilities[identity]
         if capability == "own_perspective":
             own_seat = self._roster_player_to_seat.get(identity)
@@ -260,15 +350,14 @@ class LiveHSMRunDiagnostics:
                 (generation_id, target_boundary)
             )
             if legal_projection is None:
-                if legal_actions is None or target_boundary != current_boundary:
-                    raise ValueError(
-                        "actor diagnostic snapshots require the boundary legal actions"
-                    )
-                legal_projection = self._adapter.project_legal_actions(
-                    history, legal_actions
+                raise ValueError(
+                    "actor diagnostic snapshots require authority-published "
+                    "boundary legal actions"
                 )
         else:
-            legal_projection = jnp.zeros((49,), dtype=jnp.bool_)
+            # Only the actual actor's HSM Debug Perspective may receive the
+            # authority legal projection or expose action classification.
+            legal_projection = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         key = DiagnosticSnapshotKey(
             generation_id=generation_id,
             target_boundary=target_boundary,
@@ -289,6 +378,69 @@ class LiveHSMRunDiagnostics:
                 )
             self._pending.setdefault(key, legal_projection)
             return DiagnosticSnapshotResponse(status="pending")
+
+    def publish_current_legal_actions(
+        self, legal_actions: Sequence[Mapping[str, Any] | str]
+    ) -> None:
+        """Record the authority-owned legal projection for the current boundary."""
+
+        history = self._active_history()
+        generation_id = int(history.archive.generation_id)
+        boundary = int(history.archive.transition_count)
+        try:
+            projection = self._adapter.project_legal_actions(history, legal_actions)
+        except Exception as exc:
+            self._fail_fatal(exc)
+        self._legal_by_boundary[(generation_id, boundary)] = projection
+
+    def request_physical_truth(
+        self,
+        *,
+        bearer_token: str,
+        target_boundary: int,
+        perspective_player: int,
+    ) -> PhysicalTruthSnapshot:
+        """Return separately gated Physical Truth for one replay boundary."""
+
+        identity = self._bearer_identity.get(bearer_token)
+        if identity is None:
+            raise DiagnosticNotFoundError("diagnostic endpoint is not available")
+        history = self._active_history()
+        archive = history.archive
+        current_boundary = int(archive.transition_count)
+        num_players = int(archive.num_players)
+        if target_boundary < 0 or target_boundary > current_boundary:
+            raise ValueError("Physical Truth boundary is invalid")
+        if perspective_player < 0 or perspective_player >= num_players:
+            raise ValueError("HSM Debug Perspective must name a live player")
+
+        is_spectator = identity == "hsm_debug_spectator"
+        own_seat = self._roster_player_to_seat.get(identity)
+        inspecting_another = own_seat is not None and perspective_player != own_seat
+        target_is_terminal = bool(archive.terminal[target_boundary])
+        if not is_spectator and not (
+            self._capabilities[identity] == "switchable"
+            and (inspecting_another or target_is_terminal)
+        ):
+            raise PermissionError("Physical Truth is unavailable in this debug context")
+
+        hand_size = int(archive.hand_size)
+        hand_card_ids = np.asarray(archive.hand_card_ids[target_boundary])[
+            :num_players, :hand_size
+        ]
+        card_identity = np.asarray(archive.card_identity)
+        hands = tuple(
+            tuple(
+                -1 if int(card_id) < 0 else int(card_identity[int(card_id)])
+                for card_id in hand
+            )
+            for hand in hand_card_ids
+        )
+        return PhysicalTruthSnapshot(
+            generation_id=int(archive.generation_id),
+            target_boundary=target_boundary,
+            hand_identities=hands,
+        )
 
     def resolve_pending_snapshots(self) -> None:
         """Compute each requested exact coordinate once and publish atomically."""
@@ -313,6 +465,8 @@ class LiveHSMRunDiagnostics:
                 )
                 actor = int(history.archive.current_player[key.target_boundary])
                 if key.perspective_player != actor:
+                    # Observer-only results retain notes, connections, and
+                    # obligations but must never fabricate action meaning.
                     result = result.replace(
                         action_classification=_empty_action_classification(
                             result.action_classification
@@ -338,7 +492,9 @@ class LiveHSMRunDiagnostics:
 
         history = self._active_history()
         if event.get("type") != "action_applied":
-            raise ValueError("accepted diagnostic actions require action_applied events")
+            raise ValueError(
+                "accepted diagnostic actions require action_applied events"
+            )
         boundary = int(history.archive.transition_count)
         if event.get("turn_index") != boundary:
             raise ValueError("accepted action boundary mismatches the HSM archive")
@@ -358,9 +514,7 @@ class LiveHSMRunDiagnostics:
                 legal_action_mask=legal_projection,
                 semantic_profile=self._semantic_profile,
             )
-            selected_projection = self._adapter.project_legal_actions(
-                history, [action]
-            )
+            selected_projection = self._adapter.project_legal_actions(history, [action])
             selected_ids = np.flatnonzero(np.asarray(selected_projection))
             if selected_ids.size != 1 or not bool(legal_projection[selected_ids[0]]):
                 raise ValueError("accepted action is absent from the legal projection")
@@ -383,8 +537,7 @@ class LiveHSMRunDiagnostics:
     def close(self) -> None:
         """Delete this run's temporary store; retained artifacts stay separate."""
 
-        if self._temporary_path.exists():
-            shutil.rmtree(self._temporary_path)
+        self._store.close()
 
     @classmethod
     def scavenge_abandoned(
@@ -396,22 +549,11 @@ class LiveHSMRunDiagnostics:
     ) -> tuple[Path, ...]:
         """Remove only aged, run-isolated temporary diagnostic stores."""
 
-        if older_than_seconds < 0:
-            raise ValueError("abandoned-store age must be non-negative")
-        if not temporary_root.exists():
-            return ()
-        cutoff = (time.time() if now is None else now) - older_than_seconds
-        removed = []
-        for candidate in sorted(temporary_root.iterdir()):
-            if (
-                candidate.is_dir()
-                and not candidate.is_symlink()
-                and candidate.name.startswith(_STORE_PREFIX)
-                and candidate.stat().st_mtime <= cutoff
-            ):
-                shutil.rmtree(candidate)
-                removed.append(candidate)
-        return tuple(removed)
+        return _DiagnosticArtifactStore.scavenge_abandoned(
+            temporary_root,
+            older_than_seconds=older_than_seconds,
+            now=now,
+        )
 
     def _active_history(self) -> Any:
         self._ensure_available()
@@ -447,12 +589,7 @@ class LiveHSMRunDiagnostics:
         return None
 
     def _append_artifact(self, filename: str, value: Any) -> None:
-        encoded = json.dumps(_jsonable(value), sort_keys=True) + "\n"
-        for root in (self._temporary_path, self._retention_path):
-            if root is None:
-                continue
-            with (root / filename).open("a", encoding="utf-8") as stream:
-                stream.write(encoded)
+        self._store.append(filename, value)
 
 
 def _jsonable(value: Any) -> Any:
@@ -480,7 +617,5 @@ def _empty_action_classification(classification: Any) -> Any:
         rule_follow_mask=jnp.zeros_like(classification.rule_follow_mask),
         rule_violation_mask=jnp.zeros_like(classification.rule_violation_mask),
         focused_meaning_mask=jnp.zeros_like(classification.focused_meaning_mask),
-        semantic_evidence_mask=jnp.zeros_like(
-            classification.semantic_evidence_mask
-        ),
+        semantic_evidence_mask=jnp.zeros_like(classification.semantic_evidence_mask),
     )

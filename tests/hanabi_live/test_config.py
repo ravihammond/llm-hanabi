@@ -655,8 +655,7 @@ def test_config_resolves_run_scoped_hsm_debug_capabilities() -> None:
     )
 
     assert [
-        player["hsm_debug_capability"]
-        for player in resolved["roster_players"]
+        player["hsm_debug_capability"] for player in resolved["roster_players"]
     ] == ["own_perspective", "switchable"]
     assert resolved["hsm_debug_spectator"] == {
         "identity": "hsm_debug_spectator",
