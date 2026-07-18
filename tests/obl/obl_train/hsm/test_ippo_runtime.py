@@ -31,9 +31,54 @@ class _FastCompiledHSM(hsm.ArchiveReplaySpine):
         )
         return result.replace(
             action_classification=result.action_classification.replace(
-                available=jnp.asarray(True, dtype=jnp.bool_)
+                available=jnp.asarray(True, dtype=jnp.bool_),
+                final_violation_mask=(
+                    result.action_classification.final_violation_mask.at[5].set(True)
+                ),
             )
         )
+
+
+class _SelectedActionCompiledHSM(hsm.ArchiveReplaySpine):
+    """Fixed selected-action classifications for the RCPO boundary."""
+
+    def __init__(self, exact_status: ExactStatus):
+        self.exact_status = exact_status
+        self.evaluation_count = 0
+
+    def evaluate_hsm(
+        self,
+        archive: hsm.HSMArchiveState,
+        request: HSMEvaluationRequest,
+    ) -> HSMResult:
+        self.evaluation_count += 1
+        result = empty_hsm_result(
+            generation_id=archive.generation_id,
+            request=request,
+            exact_status=self.exact_status,
+        )
+        classification = result.action_classification
+        return result.replace(
+            action_classification=classification.replace(
+                available=jnp.asarray(True, dtype=jnp.bool_),
+                final_follow_mask=classification.final_follow_mask.at[6].set(True),
+                final_violation_mask=classification.final_violation_mask.at[5].set(
+                    True
+                ),
+            )
+        )
+
+
+class _FatalCompiledHSM(hsm.ArchiveReplaySpine):
+    """Evaluator defect fixture that must not publish a substitute cost."""
+
+    def evaluate_hsm(
+        self,
+        archive: hsm.HSMArchiveState,
+        request: HSMEvaluationRequest,
+    ) -> HSMResult:
+        del archive, request
+        raise RuntimeError("fatal HSM defect")
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -61,6 +106,77 @@ def _legal_mask(*action_ids: int) -> jnp.ndarray:
     return (
         jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray(action_ids)].set(True)
     )
+
+
+@pytest.mark.parametrize(
+    "exact_status",
+    [ExactStatus.EXACT_TRUSTED, ExactStatus.EXACT_RELAXED],
+)
+@pytest.mark.parametrize(
+    ("selected_action_id", "expected_cost"),
+    [(6, 0.0), (5, 1.0), (10, 0.0)],
+)
+def test_ippo_selected_action_projects_acting_agent_hsm_cost(
+    exact_status: ExactStatus,
+    selected_action_id: int,
+    expected_cost: float,
+) -> None:
+    """Trusted and relaxed records supply exact acting-agent binary costs."""
+
+    implementation = _SelectedActionCompiledHSM(exact_status)
+    profile = hsm.semantic_profile_from_config({})
+    lane = hsm.initialize_ippo_hsm_lane(
+        implementation,
+        generation_id=jnp.asarray(40, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero(),
+        semantic_profile=profile,
+    )
+    legal = _legal_mask(5, 6, 10)
+    lane, _, _ = hsm.evaluate_ippo_hsm_lane(
+        implementation,
+        lane,
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=profile,
+    )
+    lane, action_time = hsm.record_ippo_hsm_action(
+        implementation,
+        lane,
+        selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
+    )
+
+    info = hsm.ippo_hsm_constraint_info(action_time, num_agents=2)
+
+    assert int(action_time.exact_status) == exact_status
+    assert info["is_acting_player"].tolist() == [False, True]
+    assert info["hsm_violation"].tolist() == [0.0, expected_cost]
+    assert implementation.evaluation_count == 1
+    assert jnp.array_equal(lane.cache_key.legal_action_mask, legal)
+    assert bool(lane.cache_key.legal_action_mask[5])
+
+
+def test_ippo_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
+    """A fatal semantic defect stops before action-time RCPO projection."""
+
+    implementation = _FatalCompiledHSM()
+    profile = hsm.semantic_profile_from_config({})
+    lane = hsm.initialize_ippo_hsm_lane(
+        implementation,
+        generation_id=jnp.asarray(43, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero(),
+        semantic_profile=profile,
+    )
+
+    with pytest.raises(RuntimeError, match="fatal HSM defect"):
+        hsm.evaluate_ippo_hsm_lane(
+            implementation,
+            lane,
+            perspective_player=jnp.asarray(0, dtype=jnp.int8),
+            legal_action_mask=_legal_mask(5),
+            semantic_profile=profile,
+        )
+
+    assert not bool(lane.cache_valid)
 
 
 def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> None:
@@ -194,7 +310,16 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
                 replacement_boundary_zero_game=replacement_game,
                 semantic_profile=profile,
             )
-            return lane, (action_time_record, first_hit, terminal)
+            constraint_info = hsm.ippo_hsm_constraint_info(
+                action_time_record,
+                num_agents=2,
+            )
+            return lane, (
+                action_time_record,
+                first_hit,
+                terminal,
+                constraint_info["hsm_violation"],
+            )
 
         return jax.vmap(lane_step)(
             lane_batch,
@@ -202,7 +327,7 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
             jnp.arange(2, dtype=jnp.uint32),
         )
 
-    final_lanes, (action_time_records, first_hits, terminals) = jax.jit(
+    final_lanes, (action_time_records, first_hits, terminals, hsm_costs) = jax.jit(
         lambda initial: jax.lax.scan(
             rollout_step,
             initial,
@@ -222,6 +347,11 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
         [2, 2],
     ]
     assert action_time_records.selected_action_id.tolist() == [[5, 5]] * 3
+    assert hsm_costs.tolist() == [
+        [[1.0, 0.0], [1.0, 0.0]],
+        [[0.0, 1.0], [0.0, 1.0]],
+        [[1.0, 0.0], [1.0, 0.0]],
+    ]
     assert final_lanes.archive.transition_count.tolist() == [0, 0]
     assert final_lanes.archive.generation_id.tolist() == [102, 103]
     assert not bool(jnp.any(final_lanes.cache_valid))

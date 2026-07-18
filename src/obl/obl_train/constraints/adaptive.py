@@ -473,8 +473,8 @@ def compute_decision_constraint_metrics(
 
     decision_mask = info["is_acting_player"].astype(jnp.float32)
     decision_mask = decision_mask * (1.0 - pre_transition_done.astype(jnp.float32))
-    opportunity = info["resolved_opportunity"].astype(jnp.float32)
-    raw_cost = info["raw_explicit_violation_cost"].astype(jnp.float32)
+    raw_cost = _constraint_cost(info)
+    opportunity = _constraint_opportunity(info, raw_cost)
 
     total_decisions = decision_mask.sum()
     opportunity_decisions = (decision_mask * opportunity).sum()
@@ -516,14 +516,14 @@ def compute_cost_returns_and_advantages(
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Compute no-cost-critic cost returns and advantages.
 
-    The resolved classifier emits a count-only cost duplicated across both
-    players for cooperative training. This helper accepts the existing
-    trajectory shape ``[T, B]`` and masks rows whose transition was already
-    done before the step. Until a cost critic is added, the cost advantage is
-    the masked discounted cost return.
+    This helper accepts the existing trajectory shape ``[T, B]`` and masks
+    rows whose transition was already done before the step. Production HSM
+    costs are nonzero only for the acting agent; legacy resolved costs may be
+    duplicated across cooperative player rows. Until a cost critic is added,
+    the cost advantage is the masked discounted cost return.
 
     Args:
-        raw_explicit_violation_cost: Count-only resolved cost with shape
+        raw_explicit_violation_cost: Raw binary constraint cost with shape
             ``[T, B]``.
         pre_transition_done: Done flags captured before each transition, with
             shape ``[T, B]``.
@@ -615,7 +615,8 @@ def compute_training_cost_advantages(
     """Return actor-loss cost advantages for the configured constraint mode.
 
     Args:
-        info: Rollout info pytree with resolved raw cost diagnostics.
+        info: Rollout info pytree containing exactly one HSM or legacy raw
+            cost field.
         pre_transition_done: Done flags captured before each transition.
         reward_advantages: Reward advantages whose shape defines the fallback
             zero cost-advantage shape.
@@ -625,19 +626,49 @@ def compute_training_cost_advantages(
 
     Returns:
         Zero cost advantages outside dynamic adaptive controllers, otherwise
-        discounted returns over resolved raw explicit-violation costs.
+        discounted returns over raw selected-action violation costs.
     """
 
     if not ppo_lagrangian_advantages_enabled(config):
         return jnp.zeros_like(reward_advantages)
 
     _, cost_advantages = compute_cost_returns_and_advantages(
-        info["raw_explicit_violation_cost"],
+        _constraint_cost(info),
         pre_transition_done,
         gamma=gamma,
         gae_lambda=gae_lambda,
     )
     return cost_advantages
+
+
+def _constraint_cost(info: dict[str, Any]) -> jnp.ndarray:
+    """Return the one configured raw cost without combining cost sources."""
+
+    has_hsm_cost = "hsm_violation" in info
+    has_legacy_cost = "raw_explicit_violation_cost" in info
+    if has_hsm_cost and has_legacy_cost:
+        raise ValueError(
+            "rollout cannot contain both hsm_violation and "
+            "raw_explicit_violation_cost"
+        )
+    if has_hsm_cost:
+        return info["hsm_violation"].astype(jnp.float32)
+    if has_legacy_cost:
+        return info["raw_explicit_violation_cost"].astype(jnp.float32)
+    raise KeyError("rollout contains no constraint cost")
+
+
+def _constraint_opportunity(
+    info: dict[str, Any],
+    raw_cost: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return external opportunity data, defaulting HSM to every decision."""
+
+    if "resolved_opportunity" in info:
+        return info["resolved_opportunity"].astype(jnp.float32)
+    if "hsm_violation" in info:
+        return jnp.ones_like(raw_cost, dtype=jnp.float32)
+    raise KeyError("legacy constraint rollout contains no resolved opportunity")
 
 
 def _has_nonzero_r_mix(r_mix: Any) -> bool:
