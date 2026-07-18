@@ -326,6 +326,88 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
 
     authority = "jaxmarl"
 
+    def initialize_archive_from_state(
+        self,
+        *,
+        generation_id: jnp.ndarray,
+        state: object,
+    ) -> HSMArchiveState:
+        """Initialize Boundary 0 from an authoritative JAXMARL reset state.
+
+        JAXMARL retains dealt cards in ``player_hands`` and the undealt suffix
+        in ``deck``. Rejoining those arrays recovers its seeded initial Deck
+        Order without consulting policy-visible observations.
+
+        Args:
+            generation_id: Nonzero identity for this environment generation.
+            state: Raw JAXMARL state immediately after reset.
+
+        Returns:
+            Authority-neutral Boundary-0 archive.
+
+        Raises:
+            ValueError: If the raw state is outside standard Hanabi geometry.
+        """
+
+        hands = state.player_hands
+        deck = state.deck
+        current_player = state.cur_player_idx
+        if hands.ndim != 4 or hands.shape[-2:] != (5, 5):
+            raise ValueError("JAXMARL player hands violate standard Hanabi geometry")
+        num_players, hand_size = hands.shape[:2]
+        if num_players < 2 or num_players > MAX_PLAYERS or hand_size not in (4, 5):
+            raise ValueError("JAXMARL reset state is outside supported geometry")
+        if deck.shape != (MAX_CARDS, 5, 5):
+            raise ValueError("JAXMARL deck violates standard Hanabi geometry")
+        if current_player.shape != (num_players,):
+            raise ValueError("JAXMARL current-player axis violates game geometry")
+
+        hand_valid_live = jnp.any(hands, axis=(-2, -1))
+        hand_identity_live = jnp.argmax(
+            hands.reshape((num_players, hand_size, 25)), axis=-1
+        ).astype(jnp.uint8)
+        hand_valid = (
+            jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
+            .at[:num_players, :hand_size]
+            .set(hand_valid_live)
+        )
+        hand_identity = (
+            jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint8)
+            .at[:num_players, :hand_size]
+            .set(jnp.where(hand_valid_live, hand_identity_live, 0))
+        )
+
+        dealt = num_players * hand_size
+        undealt = deck[dealt:]
+        draw_valid_live = jnp.any(undealt, axis=(-2, -1))
+        draw_identity_live = jnp.argmax(undealt.reshape((-1, 25)), axis=-1).astype(
+            jnp.uint8
+        )
+        draw_valid = (
+            jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
+            .at[: undealt.shape[0]]
+            .set(draw_valid_live)
+        )
+        draw_identity = (
+            jnp.zeros((MAX_CARDS,), dtype=jnp.uint8)
+            .at[: undealt.shape[0]]
+            .set(jnp.where(draw_valid_live, draw_identity_live, 0))
+        )
+        game = BoundaryZeroGame(
+            num_players=jnp.asarray(num_players, dtype=jnp.int8),
+            hand_size=jnp.asarray(hand_size, dtype=jnp.int8),
+            first_player=jnp.argmax(current_player).astype(jnp.int8),
+            initial_hand_valid=hand_valid,
+            initial_hand_identity=hand_identity,
+            draw_pile_valid=draw_valid,
+            draw_pile_identity=draw_identity,
+        )
+        return api.initialize_archive(
+            self._implementation,
+            generation_id=generation_id,
+            boundary_zero_game=game,
+        )
+
     def record_action(
         self,
         history: NormalizedHSMHistory,
@@ -369,6 +451,40 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
 
         transition = canonical_transition_from_action_id(archive, action_id)
         return self._implementation.record_transition(archive, transition)
+
+    def project_legal_actions_archive(
+        self,
+        archive: HSMArchiveState,
+        authority_mask: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """Project a JAXMARL mask through the compiled archive-only path.
+
+        Args:
+            archive: Current authority-neutral archive.
+            authority_mask: Acting agent's one-dimensional boolean legal mask.
+
+        Returns:
+            Legal actions padded onto the fixed HSM action axis.
+
+        Raises:
+            ValueError: If the static authority mask schema is malformed.
+        """
+
+        if authority_mask.ndim != 1 or authority_mask.dtype != jnp.dtype(jnp.bool_):
+            raise ValueError(
+                "authority legal mask must be a one-dimensional boolean mask"
+            )
+        if not isinstance(archive.hand_size, jax.core.Tracer):
+            expected = (
+                2 * int(archive.hand_size) + 10 * (int(archive.num_players) - 1) + 1
+            )
+            if authority_mask.shape != (expected,):
+                raise ValueError("authority legal mask does not match JAXMARL geometry")
+        return (
+            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[: authority_mask.shape[0]]
+            .set(authority_mask)
+        )
 
     def project_legal_actions(
         self,
