@@ -249,13 +249,10 @@ def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[di
         return None
 
     if train_cfg["VERIFIER_TYPE"] == "h-group":
-        return {
-            "VERIFIER_TYPE": "h-group",
-            "HSM_SEMANTIC_PROFILE": train_cfg.get(
-                "HSM_SEMANTIC_PROFILE", "level-1"
-            ),
-            "HSM_ENABLE_MCVP": train_cfg.get("HSM_ENABLE_MCVP", False),
-        }
+        ensure_train_code_on_path()
+        from conventions.utils import production_hsm_config
+
+        return production_hsm_config(train_cfg)
     if "CONVENTIONS" not in train_cfg:
         return None
 
@@ -307,6 +304,20 @@ def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
         r_mix=r_mix,
     )
     return env, True, list(convention_runtime.labels)
+
+
+def _selected_hsm_metric_rows(infos):
+    """Reduce one detached production classification for evaluation metrics."""
+
+    action_time = infos["hsm_action_time"]
+    follow = action_time.final_follow[0].astype(jnp.float32)
+    violation = action_time.final_violation[0].astype(jnp.float32)
+    classified = jnp.logical_or(
+        action_time.final_follow[0], action_time.final_violation[0]
+    ).astype(jnp.float32)
+    return jnp.stack(
+        [jnp.ones_like(follow), follow, violation, classified], axis=0
+    )[None, :]
 
 
 def load_flax_safetensors(path: str):
@@ -1008,6 +1019,9 @@ def play_game(rng, args, env):
 
     use_jit = bool(args.use_jit)
     hsm_diagnostics = bool(getattr(args, "hsm_diagnostics", False))
+    production_hsm_route = isinstance(
+        env, production_hsm.ProductionHSMIPPOWrapper
+    )
     hsm_profile = production_hsm.semantic_profile_from_config(
         {"HSM_ENABLE_MCVP": bool(getattr(args, "hsm_enable_mcvp", False))}
     )
@@ -1106,15 +1120,19 @@ def play_game(rng, args, env):
                 # If the convention wrapper is enabled, use the true env reward for the score.
                 # (The wrapper may shape rewards via R_MIX; metrics do not require shaping.)
                 cum_rew = cum_rew + infos["env_reward"][0].astype(jnp.float32)
-                # Per-verifier convention stats from all_info (shape per key: num_agents x num_verifiers); take agent 0.
-                all_info = infos["all_info"]
-                conv_applies_v = all_info["convention_applies"][0].astype(jnp.float32)   # (num_verifiers,)
-                conv_played_v = all_info["convention_played"][0].astype(jnp.float32)
-                conv_broken_v = all_info["convention_broken"][0].astype(jnp.float32)
-                conv_taken_v = all_info["convention_action_taken"][0].astype(jnp.float32)
-                conv_sums = conv_sums + jnp.stack(
-                    [conv_applies_v, conv_played_v, conv_broken_v, conv_taken_v], axis=-1
-                )
+                if production_hsm_route:
+                    conv_sums = conv_sums + _selected_hsm_metric_rows(infos)
+                else:
+                    all_info = infos["all_info"]
+                    conv_sums = conv_sums + jnp.stack(
+                        [
+                            all_info["convention_applies"][0],
+                            all_info["convention_played"][0],
+                            all_info["convention_broken"][0],
+                            all_info["convention_action_taken"][0],
+                        ],
+                        axis=-1,
+                    ).astype(jnp.float32)
                 steps = steps + 1.0
             else:
                 cum_rew = cum_rew + reward["__all__"]
@@ -1210,6 +1228,9 @@ def play_game_parameterized(rng, pol1_params, pol2_params, pol1_skeleton, pol2_s
     agents = [pol1_skeleton, pol2_skeleton]
     agent_params = [pol1_params, pol2_params]
 
+    production_hsm_route = isinstance(
+        env, production_hsm.ProductionHSMIPPOWrapper
+    )
     hidden_states = []
     for agent in agents:
         if hasattr(agent, "initialize_hidden_state"):
@@ -1285,14 +1306,19 @@ def play_game_parameterized(rng, pol1_params, pol2_params, pol1_skeleton, pol2_s
 
         if num_verifiers > 0:
             cum_rew = cum_rew + infos["env_reward"][0].astype(jnp.float32)
-            all_info = infos["all_info"]
-            conv_applies_v = all_info["convention_applies"][0].astype(jnp.float32)
-            conv_played_v = all_info["convention_played"][0].astype(jnp.float32)
-            conv_broken_v = all_info["convention_broken"][0].astype(jnp.float32)
-            conv_taken_v = all_info["convention_action_taken"][0].astype(jnp.float32)
-            conv_sums = conv_sums + jnp.stack(
-                [conv_applies_v, conv_played_v, conv_broken_v, conv_taken_v], axis=-1
-            )
+            if production_hsm_route:
+                conv_sums = conv_sums + _selected_hsm_metric_rows(infos)
+            else:
+                all_info = infos["all_info"]
+                conv_sums = conv_sums + jnp.stack(
+                    [
+                        all_info["convention_applies"][0],
+                        all_info["convention_played"][0],
+                        all_info["convention_broken"][0],
+                        all_info["convention_action_taken"][0],
+                    ],
+                    axis=-1,
+                ).astype(jnp.float32)
             steps = steps + 1.0
         else:
             cum_rew = cum_rew + reward["__all__"]
@@ -1588,13 +1614,10 @@ def main():
         if args.convention_cfg:
             conv_raw = load_yaml_dict_resolved(args.convention_cfg)
             if conv_raw.get("VERIFIER_TYPE") == "h-group":
-                conv_cfg = {
-                    "VERIFIER_TYPE": "h-group",
-                    "HSM_SEMANTIC_PROFILE": conv_raw.get(
-                        "HSM_SEMANTIC_PROFILE", "level-1"
-                    ),
-                    "HSM_ENABLE_MCVP": conv_raw.get("HSM_ENABLE_MCVP", False),
-                }
+                ensure_train_code_on_path()
+                from conventions.utils import production_hsm_config
+
+                conv_cfg = production_hsm_config(conv_raw)
             else:
                 r_mix = conv_raw.get("R_MIX")
                 if r_mix is False:

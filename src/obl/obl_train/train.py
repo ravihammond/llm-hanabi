@@ -137,6 +137,7 @@ def make_train(config, run_name, wandb_run_name):
     PPO updates, cross-play evaluation and checkpointing).
     """
     production_route = config.get("VERIFIER_TYPE") == "h-group"
+    shaping_mode = reward_shaping_mode(config)
 
     # Create the authority and attach exactly one semantic runtime.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
@@ -162,7 +163,6 @@ def make_train(config, run_name, wandb_run_name):
             config["CONV_PI_INJECTION"] = ["None"] * num_convs
         elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
             config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
-        shaping_mode = reward_shaping_mode(config)
         resolved_classifier = build_resolved_classifier_for_config(config)
         verifier, convention_labels = get_verifier(config)
         config["CONVENTIONS_STR"] = convention_labels
@@ -173,7 +173,9 @@ def make_train(config, run_name, wandb_run_name):
             reward_shaping_mode=shaping_mode,
             resolved_classifier=resolved_classifier,
         )
-    legacy_convention_names = tuple(config["CONVENTIONS_STR"])
+    legacy_convention_names = (
+        () if production_route else tuple(config["CONVENTIONS_STR"])
+    )
 
     def _log_legacy_convention_metrics(info_dict_TB, process_id):
         log_convention_metrics(info_dict_TB, process_id, legacy_convention_names)
@@ -554,22 +556,34 @@ def make_train(config, run_name, wandb_run_name):
                 # Batchify rewards and dones.
                 reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
-                # Re-shape info dict to B dimension.
-                # Most info leaves are (E, P) and can be reshaped to (B,).
-                # But `info["all_info"][k]` is (E, P, J) where J=num_verifiers; we must
-                # preserve the trailing J axis. Otherwise, when J==1 it gets flattened
-                # into B and downstream `take(i, axis=-1)` slices the actor axis.
-                info_all_EPJ = info_EP_["all_info"]
-                info_B_ = {
-                    **jax.tree.map(
+                # Re-shape info from environment/agent axes to the actor axis.
+                # Legacy per-verifier rows keep their trailing verifier axis;
+                # production HSM records preserve every trailing schema axis.
+                if production_route:
+                    info_B_ = jax.tree.map(
                         lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"],) + x.shape[2:]),
-                        {k: v for k, v in info_EP_.items() if k != "all_info"},
-                    ),
-                    "all_info": jax.tree.map(
-                        lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"], x.shape[-1])),
-                        info_all_EPJ,
-                    ),
-                }
+                        info_EP_,
+                    )
+                else:
+                    info_all_EPJ = info_EP_["all_info"]
+                    info_B_ = {
+                        **jax.tree.map(
+                            lambda x: x.swapaxes(0, 1).reshape(
+                                (config["NUM_ACTORS"],) + x.shape[2:]
+                            ),
+                            {
+                                key: value
+                                for key, value in info_EP_.items()
+                                if key != "all_info"
+                            },
+                        ),
+                        "all_info": jax.tree.map(
+                            lambda x: x.swapaxes(0, 1).reshape(
+                                (config["NUM_ACTORS"], x.shape[-1])
+                            ),
+                            info_all_EPJ,
+                        ),
+                    }
                 # Get action loss masking for each environment
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
                 if production_route:
@@ -654,7 +668,11 @@ def make_train(config, run_name, wandb_run_name):
                     process_id,
                 )
             env_reward = traj_batch_TB_.info["env_reward"].mean()
-            convention_reward = traj_batch_TB_.info["convention_reward"].mean()
+            convention_reward = (
+                jnp.asarray(0.0, dtype=jnp.float32)
+                if production_route
+                else traj_batch_TB_.info["convention_reward"].mean()
+            )
             controller_state, constraint_metrics = update_adaptive_constraints_from_rollout(
                 controller_state,
                 traj_batch_TB_.info,
@@ -752,7 +770,7 @@ def make_train(config, run_name, wandb_run_name):
                         lambda x: jnp.nonzero(x, size=1)[0][0]
                     )(traj_batch_B_.env_state.env_state.env_state.cur_player_idx)
                     
-                    if config["CONV_BELIEF_INJECTION"]:
+                    if config.get("CONV_BELIEF_INJECTION", False):
                         # # For convention-aware belief marginalisation, we use previous actions.
                         # log_env_state_E_ = traj_batch_B_.env_state
                         # conv_env_state_E_ = log_env_state_E_.env_state
@@ -1119,8 +1137,17 @@ def make_train(config, run_name, wandb_run_name):
                             + (env.hand_size, -1)
                         )
 
-                        weights_TM = jnp.ones_like(traj_batch_TM_.info["convention_applies"])
-                        weights_TM = weights_TM * (1 - traj_batch_TM_.info["convention_applies"]) + traj_batch_TM_.info["convention_applies"] * config["CONV_WEIGHT"]
+                        if production_route:
+                            weights_TM = jnp.ones(traj_batch_TM_.done.shape)
+                        else:
+                            convention_applies = traj_batch_TM_.info[
+                                "convention_applies"
+                            ]
+                            weights_TM = (
+                                1
+                                - convention_applies
+                                + convention_applies * config["CONV_WEIGHT"]
+                            )
                         weights_TM1 = weights_TM[..., jnp.newaxis]
                         
                         # Cross-entropy losses for count and legal distributions.
@@ -1460,7 +1487,7 @@ def _get_run_name_and_tags(config):
             # level = str(int(re.search(r'L\d+', belief_model_filename).group()[1]) + 1)
             run_name += "_L" + level
             tags += ["L" + level]
-            if config["CONV_AWARE_BELIEF_MODEL"]:
+            if config.get("CONV_AWARE_BELIEF_MODEL", False):
                 run_name += "_CONV_AWARE_BM" #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
                 tags += ["CONV_AWARE_BM_"] #+ config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])]
             if config["CRITIC_CENTRALIZED"]:
@@ -1469,7 +1496,7 @@ def _get_run_name_and_tags(config):
             else:
                 run_name += "_LOCAL"
                 tags += ["LOCAL"]
-            if config["CONV_BELIEF_INJECTION"]:
+            if config.get("CONV_BELIEF_INJECTION", False):
                 run_name += "_BELIEF_INJECTION"
                 tags += ["_BELIEF_INJECTION"]
 

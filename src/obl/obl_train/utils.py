@@ -323,12 +323,28 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             obs_O_, env_state, reward, dones, info = env.step(_rng, env_state, actions)
 
             cum_reward += reward["__all__"]
-            if conv_idx > -1:
-                info = jax.tree_util.tree_map(lambda x: x[:,conv_idx], info['all_info'])
-            cum_convention_applies += info["convention_applies"].mean()
-            cum_convention_played += info["convention_played"].mean()
-            cum_convention_broken += info["convention_broken"].mean()
-            cum_convention_action_taken += info["convention_action_taken"].mean()
+            if production_route:
+                action_time = info["hsm_action_time"]
+                final_follow = action_time.final_follow[0].astype(jnp.float32)
+                final_violation = action_time.final_violation[0].astype(jnp.float32)
+                cum_convention_applies += 1.0
+                cum_convention_played += final_follow
+                cum_convention_broken += final_violation
+                cum_convention_action_taken += jnp.logical_or(
+                    action_time.final_follow[0],
+                    action_time.final_violation[0],
+                ).astype(jnp.float32)
+            else:
+                if conv_idx > -1:
+                    info = jax.tree_util.tree_map(
+                        lambda x: x[:, conv_idx], info["all_info"]
+                    )
+                cum_convention_applies += info["convention_applies"].mean()
+                cum_convention_played += info["convention_played"].mean()
+                cum_convention_broken += info["convention_broken"].mean()
+                cum_convention_action_taken += info[
+                    "convention_action_taken"
+                ].mean()
             done = dones["__all__"]
             ep_step += 1
             next_val = (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, cur_action, action_matrix)

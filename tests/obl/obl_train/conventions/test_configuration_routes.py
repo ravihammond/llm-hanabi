@@ -16,7 +16,12 @@ if str(TRAIN_SRC) not in sys.path:
     sys.path.insert(0, str(TRAIN_SRC))
 
 from obl.obl_train import hsm
-from conventions.utils import ProductionHSMRuntime, get_convention_runtime, get_verifier
+from conventions.utils import (
+    ProductionHSMRuntime,
+    get_convention_runtime,
+    get_verifier,
+    production_hsm_config,
+)
 
 def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
     """The explicit legacy route must retain the historical verifier meaning."""
@@ -52,6 +57,16 @@ def test_canonical_h_group_routes_to_complete_production_hsm() -> None:
     assert isinstance(runtime.implementation, hsm.ArchiveReplaySpine)
     assert int(runtime.semantic_profile.profile_id) == 2
     assert runtime.labels == ("HSM",)
+
+
+def test_production_hsm_config_projection_owns_profile_defaults() -> None:
+    """Workflow adapters share one canonical production profile projection."""
+
+    assert production_hsm_config({"VERIFIER_TYPE": "h-group"}) == {
+        "VERIFIER_TYPE": "h-group",
+        "HSM_SEMANTIC_PROFILE": "level-1",
+        "HSM_ENABLE_MCVP": False,
+    }
 
 
 def test_verifier_names_are_matched_exactly() -> None:
@@ -101,10 +116,37 @@ def test_production_ippo_config_uses_only_canonical_hsm_fields() -> None:
     assert not {
         "CONVENTIONS",
         "R_MIX",
+        "CONV_BELIEF_INJECTION",
+        "CONV_AWARE_OBS",
+        "CONV_AWARE_BELIEF_MODEL",
+        "CONV_WEIGHT",
         "CONV_PI_INJECTION",
         "CONV_ACTION_LOSS_MASKS",
         "CONV_ACTION_MASKING_COEF",
     }.intersection(config)
+
+
+@pytest.mark.parametrize(
+    "legacy_field",
+    [
+        "CONV_BELIEF_INJECTION",
+        "CONV_AWARE_OBS",
+        "CONV_AWARE_BELIEF_MODEL",
+        "CONV_WEIGHT",
+    ],
+)
+def test_canonical_h_group_rejects_legacy_belief_fields(
+    legacy_field: str,
+) -> None:
+    """Production HSM configuration cannot retain convention-belief controls."""
+
+    with pytest.raises(ValueError, match=legacy_field):
+        get_convention_runtime(
+            {
+                "VERIFIER_TYPE": "h-group",
+                legacy_field: False,
+            }
+        )
 
 
 def test_main_training_entrypoint_builds_with_canonical_hsm_config() -> None:

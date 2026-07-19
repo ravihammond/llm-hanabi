@@ -67,6 +67,7 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
             boundary_zero_game=boundary_zero_from_jaxmarl_state(env_state),
             semantic_profile=self._semantic_profile,
         )
+        lane, _ = self._prepare_decision(env_state, lane)
         return obs, ProductionHSMIPPOState(env_state=env_state, hsm_lane=lane)
 
     def step(
@@ -79,36 +80,20 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
         """Classify and record one accepted action without direct shaping."""
 
         del adaptive_constraint_lambda
-        authority_legal = self._env.get_legal_moves(state.env_state)
         actor_seat = jnp.argmax(state.env_state.cur_player_idx).astype(jnp.int8)
         acting_agent = state.env_state.seat_order[actor_seat].astype(jnp.int8)
-        legal_by_agent = jnp.stack(
-            [authority_legal[agent_id] for agent_id in self.agents]
-        )
         selected_by_agent = jnp.stack([action[agent_id] for agent_id in self.agents])
         selected_action = selected_by_agent[acting_agent].astype(jnp.int8)
-        fixed_legal = self._adapter.project_legal_actions_archive(
-            state.hsm_lane.archive,
-            legal_by_agent[acting_agent].astype(jnp.bool_),
-        )
-        perspective = state.hsm_lane.archive.current_player[
-            state.hsm_lane.archive.transition_count
-        ].astype(jnp.int8)
-        lane, _, _ = evaluate_ippo_hsm_lane(
-            self._implementation,
-            state.hsm_lane,
-            perspective_player=perspective,
-            legal_action_mask=fixed_legal,
-            semantic_profile=self._semantic_profile,
-        )
 
         obs, next_env_state, reward, done, authority_info = self._env.step(
             key, state.env_state, action
         )
-        next_generation_id = _next_generation_id(lane.archive.generation_id)
+        next_generation_id = _next_generation_id(
+            state.hsm_lane.archive.generation_id
+        )
         lane, action_time, generation_was_reset = step_ippo_hsm_lane(
             self._implementation,
-            lane,
+            state.hsm_lane,
             selected_action_id=selected_action,
             replacement_generation_id=next_generation_id,
             replacement_boundary_zero_game=boundary_zero_from_jaxmarl_state(
@@ -116,6 +101,7 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
             ),
             semantic_profile=self._semantic_profile,
         )
+        lane, _ = self._prepare_decision(next_env_state, lane)
         constraint_info = ippo_hsm_constraint_info(
             action_time,
             num_agents=self.num_agents,
@@ -137,6 +123,35 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
             info,
         )
 
+    def _prepare_decision(
+        self,
+        env_state: Any,
+        lane: IPPOHSMLaneState,
+    ) -> tuple[IPPOHSMLaneState, jnp.ndarray]:
+        """Cache the complete HSM Result before authority can choose an action."""
+
+        authority_legal = self._env.get_legal_moves(env_state)
+        actor_seat = jnp.argmax(env_state.cur_player_idx).astype(jnp.int8)
+        acting_agent = env_state.seat_order[actor_seat].astype(jnp.int8)
+        legal_by_agent = jnp.stack(
+            [authority_legal[agent_id] for agent_id in self.agents]
+        )
+        fixed_legal = self._adapter.project_legal_actions_archive(
+            lane.archive,
+            legal_by_agent[acting_agent].astype(jnp.bool_),
+        )
+        perspective = lane.archive.current_player[
+            lane.archive.transition_count
+        ].astype(jnp.int8)
+        prepared, _, cache_hit = evaluate_ippo_hsm_lane(
+            self._implementation,
+            lane,
+            perspective_player=perspective,
+            legal_action_mask=fixed_legal,
+            semantic_profile=self._semantic_profile,
+        )
+        return prepared, cache_hit
+
 
 def _next_generation_id(generation_id: jnp.ndarray) -> jnp.ndarray:
     """Return a nonzero lane-local generation identity with wrap handling."""
@@ -154,23 +169,14 @@ def _production_step_info(
     generation_was_reset: jnp.ndarray,
     agents: list[str],
 ) -> dict[str, Any]:
-    """Publish HSM observations without legacy classifier translations."""
+    """Publish detached production HSM observations and authority reward."""
 
     num_agents = len(agents)
-    follow = action_time.final_follow.astype(jnp.bool_)
-    violation = action_time.final_violation.astype(jnp.bool_)
-    classified = jnp.logical_or(follow, violation)
-    zeros = jnp.zeros((num_agents,), dtype=jnp.float32)
     env_reward = jnp.asarray([authority_reward[agent] for agent in agents])
     info = dict(authority_info)
     info.update(
         {
             "env_reward": env_reward,
-            "convention_reward": zeros,
-            "convention_applies": jnp.full((num_agents,), True),
-            "convention_played": jnp.full((num_agents,), follow),
-            "convention_broken": jnp.full((num_agents,), violation),
-            "convention_action_taken": jnp.full((num_agents,), classified),
             "is_acting_player": constraint_info["is_acting_player"],
             "hsm_violation": constraint_info["hsm_violation"],
             "hsm_action_time": jax.tree.map(
@@ -182,19 +188,6 @@ def _production_step_info(
             "hsm_generation_was_reset": jnp.full(
                 (num_agents,), generation_was_reset
             ),
-            "all_info": {
-                "convention_applies": jnp.ones(
-                    (num_agents, 1), dtype=jnp.bool_
-                ),
-                "convention_played": jnp.full((num_agents, 1), follow),
-                "convention_broken": jnp.full((num_agents, 1), violation),
-                "convention_action_taken": jnp.full(
-                    (num_agents, 1), classified
-                ),
-                "convention_reward": jnp.zeros(
-                    (num_agents, 1), dtype=jnp.float32
-                ),
-            },
         }
     )
     return info

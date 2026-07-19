@@ -29,6 +29,10 @@ _LEGACY_H_GROUP_FIELDS = frozenset(
         "CONVENTIONS",
         "R_MIX",
         "CONV_PI_INJECTION",
+        "CONV_BELIEF_INJECTION",
+        "CONV_AWARE_OBS",
+        "CONV_AWARE_BELIEF_MODEL",
+        "CONV_WEIGHT",
         "CONV_ACTION_LOSS_MASKS",
         "ACTION_LOSS_MASKS",
         "CONV_ACTION_MASKING_COEF",
@@ -54,6 +58,18 @@ class ProductionHSMRuntime:
     implementation: hsm.ArchiveReplaySpine
     semantic_profile: hsm.SemanticProfile
     labels: tuple[str, ...] = ("HSM",)
+
+
+def production_hsm_config(config: Any) -> dict[str, Any]:
+    """Project the canonical route and semantic-profile configuration."""
+
+    if config.get("VERIFIER_TYPE") != PRODUCTION_H_GROUP:
+        raise ValueError("production HSM projection requires VERIFIER_TYPE h-group")
+    return {
+        "VERIFIER_TYPE": PRODUCTION_H_GROUP,
+        "HSM_SEMANTIC_PROFILE": config.get("HSM_SEMANTIC_PROFILE", "level-1"),
+        "HSM_ENABLE_MCVP": config.get("HSM_ENABLE_MCVP", False),
+    }
 
 
 def _reject_mixed_fields(config, *, forbidden_fields, route: str) -> None:
