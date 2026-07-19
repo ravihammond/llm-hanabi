@@ -219,7 +219,16 @@ def test_sandcastle_image_builds_single_agent_image_from_test_base() -> None:
     ]
 
     assert re.search(r"(?m)^FROM test-base(?::latest)?$", dockerfile)
-    assert "npm install -g @openai/codex" in dockerfile
+    assert "npm install -g @openai/codex@0.144.5" in dockerfile
+    assert (
+        "COPY .sandcastle/codex-native-launcher "
+        "/usr/local/lib/sandcastle-codex-native-launcher" in dockerfile
+    )
+    assert "mv /usr/local/bin/codex /usr/local/bin/codex-node-launcher" in dockerfile
+    assert (
+        "install -m 0755 /usr/local/lib/sandcastle-codex-native-launcher "
+        "/usr/local/bin/codex" in dockerfile
+    )
     assert re.search(r"apt-get install -y(?: --no-install-recommends)? gh", dockerfile)
     assert "ARG AGENT_UID=1000" in dockerfile
     assert "ARG AGENT_GID=1000" in dockerfile

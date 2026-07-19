@@ -23,8 +23,15 @@ import {
   fetchReadyIssues,
   filterByParent,
   formatEligibleIssues,
+  parentIssue,
+  type ReadyIssue,
 } from './issues.mts';
 import { planSchema, type PlannedIssue } from './plan-output.mts';
+import {
+  integrateSubmoduleHandoffs,
+  verifyFreshSubmodules,
+  verifyIntegratedGitlinks,
+} from './submodule-integration.mts';
 
 const PROJECT_NAME = 'sandcastle-llm-hanabi-main';
 const WORKER_PROJECT_PREFIX = 'sandcastle-llm-hanabi-worker';
@@ -40,6 +47,7 @@ const IMAGE_READY_CHECK = [
   'test -f /usr/local/lib/sandcastle-docker-socket-shim.mjs',
   'cmp -s /usr/local/bin/sandcastle-agent-start /tmp/sandcastle-agent-start',
   'cmp -s /usr/local/lib/sandcastle-docker-socket-shim.mjs /tmp/docker-socket-shim.mjs',
+  'codex --version >/dev/null',
 ].join(' && ');
 
 interface Options {
@@ -134,6 +142,41 @@ function promptPath(filename: string): string {
 
 function workerProjectName(workerIndex: number): string {
   return `${WORKER_PROJECT_PREFIX}-${workerIndex}`;
+}
+
+function reportRetainedFailure(
+  scope: string,
+  projectName: string,
+  worktreePath?: string,
+): void {
+  const containerName = `${projectName}-agent`;
+  console.error(`\nSandcastle failure retained for ${scope}.`);
+  console.error(`Container: ${containerName}`);
+  if (worktreePath !== undefined) {
+    console.error(`Worktree: ${worktreePath}`);
+  }
+  console.error('\nInspect:');
+  console.error(`  docker exec -it ${containerName} bash`);
+  console.error(
+    `  docker exec ${containerName} find /home/agent/.codex -maxdepth 4 -type f -print`,
+  );
+  console.error(
+    `  docker cp ${containerName}:/home/agent/.codex/log ./${containerName}-codex-log`,
+  );
+  console.error(
+    `  docker cp ${containerName}:/home/agent/.codex/sessions ./${containerName}-codex-sessions`,
+  );
+  console.error(`  find . .sandcastle/worktrees -maxdepth 3 -name 'core*' -print`);
+  if (worktreePath !== undefined) {
+    console.error(`  find ${worktreePath} -maxdepth 2 -name 'core*' -print`);
+  }
+  console.error('\nClean up when diagnosis is complete:');
+  console.error(
+    `  docker compose -f .sandcastle/compose.yaml -p ${projectName} down --remove-orphans`,
+  );
+  if (worktreePath !== undefined) {
+    console.error(`  git worktree remove --force ${worktreePath}`);
+  }
 }
 
 function sandcastleImageIsReady(): boolean {
@@ -249,20 +292,27 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
     prdContext = `These candidates are the implementation children of PRD #${options.prd}.`;
   }
 
-  const plan = await run({
-    name: 'planner',
-    sandbox: sandbox(),
-    agent: codexAgent(),
-    promptFile: promptPath('plan-prompt.md'),
-    promptArgs: {
-      PRD_CONTEXT: prdContext,
-      ELIGIBLE_ISSUES: formatEligibleIssues(eligibleIssues),
-    },
-    maxIterations: 1,
-    logging: loggingOptions(options),
-    completionSignal: COMPLETE,
-    output: Output.object({ tag: 'plan', schema: planSchema }),
-  });
+  let plan;
+  try {
+    plan = await run({
+      name: 'planner',
+      sandbox: sandbox(),
+      agent: codexAgent(),
+      promptFile: promptPath('plan-prompt.md'),
+      promptArgs: {
+        PRD_CONTEXT: prdContext,
+        ELIGIBLE_ISSUES: formatEligibleIssues(eligibleIssues),
+      },
+      maxIterations: 1,
+      logging: loggingOptions(options),
+      completionSignal: COMPLETE,
+      preserveOnFailure: true,
+      output: Output.object({ tag: 'plan', schema: planSchema }),
+    });
+  } catch (error) {
+    reportRetainedFailure('planner', PROJECT_NAME);
+    throw error;
+  }
 
   return plan.output.issues;
 }
@@ -274,7 +324,6 @@ async function implementAndReviewIssue(
   workerIndex: number,
 ): Promise<CompletedIssue | undefined> {
   let issueSandbox: Sandbox | undefined;
-
   try {
     issueSandbox = await createSandbox({
       branch: issue.branch,
@@ -299,7 +348,16 @@ async function implementAndReviewIssue(
     });
 
     const commits = [...(implement.commits ?? [])];
-    if (commits.length === 0) {
+    const branchCommitCount = Number.parseInt(
+      execFileSync(
+        'git',
+        ['rev-list', '--count', `${baseBranch}..${issue.branch}`],
+        { encoding: 'utf8' },
+      ).trim(),
+      10,
+    );
+    if (commits.length === 0 && branchCommitCount === 0) {
+      await issueSandbox.close();
       return undefined;
     }
 
@@ -317,12 +375,26 @@ async function implementAndReviewIssue(
       completionSignal: COMPLETE,
     });
 
-    return {
+    const completed = {
       issue,
       commits: [...commits, ...(review.commits ?? [])],
     };
-  } finally {
-    await issueSandbox?.close();
+    await issueSandbox.close();
+    return completed;
+  } catch (error) {
+    if (issueSandbox !== undefined) {
+      await issueSandbox.preserve();
+      reportRetainedFailure(
+        `issue #${issue.number}`,
+        workerProjectName(workerIndex),
+        issueSandbox.worktreePath,
+      );
+    } else {
+      console.error(
+        `Issue #${issue.number} failed before its sandbox was ready; no sandbox was retained.`,
+      );
+    }
+    throw error;
   }
 }
 
@@ -334,6 +406,7 @@ async function implementAndReview(
     encoding: 'utf8',
   }).trim();
   const results: Array<CompletedIssue | undefined> = new Array(issues.length);
+  const failures: unknown[] = [];
   let nextIssueIndex = 0;
 
   const workerCount = Math.min(options.parallelWorkers, issues.length);
@@ -356,11 +429,16 @@ async function implementAndReview(
         );
       } catch (error) {
         console.error(`Issue #${issue.number} failed: ${error}`);
+        failures.push(error);
+        return;
       }
     }
   });
 
   await Promise.all(workers);
+  if (failures.length > 0) {
+    throw new AggregateError(failures, 'One or more issue sandboxes failed.');
+  }
   return results.filter(
     (result): result is CompletedIssue => result !== undefined,
   );
@@ -374,23 +452,98 @@ async function mergeIssues(
     return;
   }
 
-  await run({
-    name: 'merge',
-    sandbox: sandbox(),
-    agent: codexAgent(),
-    hooks: installHooks(),
-    promptArgs: {
-      BRANCHES: completed.map((entry) => `- ${entry.issue.branch}`).join('\n'),
-      ISSUES: completed
-        .map((entry) => `- #${entry.issue.number}: ${entry.issue.title}`)
-        .join('\n'),
-    },
-    promptFile: promptPath('merge-prompt.md'),
-    branchStrategy: { type: 'merge-to-head' },
-    maxIterations: 5,
-    logging: loggingOptions(options),
-    completionSignal: COMPLETE,
+  const integrations = integrateSubmoduleHandoffs({
+    repositoryRoot: process.cwd(),
+    branches: completed.map((entry) => entry.issue.branch),
+    baseRef: 'HEAD',
+    integrationId: String(Date.now()),
   });
+
+  try {
+    await run({
+      name: 'merge',
+      sandbox: sandbox(),
+      agent: codexAgent(),
+      hooks: installHooks(),
+      promptArgs: {
+        BRANCHES: completed.map((entry) => `- ${entry.issue.branch}`).join('\n'),
+        ISSUES: completed
+          .map((entry) => `- #${entry.issue.number}: ${entry.issue.title}`)
+          .join('\n'),
+        SUBMODULES:
+          integrations.length === 0
+            ? '(none)'
+            : integrations
+                .map(
+                  (entry) =>
+                    '- ' +
+                    entry.path +
+                    ': ' +
+                    entry.resultSha +
+                    ' (' +
+                    entry.remoteRef +
+                    ')',
+                )
+                .join('\n'),
+      },
+      promptFile: promptPath('merge-prompt.md'),
+      branchStrategy: { type: 'merge-to-head' },
+      maxIterations: 5,
+      logging: loggingOptions(options),
+      completionSignal: COMPLETE,
+      preserveOnFailure: true,
+    });
+  } catch (error) {
+    reportRetainedFailure('merge', PROJECT_NAME);
+    throw error;
+  }
+
+  if (integrations.length > 0) {
+    verifyIntegratedGitlinks(process.cwd(), integrations);
+    verifyFreshSubmodules(process.cwd());
+  }
+
+  for (const entry of completed) {
+    execFileSync(
+      'git',
+      ['merge-base', '--is-ancestor', entry.issue.branch, 'HEAD'],
+      { stdio: 'ignore' },
+    );
+    execFileSync('git', ['branch', '--delete', entry.issue.branch], {
+      stdio: 'inherit',
+    });
+  }
+
+  const parentIssues = new Set<number>();
+  for (const entry of completed) {
+    const body = execFileSync(
+      'gh',
+      ['issue', 'view', String(entry.issue.number), '--json', 'body', '--jq', '.body'],
+      {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+    );
+    const parent = parentIssue(body);
+    if (parent !== undefined) {
+      parentIssues.add(parent);
+    }
+    execFileSync('gh', ['issue', 'close', String(entry.issue.number)], {
+      stdio: 'inherit',
+    });
+  }
+
+  if (parentIssues.size > 0) {
+    const openIssues = JSON.parse(
+      execFileSync(
+        'gh',
+        ['issue', 'list', '--state', 'open', '--limit', '1000', '--json', 'number,body'],
+        {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
+      ),
+    ) as ReadyIssue[];
+    for (const parent of parentIssues) {
+      if (!openIssues.some((issue) => parentIssue(issue.body) === parent)) {
+        execFileSync('gh', ['issue', 'close', String(parent)], {stdio: 'inherit'});
+      }
+    }
+  }
 }
 
 async function main() {

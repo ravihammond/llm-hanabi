@@ -23,6 +23,7 @@ RUN set -eux; \
   rm -rf /var/lib/apt/lists/*
 
 COPY .sandcastle/docker-socket-shim.mjs /usr/local/lib/sandcastle-docker-socket-shim.mjs
+COPY .sandcastle/codex-native-launcher /usr/local/lib/sandcastle-codex-native-launcher
 COPY .sandcastle/sandcastle-agent-start /usr/local/bin/sandcastle-agent-start
 RUN chmod 0755 /usr/local/bin/sandcastle-agent-start
 
@@ -41,8 +42,11 @@ RUN set -eux; \
   mkdir -p /run/sandcastle; \
   chown -R "${AGENT_UID}:${AGENT_GID}" /home/agent/.codex /run/sandcastle
 
-# Install Codex CLI (run as root before USER agent)
-RUN npm install -g @openai/codex \
+# Preserve this affected release so a repeated ARM64 fault produces a useful
+# native core instead of a later Node-launcher core under the shared filename.
+RUN npm install -g @openai/codex@0.144.5 \
+  && mv /usr/local/bin/codex /usr/local/bin/codex-node-launcher \
+  && install -m 0755 /usr/local/lib/sandcastle-codex-native-launcher /usr/local/bin/codex \
   && npm cache clean --force
 
 ENV CODEX_HOME=/home/agent/.codex

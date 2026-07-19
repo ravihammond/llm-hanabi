@@ -511,6 +511,10 @@ def test_compose_server_image_matches_live_stack_assumptions() -> None:
     assert "cat public/js/bundles/version.txt" in dockerfile
     assert "public/js/bundles/main.${version}.min.js" in dockerfile
     assert "public/js/bundles/main.min.js" in dockerfile
+    assert (
+        "COPY third_party/hanabi-live/packages/server/src/json/ "
+        "packages/server/src/json/"
+    ) in dockerfile
     assert "FROM debian:bookworm-slim AS server" in dockerfile
     assert "ca-certificates git wget" in dockerfile
     assert "FROM alpine" not in dockerfile

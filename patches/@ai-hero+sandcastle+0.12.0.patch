@@ -1,0 +1,492 @@
+diff --git a/node_modules/@ai-hero/sandcastle/dist/SandboxProvider-EkSMuBp8.d.ts b/node_modules/@ai-hero/sandcastle/dist/SandboxProvider-EkSMuBp8.d.ts
+index 5ebe750..d3d0783 100644
+--- a/node_modules/@ai-hero/sandcastle/dist/SandboxProvider-EkSMuBp8.d.ts
++++ b/node_modules/@ai-hero/sandcastle/dist/SandboxProvider-EkSMuBp8.d.ts
+@@ -52,6 +52,8 @@ interface BindMountSandboxHandle {
+     copyFileIn(hostPath: string, sandboxPath: string): Promise<void>;
+     /** Copy a single file from the sandbox to the host. */
+     copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
++    /** Detach automatic process-exit cleanup while keeping explicit close(). */
++    preserve?(): Promise<void>;
+     /** Tear down the sandbox. */
+     close(): Promise<void>;
+ }
+@@ -120,6 +122,8 @@ interface IsolatedSandboxHandle {
+     copyIn(hostPath: string, sandboxPath: string): Promise<void>;
+     /** Copy a single file from the sandbox to the host. */
+     copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
++    /** Detach automatic process-exit cleanup while keeping explicit close(). */
++    preserve?(): Promise<void>;
+     /** Tear down the sandbox. */
+     close(): Promise<void>;
+ }
+diff --git a/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js b/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
+index 93f24d1..8c358e8 100644
+--- a/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
++++ b/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
+@@ -25616,6 +25616,139 @@ var createPatchDir = (hostRepoDir) => Effect_exports.tryPromise({
+     message: `Failed to create patch directory: ${e instanceof Error ? e.message : String(e)}`
+   })
+ });
++var shellQuote = (value5) => `'${value5.replace(/'/g, `'\\''`)}'`;
++var changedSubmodules = (handle, worktreePath, base) => Effect_exports.gen(function* () {
++  const diff = yield* execOk(
++    handle,
++    `git diff --cached --raw --no-abbrev -z ${shellQuote(base)} --`,
++    { cwd: worktreePath }
++  );
++  const fields = diff.stdout.split("\0");
++  const changed = [];
++  for (let index3 = 0; index3 < fields.length; index3++) {
++    const metadata = fields[index3];
++    if (!metadata?.startsWith(":")) continue;
++    const match4 = metadata.match(/^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/);
++    if (!match4) continue;
++    let submodulePath = fields[++index3];
++    if (match4[5] === "R" || match4[5] === "C") {
++      submodulePath = fields[++index3];
++    }
++    if (match4[2] === "160000" && submodulePath) {
++      changed.push({
++        path: submodulePath,
++        baseSha: match4[1] === "160000" ? match4[3] : void 0,
++        resultSha: match4[4]
++      });
++    }
++  }
++  return changed;
++});
++var configuredSubmoduleUrl = (handle, worktreePath, submodulePath) => Effect_exports.gen(function* () {
++  const paths = yield* execOk(
++    handle,
++    "git config -f .gitmodules --get-regexp '^submodule\\..*\\.path$'",
++    { cwd: worktreePath }
++  );
++  const entry = paths.stdout.split("\n").map((line) => {
++    const separator = line.search(/\s/);
++    return separator < 0 ? void 0 : {
++      key: line.slice(0, separator),
++      value: line.slice(separator).trimStart()
++    };
++  }).find((candidate) => candidate?.value === submodulePath);
++  if (!entry) {
++    return yield* Effect_exports.fail(new SyncError({
++      message: `Changed submodule '${submodulePath}' has no matching .gitmodules entry`
++    }));
++  }
++  const name = entry.key.slice("submodule.".length, -".path".length);
++  const rawUrl = (yield* execOk(
++    handle,
++    `git config -f .gitmodules --get ${shellQuote(`submodule.${name}.url`)}`,
++    { cwd: worktreePath }
++  )).stdout.trim();
++  const localUrl = yield* execSandbox(
++    handle,
++    `git config --get ${shellQuote(`submodule.${name}.url`)}`,
++    { cwd: worktreePath }
++  );
++  if (localUrl.exitCode === 0 && localUrl.stdout.trim()) {
++    return { configuredUrl: localUrl.stdout.trim(), rawUrl };
++  }
++  return { configuredUrl: rawUrl, rawUrl };
++});
++var transportChangedSubmodules = (hostRepoDir, handle, worktreePath, base, handoffId) => Effect_exports.gen(function* () {
++  const changed = yield* changedSubmodules(handle, worktreePath, base);
++  if (changed.length === 0) return;
++  const commonDir = (yield* execHost(
++    "git rev-parse --path-format=absolute --git-common-dir",
++    hostRepoDir
++  )).trim();
++  const repositoryRoot = dirname(commonDir);
++  const handoffRoot = join$1(repositoryRoot, ".sandcastle", "submodule-handoffs");
++  const bundlesDir = join$1(handoffRoot, "bundles");
++  const manifestsDir = join$1(handoffRoot, "manifests");
++  yield* Effect_exports.tryPromise({
++    try: () => Promise.all([
++      mkdir(bundlesDir, { recursive: true }),
++      mkdir(manifestsDir, { recursive: true })
++    ]),
++    catch: (e) => new SyncError({
++      message: `Failed to prepare submodule handoff storage: ${e instanceof Error ? e.message : String(e)}`
++    })
++  });
++  const branch = (yield* execHost("git rev-parse --abbrev-ref HEAD", hostRepoDir)).trim();
++  const manifestEntries = [];
++  for (const submodule of changed) {
++    const encodedPath = encodeURIComponent(submodule.path);
++    const exportRef = `refs/sandcastle/export/${handoffId}`;
++    const durableRef = `refs/sandcastle/handoffs/${handoffId}`;
++    const sandboxBundle = (yield* execOk(handle, "mktemp -t sandcastle-submodule-XXXXXX.bundle")).stdout.trim();
++    const hostBundle = join$1(bundlesDir, `${handoffId}-${encodedPath}.bundle`);
++    const durableRepo = join$1(handoffRoot, "repositories", `${encodedPath}.git`);
++    const submoduleCwd = `${worktreePath}/${submodule.path}`;
++    try {
++      yield* execOk(
++        handle,
++        `git cat-file -e ${shellQuote(`${submodule.resultSha}^{commit}`)} && git update-ref ${shellQuote(exportRef)} ${shellQuote(submodule.resultSha)} && git bundle create ${shellQuote(sandboxBundle)} ${shellQuote(exportRef)}`,
++        { cwd: submoduleCwd }
++      );
++      yield* Effect_exports.tryPromise({
++        try: () => handle.copyFileOut(sandboxBundle, hostBundle),
++        catch: (e) => new SyncError({
++          message: `Failed to copy submodule bundle for ${submodule.path}: ${e instanceof Error ? e.message : String(e)}`
++        })
++      });
++    } finally {
++      yield* execSandbox(handle, `rm -f ${shellQuote(sandboxBundle)}`);
++    }
++    yield* execHost(`git init --bare ${shellQuote(durableRepo)}`, repositoryRoot);
++    yield* execHost(
++      `git --git-dir=${shellQuote(durableRepo)} fetch ${shellQuote(hostBundle)} ${shellQuote(`${exportRef}:${durableRef}`)}`,
++      repositoryRoot
++    );
++    const urls = yield* configuredSubmoduleUrl(handle, worktreePath, submodule.path);
++    manifestEntries.push({
++      path: submodule.path,
++      configuredUrl: urls.configuredUrl,
++      rawUrl: urls.rawUrl,
++      baseSha: submodule.baseSha,
++      resultSha: submodule.resultSha,
++      durableRepo,
++      durableRef
++    });
++  }
++  yield* Effect_exports.tryPromise({
++    try: () => writeFile(
++      join$1(manifestsDir, `${handoffId}.json`),
++      JSON.stringify({ version: 1, branch, entries: manifestEntries }, null, 2) + "\n"
++    ),
++    catch: (e) => new SyncError({
++      message: `Failed to write submodule handoff manifest: ${e instanceof Error ? e.message : String(e)}`
++    })
++  });
++});
+ var countCommitsToSync = (sandbox3, cwd, hostHead) => Effect_exports.gen(function* () {
+   const baseResult = yield* sandbox3.exec(`git rev-parse --verify --quiet ${SYNC_BASE_REF}`, { cwd }).pipe(
+     Effect_exports.catchAll(
+@@ -25671,6 +25804,8 @@ var syncOut = (hostRepoDir, handle) => Effect_exports.gen(function* () {
+     return;
+   }
+   const patchDir = yield* createPatchDir(hostRepoDir);
++  const handoffId = `${basename(patchDir)}-${sandboxHead.slice(0, 12)}`;
++  yield* transportChangedSubmodules(hostRepoDir, handle, worktreePath, base, handoffId);
+   const relativePatchDir = join$1(".sandcastle", "patches", basename(patchDir));
+   const nonEmptyPatches = [];
+   if (hasCommits) {
+@@ -26012,6 +26147,19 @@ ${err instanceof Error ? err.message : String(err)}`
+     return stdout2.trim();
+   });
+   const result = yield* work({ sandbox: sandbox3, sandboxRepoDir, baseHead });
++  if (options.submoduleTransportHandle) {
++    const transportHandle = options.submoduleTransportHandle;
++    const sandboxHead = (yield* execOk(transportHandle, "git rev-parse HEAD", {
++      cwd: sandboxRepoDir
++    })).stdout.trim();
++    yield* transportChangedSubmodules(
++      hostSideWorktreePath,
++      transportHandle,
++      sandboxRepoDir,
++      baseHead,
++      `${Date.now()}-${sandboxHead.slice(0, 12)}`
++    );
++  }
+   if (options.applyToHost) {
+     const commitCount = yield* countCommitsToSync(
+       sandbox3,
+@@ -26451,6 +26599,29 @@ var attachPreservedPath = (path, e) => {
+   }
+   return e;
+ };
++var releaseSandboxHandle = (handle, exit4, preserveOnFailure) => {
++  if (preserveOnFailure && !Exit_exports.isSuccess(exit4)) {
++    console.error("\nSandbox container preserved for failure diagnosis");
++    return handle.preserve ? Effect_exports.tryPromise({
++      try: () => handle.preserve(),
++      catch: () => void 0
++    }).pipe(Effect_exports.orDie) : Effect_exports.void;
++  }
++  return Effect_exports.tryPromise({
++    try: () => handle.close(),
++    catch: () => void 0
++  }).pipe(Effect_exports.orDie);
++};
++var cleanupOrPreserveFailedWorktree = (worktreePath, exit4, preserveOnFailure) => {
++  if (preserveOnFailure && !Exit_exports.isSuccess(exit4)) {
++    printWorktreePreservedMessage(
++      worktreePath,
++      `Worktree preserved for failure diagnosis at ${worktreePath}`
++    );
++    return Effect_exports.succeed(worktreePath);
++  }
++  return cleanupWorktree(worktreePath, exit4);
++};
+ var resolveGitMounts = (gitPath) => Effect_exports.gen(function* () {
+   const fs = yield* FileSystem_exports.FileSystem;
+   const stat2 = yield* fs.stat(gitPath);
+@@ -26482,13 +26653,15 @@ var WorktreeDockerSandboxFactory = {
+         branchStrategy,
+         hooks,
+         signal,
+-        timeouts
++        timeouts,
++        preserveOnFailure
+       } = yield* SandboxConfig;
+       const isHeadMode = branchStrategy.type === "head";
+       const branch = branchStrategy.type === "branch" ? branchStrategy.branch : void 0;
+       const baseBranch = branchStrategy.type === "branch" ? branchStrategy.baseBranch : void 0;
+       const fileSystem = yield* FileSystem_exports.FileSystem;
+       const display = yield* Display;
++      let activeWorktreePath;
+       const pruneAndCreate = () => pruneStale(hostRepoDir).pipe(
+         Effect_exports.catchAll(
+           (e) => Effect_exports.sync(() => {
+@@ -26501,7 +26674,10 @@ var WorktreeDockerSandboxFactory = {
+         Effect_exports.andThen(
+           branch ? create(hostRepoDir, { branch, baseBranch }) : create(hostRepoDir, { name })
+         ),
+-        Effect_exports.provideService(FileSystem_exports.FileSystem, fileSystem)
++        Effect_exports.provideService(FileSystem_exports.FileSystem, fileSystem),
++        Effect_exports.tap((worktreeInfo) => Effect_exports.sync(() => {
++          activeWorktreePath = worktreeInfo.path;
++        }))
+       );
+       return {
+         withSandbox: (makeEffect) => {
+@@ -26528,10 +26704,11 @@ var WorktreeDockerSandboxFactory = {
+                       },
+                       sandbox3
+                     ),
+-                    ({ handle }) => Effect_exports.tryPromise({
+-                      try: () => handle.close(),
+-                      catch: () => void 0
+-                    }).pipe(Effect_exports.orDie)
++                    ({ handle }, exit4) => releaseSandboxHandle(
++                      handle,
++                      exit4,
++                      preserveOnFailure
++                    )
+                   ).pipe(
+                     Effect_exports.map((value5) => ({
+                       value: value5,
+@@ -26574,14 +26751,19 @@ var WorktreeDockerSandboxFactory = {
+                       },
+                       sandbox3
+                     ),
+-                    ({ handle }) => Effect_exports.tryPromise({
+-                      try: () => handle.close(),
+-                      catch: () => void 0
+-                    }).pipe(Effect_exports.orDie)
++                    ({ handle }, exit4) => releaseSandboxHandle(
++                      handle,
++                      exit4,
++                      preserveOnFailure
++                    )
+                   )
+                 )
+               ),
+-              (worktreeInfo, exit4) => cleanupWorktree(worktreeInfo.path, exit4).pipe(
++              (worktreeInfo, exit4) => cleanupOrPreserveFailedWorktree(
++                worktreeInfo.path,
++                exit4,
++                preserveOnFailure
++              ).pipe(
+                 Effect_exports.tap((p) => {
+                   preservedPath = p;
+                 }),
+@@ -26594,7 +26776,10 @@ var WorktreeDockerSandboxFactory = {
+                 preservedWorktreePath: preservedPath
+               })),
+               Effect_exports.mapError(
+-                (e) => attachPreservedPath(preservedPath, e)
++                (e) => attachPreservedPath(
++                  preservedPath ?? (preserveOnFailure ? activeWorktreePath : void 0),
++                  e
++                )
+               )
+             );
+           }
+@@ -26626,14 +26811,19 @@ var WorktreeDockerSandboxFactory = {
+                       },
+                       sandbox3
+                     ),
+-                    ({ handle }) => Effect_exports.tryPromise({
+-                      try: () => handle.close(),
+-                      catch: () => void 0
+-                    }).pipe(Effect_exports.orDie)
++                    ({ handle }, exit4) => releaseSandboxHandle(
++                      handle,
++                      exit4,
++                      preserveOnFailure
++                    )
+                   )
+                 )
+               ),
+-              (worktreeInfo, exit4) => cleanupWorktree(worktreeInfo.path, exit4).pipe(
++              (worktreeInfo, exit4) => cleanupOrPreserveFailedWorktree(
++                worktreeInfo.path,
++                exit4,
++                preserveOnFailure
++              ).pipe(
+                 Effect_exports.tap((p) => {
+                   preservedPath = p;
+                 }),
+@@ -26646,7 +26836,10 @@ var WorktreeDockerSandboxFactory = {
+                 preservedWorktreePath: preservedPath
+               })),
+               Effect_exports.mapError(
+-                (e) => attachPreservedPath(preservedPath, e)
++                (e) => attachPreservedPath(
++                  preservedPath ?? (preserveOnFailure ? activeWorktreePath : void 0),
++                  e
++                )
+               )
+             );
+           }
+@@ -26690,10 +26883,11 @@ var WorktreeDockerSandboxFactory = {
+                     sandbox3
+                   ),
+                   // Release
+-                  ({ handle }) => Effect_exports.tryPromise({
+-                    try: () => handle.close(),
+-                    catch: () => void 0
+-                  }).pipe(Effect_exports.orDie)
++                  ({ handle }, exit4) => releaseSandboxHandle(
++                    handle,
++                    exit4,
++                    preserveOnFailure
++                  )
+                 ).pipe(
+                   Effect_exports.map((value5) => ({
+                     value: value5,
+@@ -26763,15 +26957,20 @@ var WorktreeDockerSandboxFactory = {
+                     },
+                     sandbox3
+                   ),
+-                  ({ handle }) => Effect_exports.tryPromise({
+-                    try: () => handle.close(),
+-                    catch: () => void 0
+-                  }).pipe(Effect_exports.orDie)
++                  ({ handle }, exit4) => releaseSandboxHandle(
++                    handle,
++                    exit4,
++                    preserveOnFailure
++                  )
+                 )
+               )
+             ),
+             // Release: remove or preserve the worktree based on dirty state.
+-            (worktreeInfo, exit4) => cleanupWorktree(worktreeInfo.path, exit4).pipe(
++            (worktreeInfo, exit4) => cleanupOrPreserveFailedWorktree(
++              worktreeInfo.path,
++              exit4,
++              preserveOnFailure
++            ).pipe(
+               Effect_exports.tap((p) => {
+                 preservedWorktreePath = p;
+               }),
+@@ -26784,7 +26983,10 @@ var WorktreeDockerSandboxFactory = {
+               preservedWorktreePath
+             })),
+             Effect_exports.mapError(
+-              (e) => attachPreservedPath(preservedWorktreePath, e)
++              (e) => attachPreservedPath(
++                preservedWorktreePath ?? (preserveOnFailure ? activeWorktreePath : void 0),
++                e
++              )
+             )
+           );
+         }
+diff --git a/node_modules/@ai-hero/sandcastle/dist/index.d.ts b/node_modules/@ai-hero/sandcastle/dist/index.d.ts
+index e451924..5c84874 100644
+--- a/node_modules/@ai-hero/sandcastle/dist/index.d.ts
++++ b/node_modules/@ai-hero/sandcastle/dist/index.d.ts
+@@ -504,6 +504,12 @@ interface RunOptions<A extends AgentProvider = AgentProvider> {
+     readonly agent: A;
+     /** Sandbox provider (e.g. docker({ imageName: "sandcastle:myrepo" })). */
+     readonly sandbox: SandboxProvider;
++    /**
++     * Keep the sandbox handle and worktree open when the run rejects so crash
++     * artifacts and provider-local logs remain available for diagnosis.
++     * Successful runs retain the normal cleanup behavior. Default: false.
++     */
++    readonly preserveOnFailure?: boolean;
+     /**
+      * Host repo directory. Replaces `process.cwd()` as the anchor for
+      * `.sandcastle/worktrees/`, `.sandcastle/.env`, `.sandcastle/logs/`,
+@@ -859,6 +865,8 @@ interface Sandbox {
+      * themselves (matching the contract of `BindMountSandboxHandle.exec`).
+      */
+     exec(command: string, options?: SandboxExecOptions): Promise<ExecResult>;
++    /** Detach automatic provider cleanup so a failed sandbox can be inspected. */
++    preserve(): Promise<void>;
+     /** Tear down the sandbox and worktree. */
+     close(): Promise<CloseResult>;
+     /** Auto teardown via `await using`. */
+diff --git a/node_modules/@ai-hero/sandcastle/dist/index.js b/node_modules/@ai-hero/sandcastle/dist/index.js
+index 2a1d6d7..a8832e8 100644
+--- a/node_modules/@ai-hero/sandcastle/dist/index.js
++++ b/node_modules/@ai-hero/sandcastle/dist/index.js
+@@ -287,14 +287,23 @@ var invokeAgent = (sandbox, sandboxRepoDir, prompt, provider, idleTimeoutMs, com
+       stdin: printCmd.stdin
+     });
+     if (execResult.exitCode !== 0) {
+-      let errorDetail = execResult.stderr;
+-      if (!errorDetail.trim()) {
+-        errorDetail = resultText;
++      const errorDetails = [];
++      const stderrDetail = execResult.stderr.trim();
++      if (stderrDetail) {
++        errorDetails.push(stderrDetail);
+       }
+-      if (!errorDetail.trim()) {
++      const parsedDetail = resultText.trim();
++      if (parsedDetail && !stderrDetail.includes(parsedDetail)) {
++        errorDetails.push(parsedDetail.slice(-4e3));
++      }
++      if (!parsedDetail) {
+         const lines = execResult.stdout.split("\n").filter((l) => l.trim());
+-        errorDetail = lines.slice(-20).join("\n");
++        const rawDetail = lines.slice(-20).join("\n");
++        if (rawDetail && !stderrDetail.includes(rawDetail)) {
++          errorDetails.push(rawDetail);
++        }
+       }
++      const errorDetail = errorDetails.join("\n");
+       return yield* Effect_exports.fail(
+         new AgentError({
+           message: `${provider.name} exited with code ${execResult.exitCode}:
+@@ -371,6 +380,7 @@ var orchestrate = (options) => {
+             branch,
+             hostWorktreePath,
+             applyToHost,
++            submoduleTransportHandle: bindMountHandle,
+             signal: options.signal,
+             timeouts: options.timeouts,
+             keepSourceBranch: options.keepSourceBranch
+@@ -1093,6 +1103,7 @@ async function run(options) {
+         copyToWorktree: options.copyToWorktree,
+         name: options.name,
+         sandboxProvider: options.sandbox,
++        preserveOnFailure: options.preserveOnFailure,
+         branchStrategy,
+         hooks,
+         signal: options.signal,
+@@ -1648,7 +1659,7 @@ var buildSandboxHandle = (ctx, close) => {
+           FileDisplay.layer(resolvedLogging.path),
+           NodeFileSystem_exports.layer
+         );
+-      })() : silentDisplayLayer;
++      })() : ClackDisplay.layer;
+       const reuseFactoryLayer = Layer_exports.succeed(SandboxFactory, {
+         withSandbox: (makeEffect) => makeEffect(
+           {
+@@ -1863,6 +1874,9 @@ var buildSandboxHandle = (ctx, close) => {
+       }
+       return Effect_exports.runPromise(sandbox.exec(command, mergedOptions));
+     },
++    preserve: async () => {
++      await providerHandle?.preserve?.();
++    },
+     close: async () => close(),
+     [Symbol.asyncDispose]: async () => {
+       await sandboxHandle.close();

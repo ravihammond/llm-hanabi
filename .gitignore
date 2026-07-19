@@ -16,6 +16,8 @@ wandb/
 outputs/
 .codex-runs/
 artifacts/
+/core
+/core.*
 .sandcastle.*backup*/
 models/
 pipeline_models/

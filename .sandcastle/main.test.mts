@@ -68,6 +68,7 @@ const loggingOptions = (options) => ({
   output: options.output,
   promptArgs: options.promptArgs,
   promptFile: options.promptFile,
+  preserveOnFailure: options.preserveOnFailure,
   sandbox: options.sandbox === undefined
     ? undefined
     : {name: options.sandbox.name, env: options.sandbox.env},
@@ -89,6 +90,11 @@ export const Output = {
 
 export async function run(options) {
   record({type: 'run', options: loggingOptions(options)});
+  if (process.env.MAIN_MOCK_FAIL_STAGE === options.name) {
+    const error = new Error(options.name + ' failed');
+    error.preservedWorktreePath = '/tmp/retained-' + options.name;
+    throw error;
+  }
   if (options.name === 'planner') {
     return {
       stdout: '',
@@ -128,6 +134,12 @@ export async function createSandbox(options) {
     worktreePath: '/tmp/fake-main-cli-sandbox',
     run: async (runOptions) => {
       record({type: 'sandboxRun', options: loggingOptions(runOptions)});
+      if (process.env.MAIN_MOCK_FAIL_STAGE === runOptions.name) {
+        throw new Error(runOptions.name + ' failed');
+      }
+      if (runOptions.logging?.type === 'stdout') {
+        process.stdout.write(runOptions.name + ' reusable sandbox output\\n');
+      }
       if (runOptions.name === 'implement') {
         if (process.env.MAIN_MOCK_IMPLEMENT_DELAY_MS) {
           await new Promise((resolve) =>
@@ -149,6 +161,7 @@ export async function createSandbox(options) {
       }
       return {stdout: '', commits: [], iterations: []};
     },
+    preserve: async () => record({type: 'sandboxPreserve', branch: options.branch}),
     close: async () => record({type: 'sandboxClose', branch: options.branch}),
   };
 }
@@ -194,6 +207,12 @@ function createFakeMainHost(t: TestContext) {
 const {appendFileSync} = require('node:fs');
 const args = process.argv.slice(2);
 appendFileSync(process.env.MAIN_HOST_LOG, JSON.stringify({command: 'gh', args}) + '\\n');
+if (process.env.MAIN_SEQUENCE_LOG && process.env.MAIN_LOG_GH_SEQUENCE === '1') {
+  appendFileSync(
+    process.env.MAIN_SEQUENCE_LOG,
+    JSON.stringify({type: 'hostCli', command: 'gh', args}) + '\\n',
+  );
+}
 
 if (args[0] === 'auth' && args[1] === 'token') {
   process.stdout.write('gh-token\\n');
@@ -207,7 +226,14 @@ if (args[0] === 'issue' && args[1] === 'list') {
   process.exit(0);
 }
 if (args[0] === 'issue' && args[1] === 'view') {
+  if (args.includes('body')) {
+    process.stdout.write('No parent issue.\\n');
+    process.exit(0);
+  }
   process.stdout.write('Forced issue title\\n');
+  process.exit(0);
+}
+if (args[0] === 'issue' && args[1] === 'close') {
   process.exit(0);
 }
 process.exit(1);
@@ -218,15 +244,90 @@ process.exit(1);
   writeFileSync(
     gitPath,
     `#!/usr/bin/env node
-const {appendFileSync} = require('node:fs');
+const {appendFileSync, mkdirSync} = require('node:fs');
 const args = process.argv.slice(2);
 appendFileSync(process.env.MAIN_HOST_LOG, JSON.stringify({command: 'git', args}) + '\\n');
+if (process.env.MAIN_SEQUENCE_LOG) {
+  appendFileSync(
+    process.env.MAIN_SEQUENCE_LOG,
+    JSON.stringify({type: 'hostCli', command: 'git', args}) + '\\n',
+  );
+}
 
+if (process.env.MAIN_MOCK_SUBMODULE_HANDOFF === '1' && args[0] === 'ls-tree') {
+  process.stdout.write('160000 commit 2222222222222222222222222222222222222222\\tvendor/example\\n');
+  process.exit(0);
+}
+if (
+  process.env.MAIN_MOCK_SUBMODULE_HANDOFF === '1' &&
+  args[0] === 'config' && args.includes('--get-regexp')
+) {
+  process.stdout.write('submodule.generic.path vendor/example\\n');
+  process.exit(0);
+}
+if (
+  process.env.MAIN_MOCK_SUBMODULE_HANDOFF === '1' &&
+  args[0] === 'config' && args.includes('--get')
+) {
+  process.stdout.write('https://example.test/generic.git\\n');
+  process.exit(0);
+}
+if (
+  process.env.MAIN_MOCK_SUBMODULE_HANDOFF === '1' &&
+  args[0] === '--git-dir' && args.includes('rev-parse')
+) {
+  process.stdout.write('2222222222222222222222222222222222222222\\n');
+  process.exit(0);
+}
+if (process.env.MAIN_MOCK_SUBMODULE_HANDOFF === '1' && args[0] === 'clone') {
+  mkdirSync(args.at(-1), {recursive: true});
+  process.exit(0);
+}
+if (
+  process.env.MAIN_MOCK_SUBMODULE_FAIL === args[0] ||
+  (process.env.MAIN_MOCK_SUBMODULE_FAIL === 'fetch-sha' &&
+    args[0] === 'fetch' && args.at(-1) === '2222222222222222222222222222222222222222')
+) {
+  console.error('simulated nested integration failure');
+  process.exit(1);
+}
+if (
+  process.env.MAIN_MOCK_SUBMODULE_HANDOFF === '1' &&
+  args[0] === 'rev-parse' && args[1] === 'HEAD'
+) {
+  process.stdout.write('2222222222222222222222222222222222222222\\n');
+  process.exit(0);
+}
 if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref' && args[2] === 'HEAD') {
   process.stdout.write('hgroup-ravi\\n');
   process.exit(0);
 }
+if (args[0] === 'rev-list' && args[1] === '--count') {
+  process.stdout.write(process.env.MAIN_MOCK_BRANCH_AHEAD === '1' ? '1\\n' : '0\\n');
+  process.exit(0);
+}
+if (args[0] === 'diff') {
+  if (process.env.MAIN_MOCK_SUBMODULE_HANDOFF === '1') {
+    process.stdout.write(
+      ':160000 160000 1111111111111111111111111111111111111111 ' +
+      '2222222222222222222222222222222222222222 M\\0vendor/example\\0',
+    );
+  }
+  process.exit(0);
+}
+if (args[0] === 'merge-base' && args[1] === '--is-ancestor') {
+  process.exit(0);
+}
+if (args[0] === 'branch' && args[1] === '--delete') {
+  process.exit(0);
+}
 if (args[0] === 'submodule') {
+  process.exit(0);
+}
+if (
+  process.env.MAIN_MOCK_SUBMODULE_HANDOFF === '1' &&
+  ['config', 'fetch', 'checkout', 'merge', 'push', 'init'].includes(args[0])
+) {
   process.exit(0);
 }
 process.exit(1);
@@ -393,6 +494,36 @@ function readJsonl(pathname: string) {
     .map((line) => JSON.parse(line));
 }
 
+function createMockSubmoduleHandoff(t: TestContext) {
+  const root = path.join(process.cwd(), '.sandcastle', 'submodule-handoffs');
+  const manifestPath = path.join(
+    root,
+    'manifests',
+    'main-test-' + process.pid + '-' + Date.now() + '.json',
+  );
+  const durableRepo = path.join(root, 'repositories', 'vendor%2Fexample.git');
+  mkdirSync(path.dirname(manifestPath), {recursive: true});
+  mkdirSync(durableRepo, {recursive: true});
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({
+      version: 1,
+      branch: 'sandcastle/issue-7',
+      entries: [{
+        path: 'vendor/example',
+        configuredUrl: 'https://example.test/generic.git',
+        rawUrl: 'https://example.test/generic.git',
+        baseSha: '1111111111111111111111111111111111111111',
+        resultSha: '2222222222222222222222222222222222222222',
+        durableRepo,
+        durableRef: 'refs/sandcastle/handoffs/test',
+      }],
+    }) + '\n',
+    'utf8',
+  );
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+}
+
 function runMainCli(
   t: TestContext,
   args: readonly string[],
@@ -491,6 +622,7 @@ test('production CLI gives the planner filtered issues and structured output', (
   assert.equal(planner.options.output.type, 'structured-output-object');
   assert.equal(planner.options.output.tag, 'plan');
   assert.equal(planner.options.output.hasSchema, true);
+  assert.equal(planner.options.preserveOnFailure, true);
   assert.equal(planner.options.promptFile, sandcastleFile('plan-prompt.md'));
   assert.match(planner.options.promptArgs.PRD_CONTEXT, /#50/);
   assert.match(planner.options.promptArgs.ELIGIBLE_ISSUES, /#51/);
@@ -577,6 +709,12 @@ test('production CLI rebuilds the Sandcastle image before planner work when the 
       arg.endsWith('/.sandcastle/docker-socket-shim.mjs:/tmp/docker-socket-shim.mjs:ro'),
     ),
   );
+  assert.ok(
+    dockerImageCheck.args.some((arg) =>
+      arg.includes('codex --version >/dev/null'),
+    ),
+    'Expected image readiness to verify that Codex starts.',
+  );
   assert.deepEqual(
     readJsonl(sequencePath).map((event) => event.type),
     ['dockerCli', 'sandcastleCli', 'run'],
@@ -642,6 +780,50 @@ test('production CLI skips review and merge when implementation makes no commits
   assert.equal(result.stdout, '');
 });
 
+test('production CLI resumes review and merge when the issue branch already has commits', (t) => {
+  const { events, result } = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_BRANCH_AHEAD: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.name),
+    ['implement', 'review'],
+  );
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    true,
+  );
+});
+
+test('production CLI streams implement and review output with --stdout', (t) => {
+  const { events, result } = runMainCli(t, ['--iterations', '1', '--stdout'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /implement reusable sandbox output/);
+  assert.match(result.stdout, /review reusable sandbox output/);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxRun')
+      .map((event) => event.options.logging),
+    [{ type: 'stdout' }, { type: 'stdout' }],
+  );
+});
+
 test('production CLI works planned issues serially and merges completed branches', (t) => {
   const { events, result } = runMainCli(t, ['--iterations', '1'], {
     env: {
@@ -679,10 +861,182 @@ test('production CLI works planned issues serially and merges completed branches
   assert.equal(review.options.promptFile, sandcastleFile('review-prompt.md'));
   assert.equal(merge.options.promptFile, sandcastleFile('merge-prompt.md'));
   assert.deepEqual(merge.options.branchStrategy, { type: 'merge-to-head' });
+  assert.equal(merge.options.preserveOnFailure, true);
   assert.deepEqual(merge.options.promptArgs, {
     BRANCHES: '- sandcastle/issue-7\n- sandcastle/issue-8',
     ISSUES: '- #7: Fix auth\n- #8: Add cache',
+    SUBMODULES: '(none)',
   });
+});
+
+test('production CLI publishes changed submodules before parent merge and closes issues after fresh verification', (t) => {
+  createMockSubmoduleHandoff(t);
+  const sequenceRoot = mkdtempSync(
+    path.join(tmpdir(), 'sandcastle-main-submodule-order-'),
+  );
+  const sequencePath = path.join(sequenceRoot, 'sequence.jsonl');
+  writeFileSync(sequencePath, '', 'utf8');
+  t.after(() => rmSync(sequenceRoot, {recursive: true, force: true}));
+
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_BRANCH_AHEAD: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Generic nested change', branch: 'sandcastle/issue-7'},
+      ]),
+      MAIN_MOCK_SUBMODULE_HANDOFF: '1',
+      MAIN_LOG_GH_SEQUENCE: '1',
+      MAIN_SEQUENCE_LOG: sequencePath,
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  const sequence = readJsonl(sequencePath);
+  const pushIndex = sequence.findIndex(
+    (event) => event.type === 'hostCli' && event.command === 'git' && event.args[0] === 'push',
+  );
+  const mergeIndex = sequence.findIndex(
+    (event) => event.type === 'run' && event.options.name === 'merge',
+  );
+  const freshUpdateIndex = sequence.findIndex(
+    (event) =>
+      event.type === 'hostCli' &&
+      event.command === 'git' &&
+      event.args[0] === 'submodule' &&
+      event.args[1] === 'update',
+  );
+  const closeIndex = sequence.findIndex(
+    (event) =>
+      event.type === 'hostCli' &&
+      event.command === 'gh' &&
+      event.args[0] === 'issue' &&
+      event.args[1] === 'close',
+  );
+  assert.ok(pushIndex >= 0 && pushIndex < mergeIndex);
+  assert.ok(mergeIndex < freshUpdateIndex && freshUpdateIndex < closeIndex);
+
+  const merge = events.find(
+    (event) => event.type === 'run' && event.options.name === 'merge',
+  );
+  assert.match(merge.options.promptArgs.SUBMODULES, /vendor\/example/);
+  assert.match(
+    merge.options.promptArgs.SUBMODULES,
+    /2222222222222222222222222222222222222222/,
+  );
+});
+
+test('production CLI leaves issues open and skips parent merge when submodule publication fails', (t) => {
+  createMockSubmoduleHandoff(t);
+  const {events, hostCalls, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_BRANCH_AHEAD: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Generic nested change', branch: 'sandcastle/issue-7'},
+      ]),
+      MAIN_MOCK_SUBMODULE_FAIL: 'push',
+      MAIN_MOCK_SUBMODULE_HANDOFF: '1',
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.equal(
+    events.some((event) => event.type === 'run' && event.options.name === 'merge'),
+    false,
+  );
+  assert.equal(
+    hostCalls.some(
+      (call) =>
+        call.command === 'gh' &&
+        call.args[0] === 'issue' &&
+        call.args[1] === 'close',
+    ),
+    false,
+  );
+  assert.equal(
+    hostCalls.some(
+      (call) => call.command === 'git' && call.args[0] === 'branch',
+    ),
+    false,
+  );
+});
+
+test('production CLI retains and reports a failed issue sandbox without reusing its worker', (t) => {
+  const { events, result } = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_FAIL_STAGE: 'implement',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
+        { number: 8, title: 'Add cache', branch: 'sandcastle/issue-8' },
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'createSandbox')
+      .map((event) => event.options.branch),
+    ['sandcastle/issue-7'],
+  );
+  assert.equal(
+    events.some((event) => event.type === 'sandboxClose'),
+    false,
+  );
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === 'sandboxPreserve')
+      .map((event) => event.branch),
+    ['sandcastle/issue-7'],
+  );
+  assert.match(result.stderr, /Sandcastle failure retained for issue #7/);
+  assert.match(result.stderr, /sandcastle-llm-hanabi-worker-1-agent/);
+  assert.match(result.stderr, /\/tmp\/fake-main-cli-sandbox/);
+  assert.match(result.stderr, /docker exec -it/);
+  assert.match(result.stderr, /git worktree remove --force/);
+});
+
+test('production CLI verifies and deletes an issue branch after merging it', (t) => {
+  const sequenceRoot = mkdtempSync(
+    path.join(tmpdir(), 'sandcastle-main-branch-cleanup-'),
+  );
+  const sequencePath = path.join(sequenceRoot, 'sequence.jsonl');
+  writeFileSync(sequencePath, '', 'utf8');
+  t.after(() => rmSync(sequenceRoot, { recursive: true, force: true }));
+
+  const { result } = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
+      ]),
+      MAIN_SEQUENCE_LOG: sequencePath,
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    readJsonl(sequencePath)
+      .filter(
+        (event) =>
+          (event.type === 'run' && event.options.name === 'merge') ||
+          (event.type === 'hostCli' &&
+            ['merge-base', 'branch'].includes(event.args[0])),
+      )
+      .map((event) =>
+        event.type === 'run' ? ['merge'] : [event.command, ...event.args],
+      ),
+    [
+      ['merge'],
+      [
+        'git',
+        'merge-base',
+        '--is-ancestor',
+        'sandcastle/issue-7',
+        'HEAD',
+      ],
+      ['git', 'branch', '--delete', 'sandcastle/issue-7'],
+    ],
+  );
 });
 
 test('production CLI works planned issues in bounded parallel worker slots and merges in planner order', (t) => {
@@ -722,6 +1076,7 @@ test('production CLI works planned issues in bounded parallel worker slots and m
     BRANCHES:
       '- sandcastle/issue-7\n- sandcastle/issue-8\n- sandcastle/issue-9',
     ISSUES: '- #7: Fix auth\n- #8: Add cache\n- #9: Tighten logs',
+    SUBMODULES: '(none)',
   });
 });
 

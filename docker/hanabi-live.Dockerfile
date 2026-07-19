@@ -67,8 +67,9 @@ RUN mkdir -p logs ongoing_tables
 COPY --from=client /root/hanabi-live/public public
 COPY --from=server-builder /root/hanabi-live/hanabi-live hanabi-live
 RUN chmod +x hanabi-live
-RUN mkdir -p server/src
+RUN mkdir -p server/src packages/server/src
 COPY third_party/hanabi-live/server/src/views/ server/src/views/
+COPY third_party/hanabi-live/packages/server/src/json/ packages/server/src/json/
 
 RUN git init \
     && git config user.email "hanabi-live-local@example.invalid" \

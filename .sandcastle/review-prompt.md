@@ -11,6 +11,16 @@ the code changes to address every finding that needs fixing. If, after reviewing
 nothing needs fixing, skip straight to # Commit and say so. Do not push, do not
 close or edit the issue, and do not create a PR — the merge phase handles that.
 
+## Submodule Handoff
+
+Inspect changed entries by Git object mode, not by a hard-coded path. For every
+changed submodule (mode 160000), verify that its nested repository commit exists
+locally and that the parent gitlink records it. Commit any review fix inside the
+nested repository before updating the parent gitlink. Do not push either
+repository. Sandcastle transports all nested commit objects to durable host
+handoff refs after review; if that handoff cannot be represented by local commits,
+stop without reporting completion.
+
 # GitHub Issue
 
 Start by reading the issue, including all comments:

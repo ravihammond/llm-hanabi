@@ -15,7 +15,25 @@ scratch or redo completed work.
 Make commits locally, run tests, but **do not push and do not close the issue** —
 a separate reviewer phase handles that.
 
+## Submodule Handoff
+
+Inspect changed entries by Git object mode, not by a hard-coded path. For every
+changed submodule (mode 160000), commit the change inside the nested repository
+first, then commit the resulting parent gitlink. Do not push either repository.
+Sandcastle transports the actual nested commit objects to durable host handoff
+refs after this phase; a SHA recorded only in the parent is not a valid handoff.
+If the nested commit and parent gitlink cannot both be committed, stop without
+reporting completion.
+
 ## Workflow
+
+**Claim** — before any other issue work, assign the ticket to
+yourself:
+
+`gh issue edit {{ISSUE_NUMBER}} --add-assignee @me`
+
+The assignee is the claim. If claiming fails, stop without
+working on the issue.
 
 1. **Explore** — read the issue carefully. Pull in the parent PRD if referenced.
    Read the relevant source files and tests before writing any code.
@@ -41,8 +59,9 @@ a separate reviewer phase handles that.
 ## Rules
 
 - Work on **one issue only**.
-- Do not push the branch, create/edit PRs, post comments, close issues, or edit
-  labels — the host and reviewer handle that.
+- Other than assigning the issue to yourself as the initial claim, do not push,
+  create/edit PRs, post comments, close issues, or edit labels — the host and
+  reviewer handle that.
 - Do not leave commented-out code or TODO comments in committed code.
 - If you are blocked (missing context, failing tests you cannot fix, external
   dependency), leave a comment on the issue and finish early without completing —

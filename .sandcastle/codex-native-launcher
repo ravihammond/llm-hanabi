@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+node_launcher="${script_dir}/codex-node-launcher"
+
+case "$(uname -m)" in
+  aarch64|arm64)
+    package_dir=$(dirname -- "$(dirname -- "$(realpath "$node_launcher")")")
+    native_codex="${package_dir}/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex"
+
+    # Replacing the shell makes a native crash the only core-producing process.
+    ulimit -c unlimited
+    exec "$native_codex" "$@"
+    ;;
+  *)
+    exec "$node_launcher" "$@"
+    ;;
+esac

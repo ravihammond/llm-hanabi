@@ -952,6 +952,42 @@ test('dockerCompose closes the per-run Compose project without removing volumes'
   assert.equal(downCall.args.includes('--volumes'), false);
 });
 
+test('dockerCompose preserve detaches process-exit cleanup but leaves explicit cleanup available', async (t) => {
+  const fakeDocker = createFakeDocker(t);
+  const {worktreePath} = createHostMounts(t);
+  const provider = dockerCompose({composeFile: 'package.json'});
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  assert.ok(handle.preserve);
+  await handle.preserve();
+  process.emit('exit', 0);
+  assert.equal(
+    fakeDocker
+      .readCalls()
+      .some((call) => call.args[0] === 'compose' && call.args.includes('down')),
+    false,
+  );
+
+  await handle.close();
+  assert.equal(
+    fakeDocker
+      .readCalls()
+      .some((call) => call.args[0] === 'compose' && call.args.includes('down')),
+    true,
+  );
+});
+
 test('dockerCompose cleanup is idempotent before the next stable-project run starts', async (t) => {
   const fakeDocker = createFakeDocker(t, {
     failRunAfterDuplicateDown: true,

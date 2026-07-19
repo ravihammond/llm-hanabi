@@ -87,6 +87,8 @@ interface BindMountSandboxHandle {
   ): Promise<{ exitCode: number }>;
   copyFileIn(hostPath: string, sandboxPath: string): Promise<void>;
   copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
+  /** Detach automatic process-exit cleanup while keeping explicit close(). */
+  preserve?(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -466,6 +468,10 @@ export const dockerCompose = (
 
       const handle: BindMountSandboxHandle = {
         worktreePath: sandboxWorktreePath,
+
+        preserve: async (): Promise<void> => {
+          removeProcessCleanupListeners();
+        },
 
         exec: (
           command: string,
