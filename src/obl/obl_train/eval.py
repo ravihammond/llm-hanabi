@@ -14,13 +14,17 @@ from flax.traverse_util import unflatten_dict
 from agent import Agent
 from networks import ActorCritic
 from conventions.unit import encode_convention
-from conventions.utils import get_verifier
+from conventions.utils import get_convention_runtime, get_verifier
 import time
 
 def evaluate(config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    verifier, convention_strs = get_verifier(config)
-    config["CONVENTIONS_STR"] = convention_strs
+    if config.get("VERIFIER_TYPE") == "h-group":
+        convention_runtime = get_convention_runtime(config)
+        config["CONVENTIONS_STR"] = list(convention_runtime.labels)
+    else:
+        _, convention_labels = get_verifier(config)
+        config["CONVENTIONS_STR"] = convention_labels
     obs_shape = env.observation_space(env.agents[0]).shape
     if not isinstance(obs_shape, tuple):
         # Ensure we always treat observation as tuple-shaped.

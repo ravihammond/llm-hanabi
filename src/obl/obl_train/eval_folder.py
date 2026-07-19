@@ -24,7 +24,7 @@ OBL_TRAIN_DIR = Path(__file__).resolve().parent
 if str(OBL_TRAIN_DIR) not in sys.path:
     sys.path.insert(0, str(OBL_TRAIN_DIR))
 
-from conventions.utils import get_verifier  # noqa: E402
+from conventions.utils import get_convention_runtime, get_verifier  # noqa: E402
 from eval_inference import _apply_eval_derived_flags, load_saved_config  # noqa: E402
 from utils import (  # noqa: E402
     format_render_action,
@@ -364,8 +364,12 @@ def run_folder_eval(
             "Pass a single --model-seed instead of --all."
         )
     actor_critic_params = load_actor_critic_params(checkpoint_paths)
-    _, convention_strs = get_verifier(config)
-    config["CONVENTIONS_STR"] = convention_strs
+    if config.get("VERIFIER_TYPE") == "h-group":
+        convention_runtime = get_convention_runtime(config)
+        config["CONVENTIONS_STR"] = list(convention_runtime.labels)
+    else:
+        _, convention_labels = get_verifier(config)
+        config["CONVENTIONS_STR"] = convention_labels
 
     print_eval_setup(
         folder,

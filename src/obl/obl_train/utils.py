@@ -25,7 +25,7 @@ from functools import partial
 from flax.training.train_state import TrainState
 from omegaconf import OmegaConf
 from conventions.base import BaseConventionRewardWrapper
-from conventions.utils import get_verifier
+from conventions.utils import ProductionHSMRuntime, get_convention_runtime, get_verifier
 from jaxmarl.wrappers.baselines import LogWrapper
 from llm_hanabi.game_seed import (
     key_from_game_seed,
@@ -103,10 +103,21 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
 
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
+    production_route = config.get("VERIFIER_TYPE") == "h-group"
+    if production_route:
+        convention_runtime = get_convention_runtime(config)
+        assert isinstance(convention_runtime, ProductionHSMRuntime)
+        verifier = None
+        env = production_hsm.ProductionHSMIPPOWrapper(
+            env,
+            implementation=convention_runtime.implementation,
+            semantic_profile=convention_runtime.semantic_profile,
+        )
+    else:
+        verifier, _ = get_verifier(config)
+        env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
-    hsm_diagnostics = bool(config.get("HSM_EVAL_DIAGNOSTICS", False))
+    hsm_diagnostics = bool(config.get("HSM_EVAL_DIAGNOSTICS", False)) and not production_route
     hsm_profile = (
         production_hsm.semantic_profile_from_config(config)
         if hsm_diagnostics
@@ -204,7 +215,15 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             if hsm_diagnostics:
                 hsm_state = val[-1]
             environment_legal_A_ = env.get_legal_moves(env_state.env_state)
-            avail_actions_A_ = verifier.get_available_actions(env.agents, env_state.env_state, environment_legal_A_, config["CONV_PI_INJECTION"])
+            if production_route:
+                avail_actions_A_ = environment_legal_A_
+            else:
+                avail_actions_A_ = verifier.get_available_actions(
+                    env.agents,
+                    env_state.env_state,
+                    environment_legal_A_,
+                    config["CONV_PI_INJECTION"],
+                )
 
             # Debug: very small, throttled prints (only first few steps of an episode).
             if config.get("DEBUG_EVAL", False):
@@ -562,8 +581,19 @@ def render_self_play_game(
     """
 
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
+    production_route = config.get("VERIFIER_TYPE") == "h-group"
+    if production_route:
+        convention_runtime = get_convention_runtime(config)
+        assert isinstance(convention_runtime, ProductionHSMRuntime)
+        verifier = None
+        env = production_hsm.ProductionHSMIPPOWrapper(
+            env,
+            implementation=convention_runtime.implementation,
+            semantic_profile=convention_runtime.semantic_profile,
+        )
+    else:
+        verifier, _ = get_verifier(config)
+        env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
     agent = Agent(config, env)
 
     resolved_game_seed = int(config["EVAL_GAME_SEED"]) + int(config["EVAL_GAME_INDEX"])
@@ -608,12 +638,13 @@ def render_self_play_game(
             print_fn(line)
 
         avail_actions_A_ = env.get_legal_moves(raw_state)
-        avail_actions_A_ = verifier.get_available_actions(
-            env.agents,
-            raw_state,
-            avail_actions_A_,
-            config["CONV_PI_INJECTION"],
-        )
+        if not production_route:
+            avail_actions_A_ = verifier.get_available_actions(
+                env.agents,
+                raw_state,
+                avail_actions_A_,
+                config["CONV_PI_INJECTION"],
+            )
 
         actions = {}
         for i, agent_id in enumerate(env.agents):

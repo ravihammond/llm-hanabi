@@ -321,6 +321,64 @@ class _AuthorityAdapter:
         return replace(history, archive=archive)
 
 
+def boundary_zero_from_jaxmarl_state(state: object) -> BoundaryZeroGame:
+    """Normalize an authoritative JAXMARL reset state into Boundary 0."""
+
+    hands = state.player_hands
+    deck = state.deck
+    current_player = state.cur_player_idx
+    if hands.ndim != 4 or hands.shape[-2:] != (5, 5):
+        raise ValueError("JAXMARL player hands violate standard Hanabi geometry")
+    num_players, hand_size = hands.shape[:2]
+    if num_players < 2 or num_players > MAX_PLAYERS or hand_size not in (4, 5):
+        raise ValueError("JAXMARL reset state is outside supported geometry")
+    if deck.shape != (MAX_CARDS, 5, 5):
+        raise ValueError("JAXMARL deck violates standard Hanabi geometry")
+    if current_player.shape != (num_players,):
+        raise ValueError("JAXMARL current-player axis violates game geometry")
+
+    hand_valid_live = jnp.any(hands, axis=(-2, -1))
+    hand_identity_live = jnp.argmax(
+        hands.reshape((num_players, hand_size, 25)), axis=-1
+    ).astype(jnp.uint8)
+    hand_valid = (
+        jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
+        .at[:num_players, :hand_size]
+        .set(hand_valid_live)
+    )
+    hand_identity = (
+        jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint8)
+        .at[:num_players, :hand_size]
+        .set(jnp.where(hand_valid_live, hand_identity_live, 0))
+    )
+
+    dealt = num_players * hand_size
+    undealt = deck[dealt:]
+    draw_valid_live = jnp.any(undealt, axis=(-2, -1))
+    draw_identity_live = jnp.argmax(undealt.reshape((-1, 25)), axis=-1).astype(
+        jnp.uint8
+    )
+    draw_valid = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
+        .at[: undealt.shape[0]]
+        .set(draw_valid_live)
+    )
+    draw_identity = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint8)
+        .at[: undealt.shape[0]]
+        .set(jnp.where(draw_valid_live, draw_identity_live, 0))
+    )
+    return BoundaryZeroGame(
+        num_players=jnp.asarray(num_players, dtype=jnp.int8),
+        hand_size=jnp.asarray(hand_size, dtype=jnp.int8),
+        first_player=jnp.argmax(current_player).astype(jnp.int8),
+        initial_hand_valid=hand_valid,
+        initial_hand_identity=hand_identity,
+        draw_pile_valid=draw_valid,
+        draw_pile_identity=draw_identity,
+    )
+
+
 class JAXMARLHSMAdapter(_AuthorityAdapter):
     """Normalize authority-validated JAXMARL actions into the HSM archive."""
 
@@ -349,65 +407,12 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
             ValueError: If the raw state is outside standard Hanabi geometry.
         """
 
-        hands = state.player_hands
-        deck = state.deck
-        current_player = state.cur_player_idx
-        if hands.ndim != 4 or hands.shape[-2:] != (5, 5):
-            raise ValueError("JAXMARL player hands violate standard Hanabi geometry")
-        num_players, hand_size = hands.shape[:2]
-        if num_players < 2 or num_players > MAX_PLAYERS or hand_size not in (4, 5):
-            raise ValueError("JAXMARL reset state is outside supported geometry")
-        if deck.shape != (MAX_CARDS, 5, 5):
-            raise ValueError("JAXMARL deck violates standard Hanabi geometry")
-        if current_player.shape != (num_players,):
-            raise ValueError("JAXMARL current-player axis violates game geometry")
-
-        hand_valid_live = jnp.any(hands, axis=(-2, -1))
-        hand_identity_live = jnp.argmax(
-            hands.reshape((num_players, hand_size, 25)), axis=-1
-        ).astype(jnp.uint8)
-        hand_valid = (
-            jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
-            .at[:num_players, :hand_size]
-            .set(hand_valid_live)
-        )
-        hand_identity = (
-            jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint8)
-            .at[:num_players, :hand_size]
-            .set(jnp.where(hand_valid_live, hand_identity_live, 0))
-        )
-
-        dealt = num_players * hand_size
-        undealt = deck[dealt:]
-        draw_valid_live = jnp.any(undealt, axis=(-2, -1))
-        draw_identity_live = jnp.argmax(undealt.reshape((-1, 25)), axis=-1).astype(
-            jnp.uint8
-        )
-        draw_valid = (
-            jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-            .at[: undealt.shape[0]]
-            .set(draw_valid_live)
-        )
-        draw_identity = (
-            jnp.zeros((MAX_CARDS,), dtype=jnp.uint8)
-            .at[: undealt.shape[0]]
-            .set(jnp.where(draw_valid_live, draw_identity_live, 0))
-        )
-        game = BoundaryZeroGame(
-            num_players=jnp.asarray(num_players, dtype=jnp.int8),
-            hand_size=jnp.asarray(hand_size, dtype=jnp.int8),
-            first_player=jnp.argmax(current_player).astype(jnp.int8),
-            initial_hand_valid=hand_valid,
-            initial_hand_identity=hand_identity,
-            draw_pile_valid=draw_valid,
-            draw_pile_identity=draw_identity,
-        )
+        game = boundary_zero_from_jaxmarl_state(state)
         return api.initialize_archive(
             self._implementation,
             generation_id=generation_id,
             boundary_zero_game=game,
         )
-
     def record_action(
         self,
         history: NormalizedHSMHistory,

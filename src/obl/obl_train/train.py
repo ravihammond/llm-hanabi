@@ -35,7 +35,8 @@ from constraints.adaptive import (
     update_adaptive_constraints_from_rollout,
     reward_shaping_mode,
 )
-from conventions.utils import get_verifier
+from conventions.utils import ProductionHSMRuntime, get_convention_runtime, get_verifier
+from obl.obl_train import hsm as production_hsm
 from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 import copy
 from functools import partial
@@ -135,38 +136,48 @@ def make_train(config, run_name, wandb_run_name):
     that performs the full training loop (including OBL fictitious rollouts,
     PPO updates, cross-play evaluation and checkpointing).
     """
-    # Configure R_MIX: list of (applies, played, broken) per convention for BaseConventionRewardWrapper
-    num_convs = len(config["CONVENTIONS"])
-    config["R_MIX"] = normalize_reward_mix(config["R_MIX"], num_convs)
+    production_route = config.get("VERIFIER_TYPE") == "h-group"
 
-    if config["CONV_ACTION_LOSS_MASKS"] is False:
-        config["CONV_ACTION_LOSS_MASKS"] = ["None"] * num_convs
-    elif isinstance(config["CONV_ACTION_LOSS_MASKS"], list) and len(config["CONV_ACTION_LOSS_MASKS"]) == 1 and num_convs > 1:
-        config["CONV_ACTION_LOSS_MASKS"] = config["CONV_ACTION_LOSS_MASKS"] * num_convs
-
-    if config["CONV_PI_INJECTION"] is False:
-        config["CONV_PI_INJECTION"] = ["None"] * num_convs
-    elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
-        config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
-    shaping_mode = reward_shaping_mode(config)
-    resolved_classifier = build_resolved_classifier_for_config(config)
-    
-    # Create base Hanabi environment and apply convention-based reward wrapper.
+    # Create the authority and attach exactly one semantic runtime.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    verifier, convention_strs = get_verifier(config)
-    config["CONVENTIONS_STR"] = convention_strs
-    legacy_convention_names = tuple(convention_strs)
+    if production_route:
+        convention_runtime = get_convention_runtime(config)
+        assert isinstance(convention_runtime, ProductionHSMRuntime)
+        num_convs = 1
+        verifier = None
+        config["CONVENTIONS_STR"] = list(convention_runtime.labels)
+        env = production_hsm.ProductionHSMIPPOWrapper(
+            env,
+            implementation=convention_runtime.implementation,
+            semantic_profile=convention_runtime.semantic_profile,
+        )
+    else:
+        num_convs = len(config["CONVENTIONS"])
+        config["R_MIX"] = normalize_reward_mix(config["R_MIX"], num_convs)
+        if config["CONV_ACTION_LOSS_MASKS"] is False:
+            config["CONV_ACTION_LOSS_MASKS"] = ["None"] * num_convs
+        elif isinstance(config["CONV_ACTION_LOSS_MASKS"], list) and len(config["CONV_ACTION_LOSS_MASKS"]) == 1 and num_convs > 1:
+            config["CONV_ACTION_LOSS_MASKS"] = config["CONV_ACTION_LOSS_MASKS"] * num_convs
+        if config["CONV_PI_INJECTION"] is False:
+            config["CONV_PI_INJECTION"] = ["None"] * num_convs
+        elif isinstance(config["CONV_PI_INJECTION"], list) and len(config["CONV_PI_INJECTION"]) == 1 and num_convs > 1:
+            config["CONV_PI_INJECTION"] = config["CONV_PI_INJECTION"] * num_convs
+        shaping_mode = reward_shaping_mode(config)
+        resolved_classifier = build_resolved_classifier_for_config(config)
+        verifier, convention_labels = get_verifier(config)
+        config["CONVENTIONS_STR"] = convention_labels
+        env = BaseConventionRewardWrapper(
+            env=env,
+            verifier=verifier,
+            r_mix=config["R_MIX"],
+            reward_shaping_mode=shaping_mode,
+            resolved_classifier=resolved_classifier,
+        )
+    legacy_convention_names = tuple(config["CONVENTIONS_STR"])
 
     def _log_legacy_convention_metrics(info_dict_TB, process_id):
         log_convention_metrics(info_dict_TB, process_id, legacy_convention_names)
 
-    env = BaseConventionRewardWrapper(
-        env=env,
-        verifier=verifier,
-        r_mix=config["R_MIX"],
-        reward_shaping_mode=shaping_mode,
-        resolved_classifier=resolved_classifier,
-    )
     # Wrap environment with a logging wrapper that records episode-level stats.
     env = ConventionRewardLogWrapper(env)
     # Helper for belief marginalisation used in OBL fictitious rollouts.
@@ -467,14 +478,15 @@ def make_train(config, run_name, wandb_run_name):
 
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-                get_available_actions_fn = partial(
-                    verifier.get_available_actions,
-                    env.agents,
-                    masks=config["CONV_PI_INJECTION"],
-                )
-                avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
-                    env_state_E_.env_state.env_state, avail_actions_EA_
-                )
+                if not production_route:
+                    get_available_actions_fn = partial(
+                        verifier.get_available_actions,
+                        env.agents,
+                        masks=config["CONV_PI_INJECTION"],
+                    )
+                    avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
+                        env_state_E_.env_state.env_state, avail_actions_EA_
+                    )
 
                 avail_actions_BA = jax.lax.stop_gradient(
                     batchify(avail_actions_EA_, env.agents, config["NUM_ACTORS"])
@@ -560,14 +572,19 @@ def make_train(config, run_name, wandb_run_name):
                 }
                 # Get action loss masking for each environment
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-                get_available_actions_fn = partial(
-                    verifier.get_available_actions,
-                    env.agents,
-                    masks=config["CONV_ACTION_LOSS_MASKS"],
-                )
-                conv_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
-                    env_state_E_.env_state.env_state, avail_actions_EA_
-                )
+                if production_route:
+                    conv_actions_EA_ = jax.tree.map(
+                        jnp.zeros_like, avail_actions_EA_
+                    )
+                else:
+                    get_available_actions_fn = partial(
+                        verifier.get_available_actions,
+                        env.agents,
+                        masks=config["CONV_ACTION_LOSS_MASKS"],
+                    )
+                    conv_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
+                        env_state_E_.env_state.env_state, avail_actions_EA_
+                    )
                 # conv_actions_EA_ is dict {agent: (E, A)}; batchify expects that and returns (B, A)
                 conv_actions_B = batchify(conv_actions_EA_, env.agents, config["NUM_ACTORS"]).squeeze()
                 
@@ -1043,7 +1060,7 @@ def make_train(config, run_name, wandb_run_name):
                             actor_loss
                             + config["VF_COEF"] * value_loss
                             - config["ENT_COEF"] * entropy
-                            + config["CONV_ACTION_MASKING_COEF"] * conv_action_masking_loss
+                            + config.get("CONV_ACTION_MASKING_COEF", 0.0) * conv_action_masking_loss
                         )
 
                         # EXTRA DIAGNOSTICS
@@ -1364,7 +1381,8 @@ def make_train(config, run_name, wandb_run_name):
                     before_bm_eval = time.time()
                     _config = copy.deepcopy(config)
                     if config["ACTOR_CRITIC_FOLDER"] is False:
-                        _config["CONV_PI_INJECTION"] = "IFFI" # only do this for bm eval rollouts
+                        if not production_route:
+                            _config["CONV_PI_INJECTION"] = "IFFI" # only do this for bm eval rollouts
                     bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, conv_idx, _config)
                     now = time.time()
                     print(f"{conv_str_repr} Time for BM Evaluation:", now-before_bm_eval)
@@ -1466,7 +1484,10 @@ def _get_run_name_and_tags(config):
             tags += [num_agents]
             tags += ["IPPO"]
 
-        r_mix = normalize_reward_mix(config["R_MIX"], len(config["CONVENTIONS"]))
+        r_mix = normalize_reward_mix(
+            config.get("R_MIX", False),
+            len(config.get("CONVENTIONS", config.get("CONVENTIONS_STR", ["HSM"]))),
+        )
         if any(any(float(v) != 0.0 for v in t) for t in r_mix):
             # convention_name = config["CONVENTION"][0] + "_" + str(config["CONVENTION"][1]) + "_" + config["CONVENTION"][2] + "_" + str(config["CONVENTION"][3])
             run_name += "_R_MIX" # + str(config["R_MIX"])
@@ -1487,7 +1508,7 @@ def _get_run_name_and_tags(config):
             tags += ["L" + level]
 
         # CONV_PI_INJECTION is a list (one entry per verifier); tag by unique non-None values
-        pi_injection = config["CONV_PI_INJECTION"]
+        pi_injection = config.get("CONV_PI_INJECTION", False)
         if isinstance(pi_injection, str):
             pi_injection = [pi_injection]
         active = {m for m in pi_injection if m and str(m).strip().upper() != "NONE"}

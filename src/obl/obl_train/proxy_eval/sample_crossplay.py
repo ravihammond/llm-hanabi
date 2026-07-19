@@ -245,7 +245,18 @@ def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[di
     if not isinstance(train_cfg, dict):
         return None
 
-    if "VERIFIER_TYPE" not in train_cfg or "CONVENTIONS" not in train_cfg:
+    if "VERIFIER_TYPE" not in train_cfg:
+        return None
+
+    if train_cfg["VERIFIER_TYPE"] == "h-group":
+        return {
+            "VERIFIER_TYPE": "h-group",
+            "HSM_SEMANTIC_PROFILE": train_cfg.get(
+                "HSM_SEMANTIC_PROFILE", "level-1"
+            ),
+            "HSM_ENABLE_MCVP": train_cfg.get("HSM_ENABLE_MCVP", False),
+        }
+    if "CONVENTIONS" not in train_cfg:
         return None
 
     # R_MIX can be False (no shaping), None/missing (same), or list of (applies, played, broken) per verifier.
@@ -271,15 +282,31 @@ def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
 
     ensure_train_code_on_path()
     from conventions.base import BaseConventionRewardWrapper  # noqa: WPS433 (import inside for path hack)
-    from conventions.utils import get_verifier  # noqa: WPS433
+    from conventions.utils import (  # noqa: WPS433
+        FlatVerifierRuntime,
+        ProductionHSMRuntime,
+        get_convention_runtime,
+    )
 
-    verifier, convention_strs = get_verifier(convention_cfg)
+    convention_runtime = get_convention_runtime(convention_cfg)
+    if isinstance(convention_runtime, ProductionHSMRuntime):
+        env = production_hsm.ProductionHSMIPPOWrapper(
+            base_env,
+            implementation=convention_runtime.implementation,
+            semantic_profile=convention_runtime.semantic_profile,
+        )
+        return env, True, list(convention_runtime.labels)
+    assert isinstance(convention_runtime, FlatVerifierRuntime)
     r_mix = convention_cfg.get("R_MIX")
     if r_mix is False:
         r_mix = None
     # None → wrapper uses [(0,0,0)]*n_verifiers; list of tuples → use as-is.
-    env = BaseConventionRewardWrapper(env=base_env, verifier=verifier, r_mix=r_mix)
-    return env, True, convention_strs
+    env = BaseConventionRewardWrapper(
+        env=base_env,
+        verifier=convention_runtime.verifier,
+        r_mix=r_mix,
+    )
+    return env, True, list(convention_runtime.labels)
 
 
 def load_flax_safetensors(path: str):
@@ -566,7 +593,10 @@ class RLConvPolicy:
         ensure_train_code_on_path()
 
         from agent import Agent as TrainAgent  # noqa: WPS433 (import inside for path hack)
-        from conventions.utils import get_verifier  # noqa: WPS433
+        from conventions.utils import (  # noqa: WPS433
+            ProductionHSMRuntime,
+            get_convention_runtime,
+        )
         from safetensors.flax import load_file as st_load_flax  # noqa: WPS433
 
         if config_dict is None and config_yaml_path is None:
@@ -637,10 +667,15 @@ class RLConvPolicy:
                 "Fix by passing matching --num_players or using a config from the same environment."
             )
 
-        # Build verifier (may be UnionConventionVerifier) for action masking.
-        verifier, _ = get_verifier(config)
-        self.verifier = verifier
-        self.mask_type = config.get("CONV_PI_INJECTION", None)
+        # Production HSM never changes policy availability. Legacy checkpoints
+        # retain only their explicitly configured reproduction masking.
+        convention_runtime = get_convention_runtime(config)
+        if isinstance(convention_runtime, ProductionHSMRuntime):
+            self.verifier = None
+            self.mask_type = None
+        else:
+            self.verifier = convention_runtime.verifier
+            self.mask_type = config.get("CONV_PI_INJECTION", None)
 
         # Load full ActorCritic params (eval.py style).
         flat = st_load_flax(params_path)
@@ -1552,16 +1587,28 @@ def main():
         conv_cfg = None
         if args.convention_cfg:
             conv_raw = load_yaml_dict_resolved(args.convention_cfg)
-            r_mix = conv_raw.get("R_MIX")
-            if r_mix is False:
-                r_mix = None
-            conv_cfg = {
-                "VERIFIER_TYPE": conv_raw.get("VERIFIER_TYPE"),
-                "CONVENTIONS": conv_raw.get("CONVENTIONS"),
-                "R_MIX": r_mix,
-            }
-            if conv_cfg["VERIFIER_TYPE"] is None or conv_cfg["CONVENTIONS"] is None:
-                raise ValueError("--convention_cfg must contain VERIFIER_TYPE and CONVENTIONS.")
+            if conv_raw.get("VERIFIER_TYPE") == "h-group":
+                conv_cfg = {
+                    "VERIFIER_TYPE": "h-group",
+                    "HSM_SEMANTIC_PROFILE": conv_raw.get(
+                        "HSM_SEMANTIC_PROFILE", "level-1"
+                    ),
+                    "HSM_ENABLE_MCVP": conv_raw.get("HSM_ENABLE_MCVP", False),
+                }
+            else:
+                r_mix = conv_raw.get("R_MIX")
+                if r_mix is False:
+                    r_mix = None
+                conv_cfg = {
+                    "VERIFIER_TYPE": conv_raw.get("VERIFIER_TYPE"),
+                    "CONVENTIONS": conv_raw.get("CONVENTIONS"),
+                    "R_MIX": r_mix,
+                }
+                if conv_cfg["VERIFIER_TYPE"] is None or conv_cfg["CONVENTIONS"] is None:
+                    raise ValueError(
+                        "legacy --convention_cfg must contain "
+                        "VERIFIER_TYPE and CONVENTIONS"
+                    )
         else:
             conv_cfg = infer_convention_cfg_from_policy_cfg(args.pol1_cfg) or infer_convention_cfg_from_policy_cfg(args.pol2_cfg)
             if conv_cfg is None:
@@ -1569,7 +1616,8 @@ def main():
 
         # Metrics do not require reward shaping; pass None so wrapper uses [(0,0,0)]*n_verifiers.
         conv_cfg = dict(conv_cfg)
-        conv_cfg["R_MIX"] = None
+        if conv_cfg["VERIFIER_TYPE"] != "h-group":
+            conv_cfg["R_MIX"] = None
 
         base_env, has_conv_wrapper, convention_strs = maybe_wrap_env_with_conventions(base_env, conv_cfg)
         args.collect_convention_metrics = bool(has_conv_wrapper)

@@ -1,0 +1,85 @@
+# Canonical production HSM training configuration. This file is intentionally
+# standalone so Hydra cannot inherit legacy flat-verifier fields.
+
+# PPO hyperparameters
+LR: 5e-4
+NUM_ENVS: 1024
+NUM_STEPS: 128
+TOTAL_TIMESTEPS: 1e10
+UPDATE_EPOCHS: 4
+NUM_MINIBATCHES: 4
+GAMMA: 0.999
+GAE_LAMBDA: 0.9
+CLIP_EPS: 0.2
+VF_COEF: 0.5
+MAX_GRAD_NORM: 0.5
+ANNEAL_LR: true
+ENT_COEF: 0.05
+
+# Actor-critic network
+CRITIC_CENTRALIZED: false
+RNN: LSTM
+NUM_RNN_LAYERS: 2
+NUM_FF_LAYERS: 0
+LAYER_WIDTH: 512
+PUBLIC_RNN: false
+ACTOR_FF_STREAM: false
+CRITIC_FF_STREAM: false
+MULTIPLY_PUBLIC_PRIVATE: true
+LAYER_NORM: false
+DROPOUT_RATE: 0.0
+PRE_LSTM_DROPOUT: false
+POST_LSTM_LAYER_NORM: false
+
+# Belief-model and OBL settings retained by the shared IPPO implementation
+BM_LR: 1e-3
+BM_NUM_STEPS: 128
+BM_TOTAL_TIMESTEPS: 1.5e8
+NUM_FF_LAYERS_ENCODER: 2
+NUM_FF_LAYERS_DECODER: 0
+OBL: false
+ACTING_PLAYER_ONLY: true
+k: 2
+CONV_BELIEF_INJECTION: false
+CONV_AWARE_OBS: false
+INCLUDE_DISCARD: false
+CONV_WEIGHT: 1.0
+
+# Environment
+ENV_NAME: hanabi
+ENV_KWARGS:
+  num_agents: 2
+
+# Run control
+WANDB_MODE: online
+WANDB_PROJECT: ""
+LOG_INTERVAL: 1000
+XP_LOGGING: false
+GREEDY_EVAL: true
+SUFFIX: _HSM_RCPO
+CHECKPOINTS: false
+SEED: 10
+TRAIN_POLICY: true
+TRAIN_BELIEF_MODEL: false
+ACTOR_CRITIC_FOLDER: false
+BELIEF_MODEL_FOLDER: false
+CONV_AWARE_BELIEF_MODEL: false
+HYP_TUNE: false
+DEBUG: false
+
+# Production HSM semantics and RCPO consumer configuration
+VERIFIER_TYPE: h-group
+HSM_SEMANTIC_PROFILE: level-1
+HSM_ENABLE_MCVP: false
+REWARD_SHAPING_MODE: adaptive_constraint
+CONSTRAINT_CONTROLLER: rcpo
+CONSTRAINT_OBJECTIVE: balanced_max
+ALPHA_COND: 0.05
+ALPHA_GLOBAL: 0.01
+CONSTRAINT_EPS: 1e-8
+INITIAL_LAMBDA: 0.0
+MAX_LAMBDA: 100.0
+RCPO_LR: 0.01
+PID_KP: 0.05
+PID_KI: 0.005
+PID_KD: 0.0

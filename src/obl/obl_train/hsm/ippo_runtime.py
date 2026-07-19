@@ -189,6 +189,7 @@ def ippo_hsm_constraint_info(
     action_time: ActionTimeClassificationRecord,
     *,
     num_agents: int,
+    acting_agent_index: jnp.ndarray | None = None,
 ) -> dict[str, jnp.ndarray]:
     """Project one detached selected-action record onto the RCPO boundary.
 
@@ -199,6 +200,9 @@ def ippo_hsm_constraint_info(
     Args:
         action_time: Immutable pre-transition selected-action classification.
         num_agents: Static number of agents in the IPPO environment.
+        acting_agent_index: Optional authority-agent index occupying the acting
+            physical seat. Defaults to the HSM perspective when seat order is
+            identity.
 
     Returns:
         Stop-gradient rollout info containing ``hsm_violation`` and
@@ -212,14 +216,17 @@ def ippo_hsm_constraint_info(
     if num_agents < 2 or num_agents > 5:
         raise ValueError("HSM constraint projection requires two to five agents")
     perspective = action_time.perspective_player
+    acting_agent = perspective if acting_agent_index is None else acting_agent_index
     # Eager validation gives callers an actionable error without attempting to
     # concretize a dynamic player index while this projection is JAX-traced.
-    if not isinstance(perspective, jax.core.Tracer):
-        perspective_index = int(perspective)
-        if perspective_index < 0 or perspective_index >= num_agents:
-            raise ValueError("action-time perspective is outside the IPPO topology")
+    if acting_agent.shape != () or acting_agent.dtype != jnp.dtype(jnp.int8):
+        raise ValueError("acting agent index violates its fixed scalar schema")
+    if not isinstance(acting_agent, jax.core.Tracer):
+        agent_index = int(acting_agent)
+        if agent_index < 0 or agent_index >= num_agents:
+            raise ValueError("acting agent is outside the IPPO topology")
 
-    is_acting_player = jnp.arange(num_agents, dtype=jnp.int8) == perspective
+    is_acting_player = jnp.arange(num_agents, dtype=jnp.int8) == acting_agent
     hsm_violation = (
         is_acting_player.astype(jnp.float32)
         * action_time.final_violation.astype(jnp.float32)
