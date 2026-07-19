@@ -178,6 +178,34 @@ def test_research_control_client_publishes_authorized_hsm_snapshot(monkeypatch) 
     )
 
 
+def test_research_control_client_publishes_hsm_snapshot_failure(monkeypatch) -> None:
+    captured = {}
+
+    def fake_urlopen(request, *, timeout):
+        captured["url"] = request.full_url
+        captured["body"] = request.data
+        return _FakeResponse(b'{"status": "published"}')
+
+    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
+    client = ResearchControlClient(
+        base_url="http://127.0.0.1:8081", admin_token="secret"
+    )
+
+    result = client.publish_hsm_snapshot_failure(
+        "single_game_102",
+        request_id=9,
+        error="Exact HSM evaluation failed.",
+    )
+
+    assert result == {"status": "published"}
+    assert captured["url"].endswith(
+        "/research/sessions/single_game_102/hsm-snapshot-failure"
+    )
+    assert captured["body"] == (
+        b'{"request_id": 9, "error": "Exact HSM evaluation failed."}'
+    )
+
+
 def test_research_control_client_reports_rejected_payload(monkeypatch) -> None:
     def fake_urlopen(_request, *, timeout):
         raise error.HTTPError(

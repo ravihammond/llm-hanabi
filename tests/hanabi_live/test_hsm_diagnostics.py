@@ -15,6 +15,7 @@ from hanabi_live.hsm_diagnostics import (
     LiveHSMRunDiagnostics,
     debug_capabilities_from_config,
 )
+from hanabi_live.hsm_inspector import service_hsm_snapshot_requests
 from obl.obl_train.hsm.config import semantic_profile_from_config
 from obl.obl_train.hsm.contract import (
     MAX_ACTIONS,
@@ -125,6 +126,18 @@ class _BlockingSnapshotAdapter(_RecordingLiveAdapter):
                 self.snapshot_started.set()
                 assert self.snapshot_release.wait(timeout=5)
         return super().evaluate(history, **kwargs)
+
+
+class _RecordingSnapshotPublisher:
+    def __init__(self) -> None:
+        self.publications: list[dict] = []
+        self.failure_publications: list[dict] = []
+
+    def publish_hsm_snapshot(self, _session_id, **publication):
+        self.publications.append(publication)
+
+    def publish_hsm_snapshot_failure(self, _session_id, **publication):
+        self.failure_publications.append(publication)
 
 
 def test_accepted_action_captures_the_pre_action_result_before_advancing(
@@ -350,6 +363,30 @@ def test_snapshot_requests_use_only_authority_published_legal_actions(tmp_path) 
     assert bool(adapter.evaluations[-1]["legal_action_mask"][4])
 
 
+def test_authority_legal_actions_are_projected_once_per_replay_boundary(
+    tmp_path,
+) -> None:
+    adapter = _RecordingLiveAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "switchable"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+
+    diagnostics.publish_current_legal_actions([{"id": 3}, {"id": 4}])
+    diagnostics.publish_current_legal_actions([{"id": 3}, {"id": 4}])
+
+    assert adapter.calls.count("project") == 1
+
+
 def test_terminal_boundary_has_no_fabricated_decision_actor(tmp_path) -> None:
     adapter = _TerminalLiveAdapter()
     diagnostics = LiveHSMRunDiagnostics(
@@ -490,6 +527,213 @@ def test_concurrent_snapshot_resolvers_compute_one_exact_result(tmp_path) -> Non
     assert not second.is_alive()
     assert during.status == "pending"
     assert adapter.snapshot_entries == 1
+
+
+def test_snapshot_polling_stays_responsive_while_exact_evaluation_runs(
+    tmp_path,
+) -> None:
+    adapter = _BlockingSnapshotAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
+        "/", 1
+    )[1]
+    publisher = _RecordingSnapshotPublisher()
+    request = {
+        "identity": "alice",
+        "request_id": 11,
+        "target_boundary": 0,
+        "evidence_boundary": 0,
+        "perspective_player": 0,
+        "actor_player": 0,
+    }
+    adapter.block_snapshots = True
+
+    started = time.monotonic()
+    service_hsm_snapshot_requests(
+        [request],
+        diagnostics=diagnostics,
+        bearer_tokens={"alice": token},
+        control_client=publisher,
+        session_id="game-1",
+        player_names=["Alice", "Bob"],
+    )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5
+    assert adapter.snapshot_started.wait(timeout=1)
+    assert publisher.publications == []
+
+    adapter.snapshot_release.set()
+    deadline = time.monotonic() + 2
+    while not publisher.publications and time.monotonic() < deadline:
+        service_hsm_snapshot_requests(
+            [request],
+            diagnostics=diagnostics,
+            bearer_tokens={"alice": token},
+            control_client=publisher,
+            session_id="game-1",
+            player_names=["Alice", "Bob"],
+        )
+        time.sleep(0.01)
+
+    assert publisher.publications[0]["request_id"] == 11
+
+
+def test_background_snapshot_evaluations_are_serialized(tmp_path) -> None:
+    adapter = _BlockingSnapshotAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "switchable"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
+        "/", 1
+    )[1]
+    diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+    diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=1,
+    )
+    adapter.block_snapshots = True
+
+    diagnostics.schedule_pending_snapshots()
+    assert adapter.snapshot_started.wait(timeout=1)
+    time.sleep(0.05)
+
+    assert adapter.snapshot_entries == 1
+    adapter.snapshot_release.set()
+
+
+def test_run_shutdown_waits_for_the_snapshot_worker_before_deleting_store(
+    tmp_path,
+) -> None:
+    adapter = _BlockingSnapshotAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
+        "/", 1
+    )[1]
+    diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+    temporary_path = diagnostics.temporary_path
+    adapter.block_snapshots = True
+    diagnostics.schedule_pending_snapshots()
+    assert adapter.snapshot_started.wait(timeout=1)
+    closed = threading.Event()
+
+    def close_diagnostics() -> None:
+        diagnostics.close()
+        closed.set()
+
+    close_thread = threading.Thread(target=close_diagnostics)
+    close_thread.start()
+
+    assert not closed.wait(timeout=0.05)
+    assert temporary_path.exists()
+    adapter.snapshot_release.set()
+    close_thread.join(timeout=2)
+    assert closed.is_set()
+    assert not temporary_path.exists()
+
+
+def test_snapshot_polling_publishes_an_explicit_failure_before_terminating(
+    tmp_path,
+) -> None:
+    adapter = _FailingSnapshotAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
+        "/", 1
+    )[1]
+    request = {
+        "identity": "alice",
+        "request_id": 12,
+        "target_boundary": 0,
+        "evidence_boundary": 0,
+        "perspective_player": 0,
+        "actor_player": 0,
+    }
+    diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+    adapter.fail = True
+    with pytest.raises(LiveHSMFatalError, match="exact solver defect"):
+        diagnostics.resolve_pending_snapshots()
+    publisher = _RecordingSnapshotPublisher()
+
+    with pytest.raises(LiveHSMFatalError, match="exact solver defect"):
+        service_hsm_snapshot_requests(
+            [request],
+            diagnostics=diagnostics,
+            bearer_tokens={"alice": token},
+            control_client=publisher,
+            session_id="game-1",
+            player_names=["Alice", "Bob"],
+        )
+
+    assert publisher.failure_publications == [
+        {"request_id": 12, "error": "Exact HSM evaluation failed."}
+    ]
 
 
 def test_run_store_retains_completed_artifacts_and_scavenges_abandoned_stores(

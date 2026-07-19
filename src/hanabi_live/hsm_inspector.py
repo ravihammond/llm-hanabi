@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from hanabi_live.hsm_diagnostics import LiveHSMFatalError
 from obl.obl_train.hsm.contract import (
     ActionTimeClassificationRecord,
     Classifier,
@@ -196,25 +197,35 @@ def service_hsm_snapshot_requests(
 ) -> None:
     """Resolve server-authorized browser requests and publish completed views."""
 
+    fatal_error: LiveHSMFatalError | None = None
     for request in requests:
         identity = str(request["identity"])
         token = bearer_tokens.get(identity)
         if token is None:
             continue
-        response = diagnostics.request_snapshot(
-            bearer_token=token,
-            target_boundary=int(request["target_boundary"]),
-            evidence_boundary=int(request["evidence_boundary"]),
-            perspective_player=int(request["perspective_player"]),
-        )
-        if response.status == "pending":
-            diagnostics.resolve_pending_snapshots()
+        try:
             response = diagnostics.request_snapshot(
                 bearer_token=token,
                 target_boundary=int(request["target_boundary"]),
                 evidence_boundary=int(request["evidence_boundary"]),
                 perspective_player=int(request["perspective_player"]),
             )
+            if response.status == "pending":
+                diagnostics.schedule_pending_snapshots()
+                response = diagnostics.request_snapshot(
+                    bearer_token=token,
+                    target_boundary=int(request["target_boundary"]),
+                    evidence_boundary=int(request["evidence_boundary"]),
+                    perspective_player=int(request["perspective_player"]),
+                )
+        except LiveHSMFatalError as exc:
+            control_client.publish_hsm_snapshot_failure(
+                session_id,
+                request_id=int(request["request_id"]),
+                error="Exact HSM evaluation failed.",
+            )
+            fatal_error = exc
+            continue
         if response.status != "ready" or response.result is None:
             continue
         physical_truth = None
@@ -237,6 +248,8 @@ def service_hsm_snapshot_requests(
             request_id=int(request["request_id"]),
             snapshot=snapshot,
         )
+    if fatal_error is not None:
+        raise fatal_error
 
 
 def _serialize_cards(

@@ -211,6 +211,8 @@ class LiveHSMRunDiagnostics:
         self._computing: set[DiagnosticSnapshotKey] = set()
         self._snapshots: dict[DiagnosticSnapshotKey, HSMResult] = {}
         self._snapshot_lock = threading.RLock()
+        self._background_snapshot_worker_active = False
+        self._background_snapshot_worker: threading.Thread | None = None
         self._generation_ids: set[int] = set()
         self._current_result: HSMResult | None = None
         self._fatal_error: str | None = None
@@ -390,11 +392,16 @@ class LiveHSMRunDiagnostics:
         history = self._active_history()
         generation_id = int(history.archive.generation_id)
         boundary = int(history.archive.transition_count)
+        boundary_key = (generation_id, boundary)
+        with self._snapshot_lock:
+            if boundary_key in self._legal_by_boundary:
+                return
         try:
             projection = self._adapter.project_legal_actions(history, legal_actions)
         except Exception as exc:
             self._fail_fatal(exc)
-        self._legal_by_boundary[(generation_id, boundary)] = projection
+        with self._snapshot_lock:
+            self._legal_by_boundary.setdefault(boundary_key, projection)
 
     def request_physical_truth(
         self,
@@ -452,6 +459,28 @@ class LiveHSMRunDiagnostics:
     def resolve_pending_snapshots(self) -> None:
         """Compute each requested exact coordinate once and publish atomically."""
 
+        history, pending = self._claim_pending_snapshots()
+        for key, legal_projection in pending:
+            self._resolve_snapshot(history, key, legal_projection)
+
+    def schedule_pending_snapshots(self) -> None:
+        """Start exact snapshot work without blocking the orchestration poll."""
+
+        with self._snapshot_lock:
+            if self._background_snapshot_worker_active:
+                return
+            self._background_snapshot_worker_active = True
+            worker = threading.Thread(
+                target=self._drain_pending_snapshots,
+                name=f"hsm-snapshot-worker-{self.run_id}",
+                daemon=True,
+            )
+            self._background_snapshot_worker = worker
+            worker.start()
+
+    def _claim_pending_snapshots(
+        self,
+    ) -> tuple[Any, list[tuple[DiagnosticSnapshotKey, jnp.ndarray]]]:
         with self._snapshot_lock:
             history = self._active_history()
             pending = [
@@ -460,34 +489,69 @@ class LiveHSMRunDiagnostics:
                 if key not in self._computing
             ]
             self._computing.update(key for key, _projection in pending)
-        for key, legal_projection in pending:
-            try:
-                result = self._adapter.evaluate(
-                    history,
-                    target_boundary=key.target_boundary,
-                    evidence_boundary=key.evidence_boundary,
-                    perspective_player=key.perspective_player,
-                    legal_action_mask=legal_projection,
-                    semantic_profile=self._semantic_profile,
-                )
-                actor = _decision_actor(history.archive, key.target_boundary)
-                if key.perspective_player != actor:
-                    # Observer-only results retain notes, connections, and
-                    # obligations but must never fabricate action meaning.
-                    result = result.replace(
-                        action_classification=_empty_action_classification(
-                            result.action_classification
-                        )
+        return history, pending
+
+    def _resolve_snapshot(
+        self,
+        history: Any,
+        key: DiagnosticSnapshotKey,
+        legal_projection: jnp.ndarray,
+    ) -> None:
+        try:
+            result = self._adapter.evaluate(
+                history,
+                target_boundary=key.target_boundary,
+                evidence_boundary=key.evidence_boundary,
+                perspective_player=key.perspective_player,
+                legal_action_mask=legal_projection,
+                semantic_profile=self._semantic_profile,
+            )
+            actor = _decision_actor(history.archive, key.target_boundary)
+            if key.perspective_player != actor:
+                # Observer-only results retain notes, connections, and
+                # obligations but must never fabricate action meaning.
+                result = result.replace(
+                    action_classification=_empty_action_classification(
+                        result.action_classification
                     )
-            except Exception as exc:
-                self._fail_fatal(exc)
-            with self._snapshot_lock:
-                self._snapshots[key] = result
-                self._pending.pop(key, None)
-                self._computing.discard(key)
-                self._append_artifact(
-                    "diagnostic_snapshots.jsonl", {"key": key, "result": result}
                 )
+        except Exception as exc:
+            self._fail_fatal(exc)
+        with self._snapshot_lock:
+            self._snapshots[key] = result
+            self._pending.pop(key, None)
+            self._computing.discard(key)
+            self._append_artifact(
+                "diagnostic_snapshots.jsonl", {"key": key, "result": result}
+            )
+
+    def _drain_pending_snapshots(self) -> None:
+        """Evaluate queued coordinates serially to avoid cold-JIT contention."""
+
+        while True:
+            with self._snapshot_lock:
+                next_pending = next(
+                    (
+                        (key, legal_projection)
+                        for key, legal_projection in self._pending.items()
+                        if key not in self._computing
+                    ),
+                    None,
+                )
+                if next_pending is None:
+                    self._background_snapshot_worker_active = False
+                    return
+                key, legal_projection = next_pending
+                history = self._active_history()
+                self._computing.add(key)
+            try:
+                self._resolve_snapshot(history, key, legal_projection)
+            except LiveHSMFatalError:
+                # The fatal state is recorded by the diagnostics authority and
+                # observed by the next orchestration poll.
+                with self._snapshot_lock:
+                    self._background_snapshot_worker_active = False
+                return
 
     def accept_action(
         self,
@@ -544,6 +608,10 @@ class LiveHSMRunDiagnostics:
     def close(self) -> None:
         """Delete this run's temporary store; retained artifacts stay separate."""
 
+        with self._snapshot_lock:
+            worker = self._background_snapshot_worker
+        if worker is not None and worker is not threading.current_thread():
+            worker.join()
         self._store.close()
 
     @classmethod

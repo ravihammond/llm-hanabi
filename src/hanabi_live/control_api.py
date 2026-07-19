@@ -143,6 +143,21 @@ class ResearchControlClient:
             "HSM snapshot publication",
         )
 
+    def publish_hsm_snapshot_failure(
+        self,
+        game_id: str,
+        *,
+        request_id: int,
+        error: str,
+    ) -> dict[str, Any]:
+        """Publish an explicit terminal failure to one waiting game client."""
+
+        return self._post_json(
+            f"/research/sessions/{game_id}/hsm-snapshot-failure",
+            {"request_id": request_id, "error": error},
+            "HSM snapshot failure publication",
+        )
+
     def get_session_status(self, game_id: str) -> dict[str, Any]:
         """Fetch live research session status from the control API."""
 
