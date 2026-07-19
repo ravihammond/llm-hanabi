@@ -45,6 +45,7 @@ from .ippo_runtime import (
     record_ippo_hsm_action,
     step_ippo_hsm_lane,
 )
+from .ippo_wrapper import ProductionHSMIPPOState, ProductionHSMIPPOWrapper
 from .contract import (
     ActionTimeClassificationRecord,
     BoundaryZeroGame,
@@ -117,6 +118,7 @@ from .workflow_adapters import (
     NormalizedHSMHistory,
     assert_hsm_archives_equal,
     boundary_zero_from_deck_order,
+    boundary_zero_from_jaxmarl_state,
     canonical_action_count,
     canonical_transition_from_action_id,
 )
@@ -153,6 +155,8 @@ __all__ = [
     "HSMResult",
     "IPPOHSMCacheKey",
     "IPPOHSMLaneState",
+    "ProductionHSMIPPOState",
+    "ProductionHSMIPPOWrapper",
     "HanabiLiveHSMAdapter",
     "FrameSolution",
     "KnowledgeQueryCache",
@@ -185,6 +189,7 @@ __all__ = [
     "assert_hsm_results_equal",
     "assert_hsm_archives_equal",
     "boundary_zero_from_deck_order",
+    "boundary_zero_from_jaxmarl_state",
     "capacity_manifest_artifact",
     "capture_action_time_classification",
     "canonical_action_count",

@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import sys
+import importlib
 from pathlib import Path
 
 import pytest
 import yaml
+from omegaconf import OmegaConf
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 TRAIN_SRC = REPO_ROOT / "src" / "obl" / "obl_train"
 if str(TRAIN_SRC) not in sys.path:
     sys.path.insert(0, str(TRAIN_SRC))
 
-from conventions.utils import get_verifier
+from obl.obl_train import hsm
+from conventions.utils import (
+    ProductionHSMRuntime,
+    get_convention_runtime,
+    get_verifier,
+    production_hsm_config,
+)
 
 def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
     """The explicit legacy route must retain the historical verifier meaning."""
@@ -34,11 +42,31 @@ def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
     ]
 
 
-def test_canonical_h_group_is_unavailable_until_atomic_cutover() -> None:
-    """The canonical route must never select the legacy or incomplete HSM."""
+def test_canonical_h_group_routes_to_complete_production_hsm() -> None:
+    """The canonical route selects replay-and-solve with its semantic profile."""
 
-    with pytest.raises(ValueError, match="not available.*legacy-h-group-flat"):
-        get_verifier({"VERIFIER_TYPE": "h-group"})
+    runtime = get_convention_runtime(
+        {
+            "VERIFIER_TYPE": "h-group",
+            "HSM_SEMANTIC_PROFILE": "level-1",
+            "HSM_ENABLE_MCVP": True,
+        }
+    )
+
+    assert isinstance(runtime, ProductionHSMRuntime)
+    assert isinstance(runtime.implementation, hsm.ArchiveReplaySpine)
+    assert int(runtime.semantic_profile.profile_id) == 2
+    assert runtime.labels == ("HSM",)
+
+
+def test_production_hsm_config_projection_owns_profile_defaults() -> None:
+    """Workflow adapters share one canonical production profile projection."""
+
+    assert production_hsm_config({"VERIFIER_TYPE": "h-group"}) == {
+        "VERIFIER_TYPE": "h-group",
+        "HSM_SEMANTIC_PROFILE": "level-1",
+        "HSM_ENABLE_MCVP": False,
+    }
 
 
 def test_verifier_names_are_matched_exactly() -> None:
@@ -53,8 +81,8 @@ def test_verifier_names_are_matched_exactly() -> None:
         )
 
 
-def test_repository_flat_experiment_configs_use_explicit_legacy_route() -> None:
-    """Checked-in flat experiments must retain explicit reproduction provenance."""
+def test_repository_h_group_configs_are_unambiguous() -> None:
+    """Checked-in routes must not mix canonical HSM and legacy fields."""
 
     roots = [
         TRAIN_SRC / "config",
@@ -67,23 +95,108 @@ def test_repository_flat_experiment_configs_use_explicit_legacy_route() -> None:
         for pattern in ("*.yaml", "*.yml"):
             for path in root.rglob(pattern):
                 documents = yaml.safe_load_all(path.read_text())
-                if any(_contains_ambiguous_h_group(document) for document in documents):
+                if any(_contains_mixed_h_group(document) for document in documents):
                     ambiguous.append(path.relative_to(REPO_ROOT))
 
     assert ambiguous == []
 
 
-def _contains_ambiguous_h_group(value: object) -> bool:
-    """Return whether structured config data selects the ambiguous route name."""
+def test_production_ippo_config_uses_only_canonical_hsm_fields() -> None:
+    """The runnable cutover config must not inherit the legacy field family."""
+
+    path = TRAIN_SRC / "config" / "ippo_maxent_hsm_rcpo.yaml"
+    config = yaml.safe_load(path.read_text())
+
+    runtime = get_convention_runtime(config)
+
+    assert isinstance(runtime, ProductionHSMRuntime)
+    assert config["VERIFIER_TYPE"] == "h-group"
+    assert config["REWARD_SHAPING_MODE"] == "adaptive_constraint"
+    assert config["CONSTRAINT_CONTROLLER"] == "rcpo"
+    assert not {
+        "CONVENTIONS",
+        "R_MIX",
+        "CONV_BELIEF_INJECTION",
+        "CONV_AWARE_OBS",
+        "CONV_AWARE_BELIEF_MODEL",
+        "CONV_WEIGHT",
+        "CONV_PI_INJECTION",
+        "CONV_ACTION_LOSS_MASKS",
+        "CONV_ACTION_MASKING_COEF",
+    }.intersection(config)
+
+
+@pytest.mark.parametrize(
+    "legacy_field",
+    [
+        "CONV_BELIEF_INJECTION",
+        "CONV_AWARE_OBS",
+        "CONV_AWARE_BELIEF_MODEL",
+        "CONV_WEIGHT",
+    ],
+)
+def test_canonical_h_group_rejects_legacy_belief_fields(
+    legacy_field: str,
+) -> None:
+    """Production HSM configuration cannot retain convention-belief controls."""
+
+    with pytest.raises(ValueError, match=legacy_field):
+        get_convention_runtime(
+            {
+                "VERIFIER_TYPE": "h-group",
+                legacy_field: False,
+            }
+        )
+
+
+def test_main_training_entrypoint_builds_with_canonical_hsm_config() -> None:
+    """The canonical config reaches IPPO setup without a legacy verifier."""
+
+    path = TRAIN_SRC / "config" / "ippo_maxent_hsm_rcpo.yaml"
+    config = OmegaConf.create(yaml.safe_load(path.read_text()))
+    train = importlib.import_module("obl.obl_train.train")
+
+    training_operation = train.make_train(config, "test", "test")
+
+    assert callable(training_operation)
+    assert config["CONVENTIONS_STR"] == ["HSM"]
+
+
+def test_production_contract_documents_final_cutover_and_cpu_gate() -> None:
+    """Operator documentation must describe the post-cutover contract."""
+
+    contract = (REPO_ROOT / "docs" / "reference" / "production-hsm-contract.md").read_text()
+
+    assert "remains unavailable until" not in contract
+    assert "runtime deliberately rejects canonical `h-group` before cutover" not in contract
+    assert "no automatic fallback" in contract
+    assert "tests/obl/obl_train/hsm/test_*.py" in contract
+    assert "CPU" in contract
+
+
+def _contains_mixed_h_group(value: object) -> bool:
+    """Return whether canonical HSM is combined with legacy configuration."""
 
     if isinstance(value, dict):
+        verifier_type = value.get("VERIFIER_TYPE", value.get("verifier_type"))
+        legacy_fields = {
+            "CONVENTIONS",
+            "R_MIX",
+            "CONV_PI_INJECTION",
+            "CONV_ACTION_LOSS_MASKS",
+            "ACTION_LOSS_MASKS",
+            "CONV_ACTION_MASKING_COEF",
+            "CONVENTION_OPPORTUNITY",
+            "CONVENTION_NOT_FOLLOWED",
+            "RESOLVED_CONVENTION_CLASSIFIER",
+        }
+        if verifier_type == "h-group" and legacy_fields.intersection(value):
+            return True
         for key, item in value.items():
-            if key in {"VERIFIER_TYPE", "verifier_type"} and item == "h-group":
-                return True
-            if _contains_ambiguous_h_group(item):
+            if _contains_mixed_h_group(item):
                 return True
     elif isinstance(value, list):
-        return any(_contains_ambiguous_h_group(item) for item in value)
+        return any(_contains_mixed_h_group(item) for item in value)
     return False
 
 

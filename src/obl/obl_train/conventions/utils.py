@@ -1,4 +1,7 @@
-from typing import Union
+from dataclasses import dataclass
+from typing import Any, Union
+
+from obl.obl_train import hsm
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
@@ -26,6 +29,10 @@ _LEGACY_H_GROUP_FIELDS = frozenset(
         "CONVENTIONS",
         "R_MIX",
         "CONV_PI_INJECTION",
+        "CONV_BELIEF_INJECTION",
+        "CONV_AWARE_OBS",
+        "CONV_AWARE_BELIEF_MODEL",
+        "CONV_WEIGHT",
         "CONV_ACTION_LOSS_MASKS",
         "ACTION_LOSS_MASKS",
         "CONV_ACTION_MASKING_COEF",
@@ -34,6 +41,35 @@ _LEGACY_H_GROUP_FIELDS = frozenset(
         "RESOLVED_CONVENTION_CLASSIFIER",
     }
 )
+
+
+@dataclass(frozen=True)
+class FlatVerifierRuntime:
+    """Resolved runtime for unit or legacy flat convention verification."""
+
+    verifier: Union[BaseConventionVerifier, UnionConventionVerifier]
+    labels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProductionHSMRuntime:
+    """Resolved runtime for the canonical replay-and-solve HSM route."""
+
+    implementation: hsm.ArchiveReplaySpine
+    semantic_profile: hsm.SemanticProfile
+    labels: tuple[str, ...] = ("HSM",)
+
+
+def production_hsm_config(config: Any) -> dict[str, Any]:
+    """Project the canonical route and semantic-profile configuration."""
+
+    if config.get("VERIFIER_TYPE") != PRODUCTION_H_GROUP:
+        raise ValueError("production HSM projection requires VERIFIER_TYPE h-group")
+    return {
+        "VERIFIER_TYPE": PRODUCTION_H_GROUP,
+        "HSM_SEMANTIC_PROFILE": config.get("HSM_SEMANTIC_PROFILE", "level-1"),
+        "HSM_ENABLE_MCVP": config.get("HSM_ENABLE_MCVP", False),
+    }
 
 
 def _reject_mixed_fields(config, *, forbidden_fields, route: str) -> None:
@@ -56,7 +92,27 @@ def get_convention_str(type, convention) -> str:
 
 def get_verifier(
     config: DictConfig,
-) -> Union[BaseConventionVerifier, UnionConventionVerifier]:
+) -> tuple[Union[BaseConventionVerifier, UnionConventionVerifier], list[str]]:
+    """Resolve a flat verifier route used by reproduction-only callers.
+
+    Canonical ``h-group`` callers must consume :func:`get_convention_runtime`
+    because the production HSM is not a flat verifier and cannot be passed to
+    legacy reward or action-masking interfaces.
+    """
+
+    runtime = get_convention_runtime(config)
+    if isinstance(runtime, ProductionHSMRuntime):
+        raise ValueError(
+            "h-group uses the production HSM runtime, not a flat verifier"
+        )
+    return runtime.verifier, list(runtime.labels)
+
+
+def get_convention_runtime(
+    config: Any,
+) -> FlatVerifierRuntime | ProductionHSMRuntime:
+    """Resolve exactly one legacy verifier or production HSM runtime."""
+
     verifier_type = config.get("VERIFIER_TYPE", "unit")
     if verifier_type == "unit":
         conventions = config.get("CONVENTIONS", [])
@@ -68,7 +124,10 @@ def get_verifier(
             verifier = UnitConventionVerifier(convention)
             verifiers.append(verifier)
             convention_strs.append(get_convention_str(verifier_type, convention))
-        return UnionConventionVerifier(verifiers), convention_strs
+        return FlatVerifierRuntime(
+            verifier=UnionConventionVerifier(verifiers),
+            labels=tuple(convention_strs),
+        )
     elif verifier_type == LEGACY_H_GROUP_FLAT:
         _reject_mixed_fields(
             config,
@@ -115,16 +174,19 @@ def get_verifier(
                 convention_strs.append("Prompt")
             else:
                 raise ValueError(f"Invalid convention: {convention}")
-        return UnionConventionVerifier(verifiers), convention_strs
+        return FlatVerifierRuntime(
+            verifier=UnionConventionVerifier(verifiers),
+            labels=tuple(convention_strs),
+        )
     elif verifier_type == PRODUCTION_H_GROUP:
         _reject_mixed_fields(
             config,
             forbidden_fields=_LEGACY_H_GROUP_FIELDS,
             route=PRODUCTION_H_GROUP,
         )
-        raise ValueError(
-            "h-group production execution is not available before atomic cutover; "
-            "use legacy-h-group-flat to reproduce flat-verifier experiments"
+        return ProductionHSMRuntime(
+            implementation=hsm.ArchiveReplaySpine(),
+            semantic_profile=hsm.semantic_profile_from_config(config),
         )
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

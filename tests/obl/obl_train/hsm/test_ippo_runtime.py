@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import jaxmarl
 import pytest
 
 from obl.obl_train import hsm
@@ -177,6 +178,65 @@ def test_ippo_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
         )
 
     assert not bool(lane.cache_valid)
+
+
+def test_production_ippo_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
+    """Canonical training publishes acting cost while preserving authority output."""
+
+    implementation = _SelectedActionCompiledHSM(ExactStatus.EXACT_TRUSTED)
+    profile = hsm.semantic_profile_from_config({})
+    authority = jaxmarl.make("hanabi", num_agents=2)
+    env = hsm.ProductionHSMIPPOWrapper(
+        authority,
+        implementation=implementation,
+        semantic_profile=profile,
+    )
+    reset_key = jax.random.PRNGKey(7)
+    _, state = env.reset(reset_key)
+    assert implementation.evaluation_count == 1
+    assert bool(state.hsm_lane.cache_valid)
+    raw_state = state.env_state
+    legal_before = env.get_legal_moves(raw_state)
+    actor_seat = int(jnp.argmax(raw_state.cur_player_idx))
+    actor_agent = int(raw_state.seat_order[actor_seat])
+    selected_action = 5
+    assert bool(legal_before[env.agents[actor_agent]][selected_action])
+    actions = {
+        agent: jnp.asarray(
+            selected_action if index == actor_agent else 20,
+            dtype=jnp.int32,
+        )
+        for index, agent in enumerate(env.agents)
+    }
+
+    _, next_state, reward, _, info = env.step(
+        jax.random.PRNGKey(8), state, actions
+    )
+
+    assert implementation.evaluation_count == 2
+    assert bool(next_state.hsm_lane.cache_valid)
+    assert int(next_state.hsm_lane.archive.transition_count) == 1
+    assert info["is_acting_player"].tolist() == [actor_agent == 0, actor_agent == 1]
+    assert info["hsm_violation"].tolist() == [
+        float(actor_agent == 0),
+        float(actor_agent == 1),
+    ]
+    assert info["env_reward"].tolist() == [
+        float(reward[agent]) for agent in env.agents
+    ]
+    assert not {
+        "convention_applies",
+        "convention_played",
+        "convention_broken",
+        "convention_action_taken",
+        "convention_reward",
+        "all_info",
+    }.intersection(info)
+    assert info["hsm_action_time"].selected_action_id.tolist() == [5, 5]
+    assert all(
+        jnp.array_equal(legal_before[agent], env.get_legal_moves(raw_state)[agent])
+        for agent in env.agents
+    )
 
 
 def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> None:

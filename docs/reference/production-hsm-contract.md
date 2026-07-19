@@ -10,9 +10,9 @@ types are not part of the contract.
 
 `VERIFIER_TYPE: legacy-h-group-flat` explicitly selects the existing flat
 verifier and preserves its partial convention list, masks, metrics, and reward
-configuration. `VERIFIER_TYPE: h-group` is reserved exclusively for the
-production replay-and-solve HSM and remains unavailable until the atomic
-cutover gate. A configuration cannot combine fields from these two families.
+configuration. `VERIFIER_TYPE: h-group` selects only the production
+replay-and-solve HSM. A configuration cannot combine fields from these two
+families.
 
 The production semantic profile is selected independently of reward shaping,
 constraint learning, and policy features:
@@ -39,9 +39,10 @@ Historical configuration containing `VERIFIER_TYPE: h-group` is ambiguous until
 its provenance is established. Migrate it to `legacy-h-group-flat` only when it
 is known to have been produced by the flat verifier. Otherwise retain or add
 artifact/schema provenance that identifies its producer before choosing a route.
-The runtime deliberately rejects canonical `h-group` before cutover and rejects
-mixed legacy and production fields; it never guesses an implementation from
-legacy fields.
+The runtime rejects mixed legacy and production fields and never guesses an
+implementation from legacy fields. A production HSM defect is fatal: no legacy
+result, neutral substitute, or stale cache can supply a policy decision, reward,
+metric, or RCPO update, and there is no automatic fallback.
 
 ## Fixed axes
 
@@ -89,9 +90,8 @@ complete capacitated matching, and answers `POSSIBLE`/`KNOWN` by exact
 assumption/refutation subsolves in the owning Knowledge Frame. Candidate
 verification independently rechecks the compiled constraints, while optional
 query-cache hits require exact-key equality and a disabled or full cache falls
-back to uncached work. Level-1 rule output and canonical-route wiring arrive in
-later tickets without changing the public operation boundary; the production
-route remains gated until that work passes the atomic cutover gate.
+back to uncached work. Level-1 rule output and canonical routing use this same
+public operation boundary.
 
 `ChronologicalScenario` is the normative behavioral format. It contains a
 Boundary-0 game, a fixed-shape chronological transition sequence, one declared
@@ -99,3 +99,27 @@ evaluation request, and one complete expected `HSMResult`. `run_scenario`
 builds the archive and records every transition only through the public
 operations, then compares every result leaf. Scenarios never seed private
 compiler rows, solver state, or incremental semantic memory.
+
+## CPU production gate
+
+Development and production acceptance run in the repository's pinned CPU JAX
+environment; no accelerator gate applies. Run the focused gate after every HSM
+semantic, structural, routing, training-consumer, evaluation-adapter, or live
+diagnostic change, and before a release or canonical-route change:
+
+```console
+uv run python -c "import jax; print('JAX:', jax.__version__, jax.devices())"
+for test_file in tests/obl/obl_train/hsm/test_*.py; do
+  uv run pytest "$test_file" -q || exit 1
+done
+uv run pytest tests/obl/obl_train/conventions/test_*.py -q
+uv run pytest tests/obl/obl_train/constraints/test_*.py -q
+uv run pytest tests/hanabi_live/test_hsm_diagnostics.py -q
+uv run python -m compileall -q src tests
+```
+
+The canonical `h-group` route is all-or-nothing. Any invalid input, grounded
+inconsistency, capacity or manifest violation, unresolved exact work, or JAX
+composition failure stops publication. `legacy-h-group-flat` remains available
+only for explicit reproduction runs and is never a recovery path for production
+HSM execution.

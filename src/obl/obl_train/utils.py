@@ -25,7 +25,7 @@ from functools import partial
 from flax.training.train_state import TrainState
 from omegaconf import OmegaConf
 from conventions.base import BaseConventionRewardWrapper
-from conventions.utils import get_verifier
+from conventions.utils import ProductionHSMRuntime, get_convention_runtime, get_verifier
 from jaxmarl.wrappers.baselines import LogWrapper
 from llm_hanabi.game_seed import (
     key_from_game_seed,
@@ -103,10 +103,21 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
 
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
+    production_route = config.get("VERIFIER_TYPE") == "h-group"
+    if production_route:
+        convention_runtime = get_convention_runtime(config)
+        assert isinstance(convention_runtime, ProductionHSMRuntime)
+        verifier = None
+        env = production_hsm.ProductionHSMIPPOWrapper(
+            env,
+            implementation=convention_runtime.implementation,
+            semantic_profile=convention_runtime.semantic_profile,
+        )
+    else:
+        verifier, _ = get_verifier(config)
+        env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
-    hsm_diagnostics = bool(config.get("HSM_EVAL_DIAGNOSTICS", False))
+    hsm_diagnostics = bool(config.get("HSM_EVAL_DIAGNOSTICS", False)) and not production_route
     hsm_profile = (
         production_hsm.semantic_profile_from_config(config)
         if hsm_diagnostics
@@ -204,7 +215,15 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             if hsm_diagnostics:
                 hsm_state = val[-1]
             environment_legal_A_ = env.get_legal_moves(env_state.env_state)
-            avail_actions_A_ = verifier.get_available_actions(env.agents, env_state.env_state, environment_legal_A_, config["CONV_PI_INJECTION"])
+            if production_route:
+                avail_actions_A_ = environment_legal_A_
+            else:
+                avail_actions_A_ = verifier.get_available_actions(
+                    env.agents,
+                    env_state.env_state,
+                    environment_legal_A_,
+                    config["CONV_PI_INJECTION"],
+                )
 
             # Debug: very small, throttled prints (only first few steps of an episode).
             if config.get("DEBUG_EVAL", False):
@@ -304,12 +323,28 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             obs_O_, env_state, reward, dones, info = env.step(_rng, env_state, actions)
 
             cum_reward += reward["__all__"]
-            if conv_idx > -1:
-                info = jax.tree_util.tree_map(lambda x: x[:,conv_idx], info['all_info'])
-            cum_convention_applies += info["convention_applies"].mean()
-            cum_convention_played += info["convention_played"].mean()
-            cum_convention_broken += info["convention_broken"].mean()
-            cum_convention_action_taken += info["convention_action_taken"].mean()
+            if production_route:
+                action_time = info["hsm_action_time"]
+                final_follow = action_time.final_follow[0].astype(jnp.float32)
+                final_violation = action_time.final_violation[0].astype(jnp.float32)
+                cum_convention_applies += 1.0
+                cum_convention_played += final_follow
+                cum_convention_broken += final_violation
+                cum_convention_action_taken += jnp.logical_or(
+                    action_time.final_follow[0],
+                    action_time.final_violation[0],
+                ).astype(jnp.float32)
+            else:
+                if conv_idx > -1:
+                    info = jax.tree_util.tree_map(
+                        lambda x: x[:, conv_idx], info["all_info"]
+                    )
+                cum_convention_applies += info["convention_applies"].mean()
+                cum_convention_played += info["convention_played"].mean()
+                cum_convention_broken += info["convention_broken"].mean()
+                cum_convention_action_taken += info[
+                    "convention_action_taken"
+                ].mean()
             done = dones["__all__"]
             ep_step += 1
             next_val = (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, cur_action, action_matrix)
@@ -562,8 +597,19 @@ def render_self_play_game(
     """
 
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    verifier, _ = get_verifier(config)
-    env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
+    production_route = config.get("VERIFIER_TYPE") == "h-group"
+    if production_route:
+        convention_runtime = get_convention_runtime(config)
+        assert isinstance(convention_runtime, ProductionHSMRuntime)
+        verifier = None
+        env = production_hsm.ProductionHSMIPPOWrapper(
+            env,
+            implementation=convention_runtime.implementation,
+            semantic_profile=convention_runtime.semantic_profile,
+        )
+    else:
+        verifier, _ = get_verifier(config)
+        env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
     agent = Agent(config, env)
 
     resolved_game_seed = int(config["EVAL_GAME_SEED"]) + int(config["EVAL_GAME_INDEX"])
@@ -608,12 +654,13 @@ def render_self_play_game(
             print_fn(line)
 
         avail_actions_A_ = env.get_legal_moves(raw_state)
-        avail_actions_A_ = verifier.get_available_actions(
-            env.agents,
-            raw_state,
-            avail_actions_A_,
-            config["CONV_PI_INJECTION"],
-        )
+        if not production_route:
+            avail_actions_A_ = verifier.get_available_actions(
+                env.agents,
+                raw_state,
+                avail_actions_A_,
+                config["CONV_PI_INJECTION"],
+            )
 
         actions = {}
         for i, agent_id in enumerate(env.agents):
