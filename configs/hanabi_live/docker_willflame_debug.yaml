@@ -1,0 +1,15 @@
+mode: single_game
+players:
+        - human:
+                  location: local
+                  name: Ravi
+                  hsm_debug: switchable
+        - willflame:
+                  name: "Willflame 1"
+                  level: 1
+        - willflame:
+                  name: "Willflame 2"
+                  level: 1
+        - willflame:
+                  name: "Willflame 3"
+                  level: 1
