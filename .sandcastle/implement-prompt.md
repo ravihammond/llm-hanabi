@@ -71,7 +71,8 @@ working on the issue.
 
 Aggregate HSM test runs are prohibited until the performance and memory work
 removes this temporary resource guardrail. This applies to
-`tests/obl/obl_train/hsm/**`, even when an issue explicitly names that path:
+`tests/obl/obl_train/conventions/h_group/**`, even when an issue explicitly
+names that path:
 
 - Run at most one explicitly relevant HSM test file, or selected test nodes
   from that file, per pytest process; run only one pytest process at a time.

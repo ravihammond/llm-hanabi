@@ -38,6 +38,8 @@ def test_canonical_package_exposes_no_removed_or_solver_helper_surface() -> None
     assert not (TRAIN_SRC / "hsm").exists()
     assert "ProductionHSMIPPOWrapper" not in h_group.__all__
     assert "ProductionHSMIPPOState" not in h_group.__all__
+    assert "HSMResultCacheIdentity" not in h_group.__all__
+    assert not hasattr(h_group, "HSMResultCacheIdentity")
     assert "solve_exact_program" not in h_group.__all__
     assert "query_cache_lookup" not in h_group.__all__
 
@@ -192,6 +194,21 @@ def test_h_group_contract_documents_final_cutover_and_cpu_gate() -> None:
     assert "tests/obl/obl_train/conventions/h_group/test_api.py" in contract
     assert "at most one explicitly relevant H-Group test file" in contract
     assert "CPU" in contract
+
+
+def test_repository_agent_guidance_uses_canonical_h_group_test_scope() -> None:
+    """Agent workflows guard the active canonical H-Group test package."""
+
+    guidance_paths = (
+        REPO_ROOT / "AGENTS.md",
+        REPO_ROOT / ".sandcastle" / "implement-prompt.md",
+        REPO_ROOT / ".sandcastle" / "merge-prompt.md",
+    )
+
+    for path in guidance_paths:
+        guidance = path.read_text()
+        assert "tests/obl/obl_train/conventions/h_group" in guidance
+        assert "tests/obl/obl_train/hsm" not in guidance
 
 
 def _contains_mixed_h_group(value: object) -> bool:

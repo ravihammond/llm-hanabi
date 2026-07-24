@@ -1,4 +1,4 @@
-# Canonical canonical HSM training configuration. This file is intentionally
+# Canonical HSM training configuration. This file is intentionally
 # standalone so Hydra cannot inherit legacy flat-verifier fields.
 
 # PPO hyperparameters

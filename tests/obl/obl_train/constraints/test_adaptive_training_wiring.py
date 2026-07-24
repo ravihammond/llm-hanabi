@@ -397,7 +397,7 @@ def test_shared_cost_advantage_helper_uses_raw_costs_for_dynamic_controllers() -
 
 
 def test_shared_cost_advantage_helper_uses_detached_hsm_costs() -> None:
-    """The production selected-action field reaches the actor loss unchanged."""
+    """The H-Group selected-action field reaches the actor loss unchanged."""
 
     info = {
         "hsm_violation": jax.lax.stop_gradient(

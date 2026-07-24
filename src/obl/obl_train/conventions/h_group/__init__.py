@@ -19,7 +19,6 @@ from .config import SemanticProfile, semantic_profile_from_config
 from .evaluation import (
     HSMEvaluationMetricTotals,
     HSMEvaluationMetricRates,
-    HSMResultCacheIdentity,
     JAXMARLHSMEvaluationDecision,
     JAXMARLHSMEvaluationState,
     add_evaluation_metrics,
@@ -86,7 +85,6 @@ __all__ = [
     "HSMEvaluationRequest",
     "HSMEvaluationMetricTotals",
     "HSMEvaluationMetricRates",
-    "HSMResultCacheIdentity",
     "HSMImplementation",
     "HSMArchiveState",
     "HSMResult",
