@@ -521,6 +521,20 @@ def test_compose_server_image_matches_live_stack_assumptions() -> None:
     assert "libc6-compat" not in dockerfile
 
 
+def test_repo_server_container_uses_init_and_direct_execution() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+    dockerfile = Path("docker/hanabi-live.Dockerfile").read_text(encoding="utf-8")
+
+    server = compose["services"]["hanabi-live-server"]
+
+    assert server["init"] is True
+    assert "command" not in server
+    assert 'ENTRYPOINT ["/root/hanabi-live/hanabi-live"]' in dockerfile
+    assert 'ENTRYPOINT ["/bin/sh"]' not in dockerfile
+    assert 'CMD ["-c", "/root/hanabi-live/hanabi-live"]' not in dockerfile
+
+
 def test_repo_compose_file_does_not_require_host_env_for_vanilla_stack() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
     text = compose_file.read_text(encoding="utf-8")
@@ -682,6 +696,46 @@ def test_repo_compose_file_marks_hanabi_live_server_healthy() -> None:
     ]
 
 
+def test_repo_compose_database_health_requires_initialized_schema_over_tcp() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    database = compose["services"]["hanabi-live-db"]
+
+    assert database["healthcheck"]["test"] == [
+        "CMD-SHELL",
+        (
+            'PGPASSWORD="$${DB_PASSWORD:-1234567890}" '
+            'psql -h 127.0.0.1 -U "$${DB_USER:-hanabiuser}" '
+            '-d "$${DB_NAME:-hanabi}" -tAc '
+            "\"SELECT 1 FROM metadata WHERE name = 'test_key' "
+            "AND value = 'test_value';\" | grep -qx 1"
+        ),
+    ]
+
+
+def test_repo_compose_healthchecks_poll_quickly_only_during_startup() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    for service_name in ("hanabi-live-db", "hanabi-live-server"):
+        healthcheck = compose["services"][service_name]["healthcheck"]
+        assert healthcheck["start_interval"] == "100ms"
+        assert healthcheck["start_period"] == "60s"
+        assert healthcheck["interval"] == "5s"
+
+
+def test_repo_compose_server_waits_for_healthy_database() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    server = compose["services"]["hanabi-live-server"]
+
+    assert server["depends_on"] == {
+        "hanabi-live-db": {"condition": "service_healthy"}
+    }
+
+
 def test_repo_compose_control_api_lives_in_hanabi_live_server() -> None:
     compose_file = Path("docker-compose.hanabi-live.yml")
     compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
@@ -731,6 +785,28 @@ def test_repo_compose_file_defines_shared_willflame_runtime_template() -> None:
     assert service["depends_on"]["hanabi-live-server"]["condition"] == (
         "service_healthy"
     )
+
+
+def test_shared_willflame_runtime_uses_init_for_extended_player_services() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    assert compose["services"]["willflame-runtime"]["init"] is True
+
+
+def test_repo_database_uses_clean_fast_shutdown() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    assert compose["services"]["hanabi-live-db"]["stop_signal"] == "SIGINT"
+
+
+def test_repo_services_retain_compose_default_stop_grace_period() -> None:
+    compose_file = Path("docker-compose.hanabi-live.yml")
+    compose = yaml.safe_load(compose_file.read_text(encoding="utf-8"))
+
+    for service in compose["services"].values():
+        assert "stop_grace_period" not in service
 
 
 def test_repo_compose_file_defines_cloudflare_remote_sidecar() -> None:

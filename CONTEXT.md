@@ -133,8 +133,8 @@ The observer-relative representation of Level-1 H-Group convention meaning for i
 _Avoid_: H-Group Semantic Memory, H-Group convention engine
 
 **HSM Classification Row**:
-A fixed rule-and-action entry that records the rule's hierarchy-resolved follow and violation results without treating peer semantic meanings as independent violations.
-_Avoid_: Semantic meaning row, strategy score
+A fixed rule-and-action entry that records two hierarchy-resolved Boolean results: follow and violation. When both are false, no additional classification state is stored or named; peer semantic meanings are not independent violations.
+_Avoid_: Semantic meaning row, strategy score, neutral classification, unresolved classification
 
 **HSM Semantic Evidence**:
 Fixed-shape explanatory evidence describing which peer meanings or derived properties support an HSM Classification Row, without independently classifying or ranking the action.
@@ -184,9 +184,45 @@ _Avoid_: Invalid identity sentinel, scalar physical identity
 A card-local restriction on latent Physical Card Identity, justified only by grounded facts available by a Replay Boundary and used during later retrospective replay without changing public history or historical player knowledge.
 _Avoid_: Corrected event, convention inference, retroactive clue
 
+**Literal Fact**:
+An observer-independent fact reconstructed directly from immutable HSM Archive State, including a clue's public action and touch geometry, that no convention interpretation may retract or rewrite.
+_Avoid_: Convention meaning, inferred belief, retractable fact
+
+**Grounded Fact**:
+An authority-validated physical restriction supplied by a Grounded Repair and available from its declared Replay Boundary, independently of convention interpretation.
+_Avoid_: Convention inference, semantic assumption, corrected history
+
+**Convention Application**:
+An observer-relative claim that a named H-Group rule gives one particular meaning to one historical action under a symbolic possible-world guard, including a teammate action whose classification depends on the observing player's still-hidden cards. Its identity remains stable as later evidence re-evaluates that guard.
+_Avoid_: Literal clue fact, authority action legality, globally accepted meaning
+
+**Convention Application State**:
+The exact three-valued status of a structurally valid Convention Application: `TRUE` when its guard holds in every represented possible world, `FALSE` when it holds in none, and `UNRESOLVED` when it holds in some but not others. An unresolved application remains symbolic until the distinction affects a required result.
+_Avoid_: Storage-row validity, probability, preferred interpretation
+
+**Mistaken Action**:
+A Canonical Transition for which every complete evidence-compatible HSM explanation proves at least one explicit H-Group convention violation after rule applicability, priority, and authorized exceptions are resolved. If any complete explanation remains convention-following, the action is not a Mistaken Action. Once established, its Literal Facts remain, but every Convention Application and Derived Belief sourced from that action is disabled.
+_Avoid_: False Convention Application, partially trusted action, minimum-relaxation source
+
+**Meaning Constraint**:
+An explicit H-Group-rule requirement over a named set of peer Convention Applications that states the minimum and maximum number permitted to be `TRUE`. Without such a rule-justified constraint, meanings are independent and may coexist.
+_Avoid_: Default one-hot meaning, preferred meaning, search heuristic
+
+**Justification Formula**:
+A canonical, shared, acyclic logical expression that records the exact facts and Convention Application states supporting a Derived Belief without expanding possible worlds or alternative explanations into separate search branches.
+_Avoid_: Flattened support list, enumerated world branch, mutable retraction chain
+
+**Derived Belief**:
+A convention-dependent card belief, Play Connection, Connection Obligation, or action-classification contribution whose Justification Formula determines whether it survives later evidence.
+_Avoid_: Literal Fact, Grounded Fact, unsupported semantic state
+
 **Observer Replay Projection**:
 The Replay-Boundary-specific and observer-specific view that exposes accessible physical facts while representing inaccessible identities symbolically; it is the only archive view semantic rules consume.
 _Avoid_: Raw archive state, omniscient game state
+
+**Observer-Legal Evidence**:
+Literal or grounded physical evidence available by an evidence Replay Boundary that the selected outer observer could genuinely possess, including remembered visible identities and later public reveals, while excluding actual still-hidden identities, Physical Truth Overlays, convention-derived assumptions, and assumed convention compliance.
+_Avoid_: Archive truth, hindsight omniscience, inferred compliance
 
 **HSM Result**:
 The complete observer-relative HSM interpretation for one target Replay Boundary, evidence boundary, and player perspective, produced by the single evaluation path shared by training, evaluation, and live diagnostics.
@@ -205,7 +241,7 @@ A diagnostic interpretation of a target Replay Boundary using only grounded evid
 _Avoid_: Original HSM version, recorded action-time classification, hindsight view
 
 **HSM Hindsight Viewpoint**:
-A diagnostic reinterpretation of a target Replay Boundary from one selected HSM Debug Perspective, using grounded evidence available at a selected later Replay Boundary without granting that later evidence to historical actors.
+A diagnostic reinterpretation of immutable history from one selected HSM Debug Perspective, using evidence legally available by a selected later Replay Boundary to prune impossible observer-relative worlds and reconsider convention meanings from their originating events. It neither exposes still-secret identities nor grants later evidence to historical actors.
 _Avoid_: Rewritten history, retroactive knowledge, omniscient classification
 
 **Action-Time Classification Record**:
@@ -213,8 +249,32 @@ The immutable selected-action classification captured before a Canonical Transit
 _Avoid_: Recomputed classification, hindsight classification, Diagnostic Snapshot
 
 **Diagnostic Snapshot**:
-A cached HSM Result for one target Replay Boundary, evidence boundary, and HSM Debug Perspective, retained separately from the immutable Action-Time Classification Record.
+A cached HSM Result for one target Replay Boundary, evidence boundary, and HSM Debug Perspective, containing one or more HSM Diagnoses and retained separately from the immutable Action-Time Classification Record.
 _Avoid_: Saved Replay, action-time classification, solver branch
+
+**HSM Diagnosis**:
+One complete evidence-compatible semantic world after shared Mistaken Actions have been applied, preserving a convention-source applicability assignment together with its correlated card beliefs, connections, obligations, and action classifications.
+_Avoid_: Diagnostic Snapshot, unguarded aggregate, source assignment alone
+
+**HSM Consensus Projection**:
+The explicitly labelled portion of an HSM Result that is true in every surviving HSM Diagnosis, excluding existential unions and diagnosis-dependent classifications.
+_Avoid_: Merged interpretation, best diagnosis, minimum-relaxation result
+
+**HSM Evaluation Failure**:
+A typed failure outcome produced instead of an HSM Result when Observer-Legal Evidence is physically unsatisfiable, the compiled semantic program is unsatisfiable, or a structural invariant fails; no partial HSM Result or Action-Time Classification Record is published.
+_Avoid_: Empty HSM Result, partial diagnosis, Mistaken Action
+
+**HSM Unsatisfiable Core**:
+One deterministic subset-minimal set of logical facts and constraints proving an observer-evidence or semantic-program contradiction, with stable coordinates back to its originating transition, H-Group rule, affected action, Stable Card, Play Connection, or Connection Obligation, and evidence availability.
+_Avoid_: Smallest possible core, search trace, structural error
+
+**HSM Invariant Failure**:
+The non-logical HSM Evaluation Failure payload for malformed compiled structure or exceeded correctness-bearing capacity, distinct from an HSM Unsatisfiable Core.
+_Avoid_: Convention violation, unsatisfiable core, partial result
+
+**One-Boundary HSM Profiling Run**:
+A diagnostic game run that advances without HSM evaluation to one selected Replay Boundary, performs exactly one instrumented HSM evaluation there, and reports startup, stage timing, and aggregate work statistics before stopping.
+_Avoid_: Training run, live HSM debugging, warm benchmark
 
 **Counterfactual Post-Clue Projection**:
 The transient observer-relative knowledge state formed by hypothetically applying a candidate clue's literal information and jointly supported HSM interpretation before classifying that clue. It is not a Replay Boundary and excludes reveal, draw, turn-advance, and future-event consequences.

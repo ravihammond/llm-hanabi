@@ -24,7 +24,6 @@ import {
   filterByParent,
   formatEligibleIssues,
   parentIssue,
-  type ReadyIssue,
 } from './issues.mts';
 import { planSchema, type PlannedIssue } from './plan-output.mts';
 import {
@@ -314,7 +313,18 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
     throw error;
   }
 
-  return plan.output.issues;
+  const candidates = new Map(eligibleIssues.map((issue) => [issue.number, issue]));
+  return plan.output.issues.map(({ number }) => {
+    const candidate = candidates.get(number);
+    if (candidate === undefined) {
+      throw new Error(`Planner selected ineligible issue #${number}.`);
+    }
+    return {
+      number,
+      title: candidate.title,
+      branch: `sandcastle/issue-${number}`,
+    };
+  });
 }
 
 async function implementAndReviewIssue(
@@ -537,7 +547,7 @@ async function mergeIssues(
         ['issue', 'list', '--state', 'open', '--limit', '1000', '--json', 'number,body'],
         {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']},
       ),
-    ) as ReadyIssue[];
+    ) as { readonly body: string }[];
     for (const parent of parentIssues) {
       if (!openIssues.some((issue) => parentIssue(issue.body) === parent)) {
         execFileSync('gh', ['issue', 'close', String(parent)], {stdio: 'inherit'});

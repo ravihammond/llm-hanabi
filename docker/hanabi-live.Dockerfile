@@ -50,7 +50,7 @@ FROM debian:bookworm-slim AS server
 ARG HANABI_LIVE_COMMIT
 LABEL org.opencontainers.image.revision="${HANABI_LIVE_COMMIT}"
 
-ENTRYPOINT ["/bin/sh"]
+ENTRYPOINT ["/root/hanabi-live/hanabi-live"]
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git wget \
@@ -76,5 +76,3 @@ RUN git init \
     && git config user.name "Hanabi Live Local Build" \
     && git add . \
     && git commit --quiet -m "Local runtime metadata for ${HANABI_LIVE_COMMIT}"
-
-CMD ["-c", "/root/hanabi-live/hanabi-live"]

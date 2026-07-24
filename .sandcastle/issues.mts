@@ -4,6 +4,9 @@ export interface ReadyIssue {
   readonly number: number;
   readonly title: string;
   readonly body: string;
+  readonly parent: { readonly number: number } | null;
+  readonly blockedBy: readonly { readonly state: string }[];
+  readonly labels: readonly { readonly name: string }[];
 }
 
 export function fetchReadyIssues(): ReadyIssue[] {
@@ -19,11 +22,17 @@ export function fetchReadyIssues(): ReadyIssue[] {
       '--limit',
       '100',
       '--json',
-      'number,title,body',
+      'number,title,body,parent,blockedBy,labels',
     ],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
   );
-  return JSON.parse(stdout) as ReadyIssue[];
+  const issues = JSON.parse(stdout) as ReadyIssue[];
+  return issues.filter(
+    (issue) =>
+      issue.parent !== null &&
+      !issue.labels.some((label) => label.name.startsWith('wayfinder:')) &&
+      !issue.blockedBy.some((blocker) => blocker.state === 'OPEN'),
+  );
 }
 
 export function fetchIssueTitle(issue: number): string {
@@ -59,7 +68,7 @@ export function filterByParent(
   issues: readonly ReadyIssue[],
   prd: number,
 ): ReadyIssue[] {
-  return issues.filter((issue) => parentIssue(issue.body) === prd);
+  return issues.filter((issue) => issue.parent?.number === prd);
 }
 
 export function formatEligibleIssues(issues: readonly ReadyIssue[]): string {

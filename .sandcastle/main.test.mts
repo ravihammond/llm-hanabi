@@ -220,8 +220,79 @@ if (args[0] === 'auth' && args[1] === 'token') {
 }
 if (args[0] === 'issue' && args[1] === 'list') {
   process.stdout.write(JSON.stringify([
-    {number: 51, title: 'child of 50', body: '## Parent\\n\\n#50'},
-    {number: 99, title: 'child of 7', body: '## Parent\\n\\n#7'}
+    {
+      number: 50,
+      title: 'PRD',
+      body: '## What to build\\n\\nEverything',
+      parent: null,
+      blockedBy: [],
+      labels: [{name: 'ready-for-agent'}]
+    },
+    {
+      number: 51,
+      title: 'child of 50',
+      body: '## Parent\\n\\n#50',
+      parent: {number: 50},
+      blockedBy: [],
+      labels: [{name: 'ready-for-agent'}],
+      assignees: [{login: 'ravi'}]
+    },
+    {
+      number: 52,
+      title: 'Wayfinder child',
+      body: '## Parent\\n\\n#50',
+      parent: {number: 50},
+      blockedBy: [],
+      labels: [{name: 'ready-for-agent'}, {name: 'wayfinder:task'}]
+    },
+    {
+      number: 53,
+      title: 'blocked child',
+      body: '## Parent\\n\\n#50',
+      parent: {number: 50},
+      blockedBy: [{number: 40, state: 'OPEN'}],
+      labels: [{name: 'ready-for-agent'}]
+    },
+    {
+      number: 54,
+      title: 'child with closed blocker',
+      body: '## Parent\\n\\n#50',
+      parent: {number: 50},
+      blockedBy: [{number: 41, state: 'CLOSED'}],
+      labels: [{name: 'ready-for-agent'}]
+    },
+    {
+      number: 7,
+      title: 'Fix auth',
+      body: '## Parent\\n\\n#1',
+      parent: {number: 1},
+      blockedBy: [],
+      labels: [{name: 'ready-for-agent'}]
+    },
+    {
+      number: 8,
+      title: 'Add cache',
+      body: '## Parent\\n\\n#1',
+      parent: {number: 1},
+      blockedBy: [],
+      labels: [{name: 'ready-for-agent'}]
+    },
+    {
+      number: 9,
+      title: 'Tighten logs',
+      body: '## Parent\\n\\n#1',
+      parent: {number: 1},
+      blockedBy: [],
+      labels: [{name: 'ready-for-agent'}]
+    },
+    {
+      number: 99,
+      title: 'child of 7',
+      body: '## Parent\\n\\n#7',
+      parent: {number: 7},
+      blockedBy: [],
+      labels: [{name: 'ready-for-agent'}]
+    }
   ]));
   process.exit(0);
 }
@@ -607,7 +678,7 @@ test('production CLI rejects non-positive numeric options', (t) => {
 });
 
 test('production CLI gives the planner filtered issues and structured output', (t) => {
-  const { events, result } = runMainCli(t, [
+  const { events, hostCalls, result } = runMainCli(t, [
     '--stdout',
     '--iterations',
     '1',
@@ -626,7 +697,17 @@ test('production CLI gives the planner filtered issues and structured output', (
   assert.equal(planner.options.promptFile, sandcastleFile('plan-prompt.md'));
   assert.match(planner.options.promptArgs.PRD_CONTEXT, /#50/);
   assert.match(planner.options.promptArgs.ELIGIBLE_ISSUES, /#51/);
+  assert.match(planner.options.promptArgs.ELIGIBLE_ISSUES, /#54/);
+  assert.doesNotMatch(planner.options.promptArgs.ELIGIBLE_ISSUES, /#50/);
+  assert.doesNotMatch(planner.options.promptArgs.ELIGIBLE_ISSUES, /#52/);
+  assert.doesNotMatch(planner.options.promptArgs.ELIGIBLE_ISSUES, /#53/);
   assert.doesNotMatch(planner.options.promptArgs.ELIGIBLE_ISSUES, /#99/);
+  const issueList = hostCalls.find(
+    (call) => call.command === 'gh' && call.args[0] === 'issue' && call.args[1] === 'list',
+  );
+  assert.ok(issueList);
+  assert.ok(issueList.args.includes('number,title,body,parent,blockedBy,labels'));
+  assert.equal(issueList.args.includes('--assignee'), false);
   assert.equal(
     planner.options.sandbox.env.COMPOSE_PROJECT_NAME,
     'sandcastle-llm-hanabi-main',
@@ -754,6 +835,46 @@ test('production CLI forces a requested issue and bypasses the planner', (t) => 
         call.args[1] === 'view' &&
         call.args[2] === '37',
     ),
+  );
+});
+
+test('production CLI reconstructs planned issue metadata from GitHub', (t) => {
+  const { events, result } = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        { number: 51, title: 'Invented title', branch: 'invented/branch' },
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  const createSandbox = events.find((event) => event.type === 'createSandbox');
+  const implement = events.find(
+    (event) => event.type === 'sandboxRun' && event.options.name === 'implement',
+  );
+  assert.equal(createSandbox.options.branch, 'sandcastle/issue-51');
+  assert.deepEqual(implement.options.promptArgs, {
+    ISSUE_NUMBER: '51',
+    ISSUE_TITLE: 'child of 50',
+    BRANCH: 'sandcastle/issue-51',
+    BASE_BRANCH: 'hgroup-ravi',
+  });
+});
+
+test('production CLI rejects planner numbers outside the candidate map', (t) => {
+  const { events, result } = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([{ number: 404 }]),
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Planner selected ineligible issue #404/);
+  assert.equal(
+    events.some(
+      (event) => event.type === 'createSandbox' || event.type === 'sandboxRun',
+    ),
+    false,
   );
 });
 
@@ -1176,9 +1297,22 @@ test('parentIssue returns undefined when there is no Parent section', () => {
 
 test('filterByParent keeps only issues whose parent is the PRD', () => {
   const issues: ReadyIssue[] = [
-    { number: 51, title: 'child of 50', body: '## Parent\n\n#50' },
-    { number: 99, title: 'child of 7', body: '## Parent\n\n#7' },
-    { number: 60, title: 'no parent', body: '## What to build\n\nstandalone' },
+    {
+      number: 51,
+      title: 'child of 50',
+      body: 'wrong legacy parent: #7',
+      parent: { number: 50 },
+      blockedBy: [],
+      labels: [],
+    },
+    {
+      number: 99,
+      title: 'child of 7',
+      body: 'wrong legacy parent: #50',
+      parent: { number: 7 },
+      blockedBy: [],
+      labels: [],
+    },
   ];
 
   assert.deepEqual(
@@ -1187,26 +1321,22 @@ test('filterByParent keeps only issues whose parent is the PRD', () => {
   );
 });
 
-test('planSchema accepts structured planner output', async () => {
+test('planSchema accepts planner-selected issue numbers without metadata', async () => {
   const result = await planSchema['~standard'].validate({
-    issues: [
-      { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
-    ],
+    issues: [{ number: 7 }],
   });
 
   assert.deepEqual(result, {
     value: {
-      issues: [
-        { number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7' },
-      ],
+      issues: [{ number: 7 }],
     },
   });
 });
 
-test('planSchema rejects planner output without branch names', async () => {
-  const result = await planSchema['~standard'].validate({
-    issues: [{ number: 7, title: 'Fix auth' }],
-  });
+test('planner prompt requests issue numbers without generated metadata', () => {
+  const prompt = readFileSync(sandcastleFile('plan-prompt.md'), 'utf8');
 
-  assert.ok('issues' in result);
+  assert.match(prompt, /{"issues": \[\s*{"number": 42},\s*{"number": 43}/);
+  assert.doesNotMatch(prompt, /"title":/);
+  assert.doesNotMatch(prompt, /"branch":/);
 });

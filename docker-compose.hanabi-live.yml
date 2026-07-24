@@ -4,6 +4,7 @@ services:
       context: .
       dockerfile: docker/hanabi-live.Dockerfile
       target: postgres
+    stop_signal: SIGINT
     env_file:
       - ./configs/hanabi_live/hanabi-live.local.env
     environment:
@@ -11,7 +12,9 @@ services:
       POSTGRES_DB: ${DB_NAME:-hanabi}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-1234567890}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${DB_USER:-hanabiuser}\" -d \"$${DB_NAME:-hanabi}\""]
+      test: ["CMD-SHELL", "PGPASSWORD=\"$${DB_PASSWORD:-1234567890}\" psql -h 127.0.0.1 -U \"$${DB_USER:-hanabiuser}\" -d \"$${DB_NAME:-hanabi}\" -tAc \"SELECT 1 FROM metadata WHERE name = 'test_key' AND value = 'test_value';\" | grep -qx 1"]
+      start_interval: 100ms
+      start_period: 60s
       interval: 5s
       timeout: 5s
       retries: 20
@@ -19,6 +22,7 @@ services:
       - hanabi_live_pgdata:/var/lib/postgresql/data
 
   hanabi-live-server:
+    init: true
     build:
       context: .
       dockerfile: docker/hanabi-live.Dockerfile
@@ -40,12 +44,14 @@ services:
       - ./configs/hanabi_live/hanabi-live.local.env:/root/hanabi-live/.env:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/public/js/bundles/main.min.js"]
+      start_interval: 100ms
+      start_period: 60s
       interval: 5s
       timeout: 5s
       retries: 20
-    command: ["-c", "/root/hanabi-live/hanabi-live"]
 
   willflame-runtime:
+    init: true
     image: node:22-bookworm
     profiles:
       - willflame-runtime-template
