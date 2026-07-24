@@ -736,9 +736,12 @@ If the environment auto-resets in `step`, record the terminal action and reveal 
 
 The engine must output violation masks, but whether any configuration hard-masks violating actions at training or inference versus using only convention cost remains unresolved.
 
-## Live package reality on the current branch
+## Removed prototype inventory
 
-The current branch is `hgroup-ravi` at `589257b989d1c9443c4bc1ad4073bb594a1c048b`. The nested package is a well-tested component prototype, not a production HSM.
+Before its removal, the nested package was a well-tested component prototype,
+not a production HSM. The following inventory is retained as design evidence
+for the intended replacement; it does not describe files that remain in the
+repository.
 
 Its useful foundations are real:
 
@@ -767,7 +770,7 @@ Actual semantic behavior is shallow:
 - The note renderer uses `R,Y,G,B,P` while the package’s environment mapping is `R,Y,G,W,B`, mislabelling indices 3 and 4.
 - Standard `[3,2,2,2,1]` copy counts are embedded in semantic logic, so the apparent layout abstraction does not imply variant support.
 
-The current architecture is explicitly incremental and anti-replay. `update_hgroup_state` consumes one transition and carries semantic stores forward. `public_state.py` declares its trace diagnostic-only. Tests assert advancement without replay and explicitly forbid event or replay logs, checkpoints, previous inference, repair epochs, rewind, semantic history, or recomputation fields.
+The removed architecture was explicitly incremental and anti-replay. `update_hgroup_state` consumed one transition and carried semantic stores forward. `public_state.py` declared its trace diagnostic-only. Its tests asserted advancement without replay and explicitly forbade event or replay logs, checkpoints, previous inference, repair epochs, rewind, semantic history, or recomputation fields.
 
 The diagnostic trace is not authoritative:
 
@@ -779,21 +782,21 @@ The code is JAX-shaped, not JAX-operational. State containers are pytrees, and t
 
 No test JITs, vmaps, or scans transition extraction, registry updates, rule interpretation, store updates, note projection, or `update_hgroup_state`. The package cannot enter the jitted and vmapped training step without redesign.
 
-The nested package has no consumer outside its own source and tests. `conventions/utils.py` routes verifier type `h-group` to legacy flat Chop, Play, Save, Good Touch, and Prompt verifiers.
+The nested package had no consumer outside its own source and tests. `conventions/utils.py` routed verifier type `h-group` independently of that prototype.
 
 `train.py`, `BaseConventionRewardWrapper`, adaptive constraints, policy or loss masks, evaluation, and proxy evaluation all use that legacy route or the direct `conventions/resolved.py` classifier. The wrapper state contains only raw environment state, not an HSM archive. Adaptive constraints are two-player-only and reject Prompt. No bridge or parity suite connects the nested Python prototype to the bundled reference H-Group implementation.
 
-The implementation history confirms the separation. The surviving nested core was added from April through the May focus, Play/Save, and note work. A nested resolved action classifier was briefly added and immediately reverted in June; subsequent constrained-RL integration developed the direct legacy convention path instead. Later training functionality therefore does not imply that the nested HSM advanced or became integrated.
+The implementation history confirms the separation. The removed nested core was added from April through the May focus, Play/Save, and note work. A nested resolved action classifier was briefly added and immediately reverted in June; subsequent constrained-RL integration developed the direct legacy convention path instead. Later training functionality therefore does not imply that the nested HSM advanced or became integrated.
 
-The tests are valuable component evidence but do not prove production behavior:
+The removed tests remain useful component evidence but did not prove production behavior:
 
 - Many semantic tests seed fireworks, clues, or family rows directly instead of deriving them from chronological games.
 - Waiting and note tests often hand-insert family rows.
 - No nested test covers Good Touch, Prompt/Finesse obligations, contradictions, replay, candidate-action classification, production-wrapper/JaxMARL integration, JIT/vmap/scan execution, complete games, or parity scenarios.
 - One notes “reordering” test projects the same state twice without reordering.
-- Existing anti-replay tests must be replaced because they enforce the opposite target architecture.
+- Any replacement tests must not restore the anti-replay assumptions that enforced the opposite target architecture.
 
-## Required change from current package to intended system
+## Required replacement
 
 The useful boundary is conceptual reuse, not preservation of the incremental core.
 
@@ -807,7 +810,7 @@ The useful boundary is conceptual reuse, not preservation of the incremental cor
 8. Add end-to-end chronological scenarios covering stale-source rejection, immutable historical classification, observer equivalence, Good Touch/Save override asymmetry, unique connection ownership, non-stacking Finesse, double-chop 2, convention-derived Trash, exact-search order invariance, fault-driven mask clearing, production-environment parity, and real JIT/vmap/scan behavior.
 9. Benchmark compile time, memory, node counts, microbatching, and pathological batch stragglers before calling the system production-ready.
 
-Do not route the target through the old flat predicates, preserve persistent semantic trees as a compatibility layer, or let current tests dictate the new architecture. The current package is neither complete nor production-ready, but its codec, stable-card and public-transition concepts, observer-boundary tests, and fixed-shape discipline provide a credible base for the replacement.
+Do not route the target through the old flat predicates, preserve persistent semantic trees as a compatibility layer, or let the removed tests dictate the new architecture. The prototype was neither complete nor production-ready, but its codec, stable-card and public-transition concepts, observer-boundary tests, and fixed-shape discipline provide design evidence for the replacement.
 
 ## Explicitly rejected alternatives and scope boundaries
 

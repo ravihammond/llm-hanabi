@@ -13,8 +13,13 @@
 - For narrow changes, start with one of:
   - the changed test file(s)
   - the nearest relevant test module or directory
-  - `uv run pytest tests/obl/obl_train/conventions/h_group/ -q` for h_group-only work
+  - at most one explicitly relevant H-Group test file, or selected test nodes from that file, per pytest process; run only one pytest process at a time
 - Do not use repo-wide test targets as the first validation pass.
+- Temporary resource guardrail: aggregate H-Group test runs are prohibited until the performance and memory work removes this restriction. This applies to both:
+  - `tests/obl/obl_train/hsm/**`
+  - `tests/obl/obl_train/conventions/h_group/**`
+- For either H-Group path, do not run a whole directory, a glob selecting all test files, a loop over every test file, or any broader command that collects those tests.
+- Run at most one explicitly relevant H-Group test file, or selected test nodes from that file, per pytest process; run only one pytest process at a time. Do not broaden H-Group coverage solely because many H-Group modules changed.
 - Run JAX verification only if you will run JAX-marked tests or touch code under `env/`:
   - `uv run python -c "import jax; print('JAX:', jax.__version__)"`
 - Escalate to broader coverage only when:
@@ -24,9 +29,9 @@
   - targeted tests suggest wider regression
   - the user explicitly asks for full regression
 - When broader non-JAX coverage is justified, use:
-  - `uv run pytest tests/ -q -m "not jax"`
-- Full-suite command:
-  - `uv run pytest tests/ -q`
+  - `uv run pytest tests/ -q -m "not jax" --ignore=tests/obl/obl_train/hsm --ignore=tests/obl/obl_train/conventions/h_group`
+- While the H-Group resource guardrail is active, do not run `uv run pytest tests/ -q`. The broadest permitted suite is:
+  - `uv run pytest tests/ -q --ignore=tests/obl/obl_train/hsm --ignore=tests/obl/obl_train/conventions/h_group`
 - Docker-backed validation is optional:
   - use Docker commands only when Docker access is explicitly available
 
@@ -62,14 +67,12 @@ Single-context repo: read root `CONTEXT.md`, root `docs/adr/`, and treat `src/ob
 
 ### Convention test scope
 
-This repo currently has two h-group-related convention areas. They are intentionally separate.
-
 Legacy/current convention code used by the active constrained-RL PRD lives directly under:
 
 - `src/obl/obl_train/conventions/*.py`
 - `tests/obl/obl_train/conventions/test_*.py`
 
-The nested `h_group` package is a newer/HSM/in-progress implementation and is not part of the default validation scope:
+The replay-and-solve HSM implementation lives under:
 
-- `src/obl/obl_train/conventions/h_group/**`
-- `tests/obl/obl_train/conventions/h_group/**`
+- `src/obl/obl_train/hsm/**`
+- `tests/obl/obl_train/hsm/**`

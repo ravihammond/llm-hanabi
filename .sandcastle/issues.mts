@@ -5,7 +5,10 @@ export interface ReadyIssue {
   readonly title: string;
   readonly body: string;
   readonly parent: { readonly number: number } | null;
-  readonly blockedBy: readonly { readonly state: string }[];
+  readonly blockedBy: {
+    readonly nodes: readonly { readonly state: string }[];
+    readonly totalCount: number;
+  };
   readonly labels: readonly { readonly name: string }[];
 }
 
@@ -31,7 +34,7 @@ export function fetchReadyIssues(): ReadyIssue[] {
     (issue) =>
       issue.parent !== null &&
       !issue.labels.some((label) => label.name.startsWith('wayfinder:')) &&
-      !issue.blockedBy.some((blocker) => blocker.state === 'OPEN'),
+      !issue.blockedBy.nodes.some((blocker) => blocker.state === 'OPEN'),
   );
 }
 

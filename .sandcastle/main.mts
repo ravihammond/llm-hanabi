@@ -51,6 +51,7 @@ const IMAGE_READY_CHECK = [
 
 interface Options {
   readonly stdout: boolean;
+  readonly idleTimeout: number;
   readonly iterations?: number;
   readonly issue?: number;
   readonly prd?: number;
@@ -75,6 +76,12 @@ function parseOptions(): Options {
     .name('sandcastle')
     .description('Configure and launch a Sandcastle agent run.')
     .option('--stdout', 'Stream sandbox logs live to stdout.', false)
+    .option(
+      '--idle-timeout <seconds>',
+      'Agent-output idle timeout in seconds.',
+      positiveInteger,
+      1800,
+    )
     .option(
       '--iterations <count>',
       'Override the maximum number of plan/implement/review/merge cycles.',
@@ -285,6 +292,10 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
   if (eligibleIssues.length === 0) {
     return [];
   }
+  if (eligibleIssues.length === 1) {
+    const [{ number, title }] = eligibleIssues;
+    return [{ number, title, branch: `sandcastle/issue-${number}` }];
+  }
 
   let prdContext = '';
   if (options.prd !== undefined) {
@@ -305,6 +316,7 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
       maxIterations: 1,
       logging: loggingOptions(options),
       completionSignal: COMPLETE,
+      idleTimeoutSeconds: options.idleTimeout,
       preserveOnFailure: true,
       output: Output.object({ tag: 'plan', schema: planSchema }),
     });
@@ -355,6 +367,7 @@ async function implementAndReviewIssue(
       maxIterations: 1,
       logging: loggingOptions(options),
       completionSignal: COMPLETE,
+      idleTimeoutSeconds: options.idleTimeout,
     });
 
     const commits = [...(implement.commits ?? [])];
@@ -383,6 +396,7 @@ async function implementAndReviewIssue(
       maxIterations: 1,
       logging: loggingOptions(options),
       completionSignal: COMPLETE,
+      idleTimeoutSeconds: options.idleTimeout,
     });
 
     const completed = {
@@ -501,6 +515,7 @@ async function mergeIssues(
       maxIterations: 5,
       logging: loggingOptions(options),
       completionSignal: COMPLETE,
+      idleTimeoutSeconds: options.idleTimeout,
       preserveOnFailure: true,
     });
   } catch (error) {

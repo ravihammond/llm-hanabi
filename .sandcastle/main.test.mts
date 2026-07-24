@@ -63,6 +63,7 @@ const loggingOptions = (options) => ({
   branchStrategy: options.branchStrategy,
   completionSignal: options.completionSignal,
   hooks: options.hooks,
+  idleTimeoutSeconds: options.idleTimeoutSeconds,
   logging: options.logging,
   maxIterations: options.maxIterations,
   output: options.output,
@@ -225,7 +226,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'PRD',
       body: '## What to build\\n\\nEverything',
       parent: null,
-      blockedBy: [],
+      blockedBy: {nodes: [], totalCount: 0},
       labels: [{name: 'ready-for-agent'}]
     },
     {
@@ -233,7 +234,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'child of 50',
       body: '## Parent\\n\\n#50',
       parent: {number: 50},
-      blockedBy: [],
+      blockedBy: {nodes: [], totalCount: 0},
       labels: [{name: 'ready-for-agent'}],
       assignees: [{login: 'ravi'}]
     },
@@ -242,7 +243,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'Wayfinder child',
       body: '## Parent\\n\\n#50',
       parent: {number: 50},
-      blockedBy: [],
+      blockedBy: {nodes: [], totalCount: 0},
       labels: [{name: 'ready-for-agent'}, {name: 'wayfinder:task'}]
     },
     {
@@ -250,7 +251,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'blocked child',
       body: '## Parent\\n\\n#50',
       parent: {number: 50},
-      blockedBy: [{number: 40, state: 'OPEN'}],
+      blockedBy: {nodes: [{number: 40, state: 'OPEN'}], totalCount: 1},
       labels: [{name: 'ready-for-agent'}]
     },
     {
@@ -258,7 +259,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'child with closed blocker',
       body: '## Parent\\n\\n#50',
       parent: {number: 50},
-      blockedBy: [{number: 41, state: 'CLOSED'}],
+      blockedBy: {nodes: [{number: 41, state: 'CLOSED'}], totalCount: 1},
       labels: [{name: 'ready-for-agent'}]
     },
     {
@@ -266,7 +267,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'Fix auth',
       body: '## Parent\\n\\n#1',
       parent: {number: 1},
-      blockedBy: [],
+      blockedBy: {nodes: [], totalCount: 0},
       labels: [{name: 'ready-for-agent'}]
     },
     {
@@ -274,7 +275,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'Add cache',
       body: '## Parent\\n\\n#1',
       parent: {number: 1},
-      blockedBy: [],
+      blockedBy: {nodes: [], totalCount: 0},
       labels: [{name: 'ready-for-agent'}]
     },
     {
@@ -282,7 +283,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'Tighten logs',
       body: '## Parent\\n\\n#1',
       parent: {number: 1},
-      blockedBy: [],
+      blockedBy: {nodes: [], totalCount: 0},
       labels: [{name: 'ready-for-agent'}]
     },
     {
@@ -290,7 +291,7 @@ if (args[0] === 'issue' && args[1] === 'list') {
       title: 'child of 7',
       body: '## Parent\\n\\n#7',
       parent: {number: 7},
-      blockedBy: [],
+      blockedBy: {nodes: [], totalCount: 0},
       labels: [{name: 'ready-for-agent'}]
     }
   ]));
@@ -677,6 +678,76 @@ test('production CLI rejects non-positive numeric options', (t) => {
   );
 });
 
+test('production CLI forwards a custom idle timeout to every agent phase', (t) => {
+  const {events, result} = runMainCli(
+    t,
+    ['--iterations', '1', '--idle-timeout', '2400'],
+    {
+      env: {
+        MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+        MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+          {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+        ]),
+      },
+    },
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    events
+      .filter(
+        (event) =>
+          (event.type === 'run' || event.type === 'sandboxRun') &&
+          ['planner', 'implement', 'review', 'merge'].includes(
+            event.options.name,
+          ),
+      )
+      .map((event) => [
+        event.options.name,
+        event.options.idleTimeoutSeconds,
+      ]),
+    [
+      ['planner', 2400],
+      ['implement', 2400],
+      ['review', 2400],
+      ['merge', 2400],
+    ],
+  );
+});
+
+test('production CLI defaults every agent phase to a 1800-second idle timeout', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_IMPLEMENT_COMMITS: '1',
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7, title: 'Fix auth', branch: 'sandcastle/issue-7'},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    events
+      .filter(
+        (event) =>
+          (event.type === 'run' || event.type === 'sandboxRun') &&
+          ['planner', 'implement', 'review', 'merge'].includes(
+            event.options.name,
+          ),
+      )
+      .map((event) => [
+        event.options.name,
+        event.options.idleTimeoutSeconds,
+      ]),
+    [
+      ['planner', 1800],
+      ['implement', 1800],
+      ['review', 1800],
+      ['merge', 1800],
+    ],
+  );
+});
+
 test('production CLI gives the planner filtered issues and structured output', (t) => {
   const { events, hostCalls, result } = runMainCli(t, [
     '--stdout',
@@ -719,6 +790,29 @@ test('production CLI gives the planner filtered issues and structured output', (
   assert.equal(
     planner.options.sandbox.env.SANDCASTLE_AGENT_CONTAINER_NAME,
     'sandcastle-llm-hanabi-main-agent',
+  );
+});
+
+test('production CLI implements the sole eligible issue without a planner', (t) => {
+  const { events, result } = runMainCli(t, ['--prd', '7']);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    events.some(
+      (event) => event.type === 'run' && event.options.name === 'planner',
+    ),
+    false,
+  );
+  assert.deepEqual(
+    events.find(
+      (event) => event.type === 'sandboxRun' && event.options.name === 'implement',
+    )?.options.promptArgs,
+    {
+      ISSUE_NUMBER: '99',
+      ISSUE_TITLE: 'child of 7',
+      BRANCH: 'sandcastle/issue-99',
+      BASE_BRANCH: 'hgroup-ravi',
+    },
   );
 });
 
@@ -1302,7 +1396,7 @@ test('filterByParent keeps only issues whose parent is the PRD', () => {
       title: 'child of 50',
       body: 'wrong legacy parent: #7',
       parent: { number: 50 },
-      blockedBy: [],
+      blockedBy: { nodes: [], totalCount: 0 },
       labels: [],
     },
     {
@@ -1310,7 +1404,7 @@ test('filterByParent keeps only issues whose parent is the PRD', () => {
       title: 'child of 7',
       body: 'wrong legacy parent: #50',
       parent: { number: 7 },
-      blockedBy: [],
+      blockedBy: { nodes: [], totalCount: 0 },
       labels: [],
     },
   ];

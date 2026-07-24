@@ -14,7 +14,7 @@ For each branch:
 1. Run `git merge <branch> --no-ff --no-edit`
 2. If there are merge conflicts, resolve them intelligently by reading both sides and choosing the correct resolution.
 3. For every listed submodule, update the parent gitlink to exactly the published SHA. Update duplicate commit pins wherever the repository records the same nested revision.
-4. After resolving conflicts, verify with the smallest relevant `uv run pytest` scope for the merged code, plus `uv run python -m compileall -q src tests` if Python changed. Do not run the recursive `h_group` test targets or full training/W&B jobs.
+4. After resolving conflicts, verify with the smallest relevant `uv run pytest` scope for the merged code, plus `uv run python -m compileall -q src tests` if Python changed. Do not run aggregate `tests/obl/obl_train/hsm/**` targets or full training/W&B jobs.
 5. If tests fail, fix the issues before proceeding to the next branch.
 
 The merge phase may push integration refs in nested repositories only when

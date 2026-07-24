@@ -69,25 +69,12 @@ working on the issue.
 
 ## Test Scope Guardrail
 
-"h-group" convention work means the legacy/current convention files directly
-under:
+Aggregate HSM test runs are prohibited until the performance and memory work
+removes this temporary resource guardrail. This applies to
+`tests/obl/obl_train/hsm/**`, even when an issue explicitly names that path:
 
-- `src/obl/obl_train/conventions/*.py`
-- `tests/obl/obl_train/conventions/test_*.py`
-
-Do **not** treat the nested `h_group` package as part of scope unless this issue
-explicitly names those nested paths. Forbidden in normal runs:
-
-- `uv run pytest tests/obl/obl_train/conventions -q`
-- `uv run pytest tests/obl/obl_train/conventions/ -q`
-- `uv run pytest tests/obl/obl_train/conventions/h_group -q`
-- `uv run pytest tests/obl/obl_train/conventions/h_group/ -q`
-- Any pytest target under `tests/obl/obl_train/conventions/h_group/**`
-
-Use the direct-module glob instead:
-
-- `uv run pytest tests/obl/obl_train/conventions/test_*.py -q`
-
-When changing a single legacy/current convention module, prefer the smallest
-relevant direct test module first, then optionally broaden to
-`tests/obl/obl_train/conventions/test_*.py -q`.
+- Run at most one explicitly relevant HSM test file, or selected test nodes
+  from that file, per pytest process; run only one pytest process at a time.
+- Do not run the whole directory, a glob selecting all of its tests, a loop over
+  every test file, or a broader suite that collects that path.
+- Do not broaden HSM coverage solely because many HSM modules changed.
