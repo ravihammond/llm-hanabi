@@ -21,9 +21,18 @@ index 5ebe750..d3d0783 100644
      close(): Promise<void>;
  }
 diff --git a/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js b/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
-index 93f24d1..8c358e8 100644
+index 93f24d1..172ce17 100644
 --- a/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
 +++ b/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
+@@ -25228,7 +25228,7 @@ var fastForwardFromOrigin = (worktreePath, branch) => Effect_exports.gen(functio
+   );
+   if (fetchResult._tag === "Left") {
+     console.log(
+-      `Could not fetch from origin (reusing worktree at ${worktreePath} as-is, branch '${branch}')`
++      `Found existing worktree at ${worktreePath}; using local branch '${branch}'.`
+     );
+     return;
+   }
 @@ -25616,6 +25616,139 @@ var createPatchDir = (hostRepoDir) => Effect_exports.tryPromise({
      message: `Failed to create patch directory: ${e instanceof Error ? e.message : String(e)}`
    })

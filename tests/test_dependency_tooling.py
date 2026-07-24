@@ -390,6 +390,23 @@ def test_dockerignore_excludes_generated_local_build_contexts() -> None:
     assert ".sandcastle/logs/" in dockerignore
 
 
+def test_sandcastle_reports_reused_local_worktree_clearly() -> None:
+    runtime = (
+        REPO_ROOT
+        / "node_modules"
+        / "@ai-hero"
+        / "sandcastle"
+        / "dist"
+        / "chunk-VOG34SRF.js"
+    ).read_text()
+
+    assert (
+        "Found existing worktree at ${worktreePath}; "
+        "using local branch '${branch}'."
+    ) in runtime
+    assert "Could not fetch from origin (reusing worktree" not in runtime
+
+
 def test_make_lock_target_uses_uv_lock() -> None:
     makefile = (REPO_ROOT / "Makefile").read_text()
 
