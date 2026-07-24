@@ -517,7 +517,7 @@ def compute_cost_returns_and_advantages(
     """Compute no-cost-critic cost returns and advantages.
 
     This helper accepts the existing trajectory shape ``[T, B]`` and masks
-    rows whose transition was already done before the step. Production HSM
+    rows whose transition was already done before the step. Canonical HSM
     costs are nonzero only for the acting agent; legacy resolved costs may be
     duplicated across cooperative player rows. Until a cost critic is added,
     the cost advantage is the masked discounted cost return.

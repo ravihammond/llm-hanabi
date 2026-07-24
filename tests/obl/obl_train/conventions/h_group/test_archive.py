@@ -6,14 +6,14 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train import hsm
-from obl.obl_train.hsm import api
-from obl.obl_train.hsm.archive import (
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import api
+from obl.obl_train.conventions.h_group.archive import (
     ArchiveReplaySpine,
     CardZone,
     ReplayBoundaryRef,
 )
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions.h_group.contract import (
     ActionKind,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -29,10 +29,10 @@ def _identity(color: int, rank: int) -> int:
 
 
 def test_replay_spine_is_part_of_the_public_hsm_contract() -> None:
-    """Callers can select the production archive backend without a private import."""
+    """Callers can select the canonical archive backend without a private import."""
 
-    assert hsm.ArchiveReplaySpine is ArchiveReplaySpine
-    assert hsm.ReplayBoundaryRef is ReplayBoundaryRef
+    assert h_group.ArchiveReplaySpine is ArchiveReplaySpine
+    assert h_group.ReplayBoundaryRef is ReplayBoundaryRef
 
 
 def _standard_deck() -> list[int]:
@@ -376,7 +376,7 @@ def test_archive_operations_compose_with_jax_batch_and_control_flow() -> None:
     )
     assert int(scanned.transition_count) == 2
 
-    def record_rank_clue(state: hsm.HSMArchiveState) -> hsm.HSMArchiveState:
+    def record_rank_clue(state: h_group.HSMArchiveState) -> h_group.HSMArchiveState:
         boundary = state.transition_count
         actor = state.current_player[boundary]
         target = (actor + 1) % state.num_players
@@ -830,7 +830,7 @@ def test_replaying_the_same_game_and_prefix_is_leafwise_deterministic() -> None:
         clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
     )
 
-    def replay() -> hsm.HSMArchiveState:
+    def replay() -> h_group.HSMArchiveState:
         archive = api.initialize_archive(
             implementation,
             generation_id=jnp.asarray(17, dtype=jnp.uint32),

@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 from typing import Any, Union
 
-from obl.obl_train import hsm
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import HGroupRuntime
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
@@ -16,9 +17,9 @@ from conventions.prompt import PromptConventionVerifier
 from omegaconf import DictConfig
 
 LEGACY_H_GROUP_FLAT = "legacy-h-group-flat"
-PRODUCTION_H_GROUP = "h-group"
+CANONICAL_H_GROUP = "h-group"
 
-_PRODUCTION_HSM_FIELDS = frozenset(
+_H_GROUP_FIELDS = frozenset(
     {
         "HSM_SEMANTIC_PROFILE",
         "HSM_ENABLE_MCVP",
@@ -51,22 +52,13 @@ class FlatVerifierRuntime:
     labels: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class ProductionHSMRuntime:
-    """Resolved runtime for the canonical replay-and-solve HSM route."""
-
-    implementation: hsm.ArchiveReplaySpine
-    semantic_profile: hsm.SemanticProfile
-    labels: tuple[str, ...] = ("HSM",)
-
-
-def production_hsm_config(config: Any) -> dict[str, Any]:
+def h_group_config(config: Any) -> dict[str, Any]:
     """Project the canonical route and semantic-profile configuration."""
 
-    if config.get("VERIFIER_TYPE") != PRODUCTION_H_GROUP:
-        raise ValueError("production HSM projection requires VERIFIER_TYPE h-group")
+    if config.get("VERIFIER_TYPE") != CANONICAL_H_GROUP:
+        raise ValueError("canonical HSM projection requires VERIFIER_TYPE h-group")
     return {
-        "VERIFIER_TYPE": PRODUCTION_H_GROUP,
+        "VERIFIER_TYPE": CANONICAL_H_GROUP,
         "HSM_SEMANTIC_PROFILE": config.get("HSM_SEMANTIC_PROFILE", "level-1"),
         "HSM_ENABLE_MCVP": config.get("HSM_ENABLE_MCVP", False),
     }
@@ -96,22 +88,22 @@ def get_verifier(
     """Resolve a flat verifier route used by reproduction-only callers.
 
     Canonical ``h-group`` callers must consume :func:`get_convention_runtime`
-    because the production HSM is not a flat verifier and cannot be passed to
+    because the canonical HSM is not a flat verifier and cannot be passed to
     legacy reward or action-masking interfaces.
     """
 
     runtime = get_convention_runtime(config)
-    if isinstance(runtime, ProductionHSMRuntime):
+    if isinstance(runtime, HGroupRuntime):
         raise ValueError(
-            "h-group uses the production HSM runtime, not a flat verifier"
+            "h-group uses the canonical HSM runtime, not a flat verifier"
         )
     return runtime.verifier, list(runtime.labels)
 
 
 def get_convention_runtime(
     config: Any,
-) -> FlatVerifierRuntime | ProductionHSMRuntime:
-    """Resolve exactly one legacy verifier or production HSM runtime."""
+) -> FlatVerifierRuntime | HGroupRuntime:
+    """Resolve exactly one legacy verifier or canonical HSM runtime."""
 
     verifier_type = config.get("VERIFIER_TYPE", "unit")
     if verifier_type == "unit":
@@ -131,7 +123,7 @@ def get_convention_runtime(
     elif verifier_type == LEGACY_H_GROUP_FLAT:
         _reject_mixed_fields(
             config,
-            forbidden_fields=_PRODUCTION_HSM_FIELDS,
+            forbidden_fields=_H_GROUP_FIELDS,
             route=LEGACY_H_GROUP_FLAT,
         )
         conventions = config.get("CONVENTIONS", [])
@@ -178,15 +170,15 @@ def get_convention_runtime(
             verifier=UnionConventionVerifier(verifiers),
             labels=tuple(convention_strs),
         )
-    elif verifier_type == PRODUCTION_H_GROUP:
+    elif verifier_type == CANONICAL_H_GROUP:
         _reject_mixed_fields(
             config,
             forbidden_fields=_LEGACY_H_GROUP_FIELDS,
-            route=PRODUCTION_H_GROUP,
+            route=CANONICAL_H_GROUP,
         )
-        return ProductionHSMRuntime(
-            implementation=hsm.ArchiveReplaySpine(),
-            semantic_profile=hsm.semantic_profile_from_config(config),
+        return HGroupRuntime(
+            implementation=h_group.ArchiveReplaySpine(),
+            semantic_profile=h_group.semantic_profile_from_config(config),
         )
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

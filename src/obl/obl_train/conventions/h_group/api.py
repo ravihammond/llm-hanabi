@@ -1,4 +1,4 @@
-"""Single public operation boundary for production HSM implementations."""
+"""Single public operation boundary for canonical HSM implementations."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ ArchiveState = TypeVar("ArchiveState")
 
 
 class HSMImplementation(Protocol[ArchiveState]):
-    """Backend contract implemented by the production replay-and-solve module."""
+    """Backend contract implemented by the canonical replay-and-solve module."""
 
     def initialize_archive(
         self,
@@ -98,7 +98,7 @@ def evaluate_hsm(
     """Evaluate one archive coordinate through the unified semantic operation.
 
     Args:
-        implementation: Production replay-and-solve implementation.
+        implementation: Canonical replay-and-solve implementation.
         archive: One implementation-owned HSM Archive State.
         target_boundary: Replay Boundary whose action meaning is interpreted.
         evidence_boundary: Equal or later boundary supplying grounded evidence.

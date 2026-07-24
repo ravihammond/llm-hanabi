@@ -5,8 +5,8 @@ from __future__ import annotations
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train import hsm
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -88,11 +88,11 @@ def _discard(card_id: int) -> CanonicalTransition:
     )
 
 
-def _archive_with_untouched_known_trash() -> hsm.HSMArchiveState:
+def _archive_with_untouched_known_trash() -> h_group.HSMArchiveState:
     """Build a turn where negative clues identify untouched Trash."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game(
@@ -135,18 +135,18 @@ def _archive_with_untouched_known_trash() -> hsm.HSMArchiveState:
         _play(12),
         _clue(0, 4),
     ):
-        archive = hsm.record_transition(implementation, archive, transition)
+        archive = h_group.record_transition(implementation, archive, transition)
     return archive
 
 
 def test_untouched_known_trash_does_not_become_or_move_chop() -> None:
     """Negative information can identify Trash without assigning it chop."""
 
-    implementation = hsm.ArchiveReplaySpine()
+    implementation = h_group.ArchiveReplaySpine()
     archive = _archive_with_untouched_known_trash()
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(12, dtype=jnp.int16),
@@ -155,7 +155,7 @@ def test_untouched_known_trash_does_not_become_or_move_chop() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     evidence = result.action_classification.semantic_evidence_mask
     chop_slots = jnp.where(evidence[:, EvidenceFlag.CHOP_DISCARD])[0].tolist()
@@ -169,12 +169,12 @@ def test_untouched_known_trash_does_not_become_or_move_chop() -> None:
 def test_untouched_known_trash_discard_does_not_end_early_game() -> None:
     """Action-time Trash knowledge keeps the next turn in Early Game."""
 
-    implementation = hsm.ArchiveReplaySpine()
+    implementation = h_group.ArchiveReplaySpine()
     archive = _archive_with_untouched_known_trash()
-    archive = hsm.record_transition(implementation, archive, _discard(0))
+    archive = h_group.record_transition(implementation, archive, _discard(0))
     only_discard = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(13, dtype=jnp.int16),
@@ -183,7 +183,7 @@ def test_untouched_known_trash_discard_does_not_end_early_game() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=only_discard,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -194,20 +194,20 @@ def test_untouched_known_trash_discard_does_not_end_early_game() -> None:
 def test_every_known_trash_card_precedes_chop_without_becoming_chop() -> None:
     """Known Trash targets are equal and leave the ordinary chop unchanged."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 6, 7, 8, 9, 0, 0, 11, 12, 13)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0, color=True))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0, color=True))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _play(0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True).at[10].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(5, dtype=jnp.int16),
@@ -216,7 +216,7 @@ def test_every_known_trash_card_precedes_chop_without_becoming_chop() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -242,19 +242,19 @@ def test_every_known_trash_card_precedes_chop_without_becoming_chop() -> None:
 def test_duplicate_clued_copy_is_known_trash_before_chop() -> None:
     """Good Touch duplication makes an exactly known card a Trash target."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((3, 5, 6, 7, 8, 3, 10, 11, 12, 13)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 3))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 3))
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0, color=True))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 0, color=True))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 3))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 3))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0, color=True))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 0, color=True))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[1].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -263,7 +263,7 @@ def test_duplicate_clued_copy_is_known_trash_before_chop() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -277,15 +277,15 @@ def test_duplicate_clued_copy_is_known_trash_before_chop() -> None:
 def test_early_game_chop_discard_violates_while_play_clue_remains() -> None:
     """A qualifying clue vetoes the otherwise-correct opening chop discard."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((5, 6, 7, 8, 9, 0, 11, 12, 13, 14)),
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[10].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -294,7 +294,7 @@ def test_early_game_chop_discard_violates_while_play_clue_remains() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -308,15 +308,15 @@ def test_early_game_chop_discard_violates_while_play_clue_remains() -> None:
 def test_early_game_chop_discard_violates_while_save_clue_remains() -> None:
     """A surviving 5 Save vetoes the opening chop discard."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((5, 6, 7, 8, 9, 4, 11, 12, 13, 14)),
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[19].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -325,7 +325,7 @@ def test_early_game_chop_discard_violates_while_save_clue_remains() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -337,16 +337,16 @@ def test_early_game_chop_discard_violates_while_save_clue_remains() -> None:
 def test_chop_discard_follows_without_a_clue_and_ends_early_game() -> None:
     """The first non-Trash chop discard closes the opening period."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((5, 6, 7, 8, 9, 10, 11, 12, 13, 14)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 4))
     only_discard = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True)
 
-    action_time = hsm.evaluate_hsm(
+    action_time = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -355,15 +355,15 @@ def test_chop_discard_follows_without_a_clue_and_ends_early_game() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=only_discard,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     assert bool(
         action_time.action_classification.rule_follow_mask[Classifier.EARLY_GAME, 0]
     )
     assert bool(action_time.action_classification.final_follow_mask[0])
 
-    archive = hsm.record_transition(implementation, archive, _discard(5))
-    later = hsm.evaluate_hsm(
+    archive = h_group.record_transition(implementation, archive, _discard(5))
+    later = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -372,7 +372,7 @@ def test_chop_discard_follows_without_a_clue_and_ends_early_game() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=only_discard,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert not bool(
@@ -386,17 +386,17 @@ def test_chop_discard_follows_without_a_clue_and_ends_early_game() -> None:
 def test_tempo_clue_does_not_block_early_game_chop_discard() -> None:
     """A surviving Tempo Play clue is excluded from remaining opening clues."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((5, 6, 7, 8, 9, 1, 2, 0, 3, 4)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[15].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -405,7 +405,7 @@ def test_tempo_clue_does_not_block_early_game_chop_discard() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -418,22 +418,22 @@ def test_tempo_clue_does_not_block_early_game_chop_discard() -> None:
 def test_trash_and_chop_preserve_stable_card_ids_after_compaction() -> None:
     """Discard and draw preserve Stable Card IDs and their semantic notes."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 6, 7, 8, 9, 0, 0, 11, 12, 13)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0, color=True))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _play(0))
-    archive = hsm.record_transition(implementation, archive, _discard(5))
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0, color=True))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _discard(5))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(7, dtype=jnp.int16),
@@ -442,7 +442,7 @@ def test_trash_and_chop_preserve_stable_card_ids_after_compaction() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -458,21 +458,21 @@ def test_trash_and_chop_preserve_stable_card_ids_after_compaction() -> None:
 def test_later_reveal_and_draw_do_not_rewrite_discard_classification() -> None:
     """Hindsight evidence cannot forgive or alter an action-time discard row."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 6, 7, 8, 9, 0, 0, 11, 12, 13)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0, color=True))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0, color=True))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _play(0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True)
 
-    def evaluate(evidence_boundary: int) -> hsm.HSMResult:
-        return hsm.evaluate_hsm(
+    def evaluate(evidence_boundary: int) -> h_group.HSMResult:
+        return h_group.evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(5, dtype=jnp.int16),
@@ -481,11 +481,11 @@ def test_later_reveal_and_draw_do_not_rewrite_discard_classification() -> None:
             action_count=jnp.asarray(21, dtype=jnp.int8),
             noop_action_id=jnp.asarray(20, dtype=jnp.int8),
             legal_action_mask=legal,
-            semantic_profile=hsm.semantic_profile_from_config({}),
+            semantic_profile=h_group.semantic_profile_from_config({}),
         )
 
     action_time = evaluate(5)
-    archive = hsm.record_transition(implementation, archive, _discard(5))
+    archive = h_group.record_transition(implementation, archive, _discard(5))
     hindsight = evaluate(6)
 
     assert (
@@ -514,8 +514,8 @@ def test_chop_discard_uses_every_standard_hand_geometry(num_players: int) -> Non
     )
     hand_size = 5 if num_players <= 3 else 4
     action_count = 2 * hand_size + 10 * (num_players - 1) + 1
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game(
@@ -524,7 +524,7 @@ def test_chop_discard_uses_every_standard_hand_geometry(num_players: int) -> Non
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:hand_size].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -533,7 +533,7 @@ def test_chop_discard_uses_every_standard_hand_geometry(num_players: int) -> Non
         action_count=jnp.asarray(action_count, dtype=jnp.int8),
         noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -552,17 +552,17 @@ def test_chop_discard_uses_every_standard_hand_geometry(num_players: int) -> Non
 def test_fully_clued_hand_has_no_ordinary_discard_target() -> None:
     """A hand with every card touched has neither chop nor discard row."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(132, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 5, 10, 15, 20, 1, 6, 11, 16, 21)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 1))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 1))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -571,7 +571,7 @@ def test_fully_clued_hand_has_no_ordinary_discard_target() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 

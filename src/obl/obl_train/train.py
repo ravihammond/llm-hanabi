@@ -35,8 +35,8 @@ from constraints.adaptive import (
     update_adaptive_constraints_from_rollout,
     reward_shaping_mode,
 )
-from conventions.utils import ProductionHSMRuntime, get_convention_runtime, get_verifier
-from obl.obl_train import hsm as production_hsm
+from conventions.utils import HGroupRuntime, get_convention_runtime, get_verifier
+from obl.obl_train.conventions import h_group
 from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 import copy
 from functools import partial
@@ -136,18 +136,18 @@ def make_train(config, run_name, wandb_run_name):
     that performs the full training loop (including OBL fictitious rollouts,
     PPO updates, cross-play evaluation and checkpointing).
     """
-    production_route = config.get("VERIFIER_TYPE") == "h-group"
+    h_group_route = config.get("VERIFIER_TYPE") == "h-group"
     shaping_mode = reward_shaping_mode(config)
 
     # Create the authority and attach exactly one semantic runtime.
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    if production_route:
+    if h_group_route:
         convention_runtime = get_convention_runtime(config)
-        assert isinstance(convention_runtime, ProductionHSMRuntime)
+        assert isinstance(convention_runtime, HGroupRuntime)
         num_convs = 1
         verifier = None
         config["CONVENTIONS_STR"] = list(convention_runtime.labels)
-        env = production_hsm.ProductionHSMIPPOWrapper(
+        env = h_group.HGroupWrapper(
             env,
             implementation=convention_runtime.implementation,
             semantic_profile=convention_runtime.semantic_profile,
@@ -174,7 +174,7 @@ def make_train(config, run_name, wandb_run_name):
             resolved_classifier=resolved_classifier,
         )
     legacy_convention_names = (
-        () if production_route else tuple(config["CONVENTIONS_STR"])
+        () if h_group_route else tuple(config["CONVENTIONS_STR"])
     )
 
     def _log_legacy_convention_metrics(info_dict_TB, process_id):
@@ -480,7 +480,7 @@ def make_train(config, run_name, wandb_run_name):
 
                 # SELECT ACTION
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-                if not production_route:
+                if not h_group_route:
                     get_available_actions_fn = partial(
                         verifier.get_available_actions,
                         env.agents,
@@ -558,8 +558,8 @@ def make_train(config, run_name, wandb_run_name):
                 next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
                 # Re-shape info from environment/agent axes to the actor axis.
                 # Legacy per-verifier rows keep their trailing verifier axis;
-                # production HSM records preserve every trailing schema axis.
-                if production_route:
+                # Canonical HSM records preserve every trailing schema axis.
+                if h_group_route:
                     info_B_ = jax.tree.map(
                         lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"],) + x.shape[2:]),
                         info_EP_,
@@ -586,7 +586,7 @@ def make_train(config, run_name, wandb_run_name):
                     }
                 # Get action loss masking for each environment
                 avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-                if production_route:
+                if h_group_route:
                     conv_actions_EA_ = jax.tree.map(
                         jnp.zeros_like, avail_actions_EA_
                     )
@@ -670,7 +670,7 @@ def make_train(config, run_name, wandb_run_name):
             env_reward = traj_batch_TB_.info["env_reward"].mean()
             convention_reward = (
                 jnp.asarray(0.0, dtype=jnp.float32)
-                if production_route
+                if h_group_route
                 else traj_batch_TB_.info["convention_reward"].mean()
             )
             controller_state, constraint_metrics = update_adaptive_constraints_from_rollout(
@@ -1137,7 +1137,7 @@ def make_train(config, run_name, wandb_run_name):
                             + (env.hand_size, -1)
                         )
 
-                        if production_route:
+                        if h_group_route:
                             weights_TM = jnp.ones(traj_batch_TM_.done.shape)
                         else:
                             convention_applies = traj_batch_TM_.info[
@@ -1408,7 +1408,7 @@ def make_train(config, run_name, wandb_run_name):
                     before_bm_eval = time.time()
                     _config = copy.deepcopy(config)
                     if config["ACTOR_CRITIC_FOLDER"] is False:
-                        if not production_route:
+                        if not h_group_route:
                             _config["CONV_PI_INJECTION"] = "IFFI" # only do this for bm eval rollouts
                     bm_acc, conv_played = evaluate_belief_models(bm_train_states, train_states.params, conv_idx, _config)
                     now = time.time()

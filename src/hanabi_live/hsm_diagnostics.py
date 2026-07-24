@@ -20,14 +20,14 @@ import jax.numpy as jnp
 import numpy as np
 
 from hanabi_live.hsm_capability import HSM_DEBUG_CAPABILITIES
-from obl.obl_train.hsm import api
-from obl.obl_train.hsm.config import SemanticProfile
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions.h_group import api
+from obl.obl_train.conventions.h_group.config import SemanticProfile
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     ActionTimeClassificationRecord,
     HSMResult,
 )
-from obl.obl_train.hsm.workflow_adapters import HanabiLiveHSMAdapter
+from obl.obl_train.conventions.h_group.workflow_adapters import HanabiLiveHSMAdapter
 
 _STORE_PREFIX = "hsm-diagnostics-"
 

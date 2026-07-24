@@ -25,14 +25,14 @@ from functools import partial
 from flax.training.train_state import TrainState
 from omegaconf import OmegaConf
 from conventions.base import BaseConventionRewardWrapper
-from conventions.utils import ProductionHSMRuntime, get_convention_runtime, get_verifier
+from conventions.utils import HGroupRuntime, get_convention_runtime, get_verifier
 from jaxmarl.wrappers.baselines import LogWrapper
 from llm_hanabi.game_seed import (
     key_from_game_seed,
     keys_from_game_seed_range,
     runtime_key_from_game_seed_key,
 )
-from obl.obl_train import hsm as production_hsm
+from obl.obl_train.conventions import h_group
 
 _RENDER_WIDTH = 88
 
@@ -103,12 +103,12 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
 
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    production_route = config.get("VERIFIER_TYPE") == "h-group"
-    if production_route:
+    h_group_route = config.get("VERIFIER_TYPE") == "h-group"
+    if h_group_route:
         convention_runtime = get_convention_runtime(config)
-        assert isinstance(convention_runtime, ProductionHSMRuntime)
+        assert isinstance(convention_runtime, HGroupRuntime)
         verifier = None
-        env = production_hsm.ProductionHSMIPPOWrapper(
+        env = h_group.HGroupWrapper(
             env,
             implementation=convention_runtime.implementation,
             semantic_profile=convention_runtime.semantic_profile,
@@ -117,9 +117,9 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         verifier, _ = get_verifier(config)
         env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
-    hsm_diagnostics = bool(config.get("HSM_EVAL_DIAGNOSTICS", False)) and not production_route
+    hsm_diagnostics = bool(config.get("HSM_EVAL_DIAGNOSTICS", False)) and not h_group_route
     hsm_profile = (
-        production_hsm.semantic_profile_from_config(config)
+        h_group.semantic_profile_from_config(config)
         if hsm_diagnostics
         else None
     )
@@ -180,12 +180,12 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         rng = runtime_key_from_game_seed_key(game_seed_key)
         obs_O_, env_state = env.reset(game_seed_key)
         if hsm_diagnostics:
-            hsm_archive = production_hsm.initialize_jaxmarl_evaluation_archive(
-                production_hsm.ArchiveReplaySpine(),
+            hsm_archive = h_group.initialize_jaxmarl_evaluation_archive(
+                h_group.ArchiveReplaySpine(),
                 generation_id=generation_id,
                 state=env_state.env_state,
             )
-            hsm_state = production_hsm.initialize_jaxmarl_evaluation_state(
+            hsm_state = h_group.initialize_jaxmarl_evaluation_state(
                 hsm_archive
             )
         hidden_states_L1W_ = [agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], 1, config["LAYER_WIDTH"]) for _ in agents_params]
@@ -215,7 +215,7 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             if hsm_diagnostics:
                 hsm_state = val[-1]
             environment_legal_A_ = env.get_legal_moves(env_state.env_state)
-            if production_route:
+            if h_group_route:
                 avail_actions_A_ = environment_legal_A_
             else:
                 avail_actions_A_ = verifier.get_available_actions(
@@ -303,8 +303,8 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
                     [environment_legal_A_[agent_id] for agent_id in env.agents]
                 )
                 selected_action = actions_array[authority_agent].astype(jnp.int8)
-                hsm_state = production_hsm.observe_jaxmarl_diagnostic_decision(
-                    production_hsm.ArchiveReplaySpine(),
+                hsm_state = h_group.observe_jaxmarl_diagnostic_decision(
+                    h_group.ArchiveReplaySpine(),
                     hsm_state,
                     authority_legal_mask=legal_by_agent[authority_agent].astype(jnp.bool_),
                     selected_action_id=selected_action,
@@ -323,7 +323,7 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             obs_O_, env_state, reward, dones, info = env.step(_rng, env_state, actions)
 
             cum_reward += reward["__all__"]
-            if production_route:
+            if h_group_route:
                 action_time = info["hsm_action_time"]
                 final_follow = action_time.final_follow[0].astype(jnp.float32)
                 final_violation = action_time.final_violation[0].astype(jnp.float32)
@@ -360,7 +360,7 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, _, _, _, _, _, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, _, action_matrix = base_result
         if hsm_diagnostics:
             hsm_state = loop_result[-1]
-            production_hsm.log_evaluation_metrics(
+            h_group.log_evaluation_metrics(
                 hsm_state.metric_totals,
                 workflow="ordinary",
                 valid=hsm_state.valid,
@@ -431,7 +431,7 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         )
         if hsm_diagnostics:
             cum_reward, metrics_result, hsm_valid = batch_result
-            production_hsm.require_valid_evaluation(hsm_valid)
+            h_group.require_valid_evaluation(hsm_valid)
         else:
             cum_reward, metrics_result = batch_result
         (percent_neither_known, percent_color_known, percent_rank_known, percent_both_known, percent_conv_slot_neither_known, percent_conv_slot_color_known, percent_conv_slot_rank_known, percent_conv_slot_both_known, action_matrix, percent_convention_applies, percent_convention_played, percent_convention_broken, cum_convention_action_taken) = metrics_result
@@ -597,12 +597,12 @@ def render_self_play_game(
     """
 
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    production_route = config.get("VERIFIER_TYPE") == "h-group"
-    if production_route:
+    h_group_route = config.get("VERIFIER_TYPE") == "h-group"
+    if h_group_route:
         convention_runtime = get_convention_runtime(config)
-        assert isinstance(convention_runtime, ProductionHSMRuntime)
+        assert isinstance(convention_runtime, HGroupRuntime)
         verifier = None
-        env = production_hsm.ProductionHSMIPPOWrapper(
+        env = h_group.HGroupWrapper(
             env,
             implementation=convention_runtime.implementation,
             semantic_profile=convention_runtime.semantic_profile,
@@ -654,7 +654,7 @@ def render_self_play_game(
             print_fn(line)
 
         avail_actions_A_ = env.get_legal_moves(raw_state)
-        if not production_route:
+        if not h_group_route:
             avail_actions_A_ = verifier.get_available_actions(
                 env.agents,
                 raw_state,

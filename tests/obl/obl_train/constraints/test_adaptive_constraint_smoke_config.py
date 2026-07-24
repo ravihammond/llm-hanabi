@@ -29,16 +29,16 @@ from constraints.adaptive import (
 )
 from conventions.base import BaseConventionRewardWrapper
 from conventions.resolved import ResolvedConventionClassifier
-from conventions.utils import ProductionHSMRuntime, get_verifier
-from obl.obl_train import hsm
-from obl.obl_train.hsm.contract import ExactStatus, empty_hsm_result
+from conventions.utils import HGroupRuntime, get_verifier
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.contract import ExactStatus, empty_hsm_result
 from wrappers import ConventionRewardLogWrapper
 
 train = importlib.import_module("train")
 
 
-class _FastProductionHSM(hsm.ArchiveReplaySpine):
-    """Conforming exact evaluator for the production training smoke test."""
+class _FastHGroup(h_group.ArchiveReplaySpine):
+    """Conforming exact evaluator for the canonical training smoke test."""
 
     def evaluate_hsm(self, archive, request):
         result = empty_hsm_result(
@@ -121,7 +121,7 @@ def _actions_for_acting_agent(env, acting_agent: int, action: int):
     }
 
 
-def test_tiny_production_hsm_training_completes_one_update(monkeypatch) -> None:
+def test_tiny_h_group_training_completes_one_update(monkeypatch) -> None:
     """Canonical HSM reaches rollout, RCPO update, and actor optimization."""
 
     config = _compose_tiny_training_config(CONSTRAINT_CONTROLLER="rcpo")
@@ -144,9 +144,9 @@ def test_tiny_production_hsm_training_completes_one_update(monkeypatch) -> None:
             "HSM_ENABLE_MCVP": False,
         }
     )
-    runtime = ProductionHSMRuntime(
-        implementation=_FastProductionHSM(),
-        semantic_profile=hsm.semantic_profile_from_config(config),
+    runtime = HGroupRuntime(
+        implementation=_FastHGroup(),
+        semantic_profile=h_group.semantic_profile_from_config(config),
     )
     monkeypatch.setattr(train, "get_convention_runtime", lambda _: runtime)
     monkeypatch.setattr(train, "log_global_metrics", lambda *args: None)
@@ -154,8 +154,8 @@ def test_tiny_production_hsm_training_completes_one_update(monkeypatch) -> None:
 
     out = train.make_train(
         config,
-        run_name="production-hsm-smoke",
-        wandb_run_name="production-hsm-smoke",
+        run_name="h-group-smoke",
+        wandb_run_name="h-group-smoke",
     )(jax.random.PRNGKey(0))
 
     assert "update_states" in out

@@ -290,7 +290,7 @@ def test_shared_rollout_constraint_update_matches_entry_point_contract(
 
 
 def test_rcpo_update_consumes_acting_agent_hsm_violation() -> None:
-    """The production HSM field drives metrics and the RCPO multiplier."""
+    """The canonical HSM field drives metrics and the RCPO multiplier."""
 
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="rcpo",
@@ -397,7 +397,7 @@ def test_shared_cost_advantage_helper_uses_raw_costs_for_dynamic_controllers() -
 
 
 def test_shared_cost_advantage_helper_uses_detached_hsm_costs() -> None:
-    """The production selected-action field reaches the actor loss unchanged."""
+    """The H-Group selected-action field reaches the actor loss unchanged."""
 
     info = {
         "hsm_violation": jax.lax.stop_gradient(
@@ -443,7 +443,7 @@ def test_constraint_boundary_rejects_simultaneous_hsm_and_legacy_costs() -> None
 
 
 def test_constraint_boundary_rejects_legacy_opportunity_for_hsm_costs() -> None:
-    """Production HSM metrics cannot depend on a legacy opportunity signal."""
+    """Canonical HSM metrics cannot depend on a legacy opportunity signal."""
 
     info = {
         "is_acting_player": jnp.asarray([[True, False]]),

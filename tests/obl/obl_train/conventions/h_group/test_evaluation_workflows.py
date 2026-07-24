@@ -1,4 +1,4 @@
-"""Production HSM diagnostics shared by JAXMARL evaluation workflows."""
+"""Canonical HSM diagnostics shared by JAXMARL evaluation workflows."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ import jaxmarl
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train import hsm
-from obl.obl_train.hsm.config import semantic_profile_from_config
-from obl.obl_train.hsm.contract import MAX_ACTIONS
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -32,13 +32,13 @@ def test_evaluation_generation_ids_are_nonzero_and_distinct_per_game_seed() -> N
 
     game_seed_keys = jax.vmap(jax.random.PRNGKey)(jnp.arange(3))
 
-    generation_ids = jax.vmap(hsm.evaluation_generation_id)(game_seed_keys)
+    generation_ids = jax.vmap(h_group.evaluation_generation_id)(game_seed_keys)
 
     assert jnp.all(generation_ids != 0)
     assert len(set(map(int, generation_ids))) == 3
     assert (
         int(
-            hsm.evaluation_generation_id(
+            h_group.evaluation_generation_id(
                 jnp.asarray([0, jnp.iinfo(jnp.uint32).max], dtype=jnp.uint32)
             )
         )
@@ -46,7 +46,7 @@ def test_evaluation_generation_ids_are_nonzero_and_distinct_per_game_seed() -> N
     )
 
 
-class _CountingReplaySpine(hsm.ArchiveReplaySpine):
+class _CountingReplaySpine(h_group.ArchiveReplaySpine):
     """Count calls at the public semantic-operation boundary."""
 
     def __init__(self) -> None:
@@ -62,7 +62,7 @@ def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:
     """Selection, rule diagnostics, metrics, and replay share one HSM result."""
 
     implementation = _CountingReplaySpine()
-    adapter = hsm.JAXMARLHSMAdapter(implementation)
+    adapter = h_group.JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=135,
         deck_order=_standard_deck(),
@@ -74,7 +74,7 @@ def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:
     )
     profile = semantic_profile_from_config({})
 
-    decision = hsm.evaluate_jaxmarl_diagnostic_decision(
+    decision = h_group.evaluate_jaxmarl_diagnostic_decision(
         implementation,
         history.archive,
         authority_legal_mask=authority_legal,
@@ -141,7 +141,7 @@ def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:
         == 1
     )
 
-    training_shaped = hsm.evaluate_hsm(
+    training_shaped = h_group.evaluate_hsm(
         implementation,
         history.archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -152,7 +152,7 @@ def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:
         legal_action_mask=projected_legal,
         semantic_profile=profile,
     )
-    hsm.assert_hsm_results_equal(decision.cached_result, training_shaped)
+    h_group.assert_hsm_results_equal(decision.cached_result, training_shaped)
 
 
 def test_jaxmarl_reset_state_initializes_the_normalized_archive_under_jit() -> None:
@@ -160,23 +160,23 @@ def test_jaxmarl_reset_state_initializes_the_normalized_archive_under_jit() -> N
 
     env = jaxmarl.make("hanabi", num_agents=2)
     _, state = env.reset_from_deck_of_pairs(jnp.asarray(_standard_deck()))
-    implementation = hsm.ArchiveReplaySpine()
+    implementation = h_group.ArchiveReplaySpine()
 
     archive = jax.jit(
-        lambda raw_state: hsm.initialize_jaxmarl_evaluation_archive(
+        lambda raw_state: h_group.initialize_jaxmarl_evaluation_archive(
             implementation,
             generation_id=jnp.asarray(17, dtype=jnp.uint32),
             state=raw_state,
         )
     )(state)
-    expected = hsm.JAXMARLHSMAdapter(implementation).initialize_history(
+    expected = h_group.JAXMARLHSMAdapter(implementation).initialize_history(
         generation_id=17,
         deck_order=_standard_deck(),
         num_players=2,
         source_id="fixture",
     )
 
-    hsm.assert_hsm_archives_equal(archive, expected.archive)
+    h_group.assert_hsm_archives_equal(archive, expected.archive)
 
 
 def test_diagnostic_observation_does_not_change_authoritative_jaxmarl_step() -> None:
@@ -197,15 +197,15 @@ def test_diagnostic_observation_does_not_change_authoritative_jaxmarl_step() -> 
     step_key = jax.random.PRNGKey(991)
 
     baseline = env.step(step_key, raw_state, actions)
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_jaxmarl_evaluation_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_jaxmarl_evaluation_archive(
         implementation,
         generation_id=jnp.asarray(31, dtype=jnp.uint32),
         state=raw_state,
     )
-    observed = hsm.observe_jaxmarl_diagnostic_decision(
+    observed = h_group.observe_jaxmarl_diagnostic_decision(
         implementation,
-        hsm.initialize_jaxmarl_evaluation_state(archive),
+        h_group.initialize_jaxmarl_evaluation_state(archive),
         authority_legal_mask=legal_moves[env.agents[authority_agent]].astype(jnp.bool_),
         selected_action_id=selected_action.astype(jnp.int8),
         semantic_profile=semantic_profile_from_config({}),
@@ -227,7 +227,7 @@ def test_invalid_evaluation_decision_publishes_no_result_or_stale_diagnostic() -
     """A fatal authority invariant fails before semantic evaluation or replay."""
 
     implementation = _CountingReplaySpine()
-    history = hsm.JAXMARLHSMAdapter(implementation).initialize_history(
+    history = h_group.JAXMARLHSMAdapter(implementation).initialize_history(
         generation_id=19,
         deck_order=_standard_deck(),
         num_players=2,
@@ -235,7 +235,7 @@ def test_invalid_evaluation_decision_publishes_no_result_or_stale_diagnostic() -
     )
 
     with pytest.raises(ValueError, match="physically legal"):
-        hsm.evaluate_jaxmarl_diagnostic_decision(
+        h_group.evaluate_jaxmarl_diagnostic_decision(
             implementation,
             history.archive,
             authority_legal_mask=jnp.zeros((21,), dtype=jnp.bool_).at[10].set(True),
@@ -250,17 +250,17 @@ def test_invalid_evaluation_decision_publishes_no_result_or_stale_diagnostic() -
 def test_compiled_invalid_decision_stops_without_metrics_or_archive_advance() -> None:
     """Traced authority defects remain fatal instead of publishing a substitute."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    history = hsm.JAXMARLHSMAdapter(implementation).initialize_history(
+    implementation = h_group.ArchiveReplaySpine()
+    history = h_group.JAXMARLHSMAdapter(implementation).initialize_history(
         generation_id=29,
         deck_order=_standard_deck(),
         num_players=2,
         source_id="compiled-fatal-evaluation-lane",
     )
-    state = hsm.initialize_jaxmarl_evaluation_state(history.archive)
+    state = h_group.initialize_jaxmarl_evaluation_state(history.archive)
 
     observed = jax.jit(
-        lambda evaluation_state, action: hsm.observe_jaxmarl_diagnostic_decision(
+        lambda evaluation_state, action: h_group.observe_jaxmarl_diagnostic_decision(
             implementation,
             evaluation_state,
             authority_legal_mask=jnp.zeros((21,), dtype=jnp.bool_).at[10].set(True),
@@ -275,34 +275,34 @@ def test_compiled_invalid_decision_stops_without_metrics_or_archive_advance() ->
     assert int(observed.metric_totals.decision_count) == 0
 
     with pytest.raises(ValueError, match="prevented result publication"):
-        hsm.require_valid_evaluation(jnp.asarray([observed.valid]))
+        h_group.require_valid_evaluation(jnp.asarray([observed.valid]))
 
 
 def test_evaluation_metric_rates_publish_explicit_decision_denominators() -> None:
     """Rates are pure reductions and neutral is independent of both masks."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    history = hsm.JAXMARLHSMAdapter(implementation).initialize_history(
+    implementation = h_group.ArchiveReplaySpine()
+    history = h_group.JAXMARLHSMAdapter(implementation).initialize_history(
         generation_id=23,
         deck_order=_standard_deck(),
         num_players=2,
         source_id="proxy-evaluation-lane",
     )
-    decision = hsm.evaluate_jaxmarl_diagnostic_decision(
+    decision = h_group.evaluate_jaxmarl_diagnostic_decision(
         implementation,
         history.archive,
         authority_legal_mask=jnp.zeros((21,), dtype=jnp.bool_).at[10].set(True),
         selected_action_id=jnp.asarray(10, dtype=jnp.int8),
         semantic_profile=semantic_profile_from_config({}),
     )
-    totals = hsm.add_evaluation_metrics(
-        hsm.add_evaluation_metrics(
-            hsm.empty_evaluation_metric_totals(), decision.metric_delta
+    totals = h_group.add_evaluation_metrics(
+        h_group.add_evaluation_metrics(
+            h_group.empty_evaluation_metric_totals(), decision.metric_delta
         ),
         decision.metric_delta,
     )
 
-    rates = hsm.evaluation_metric_rates(totals)
+    rates = h_group.evaluation_metric_rates(totals)
 
     assert int(rates.decision_denominator) == 2
     assert float(rates.follow_rate + rates.violation_rate + rates.neutral_rate) == 1.0

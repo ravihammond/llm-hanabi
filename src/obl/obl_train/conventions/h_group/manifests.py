@@ -1,4 +1,4 @@
-"""Generated compiler and solver capacity proofs for the production HSM.
+"""Generated compiler and solver capacity proofs for the canonical HSM.
 
 The entries in this module are the reviewed structural inputs to capacity
 generation.  Capacities are sums of fixed loop-domain products; they are not

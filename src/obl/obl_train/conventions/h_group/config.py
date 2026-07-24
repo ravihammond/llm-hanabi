@@ -1,4 +1,4 @@
-"""Stable semantic-profile configuration for the production HSM."""
+"""Stable semantic-profile configuration for the canonical HSM."""
 
 from __future__ import annotations
 

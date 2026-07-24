@@ -1,4 +1,4 @@
-# Canonical production HSM training configuration. This file is intentionally
+# Canonical HSM training configuration. This file is intentionally
 # standalone so Hydra cannot inherit legacy flat-verifier fields.
 
 # PPO hyperparameters
@@ -63,7 +63,7 @@ BELIEF_MODEL_FOLDER: false
 HYP_TUNE: false
 DEBUG: false
 
-# Production HSM semantics and RCPO consumer configuration
+# Canonical HSM semantics and RCPO consumer configuration
 VERIFIER_TYPE: h-group
 HSM_SEMANTIC_PROFILE: level-1
 HSM_ENABLE_MCVP: false

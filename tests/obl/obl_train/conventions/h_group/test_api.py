@@ -8,9 +8,9 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.hsm import api
-from obl.obl_train.hsm.config import semantic_profile_from_config
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions.h_group import api
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -62,7 +62,7 @@ class _RecordingImplementation:
 
 
 def test_public_surface_exposes_one_explicit_semantic_evaluation_operation() -> None:
-    """The unified operation names every coordinate in the production contract."""
+    """The unified operation names every coordinate in the canonical contract."""
 
     parameters = inspect.signature(api.evaluate_hsm).parameters
 

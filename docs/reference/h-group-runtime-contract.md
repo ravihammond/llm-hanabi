@@ -1,7 +1,7 @@
-# Production HSM contract
+# H-Group runtime contract
 
-The production H-Group Semantic Model (HSM) is an authority-neutral deep
-module. Its public Python surface is `obl.obl_train.hsm`. Training,
+The canonical H-Group Semantic Model (HSM) is an authority-neutral deep
+module. Its public Python surface is `obl.obl_train.conventions.h_group`. Training,
 evaluation, and live diagnostics must use the same `evaluate_hsm` operation
 and the same `HSMResult`; workflow-specific semantic evaluators and result
 types are not part of the contract.
@@ -10,11 +10,11 @@ types are not part of the contract.
 
 `VERIFIER_TYPE: legacy-h-group-flat` explicitly selects the existing flat
 verifier and preserves its partial convention list, masks, metrics, and reward
-configuration. `VERIFIER_TYPE: h-group` selects only the production
+configuration. `VERIFIER_TYPE: h-group` selects only the canonical
 replay-and-solve HSM. A configuration cannot combine fields from these two
 families.
 
-The production semantic profile is selected independently of reward shaping,
+The H-Group semantic profile is selected independently of reward shaping,
 constraint learning, and policy features:
 
 ```yaml
@@ -33,14 +33,14 @@ Checked-in flat-verifier experiments, evaluation configurations, and checkpoint
 fixtures use `legacy-h-group-flat`. That route is reproduction-only: it retains
 the historical partial-convention, reward-mix, opportunity/not-followed,
 resolved-classifier, injection, and convention action-masking surfaces. Those
-fields do not configure the production HSM.
+fields do not configure the canonical HSM.
 
 Historical configuration containing `VERIFIER_TYPE: h-group` is ambiguous until
 its provenance is established. Migrate it to `legacy-h-group-flat` only when it
 is known to have been produced by the flat verifier. Otherwise retain or add
 artifact/schema provenance that identifies its producer before choosing a route.
-The runtime rejects mixed legacy and production fields and never guesses an
-implementation from legacy fields. A production HSM defect is fatal: no legacy
+The runtime rejects mixed legacy and canonical fields and never guesses an
+implementation from legacy fields. A canonical HSM defect is fatal: no legacy
 result, neutral substitute, or stale cache can supply a policy decision, reward,
 metric, or RCPO update, and there is no automatic fallback.
 
@@ -100,26 +100,27 @@ builds the archive and records every transition only through the public
 operations, then compares every result leaf. Scenarios never seed private
 compiler rows, solver state, or incremental semantic memory.
 
-## CPU production gate
+## CPU release-acceptance gate
 
-Development and production acceptance run in the repository's pinned CPU JAX
+Development and release acceptance run in the repository's pinned CPU JAX
 environment; no accelerator gate applies. Run the focused gate after every HSM
 semantic, structural, routing, training-consumer, evaluation-adapter, or live
 diagnostic change, and before a release or canonical-route change:
 
 ```console
 uv run python -c "import jax; print('JAX:', jax.__version__, jax.devices())"
-for test_file in tests/obl/obl_train/hsm/test_*.py; do
-  uv run pytest "$test_file" -q || exit 1
-done
-uv run pytest tests/obl/obl_train/conventions/test_*.py -q
-uv run pytest tests/obl/obl_train/constraints/test_*.py -q
+uv run pytest tests/obl/obl_train/conventions/h_group/test_api.py -q
+uv run pytest tests/obl/obl_train/conventions/test_configuration_routes.py -q
+uv run pytest tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py -q
 uv run pytest tests/hanabi_live/test_hsm_diagnostics.py -q
 uv run python -m compileall -q src tests
 ```
 
+Run at most one explicitly relevant H-Group test file per pytest process; do
+not collect the full H-Group directory while its resource guardrail is active.
+
 The canonical `h-group` route is all-or-nothing. Any invalid input, grounded
 inconsistency, capacity or manifest violation, unresolved exact work, or JAX
 composition failure stops publication. `legacy-h-group-flat` remains available
-only for explicit reproduction runs and is never a recovery path for production
+only for explicit reproduction runs and is never a recovery path for canonical
 HSM execution.

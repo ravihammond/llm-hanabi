@@ -17,7 +17,7 @@ from hanabi_live.hsm_diagnostics import (
 )
 from hanabi_live.hsm_inspector import service_hsm_snapshot_requests
 from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
-from obl.obl_train.hsm.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 
 BotFactory = Callable[..., SubprocessBotBridge]
 DEFAULT_BOT_ACTION_DELAY_SECONDS = 2.0
