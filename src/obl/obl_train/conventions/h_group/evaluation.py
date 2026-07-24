@@ -1,4 +1,4 @@
-"""Diagnostic-only production HSM operation for JAXMARL evaluation."""
+"""Diagnostic-only canonical HSM operation for JAXMARL evaluation."""
 
 from __future__ import annotations
 
@@ -238,7 +238,7 @@ def initialize_jaxmarl_evaluation_archive(
     without using observations or policy-visible data.
 
     Args:
-        implementation: Production replay-and-solve implementation.
+        implementation: Canonical replay-and-solve implementation.
         generation_id: Nonzero identity for this environment-lane generation.
         state: Raw JAXMARL state immediately after reset.
 
@@ -539,11 +539,11 @@ def evaluate_jaxmarl_diagnostic_decision(
     legality, rewards, partner behavior, or environment transitions.
 
     Args:
-        implementation: Production replay-and-solve implementation.
+        implementation: Canonical replay-and-solve implementation.
         archive: Evaluation lane archive at the pre-action boundary.
         authority_legal_mask: Unmodified JAXMARL acting-player legal mask.
         selected_action_id: Action already selected by the evaluation policy.
-        semantic_profile: Stable production semantic profile.
+        semantic_profile: Stable H-Group semantic profile.
 
     Returns:
         The single cached result, its selected-action diagnostics and metric
@@ -630,11 +630,11 @@ def observe_jaxmarl_diagnostic_decision(
     semantic evaluation, records no transition, and contributes no metric.
 
     Args:
-        implementation: Production replay-and-solve implementation.
+        implementation: Canonical replay-and-solve implementation.
         state: Current compiled evaluation-lane state.
         authority_legal_mask: Unmodified acting-agent JAXMARL legal mask.
         selected_action_id: Action already selected by the evaluation policy.
-        semantic_profile: Stable production semantic profile.
+        semantic_profile: Stable H-Group semantic profile.
         workflow: Optional configured logging label for complete diagnostics.
 
     Returns:

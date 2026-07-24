@@ -16,8 +16,8 @@ from hanabi_live.hsm_diagnostics import (
     debug_capabilities_from_config,
 )
 from hanabi_live.hsm_inspector import service_hsm_snapshot_requests
-from obl.obl_train.hsm.config import semantic_profile_from_config
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     ExactStatus,
     HSMEvaluationRequest,

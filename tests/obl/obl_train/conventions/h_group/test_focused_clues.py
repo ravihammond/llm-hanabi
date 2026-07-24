@@ -5,8 +5,8 @@ from __future__ import annotations
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train import hsm
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -61,15 +61,15 @@ def _game(dealt_identities: tuple[int, ...], num_players: int = 2) -> BoundaryZe
     )
 
 
-def _evaluate(game: BoundaryZeroGame, action_id: int) -> hsm.HSMResult:
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+def _evaluate(game: BoundaryZeroGame, action_id: int) -> h_group.HSMResult:
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=game,
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
-    return hsm.evaluate_hsm(
+    return h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -78,7 +78,7 @@ def _evaluate(game: BoundaryZeroGame, action_id: int) -> hsm.HSMResult:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
 
@@ -181,15 +181,15 @@ def test_immediate_focused_play_uses_every_standard_action_geometry(
     hand_size = 5 if num_players <= 3 else 4
     action_count = 2 * hand_size + 10 * (num_players - 1) + 1
     action_id = 2 * hand_size
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game(dealt_identities, num_players=num_players),
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -198,7 +198,7 @@ def test_immediate_focused_play_uses_every_standard_action_geometry(
         action_count=jnp.asarray(action_count, dtype=jnp.int8),
         noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert bool(
@@ -229,17 +229,17 @@ def test_waiting_play_projects_one_ordered_prerequisite() -> None:
         (10, 11, 12, 13, 14, 0, 1, 2, 3, 4, 20, 21, 22, 23, 24),
         num_players=3,
     )
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=game,
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(2, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(2, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[26].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -248,7 +248,7 @@ def test_waiting_play_projects_one_ordered_prerequisite() -> None:
         action_count=jnp.asarray(31, dtype=jnp.int8),
         noop_action_id=jnp.asarray(30, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert bool(
@@ -274,9 +274,9 @@ def test_waiting_play_projects_one_ordered_prerequisite() -> None:
 def test_waiting_play_is_independent_of_actor_hidden_card_truth() -> None:
     """Observer-equivalent hidden hands cannot change clue classification."""
 
-    def evaluate(actor_hidden_rank_one: int) -> hsm.HSMResult:
-        implementation = hsm.ArchiveReplaySpine()
-        archive = hsm.initialize_archive(
+    def evaluate(actor_hidden_rank_one: int) -> h_group.HSMResult:
+        implementation = h_group.ArchiveReplaySpine()
+        archive = h_group.initialize_archive(
             implementation,
             generation_id=jnp.asarray(130, dtype=jnp.uint32),
             boundary_zero_game=_game(
@@ -296,10 +296,10 @@ def test_waiting_play_is_independent_of_actor_hidden_card_truth() -> None:
         )
         # Both histories expose the same literal clues and touched slots to
         # player 0. Only the hidden color of their rank-1 card differs.
-        archive = hsm.record_transition(implementation, archive, _clue(1, 4))
-        archive = hsm.record_transition(implementation, archive, _clue(0, 0))
+        archive = h_group.record_transition(implementation, archive, _clue(1, 4))
+        archive = h_group.record_transition(implementation, archive, _clue(0, 0))
         legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True)
-        return hsm.evaluate_hsm(
+        return h_group.evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -308,7 +308,7 @@ def test_waiting_play_is_independent_of_actor_hidden_card_truth() -> None:
             action_count=jnp.asarray(21, dtype=jnp.int8),
             noop_action_id=jnp.asarray(20, dtype=jnp.int8),
             legal_action_mask=legal,
-            semantic_profile=hsm.semantic_profile_from_config({}),
+            semantic_profile=h_group.semantic_profile_from_config({}),
         )
 
     green_rank_one = evaluate(5).action_classification
@@ -331,19 +331,19 @@ def test_waiting_play_is_independent_of_actor_hidden_card_truth() -> None:
 def test_play_or_save_ambiguity_cannot_license_a_waiting_play() -> None:
     """A protected ambiguous card is not a concrete Play prerequisite."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((5, 4, 0, 2, 3, 6, 7, 10, 11, 12)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 1))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
-    archive = hsm.record_transition(implementation, archive, _play(0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 1))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 4))
+    archive = h_group.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[17].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -352,7 +352,7 @@ def test_play_or_save_ambiguity_cannot_license_a_waiting_play() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -366,8 +366,8 @@ def test_play_or_save_ambiguity_cannot_license_a_waiting_play() -> None:
 def test_waiting_play_rejects_prompt_candidates_split_across_players() -> None:
     """A Prompt package requires one uniquely inferable owner."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game(
@@ -391,11 +391,11 @@ def test_waiting_play_rejects_prompt_candidates_split_across_players() -> None:
             num_players=3,
         ),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -404,7 +404,7 @@ def test_waiting_play_rejects_prompt_candidates_split_across_players() -> None:
         action_count=jnp.asarray(31, dtype=jnp.int8),
         noop_action_id=jnp.asarray(30, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert not bool(
@@ -431,8 +431,8 @@ def test_waiting_play_projects_a_concrete_finesse_obligation(
     dealt_identities = tuple(
         identity for hand in hands[:num_players] for identity in hand
     )
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game(dealt_identities, num_players=num_players),
@@ -441,7 +441,7 @@ def test_waiting_play_projects_a_concrete_finesse_obligation(
     action_count = 2 * hand_size + 10 * (num_players - 1) + 1
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -450,7 +450,7 @@ def test_waiting_play_projects_a_concrete_finesse_obligation(
         action_count=jnp.asarray(action_count, dtype=jnp.int8),
         noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert bool(
@@ -476,8 +476,8 @@ def test_waiting_play_projects_a_concrete_finesse_obligation(
 def test_finesse_position_skips_already_touched_leftmost_cards() -> None:
     """The Finesse position slides to the leftmost still-unclued card."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game(
@@ -501,12 +501,12 @@ def test_finesse_position_skips_already_touched_leftmost_cards() -> None:
             num_players=3,
         ),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 4))
-    archive = hsm.record_transition(implementation, archive, _clue(2, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(2, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(3, dtype=jnp.int16),
@@ -515,7 +515,7 @@ def test_finesse_position_skips_already_touched_leftmost_cards() -> None:
         action_count=jnp.asarray(31, dtype=jnp.int8),
         noop_action_id=jnp.asarray(30, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert bool(
@@ -528,14 +528,14 @@ def test_finesse_position_skips_already_touched_leftmost_cards() -> None:
 def test_recorded_clue_projects_focused_play_into_recipient_card_notes() -> None:
     """Chronological replay retains a clue's accepted meaning on its focus card."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((10, 11, 12, 13, 14, 1, 2, 5, 3, 4)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    result = hsm.evaluate_hsm(
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -544,7 +544,7 @@ def test_recorded_clue_projects_focused_play_into_recipient_card_notes() -> None
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     playable_rank_mask = sum(1 << identity for identity in range(0, 25, 5))
@@ -556,14 +556,14 @@ def test_recorded_clue_projects_focused_play_into_recipient_card_notes() -> None
 def test_recorded_clue_focus_prefers_chop_among_multiple_new_cards() -> None:
     """The chronological focus rule chooses chop before the leftmost new card."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((10, 11, 12, 13, 14, 0, 5, 1, 6, 2)),
     )
-    archive = hsm.record_transition(implementation, archive, _color_clue(1, 0))
-    result = hsm.evaluate_hsm(
+    archive = h_group.record_transition(implementation, archive, _color_clue(1, 0))
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -572,7 +572,7 @@ def test_recorded_clue_focus_prefers_chop_among_multiple_new_cards() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert int(result.card_notes.play_identity_mask[0]) == 1
@@ -582,16 +582,16 @@ def test_recorded_clue_focus_prefers_chop_among_multiple_new_cards() -> None:
 def test_critical_two_uses_critical_save_instead_of_ordinary_two_save() -> None:
     """Once one 2 is discarded, its peer is protected as Critical Save."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 2, 3, 4, 5, 1, 1, 10, 6, 7)),
     )
-    archive = hsm.record_transition(implementation, archive, _color_clue(1, 2))
-    archive = hsm.record_transition(implementation, archive, _discard(5))
+    archive = h_group.record_transition(implementation, archive, _color_clue(1, 2))
+    archive = h_group.record_transition(implementation, archive, _discard(5))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True)
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -600,7 +600,7 @@ def test_critical_two_uses_critical_save_instead_of_ordinary_two_save() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     meanings = result.action_classification.focused_meaning_mask[16]
 
@@ -612,17 +612,17 @@ def test_critical_two_uses_critical_save_instead_of_ordinary_two_save() -> None:
 def test_recorded_rank_two_clue_retains_play_or_save_ambiguity() -> None:
     """The receiver keeps peer Play and 2 Save identities until evidence resolves them."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 5, 7, 8, 9, 6, 10, 12, 13, 14)),
     )
-    archive = hsm.record_transition(implementation, archive, _play(0))
-    archive = hsm.record_transition(implementation, archive, _color_clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _clue(1, 1))
+    archive = h_group.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _color_clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 1))
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(3, dtype=jnp.int16),
@@ -631,7 +631,7 @@ def test_recorded_rank_two_clue_retains_play_or_save_ambiguity() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert int(result.card_notes.ready_play_identity_mask[0]) & (1 << 1)
@@ -643,15 +643,15 @@ def test_recorded_rank_two_clue_retains_play_or_save_ambiguity() -> None:
 def test_known_trash_side_touch_is_retained_without_future_play_promise() -> None:
     """A mixed clue accepts known Trash beside its ready Play focus."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 1, 5, 0, 6, 10, 11, 12, 13, 14)),
     )
-    archive = hsm.record_transition(implementation, archive, _play(0))
-    archive = hsm.record_transition(implementation, archive, _color_clue(0, 0))
-    result = hsm.evaluate_hsm(
+    archive = h_group.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _color_clue(0, 0))
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -660,7 +660,7 @@ def test_known_trash_side_touch_is_retained_without_future_play_promise() -> Non
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
     assert int(result.card_notes.ready_play_identity_mask[0]) == 1 << 1
@@ -671,21 +671,21 @@ def test_known_trash_side_touch_is_retained_without_future_play_promise() -> Non
 def test_good_touch_rejects_side_card_without_prior_future_play_support() -> None:
     """A clue's own acceptance cannot manufacture support for a new side touch."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((10, 11, 12, 13, 14, 4, 5, 2, 0, 6)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 4))
-    archive = hsm.record_transition(implementation, archive, _color_clue(0, 2))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 4))
+    archive = h_group.record_transition(implementation, archive, _color_clue(0, 2))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
 
     # Color red leaves the untouched slot 1 as chop, focuses the last new card
     # (the playable red 1), and also newly touches a red 3. No red 2 has
     # previously been obtained, so the red 3 has no independently supported
     # future-play path at the pre-clue boundary.
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -694,7 +694,7 @@ def test_good_touch_rejects_side_card_without_prior_future_play_support() -> Non
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -708,17 +708,17 @@ def test_good_touch_rejects_side_card_without_prior_future_play_support() -> Non
 def test_good_touch_requires_receiver_to_know_a_trash_side_touch() -> None:
     """Physical Trash alone cannot justify a newly touched side card."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 4, 5, 6, 7, 10, 0, 1, 11, 12)),
     )
-    archive = hsm.record_transition(implementation, archive, _play(0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 4))
+    archive = h_group.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -727,7 +727,7 @@ def test_good_touch_requires_receiver_to_know_a_trash_side_touch() -> None:
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -739,18 +739,18 @@ def test_good_touch_requires_receiver_to_know_a_trash_side_touch() -> None:
 def test_tempo_is_default_legal_but_enabled_mcvp_rejects_it() -> None:
     """A pure re-touch Play is Tempo metadata and adds no new clue value."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((10, 11, 12, 13, 14, 0, 1, 2, 3, 4)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
 
-    def evaluate(mcvp_enabled: bool) -> hsm.HSMResult:
-        return hsm.evaluate_hsm(
+    def evaluate(mcvp_enabled: bool) -> h_group.HSMResult:
+        return h_group.evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -759,7 +759,7 @@ def test_tempo_is_default_legal_but_enabled_mcvp_rejects_it() -> None:
             action_count=jnp.asarray(21, dtype=jnp.int8),
             noop_action_id=jnp.asarray(20, dtype=jnp.int8),
             legal_action_mask=legal,
-            semantic_profile=hsm.semantic_profile_from_config(
+            semantic_profile=h_group.semantic_profile_from_config(
                 {"HSM_ENABLE_MCVP": mcvp_enabled}
             ),
         )
@@ -777,18 +777,18 @@ def test_tempo_is_default_legal_but_enabled_mcvp_rejects_it() -> None:
 def test_save_principle_neutralizes_bad_good_touch_for_urgent_chop_save() -> None:
     """An urgent 5 Save survives an unsupported newly touched side 5."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 1, 2, 3, 5, 6, 6, 4, 9, 10)),
     )
-    archive = hsm.record_transition(implementation, archive, _color_clue(1, 2))
-    archive = hsm.record_transition(implementation, archive, _discard(5))
-    archive = hsm.record_transition(implementation, archive, _color_clue(1, 2))
-    archive = hsm.record_transition(implementation, archive, _discard(6))
+    archive = h_group.record_transition(implementation, archive, _color_clue(1, 2))
+    archive = h_group.record_transition(implementation, archive, _discard(5))
+    archive = h_group.record_transition(implementation, archive, _color_clue(1, 2))
+    archive = h_group.record_transition(implementation, archive, _discard(6))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[19].set(True)
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -797,7 +797,7 @@ def test_save_principle_neutralizes_bad_good_touch_for_urgent_chop_save() -> Non
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -814,21 +814,21 @@ def test_save_principle_neutralizes_bad_good_touch_for_urgent_chop_save() -> Non
 def test_save_principle_does_not_override_when_known_trash_is_discard_target() -> None:
     """A protected chop is not urgent while the recipient can discard known Trash."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=_game((0, 5, 6, 7, 8, 0, 9, 24, 6, 7)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _color_clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _color_clue(1, 0))
-    archive = hsm.record_transition(implementation, archive, _clue(0, 1))
-    archive = hsm.record_transition(implementation, archive, _play(0))
-    archive = hsm.record_transition(implementation, archive, _color_clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _color_clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _color_clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 1))
+    archive = h_group.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _color_clue(0, 1))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[19].set(True)
 
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(6, dtype=jnp.int16),
@@ -837,7 +837,7 @@ def test_save_principle_does_not_override_when_known_trash_is_discard_target() -
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -854,8 +854,8 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
         (10, 11, 12, 13, 14, 0, 2, 5, 6, 7, 0, 15, 16, 17, 18),
         num_players=3,
     )
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(130, dtype=jnp.uint32),
         boundary_zero_game=game,
@@ -865,7 +865,7 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     # The red clue focuses player 1's chop red 1 and newly touches an
     # unsupported red 3. Player 2 visibly holds the other red 1, so the focus
     # is not a unique playable card protected by Save Principle.
-    result = hsm.evaluate_hsm(
+    result = h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -874,7 +874,7 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
         action_count=jnp.asarray(31, dtype=jnp.int8),
         noop_action_id=jnp.asarray(30, dtype=jnp.int8),
         legal_action_mask=legal,
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
     classification = result.action_classification
 
@@ -887,17 +887,17 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
 def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -> None:
     """Grounded hindsight narrows truth but not the actor's historical belief."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(133, dtype=jnp.uint32),
         boundary_zero_game=_game((5, 6, 7, 8, 9, 1, 2, 5, 3, 4)),
     )
-    archive = hsm.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[7].set(True)
 
-    def evaluate(evidence_boundary: int) -> hsm.HSMResult:
-        return hsm.evaluate_hsm(
+    def evaluate(evidence_boundary: int) -> h_group.HSMResult:
+        return h_group.evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -906,11 +906,11 @@ def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -
             action_count=jnp.asarray(21, dtype=jnp.int8),
             noop_action_id=jnp.asarray(20, dtype=jnp.int8),
             legal_action_mask=legal,
-            semantic_profile=hsm.semantic_profile_from_config({}),
+            semantic_profile=h_group.semantic_profile_from_config({}),
         )
 
     historical = evaluate(1)
-    record = hsm.capture_action_time_classification(
+    record = h_group.capture_action_time_classification(
         historical,
         selected_action_id=jnp.asarray(7, dtype=jnp.int8),
     )
@@ -918,11 +918,11 @@ def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -
     historical_play = int(historical.card_notes.play_identity_mask[2])
     assert historical_play.bit_count() > 1
 
-    archive = hsm.record_transition(implementation, archive, _play(7))
+    archive = h_group.record_transition(implementation, archive, _play(7))
     future_literal_only = evaluate(2)
     assert int(future_literal_only.card_notes.play_identity_mask[2]) == historical_play
 
-    archive = hsm.admit_grounded_repair(
+    archive = h_group.admit_grounded_repair(
         implementation,
         archive,
         GroundedRepair(

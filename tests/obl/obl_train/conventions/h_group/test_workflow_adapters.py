@@ -6,9 +6,9 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train import hsm
-from obl.obl_train.hsm.config import semantic_profile_from_config
-from obl.obl_train.hsm.contract import MAX_ACTIONS, GroundedRepair
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS, GroundedRepair
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -37,8 +37,8 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
     """Equivalent authority actions expose one physical and semantic history."""
 
     deck = _explicit_color_translation_deck()
-    jaxmarl = hsm.JAXMARLHSMAdapter()
-    live = hsm.HanabiLiveHSMAdapter()
+    jaxmarl = h_group.JAXMARLHSMAdapter()
+    live = h_group.HanabiLiveHSMAdapter()
     jax_history = jaxmarl.initialize_history(
         generation_id=17,
         deck_order=deck,
@@ -75,7 +75,7 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
         },
     )
 
-    hsm.assert_hsm_archives_equal(jax_history.archive, live_history.archive)
+    h_group.assert_hsm_archives_equal(jax_history.archive, live_history.archive)
     assert jax_history.provenance.authority == "jaxmarl"
     assert live_history.provenance.authority == "hanabi_live"
 
@@ -99,13 +99,13 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
         legal_action_mask=legal,
         semantic_profile=profile,
     )
-    hsm.assert_hsm_results_equal(jax_result, live_result)
+    h_group.assert_hsm_results_equal(jax_result, live_result)
 
 
 def test_jaxmarl_action_normalization_composes_with_jit() -> None:
     """The archive-only adapter path is usable by compiled training loops."""
 
-    adapter = hsm.JAXMARLHSMAdapter()
+    adapter = h_group.JAXMARLHSMAdapter()
     history = adapter.initialize_history(
         generation_id=31,
         deck_order=_explicit_color_translation_deck(),
@@ -127,14 +127,14 @@ def test_jaxmarl_action_normalization_composes_with_jit() -> None:
 def test_jaxmarl_compiled_padding_never_becomes_a_transition() -> None:
     """A padded action-axis entry cannot advance a compiled archive."""
 
-    adapter = hsm.JAXMARLHSMAdapter()
+    adapter = h_group.JAXMARLHSMAdapter()
     history = adapter.initialize_history(
         generation_id=32,
         deck_order=_standard_deck(),
         num_players=2,
         source_id="lane",
     )
-    action_count = hsm.canonical_action_count(num_players=2, hand_size=5)
+    action_count = h_group.canonical_action_count(num_players=2, hand_size=5)
     padded_action_id = action_count + 6
 
     archive = jax.jit(adapter.record_action_archive)(
@@ -152,9 +152,9 @@ def test_legal_actions_share_canonical_geometry_for_every_topology(
     """Authority legal actions map explicitly onto one fixed canonical axis."""
 
     hand_size = 5 if num_players <= 3 else 4
-    action_count = hsm.canonical_action_count(num_players, hand_size)
-    jaxmarl = hsm.JAXMARLHSMAdapter()
-    live = hsm.HanabiLiveHSMAdapter()
+    action_count = h_group.canonical_action_count(num_players, hand_size)
+    jaxmarl = h_group.JAXMARLHSMAdapter()
+    live = h_group.HanabiLiveHSMAdapter()
     jax_history = jaxmarl.initialize_history(
         generation_id=1,
         deck_order=_standard_deck(),
@@ -193,7 +193,7 @@ def test_legal_actions_share_canonical_geometry_for_every_topology(
 def test_live_non_actions_never_become_transitions_or_shared_terminal_state() -> None:
     """Only complete action_applied events can advance a Replay Boundary."""
 
-    adapter = hsm.HanabiLiveHSMAdapter()
+    adapter = h_group.HanabiLiveHSMAdapter()
     history = adapter.initialize_history(
         generation_id=3,
         deck_order=_standard_deck(),
@@ -236,7 +236,7 @@ def test_live_non_actions_never_become_transitions_or_shared_terminal_state() ->
 def test_live_authority_ending_rejects_later_accepted_actions() -> None:
     """An ended live generation cannot be mutated by stale accepted traffic."""
 
-    adapter = hsm.HanabiLiveHSMAdapter()
+    adapter = h_group.HanabiLiveHSMAdapter()
     history = adapter.initialize_history(
         generation_id=4,
         deck_order=_standard_deck(),
@@ -261,7 +261,7 @@ def test_live_authority_ending_rejects_later_accepted_actions() -> None:
 
 @pytest.mark.parametrize(
     "adapter",
-    (hsm.JAXMARLHSMAdapter(), hsm.HanabiLiveHSMAdapter()),
+    (h_group.JAXMARLHSMAdapter(), h_group.HanabiLiveHSMAdapter()),
 )
 def test_authority_adapters_admit_only_validated_physical_repairs(adapter) -> None:
     """Both repository authority boundaries submit the same grounded restriction."""
@@ -298,7 +298,7 @@ def test_authority_adapters_admit_only_validated_physical_repairs(adapter) -> No
 def test_jaxmarl_auto_reset_retains_terminal_action_before_replacement() -> None:
     """Auto-reset cannot erase the pre-reset terminal transition or consequences."""
 
-    adapter = hsm.JAXMARLHSMAdapter()
+    adapter = h_group.JAXMARLHSMAdapter()
     history = adapter.initialize_history(
         generation_id=8,
         deck_order=_bomb_deck(),
@@ -327,7 +327,7 @@ def test_jaxmarl_auto_reset_retains_terminal_action_before_replacement() -> None
 def test_willflame_comparison_uses_only_a_synthetic_chronological_contract() -> None:
     """The deferred partner seam translates and invokes a stub without runtime code."""
 
-    scenario = hsm.translate_willflame_comparison_scenario(
+    scenario = h_group.translate_willflame_comparison_scenario(
         {
             "schema_version": 1,
             "scenario_id": "synthetic-color-clue",
@@ -353,8 +353,8 @@ def test_willflame_comparison_uses_only_a_synthetic_chronological_contract() -> 
             "violation_action_ids": [],
         }
 
-    record = hsm.run_willflame_comparison(
-        hsm.ArchiveReplaySpine(),
+    record = h_group.run_willflame_comparison(
+        h_group.ArchiveReplaySpine(),
         scenario,
         synthetic_partner,
     )

@@ -1,4 +1,4 @@
-"""Fixed-shape public schema tests for the production HSM contract."""
+"""Fixed-shape public schema tests for the canonical HSM contract."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.hsm.config import semantic_profile_from_config
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_CONNECTIONS,

@@ -290,7 +290,7 @@ def test_shared_rollout_constraint_update_matches_entry_point_contract(
 
 
 def test_rcpo_update_consumes_acting_agent_hsm_violation() -> None:
-    """The production HSM field drives metrics and the RCPO multiplier."""
+    """The canonical HSM field drives metrics and the RCPO multiplier."""
 
     config = _adaptive_config(
         CONSTRAINT_CONTROLLER="rcpo",
@@ -443,7 +443,7 @@ def test_constraint_boundary_rejects_simultaneous_hsm_and_legacy_costs() -> None
 
 
 def test_constraint_boundary_rejects_legacy_opportunity_for_hsm_costs() -> None:
-    """Production HSM metrics cannot depend on a legacy opportunity signal."""
+    """Canonical HSM metrics cannot depend on a legacy opportunity signal."""
 
     info = {
         "is_acting_player": jnp.asarray([[True, False]]),

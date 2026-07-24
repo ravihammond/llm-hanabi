@@ -1,4 +1,4 @@
-"""Semantic-profile configuration tests for the production HSM contract."""
+"""Semantic-profile configuration tests for the canonical HSM contract."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.hsm.config import (
+from obl.obl_train.conventions.h_group.config import (
     LEVEL1_MCVP_PROFILE_ID,
     LEVEL1_PROFILE_ID,
     SemanticProfile,

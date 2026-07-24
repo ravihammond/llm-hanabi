@@ -6,8 +6,8 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.hsm.config import semantic_profile_from_config
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -19,7 +19,7 @@ from obl.obl_train.hsm.contract import (
     HSMEvaluationRequest,
     empty_hsm_result,
 )
-from obl.obl_train.hsm.scenarios import (
+from obl.obl_train.conventions.h_group.scenarios import (
     ChronologicalScenario,
     make_transition_sequence,
     run_scenario,

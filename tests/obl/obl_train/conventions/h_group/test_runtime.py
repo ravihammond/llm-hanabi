@@ -1,4 +1,4 @@
-"""Compiled IPPO ownership tests for live HSM runtime memory."""
+"""Compiled H-Group ownership tests for live HSM runtime memory."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import jax.numpy as jnp
 import jaxmarl
 import pytest
 
-from obl.obl_train import hsm
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import runtime as h_group_runtime
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     ExactStatus,
     HSMEvaluationRequest,
@@ -17,12 +18,12 @@ from obl.obl_train.hsm.contract import (
 )
 
 
-class _FastCompiledHSM(hsm.ArchiveReplaySpine):
+class _FastCompiledHSM(h_group.ArchiveReplaySpine):
     """Minimal conforming evaluator for compiled lane-topology coverage."""
 
     def evaluate_hsm(
         self,
-        archive: hsm.HSMArchiveState,
+        archive: h_group.HSMArchiveState,
         request: HSMEvaluationRequest,
     ) -> HSMResult:
         result = empty_hsm_result(
@@ -40,8 +41,8 @@ class _FastCompiledHSM(hsm.ArchiveReplaySpine):
         )
 
 
-class _SelectedActionCompiledHSM(hsm.ArchiveReplaySpine):
-    """Fixed selected-action classifications for the RCPO boundary."""
+class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
+    """Fixed selected-action classifications for the constraint boundary."""
 
     def __init__(self, exact_status: ExactStatus):
         self.exact_status = exact_status
@@ -49,7 +50,7 @@ class _SelectedActionCompiledHSM(hsm.ArchiveReplaySpine):
 
     def evaluate_hsm(
         self,
-        archive: hsm.HSMArchiveState,
+        archive: h_group.HSMArchiveState,
         request: HSMEvaluationRequest,
     ) -> HSMResult:
         self.evaluation_count += 1
@@ -70,12 +71,12 @@ class _SelectedActionCompiledHSM(hsm.ArchiveReplaySpine):
         )
 
 
-class _FatalCompiledHSM(hsm.ArchiveReplaySpine):
+class _FatalCompiledHSM(h_group.ArchiveReplaySpine):
     """Evaluator defect fixture that must not publish a substitute cost."""
 
     def evaluate_hsm(
         self,
-        archive: hsm.HSMArchiveState,
+        archive: h_group.HSMArchiveState,
         request: HSMEvaluationRequest,
     ) -> HSMResult:
         del archive, request
@@ -91,16 +92,16 @@ def _standard_deck() -> list[tuple[int, int]]:
     ]
 
 
-def _boundary_zero() -> hsm.BoundaryZeroGame:
-    return hsm.boundary_zero_from_deck_order(
+def _boundary_zero() -> h_group.BoundaryZeroGame:
+    return h_group.boundary_zero_from_deck_order(
         _standard_deck(),
         num_players=2,
     )
 
 
-def _bomb_boundary_zero() -> hsm.BoundaryZeroGame:
+def _bomb_boundary_zero() -> h_group.BoundaryZeroGame:
     deck = sorted(_standard_deck(), key=lambda card: card[1], reverse=True)
-    return hsm.boundary_zero_from_deck_order(deck, num_players=2)
+    return h_group.boundary_zero_from_deck_order(deck, num_players=2)
 
 
 def _legal_mask(*action_ids: int) -> jnp.ndarray:
@@ -117,7 +118,7 @@ def _legal_mask(*action_ids: int) -> jnp.ndarray:
     ("selected_action_id", "expected_cost"),
     [(6, 0.0), (5, 1.0), (10, 0.0)],
 )
-def test_ippo_selected_action_projects_acting_agent_hsm_cost(
+def test_h_group_selected_action_projects_acting_agent_hsm_cost(
     exact_status: ExactStatus,
     selected_action_id: int,
     expected_cost: float,
@@ -125,28 +126,28 @@ def test_ippo_selected_action_projects_acting_agent_hsm_cost(
     """Trusted and relaxed records supply exact acting-agent binary costs."""
 
     implementation = _SelectedActionCompiledHSM(exact_status)
-    profile = hsm.semantic_profile_from_config({})
-    lane = hsm.initialize_ippo_hsm_lane(
+    profile = h_group.semantic_profile_from_config({})
+    lane = h_group_runtime.initialize_h_group_lane(
         implementation,
         generation_id=jnp.asarray(40, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero(),
         semantic_profile=profile,
     )
     legal = _legal_mask(5, 6, 10)
-    lane, _, _ = hsm.evaluate_ippo_hsm_lane(
+    lane, _, _ = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(1, dtype=jnp.int8),
         legal_action_mask=legal,
         semantic_profile=profile,
     )
-    lane, action_time = hsm.record_ippo_hsm_action(
+    lane, action_time = h_group_runtime.record_h_group_action(
         implementation,
         lane,
         selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
     )
 
-    info = hsm.ippo_hsm_constraint_info(action_time, num_agents=2)
+    info = h_group_runtime.h_group_constraint_info(action_time, num_agents=2)
 
     assert int(action_time.exact_status) == exact_status
     assert info["is_acting_player"].tolist() == [False, True]
@@ -156,12 +157,12 @@ def test_ippo_selected_action_projects_acting_agent_hsm_cost(
     assert bool(lane.cache_key.legal_action_mask[5])
 
 
-def test_ippo_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
-    """A fatal semantic defect stops before action-time RCPO projection."""
+def test_h_group_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
+    """A fatal semantic defect stops before action-time constraint projection."""
 
     implementation = _FatalCompiledHSM()
-    profile = hsm.semantic_profile_from_config({})
-    lane = hsm.initialize_ippo_hsm_lane(
+    profile = h_group.semantic_profile_from_config({})
+    lane = h_group_runtime.initialize_h_group_lane(
         implementation,
         generation_id=jnp.asarray(43, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero(),
@@ -169,7 +170,7 @@ def test_ippo_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
     )
 
     with pytest.raises(RuntimeError, match="fatal HSM defect"):
-        hsm.evaluate_ippo_hsm_lane(
+        h_group_runtime.evaluate_h_group_lane(
             implementation,
             lane,
             perspective_player=jnp.asarray(0, dtype=jnp.int8),
@@ -180,13 +181,13 @@ def test_ippo_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
     assert not bool(lane.cache_valid)
 
 
-def test_production_ippo_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
+def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
     """Canonical training publishes acting cost while preserving authority output."""
 
     implementation = _SelectedActionCompiledHSM(ExactStatus.EXACT_TRUSTED)
-    profile = hsm.semantic_profile_from_config({})
+    profile = h_group.semantic_profile_from_config({})
     authority = jaxmarl.make("hanabi", num_agents=2)
-    env = hsm.ProductionHSMIPPOWrapper(
+    env = h_group.HGroupWrapper(
         authority,
         implementation=implementation,
         semantic_profile=profile,
@@ -239,12 +240,12 @@ def test_production_ippo_wrapper_uses_hsm_without_masking_or_direct_shaping() ->
     )
 
 
-def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> None:
+def test_h_group_lane_reuses_one_current_result_and_detaches_selected_action() -> None:
     """One lane caches its decision result and emits an immutable projection."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    profile = hsm.semantic_profile_from_config({})
-    lane = hsm.initialize_ippo_hsm_lane(
+    implementation = h_group.ArchiveReplaySpine()
+    profile = h_group.semantic_profile_from_config({})
+    lane = h_group_runtime.initialize_h_group_lane(
         implementation,
         generation_id=jnp.asarray(41, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero(),
@@ -252,14 +253,14 @@ def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> N
     )
     legal = _legal_mask(0, 5, 10)
 
-    lane, first, first_hit = hsm.evaluate_ippo_hsm_lane(
+    lane, first, first_hit = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
         legal_action_mask=legal,
         semantic_profile=profile,
     )
-    lane, second, second_hit = hsm.evaluate_ippo_hsm_lane(
+    lane, second, second_hit = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
@@ -269,12 +270,12 @@ def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> N
 
     assert not bool(first_hit)
     assert bool(second_hit)
-    hsm.assert_hsm_results_equal(first, second)
+    h_group.assert_hsm_results_equal(first, second)
     assert int(lane.archive.transition_count) == 0
     assert int(lane.cached_result.target_boundary) == 0
     assert lane.cached_result.card_notes.play_identity_mask.dtype == jnp.uint32
 
-    lane, action_time = hsm.record_ippo_hsm_action(
+    lane, action_time = h_group_runtime.record_h_group_action(
         implementation,
         lane,
         selected_action_id=jnp.asarray(10, dtype=jnp.int8),
@@ -286,7 +287,7 @@ def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> N
     assert int(action_time.target_boundary) == 0
     assert int(action_time.selected_action_id) == 10
 
-    lane, later, later_hit = hsm.evaluate_ippo_hsm_lane(
+    lane, later, later_hit = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(1, dtype=jnp.int8),
@@ -299,18 +300,18 @@ def test_ippo_lane_reuses_one_current_result_and_detaches_selected_action() -> N
     assert int(action_time.target_boundary) == 0
 
 
-def test_ippo_lane_rejects_action_outside_cached_legal_mask() -> None:
+def test_h_group_lane_rejects_action_outside_cached_legal_mask() -> None:
     """Action recording cannot bypass the decision's authority legal mask."""
 
     implementation = _FastCompiledHSM()
-    profile = hsm.semantic_profile_from_config({})
-    lane = hsm.initialize_ippo_hsm_lane(
+    profile = h_group.semantic_profile_from_config({})
+    lane = h_group_runtime.initialize_h_group_lane(
         implementation,
         generation_id=jnp.asarray(42, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero(),
         semantic_profile=profile,
     )
-    lane, _, _ = hsm.evaluate_ippo_hsm_lane(
+    lane, _, _ = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
@@ -319,7 +320,7 @@ def test_ippo_lane_rejects_action_outside_cached_legal_mask() -> None:
     )
 
     with pytest.raises(ValueError, match="cached environment legal mask"):
-        hsm.record_ippo_hsm_action(
+        h_group_runtime.record_h_group_action(
             implementation,
             lane,
             selected_action_id=jnp.asarray(5, dtype=jnp.int8),
@@ -329,17 +330,17 @@ def test_ippo_lane_rejects_action_outside_cached_legal_mask() -> None:
     assert bool(lane.cache_valid)
 
 
-def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> None:
+def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> None:
     """Compiled lane carry owns archives while outputs retain records only."""
 
     implementation = _FastCompiledHSM()
-    profile = hsm.semantic_profile_from_config({})
+    profile = h_group.semantic_profile_from_config({})
     games = jax.tree.map(lambda value: jnp.stack((value, value)), _bomb_boundary_zero())
     replacement_games = jax.tree.map(
         lambda value: jnp.stack((value, value)), _boundary_zero()
     )
     lanes = jax.vmap(
-        lambda generation_id, game: hsm.initialize_ippo_hsm_lane(
+        lambda generation_id, game: h_group_runtime.initialize_h_group_lane(
             implementation,
             generation_id=generation_id,
             boundary_zero_game=game,
@@ -351,14 +352,14 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
     def rollout_step(lane_batch, step_index):
         def lane_step(lane, replacement_game, lane_index):
             actor = lane.archive.current_player[lane.archive.transition_count]
-            lane, _, first_hit = hsm.evaluate_ippo_hsm_lane(
+            lane, _, first_hit = h_group_runtime.evaluate_h_group_lane(
                 implementation,
                 lane,
                 perspective_player=actor,
                 legal_action_mask=legal,
                 semantic_profile=profile,
             )
-            lane, action_time_record, terminal = hsm.step_ippo_hsm_lane(
+            lane, action_time_record, terminal = h_group_runtime.step_h_group_lane(
                 implementation,
                 lane,
                 selected_action_id=jnp.asarray(5, dtype=jnp.int8),
@@ -370,7 +371,7 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
                 replacement_boundary_zero_game=replacement_game,
                 semantic_profile=profile,
             )
-            constraint_info = hsm.ippo_hsm_constraint_info(
+            constraint_info = h_group_runtime.h_group_constraint_info(
                 action_time_record,
                 num_agents=2,
             )
@@ -417,41 +418,41 @@ def test_ippo_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> Non
     assert not bool(jnp.any(final_lanes.cache_valid))
 
 
-def test_ippo_lane_cache_key_and_repair_invalidation_are_complete() -> None:
+def test_h_group_lane_cache_key_and_repair_invalidation_are_complete() -> None:
     """Every semantic coordinate and archive mutation invalidates the cache."""
 
     implementation = _FastCompiledHSM()
-    default_profile = hsm.semantic_profile_from_config({})
-    mcvp_profile = hsm.semantic_profile_from_config({"HSM_ENABLE_MCVP": True})
-    lane = hsm.initialize_ippo_hsm_lane(
+    default_profile = h_group.semantic_profile_from_config({})
+    mcvp_profile = h_group.semantic_profile_from_config({"HSM_ENABLE_MCVP": True})
+    lane = h_group_runtime.initialize_h_group_lane(
         implementation,
         generation_id=jnp.asarray(71, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero(),
         semantic_profile=default_profile,
     )
 
-    lane, _, initial_hit = hsm.evaluate_ippo_hsm_lane(
+    lane, _, initial_hit = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
         legal_action_mask=_legal_mask(0),
         semantic_profile=default_profile,
     )
-    lane, _, legal_mask_hit = hsm.evaluate_ippo_hsm_lane(
+    lane, _, legal_mask_hit = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
         legal_action_mask=_legal_mask(5),
         semantic_profile=default_profile,
     )
-    lane, _, profile_hit = hsm.evaluate_ippo_hsm_lane(
+    lane, _, profile_hit = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
         legal_action_mask=_legal_mask(5),
         semantic_profile=mcvp_profile,
     )
-    lane, _, perspective_hit = hsm.evaluate_ippo_hsm_lane(
+    lane, _, perspective_hit = h_group_runtime.evaluate_h_group_lane(
         implementation,
         lane,
         perspective_player=jnp.asarray(1, dtype=jnp.int8),
@@ -471,10 +472,10 @@ def test_ippo_lane_cache_key_and_repair_invalidation_are_complete() -> None:
     assert jnp.array_equal(lane.cache_key.legal_action_mask, _legal_mask(5))
 
     identity = int(lane.archive.card_identity[5])
-    lane = hsm.admit_ippo_hsm_repair(
+    lane = h_group_runtime.admit_h_group_repair(
         implementation,
         lane,
-        hsm.GroundedRepair(
+        h_group.GroundedRepair(
             generation_id=jnp.asarray(71, dtype=jnp.uint32),
             available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
             card_id=jnp.asarray(5, dtype=jnp.int8),

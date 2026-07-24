@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from hanabi_live.hsm_diagnostics import LiveHSMFatalError
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions.h_group.contract import (
     ActionTimeClassificationRecord,
     Classifier,
     EvidenceFlag,

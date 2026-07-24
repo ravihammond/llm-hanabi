@@ -1,6 +1,8 @@
-"""Compiled per-lane HSM runtime ownership for IPPO rollouts."""
+"""Compiled per-lane HSM runtime ownership for environment rollouts."""
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
@@ -26,8 +28,17 @@ from .contract import (
 from .workflow_adapters import canonical_transition_from_action_id
 
 
+@dataclass(frozen=True)
+class HGroupRuntime:
+    """Resolved implementation and semantic profile for the canonical route."""
+
+    implementation: HSMImplementation[HSMArchiveState]
+    semantic_profile: SemanticProfile
+    labels: tuple[str, ...] = ("HSM",)
+
+
 @struct.dataclass
-class IPPOHSMCacheKey:
+class HGroupCacheKey:
     """Complete identity of one current HSM Result cache entry."""
 
     generation_id: jnp.ndarray
@@ -39,8 +50,8 @@ class IPPOHSMCacheKey:
 
 
 @struct.dataclass
-class IPPOHSMLaneState:
-    """HSM runtime memory owned by exactly one live IPPO environment lane.
+class HGroupLaneState:
+    """HSM runtime memory owned by exactly one live environment lane.
 
     The archive and result cache are scan carry only. Rollout outputs retain
     detached :class:`ActionTimeClassificationRecord` projections instead.
@@ -48,21 +59,21 @@ class IPPOHSMLaneState:
 
     archive: HSMArchiveState
     cache_valid: jnp.ndarray
-    cache_key: IPPOHSMCacheKey
+    cache_key: HGroupCacheKey
     cached_result: HSMResult
 
 
-def initialize_ippo_hsm_lane(
+def initialize_h_group_lane(
     implementation: HSMImplementation[HSMArchiveState],
     *,
     generation_id: jnp.ndarray,
     boundary_zero_game: BoundaryZeroGame,
     semantic_profile: SemanticProfile,
-) -> IPPOHSMLaneState:
+) -> HGroupLaneState:
     """Initialize one Archive Generation and an empty per-lane result cache.
 
     Args:
-        implementation: Production replay-and-solve implementation.
+        implementation: Canonical replay-and-solve implementation.
         generation_id: Nonzero opaque identity for this lane generation.
         boundary_zero_game: Authority-normalized initial physical layout.
         semantic_profile: Profile used only to shape the invalid cache value.
@@ -75,18 +86,18 @@ def initialize_ippo_hsm_lane(
     return _lane_with_invalid_cache(archive, semantic_profile)
 
 
-def evaluate_ippo_hsm_lane(
+def evaluate_h_group_lane(
     implementation: HSMImplementation[HSMArchiveState],
-    lane: IPPOHSMLaneState,
+    lane: HGroupLaneState,
     *,
     perspective_player: jnp.ndarray,
     legal_action_mask: jnp.ndarray,
     semantic_profile: SemanticProfile,
-) -> tuple[IPPOHSMLaneState, HSMResult, jnp.ndarray]:
+) -> tuple[HGroupLaneState, HSMResult, jnp.ndarray]:
     """Return one acting-player pre-action result, evaluating only on a miss.
 
     Args:
-        implementation: Production replay-and-solve implementation.
+        implementation: Canonical replay-and-solve implementation.
         lane: Current lane-owned archive and cache.
         perspective_player: Acting player at the current Replay Boundary.
         legal_action_mask: Sole physical legal mask on the fixed HSM axis.
@@ -101,7 +112,7 @@ def evaluate_ippo_hsm_lane(
 
     _validate_decision_schema(perspective_player, legal_action_mask)
     boundary = lane.archive.transition_count.astype(jnp.int16)
-    key = IPPOHSMCacheKey(
+    key = HGroupCacheKey(
         generation_id=lane.archive.generation_id,
         target_boundary=boundary,
         evidence_boundary=boundary,
@@ -138,18 +149,18 @@ def evaluate_ippo_hsm_lane(
     return updated, result, cache_hit
 
 
-def record_ippo_hsm_action(
+def record_h_group_action(
     implementation: HSMImplementation[HSMArchiveState],
-    lane: IPPOHSMLaneState,
+    lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
-) -> tuple[IPPOHSMLaneState, ActionTimeClassificationRecord]:
+) -> tuple[HGroupLaneState, ActionTimeClassificationRecord]:
     """Freeze selected meaning, record the accepted action, and clear cache.
 
     Args:
-        implementation: Production replay-and-solve implementation.
+        implementation: Canonical replay-and-solve implementation.
         lane: Lane whose current cached result governed policy choice.
-        selected_action_id: Accepted Canonical Action ID selected by IPPO.
+        selected_action_id: Accepted Canonical Action ID selected by the policy.
 
     Returns:
         Advanced lane and detached immutable action-time projection.
@@ -160,7 +171,7 @@ def record_ippo_hsm_action(
     """
 
     if not isinstance(lane.cache_valid, jax.core.Tracer) and not bool(lane.cache_valid):
-        raise ValueError("IPPO action recording requires a current HSM Result")
+        raise ValueError("H-Group action recording requires a current HSM Result")
     action_time = capture_action_time_classification(
         lane.cached_result,
         selected_action_id=selected_action_id,
@@ -185,21 +196,21 @@ def record_ippo_hsm_action(
     )
 
 
-def ippo_hsm_constraint_info(
+def h_group_constraint_info(
     action_time: ActionTimeClassificationRecord,
     *,
     num_agents: int,
     acting_agent_index: jnp.ndarray | None = None,
 ) -> dict[str, jnp.ndarray]:
-    """Project one detached selected-action record onto the RCPO boundary.
+    """Project one detached selected-action record onto the constraint boundary.
 
-    The production HSM supplies only semantic classification. This projection
+    The canonical HSM supplies only semantic classification. This projection
     therefore emits the raw binary violation and its acting-agent ownership;
     it does not accept or modify environment rewards or legal-action masks.
 
     Args:
         action_time: Immutable pre-transition selected-action classification.
-        num_agents: Static number of agents in the IPPO environment.
+        num_agents: Static number of agents in the wrapped environment.
         acting_agent_index: Optional authority-agent index occupying the acting
             physical seat. Defaults to the HSM perspective when seat order is
             identity.
@@ -224,7 +235,7 @@ def ippo_hsm_constraint_info(
     if not isinstance(acting_agent, jax.core.Tracer):
         agent_index = int(acting_agent)
         if agent_index < 0 or agent_index >= num_agents:
-            raise ValueError("acting agent is outside the IPPO topology")
+            raise ValueError("acting agent is outside the environment topology")
 
     is_acting_player = jnp.arange(num_agents, dtype=jnp.int8) == acting_agent
     hsm_violation = (
@@ -239,11 +250,11 @@ def ippo_hsm_constraint_info(
     )
 
 
-def admit_ippo_hsm_repair(
+def admit_h_group_repair(
     implementation: HSMImplementation[HSMArchiveState],
-    lane: IPPOHSMLaneState,
+    lane: HGroupLaneState,
     repair: GroundedRepair,
-) -> IPPOHSMLaneState:
+) -> HGroupLaneState:
     """Admit one applicable repair and invalidate the lane cache."""
 
     archive = jax.lax.stop_gradient(
@@ -255,15 +266,15 @@ def admit_ippo_hsm_repair(
     )
 
 
-def step_ippo_hsm_lane(
+def step_h_group_lane(
     implementation: HSMImplementation[HSMArchiveState],
-    lane: IPPOHSMLaneState,
+    lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
     replacement_generation_id: jnp.ndarray,
     replacement_boundary_zero_game: BoundaryZeroGame,
     semantic_profile: SemanticProfile,
-) -> tuple[IPPOHSMLaneState, ActionTimeClassificationRecord, jnp.ndarray]:
+) -> tuple[HGroupLaneState, ActionTimeClassificationRecord, jnp.ndarray]:
     """Record an accepted action before applying JAXMARL auto-reset.
 
     The replacement layout is supplied on every step because compiled branches
@@ -271,9 +282,9 @@ def step_ippo_hsm_lane(
     makes the old Archive Generation terminal.
 
     Args:
-        implementation: Production replay-and-solve implementation.
+        implementation: Canonical replay-and-solve implementation.
         lane: Lane with the cached pre-action HSM Result.
-        selected_action_id: Accepted Canonical Action ID selected by IPPO.
+        selected_action_id: Accepted Canonical Action ID selected by the policy.
         replacement_generation_id: Identity reserved for an auto-reset game.
         replacement_boundary_zero_game: Auto-reset physical layout.
         semantic_profile: Profile used to shape an invalid replacement cache.
@@ -283,7 +294,7 @@ def step_ippo_hsm_lane(
         whether the old generation ended and was replaced.
     """
 
-    advanced, action_time = record_ippo_hsm_action(
+    advanced, action_time = record_h_group_action(
         implementation,
         lane,
         selected_action_id=selected_action_id,
@@ -291,15 +302,15 @@ def step_ippo_hsm_lane(
     boundary = advanced.archive.transition_count
     terminal = advanced.archive.terminal[boundary]
 
-    def reset(_: None) -> IPPOHSMLaneState:
-        return initialize_ippo_hsm_lane(
+    def reset(_: None) -> HGroupLaneState:
+        return initialize_h_group_lane(
             implementation,
             generation_id=replacement_generation_id,
             boundary_zero_game=replacement_boundary_zero_game,
             semantic_profile=semantic_profile,
         )
 
-    def keep(_: None) -> IPPOHSMLaneState:
+    def keep(_: None) -> HGroupLaneState:
         return advanced
 
     if isinstance(terminal, jax.core.Tracer):
@@ -312,7 +323,7 @@ def step_ippo_hsm_lane(
 def _lane_with_invalid_cache(
     archive: HSMArchiveState,
     semantic_profile: SemanticProfile,
-) -> IPPOHSMLaneState:
+) -> HGroupLaneState:
     boundary = archive.transition_count.astype(jnp.int16)
     empty_legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
     request = _evaluation_request(
@@ -323,10 +334,10 @@ def _lane_with_invalid_cache(
         legal_action_mask=empty_legal,
         semantic_profile=semantic_profile,
     )
-    return IPPOHSMLaneState(
+    return HGroupLaneState(
         archive=jax.lax.stop_gradient(archive),
         cache_valid=jnp.asarray(False, dtype=jnp.bool_),
-        cache_key=IPPOHSMCacheKey(
+        cache_key=HGroupCacheKey(
             generation_id=archive.generation_id,
             target_boundary=boundary,
             evidence_boundary=boundary,
@@ -366,8 +377,8 @@ def _evaluation_request(
 
 
 def _cache_keys_equal(
-    actual: IPPOHSMCacheKey,
-    expected: IPPOHSMCacheKey,
+    actual: HGroupCacheKey,
+    expected: HGroupCacheKey,
 ) -> jnp.ndarray:
     return (
         (actual.generation_id == expected.generation_id)

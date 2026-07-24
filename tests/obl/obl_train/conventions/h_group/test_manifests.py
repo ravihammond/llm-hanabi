@@ -1,4 +1,4 @@
-"""Generated structural-capacity manifest tests for the production HSM."""
+"""Generated structural-capacity manifest tests for the canonical HSM."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from obl.obl_train import hsm
-from obl.obl_train.hsm.manifests import (
+from obl.obl_train.conventions.h_group import manifests as h_group_manifests, program as h_group_program
+from obl.obl_train.conventions.h_group.manifests import (
     COMPILER_MANIFEST,
     PROPAGATOR_MANIFEST,
     CacheCapacities,
@@ -31,16 +31,16 @@ def test_capacity_manifests_cover_every_supported_topology(
 ) -> None:
     """Compiler and solver shapes are reproducible topology consequences."""
 
-    manifest = hsm.generate_capacity_manifest(num_players)
+    manifest = h_group_manifests.generate_capacity_manifest(num_players)
 
     assert manifest.topology.num_players == num_players
     assert manifest.topology.hand_size == hand_size
     assert manifest.topology.action_count == action_count
-    assert len(manifest.compiler.table_rows) == len(hsm.ProgramTable)
+    assert len(manifest.compiler.table_rows) == len(h_group_manifests.ProgramTable)
     assert all(rows > 0 for rows in manifest.compiler.table_rows)
     assert (
         manifest.solver.decision_domains
-        == manifest.compiler.table_rows[hsm.ProgramTable.DECISIONS]
+        == manifest.compiler.table_rows[h_group_manifests.ProgramTable.DECISIONS]
     )
     assert manifest.solver.dfs_frames == manifest.solver.decision_domains + 1
     assert manifest.solver.propagation_queue_slots > 0
@@ -55,13 +55,13 @@ def test_shared_manifest_is_the_elementwise_topology_maximum() -> None:
     """One shared compiled layout safely covers all supported player counts."""
 
     manifests = tuple(
-        hsm.generate_capacity_manifest(players) for players in range(2, 6)
+        h_group_manifests.generate_capacity_manifest(players) for players in range(2, 6)
     )
-    shared = hsm.generate_shared_capacity_manifest()
+    shared = h_group_manifests.generate_shared_capacity_manifest()
 
     assert shared.compiler.table_rows == tuple(
         max(manifest.compiler.table_rows[index] for manifest in manifests)
-        for index in range(len(hsm.ProgramTable))
+        for index in range(len(h_group_manifests.ProgramTable))
     )
     assert shared.solver.decision_domains == max(
         manifest.solver.decision_domains for manifest in manifests
@@ -74,17 +74,17 @@ def test_shared_manifest_is_the_elementwise_topology_maximum() -> None:
 def test_frame_local_relations_cover_every_five_player_knowledge_frame() -> None:
     """Every frame can own restrictions, exact queries, and source availability."""
 
-    manifest = hsm.generate_capacity_manifest(5)
+    manifest = h_group_manifests.generate_capacity_manifest(5)
 
-    assert manifest.compiler.table_rows[hsm.ProgramTable.IDENTITY_RESTRICTIONS] == (
+    assert manifest.compiler.table_rows[h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS] == (
         109 * 50 + 109 * 5 * 4 * 50 + 49 * 4
     )
     assert (
-        manifest.compiler.table_rows[hsm.ProgramTable.KNOWLEDGE_QUERIES]
+        manifest.compiler.table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES]
         == 109 * 5 * 4 * 50 * 2
     )
     assert (
-        manifest.compiler.table_rows[hsm.ProgramTable.EVIDENCE_AVAILABILITY]
+        manifest.compiler.table_rows[h_group_manifests.ProgramTable.EVIDENCE_AVAILABILITY]
         == 108 * 109 * 5 * 4
     )
 
@@ -94,13 +94,13 @@ def test_manifest_generation_rejects_unsupported_topologies(num_players: int) ->
     """A manifest cannot silently assign shapes to nonstandard topologies."""
 
     with pytest.raises(ValueError, match="two to five"):
-        hsm.generate_capacity_manifest(num_players)
+        h_group_manifests.generate_capacity_manifest(num_players)
 
 
 def test_reviewed_sites_have_exactly_one_manifest_entry() -> None:
     """Missing and duplicate compiler or propagator sites fail statically."""
 
-    manifest = hsm.generate_capacity_manifest(5)
+    manifest = h_group_manifests.generate_capacity_manifest(5)
     validate_manifest_registry(COMPILER_MANIFEST, PROPAGATOR_MANIFEST, manifest)
 
     with pytest.raises(ValueError, match="exactly one compiler"):
@@ -124,8 +124,8 @@ def test_reviewed_sites_have_exactly_one_manifest_entry() -> None:
 def test_manifest_byte_accounting_matches_actual_fixed_shape_pytrees() -> None:
     """Documented dtype bytes are measured from allocated program and solver leaves."""
 
-    manifest = hsm.generate_capacity_manifest(2)
-    program = hsm.maximum_constraint_program(manifest)
+    manifest = h_group_manifests.generate_capacity_manifest(2)
+    program = h_group_program.maximum_constraint_program(manifest)
     solver = allocate_solver_storage(manifest)
 
     assert account_pytree_bytes(program) == manifest.program_bytes
@@ -145,8 +145,8 @@ def test_optional_cache_shapes_do_not_change_correctness_capacities(
 ) -> None:
     """Disabled, undersized, and normal caches share the exact uncached bounds."""
 
-    uncached = hsm.generate_capacity_manifest(4)
-    configured = hsm.generate_capacity_manifest(4, caches=caches)
+    uncached = h_group_manifests.generate_capacity_manifest(4)
+    configured = h_group_manifests.generate_capacity_manifest(4, caches=caches)
 
     assert configured.compiler == uncached.compiler
     assert configured.solver == uncached.solver
@@ -158,7 +158,7 @@ def test_optional_cache_shapes_do_not_change_correctness_capacities(
 def test_manifest_validation_rejects_unrepresentable_declared_multiplicity() -> None:
     """A child/reference arity cannot exceed its generated table range."""
 
-    manifest = hsm.generate_capacity_manifest(2)
+    manifest = h_group_manifests.generate_capacity_manifest(2)
     invalid = replace(
         COMPILER_MANIFEST[0],
         child_reference_arity=manifest.compiler.table_rows[COMPILER_MANIFEST[0].table]
@@ -184,7 +184,7 @@ def test_generated_artifact_is_reproducible_and_documents_each_topology() -> Non
     assert rendered == checked_in
     assert tuple(artifact["topologies"]) == ("2", "3", "4", "5")
     assert tuple(artifact["topologies"]["2"]["compiler_rows"]) == tuple(
-        table.name for table in hsm.ProgramTable
+        table.name for table in h_group_manifests.ProgramTable
     )
     assert artifact["topologies"]["5"]["program_bytes"]["total"] > 0
     assert artifact["topologies"]["5"]["solver_bytes"]["by_dtype"]["int32"] > 0

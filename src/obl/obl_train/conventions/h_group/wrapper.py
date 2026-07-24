@@ -1,4 +1,4 @@
-"""Production HSM environment boundary for compiled IPPO rollouts."""
+"""Canonical HSM environment boundary for compiled environment rollouts."""
 
 from __future__ import annotations
 
@@ -15,12 +15,12 @@ from .archive import HSMArchiveState
 from .config import SemanticProfile
 from .contract import ActionTimeClassificationRecord
 from .evaluation import evaluation_generation_id
-from .ippo_runtime import (
-    IPPOHSMLaneState,
-    evaluate_ippo_hsm_lane,
-    initialize_ippo_hsm_lane,
-    ippo_hsm_constraint_info,
-    step_ippo_hsm_lane,
+from .runtime import (
+    HGroupLaneState,
+    evaluate_h_group_lane,
+    initialize_h_group_lane,
+    h_group_constraint_info,
+    step_h_group_lane,
 )
 from .workflow_adapters import (
     JAXMARLHSMAdapter,
@@ -29,14 +29,14 @@ from .workflow_adapters import (
 
 
 @struct.dataclass
-class ProductionHSMIPPOState:
+class HGroupWrapperState:
     """Authority state and one generation-scoped HSM lane cache."""
 
     env_state: Any
-    hsm_lane: IPPOHSMLaneState
+    hsm_lane: HGroupLaneState
 
 
-class ProductionHSMIPPOWrapper(JaxMARLWrapper):
+class HGroupWrapper(JaxMARLWrapper):
     """Run canonical HSM classification without changing Hanabi authority.
 
     The wrapper owns one archive/cache per environment lane. It observes the
@@ -57,26 +57,26 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
         self._semantic_profile = semantic_profile
         self._adapter = JAXMARLHSMAdapter(implementation)
 
-    def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, ProductionHSMIPPOState]:
+    def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, HGroupWrapperState]:
         """Reset authority and initialize exactly one HSM Archive Generation."""
 
         obs, env_state = self._env.reset(key, **kwargs)
-        lane = initialize_ippo_hsm_lane(
+        lane = initialize_h_group_lane(
             self._implementation,
             generation_id=evaluation_generation_id(key),
             boundary_zero_game=boundary_zero_from_jaxmarl_state(env_state),
             semantic_profile=self._semantic_profile,
         )
         lane, _ = self._prepare_decision(env_state, lane)
-        return obs, ProductionHSMIPPOState(env_state=env_state, hsm_lane=lane)
+        return obs, HGroupWrapperState(env_state=env_state, hsm_lane=lane)
 
     def step(
         self,
         key: jnp.ndarray,
-        state: ProductionHSMIPPOState,
+        state: HGroupWrapperState,
         action: dict[str, jnp.ndarray],
         adaptive_constraint_lambda: Any = jnp.asarray(0.0),
-    ) -> tuple[Any, ProductionHSMIPPOState, dict[str, jnp.ndarray], dict[str, jnp.ndarray], dict[str, Any]]:
+    ) -> tuple[Any, HGroupWrapperState, dict[str, jnp.ndarray], dict[str, jnp.ndarray], dict[str, Any]]:
         """Classify and record one accepted action without direct shaping."""
 
         del adaptive_constraint_lambda
@@ -91,7 +91,7 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
         next_generation_id = _next_generation_id(
             state.hsm_lane.archive.generation_id
         )
-        lane, action_time, generation_was_reset = step_ippo_hsm_lane(
+        lane, action_time, generation_was_reset = step_h_group_lane(
             self._implementation,
             state.hsm_lane,
             selected_action_id=selected_action,
@@ -102,12 +102,12 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
             semantic_profile=self._semantic_profile,
         )
         lane, _ = self._prepare_decision(next_env_state, lane)
-        constraint_info = ippo_hsm_constraint_info(
+        constraint_info = h_group_constraint_info(
             action_time,
             num_agents=self.num_agents,
             acting_agent_index=acting_agent,
         )
-        info = _production_step_info(
+        info = _h_group_step_info(
             authority_info=authority_info,
             authority_reward=reward,
             action_time=action_time,
@@ -117,7 +117,7 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
         )
         return (
             obs,
-            ProductionHSMIPPOState(env_state=next_env_state, hsm_lane=lane),
+            HGroupWrapperState(env_state=next_env_state, hsm_lane=lane),
             reward,
             done,
             info,
@@ -126,8 +126,8 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
     def _prepare_decision(
         self,
         env_state: Any,
-        lane: IPPOHSMLaneState,
-    ) -> tuple[IPPOHSMLaneState, jnp.ndarray]:
+        lane: HGroupLaneState,
+    ) -> tuple[HGroupLaneState, jnp.ndarray]:
         """Cache the complete HSM Result before authority can choose an action."""
 
         authority_legal = self._env.get_legal_moves(env_state)
@@ -143,7 +143,7 @@ class ProductionHSMIPPOWrapper(JaxMARLWrapper):
         perspective = lane.archive.current_player[
             lane.archive.transition_count
         ].astype(jnp.int8)
-        prepared, _, cache_hit = evaluate_ippo_hsm_lane(
+        prepared, _, cache_hit = evaluate_h_group_lane(
             self._implementation,
             lane,
             perspective_player=perspective,
@@ -160,7 +160,7 @@ def _next_generation_id(generation_id: jnp.ndarray) -> jnp.ndarray:
     return jnp.where(candidate == 0, jnp.asarray(1, dtype=jnp.uint32), candidate)
 
 
-def _production_step_info(
+def _h_group_step_info(
     *,
     authority_info: dict[str, Any],
     authority_reward: dict[str, jnp.ndarray],
@@ -169,7 +169,7 @@ def _production_step_info(
     generation_was_reset: jnp.ndarray,
     agents: list[str],
 ) -> dict[str, Any]:
-    """Publish detached production HSM observations and authority reward."""
+    """Publish detached canonical HSM observations and authority reward."""
 
     num_agents = len(agents)
     env_reward = jnp.asarray([authority_reward[agent] for agent in agents])

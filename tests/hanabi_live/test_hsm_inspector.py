@@ -4,8 +4,8 @@ import jax.numpy as jnp
 
 from hanabi_live.hsm_diagnostics import PhysicalTruthSnapshot
 from hanabi_live.hsm_inspector import serialize_hsm_snapshot
-from obl.obl_train.hsm.config import semantic_profile_from_config
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     EvidenceFlag,
     ExactStatus,

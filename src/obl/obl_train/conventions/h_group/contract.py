@@ -1,4 +1,4 @@
-"""Numeric, fixed-shape public contract for the production HSM.
+"""Numeric, fixed-shape public contract for the canonical HSM.
 
 This module owns schemas only. It deliberately contains no archive replay,
 convention interpretation, solver, workflow adapter, reward, or policy logic.

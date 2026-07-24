@@ -6,8 +6,8 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train import hsm
-from obl.obl_train.hsm.contract import (
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_HAND_SIZE,
@@ -19,7 +19,7 @@ from obl.obl_train.hsm.contract import (
     GroundedRepair,
     HSMEvaluationRequest,
 )
-from obl.obl_train.hsm.compiler import compile_chronological_knowledge
+from obl.obl_train.conventions.h_group.compiler import compile_chronological_knowledge
 
 
 def _standard_deck() -> list[int]:
@@ -71,17 +71,17 @@ def _boundary_zero_game(
 
 
 def _evaluate(
-    implementation: hsm.ArchiveReplaySpine,
-    archive: hsm.HSMArchiveState,
+    implementation: h_group.ArchiveReplaySpine,
+    archive: h_group.HSMArchiveState,
     *,
     target_boundary: int,
     evidence_boundary: int | None = None,
     perspective_player: int = 0,
     action_count: int = 21,
-) -> hsm.HSMResult:
+) -> h_group.HSMResult:
     if evidence_boundary is None:
         evidence_boundary = target_boundary
-    return hsm.evaluate_hsm(
+    return h_group.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
@@ -90,7 +90,7 @@ def _evaluate(
         action_count=jnp.asarray(action_count, dtype=jnp.int8),
         noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
 
@@ -109,15 +109,15 @@ def _request(
         action_count=jnp.asarray(21, dtype=jnp.int8),
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=hsm.semantic_profile_from_config({}),
+        semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
 
 def test_public_result_reports_the_exact_aggregate_it_projects() -> None:
     """Unified evaluation publishes diagnostics from its exact solve."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
@@ -132,13 +132,13 @@ def test_public_result_reports_the_exact_aggregate_it_projects() -> None:
 def test_literal_clue_compiles_complete_positive_and_negative_self_knowledge() -> None:
     """A recipient knows both which cards match a clue and which cards do not."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = hsm.record_transition(
+    archive = h_group.record_transition(
         implementation,
         archive,
         CanonicalTransition(
@@ -172,8 +172,8 @@ def test_boundary_zero_projection_supports_every_standard_topology(
 ) -> None:
     """The same fixed-shape compiler covers every supported player count."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(num_players),
@@ -211,8 +211,8 @@ def test_boundary_zero_projection_supports_every_standard_topology(
 def test_visible_copy_exhaustion_removes_impossible_hidden_identities() -> None:
     """An actor excludes identities whose complete deck supply is visible."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
@@ -228,8 +228,8 @@ def test_visible_copy_exhaustion_removes_impossible_hidden_identities() -> None:
 def test_copy_knowledge_is_actor_relative_at_the_same_boundary() -> None:
     """Each actor solves against the different physical cards they can see."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
@@ -254,13 +254,13 @@ def test_rank_clue_and_copy_exhaustion_produce_actor_relative_knowledge() -> Non
     """Public history can make an identity known to one actor but only possible to another."""
 
     game = _boundary_zero_game(dealt_identities=(4, 0, 0, 0, 1, 9, 14, 19, 24, 1))
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=game,
     )
-    archive = hsm.record_transition(
+    archive = h_group.record_transition(
         implementation,
         archive,
         CanonicalTransition(
@@ -286,15 +286,15 @@ def test_rank_clue_and_copy_exhaustion_produce_actor_relative_knowledge() -> Non
 
 
 def test_real_chronological_compilation_runs_under_jit() -> None:
-    """The production evaluation path uses only fixed-shape JAX operations."""
+    """The canonical evaluation path uses only fixed-shape JAX operations."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = hsm.record_transition(
+    archive = h_group.record_transition(
         implementation,
         archive,
         CanonicalTransition(
@@ -328,8 +328,8 @@ def test_real_chronological_compilation_runs_under_jit() -> None:
 def test_terminal_boundary_has_no_pre_action_classification_frame() -> None:
     """A completed archive has no actor-owned decision to classify."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
@@ -342,7 +342,7 @@ def test_terminal_boundary_has_no_pre_action_classification_frame() -> None:
             for candidate in archive.hand_card_ids[boundary, actor].tolist()
             if int(archive.card_identity[candidate]) % 5 != 0
         )
-        archive = hsm.record_transition(
+        archive = h_group.record_transition(
             implementation,
             archive,
             CanonicalTransition(
@@ -368,13 +368,13 @@ def test_terminal_boundary_has_no_pre_action_classification_frame() -> None:
 def test_selected_prefix_and_card_birth_gate_literal_clue_knowledge() -> None:
     """Future clues and clues before a card's draw cannot alter its knowledge."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = hsm.record_transition(
+    archive = h_group.record_transition(
         implementation,
         archive,
         CanonicalTransition(
@@ -385,7 +385,7 @@ def test_selected_prefix_and_card_birth_gate_literal_clue_knowledge() -> None:
             clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
         ),
     )
-    archive = hsm.record_transition(
+    archive = h_group.record_transition(
         implementation,
         archive,
         CanonicalTransition(
@@ -415,13 +415,13 @@ def test_selected_prefix_and_card_birth_gate_literal_clue_knowledge() -> None:
 def test_hindsight_repair_does_not_become_historical_actor_knowledge() -> None:
     """Later ontic evidence cannot narrow the recipient's frozen clue belief."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = hsm.record_transition(
+    archive = h_group.record_transition(
         implementation,
         archive,
         CanonicalTransition(
@@ -432,7 +432,7 @@ def test_hindsight_repair_does_not_become_historical_actor_knowledge() -> None:
             clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
         ),
     )
-    archive = hsm.admit_grounded_repair(
+    archive = h_group.admit_grounded_repair(
         implementation,
         archive,
         GroundedRepair(
@@ -457,7 +457,7 @@ def test_hindsight_repair_does_not_become_historical_actor_knowledge() -> None:
 def test_hidden_self_identity_substitution_preserves_actor_projection() -> None:
     """Opaque hidden truth cannot change an observation-equivalent result."""
 
-    implementation = hsm.ArchiveReplaySpine()
+    implementation = h_group.ArchiveReplaySpine()
     left_game = _boundary_zero_game()
     right_game = left_game.replace(
         initial_hand_identity=left_game.initial_hand_identity.at[0, 0]
@@ -466,12 +466,12 @@ def test_hidden_self_identity_substitution_preserves_actor_projection() -> None:
         .set(left_game.initial_hand_identity[0, 0])
     )
 
-    left = hsm.initialize_archive(
+    left = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=left_game,
     )
-    right = hsm.initialize_archive(
+    right = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=right_game,
@@ -480,19 +480,19 @@ def test_hidden_self_identity_substitution_preserves_actor_projection() -> None:
     left_result = _evaluate(implementation, left, target_boundary=0)
     right_result = _evaluate(implementation, right, target_boundary=0)
 
-    hsm.assert_hsm_results_equal(left_result, right_result)
+    h_group.assert_hsm_results_equal(left_result, right_result)
 
 
 def test_hindsight_evidence_does_not_create_decisions_for_future_cards() -> None:
     """A later evidence boundary cannot add future births to the target model."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = hsm.record_transition(
+    archive = h_group.record_transition(
         implementation,
         archive,
         CanonicalTransition(
@@ -515,13 +515,13 @@ def test_hindsight_evidence_does_not_create_decisions_for_future_cards() -> None
 def test_copy_cardinalities_freeze_born_cards_at_each_replay_boundary() -> None:
     """Each historical copy constraint contains only cards born by its boundary."""
 
-    implementation = hsm.ArchiveReplaySpine()
-    archive = hsm.initialize_archive(
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
         implementation,
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    archive = hsm.record_transition(
+    archive = h_group.record_transition(
         implementation,
         archive,
         CanonicalTransition(
