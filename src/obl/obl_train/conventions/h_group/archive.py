@@ -1395,6 +1395,7 @@ class ArchiveReplaySpine:
 
         from .compiler import (
             compile_chronological_knowledge,
+            project_compiled_full_diagnostic,
             project_compiled_knowledge,
             validate_chronological_compilation,
         )
@@ -1451,19 +1452,14 @@ class ArchiveReplaySpine:
             & (request.perspective_player >= 0)
             & (request.perspective_player < archive.num_players)
         )
-        manifest_matches = (
-            (request.action_count == expected_action_count)
-            & (request.noop_action_id == request.action_count - 1)
+        manifest_matches = (request.action_count == expected_action_count) & (
+            request.noop_action_id == request.action_count - 1
         )
-        within_capacity = (
-            (request.evidence_boundary <= max_transitions)
-            & (request.target_boundary <= max_transitions)
+        within_capacity = (request.evidence_boundary <= max_transitions) & (
+            request.target_boundary <= max_transitions
         )
         preflight_valid = (
-            topology_supported
-            & coordinate_valid
-            & manifest_matches
-            & within_capacity
+            topology_supported & coordinate_valid & manifest_matches & within_capacity
         )
         preflight_defect = jnp.where(
             ~topology_supported,
@@ -1501,9 +1497,14 @@ class ArchiveReplaySpine:
                         defect=jnp.asarray(defect, dtype=jnp.uint8),
                         topology_id=archive.num_players,
                     )
-            result = project_compiled_knowledge(projection, request, compilation)
             if isinstance(output_mode, FullDiagnosticMode):
-                return full_diagnostic_outcome(result, request)
+                computation = project_compiled_full_diagnostic(
+                    projection,
+                    request,
+                    compilation,
+                )
+                return full_diagnostic_outcome(computation, request)
+            result = project_compiled_knowledge(projection, request, compilation)
             assert selected_action_id is not None
             return selected_action_outcome(result, request, selected_action_id)
 

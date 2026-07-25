@@ -14,6 +14,8 @@ import numpy as np
 from .contract import (
     MAX_ACTIONS,
     MAX_CARDS,
+    MAX_DIAGNOSES,
+    MAX_DIAGNOSIS_GUARD_CLAUSES,
     MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
     NUM_IDENTITIES,
@@ -27,6 +29,8 @@ from .program import (
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
+DEFAULT_DIAGNOSIS_CAPACITY = MAX_DIAGNOSES
+DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY = MAX_DIAGNOSIS_GUARD_CLAUSES
 _COPY_SLOT_IDENTITIES = jnp.asarray(
     [
         identity
@@ -116,13 +120,58 @@ class FrameSolution:
 
 
 @struct.dataclass
+class ExactDiagnosisTable:
+    """Complete fixed-capacity semantic signatures and exact DNF guards.
+
+    The compiler-owned action-license and output-contribution tables define the
+    semantic signature. The rule-agnostic solver compares every signature field
+    exactly; it does not rank or discard a compatible interpretation.
+
+    Each guard clause stores one complete Decision-domain residual plus the
+    exact Knowledge-Frame identity domains proven feasible for that residual.
+    Clauses are a disjunction, while values inside one clause remain conjoined
+    with the compiled program. Independent masks are therefore never widened
+    into a false Cartesian product.
+
+    Attributes:
+        count: Number of materialized semantic signatures.
+        valid: Valid diagnosis rows.
+        guard_clause_count: Exact DNF clauses owned by each diagnosis.
+        guard_clause_valid: Valid clause rows for each diagnosis.
+        guard_decision_domain: Complete compact Decision-domain residuals.
+        guard_identity_domain: Exact feasible identity domains per clause.
+        rule_follow_mask: Per-diagnosis compiler-declared Follow rows.
+        rule_violation_mask: Per-diagnosis compiler-declared Violation rows.
+        output_active: Per-diagnosis compiler-declared active output rows.
+        output_identity_mask: Per-diagnosis output identity values.
+        relaxed_source_valid: Per-diagnosis untrusted source-event provenance.
+        signature_hash: Non-authoritative shortlist hash for exact comparisons.
+        capacity_exceeded: Sticky exact-materialization overflow indicator.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    guard_clause_count: jnp.ndarray
+    guard_clause_valid: jnp.ndarray
+    guard_decision_domain: jnp.ndarray
+    guard_identity_domain: jnp.ndarray
+    rule_follow_mask: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
+    output_active: jnp.ndarray
+    output_identity_mask: jnp.ndarray
+    relaxed_source_valid: jnp.ndarray
+    signature_hash: jnp.ndarray
+    capacity_exceeded: jnp.ndarray
+
+
+@struct.dataclass
 class ExactSolveResult:
     """Fixed-shape aggregate produced by exact streamed interpretation search.
 
     Attributes:
         satisfiable: Whether at least one independently verified interpretation
             was retained.
-        exact_status: Exact Trusted or Exact Relaxed completion status.
+        exact_status: Whether any complete diagnosis uses an untrusted source.
         retained_interpretation_count: Saturating diagnostic count of verified
             interpretations consumed by the reducers.
         rule_follow_mask: Per-rule actions supported by every interpretation.
@@ -131,12 +180,43 @@ class ExactSolveResult:
         final_violation_mask: Hierarchy-resolved existential violations.
         output_active: Output rows active in every retained interpretation.
         output_identity_mask: Identity support shared across interpretations.
-        relaxed_source_valid: Minimum-relaxation source event diagnostics.
-        relaxed_source_transition_index: Canonically ordered relaxed events.
-        minimum_relaxed_source_count: Proven minimum untrusted source-event cost.
+        relaxed_source_valid: Source events untrusted in any diagnosis.
+        relaxed_source_transition_index: Canonically ordered untrusted events.
+        minimum_relaxed_source_count: Minimum untrusted events observed without
+            filtering any compatible higher-count diagnosis.
         decision_count: Number of finite decisions represented by the solve.
         propagation_count: Saturating diagnostic propagation-work count.
+        diagnoses: Every distinct compiler-declared semantic signature.
+        consensus_rule_follow_mask: Follow rows shared by every diagnosis.
+        consensus_rule_violation_mask: Violation rows shared by every diagnosis.
+        consensus_output_active: Output claims shared by every diagnosis.
+        consensus_output_identity_mask: Identity values shared by every diagnosis.
     """
+
+    satisfiable: jnp.ndarray
+    exact_status: jnp.ndarray
+    retained_interpretation_count: jnp.ndarray
+    rule_follow_mask: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
+    final_follow_mask: jnp.ndarray
+    final_violation_mask: jnp.ndarray
+    output_active: jnp.ndarray
+    output_identity_mask: jnp.ndarray
+    relaxed_source_valid: jnp.ndarray
+    relaxed_source_transition_index: jnp.ndarray
+    minimum_relaxed_source_count: jnp.ndarray
+    decision_count: jnp.ndarray
+    propagation_count: jnp.ndarray
+    diagnoses: ExactDiagnosisTable
+    consensus_rule_follow_mask: jnp.ndarray
+    consensus_rule_violation_mask: jnp.ndarray
+    consensus_output_active: jnp.ndarray
+    consensus_output_identity_mask: jnp.ndarray
+
+
+@struct.dataclass
+class ExactSelectedSolveResult:
+    """Exact aggregate for the selected executable with no diagnosis storage."""
 
     satisfiable: jnp.ndarray
     exact_status: jnp.ndarray
@@ -164,6 +244,8 @@ class _InterpretationAggregate:
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
     relaxed_events: jnp.ndarray
+    minimum_source_cost: jnp.ndarray
+    diagnoses: ExactDiagnosisTable
 
 
 def _saturating_add_count(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
@@ -171,6 +253,307 @@ def _saturating_add_count(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
 
     maximum = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
     return jnp.where(left > maximum - right, maximum, left + right)
+
+
+def _empty_exact_diagnoses(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    diagnosis_capacity: int,
+    guard_clause_capacity: int,
+) -> ExactDiagnosisTable:
+    """Allocate the complete diagnosis reducer selected by static capacities."""
+
+    output_capacity = program.output_contributions.valid.size
+    return ExactDiagnosisTable(
+        count=jnp.asarray(0, dtype=jnp.int32),
+        valid=jnp.zeros((diagnosis_capacity,), dtype=jnp.bool_),
+        guard_clause_count=jnp.zeros((diagnosis_capacity,), dtype=jnp.int32),
+        guard_clause_valid=jnp.zeros(
+            (diagnosis_capacity, guard_clause_capacity), dtype=jnp.bool_
+        ),
+        guard_decision_domain=jnp.zeros(
+            (
+                diagnosis_capacity,
+                guard_clause_capacity,
+                program.decisions.valid.size,
+            ),
+            dtype=jnp.uint32,
+        ),
+        guard_identity_domain=jnp.zeros(
+            (diagnosis_capacity, guard_clause_capacity, MAX_CARDS),
+            dtype=jnp.uint32,
+        ),
+        rule_follow_mask=jnp.zeros(
+            (diagnosis_capacity, NUM_CLASSIFIERS, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
+        rule_violation_mask=jnp.zeros(
+            (diagnosis_capacity, NUM_CLASSIFIERS, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
+        output_active=jnp.zeros((diagnosis_capacity, output_capacity), dtype=jnp.bool_),
+        output_identity_mask=jnp.zeros(
+            (diagnosis_capacity, output_capacity), dtype=jnp.uint32
+        ),
+        relaxed_source_valid=jnp.zeros(
+            (diagnosis_capacity, MAX_TRANSITIONS), dtype=jnp.bool_
+        ),
+        signature_hash=jnp.zeros((diagnosis_capacity,), dtype=jnp.uint32),
+        capacity_exceeded=jnp.asarray(False),
+    )
+
+
+def _diagnosis_signature_hash(
+    follow: jnp.ndarray,
+    violation: jnp.ndarray,
+    output_active: jnp.ndarray,
+    output_identity_mask: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return a fast non-authoritative shortlist hash.
+
+    This intentionally modest checksum makes collision tests cheap. Complete
+    elementwise equality below remains the sole merge authority.
+    """
+
+    return (
+        jnp.sum(follow.astype(jnp.uint32), dtype=jnp.uint32)
+        + jnp.sum(violation.astype(jnp.uint32), dtype=jnp.uint32)
+        + jnp.sum(output_active.astype(jnp.uint32), dtype=jnp.uint32)
+        + jnp.sum(output_identity_mask, dtype=jnp.uint32)
+    )
+
+
+def _diagnosis_signature_matches(
+    diagnoses: ExactDiagnosisTable,
+    follow: jnp.ndarray,
+    violation: jnp.ndarray,
+    output_active: jnp.ndarray,
+    output_identity_mask: jnp.ndarray,
+) -> jnp.ndarray:
+    """Compare complete compiler-declared signatures without hash authority."""
+
+    signature_hash = _diagnosis_signature_hash(
+        follow,
+        violation,
+        output_active,
+        output_identity_mask,
+    )
+    return (
+        diagnoses.valid
+        & (diagnoses.signature_hash == signature_hash)
+        & jnp.all(diagnoses.rule_follow_mask == follow[None, ...], axis=(1, 2))
+        & jnp.all(diagnoses.rule_violation_mask == violation[None, ...], axis=(1, 2))
+        & jnp.all(diagnoses.output_active == output_active[None, ...], axis=1)
+        & jnp.all(
+            diagnoses.output_identity_mask == output_identity_mask[None, ...],
+            axis=1,
+        )
+    )
+
+
+def _retain_exact_diagnosis(
+    diagnoses: ExactDiagnosisTable,
+    program: GuardedTemporalConstraintProgram,
+    state: SolverState,
+    identity_domains: jnp.ndarray,
+    follow: jnp.ndarray,
+    violation: jnp.ndarray,
+    output_active: jnp.ndarray,
+    output_identity_mask: jnp.ndarray,
+    relaxed_events: jnp.ndarray,
+) -> ExactDiagnosisTable:
+    """Merge one verified interpretation by exact signature and exact clause."""
+
+    matches = _diagnosis_signature_matches(
+        diagnoses,
+        follow,
+        violation,
+        output_active,
+        output_identity_mask,
+    )
+    signature_hash = _diagnosis_signature_hash(
+        follow,
+        violation,
+        output_active,
+        output_identity_mask,
+    )
+    found = jnp.any(matches)
+    diagnosis_capacity = diagnoses.valid.size
+    target = jnp.where(found, jnp.argmax(matches), diagnoses.count)
+    diagnosis_room = found | (diagnoses.count < diagnosis_capacity)
+    safe_target = jnp.clip(target, 0, diagnosis_capacity - 1)
+
+    guard_decisions = state.decision_domains
+    existing_clause = (
+        diagnoses.guard_clause_valid[safe_target]
+        & jnp.all(
+            diagnoses.guard_decision_domain[safe_target] == guard_decisions[None, :],
+            axis=1,
+        )
+        & jnp.all(
+            diagnoses.guard_identity_domain[safe_target] == identity_domains[None, :],
+            axis=1,
+        )
+    )
+    clause_found = found & jnp.any(existing_clause)
+    clause_index = diagnoses.guard_clause_count[safe_target]
+    clause_room = clause_found | (clause_index < diagnoses.guard_clause_valid.shape[1])
+    safe_clause = jnp.clip(
+        clause_index,
+        0,
+        diagnoses.guard_clause_valid.shape[1] - 1,
+    )
+    overflow = ~diagnosis_room | ~clause_room
+
+    def store_new_signature(table: ExactDiagnosisTable) -> ExactDiagnosisTable:
+        return table.replace(
+            count=table.count + jnp.int32(1),
+            valid=table.valid.at[safe_target].set(True),
+            rule_follow_mask=table.rule_follow_mask.at[safe_target].set(follow),
+            rule_violation_mask=table.rule_violation_mask.at[safe_target].set(
+                violation
+            ),
+            output_active=table.output_active.at[safe_target].set(output_active),
+            output_identity_mask=table.output_identity_mask.at[safe_target].set(
+                output_identity_mask
+            ),
+            relaxed_source_valid=table.relaxed_source_valid.at[safe_target].set(
+                relaxed_events
+            ),
+            signature_hash=table.signature_hash.at[safe_target].set(signature_hash),
+        )
+
+    updated = lax.cond(
+        ~found & diagnosis_room,
+        store_new_signature,
+        lambda table: table,
+        diagnoses,
+    )
+    updated = lax.cond(
+        found,
+        lambda table: table.replace(
+            relaxed_source_valid=table.relaxed_source_valid.at[safe_target].set(
+                table.relaxed_source_valid[safe_target] | relaxed_events
+            )
+        ),
+        lambda table: table,
+        updated,
+    )
+
+    def store_new_clause(table: ExactDiagnosisTable) -> ExactDiagnosisTable:
+        return table.replace(
+            guard_clause_count=table.guard_clause_count.at[safe_target].add(1),
+            guard_clause_valid=table.guard_clause_valid.at[
+                safe_target, safe_clause
+            ].set(True),
+            guard_decision_domain=table.guard_decision_domain.at[
+                safe_target, safe_clause
+            ].set(guard_decisions),
+            guard_identity_domain=table.guard_identity_domain.at[
+                safe_target, safe_clause
+            ].set(identity_domains),
+        )
+
+    updated = lax.cond(
+        diagnosis_room & ~clause_found & clause_room,
+        store_new_clause,
+        lambda table: table,
+        updated,
+    )
+    return updated.replace(capacity_exceeded=updated.capacity_exceeded | overflow)
+
+
+def _canonicalize_exact_diagnoses(
+    diagnoses: ExactDiagnosisTable,
+) -> ExactDiagnosisTable:
+    """Order clauses and diagnoses by exact physical residual, not discovery."""
+
+    def stable_lexicographic_order(
+        valid: jnp.ndarray,
+        decision_domains: jnp.ndarray,
+        identity_domains: jnp.ndarray,
+    ) -> jnp.ndarray:
+        """Sort rows exactly without exceeding XLA's variadic sort limit."""
+
+        order = jnp.arange(valid.size, dtype=jnp.int32)
+
+        def sort_identity(offset, current):
+            column = identity_domains.shape[1] - 1 - offset
+            local = jnp.argsort(identity_domains[current, column], stable=True)
+            return current[local]
+
+        if identity_domains.shape[1]:
+            order = lax.fori_loop(
+                0,
+                identity_domains.shape[1],
+                sort_identity,
+                order,
+            )
+
+        def sort_decision(offset, current):
+            column = decision_domains.shape[1] - 1 - offset
+            local = jnp.argsort(decision_domains[current, column], stable=True)
+            return current[local]
+
+        if decision_domains.shape[1]:
+            order = lax.fori_loop(
+                0,
+                decision_domains.shape[1],
+                sort_decision,
+                order,
+            )
+        local = jnp.argsort(~valid[order], stable=True)
+        return order[local]
+
+    def sort_clauses(valid, decision_domains, identity_domains):
+        order = stable_lexicographic_order(
+            valid,
+            decision_domains,
+            identity_domains,
+        )
+        return valid[order], decision_domains[order], identity_domains[order]
+
+    clause_valid, clause_decisions, clause_identities = jax.vmap(sort_clauses)(
+        diagnoses.guard_clause_valid,
+        diagnoses.guard_decision_domain,
+        diagnoses.guard_identity_domain,
+    )
+    diagnoses = diagnoses.replace(
+        guard_clause_valid=clause_valid,
+        guard_decision_domain=clause_decisions,
+        guard_identity_domain=clause_identities,
+    )
+    semantic_signature = jnp.concatenate(
+        (
+            diagnoses.rule_follow_mask.reshape((diagnoses.valid.size, -1)).astype(
+                jnp.uint32
+            ),
+            diagnoses.rule_violation_mask.reshape((diagnoses.valid.size, -1)).astype(
+                jnp.uint32
+            ),
+            diagnoses.output_active.astype(jnp.uint32),
+            diagnoses.output_identity_mask,
+        ),
+        axis=1,
+    )
+    order = stable_lexicographic_order(
+        diagnoses.valid,
+        semantic_signature,
+        jnp.zeros((diagnoses.valid.size, 0), dtype=jnp.uint32),
+    )
+    return diagnoses.replace(
+        valid=diagnoses.valid[order],
+        guard_clause_count=diagnoses.guard_clause_count[order],
+        guard_clause_valid=diagnoses.guard_clause_valid[order],
+        guard_decision_domain=diagnoses.guard_decision_domain[order],
+        guard_identity_domain=diagnoses.guard_identity_domain[order],
+        rule_follow_mask=diagnoses.rule_follow_mask[order],
+        rule_violation_mask=diagnoses.rule_violation_mask[order],
+        output_active=diagnoses.output_active[order],
+        output_identity_mask=diagnoses.output_identity_mask[order],
+        relaxed_source_valid=diagnoses.relaxed_source_valid[order],
+        signature_hash=diagnoses.signature_hash[order],
+    )
 
 
 def empty_knowledge_query_cache(
@@ -1992,6 +2375,7 @@ def _stream_verified_frame_candidates(
     required_source_cost: jnp.ndarray,
     enable_relevance_pruning: bool,
     collect_semantic_output: bool,
+    materialize_diagnoses: bool,
 ) -> tuple[_InterpretationAggregate, ResidualMergeCache]:
     """Stream every complete frame assignment into the shared reducers."""
 
@@ -2047,6 +2431,21 @@ def _stream_verified_frame_candidates(
             next_count = _saturating_add_count(current.count, jnp.int32(1))
             if not collect_semantic_output:
                 return current.replace(count=next_count)
+            next_diagnoses = (
+                _retain_exact_diagnosis(
+                    current.diagnoses,
+                    program,
+                    state,
+                    solution.identity_domains,
+                    leaf_follow,
+                    leaf_violation,
+                    leaf_active,
+                    leaf_masks,
+                    leaf_relaxed_events,
+                )
+                if materialize_diagnoses
+                else current.diagnoses
+            )
             return current.replace(
                 count=next_count,
                 follow=jnp.where(first, leaf_follow, current.follow & leaf_follow),
@@ -2062,6 +2461,11 @@ def _stream_verified_frame_candidates(
                     current.output_identity_mask | leaf_masks,
                 ),
                 relaxed_events=current.relaxed_events | leaf_relaxed_events,
+                minimum_source_cost=jnp.minimum(
+                    current.minimum_source_cost,
+                    leaf_source_cost,
+                ),
+                diagnoses=next_diagnoses,
             )
 
         return lax.cond(verified, retain, lambda current: current, value)
@@ -2188,6 +2592,9 @@ def _enumerate_exact_program(
     enable_relevance_pruning: bool = True,
     merge_cache_capacity: int = 0,
     collect_semantic_output: bool = True,
+    materialize_diagnoses: bool = True,
+    diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
+    diagnosis_guard_clause_capacity: int = (DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY),
 ) -> ExactSolveResult:
     """Exactly enumerate and aggregate a compiled HSM program.
 
@@ -2210,10 +2617,12 @@ def _enumerate_exact_program(
         merge_cache_capacity: Fixed collision-safe residual cache capacity.
         collect_semantic_output: Whether retained candidates update semantic
             reducers; false is used by relaxation phase one.
+        materialize_diagnoses: Whether this static executable owns diagnoses.
+        diagnosis_capacity: Static maximum number of exact semantic signatures.
+        diagnosis_guard_clause_capacity: Static DNF clauses per signature.
 
     Returns:
-        Exact fixed-shape semantic aggregate. Source relaxation is added by the
-        trusted-first outer solve once trusted unsatisfiability is established.
+        Exact fixed-shape semantic aggregate over every compatible source state.
     """
 
     decision_capacity = program.decisions.valid.shape[0]
@@ -2255,6 +2664,15 @@ def _enumerate_exact_program(
         output_active=jnp.zeros_like(program.output_contributions.valid),
         output_identity_mask=jnp.zeros_like(program.output_contributions.identity_mask),
         relaxed_events=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
+        minimum_source_cost=jnp.asarray(
+            jnp.iinfo(jnp.int16).max,
+            dtype=jnp.int16,
+        ),
+        diagnoses=_empty_exact_diagnoses(
+            program,
+            diagnosis_capacity=diagnosis_capacity,
+            guard_clause_capacity=diagnosis_guard_clause_capacity,
+        ),
     )
     empty_cache = empty_residual_merge_cache(program, capacity=merge_cache_capacity)
 
@@ -2283,6 +2701,7 @@ def _enumerate_exact_program(
                     required_source_cost,
                     enable_relevance_pruning,
                     collect_semantic_output,
+                    materialize_diagnoses,
                 ),
                 lambda value: value,
                 (aggregate, cache),
@@ -2337,6 +2756,7 @@ def _enumerate_exact_program(
                             required_source_cost,
                             enable_relevance_pruning,
                             collect_semantic_output,
+                            materialize_diagnoses,
                         ),
                         lambda current: current,
                         value,
@@ -2418,8 +2838,60 @@ def _enumerate_exact_program(
     output_active = aggregate.output_active
     output_masks = aggregate.output_identity_mask
     relaxed_events = aggregate.relaxed_events
+    diagnoses = (
+        _canonicalize_exact_diagnoses(aggregate.diagnoses)
+        if materialize_diagnoses
+        else aggregate.diagnoses
+    )
     final_violation = jnp.any(violation, axis=0)
     final_follow = jnp.any(follow, axis=0) & ~final_violation
+    diagnosis_valid = diagnoses.valid
+    consensus_follow = jnp.all(
+        jnp.where(
+            diagnosis_valid[:, None, None],
+            diagnoses.rule_follow_mask,
+            True,
+        ),
+        axis=0,
+    )
+    consensus_violation = jnp.all(
+        jnp.where(
+            diagnosis_valid[:, None, None],
+            diagnoses.rule_violation_mask,
+            True,
+        ),
+        axis=0,
+    )
+    consensus_output_active = jnp.all(
+        jnp.where(
+            diagnosis_valid[:, None],
+            diagnoses.output_active,
+            True,
+        ),
+        axis=0,
+    )
+    consensus_output_masks = jnp.bitwise_and.reduce(
+        jnp.where(
+            diagnosis_valid[:, None],
+            diagnoses.output_identity_mask,
+            jnp.uint32(_FULL_IDENTITY_MASK),
+        ),
+        axis=0,
+    )
+    consensus_output_masks = jnp.where(
+        consensus_output_active,
+        consensus_output_masks,
+        jnp.uint32(0),
+    )
+    has_diagnosis = diagnoses.count > 0
+    consensus_follow = consensus_follow & has_diagnosis
+    consensus_violation = consensus_violation & has_diagnosis
+    consensus_output_active = consensus_output_active & has_diagnosis
+    consensus_output_masks = jnp.where(
+        has_diagnosis,
+        consensus_output_masks,
+        jnp.uint32(0),
+    )
     counter_max = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
     work_per_interpretation = jnp.maximum(represented_decision_count, jnp.int32(1))
     propagation_count = jnp.where(
@@ -2429,7 +2901,11 @@ def _enumerate_exact_program(
     )
     return ExactSolveResult(
         satisfiable=count > 0,
-        exact_status=jnp.asarray(int(ExactStatus.EXACT_TRUSTED), dtype=jnp.uint8),
+        exact_status=jnp.where(
+            jnp.any(relaxed_events),
+            jnp.asarray(int(ExactStatus.EXACT_RELAXED), dtype=jnp.uint8),
+            jnp.asarray(int(ExactStatus.EXACT_TRUSTED), dtype=jnp.uint8),
+        ),
         retained_interpretation_count=count,
         rule_follow_mask=follow,
         rule_violation_mask=violation,
@@ -2447,19 +2923,22 @@ def _enumerate_exact_program(
             ),
             jnp.asarray(-1, dtype=jnp.int16),
         ),
-        minimum_relaxed_source_count=jnp.maximum(
-            required_source_cost, jnp.asarray(0, dtype=jnp.int16)
-        ).astype(jnp.int16),
+        minimum_relaxed_source_count=jnp.where(
+            count > 0,
+            aggregate.minimum_source_cost,
+            jnp.asarray(0, dtype=jnp.int16),
+        ),
         decision_count=represented_decision_count,
         propagation_count=propagation_count,
+        diagnoses=diagnoses,
+        consensus_rule_follow_mask=consensus_follow,
+        consensus_rule_violation_mask=consensus_violation,
+        consensus_output_active=consensus_output_active,
+        consensus_output_identity_mask=consensus_output_masks,
     )
 
 
-@partial(
-    jax.jit,
-    static_argnames=("merge_cache_capacity", "active_work_window"),
-)
-def solve_exact_program(
+def _solve_exact_program(
     program: GuardedTemporalConstraintProgram,
     *,
     frame_id: jnp.ndarray,
@@ -2468,14 +2947,11 @@ def solve_exact_program(
     enable_relevance_pruning: bool = True,
     merge_cache_capacity: int = 0,
     active_work_window: int = 1,
+    diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
+    diagnosis_guard_clause_capacity: int = (DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY),
+    materialize_diagnoses: bool = True,
 ) -> ExactSolveResult:
-    """Solve trusted semantics first, then exact minimum-source relaxation.
-
-    The trusted phase fixes every convention Source Trust decision to trusted
-    and must finish unsatisfiable before relaxation begins. Relaxation phase one
-    searches increasing unique source-event costs and discards its semantic
-    aggregates. Phase two reruns the proven optimum and publishes the aggregate
-    of every independently verified optimum interpretation.
+    """Solve every compatible source state without ranking explanations.
 
     Args:
         program: Valid compiled Guarded Temporal Constraint Program.
@@ -2491,6 +2967,9 @@ def solve_exact_program(
         active_work_window: Positive concurrency window for resumable search.
             The iterative DFS retains unstarted siblings in parent cursor
             continuations, so saturation changes scheduling but cannot drop work.
+        diagnosis_capacity: Static exact semantic-signature publication capacity.
+        diagnosis_guard_clause_capacity: Static exact DNF clauses per diagnosis.
+        materialize_diagnoses: Whether this executable owns diagnosis storage.
 
     Returns:
         Exact Trusted or Exact Relaxed fixed-shape aggregate. An inconsistent
@@ -2506,22 +2985,10 @@ def solve_exact_program(
         raise ValueError("merge cache capacity must be non-negative")
     if active_work_window <= 0:
         raise ValueError("active-work window must be positive")
-
-    sources = program.sources
-    safe_trust_decisions = jnp.maximum(sources.trust_decision_id, 0)
-    trust_owned = (
-        jnp.zeros_like(program.decisions.valid)
-        .at[safe_trust_decisions]
-        .max(
-            sources.valid & ~sources.literal & (sources.trust_decision_id >= 0),
-            mode="drop",
-        )
-    )
-    trusted_domains = jnp.where(
-        trust_owned,
-        program.decisions.domain_mask & jnp.uint32(2),
-        program.decisions.domain_mask,
-    )
+    if diagnosis_capacity <= 0:
+        raise ValueError("diagnosis capacity must be positive")
+    if diagnosis_guard_clause_capacity <= 0:
+        raise ValueError("diagnosis guard-clause capacity must be positive")
 
     def enumerate_with(domains, source_cost, *, collect_semantic_output=True):
         """Run one solve phase with the shared deterministic search options."""
@@ -2536,59 +3003,100 @@ def solve_exact_program(
             enable_relevance_pruning=enable_relevance_pruning,
             merge_cache_capacity=merge_cache_capacity,
             collect_semantic_output=collect_semantic_output,
+            diagnosis_capacity=diagnosis_capacity,
+            diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
+            materialize_diagnoses=materialize_diagnoses,
         )
 
-    trusted = enumerate_with(
-        trusted_domains,
-        jnp.asarray(0, dtype=jnp.int16),
+    # Source Trust is ordinary semantic uncertainty. Trusted-first or
+    # minimum-relaxation phases would rank explanations and remove compatible
+    # signatures, violating the full-diagnostic contract. One unrestricted
+    # solve retains every exact interpretation; per-diagnosis provenance still
+    # reports which source events are untrusted.
+    return enumerate_with(
+        program.decisions.domain_mask,
+        jnp.asarray(-1, dtype=jnp.int16),
     )
 
-    event_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
-    relaxable_events = jnp.any(
-        (sources.valid & ~sources.literal & (sources.trust_decision_id >= 0))[:, None]
-        & (sources.source_transition_index[:, None] == event_axis[None, :]),
-        axis=0,
+
+@partial(
+    jax.jit,
+    static_argnames=(
+        "merge_cache_capacity",
+        "active_work_window",
+        "diagnosis_capacity",
+        "diagnosis_guard_clause_capacity",
+    ),
+)
+def solve_exact_program(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    frame_id: jnp.ndarray,
+    reverse_values: bool = False,
+    most_constrained_first: bool = True,
+    enable_relevance_pruning: bool = True,
+    merge_cache_capacity: int = 0,
+    active_work_window: int = 1,
+    diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
+    diagnosis_guard_clause_capacity: int = (DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY),
+) -> ExactSolveResult:
+    """Materialize every exact correlated diagnosis for full diagnostics."""
+
+    return _solve_exact_program(
+        program,
+        frame_id=frame_id,
+        reverse_values=reverse_values,
+        most_constrained_first=most_constrained_first,
+        enable_relevance_pruning=enable_relevance_pruning,
+        merge_cache_capacity=merge_cache_capacity,
+        active_work_window=active_work_window,
+        diagnosis_capacity=diagnosis_capacity,
+        diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
+        materialize_diagnoses=True,
     )
-    maximum_cost = jnp.sum(relaxable_events, dtype=jnp.int16)
 
-    def find_condition(search_state):
-        cost, result = search_state
-        return ~result.satisfiable & (cost <= maximum_cost)
 
-    def find_body(search_state):
-        cost, _ = search_state
-        result = enumerate_with(
-            program.decisions.domain_mask,
-            cost,
-            collect_semantic_output=False,
-        )
-        return cost + jnp.int16(1), result
+@partial(
+    jax.jit,
+    static_argnames=("merge_cache_capacity", "active_work_window"),
+)
+def solve_exact_selected_program(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    frame_id: jnp.ndarray,
+    reverse_values: bool = False,
+    most_constrained_first: bool = True,
+    enable_relevance_pruning: bool = True,
+    merge_cache_capacity: int = 0,
+    active_work_window: int = 1,
+) -> ExactSelectedSolveResult:
+    """Solve the same semantics without allocating or returning diagnoses."""
 
-    next_cost, phase_one = lax.while_loop(
-        find_condition,
-        find_body,
-        (jnp.asarray(1, dtype=jnp.int16), trusted),
+    result = _solve_exact_program(
+        program,
+        frame_id=frame_id,
+        reverse_values=reverse_values,
+        most_constrained_first=most_constrained_first,
+        enable_relevance_pruning=enable_relevance_pruning,
+        merge_cache_capacity=merge_cache_capacity,
+        active_work_window=active_work_window,
+        diagnosis_capacity=1,
+        diagnosis_guard_clause_capacity=1,
+        materialize_diagnoses=False,
     )
-    minimum_cost = next_cost - jnp.int16(1)
-
-    def relaxed_phase_two(_):
-        result = enumerate_with(
-            program.decisions.domain_mask,
-            minimum_cost,
-        )
-        return result.replace(
-            exact_status=jnp.asarray(int(ExactStatus.EXACT_RELAXED), dtype=jnp.uint8),
-            minimum_relaxed_source_count=minimum_cost,
-        )
-
-    return lax.cond(
-        trusted.satisfiable,
-        lambda _: trusted,
-        lambda _: lax.cond(
-            phase_one.satisfiable,
-            relaxed_phase_two,
-            lambda __: phase_one,
-            operand=None,
-        ),
-        operand=None,
+    return ExactSelectedSolveResult(
+        satisfiable=result.satisfiable,
+        exact_status=result.exact_status,
+        retained_interpretation_count=result.retained_interpretation_count,
+        rule_follow_mask=result.rule_follow_mask,
+        rule_violation_mask=result.rule_violation_mask,
+        final_follow_mask=result.final_follow_mask,
+        final_violation_mask=result.final_violation_mask,
+        output_active=result.output_active,
+        output_identity_mask=result.output_identity_mask,
+        relaxed_source_valid=result.relaxed_source_valid,
+        relaxed_source_transition_index=result.relaxed_source_transition_index,
+        minimum_relaxed_source_count=result.minimum_relaxed_source_count,
+        decision_count=result.decision_count,
+        propagation_count=result.propagation_count,
     )

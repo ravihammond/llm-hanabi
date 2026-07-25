@@ -21,6 +21,8 @@ from flax import struct
 from .contract import (
     MAX_ACTIONS,
     MAX_CARDS,
+    MAX_DIAGNOSES,
+    MAX_DIAGNOSIS_GUARD_CLAUSES,
     MAX_HAND_SIZE,
     NUM_CLASSIFIERS,
     NUM_EVIDENCE_FLAGS,
@@ -337,7 +339,13 @@ class DTypeRange:
 
 @dataclass(frozen=True)
 class CorrectnessCapacities:
-    """Proof-derived capacities for every correctness-bearing structure."""
+    """Proof-derived capacities for every correctness-bearing structure.
+
+    ``diagnoses`` remains the complete worst-case proof bound.
+    ``materialized_diagnoses`` and ``guard_clauses_per_diagnosis`` are the
+    static executable publication capacities. Exceeding either is a typed
+    correctness failure; successful results are never truncated.
+    """
 
     formula_rows: int
     formula_edges: int
@@ -355,6 +363,8 @@ class CorrectnessCapacities:
     symbolic_diagnosis_guards: int
     full_signatures: int
     diagnoses: int
+    materialized_diagnoses: int
+    guard_clauses_per_diagnosis: int
     consensus_rows: int
     diagnostic_payload_rows: int
     result_rows: int
@@ -379,6 +389,8 @@ REQUIRED_CORRECTNESS_STRUCTURES = (
     "symbolic_diagnosis_guards",
     "full_signatures",
     "diagnoses",
+    "materialized_diagnoses",
+    "guard_clauses_per_diagnosis",
     "consensus_rows",
     "diagnostic_payload_rows",
     "result_rows",
@@ -832,6 +844,8 @@ def _correctness_capacities(
     source_assignments = 2 ** table_rows[ProgramTable.SOURCES]
     diagnostic = output_mode is OutputMode.FULL_DIAGNOSTIC
     diagnoses = source_assignments if diagnostic else 0
+    materialized_diagnoses = MAX_DIAGNOSES if diagnostic else 0
+    guard_clauses_per_diagnosis = MAX_DIAGNOSIS_GUARD_CLAUSES if diagnostic else 0
     full_signatures = diagnoses
     symbolic_diagnosis_guards = diagnoses * max(solver.decision_domains, 1)
     consensus_rows = table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS] if diagnostic else 0
@@ -881,6 +895,8 @@ def _correctness_capacities(
         symbolic_diagnosis_guards=symbolic_diagnosis_guards,
         full_signatures=full_signatures,
         diagnoses=diagnoses,
+        materialized_diagnoses=materialized_diagnoses,
+        guard_clauses_per_diagnosis=guard_clauses_per_diagnosis,
         consensus_rows=consensus_rows,
         diagnostic_payload_rows=diagnostic_payload_rows,
         result_rows=result_rows,
@@ -1038,6 +1054,8 @@ def _correctness_bytes(
                 + correctness.active_work_items
                 + correctness.full_signatures
                 + correctness.diagnoses
+                + correctness.materialized_diagnoses
+                + correctness.guard_clauses_per_diagnosis
                 + correctness.diagnostic_payload_rows
                 + correctness.result_rows
                 + correctness.core_rows

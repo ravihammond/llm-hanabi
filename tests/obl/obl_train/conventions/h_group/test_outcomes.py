@@ -10,6 +10,11 @@ import jax.numpy as jnp
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
+    MAX_DIAGNOSES,
+    MAX_DIAGNOSIS_GUARD_CLAUSES,
+    MAX_DIAGNOSTIC_OUTPUTS,
+    MAX_HAND_SIZE,
+    MAX_TRANSITIONS,
     ExactStatus,
     HSMEvaluationPhase,
     HSMEvaluationFailureCategory,
@@ -18,6 +23,7 @@ from obl.obl_train.conventions.h_group.contract import (
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.outcomes import (
+    empty_full_diagnostic_computation,
     full_diagnostic_outcome,
     selected_action_outcome,
 )
@@ -29,6 +35,28 @@ def _standard_deck_order() -> list[tuple[int, int]]:
         for rank, copies in enumerate((3, 2, 2, 2, 1)):
             deck.extend([(color, rank)] * copies)
     return deck
+
+
+def _zero_diagnosis_computation(result):
+    """Build an explicit no-diagnosis candidate for failure-policy tests."""
+
+    return empty_full_diagnostic_computation(result)
+
+
+def _single_diagnosis_computation(result):
+    """Build an explicit coherent one-diagnosis bounded test adapter."""
+
+    computation = empty_full_diagnostic_computation(result)
+    return computation.replace(
+        diagnoses=computation.diagnoses.replace(
+            count=jnp.asarray(1, dtype=jnp.int32),
+            valid=computation.diagnoses.valid.at[0].set(True),
+            guard_clause_count=computation.diagnoses.guard_clause_count.at[0].set(1),
+            guard_clause_valid=computation.diagnoses.guard_clause_valid.at[0, 0].set(
+                True
+            ),
+        )
+    )
 
 
 def test_boundary_zero_exposes_complete_full_and_selected_action_outcomes() -> None:
@@ -72,6 +100,28 @@ def test_boundary_zero_exposes_complete_full_and_selected_action_outcomes() -> N
     assert bool(full.failure_valid) is False
     assert int(full.success.diagnoses.count) >= 1
     assert bool(full.success.diagnoses.valid[0])
+    diagnoses = full.success.diagnoses
+    assert diagnoses.card_notes.valid.shape == (MAX_DIAGNOSES, MAX_HAND_SIZE)
+    assert diagnoses.action_classification.rule_follow_mask.shape == (
+        MAX_DIAGNOSES,
+        9,
+        MAX_ACTIONS,
+    )
+    assert diagnoses.semantic_output_active.shape == (
+        MAX_DIAGNOSES,
+        MAX_DIAGNOSTIC_OUTPUTS,
+    )
+    assert diagnoses.guard_clause_valid.shape == (
+        MAX_DIAGNOSES,
+        MAX_DIAGNOSIS_GUARD_CLAUSES,
+    )
+    assert diagnoses.guard_decision_domain.shape == (
+        MAX_DIAGNOSES,
+        MAX_DIAGNOSIS_GUARD_CLAUSES,
+        MAX_TRANSITIONS,
+    )
+    assert int(diagnoses.guard_clause_count[0]) >= 1
+    assert bool(diagnoses.guard_clause_valid[0, 0])
 
     assert isinstance(selected, h_group.HSMSelectedActionOutcome)
     assert bool(selected.success_valid) is True
@@ -134,7 +184,9 @@ def test_overlapping_classification_rows_publish_a_typed_failure() -> None:
                 ),
             )
             return full_diagnostic_outcome(
-                result.replace(action_classification=classification),
+                _zero_diagnosis_computation(
+                    result.replace(action_classification=classification)
+                ),
                 request,
             )
 
@@ -238,7 +290,10 @@ def test_zero_diagnoses_publish_an_unsatisfiable_failure() -> None:
                     retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
                 )
             )
-            return full_diagnostic_outcome(result, request)
+            return full_diagnostic_outcome(
+                _zero_diagnosis_computation(result),
+                request,
+            )
 
     outcome = h_group.evaluate_hsm(
         _UnsatisfiableImplementation(),
@@ -268,6 +323,61 @@ def test_zero_diagnoses_publish_an_unsatisfiable_failure() -> None:
     assert int(outcome.failure.unsatisfiable_core.transition_index[0]) == -1
 
 
+def test_diagnosis_capacity_overflow_is_typed_and_publishes_no_partial_rows() -> None:
+    """Exact overflow is a capacity failure, never a truncated success."""
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(159, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    computation = empty_full_diagnostic_computation(result)
+    diagnoses = computation.diagnoses.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=computation.diagnoses.valid.at[0].set(True),
+        action_classification=(
+            computation.diagnoses.action_classification.replace(
+                rule_follow_mask=(
+                    computation.diagnoses.action_classification.rule_follow_mask.at[
+                        0, 0, 0
+                    ].set(True)
+                )
+            )
+        ),
+    )
+
+    outcome = full_diagnostic_outcome(
+        computation.replace(
+            diagnoses=diagnoses,
+            capacity_exceeded=jnp.asarray(True),
+        ),
+        request,
+    )
+
+    assert not bool(outcome.success_valid)
+    assert bool(outcome.failure_valid)
+    assert int(outcome.failure.category) == int(
+        HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE
+    )
+    assert int(outcome.failure.invariant_failure.primary_defect) == int(
+        HSMInvariantDefect.CAPACITY_EXCEEDED
+    )
+    assert int(outcome.success.diagnoses.count) == 0
+    assert not bool(jnp.any(outcome.success.diagnoses.valid))
+    assert not bool(
+        jnp.any(outcome.success.diagnoses.action_classification.rule_follow_mask)
+    )
+
+
 def test_structural_report_retains_every_overlapping_rule_coordinate() -> None:
     """A complete invariant report cannot collapse repeated defects by kind."""
 
@@ -288,19 +398,23 @@ def test_structural_report_retains_every_overlapping_rule_coordinate() -> None:
     classification = result.action_classification.replace(
         available=jnp.asarray(True, dtype=jnp.bool_),
         rule_follow_mask=(
-            result.action_classification.rule_follow_mask.at[0, 2].set(True).at[
-                3, 7
-            ].set(True)
+            result.action_classification.rule_follow_mask.at[0, 2]
+            .set(True)
+            .at[3, 7]
+            .set(True)
         ),
         rule_violation_mask=(
-            result.action_classification.rule_violation_mask.at[0, 2].set(True).at[
-                3, 7
-            ].set(True)
+            result.action_classification.rule_violation_mask.at[0, 2]
+            .set(True)
+            .at[3, 7]
+            .set(True)
         ),
     )
 
     report = full_diagnostic_outcome(
-        result.replace(action_classification=classification),
+        _zero_diagnosis_computation(
+            result.replace(action_classification=classification)
+        ),
         request,
     ).failure.invariant_failure
 
@@ -313,12 +427,14 @@ def test_structural_report_retains_every_overlapping_rule_coordinate() -> None:
     assert report.subject_index[:2].tolist() == [2, 7]
 
 
-def test_failure_preserves_legal_projection_and_never_invents_manifest_identity() -> None:
+def test_failure_preserves_legal_projection_and_never_invents_manifest_identity() -> (
+    None
+):
     """Malformed topology coordinates use inactive manifest padding."""
 
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray([0, 3, 5])
-    ].set(True)
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray([0, 3, 5])].set(True)
+    )
     request = h_group.HSMEvaluationRequest(
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
         evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -342,7 +458,10 @@ def test_failure_preserves_legal_projection_and_never_invents_manifest_identity(
         )
     )
 
-    failure = full_diagnostic_outcome(result, request).failure
+    failure = full_diagnostic_outcome(
+        _zero_diagnosis_computation(result),
+        request,
+    ).failure
 
     assert int(failure.topology_id) == 0
     assert not bool(jnp.any(failure.capacity_manifest_id))
@@ -376,7 +495,10 @@ def test_impossible_observer_card_domain_publishes_a_privacy_safe_core() -> None
         ),
     )
 
-    outcome = full_diagnostic_outcome(result, request)
+    outcome = full_diagnostic_outcome(
+        _zero_diagnosis_computation(result),
+        request,
+    )
 
     assert not bool(outcome.success_valid)
     assert int(outcome.failure.category) == int(
@@ -419,7 +541,10 @@ def test_observer_core_uses_lexicographically_first_stable_card_coordinate() -> 
         )
     )
 
-    core = full_diagnostic_outcome(result, request).failure.unsatisfiable_core
+    core = full_diagnostic_outcome(
+        _zero_diagnosis_computation(result),
+        request,
+    ).failure.unsatisfiable_core
 
     assert int(core.count) == 1
     assert int(core.subject_index[0]) == 4
@@ -453,7 +578,10 @@ def test_failure_payload_agrees_across_jit_vmap_scan_and_batch_positions() -> No
                 retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32)
             ),
         )
-        return full_diagnostic_outcome(result, request).failure
+        return full_diagnostic_outcome(
+            _zero_diagnosis_computation(result),
+            request,
+        ).failure
 
     eager = fail(jnp.asarray(5, dtype=jnp.uint32), jnp.asarray(9, dtype=jnp.int8))
     compiled = jax.jit(fail)(
@@ -468,9 +596,7 @@ def test_failure_payload_agrees_across_jit_vmap_scan_and_batch_positions() -> No
         (generation_ids, card_ids),
     )
 
-    assert jax.tree_util.tree_all(
-        jax.tree.map(jnp.array_equal, eager, compiled)
-    )
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, eager, compiled))
     assert batched.category.tolist() == scanned.category.tolist()
     assert (
         batched.unsatisfiable_core.subject_index[:, 0].tolist()
@@ -509,7 +635,10 @@ def test_universal_violation_remains_a_satisfiable_success() -> None:
         )
     )
 
-    outcome = full_diagnostic_outcome(result, request)
+    outcome = full_diagnostic_outcome(
+        _single_diagnosis_computation(result),
+        request,
+    )
 
     assert bool(outcome.success_valid)
     assert not bool(outcome.failure_valid)

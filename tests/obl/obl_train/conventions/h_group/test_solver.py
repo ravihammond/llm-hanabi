@@ -26,6 +26,7 @@ from obl.obl_train.conventions.h_group.solver import (
     residual_cache_lookup,
     residual_cache_store,
     solve_exact_program,
+    solve_exact_selected_program,
     solve_knowledge_frame,
     solve_knowledge_queries,
     validate_query_dependencies,
@@ -131,6 +132,129 @@ def test_streamed_aggregation_uses_all_verified_interpretations() -> None:
     assert not bool(result.final_follow_mask[0])
     assert bool(result.final_violation_mask[1])
     assert bool(result.final_follow_mask[2])
+    jax.clear_caches()
+
+
+def _correlated_three_value_program():
+    """Build two semantic signatures across three exact physical residuals."""
+
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(3),
+        domain_mask=program.decisions.domain_mask.at[0].set(7),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.guards.valid.at[:2].set(True),
+        decision_id=program.guards.decision_id.at[:2].set(0),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(
+            jnp.asarray((3, 4), dtype=jnp.uint32)
+        ),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[:2].set(True),
+        positive=program.action_licenses.positive.at[:2].set(True),
+        action_id=program.action_licenses.action_id.at[:2].set(0),
+        classifier_id=program.action_licenses.classifier_id.at[:2].set(0),
+        guard_id=program.action_licenses.guard_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        kind=program.action_licenses.kind.at[:2].set(
+            jnp.asarray(
+                (
+                    h_group_program.LicenseKind.FOLLOW,
+                    h_group_program.LicenseKind.VIOLATION,
+                ),
+                dtype=jnp.uint8,
+            )
+        ),
+    )
+    return program.replace(
+        decisions=decisions,
+        guards=guards,
+        action_licenses=licenses,
+    )
+
+
+def test_exact_solver_materializes_correlated_diagnoses_and_exact_dnf_guards() -> None:
+    """Equal signatures widen one exact guard; incompatible semantics stay split."""
+
+    program = _correlated_three_value_program()
+    forward = solve_exact_program(program, frame_id=jnp.asarray(0))
+    reverse = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0),
+        reverse_values=True,
+    )
+
+    assert int(forward.diagnoses.count) == 2
+    assert forward.diagnoses.valid[:2].tolist() == [True, True]
+    follow_index = int(jnp.argmax(forward.diagnoses.rule_follow_mask[:, 0, 0]))
+    violation_index = int(jnp.argmax(forward.diagnoses.rule_violation_mask[:, 0, 0]))
+    assert int(forward.diagnoses.guard_clause_count[follow_index]) == 2
+    assert int(forward.diagnoses.guard_clause_count[violation_index]) == 1
+    assert forward.diagnoses.guard_decision_domain[follow_index, :2, 0].tolist() == [
+        1,
+        2,
+    ]
+    assert int(forward.diagnoses.guard_decision_domain[violation_index, 0, 0]) == 4
+    assert int(forward.diagnoses.signature_hash[follow_index]) == int(
+        forward.diagnoses.signature_hash[violation_index]
+    )
+    assert not bool(forward.consensus_rule_follow_mask[0, 0])
+    assert not bool(forward.consensus_rule_violation_mask[0, 0])
+    assert bool(forward.final_violation_mask[0])
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, forward, reverse))
+    jax.clear_caches()
+
+
+def test_selected_exact_executable_has_parity_without_diagnosis_storage() -> None:
+    """Selected semantics match full aggregation and omit diagnostic structures."""
+
+    program = _correlated_three_value_program()
+    full = solve_exact_program(program, frame_id=jnp.asarray(0))
+    selected = solve_exact_selected_program(program, frame_id=jnp.asarray(0))
+
+    assert not hasattr(selected, "diagnoses")
+    assert not hasattr(selected, "consensus_output_active")
+    for field in (
+        "rule_follow_mask",
+        "rule_violation_mask",
+        "final_follow_mask",
+        "final_violation_mask",
+        "output_active",
+        "output_identity_mask",
+    ):
+        assert jnp.array_equal(getattr(selected, field), getattr(full, field))
+    jax.clear_caches()
+
+
+def test_exact_diagnosis_capacity_overflow_is_explicit_and_sticky() -> None:
+    """A full signature table fails honestly instead of truncating diagnoses."""
+
+    diagnosis_overflow = solve_exact_program(
+        _correlated_three_value_program(),
+        frame_id=jnp.asarray(0),
+        diagnosis_capacity=1,
+    )
+    guard_overflow = solve_exact_program(
+        _correlated_three_value_program(),
+        frame_id=jnp.asarray(0),
+        diagnosis_guard_clause_capacity=1,
+    )
+
+    assert bool(diagnosis_overflow.satisfiable)
+    assert int(diagnosis_overflow.diagnoses.count) == 1
+    assert bool(diagnosis_overflow.diagnoses.capacity_exceeded)
+    assert bool(guard_overflow.satisfiable)
+    assert int(guard_overflow.diagnoses.count) == 2
+    assert bool(guard_overflow.diagnoses.capacity_exceeded)
     jax.clear_caches()
 
 
@@ -275,8 +399,8 @@ def test_exact_relevance_pruning_collapses_only_semantic_dont_cares() -> None:
     jax.clear_caches()
 
 
-def test_trusted_unsatisfiability_triggers_exact_minimum_source_relaxation() -> None:
-    """Literal truth wins by relaxing the minimum convention source event."""
+def test_trusted_and_untrusted_compatible_signatures_are_both_retained() -> None:
+    """Source trust is diagnosis provenance, never an explanation ranking."""
 
     program = h_group_program.empty_constraint_program(
         h_group_manifests.generate_capacity_manifest(2)
@@ -298,40 +422,42 @@ def test_trusted_unsatisfiability_triggers_exact_minimum_source_relaxation() -> 
         source_transition_index=program.sources.source_transition_index.at[0].set(4),
         trust_decision_id=program.sources.trust_decision_id.at[0].set(0),
     )
-    restrictions = program.identity_restrictions.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.identity_restrictions.valid.at[:2].set(True),
-        frame_id=program.identity_restrictions.frame_id.at[:2].set(0),
-        card_id=program.identity_restrictions.card_id.at[:2].set(0),
-        source_id=program.identity_restrictions.source_id.at[:2].set(
-            jnp.asarray((-1, 0), dtype=jnp.int32)
-        ),
-        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
-            :2
-        ].set(jnp.asarray((1, 2), dtype=jnp.uint32)),
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[0].set(True),
+        positive=program.action_licenses.positive.at[0].set(True),
+        action_id=program.action_licenses.action_id.at[0].set(0),
+        classifier_id=program.action_licenses.classifier_id.at[0].set(0),
+        source_id=program.action_licenses.source_id.at[0].set(0),
+        kind=program.action_licenses.kind.at[0].set(h_group_program.LicenseKind.FOLLOW),
     )
 
     result = solve_exact_program(
         program.replace(
             decisions=decisions,
             sources=sources,
-            identity_restrictions=restrictions,
+            action_licenses=licenses,
         ),
         frame_id=jnp.asarray(0, dtype=jnp.int32),
     )
 
     assert bool(result.satisfiable)
     assert int(result.exact_status) == ExactStatus.EXACT_RELAXED
-    assert int(result.minimum_relaxed_source_count) == 1
-    assert int(result.retained_interpretation_count) == 1
+    assert int(result.minimum_relaxed_source_count) == 0
+    assert int(result.retained_interpretation_count) == 2
+    assert int(result.diagnoses.count) == 2
+    trusted = int(jnp.argmax(result.diagnoses.rule_follow_mask[:, 0, 0]))
+    untrusted = 1 - trusted
+    assert not bool(result.diagnoses.relaxed_source_valid[trusted, 4])
+    assert bool(result.diagnoses.relaxed_source_valid[untrusted, 4])
     assert result.relaxed_source_transition_index[
         result.relaxed_source_valid
     ].tolist() == [4]
     jax.clear_caches()
 
 
-def test_relaxation_aggregates_every_interpretation_at_the_proven_optimum() -> None:
-    """Equal-cost source alternatives all contribute to semantic reducers."""
+def test_source_cost_never_removes_a_compatible_interpretation() -> None:
+    """Minimum-cost and higher-cost source worlds all widen exact diagnoses."""
 
     program = h_group_program.empty_constraint_program(
         h_group_manifests.generate_capacity_manifest(2)
@@ -405,7 +531,14 @@ def test_relaxation_aggregates_every_interpretation_at_the_proven_optimum() -> N
     )
 
     assert int(forward.minimum_relaxed_source_count) == 1
-    assert int(forward.retained_interpretation_count) == 2
+    assert int(forward.retained_interpretation_count) >= 3
+    assert int(forward.diagnoses.count) == 2
+    inactive = ~jnp.any(
+        forward.diagnoses.rule_follow_mask | forward.diagnoses.rule_violation_mask,
+        axis=(1, 2),
+    )
+    inactive_index = int(jnp.argmax(inactive))
+    assert int(forward.diagnoses.guard_clause_count[inactive_index]) == 2
     assert not bool(forward.final_follow_mask[0])
     assert bool(forward.final_violation_mask[1])
     assert forward.relaxed_source_transition_index[

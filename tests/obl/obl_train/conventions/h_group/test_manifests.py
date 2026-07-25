@@ -175,11 +175,15 @@ def test_selected_action_manifest_omits_every_diagnostic_structure() -> None:
     )
 
     assert selected.correctness.diagnoses == 0
+    assert selected.correctness.materialized_diagnoses == 0
+    assert selected.correctness.guard_clauses_per_diagnosis == 0
     assert selected.correctness.full_signatures == 0
     assert selected.correctness.symbolic_diagnosis_guards == 0
     assert selected.correctness.consensus_rows == 0
     assert selected.correctness.diagnostic_payload_rows == 0
     assert full.correctness.diagnoses > 0
+    assert full.correctness.materialized_diagnoses == 32
+    assert full.correctness.guard_clauses_per_diagnosis == 32
     assert full.correctness.full_signatures == full.correctness.diagnoses
     assert full.correctness.symbolic_diagnosis_guards >= full.correctness.diagnoses
     assert full.correctness.consensus_rows > 0

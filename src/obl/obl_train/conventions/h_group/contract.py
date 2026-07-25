@@ -23,6 +23,10 @@ MAX_TRANSITIONS = 89
 MAX_BOUNDARIES = MAX_TRANSITIONS + 1
 MAX_CONNECTIONS = MAX_CARDS
 MAX_OBLIGATIONS = MAX_CARDS
+MAX_DIAGNOSES = 32
+MAX_DIAGNOSIS_GUARD_CLAUSES = 32
+# Frozen shared compiler declaration axis used by the compact semantic reducer.
+MAX_DIAGNOSTIC_OUTPUTS = 2124
 NUM_CLASSIFIERS = 9
 NUM_FOCUSED_MEANINGS = 4
 NUM_EVIDENCE_FLAGS = 6
@@ -96,7 +100,7 @@ class ObligationKind(IntEnum):
 
 
 class ExactStatus(IntEnum):
-    """The only statuses a successfully published HSM Result may carry."""
+    """Whether a complete exact result includes untrusted-source diagnoses."""
 
     EXACT_TRUSTED = 1
     EXACT_RELAXED = 2
@@ -371,10 +375,10 @@ class ActionClassification:
 
 @struct.dataclass
 class RelaxedSources:
-    """Exact minimum-relaxation source information.
+    """Source events untrusted in at least one retained diagnosis.
 
     Attributes:
-        count: Number of relaxed convention sources.
+        count: Number of convention source events untrusted in any diagnosis.
         valid: Valid relaxed-source rows.
         source_transition_index: Canonical Transition that emitted each source.
     """
@@ -393,7 +397,8 @@ class SolverDiagnostics:
         decision_count: Finite-domain decisions represented by the solve.
         propagation_count: Propagation work performed.
         exact_knowledge_query_count: Exact POSSIBLE/KNOWN queries performed.
-        minimum_relaxed_source_count: Proven minimum source relaxation count.
+        minimum_relaxed_source_count: Minimum untrusted events observed without
+            filtering any higher-count compatible diagnosis.
     """
 
     retained_interpretation_count: jnp.ndarray
@@ -440,12 +445,12 @@ class HSMResult:
         evidence_boundary: Boundary supplying grounded evidence.
         perspective_player: Player perspective used for replay projection.
         semantic_profile_id: Stable identity of the semantic configuration.
-        exact_status: Exact Trusted or Exact Relaxed completion status.
+        exact_status: Whether any complete diagnosis uses an untrusted source.
         card_notes: Observer-relative current-hand semantic notes.
         play_connections: Complete bounded Play paths.
         obligations: Complete bounded Prompt/Finesse obligations.
         action_classification: Final, per-rule, meaning, and evidence axes.
-        relaxed_sources: Exact minimum-relaxation source details.
+        relaxed_sources: Union of per-diagnosis untrusted-source provenance.
         solver_diagnostics: Exact-solver completion diagnostics.
         capacity_diagnostics: Frozen-capacity usage diagnostics.
     """
@@ -469,13 +474,20 @@ class HSMResult:
 class HSMDiagnoses:
     """Fixed-shape complete diagnoses materialized by full-diagnostic mode.
 
-    The current chronological implementation has one canonical exact semantic
-    interpretation. The leading validity axis makes that interpretation
-    explicit, so reduction padding can never be mistaken for an empty success.
+    Every semantic field has the same leading diagnosis axis. Equal complete
+    compiler-declared signatures share one row and accumulate exact Physical
+    Guard clauses; incompatible meanings never get unioned into a mixed row.
 
     Attributes:
         count: Number of valid HSM Diagnosis rows.
         valid: Validity mask for padded HSM Diagnosis rows.
+        semantic_output_active: Canonical compiler-declared signature rows.
+        semantic_output_identity_mask: Canonical signature identity values.
+        guard_clause_count: Exact DNF clause count for every diagnosis.
+        guard_clause_valid: Valid exact Physical Guard clauses.
+        guard_decision_domain: Complete compact semantic Decision residual.
+        guard_identity_domain: Exact Knowledge-Frame identity domains.
+        relaxed_sources: Per-diagnosis untrusted-source provenance.
         card_notes: Correlated card notes for each valid interpretation.
         play_connections: Correlated Play Connections.
         obligations: Correlated Connection Obligations.
@@ -484,6 +496,13 @@ class HSMDiagnoses:
 
     count: jnp.ndarray
     valid: jnp.ndarray
+    semantic_output_active: jnp.ndarray
+    semantic_output_identity_mask: jnp.ndarray
+    guard_clause_count: jnp.ndarray
+    guard_clause_valid: jnp.ndarray
+    guard_decision_domain: jnp.ndarray
+    guard_identity_domain: jnp.ndarray
+    relaxed_sources: RelaxedSources
     card_notes: CardNotes
     play_connections: PlayConnections
     obligations: Obligations
@@ -520,6 +539,23 @@ class HSMFullDiagnosticPayload:
     result: HSMResult
     diagnoses: HSMDiagnoses
     consensus: HSMConsensusProjection
+
+
+@struct.dataclass
+class HSMFullDiagnosticComputation:
+    """Internal complete candidate before publication policy is applied.
+
+    Attributes:
+        result: Aggregate public HSM result.
+        diagnoses: Every correlated compiler-declared semantic signature.
+        consensus: Claims shared by every materialized diagnosis.
+        capacity_exceeded: Whether exact diagnosis/guard materialization overflowed.
+    """
+
+    result: HSMResult
+    diagnoses: HSMDiagnoses
+    consensus: HSMConsensusProjection
+    capacity_exceeded: jnp.ndarray
 
 
 @struct.dataclass

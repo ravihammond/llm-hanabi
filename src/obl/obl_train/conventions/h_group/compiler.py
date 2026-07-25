@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import fields
 
 from flax import struct
+import jax
 import jax.numpy as jnp
 from jax import jit, lax
 
@@ -14,6 +15,7 @@ from .contract import (
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_CONNECTIONS,
+    MAX_DIAGNOSTIC_OUTPUTS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     MAX_TRANSITIONS,
@@ -28,7 +30,11 @@ from .contract import (
     ExactStatus,
     FocusedMeaning,
     HSMEvaluationRequest,
+    HSMFullDiagnosticComputation,
+    HSMDiagnoses,
+    HSMConsensusProjection,
     HSMResult,
+    RelaxedSources,
     ObligationKind,
     empty_hsm_result,
 )
@@ -50,6 +56,7 @@ from .solver import (
     solve_knowledge_frame,
     solve_knowledge_queries,
     solve_exact_program,
+    solve_exact_selected_program,
     validate_query_dependencies,
 )
 
@@ -255,9 +262,7 @@ def _historical_unambiguous_ready_play_cards(
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
     possible_identity = (focus_domains[:, None] & identity_bits[None, :]) != 0
-    possible_ready = (
-        fireworks[:, identity_axis // 5] == identity_axis[None, :] % 5
-    )
+    possible_ready = fireworks[:, identity_axis // 5] == identity_axis[None, :] % 5
     unambiguously_ready = jnp.all(
         ~possible_identity | possible_ready,
         axis=1,
@@ -323,9 +328,7 @@ def _historical_unambiguous_ready_play_cards(
     )
     critical_save = focus_on_chop & critical & (focus_rank != 4) & ~ready
     supported = (
-        past_clue
-        & unambiguously_ready
-        & ~(five_save | two_save | critical_save)
+        past_clue & unambiguously_ready & ~(five_save | two_save | critical_save)
     )
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
     return jnp.any(
@@ -374,10 +377,7 @@ def _project_historical_card_notes(
     grounded_identity_available = jnp.any(
         touched_before[:, :, None]
         & (archive.card_zone[transition_axis] == int(CardZone.HAND))[:, :, None]
-        & (
-            archive.card_identity_mask[None, :, None]
-            == identity_bits[None, None, :]
-        ),
+        & (archive.card_identity_mask[None, :, None] == identity_bits[None, None, :]),
         axis=1,
     )
     prerequisite_needed = (
@@ -584,9 +584,9 @@ def _project_candidate_clues(
         & unambiguous_ready_play[None, None, :]
         & prerequisite_observable
         & (
-            _representative_identity(
-                archive, jnp.arange(MAX_CARDS, dtype=jnp.int8)
-            )[None, None, :]
+            _representative_identity(archive, jnp.arange(MAX_CARDS, dtype=jnp.int8))[
+                None, None, :
+            ]
             == prerequisite_identity[:, :, None]
         )
         & (card_axis[None, None, :] != focus_card_id[:, None, None])
@@ -806,9 +806,9 @@ def _project_candidate_clues(
         & card_in_hand[None, None, :]
         & receiver_observes_identity
         & (
-            _representative_identity(
-                archive, jnp.arange(MAX_CARDS, dtype=jnp.int8)
-            )[None, None, :].astype(jnp.int32)
+            _representative_identity(archive, jnp.arange(MAX_CARDS, dtype=jnp.int8))[
+                None, None, :
+            ].astype(jnp.int32)
             == identity_axis[None, :, None]
         ),
         axis=2,
@@ -1357,10 +1357,7 @@ def _project_historical_connections(
             & touched_before[None, :]
             & in_hand[None, :]
             & observable
-            & (
-                archive.card_identity_mask[None, :]
-                == prerequisite_bits[:, None]
-            )
+            & (archive.card_identity_mask[None, :] == prerequisite_bits[:, None])
             & (card_axis[None, :] != focus)
         )
         owner_literal_masks = jnp.stack(
@@ -1407,10 +1404,7 @@ def _project_historical_connections(
             & ~prompt_found
             & (finesse_owner != target)
             & (finesse_card >= 0)
-            & (
-                archive.card_identity_mask[safe_finesse_card]
-                == prerequisite_bits
-            )
+            & (archive.card_identity_mask[safe_finesse_card] == prerequisite_bits)
         )
         found = prompt_found | finesse_found
         selected_owner = jnp.where(prompt_found, prompt_owner, finesse_owner)
@@ -1475,10 +1469,7 @@ def _project_historical_connections(
             prior_ready_card[None, :]
             & in_hand[None, :]
             & receiver_observes_identity
-            & (
-                archive.card_identity_mask[None, :]
-                == identity_bits[:, None]
-            ),
+            & (archive.card_identity_mask[None, :] == identity_bits[:, None]),
             axis=1,
         )
         needed_lower_identity = (
@@ -2265,9 +2256,7 @@ def _compile_guarded_program(
     opportunity_card = opportunity_axis % MAX_CARDS
     opportunity_boundary = frames.boundary[opportunity_frame]
     born = archive.card_birth_boundary[opportunity_card]
-    physical_frame = (
-        frames.kind[opportunity_frame] == int(KnowledgeFrameKind.ONTIC)
-    )
+    physical_frame = frames.kind[opportunity_frame] == int(KnowledgeFrameKind.ONTIC)
     latest_relevant_boundary = jnp.where(
         physical_frame,
         request.evidence_boundary,
@@ -2629,7 +2618,9 @@ def _aggregate_projected_action_semantics(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     result: HSMResult,
-) -> HSMResult:
+    *,
+    materialize_diagnoses: bool,
+) -> HSMFullDiagnosticComputation | HSMResult:
     """Run projected action meaning through the shared exact reducers.
 
     The chronological compiler has already solved physical and counterfactual
@@ -3109,138 +3100,169 @@ def _aggregate_projected_action_semantics(
             output_valid, output_source_opportunities[packed_output_ids], -1
         ),
     )
-    exact = solve_exact_program(
-        program.replace(
-            decisions=decisions,
-            action_licenses=licenses,
-            sources=sources,
-            identity_restrictions=restrictions,
-            output_contributions=outputs,
-        ),
-        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    exact_program = program.replace(
+        decisions=decisions,
+        action_licenses=licenses,
+        sources=sources,
+        identity_restrictions=restrictions,
+        output_contributions=outputs,
     )
-    exact_classification = classification.replace(
-        rule_follow_mask=exact.rule_follow_mask,
-        rule_violation_mask=exact.rule_violation_mask,
-        final_follow_mask=exact.final_follow_mask,
-        final_violation_mask=exact.final_violation_mask,
-    )
-    exact_output_active = exact.output_active & output_valid
+    if materialize_diagnoses:
+        exact = solve_exact_program(
+            exact_program,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+        )
+    else:
+        exact = solve_exact_selected_program(
+            exact_program,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+        )
     exact_output_kind = outputs.kind
     exact_output_target = jnp.maximum(outputs.target_index, 0)
     exact_output_auxiliary = jnp.maximum(outputs.auxiliary_index, 0)
 
-    note_output = exact_output_active & (exact_output_kind == int(OutputKind.CARD_NOTE))
-    exact_note_masks = (
-        jnp.zeros_like(note_masks)
-        .at[
-            jnp.where(note_output, exact_output_auxiliary, note_masks.shape[0]),
-            jnp.where(note_output, exact_output_target, note_masks.shape[1]),
-        ]
-        .set(
-            exact.output_identity_mask,
-            mode="drop",
+    def project_signature(
+        rule_follow_mask,
+        rule_violation_mask,
+        signature_output_active,
+        signature_output_identity_mask,
+    ):
+        """Project one compiler-declared signature into public semantic rows."""
+
+        signature_output_active = signature_output_active & output_valid
+        final_violation_mask = jnp.any(rule_violation_mask, axis=0)
+        final_follow_mask = jnp.any(rule_follow_mask, axis=0) & ~final_violation_mask
+        projected_classification = classification.replace(
+            rule_follow_mask=rule_follow_mask,
+            rule_violation_mask=rule_violation_mask,
+            final_follow_mask=final_follow_mask,
+            final_violation_mask=final_violation_mask,
         )
-    )
-    exact_note_masks = exact_note_masks.astype(jnp.uint32)
-    notes = result.card_notes.replace(
-        play_identity_mask=exact_note_masks[0],
-        ready_play_identity_mask=exact_note_masks[1],
-        waiting_play_identity_mask=exact_note_masks[2],
-        five_save_identity_mask=exact_note_masks[3],
-        two_save_identity_mask=exact_note_masks[4],
-        critical_save_identity_mask=exact_note_masks[5],
-        prompt_identity_mask=exact_note_masks[6],
-        finesse_identity_mask=exact_note_masks[7],
-        good_touch_identity_mask=exact_note_masks[8],
-    )
-    connection_output = exact_output_active & (
-        exact_output_kind == int(OutputKind.PLAY_CONNECTION)
-    )
-    exact_connection_masks = (
-        jnp.zeros(
-            (
-                result.play_connections.valid.size,
-                result.play_connections.prerequisite_identity_masks.shape[1] + 1,
+        note_output = signature_output_active & (
+            exact_output_kind == int(OutputKind.CARD_NOTE)
+        )
+        projected_note_masks = (
+            jnp.zeros_like(note_masks)
+            .at[
+                jnp.where(
+                    note_output,
+                    exact_output_auxiliary,
+                    note_masks.shape[0],
+                ),
+                jnp.where(
+                    note_output,
+                    exact_output_target,
+                    note_masks.shape[1],
+                ),
+            ]
+            .set(signature_output_identity_mask, mode="drop")
+            .astype(jnp.uint32)
+        )
+        notes = result.card_notes.replace(
+            play_identity_mask=projected_note_masks[0],
+            ready_play_identity_mask=projected_note_masks[1],
+            waiting_play_identity_mask=projected_note_masks[2],
+            five_save_identity_mask=projected_note_masks[3],
+            two_save_identity_mask=projected_note_masks[4],
+            critical_save_identity_mask=projected_note_masks[5],
+            prompt_identity_mask=projected_note_masks[6],
+            finesse_identity_mask=projected_note_masks[7],
+            good_touch_identity_mask=projected_note_masks[8],
+        )
+        connection_output = signature_output_active & (
+            exact_output_kind == int(OutputKind.PLAY_CONNECTION)
+        )
+        projected_connection_masks = (
+            jnp.zeros(
+                (
+                    result.play_connections.valid.size,
+                    result.play_connections.prerequisite_identity_masks.shape[1] + 1,
+                ),
+                dtype=jnp.uint32,
+            )
+            .at[
+                jnp.where(
+                    connection_output,
+                    exact_output_target,
+                    result.play_connections.valid.size,
+                ),
+                jnp.where(
+                    connection_output,
+                    exact_output_auxiliary,
+                    result.play_connections.prerequisite_identity_masks.shape[1] + 1,
+                ),
+            ]
+            .set(signature_output_identity_mask, mode="drop")
+        )
+        connections = result.play_connections.replace(
+            valid=result.play_connections.valid
+            & (projected_connection_masks[:, 0] != 0),
+            focus_identity_mask=projected_connection_masks[:, 0],
+            prerequisite_identity_masks=projected_connection_masks[:, 1:],
+        )
+        obligation_output = signature_output_active & (
+            exact_output_kind == int(OutputKind.OBLIGATION)
+        )
+        projected_obligation_masks = (
+            jnp.zeros(
+                (
+                    result.obligations.valid.size,
+                    result.obligations.candidate_identity_masks.shape[1] + 1,
+                ),
+                dtype=jnp.uint32,
+            )
+            .at[
+                jnp.where(
+                    obligation_output,
+                    exact_output_target,
+                    result.obligations.valid.size,
+                ),
+                jnp.where(
+                    obligation_output,
+                    exact_output_auxiliary,
+                    result.obligations.candidate_identity_masks.shape[1] + 1,
+                ),
+            ]
+            .set(signature_output_identity_mask, mode="drop")
+        )
+        obligations = result.obligations.replace(
+            valid=result.obligations.valid & (projected_obligation_masks[:, 0] != 0),
+            focus_identity_mask=projected_obligation_masks[:, 0],
+            candidate_identity_masks=projected_obligation_masks[:, 1:],
+        )
+        focused_meanings = (
+            jnp.zeros_like(classification.focused_meaning_mask)
+            .at[exact_output_target, exact_output_auxiliary]
+            .max(
+                signature_output_active
+                & (exact_output_kind == int(OutputKind.FOCUSED_MEANING)),
+                mode="drop",
+            )
+        )
+        semantic_evidence = (
+            jnp.zeros_like(classification.semantic_evidence_mask)
+            .at[exact_output_target, exact_output_auxiliary]
+            .max(
+                signature_output_active
+                & (exact_output_kind == int(OutputKind.SEMANTIC_EVIDENCE)),
+                mode="drop",
+            )
+        )
+        return (
+            notes,
+            connections,
+            obligations,
+            projected_classification.replace(
+                focused_meaning_mask=focused_meanings,
+                semantic_evidence_mask=semantic_evidence,
             ),
-            dtype=jnp.uint32,
         )
-        .at[
-            jnp.where(
-                connection_output,
-                exact_output_target,
-                result.play_connections.valid.size,
-            ),
-            jnp.where(
-                connection_output,
-                exact_output_auxiliary,
-                result.play_connections.prerequisite_identity_masks.shape[1] + 1,
-            ),
-        ]
-        .set(
-            exact.output_identity_mask,
-            mode="drop",
-        )
-    )
-    connections = result.play_connections.replace(
-        valid=result.play_connections.valid & (exact_connection_masks[:, 0] != 0),
-        focus_identity_mask=exact_connection_masks[:, 0],
-        prerequisite_identity_masks=exact_connection_masks[:, 1:],
-    )
-    obligation_output = exact_output_active & (
-        exact_output_kind == int(OutputKind.OBLIGATION)
-    )
-    exact_obligation_masks = (
-        jnp.zeros(
-            (
-                result.obligations.valid.size,
-                result.obligations.candidate_identity_masks.shape[1] + 1,
-            ),
-            dtype=jnp.uint32,
-        )
-        .at[
-            jnp.where(
-                obligation_output,
-                exact_output_target,
-                result.obligations.valid.size,
-            ),
-            jnp.where(
-                obligation_output,
-                exact_output_auxiliary,
-                result.obligations.candidate_identity_masks.shape[1] + 1,
-            ),
-        ]
-        .set(
-            exact.output_identity_mask,
-            mode="drop",
-        )
-    )
-    obligations = result.obligations.replace(
-        valid=result.obligations.valid & (exact_obligation_masks[:, 0] != 0),
-        focus_identity_mask=exact_obligation_masks[:, 0],
-        candidate_identity_masks=exact_obligation_masks[:, 1:],
-    )
-    focused_meanings = (
-        jnp.zeros_like(classification.focused_meaning_mask)
-        .at[exact_output_target, exact_output_auxiliary]
-        .max(
-            exact_output_active
-            & (exact_output_kind == int(OutputKind.FOCUSED_MEANING)),
-            mode="drop",
-        )
-    )
-    semantic_evidence = (
-        jnp.zeros_like(classification.semantic_evidence_mask)
-        .at[exact_output_target, exact_output_auxiliary]
-        .max(
-            exact_output_active
-            & (exact_output_kind == int(OutputKind.SEMANTIC_EVIDENCE)),
-            mode="drop",
-        )
-    )
-    exact_classification = exact_classification.replace(
-        focused_meaning_mask=focused_meanings,
-        semantic_evidence_mask=semantic_evidence,
+
+    notes, connections, obligations, exact_classification = project_signature(
+        exact.rule_follow_mask,
+        exact.rule_violation_mask,
+        exact.output_active,
+        exact.output_identity_mask,
     )
     relaxed_sources = result.relaxed_sources.replace(
         count=jnp.sum(exact.relaxed_source_valid, dtype=jnp.int16),
@@ -3265,7 +3287,7 @@ def _aggregate_projected_action_semantics(
             result.capacity_diagnostics.within_proven_capacity & exact_capacity_proven
         )
     )
-    return result.replace(
+    projected_result = result.replace(
         exact_status=exact.exact_status,
         card_notes=notes,
         play_connections=connections,
@@ -3275,22 +3297,131 @@ def _aggregate_projected_action_semantics(
         solver_diagnostics=solver_diagnostics,
         capacity_diagnostics=capacity_diagnostics,
     )
+    if not materialize_diagnoses:
+        return projected_result
+
+    (
+        diagnosis_notes,
+        diagnosis_connections,
+        diagnosis_obligations,
+        (diagnosis_classification),
+    ) = jax.vmap(project_signature)(
+        exact.diagnoses.rule_follow_mask,
+        exact.diagnoses.rule_violation_mask,
+        exact.diagnoses.output_active,
+        exact.diagnoses.output_identity_mask,
+    )
+    (
+        consensus_notes,
+        consensus_connections,
+        consensus_obligations,
+        (consensus_classification),
+    ) = project_signature(
+        exact.consensus_rule_follow_mask,
+        exact.consensus_rule_violation_mask,
+        exact.consensus_output_active,
+        exact.consensus_output_identity_mask,
+    )
+    diagnosis_valid = exact.diagnoses.valid
+    diagnosis_padding = empty_hsm_result(
+        generation_id=result.generation_id,
+        request=request,
+        exact_status=exact.exact_status,
+    )
+
+    def mask_diagnosis_tree(tree, padding):
+        return jax.tree_util.tree_map(
+            lambda value, empty: jnp.where(
+                diagnosis_valid.reshape(
+                    (diagnosis_valid.size,) + (1,) * (value.ndim - 1)
+                ),
+                value,
+                jnp.broadcast_to(empty, value.shape),
+            ),
+            tree,
+            padding,
+        )
+
+    diagnosis_notes = mask_diagnosis_tree(
+        diagnosis_notes,
+        diagnosis_padding.card_notes,
+    )
+    diagnosis_connections = mask_diagnosis_tree(
+        diagnosis_connections,
+        diagnosis_padding.play_connections,
+    )
+    diagnosis_obligations = mask_diagnosis_tree(
+        diagnosis_obligations,
+        diagnosis_padding.obligations,
+    )
+    diagnosis_classification = mask_diagnosis_tree(
+        diagnosis_classification,
+        diagnosis_padding.action_classification,
+    )
+    relaxed_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    diagnosis_relaxed_sources = RelaxedSources(
+        count=jnp.sum(
+            exact.diagnoses.relaxed_source_valid,
+            axis=1,
+            dtype=jnp.int16,
+        ),
+        valid=exact.diagnoses.relaxed_source_valid,
+        source_transition_index=jnp.where(
+            exact.diagnoses.relaxed_source_valid,
+            relaxed_axis[None, :],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+    )
+    if exact.diagnoses.output_active.shape[1] != MAX_DIAGNOSTIC_OUTPUTS:
+        raise ValueError(
+            "compact semantic output axis violates the public diagnosis schema"
+        )
+    diagnoses = HSMDiagnoses(
+        count=exact.diagnoses.count,
+        valid=diagnosis_valid,
+        semantic_output_active=exact.diagnoses.output_active,
+        semantic_output_identity_mask=exact.diagnoses.output_identity_mask,
+        guard_clause_count=exact.diagnoses.guard_clause_count,
+        guard_clause_valid=exact.diagnoses.guard_clause_valid,
+        guard_decision_domain=exact.diagnoses.guard_decision_domain,
+        guard_identity_domain=exact.diagnoses.guard_identity_domain,
+        relaxed_sources=diagnosis_relaxed_sources,
+        card_notes=diagnosis_notes,
+        play_connections=diagnosis_connections,
+        obligations=diagnosis_obligations,
+        action_classification=diagnosis_classification,
+    )
+    consensus = HSMConsensusProjection(
+        card_notes=consensus_notes,
+        play_connections=consensus_connections,
+        obligations=consensus_obligations,
+        action_classification=consensus_classification,
+    )
+    return HSMFullDiagnosticComputation(
+        result=projected_result,
+        diagnoses=diagnoses,
+        consensus=consensus,
+        capacity_exceeded=exact.diagnoses.capacity_exceeded,
+    )
 
 
-def project_compiled_knowledge(
+def _project_compiled_knowledge(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
-) -> HSMResult:
-    """Project compiled chronological knowledge into the public HSM Result.
+    *,
+    materialize_diagnoses: bool,
+) -> HSMFullDiagnosticComputation | HSMResult:
+    """Project compiled knowledge through one statically selected executable.
 
     Args:
         projection: Privacy-safe replay view for the evaluation coordinate.
         request: Target/evidence boundaries and selected observer perspective.
         compilation: Transient program and observer-facing hand projection.
+        materialize_diagnoses: Whether to compile full diagnostic storage.
 
     Returns:
-        A fixed-shape HSM Result for the selected evaluation coordinate.
+        Full computation or diagnosis-free aggregate selected at trace time.
     """
 
     archive = projection
@@ -3347,7 +3478,42 @@ def project_compiled_knowledge(
         archive,
         request,
         result,
+        materialize_diagnoses=materialize_diagnoses,
     )
+
+
+def project_compiled_full_diagnostic(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+) -> HSMFullDiagnosticComputation:
+    """Project every correlated full-diagnostic row and universal consensus."""
+
+    computation = _project_compiled_knowledge(
+        projection,
+        request,
+        compilation,
+        materialize_diagnoses=True,
+    )
+    assert isinstance(computation, HSMFullDiagnosticComputation)
+    return computation
+
+
+def project_compiled_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+) -> HSMResult:
+    """Project only the aggregate result used by selected-action consumers."""
+
+    result = _project_compiled_knowledge(
+        projection,
+        request,
+        compilation,
+        materialize_diagnoses=False,
+    )
+    assert isinstance(result, HSMResult)
+    return result
 
 
 def validate_chronological_compilation(

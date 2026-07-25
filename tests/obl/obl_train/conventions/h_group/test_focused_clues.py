@@ -287,6 +287,74 @@ def test_waiting_play_projects_one_ordered_prerequisite() -> None:
     assert int(result.obligations.candidate_card_ids[0, 0]) == 5
 
 
+def test_public_full_diagnostic_preserves_correlated_waiting_play_rows() -> None:
+    """One source choice cannot union incompatible diagnosis payload rows."""
+
+    game = _game(
+        (10, 11, 12, 13, 14, 0, 1, 2, 3, 4, 20, 21, 22, 23, 24),
+        num_players=3,
+    )
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(2, 4))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[26].set(True)
+
+    outcome = _public_evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+
+    assert bool(outcome.success_valid)
+    diagnoses = outcome.success.diagnoses
+    assert int(diagnoses.count) == 2
+    trusted = int(jnp.argmin(diagnoses.relaxed_sources.count[:2]))
+    untrusted = 1 - trusted
+
+    assert int(jnp.sum(diagnoses.play_connections.valid[trusted])) == 2
+    assert int(jnp.sum(diagnoses.play_connections.valid[untrusted])) == 1
+    assert int(jnp.sum(diagnoses.obligations.valid[trusted])) == 1
+    assert int(jnp.sum(diagnoses.obligations.valid[untrusted])) == 1
+    assert bool(diagnoses.action_classification.final_follow_mask[trusted, 26])
+    assert bool(diagnoses.action_classification.final_follow_mask[untrusted, 26])
+    assert not bool(
+        jnp.array_equal(
+            diagnoses.semantic_output_active[trusted],
+            diagnoses.semantic_output_active[untrusted],
+        )
+    )
+    assert (
+        diagnoses.card_notes.valid[trusted].tolist()
+        == diagnoses.card_notes.valid[untrusted].tolist()
+    )
+
+    consensus = outcome.success.consensus
+    assert int(jnp.sum(consensus.play_connections.valid)) == 1
+    assert int(jnp.sum(consensus.obligations.valid)) == 1
+    assert bool(consensus.action_classification.final_follow_mask[26])
+    assert not bool(consensus.action_classification.final_violation_mask[26])
+    assert jnp.all(
+        jnp.where(
+            consensus.play_connections.valid,
+            diagnoses.play_connections.valid[trusted]
+            & diagnoses.play_connections.valid[untrusted],
+            True,
+        )
+    )
+
+
 def test_waiting_play_is_independent_of_actor_hidden_card_truth() -> None:
     """Observer-equivalent hidden hands cannot change clue classification."""
 
@@ -900,7 +968,9 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     assert bool(classification.final_violation_mask[10])
 
 
-def test_hindsight_evidence_narrows_latent_meaning_without_rewriting_knowledge() -> None:
+def test_hindsight_evidence_narrows_latent_meaning_without_rewriting_knowledge() -> (
+    None
+):
     """Later legal evidence narrows truth but not historical actor knowledge."""
 
     implementation = h_group.ArchiveReplaySpine()
@@ -999,9 +1069,7 @@ def test_ambiguous_hidden_focus_does_not_choose_one_physical_identity() -> None:
         generation_id=jnp.asarray(134, dtype=jnp.uint32),
         boundary_zero_game=game,
     )
-    archive = h_group.record_transition(
-        implementation, archive, _color_clue(2, 0)
-    )
+    archive = h_group.record_transition(implementation, archive, _color_clue(2, 0))
 
     result = _evaluate_hsm(
         implementation,
@@ -1017,6 +1085,5 @@ def test_ambiguous_hidden_focus_does_not_choose_one_physical_identity() -> None:
 
     assert int(result.card_notes.candidate_identity_mask[0]).bit_count() > 1
     assert not jnp.any(
-        result.play_connections.valid
-        & (result.play_connections.focus_card_id == 10)
+        result.play_connections.valid & (result.play_connections.focus_card_id == 10)
     )
