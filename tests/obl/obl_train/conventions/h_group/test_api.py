@@ -73,6 +73,8 @@ def test_public_surface_exposes_one_explicit_semantic_evaluation_operation() -> 
         "perspective_player",
         "legal_action_mask",
         "semantic_profile",
+        "output_mode",
+        "selected_action_id",
     }.issubset(parameters)
     assert [name for name in dir(api) if name.startswith("evaluate_")] == [
         "evaluate_hsm"
@@ -104,7 +106,7 @@ def test_public_operations_dispatch_through_one_authority_neutral_contract() -> 
         excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
     )
     archive = api.admit_grounded_repair(implementation, archive, repair)
-    result = api.evaluate_hsm(
+    outcome = api.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -114,7 +116,9 @@ def test_public_operations_dispatch_through_one_authority_neutral_contract() -> 
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=semantic_profile_from_config({}),
+        output_mode=api.FullDiagnosticMode(),
     )
+    result = outcome.success.result
 
     assert [call[0] for call in implementation.calls] == [
         "initialize",
@@ -135,7 +139,7 @@ def test_action_time_record_is_a_detached_projection_of_one_current_result() -> 
         generation_id=jnp.asarray(9, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    result = api.evaluate_hsm(
+    outcome = api.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -145,7 +149,9 @@ def test_action_time_record_is_a_detached_projection_of_one_current_result() -> 
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=semantic_profile_from_config({}),
+        output_mode=api.FullDiagnosticMode(),
     )
+    result = outcome.success.result
     classification = result.action_classification.replace(
         available=jnp.asarray(True, dtype=jnp.bool_),
         final_follow_mask=result.action_classification.final_follow_mask.at[3].set(
@@ -191,7 +197,7 @@ def test_action_time_record_rejects_hindsight_and_non_actor_results() -> None:
         generation_id=jnp.asarray(9, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    hindsight = api.evaluate_hsm(
+    outcome = api.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -201,7 +207,9 @@ def test_action_time_record_rejects_hindsight_and_non_actor_results() -> None:
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=semantic_profile_from_config({}),
+        output_mode=api.FullDiagnosticMode(),
     )
+    hindsight = outcome.success.result
 
     with pytest.raises(ValueError, match="equal target and evidence"):
         api.capture_action_time_classification(
@@ -228,7 +236,7 @@ def test_action_time_record_rejects_noop() -> None:
         generation_id=jnp.asarray(9, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    result = api.evaluate_hsm(
+    outcome = api.evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -238,7 +246,9 @@ def test_action_time_record_rejects_noop() -> None:
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=semantic_profile_from_config({}),
+        output_mode=api.FullDiagnosticMode(),
     )
+    result = outcome.success.result
     result = result.replace(
         action_classification=result.action_classification.replace(
             available=jnp.asarray(True, dtype=jnp.bool_)

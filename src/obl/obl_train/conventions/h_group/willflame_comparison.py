@@ -209,7 +209,7 @@ def run_willflame_comparison(
         )
 
     request = scenario.request
-    hsm_result = api.evaluate_hsm(
+    outcome = api.evaluate_hsm(
         implementation,
         archive,
         target_boundary=request.target_boundary,
@@ -219,7 +219,13 @@ def run_willflame_comparison(
         noop_action_id=request.noop_action_id,
         legal_action_mask=request.legal_action_mask,
         semantic_profile=request.semantic_profile,
+        output_mode=api.FullDiagnosticMode(),
     )
+    if not bool(outcome.success_valid):
+        raise ValueError(
+            f"HSM evaluation failed with category {int(outcome.failure.category)}"
+        )
+    hsm_result = outcome.success.result
     partner_request = {
         "schema_version": 1,
         "scenario_id": scenario.scenario_id,

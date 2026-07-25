@@ -271,7 +271,7 @@ class _AuthorityAdapter:
         hand_size = int(history.archive.hand_size)
         action_count = canonical_action_count(num_players, hand_size)
         legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
-        return api.evaluate_hsm(
+        outcome = api.evaluate_hsm(
             self._implementation,
             history.archive,
             target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
@@ -281,7 +281,13 @@ class _AuthorityAdapter:
             noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
             legal_action_mask=legal,
             semantic_profile=semantic_profile,
+            output_mode=api.FullDiagnosticMode(),
         )
+        if not bool(outcome.success_valid):
+            raise ValueError(
+                f"HSM evaluation failed with category {int(outcome.failure.category)}"
+            )
+        return outcome.success.result
 
     def admit_grounded_repair(
         self,

@@ -141,7 +141,7 @@ def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:
         == 1
     )
 
-    training_shaped = h_group.evaluate_hsm(
+    training_outcome = h_group.evaluate_hsm(
         implementation,
         history.archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -151,7 +151,9 @@ def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=projected_legal,
         semantic_profile=profile,
+        output_mode=h_group.FullDiagnosticMode(),
     )
+    training_shaped = training_outcome.success.result
     h_group.assert_hsm_results_equal(decision.cached_result, training_shaped)
 
 
