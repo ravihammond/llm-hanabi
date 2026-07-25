@@ -31,6 +31,11 @@ function createFakeDocker(
     readonly failRunAfterDuplicateDown?: boolean;
     readonly requireDownBeforeRun?: boolean;
     readonly allowConsecutiveRuns?: boolean;
+    readonly failSafeDirectory?: string;
+    readonly requireSafeDirectoryForCommand?: {
+      readonly directory: string;
+      readonly commandFragment: string;
+    };
   } = {},
 ) {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'compose-provider-docker-'));
@@ -44,12 +49,17 @@ function createFakeDocker(
     process.env.FAKE_DOCKER_FAIL_RUN_AFTER_DUPLICATE_DOWN;
   const originalAllowConsecutiveRuns =
     process.env.FAKE_DOCKER_ALLOW_CONSECUTIVE_RUNS;
+  const originalFailSafeDirectory =
+    process.env.FAKE_DOCKER_FAIL_SAFE_DIRECTORY;
+  const originalSafeDirectoryGuard =
+    process.env.FAKE_DOCKER_SAFE_DIRECTORY_GUARD;
   writeFileSync(logPath, '', 'utf8');
   writeFileSync(
     statePath,
     JSON.stringify({
       downCountSinceRun: 0,
       needsPreRunDown: options.requireDownBeforeRun === true,
+      safeDirectories: [],
     }) + '\n',
     'utf8',
   );
@@ -116,6 +126,45 @@ if (args[0] === 'compose' && args.includes('down')) {
 }
 
 if (args[0] === 'exec') {
+  if (
+    args[2] === 'git' &&
+    args[3] === 'config' &&
+    args[4] === '--global' &&
+    args[5] === '--add' &&
+    args[6] === 'safe.directory' &&
+    args[7] === process.env.FAKE_DOCKER_FAIL_SAFE_DIRECTORY
+  ) {
+    console.error('fatal: detected dubious ownership in repository at ' + args[7]);
+    process.exit(128);
+  }
+  if (
+    args[2] === 'git' &&
+    args[3] === 'config' &&
+    args[4] === '--global' &&
+    args[5] === '--add' &&
+    args[6] === 'safe.directory'
+  ) {
+    const state = readState();
+    writeState({
+      ...state,
+      safeDirectories: [...new Set([...state.safeDirectories, args[7]])],
+    });
+  }
+  const guard = JSON.parse(
+    process.env.FAKE_DOCKER_SAFE_DIRECTORY_GUARD ?? 'null',
+  );
+  if (
+    guard &&
+    args[2] === 'sh' &&
+    args[3] === '-c' &&
+    args[4].includes(guard.commandFragment) &&
+    !readState().safeDirectories.includes(guard.directory)
+  ) {
+    console.error(
+      'fatal: detected dubious ownership in repository at ' + guard.directory,
+    );
+    process.exit(128);
+  }
   process.stdout.write('ok\\n');
 }
 
@@ -133,6 +182,14 @@ process.exit(0);
   }
   if (options.allowConsecutiveRuns === true) {
     process.env.FAKE_DOCKER_ALLOW_CONSECUTIVE_RUNS = '1';
+  }
+  if (options.failSafeDirectory !== undefined) {
+    process.env.FAKE_DOCKER_FAIL_SAFE_DIRECTORY = options.failSafeDirectory;
+  }
+  if (options.requireSafeDirectoryForCommand !== undefined) {
+    process.env.FAKE_DOCKER_SAFE_DIRECTORY_GUARD = JSON.stringify(
+      options.requireSafeDirectoryForCommand,
+    );
   }
 
   t.after(() => {
@@ -163,6 +220,18 @@ process.exit(0);
       process.env.FAKE_DOCKER_ALLOW_CONSECUTIVE_RUNS =
         originalAllowConsecutiveRuns;
     }
+    if (originalFailSafeDirectory === undefined) {
+      delete process.env.FAKE_DOCKER_FAIL_SAFE_DIRECTORY;
+    } else {
+      process.env.FAKE_DOCKER_FAIL_SAFE_DIRECTORY =
+        originalFailSafeDirectory;
+    }
+    if (originalSafeDirectoryGuard === undefined) {
+      delete process.env.FAKE_DOCKER_SAFE_DIRECTORY_GUARD;
+    } else {
+      process.env.FAKE_DOCKER_SAFE_DIRECTORY_GUARD =
+        originalSafeDirectoryGuard;
+    }
     rmSync(testRoot, {recursive: true, force: true});
   });
 
@@ -178,7 +247,10 @@ process.exit(0);
 
 function createFakeGit(
   t: TestContext,
-  options: { readonly failConcurrentSync?: boolean } = {},
+  options: {
+    readonly failConcurrentSync?: boolean;
+    readonly initializedSubmodulePaths?: readonly string[];
+  } = {},
 ) {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'compose-provider-git-'));
   const gitPath = path.join(testRoot, 'git');
@@ -188,6 +260,7 @@ function createFakeGit(
   const originalLog = process.env.FAKE_GIT_LOG;
   const originalSyncLock = process.env.FAKE_GIT_SYNC_LOCK;
   const originalSyncSleepMs = process.env.FAKE_GIT_SYNC_SLEEP_MS;
+  const originalSubmodulePaths = process.env.FAKE_GIT_SUBMODULE_PATHS;
   writeFileSync(logPath, '', 'utf8');
 
   writeFileSync(
@@ -240,6 +313,12 @@ if (args[0] === 'submodule' && args[1] === 'status') {
   process.stdout.write(process.env.FAKE_GIT_STATUS_STDOUT ?? '');
 }
 
+if (args[0] === 'submodule' && args[1] === 'foreach') {
+  for (const submodulePath of JSON.parse(process.env.FAKE_GIT_SUBMODULE_PATHS ?? '[]')) {
+    process.stdout.write(submodulePath + '\\0');
+  }
+}
+
 process.exit(0);
 `,
     'utf8',
@@ -252,6 +331,9 @@ process.exit(0);
     process.env.FAKE_GIT_SYNC_LOCK = syncLockPath;
     process.env.FAKE_GIT_SYNC_SLEEP_MS = '100';
   }
+  process.env.FAKE_GIT_SUBMODULE_PATHS = JSON.stringify(
+    options.initializedSubmodulePaths ?? [],
+  );
 
   t.after(() => {
     if (originalPath === undefined) {
@@ -273,6 +355,11 @@ process.exit(0);
       delete process.env.FAKE_GIT_SYNC_SLEEP_MS;
     } else {
       process.env.FAKE_GIT_SYNC_SLEEP_MS = originalSyncSleepMs;
+    }
+    if (originalSubmodulePaths === undefined) {
+      delete process.env.FAKE_GIT_SUBMODULE_PATHS;
+    } else {
+      process.env.FAKE_GIT_SUBMODULE_PATHS = originalSubmodulePaths;
     }
     rmSync(testRoot, {recursive: true, force: true});
   });
@@ -495,6 +582,155 @@ test('dockerCompose can launch a stable worker agent with the worktree mounted a
   }
 });
 
+test('dockerCompose trusts the mounted worktree and every initialized recursive submodule before returning', async (t) => {
+  const initializedSubmodulePaths = [
+    'third_party/hanabi-live',
+    'vendor/nested repo;$(touch should-not-run)',
+  ];
+  const {worktreePath} = createHostMounts(t);
+  const nestedSandboxPath = path.join(
+    worktreePath,
+    'third_party/hanabi-live',
+  );
+  const fakeDocker = createFakeDocker(t, {
+    requireSafeDirectoryForCommand: {
+      directory: nestedSandboxPath,
+      commandFragment: 'git bundle create',
+    },
+  });
+  createFakeGit(t, {initializedSubmodulePaths});
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    mountWorktreeAtHostPath: true,
+    submodules: 'recursive',
+  });
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    const exportResult = await handle.exec(
+      `git -C ${JSON.stringify(nestedSandboxPath)} cat-file -e abc123^{commit} && git -C ${JSON.stringify(nestedSandboxPath)} bundle create /tmp/nested.bundle abc123`,
+    );
+    const calls = fakeDocker.readCalls();
+    const runIndex = calls.findIndex(
+      (call) => call.args[0] === 'compose' && call.args.includes('run'),
+    );
+    const safeDirectoryCalls = calls.filter(
+      (call) =>
+        call.args[0] === 'exec' &&
+        call.args[2] === 'git' &&
+        call.args[3] === 'config' &&
+        call.args[6] === 'safe.directory',
+    );
+
+    assert.notEqual(runIndex, -1);
+    assert.equal(exportResult.exitCode, 0);
+    assert.doesNotMatch(exportResult.stderr, /dubious ownership/);
+    assert.deepEqual(
+      safeDirectoryCalls.map((call) => call.args.slice(2)),
+      [
+        [
+          'git',
+          'config',
+          '--global',
+          '--add',
+          'safe.directory',
+          worktreePath,
+        ],
+        [
+          'git',
+          'config',
+          '--global',
+          '--add',
+          'safe.directory',
+          path.join(worktreePath, 'third_party/hanabi-live'),
+        ],
+        [
+          'git',
+          'config',
+          '--global',
+          '--add',
+          'safe.directory',
+          path.join(
+            worktreePath,
+            'vendor/nested repo;$(touch should-not-run)',
+          ),
+        ],
+      ],
+    );
+    assert.ok(
+      safeDirectoryCalls.every((call) => calls.indexOf(call) > runIndex),
+      'Safe directories must be registered after the container starts.',
+    );
+  } finally {
+    await handle.close();
+  }
+});
+
+test('dockerCompose stops startup clearly when a nested safe-directory registration fails', async (t) => {
+  const {worktreePath} = createHostMounts(t);
+  const nestedSandboxPath = path.join(
+    worktreePath,
+    'third_party/hanabi-live',
+  );
+  const fakeDocker = createFakeDocker(t, {
+    failSafeDirectory: nestedSandboxPath,
+  });
+  createFakeGit(t, {
+    initializedSubmodulePaths: ['third_party/hanabi-live'],
+  });
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    mountWorktreeAtHostPath: true,
+    submodules: 'recursive',
+  });
+
+  await assert.rejects(
+    () =>
+      provider.create({
+        worktreePath,
+        hostRepoPath: process.cwd(),
+        mounts: [
+          {
+            hostPath: worktreePath,
+            sandboxPath: '/home/agent/workspace',
+          },
+        ],
+        env: {},
+      }),
+    new RegExp(
+      `docker compose sandbox startup failed.*Git safe\\.directory registration failed for '${nestedSandboxPath}'.*dubious ownership`,
+    ),
+  );
+
+  const calls = fakeDocker.readCalls();
+  const failedRegistrationIndex = calls.findIndex(
+    (call) =>
+      call.args[0] === 'exec' &&
+      call.args.at(-1) === nestedSandboxPath,
+  );
+  const cleanupIndex = calls.findIndex(
+    (call) => call.args[0] === 'compose' && call.args.includes('down'),
+  );
+  assert.notEqual(failedRegistrationIndex, -1);
+  assert.ok(
+    cleanupIndex > failedRegistrationIndex,
+    'Compose cleanup must follow the failed registration.',
+  );
+});
+
 test('dockerCompose mounts the worktree into requested dependency services through an override file', async (t) => {
   const fakeDocker = createFakeDocker(t);
   const {worktreePath} = createHostMounts(t);
@@ -624,6 +860,17 @@ test('dockerCompose prepares recursive submodules before starting Compose when e
         cwd: realpathSync(worktreePath),
         terminalPrompt: '0',
       },
+      {
+        args: [
+          'submodule',
+          'foreach',
+          '--recursive',
+          '--quiet',
+          'printf "%s\\0" "$displaypath"',
+        ],
+        cwd: realpathSync(worktreePath),
+        terminalPrompt: '0',
+      },
     ]);
   } finally {
     await handle.close();
@@ -744,6 +991,17 @@ test('dockerCompose supports structured submodule preparation options', async (t
           cwd: realpathSync(worktreePath),
           terminalPrompt: '0',
         },
+        {
+          args: [
+            'submodule',
+            'foreach',
+            '--recursive',
+            '--quiet',
+            'printf "%s\\0" "$displaypath"',
+          ],
+          cwd: realpathSync(worktreePath),
+          terminalPrompt: '0',
+        },
       ],
     );
   } finally {
@@ -751,7 +1009,7 @@ test('dockerCompose supports structured submodule preparation options', async (t
   }
 });
 
-test('dockerCompose leaves submodules untouched by default', async (t) => {
+test('dockerCompose only discovers initialized submodules without updating them by default', async (t) => {
   createFakeDocker(t);
   const fakeGit = createFakeGit(t);
   const {worktreePath} = createHostMounts(t);
@@ -771,7 +1029,19 @@ test('dockerCompose leaves submodules untouched by default', async (t) => {
   });
 
   try {
-    assert.deepEqual(fakeGit.readCalls(), []);
+    assert.deepEqual(fakeGit.readCalls(), [
+      {
+        args: [
+          'submodule',
+          'foreach',
+          '--recursive',
+          '--quiet',
+          'printf "%s\\0" "$displaypath"',
+        ],
+        cwd: realpathSync(worktreePath),
+        terminalPrompt: '0',
+      },
+    ]);
   } finally {
     await handle.close();
   }

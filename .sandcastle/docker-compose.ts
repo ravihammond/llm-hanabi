@@ -27,7 +27,9 @@ import { homedir, tmpdir } from "node:os";
 import {
   isAbsolute,
   join,
+  relative,
   resolve as resolvePath,
+  sep,
 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -403,6 +405,17 @@ export const dockerCompose = (
             },
           ),
         );
+
+        const initializedSubmodulePaths =
+          await listInitializedRecursiveSubmodulePaths(
+            createOptions.worktreePath,
+            submoduleOptions?.timeoutMs ?? DEFAULT_SUBMODULE_TIMEOUT_MS,
+          );
+        await registerContainerGitSafeDirectories(
+          containerName,
+          sandboxWorktreePath,
+          initializedSubmodulePaths,
+        );
       } catch (error) {
         await Effect.runPromise(
           stopProject({
@@ -415,7 +428,7 @@ export const dockerCompose = (
         runtimeOverride?.cleanup();
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(
-          `docker compose run failed for service '${serviceName}': ${message}`,
+          `docker compose sandbox startup failed for service '${serviceName}': ${message}`,
         );
       }
 
@@ -626,6 +639,99 @@ export const dockerCompose = (
     },
   });
 };
+
+const listInitializedRecursiveSubmodulePaths = async (
+  worktreePath: string,
+  timeoutMs: number,
+): Promise<string[]> => {
+  if (!existsSync(join(worktreePath, ".gitmodules"))) {
+    return [];
+  }
+
+  // Git supplies displaypath as a path relative to the outermost worktree,
+  // including for recursively nested initialized submodules.
+  const output = await execGit(
+    [
+      "submodule",
+      "foreach",
+      "--recursive",
+      "--quiet",
+      'printf "%s\\0" "$displaypath"',
+    ],
+    worktreePath,
+    timeoutMs,
+  );
+  return output.split("\0").filter(Boolean);
+};
+
+const registerContainerGitSafeDirectories = async (
+  containerName: string,
+  sandboxWorktreePath: string,
+  initializedSubmodulePaths: readonly string[],
+): Promise<void> => {
+  const worktreeRoot = resolvePath(sandboxWorktreePath);
+  const safeDirectories = [worktreeRoot];
+
+  for (const submodulePath of initializedSubmodulePaths) {
+    const normalizedRelativePath = relative(
+      worktreeRoot,
+      resolvePath(worktreeRoot, submodulePath),
+    );
+    if (
+      normalizedRelativePath === ".." ||
+      normalizedRelativePath.startsWith(`..${sep}`) ||
+      isAbsolute(normalizedRelativePath)
+    ) {
+      throw new Error(
+        `Initialized submodule path escapes the mounted worktree: ${submodulePath}`,
+      );
+    }
+    safeDirectories.push(resolvePath(worktreeRoot, normalizedRelativePath));
+  }
+
+  for (const safeDirectory of new Set(safeDirectories)) {
+    await registerContainerGitSafeDirectory(
+      containerName,
+      safeDirectory,
+    );
+  }
+};
+
+const registerContainerGitSafeDirectory = (
+  containerName: string,
+  safeDirectory: string,
+): Promise<void> =>
+  new Promise((resolve, reject) => {
+    execFile(
+      "docker",
+      [
+        "exec",
+        containerName,
+        "git",
+        "config",
+        "--global",
+        "--add",
+        "safe.directory",
+        safeDirectory,
+      ],
+      {
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: DEFAULT_SUBMODULE_TIMEOUT_MS,
+      },
+      (error, _stdout, stderr) => {
+        if (error) {
+          const detail = stderr?.toString().trim() || error.message;
+          reject(
+            new Error(
+              `Git safe.directory registration failed for '${safeDirectory}': ${detail}`,
+            ),
+          );
+          return;
+        }
+        resolve();
+      },
+    );
+  });
 
 let submodulePreparationQueue: Promise<void> = Promise.resolve();
 
