@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+
 import jax
 import jax.numpy as jnp
 import pytest
@@ -17,7 +19,6 @@ from obl.obl_train.conventions.h_group.contract import (
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
-    HSMEvaluationRequest,
 )
 from obl.obl_train.conventions.h_group.compiler import compile_chronological_knowledge
 from obl.obl_train.conventions.h_group.outcomes import (
@@ -25,6 +26,26 @@ from obl.obl_train.conventions.h_group.outcomes import (
 )
 
 _public_evaluate_hsm = h_group.evaluate_hsm
+
+
+def test_semantic_compiler_accepts_only_observer_replay_projection() -> None:
+    """Semantic compilation cannot receive the omniscient archive contract."""
+
+    parameter = inspect.signature(compile_chronological_knowledge).parameters[
+        "projection"
+    ]
+
+    assert parameter.annotation == "ObserverReplayProjection"
+
+
+def test_observer_replay_projection_omits_omniscient_identity_sources() -> None:
+    """The semantic input schema cannot carry archive secrets."""
+
+    projection_fields = h_group.ObserverReplayProjection.__dataclass_fields__
+
+    assert "card_identity_mask" in projection_fields
+    assert "card_identity" not in projection_fields
+    assert "draw_pile_identity" not in projection_fields
 
 
 def _evaluate_hsm(*args, **kwargs) -> h_group.HSMResult:
@@ -105,25 +126,6 @@ def _evaluate(
         perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
         action_count=jnp.asarray(action_count, dtype=jnp.int8),
         noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=h_group.semantic_profile_from_config({}),
-    )
-
-
-def _request(
-    *,
-    target_boundary: int,
-    evidence_boundary: int,
-    perspective_player: int = 0,
-) -> HSMEvaluationRequest:
-    """Build a standard two-player compiler request."""
-
-    return HSMEvaluationRequest(
-        target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
-        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=h_group.semantic_profile_from_config({}),
     )
@@ -499,8 +501,58 @@ def test_hidden_self_identity_substitution_preserves_actor_projection() -> None:
     h_group.assert_hsm_results_equal(left_result, right_result)
 
 
+def test_deck_valid_secret_substitution_preserves_literal_clue_result() -> None:
+    """Literal-equivalent hidden identities cannot change semantic replay."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    left_game = _boundary_zero_game()
+    hidden_identity = left_game.initial_hand_identity[0, 4]
+    substitute_identity = hidden_identity + 1
+    unseen_draw_index = left_game.draw_pile_identity.tolist().index(
+        int(substitute_identity)
+    )
+    right_game = left_game.replace(
+        initial_hand_identity=left_game.initial_hand_identity.at[0, 4].set(
+            substitute_identity
+        ),
+        draw_pile_identity=left_game.draw_pile_identity.at[unseen_draw_index].set(
+            hidden_identity
+        ),
+    )
+
+    def clue_result(game: BoundaryZeroGame) -> h_group.HSMResult:
+        archive = h_group.initialize_archive(
+            implementation,
+            generation_id=jnp.asarray(17, dtype=jnp.uint32),
+            boundary_zero_game=game,
+        )
+        archive = h_group.record_transition(
+            implementation,
+            archive,
+            CanonicalTransition(
+                action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
+                card_id=jnp.asarray(-1, dtype=jnp.int8),
+                target_player=jnp.asarray(0, dtype=jnp.int8),
+                clue_value=jnp.asarray(1, dtype=jnp.int8),
+                clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
+            ),
+        )
+        return _evaluate(
+            implementation,
+            archive,
+            target_boundary=1,
+            evidence_boundary=1,
+            perspective_player=0,
+        )
+
+    left_result = clue_result(left_game)
+    right_result = clue_result(right_game)
+
+    h_group.assert_hsm_results_equal(left_result, right_result)
+
+
 def test_hindsight_evidence_does_not_create_decisions_for_future_cards() -> None:
-    """A later evidence boundary cannot add future births to the target model."""
+    """Future-born cards constrain feasibility without target semantic output."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -520,16 +572,20 @@ def test_hindsight_evidence_does_not_create_decisions_for_future_cards() -> None
         ),
     )
 
-    compilation = compile_chronological_knowledge(
+    result = _evaluate(
+        implementation,
         archive,
-        _request(target_boundary=0, evidence_boundary=1),
+        target_boundary=0,
+        evidence_boundary=1,
     )
 
-    assert int(compilation.program.decisions.count) == 10
+    assert int(result.capacity_diagnostics.card_count) == 10
+    assert 10 not in result.card_notes.stable_card_id.tolist()
+    assert int(result.solver_diagnostics.decision_count) == 11
 
 
-def test_copy_cardinalities_freeze_born_cards_at_each_replay_boundary() -> None:
-    """Each historical copy constraint contains only cards born by its boundary."""
+def test_target_projection_card_count_is_temporally_monotone() -> None:
+    """Public target projections count cards only once they are born."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -549,15 +605,18 @@ def test_copy_cardinalities_freeze_born_cards_at_each_replay_boundary() -> None:
         ),
     )
 
-    compilation = compile_chronological_knowledge(
+    before_draw = _evaluate(
+        implementation,
         archive,
-        _request(target_boundary=1, evidence_boundary=1),
+        target_boundary=0,
+        evidence_boundary=1,
     )
-    cardinalities = compilation.program.cardinalities
+    after_draw = _evaluate(
+        implementation,
+        archive,
+        target_boundary=1,
+        evidence_boundary=1,
+    )
 
-    assert int(cardinalities.count) == 2 * NUM_IDENTITIES
-    assert cardinalities.member_count[:NUM_IDENTITIES].tolist() == [10] * NUM_IDENTITIES
-    assert (
-        cardinalities.member_count[NUM_IDENTITIES : 2 * NUM_IDENTITIES].tolist()
-        == [11] * NUM_IDENTITIES
-    )
+    assert int(before_draw.capacity_diagnostics.card_count) == 10
+    assert int(after_draw.capacity_diagnostics.card_count) == 11

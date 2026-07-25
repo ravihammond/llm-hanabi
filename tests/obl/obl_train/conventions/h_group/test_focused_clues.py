@@ -900,8 +900,8 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     assert bool(classification.final_violation_mask[10])
 
 
-def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -> None:
-    """Grounded hindsight narrows truth but not the actor's historical belief."""
+def test_hindsight_evidence_narrows_latent_meaning_without_rewriting_knowledge() -> None:
+    """Later legal evidence narrows truth but not historical actor knowledge."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -935,8 +935,12 @@ def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -
     assert historical_play.bit_count() > 1
 
     archive = h_group.record_transition(implementation, archive, _play(7))
-    future_literal_only = evaluate(2)
-    assert int(future_literal_only.card_notes.play_identity_mask[2]) == historical_play
+    public_reveal = evaluate(2)
+    assert (
+        int(public_reveal.card_notes.candidate_identity_mask[2])
+        == historical_candidates
+    )
+    assert int(public_reveal.card_notes.play_identity_mask[2]) == 1 << 5
 
     archive = h_group.admit_grounded_repair(
         implementation,
@@ -963,4 +967,56 @@ def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -
     )
     assert bool(record.final_follow) == bool(
         historical.action_classification.final_follow_mask[7]
+    )
+
+
+def test_ambiguous_hidden_focus_does_not_choose_one_physical_identity() -> None:
+    """Historical semantics leave identity-dependent meanings unresolved."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    game = _game(
+        (
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            0,
+            2,
+            15,
+            16,
+            17,
+            18,
+        ),
+        num_players=3,
+    )
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(134, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = h_group.record_transition(
+        implementation, archive, _color_clue(2, 0)
+    )
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    assert int(result.card_notes.candidate_identity_mask[0]).bit_count() > 1
+    assert not jnp.any(
+        result.play_connections.valid
+        & (result.play_connections.focus_card_id == 10)
     )
