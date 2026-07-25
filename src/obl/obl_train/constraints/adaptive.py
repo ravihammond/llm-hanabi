@@ -629,6 +629,8 @@ def compute_training_cost_advantages(
         discounted returns over raw selected-action violation costs.
     """
 
+    if "hsm_violation" in info:
+        _reject_failed_hsm_evaluations(info)
     if not ppo_lagrangian_advantages_enabled(config):
         return jnp.zeros_like(reward_advantages)
 
@@ -652,10 +654,38 @@ def _constraint_cost(info: dict[str, Any]) -> jnp.ndarray:
             "raw_explicit_violation_cost"
         )
     if has_hsm_cost:
+        _reject_failed_hsm_evaluations(info)
         return info["hsm_violation"].astype(jnp.float32)
     if has_legacy_cost:
         return info["raw_explicit_violation_cost"].astype(jnp.float32)
     raise KeyError("rollout contains no constraint cost")
+
+
+def _reject_failed_hsm_evaluations(info: dict[str, Any]) -> None:
+    """Abort before a typed HSM failure can enter constraint learning."""
+
+    failure_valid = info.get("hsm_failure_valid")
+    if failure_valid is None:
+        return
+    any_failure = jnp.any(failure_valid)
+    if not isinstance(any_failure, jax.core.Tracer):
+        if bool(any_failure):
+            raise ValueError("rollout contains a failed HSM evaluation")
+        return
+
+    def abort(_: None) -> jnp.ndarray:
+        def raise_failure() -> None:
+            raise RuntimeError("rollout contains a failed HSM evaluation")
+
+        jax.debug.callback(raise_failure)
+        return jnp.asarray(0, dtype=jnp.int8)
+
+    jax.lax.cond(
+        any_failure,
+        abort,
+        lambda _: jnp.asarray(0, dtype=jnp.int8),
+        operand=None,
+    )
 
 
 def _constraint_opportunity(

@@ -30,7 +30,7 @@ from .workflow_adapters import (
 
 @struct.dataclass
 class HGroupWrapperState:
-    """Authority state and one generation-scoped HSM lane cache."""
+    """Authority state and one generation-scoped HSM runtime lane."""
 
     env_state: Any
     hsm_lane: HGroupLaneState

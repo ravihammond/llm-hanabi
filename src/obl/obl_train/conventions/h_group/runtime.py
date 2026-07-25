@@ -10,7 +10,7 @@ from flax import struct
 
 # ArchiveReplaySpine loads its compiler lazily to avoid an archive/compiler
 # import cycle. Import it once at runtime-module setup so JAX tracing never
-# creates module-level arrays inside a conditional cache-miss branch.
+# creates module-level arrays while compiling selected-action evaluation.
 from . import compiler as _compiler
 from .api import HSMImplementation
 from .archive import HSMArchiveState
@@ -240,7 +240,7 @@ def admit_h_group_repair(
     lane: HGroupLaneState,
     repair: GroundedRepair,
 ) -> HGroupLaneState:
-    """Admit one applicable repair and invalidate the lane cache."""
+    """Admit one applicable Grounded Repair into the lane-owned archive."""
 
     archive = jax.lax.stop_gradient(
         implementation.admit_grounded_repair(lane.archive, repair)
@@ -273,7 +273,7 @@ def step_h_group_lane(
         selected_action_id: Accepted Canonical Action ID selected by the policy.
         replacement_generation_id: Identity reserved for an auto-reset game.
         replacement_boundary_zero_game: Auto-reset physical layout.
-        semantic_profile: Profile used to shape an invalid replacement cache.
+        semantic_profile: Profile used to shape replacement failure state.
 
     Returns:
         Active post-step lane, detached old-generation action-time record, and
@@ -310,7 +310,20 @@ def complete_h_group_step(
     replacement_boundary_zero_game: BoundaryZeroGame,
     semantic_profile: SemanticProfile,
 ) -> tuple[HGroupLaneState, jnp.ndarray]:
-    """Advance a successful selected action and replace a terminal generation."""
+    """Advance a successful selected action and replace a terminal generation.
+
+    Args:
+        implementation: Canonical replay-and-solve implementation.
+        lane: Lane containing the selected-action evaluation outcome.
+        selected_action_id: Authority-accepted Canonical Action ID.
+        evaluation_succeeded: Whether selected-action evaluation succeeded.
+        replacement_generation_id: Identity reserved for an auto-reset game.
+        replacement_boundary_zero_game: Auto-reset physical layout.
+        semantic_profile: Profile used to shape replacement failure state.
+
+    Returns:
+        Active post-step lane and whether the old Archive Generation ended.
+    """
 
     advanced = advance_h_group_lane(
         implementation,
