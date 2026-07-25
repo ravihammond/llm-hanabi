@@ -135,6 +135,98 @@ def test_streamed_aggregation_uses_all_verified_interpretations() -> None:
     jax.clear_caches()
 
 
+def test_final_follow_is_universal_across_diagnoses_not_rule_rows() -> None:
+    """Different rules may establish the same final Follow in every diagnosis."""
+
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.guards.valid.at[:2].set(True),
+        decision_id=program.guards.decision_id.at[:2].set(0),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(
+            jnp.asarray((1, 2), dtype=jnp.uint32)
+        ),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[:2].set(True),
+        positive=program.action_licenses.positive.at[:2].set(True),
+        action_id=program.action_licenses.action_id.at[:2].set(0),
+        classifier_id=program.action_licenses.classifier_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int8)
+        ),
+        guard_id=program.action_licenses.guard_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        kind=program.action_licenses.kind.at[:2].set(
+            h_group_program.LicenseKind.FOLLOW
+        ),
+    )
+
+    result = solve_exact_program(
+        program.replace(
+            decisions=decisions,
+            guards=guards,
+            action_licenses=licenses,
+        ),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    assert int(result.diagnoses.count) == 2
+    assert not bool(jnp.any(result.rule_follow_mask[:, 0]))
+    assert bool(result.final_follow_mask[0])
+    assert not bool(result.final_violation_mask[0])
+    jax.clear_caches()
+
+
+def test_source_applicability_is_part_of_the_exact_diagnosis_signature() -> None:
+    """Equal projections do not merge distinct source-application assignments."""
+
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(
+            h_group_program.DecisionKind.SOURCE_TRUST
+        ),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+        source_id=program.decisions.source_id.at[0].set(0),
+    )
+    sources = program.sources.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.sources.valid.at[0].set(True),
+        source_transition_index=program.sources.source_transition_index.at[0].set(4),
+        trust_decision_id=program.sources.trust_decision_id.at[0].set(0),
+    )
+
+    result = solve_exact_program(
+        program.replace(decisions=decisions, sources=sources),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    assert int(result.retained_interpretation_count) == 2
+    assert int(result.diagnoses.count) == 2
+    assert sorted(
+        bool(value) for value in result.diagnoses.source_applicable[:2, 0].tolist()
+    ) == [False, True]
+    assert not bool(jnp.any(result.diagnoses.rule_follow_mask))
+    assert not bool(jnp.any(result.diagnoses.rule_violation_mask))
+    assert not bool(jnp.any(result.diagnoses.output_active))
+    jax.clear_caches()
+
+
 def _correlated_three_value_program():
     """Build two semantic signatures across three exact physical residuals."""
 

@@ -150,12 +150,13 @@ class HSMInvariantDefect(IntEnum):
     CAPACITY_MANIFEST_MISMATCH = 10
     MALFORMED_COMPILED_STRUCTURE = 11
     QUERY_DEPENDENCY_CYCLE = 12
+    DIAGNOSIS_SET_EMPTY = 13
 
 
 # One row is retained for every observable defect coordinate, rather than one
 # row per defect kind. The ordering matches HSMInvariantDefect precedence.
 MAX_INVARIANT_FAILURES = (
-    1
+    2
     + MAX_ACTIONS
     + NUM_CLASSIFIERS * MAX_ACTIONS
     + MAX_ACTIONS

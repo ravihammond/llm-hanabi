@@ -142,8 +142,11 @@ class ExactDiagnosisTable:
         guard_identity_domain: Exact feasible identity domains per clause.
         rule_follow_mask: Per-diagnosis compiler-declared Follow rows.
         rule_violation_mask: Per-diagnosis compiler-declared Violation rows.
+        final_follow_mask: Per-diagnosis hierarchy-resolved Follow actions.
+        final_violation_mask: Per-diagnosis hierarchy-resolved violations.
         output_active: Per-diagnosis compiler-declared active output rows.
         output_identity_mask: Per-diagnosis output identity values.
+        source_applicable: Exact per-diagnosis source-application assignment.
         relaxed_source_valid: Per-diagnosis untrusted source-event provenance.
         signature_hash: Non-authoritative shortlist hash for exact comparisons.
         capacity_exceeded: Sticky exact-materialization overflow indicator.
@@ -157,8 +160,11 @@ class ExactDiagnosisTable:
     guard_identity_domain: jnp.ndarray
     rule_follow_mask: jnp.ndarray
     rule_violation_mask: jnp.ndarray
+    final_follow_mask: jnp.ndarray
+    final_violation_mask: jnp.ndarray
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
+    source_applicable: jnp.ndarray
     relaxed_source_valid: jnp.ndarray
     signature_hash: jnp.ndarray
     capacity_exceeded: jnp.ndarray
@@ -189,6 +195,8 @@ class ExactSolveResult:
         diagnoses: Every distinct compiler-declared semantic signature.
         consensus_rule_follow_mask: Follow rows shared by every diagnosis.
         consensus_rule_violation_mask: Violation rows shared by every diagnosis.
+        consensus_final_follow_mask: Final Follow shared by every diagnosis.
+        consensus_final_violation_mask: Final violation shared by every diagnosis.
         consensus_output_active: Output claims shared by every diagnosis.
         consensus_output_identity_mask: Identity values shared by every diagnosis.
     """
@@ -210,6 +218,8 @@ class ExactSolveResult:
     diagnoses: ExactDiagnosisTable
     consensus_rule_follow_mask: jnp.ndarray
     consensus_rule_violation_mask: jnp.ndarray
+    consensus_final_follow_mask: jnp.ndarray
+    consensus_final_violation_mask: jnp.ndarray
     consensus_output_active: jnp.ndarray
     consensus_output_identity_mask: jnp.ndarray
 
@@ -241,6 +251,8 @@ class _InterpretationAggregate:
     count: jnp.ndarray
     follow: jnp.ndarray
     violation: jnp.ndarray
+    final_follow: jnp.ndarray
+    final_violation: jnp.ndarray
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
     relaxed_events: jnp.ndarray
@@ -291,9 +303,16 @@ def _empty_exact_diagnoses(
             (diagnosis_capacity, NUM_CLASSIFIERS, MAX_ACTIONS),
             dtype=jnp.bool_,
         ),
+        final_follow_mask=jnp.zeros((diagnosis_capacity, MAX_ACTIONS), dtype=jnp.bool_),
+        final_violation_mask=jnp.zeros(
+            (diagnosis_capacity, MAX_ACTIONS), dtype=jnp.bool_
+        ),
         output_active=jnp.zeros((diagnosis_capacity, output_capacity), dtype=jnp.bool_),
         output_identity_mask=jnp.zeros(
             (diagnosis_capacity, output_capacity), dtype=jnp.uint32
+        ),
+        source_applicable=jnp.zeros(
+            (diagnosis_capacity, program.sources.valid.size), dtype=jnp.bool_
         ),
         relaxed_source_valid=jnp.zeros(
             (diagnosis_capacity, MAX_TRANSITIONS), dtype=jnp.bool_
@@ -308,6 +327,7 @@ def _diagnosis_signature_hash(
     violation: jnp.ndarray,
     output_active: jnp.ndarray,
     output_identity_mask: jnp.ndarray,
+    source_applicable: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return a fast non-authoritative shortlist hash.
 
@@ -320,6 +340,7 @@ def _diagnosis_signature_hash(
         + jnp.sum(violation.astype(jnp.uint32), dtype=jnp.uint32)
         + jnp.sum(output_active.astype(jnp.uint32), dtype=jnp.uint32)
         + jnp.sum(output_identity_mask, dtype=jnp.uint32)
+        + jnp.sum(source_applicable.astype(jnp.uint32), dtype=jnp.uint32)
     )
 
 
@@ -329,6 +350,7 @@ def _diagnosis_signature_matches(
     violation: jnp.ndarray,
     output_active: jnp.ndarray,
     output_identity_mask: jnp.ndarray,
+    source_applicable: jnp.ndarray,
 ) -> jnp.ndarray:
     """Compare complete compiler-declared signatures without hash authority."""
 
@@ -337,6 +359,7 @@ def _diagnosis_signature_matches(
         violation,
         output_active,
         output_identity_mask,
+        source_applicable,
     )
     return (
         diagnoses.valid
@@ -346,6 +369,10 @@ def _diagnosis_signature_matches(
         & jnp.all(diagnoses.output_active == output_active[None, ...], axis=1)
         & jnp.all(
             diagnoses.output_identity_mask == output_identity_mask[None, ...],
+            axis=1,
+        )
+        & jnp.all(
+            diagnoses.source_applicable == source_applicable[None, ...],
             axis=1,
         )
     )
@@ -360,6 +387,7 @@ def _retain_exact_diagnosis(
     violation: jnp.ndarray,
     output_active: jnp.ndarray,
     output_identity_mask: jnp.ndarray,
+    source_applicable: jnp.ndarray,
     relaxed_events: jnp.ndarray,
 ) -> ExactDiagnosisTable:
     """Merge one verified interpretation by exact signature and exact clause."""
@@ -370,13 +398,17 @@ def _retain_exact_diagnosis(
         violation,
         output_active,
         output_identity_mask,
+        source_applicable,
     )
     signature_hash = _diagnosis_signature_hash(
         follow,
         violation,
         output_active,
         output_identity_mask,
+        source_applicable,
     )
+    final_violation = jnp.any(violation, axis=0)
+    final_follow = jnp.any(follow, axis=0) & ~final_violation
     found = jnp.any(matches)
     diagnosis_capacity = diagnoses.valid.size
     target = jnp.where(found, jnp.argmax(matches), diagnoses.count)
@@ -413,9 +445,16 @@ def _retain_exact_diagnosis(
             rule_violation_mask=table.rule_violation_mask.at[safe_target].set(
                 violation
             ),
+            final_follow_mask=table.final_follow_mask.at[safe_target].set(final_follow),
+            final_violation_mask=table.final_violation_mask.at[safe_target].set(
+                final_violation
+            ),
             output_active=table.output_active.at[safe_target].set(output_active),
             output_identity_mask=table.output_identity_mask.at[safe_target].set(
                 output_identity_mask
+            ),
+            source_applicable=table.source_applicable.at[safe_target].set(
+                source_applicable
             ),
             relaxed_source_valid=table.relaxed_source_valid.at[safe_target].set(
                 relaxed_events
@@ -533,6 +572,7 @@ def _canonicalize_exact_diagnoses(
             ),
             diagnoses.output_active.astype(jnp.uint32),
             diagnoses.output_identity_mask,
+            diagnoses.source_applicable.astype(jnp.uint32),
         ),
         axis=1,
     )
@@ -549,8 +589,11 @@ def _canonicalize_exact_diagnoses(
         guard_identity_domain=diagnoses.guard_identity_domain[order],
         rule_follow_mask=diagnoses.rule_follow_mask[order],
         rule_violation_mask=diagnoses.rule_violation_mask[order],
+        final_follow_mask=diagnoses.final_follow_mask[order],
+        final_violation_mask=diagnoses.final_violation_mask[order],
         output_active=diagnoses.output_active[order],
         output_identity_mask=diagnoses.output_identity_mask[order],
+        source_applicable=diagnoses.source_applicable[order],
         relaxed_source_valid=diagnoses.relaxed_source_valid[order],
         signature_hash=diagnoses.signature_hash[order],
     )
@@ -2411,6 +2454,10 @@ def _stream_verified_frame_candidates(
     def retain_verified(value, verified):
         leaf_relaxed_events = _relaxed_source_events(program, state)
         leaf_source_cost = jnp.sum(leaf_relaxed_events, dtype=jnp.int16)
+        source_axis = jnp.arange(program.sources.valid.size, dtype=jnp.int32)
+        leaf_source_applicable = program.sources.valid & jax.vmap(
+            lambda source_id: _source_is_active(program, state, source_id, frame_id)
+        )(source_axis)
         cost_matches = (required_source_cost < 0) | (
             leaf_source_cost == required_source_cost
         )
@@ -2425,6 +2472,8 @@ def _stream_verified_frame_candidates(
             leaf_violation = jnp.zeros_like(value.violation)
             leaf_active = jnp.zeros_like(value.output_active)
             leaf_masks = jnp.zeros_like(value.output_identity_mask)
+        leaf_final_violation = jnp.any(leaf_violation, axis=0)
+        leaf_final_follow = jnp.any(leaf_follow, axis=0) & ~leaf_final_violation
 
         def retain(current):
             first = current.count == 0
@@ -2441,6 +2490,7 @@ def _stream_verified_frame_candidates(
                     leaf_violation,
                     leaf_active,
                     leaf_masks,
+                    leaf_source_applicable,
                     leaf_relaxed_events,
                 )
                 if materialize_diagnoses
@@ -2450,6 +2500,12 @@ def _stream_verified_frame_candidates(
                 count=next_count,
                 follow=jnp.where(first, leaf_follow, current.follow & leaf_follow),
                 violation=current.violation | leaf_violation,
+                final_follow=jnp.where(
+                    first,
+                    leaf_final_follow,
+                    current.final_follow & leaf_final_follow,
+                ),
+                final_violation=current.final_violation | leaf_final_violation,
                 output_active=jnp.where(
                     first, leaf_active, current.output_active & leaf_active
                 ),
@@ -2661,6 +2717,8 @@ def _enumerate_exact_program(
         count=jnp.asarray(0, dtype=jnp.int32),
         follow=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
         violation=jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_),
+        final_follow=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        final_violation=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
         output_active=jnp.zeros_like(program.output_contributions.valid),
         output_identity_mask=jnp.zeros_like(program.output_contributions.identity_mask),
         relaxed_events=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
@@ -2843,8 +2901,8 @@ def _enumerate_exact_program(
         if materialize_diagnoses
         else aggregate.diagnoses
     )
-    final_violation = jnp.any(violation, axis=0)
-    final_follow = jnp.any(follow, axis=0) & ~final_violation
+    final_violation = aggregate.final_violation
+    final_follow = aggregate.final_follow
     diagnosis_valid = diagnoses.valid
     consensus_follow = jnp.all(
         jnp.where(
@@ -2858,6 +2916,22 @@ def _enumerate_exact_program(
         jnp.where(
             diagnosis_valid[:, None, None],
             diagnoses.rule_violation_mask,
+            True,
+        ),
+        axis=0,
+    )
+    consensus_final_follow = jnp.all(
+        jnp.where(
+            diagnosis_valid[:, None],
+            diagnoses.final_follow_mask,
+            True,
+        ),
+        axis=0,
+    )
+    consensus_final_violation = jnp.all(
+        jnp.where(
+            diagnosis_valid[:, None],
+            diagnoses.final_violation_mask,
             True,
         ),
         axis=0,
@@ -2886,6 +2960,8 @@ def _enumerate_exact_program(
     has_diagnosis = diagnoses.count > 0
     consensus_follow = consensus_follow & has_diagnosis
     consensus_violation = consensus_violation & has_diagnosis
+    consensus_final_follow = consensus_final_follow & has_diagnosis
+    consensus_final_violation = consensus_final_violation & has_diagnosis
     consensus_output_active = consensus_output_active & has_diagnosis
     consensus_output_masks = jnp.where(
         has_diagnosis,
@@ -2933,6 +3009,8 @@ def _enumerate_exact_program(
         diagnoses=diagnoses,
         consensus_rule_follow_mask=consensus_follow,
         consensus_rule_violation_mask=consensus_violation,
+        consensus_final_follow_mask=consensus_final_follow,
+        consensus_final_violation_mask=consensus_final_violation,
         consensus_output_active=consensus_output_active,
         consensus_output_identity_mask=consensus_output_masks,
     )

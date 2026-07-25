@@ -106,6 +106,8 @@ def _failure_identity_for_topology(
 def _result_invariant_failures(
     result: HSMResult,
     request: HSMEvaluationRequest,
+    *,
+    diagnosis_count: jnp.ndarray | None = None,
 ) -> dict[str, jnp.ndarray]:
     """Evaluate the shared eager/JIT publication invariants."""
 
@@ -130,7 +132,7 @@ def _result_invariant_failures(
         | jnp.any(classification.semantic_evidence_mask, axis=1)
     )
     noop_action_id = request.noop_action_id.astype(jnp.int32)
-    return {
+    failures = {
         "capacity": ~result.capacity_diagnostics.within_proven_capacity,
         "observer_evidence_unsatisfiable": jnp.any(
             result.card_notes.valid & (result.card_notes.candidate_identity_mask == 0)
@@ -145,15 +147,28 @@ def _result_invariant_failures(
         "illegal_classified": classified & ~request.legal_action_mask,
         "padded_classified": classified & ~classification.action_valid,
     }
+    if diagnosis_count is None:
+        failures["diagnosis_set_empty"] = jnp.asarray(False, dtype=jnp.bool_)
+    else:
+        failures["diagnosis_set_empty"] = (diagnosis_count < 1) & ~failures[
+            "empty_interpretation"
+        ]
+    return failures
 
 
 def _outcome_status(
     result: HSMResult,
     request: HSMEvaluationRequest,
+    *,
+    diagnosis_count: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray, dict[str, jnp.ndarray]]:
     """Derive fixed-shape success validity and failure category under JIT."""
 
-    failures = _result_invariant_failures(result, request)
+    failures = _result_invariant_failures(
+        result,
+        request,
+        diagnosis_count=diagnosis_count,
+    )
     observer_failure = failures["observer_evidence_unsatisfiable"]
     semantic_failure = failures["empty_interpretation"] & ~observer_failure
     structural_failure = jnp.any(
@@ -203,6 +218,7 @@ def _invariant_failure(
     active = jnp.concatenate(
         (
             failures["capacity"].reshape((1,)),
+            failures["diagnosis_set_empty"].reshape((1,)),
             final_overlap,
             rule_overlap.reshape((-1,)),
             failures["unavailable_payload"],
@@ -214,6 +230,11 @@ def _invariant_failure(
     defect_by_row = jnp.concatenate(
         (
             jnp.full((1,), int(HSMInvariantDefect.CAPACITY_EXCEEDED), jnp.uint8),
+            jnp.full(
+                (1,),
+                int(HSMInvariantDefect.DIAGNOSIS_SET_EMPTY),
+                jnp.uint8,
+            ),
             jnp.full(
                 (MAX_ACTIONS,),
                 int(HSMInvariantDefect.FINAL_CLASSIFICATION_OVERLAP),
@@ -244,13 +265,14 @@ def _invariant_failure(
     )
     rule_by_row = jnp.concatenate(
         (
-            jnp.full((1 + MAX_ACTIONS,), -1, dtype=jnp.int16),
+            jnp.full((2 + MAX_ACTIONS,), -1, dtype=jnp.int16),
             rule_axis,
             jnp.full((3 * MAX_ACTIONS + 1,), -1, dtype=jnp.int16),
         )
     )
     subject_by_row = jnp.concatenate(
         (
+            jnp.full((1,), -1, dtype=jnp.int16),
             jnp.full((1,), -1, dtype=jnp.int16),
             action_axis,
             jnp.tile(action_axis, rule_overlap.shape[0]),
@@ -504,8 +526,11 @@ def full_diagnostic_outcome(
             )
         )
     )
-    success_valid, category, failures = _outcome_status(result, request)
-    success_valid = success_valid & (computation.diagnoses.count > 0)
+    success_valid, category, failures = _outcome_status(
+        result,
+        request,
+        diagnosis_count=computation.diagnoses.count,
+    )
     padding = empty_hsm_result(
         generation_id=result.generation_id,
         request=request,

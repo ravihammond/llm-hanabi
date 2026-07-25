@@ -3124,14 +3124,14 @@ def _aggregate_projected_action_semantics(
     def project_signature(
         rule_follow_mask,
         rule_violation_mask,
+        final_follow_mask,
+        final_violation_mask,
         signature_output_active,
         signature_output_identity_mask,
     ):
         """Project one compiler-declared signature into public semantic rows."""
 
         signature_output_active = signature_output_active & output_valid
-        final_violation_mask = jnp.any(rule_violation_mask, axis=0)
-        final_follow_mask = jnp.any(rule_follow_mask, axis=0) & ~final_violation_mask
         projected_classification = classification.replace(
             rule_follow_mask=rule_follow_mask,
             rule_violation_mask=rule_violation_mask,
@@ -3261,6 +3261,8 @@ def _aggregate_projected_action_semantics(
     notes, connections, obligations, exact_classification = project_signature(
         exact.rule_follow_mask,
         exact.rule_violation_mask,
+        exact.final_follow_mask,
+        exact.final_violation_mask,
         exact.output_active,
         exact.output_identity_mask,
     )
@@ -3308,6 +3310,8 @@ def _aggregate_projected_action_semantics(
     ) = jax.vmap(project_signature)(
         exact.diagnoses.rule_follow_mask,
         exact.diagnoses.rule_violation_mask,
+        exact.diagnoses.final_follow_mask,
+        exact.diagnoses.final_violation_mask,
         exact.diagnoses.output_active,
         exact.diagnoses.output_identity_mask,
     )
@@ -3319,6 +3323,8 @@ def _aggregate_projected_action_semantics(
     ) = project_signature(
         exact.consensus_rule_follow_mask,
         exact.consensus_rule_violation_mask,
+        exact.consensus_final_follow_mask,
+        exact.consensus_final_violation_mask,
         exact.consensus_output_active,
         exact.consensus_output_identity_mask,
     )

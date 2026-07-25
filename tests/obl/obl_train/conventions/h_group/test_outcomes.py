@@ -323,6 +323,49 @@ def test_zero_diagnoses_publish_an_unsatisfiable_failure() -> None:
     assert int(outcome.failure.unsatisfiable_core.transition_index[0]) == -1
 
 
+def test_missing_diagnosis_rows_for_a_retained_interpretation_is_typed() -> None:
+    """A reducer/publication mismatch is structural, not an untyped failure."""
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(159, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    ).replace(
+        solver_diagnostics=empty_hsm_result(
+            generation_id=jnp.asarray(159, dtype=jnp.uint32),
+            request=request,
+            exact_status=ExactStatus.EXACT_TRUSTED,
+        ).solver_diagnostics.replace(
+            retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32)
+        )
+    )
+
+    outcome = full_diagnostic_outcome(
+        _zero_diagnosis_computation(result),
+        request,
+    )
+
+    assert not bool(outcome.success_valid)
+    assert bool(outcome.failure_valid)
+    assert int(outcome.failure.category) == int(
+        HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE
+    )
+    assert int(outcome.failure.invariant_failure.primary_defect) == int(
+        HSMInvariantDefect.DIAGNOSIS_SET_EMPTY
+    )
+    assert int(outcome.failure.invariant_failure.count) == 1
+    assert bool(outcome.failure.invariant_failure.valid[0])
+
+
 def test_diagnosis_capacity_overflow_is_typed_and_publishes_no_partial_rows() -> None:
     """Exact overflow is a capacity failure, never a truncated success."""
 
