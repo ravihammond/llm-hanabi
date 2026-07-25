@@ -53,9 +53,21 @@ class _CountingReplaySpine(h_group.ArchiveReplaySpine):
         super().__init__()
         self.evaluation_count = 0
 
-    def evaluate_hsm(self, archive, request):
+    def evaluate_hsm(
+        self,
+        archive,
+        request,
+        *,
+        output_mode,
+        selected_action_id,
+    ):
         self.evaluation_count += 1
-        return super().evaluate_hsm(archive, request)
+        return super().evaluate_hsm(
+            archive,
+            request,
+            output_mode=output_mode,
+            selected_action_id=selected_action_id,
+        )
 
 
 def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:

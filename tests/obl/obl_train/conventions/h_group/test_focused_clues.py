@@ -6,6 +6,9 @@ import jax.numpy as jnp
 import pytest
 
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.outcomes import (
+    require_full_diagnostic_success,
+)
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -20,6 +23,19 @@ from obl.obl_train.conventions.h_group.contract import (
     CanonicalTransition,
     ActionKind,
 )
+
+_public_evaluate_hsm = h_group.evaluate_hsm
+
+
+def _evaluate_hsm(*args, **kwargs) -> h_group.HSMResult:
+    """Evaluate the public full-diagnostic test contract."""
+
+    outcome = _public_evaluate_hsm(
+        *args,
+        output_mode=h_group.FullDiagnosticMode(),
+        **kwargs,
+    )
+    return require_full_diagnostic_success(outcome, consumer="focused-clue test")
 
 
 def _game(dealt_identities: tuple[int, ...], num_players: int = 2) -> BoundaryZeroGame:
@@ -69,7 +85,7 @@ def _evaluate(game: BoundaryZeroGame, action_id: int) -> h_group.HSMResult:
         boundary_zero_game=game,
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
-    return h_group.evaluate_hsm(
+    return _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -189,7 +205,7 @@ def test_immediate_focused_play_uses_every_standard_action_geometry(
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -239,7 +255,7 @@ def test_waiting_play_projects_one_ordered_prerequisite() -> None:
     archive = h_group.record_transition(implementation, archive, _clue(2, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[26].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -299,7 +315,7 @@ def test_waiting_play_is_independent_of_actor_hidden_card_truth() -> None:
         archive = h_group.record_transition(implementation, archive, _clue(1, 4))
         archive = h_group.record_transition(implementation, archive, _clue(0, 0))
         legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True)
-        return h_group.evaluate_hsm(
+        return _evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -343,7 +359,7 @@ def test_play_or_save_ambiguity_cannot_license_a_waiting_play() -> None:
     archive = h_group.record_transition(implementation, archive, _clue(0, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[17].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -395,7 +411,7 @@ def test_waiting_play_rejects_prompt_candidates_split_across_players() -> None:
     archive = h_group.record_transition(implementation, archive, _clue(0, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -441,7 +457,7 @@ def test_waiting_play_projects_a_concrete_finesse_obligation(
     action_count = 2 * hand_size + 10 * (num_players - 1) + 1
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -506,7 +522,7 @@ def test_finesse_position_skips_already_touched_leftmost_cards() -> None:
     archive = h_group.record_transition(implementation, archive, _clue(0, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(3, dtype=jnp.int16),
@@ -535,7 +551,7 @@ def test_recorded_clue_projects_focused_play_into_recipient_card_notes() -> None
         boundary_zero_game=_game((10, 11, 12, 13, 14, 1, 2, 5, 3, 4)),
     )
     archive = h_group.record_transition(implementation, archive, _clue(1, 0))
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -563,7 +579,7 @@ def test_recorded_clue_focus_prefers_chop_among_multiple_new_cards() -> None:
         boundary_zero_game=_game((10, 11, 12, 13, 14, 0, 5, 1, 6, 2)),
     )
     archive = h_group.record_transition(implementation, archive, _color_clue(1, 0))
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -591,7 +607,7 @@ def test_critical_two_uses_critical_save_instead_of_ordinary_two_save() -> None:
     archive = h_group.record_transition(implementation, archive, _color_clue(1, 2))
     archive = h_group.record_transition(implementation, archive, _discard(5))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[16].set(True)
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -622,7 +638,7 @@ def test_recorded_rank_two_clue_retains_play_or_save_ambiguity() -> None:
     archive = h_group.record_transition(implementation, archive, _color_clue(0, 1))
     archive = h_group.record_transition(implementation, archive, _clue(1, 1))
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(3, dtype=jnp.int16),
@@ -651,7 +667,7 @@ def test_known_trash_side_touch_is_retained_without_future_play_promise() -> Non
     )
     archive = h_group.record_transition(implementation, archive, _play(0))
     archive = h_group.record_transition(implementation, archive, _color_clue(0, 0))
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -685,7 +701,7 @@ def test_good_touch_rejects_side_card_without_prior_future_play_support() -> Non
     # (the playable red 1), and also newly touches a red 3. No red 2 has
     # previously been obtained, so the red 3 has no independently supported
     # future-play path at the pre-clue boundary.
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -718,7 +734,7 @@ def test_good_touch_requires_receiver_to_know_a_trash_side_touch() -> None:
     archive = h_group.record_transition(implementation, archive, _clue(0, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -750,7 +766,7 @@ def test_tempo_is_default_legal_but_enabled_mcvp_rejects_it() -> None:
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
 
     def evaluate(mcvp_enabled: bool) -> h_group.HSMResult:
-        return h_group.evaluate_hsm(
+        return _evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -788,7 +804,7 @@ def test_save_principle_neutralizes_bad_good_touch_for_urgent_chop_save() -> Non
     archive = h_group.record_transition(implementation, archive, _color_clue(1, 2))
     archive = h_group.record_transition(implementation, archive, _discard(6))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[19].set(True)
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -828,7 +844,7 @@ def test_save_principle_does_not_override_when_known_trash_is_discard_target() -
     archive = h_group.record_transition(implementation, archive, _color_clue(0, 1))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[19].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(6, dtype=jnp.int16),
@@ -865,7 +881,7 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     # The red clue focuses player 1's chop red 1 and newly touches an
     # unsupported red 3. Player 2 visibly holds the other red 1, so the focus
     # is not a unique playable card protected by Save Principle.
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -897,7 +913,7 @@ def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[7].set(True)
 
     def evaluate(evidence_boundary: int) -> h_group.HSMResult:
-        return h_group.evaluate_hsm(
+        return _evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(1, dtype=jnp.int16),

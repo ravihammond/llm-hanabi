@@ -13,9 +13,10 @@ from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     ExactStatus,
     HSMEvaluationRequest,
-    HSMResult,
+    HSMFullDiagnosticOutcome,
     empty_hsm_result,
 )
+from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
 
 
 class _FastCompiledHSM(h_group.ArchiveReplaySpine):
@@ -25,13 +26,18 @@ class _FastCompiledHSM(h_group.ArchiveReplaySpine):
         self,
         archive: h_group.HSMArchiveState,
         request: HSMEvaluationRequest,
-    ) -> HSMResult:
+        *,
+        output_mode,
+        selected_action_id,
+    ) -> HSMFullDiagnosticOutcome:
+        assert isinstance(output_mode, h_group.FullDiagnosticMode)
+        assert selected_action_id is None
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
             exact_status=ExactStatus.EXACT_TRUSTED,
         )
-        return result.replace(
+        result = result.replace(
             action_classification=result.action_classification.replace(
                 available=jnp.asarray(True, dtype=jnp.bool_),
                 final_violation_mask=(
@@ -39,6 +45,7 @@ class _FastCompiledHSM(h_group.ArchiveReplaySpine):
                 ),
             )
         )
+        return full_diagnostic_outcome(result, request)
 
 
 class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
@@ -52,7 +59,12 @@ class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
         self,
         archive: h_group.HSMArchiveState,
         request: HSMEvaluationRequest,
-    ) -> HSMResult:
+        *,
+        output_mode,
+        selected_action_id,
+    ) -> HSMFullDiagnosticOutcome:
+        assert isinstance(output_mode, h_group.FullDiagnosticMode)
+        assert selected_action_id is None
         self.evaluation_count += 1
         result = empty_hsm_result(
             generation_id=archive.generation_id,
@@ -60,7 +72,7 @@ class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
             exact_status=self.exact_status,
         )
         classification = result.action_classification
-        return result.replace(
+        result = result.replace(
             action_classification=classification.replace(
                 available=jnp.asarray(True, dtype=jnp.bool_),
                 final_follow_mask=classification.final_follow_mask.at[6].set(True),
@@ -69,6 +81,7 @@ class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
                 ),
             )
         )
+        return full_diagnostic_outcome(result, request)
 
 
 class _FatalCompiledHSM(h_group.ArchiveReplaySpine):
@@ -78,8 +91,11 @@ class _FatalCompiledHSM(h_group.ArchiveReplaySpine):
         self,
         archive: h_group.HSMArchiveState,
         request: HSMEvaluationRequest,
-    ) -> HSMResult:
-        del archive, request
+        *,
+        output_mode,
+        selected_action_id,
+    ) -> HSMFullDiagnosticOutcome:
+        del archive, request, output_mode, selected_action_id
         raise RuntimeError("fatal HSM defect")
 
 
@@ -210,9 +226,7 @@ def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
         for index, agent in enumerate(env.agents)
     }
 
-    _, next_state, reward, _, info = env.step(
-        jax.random.PRNGKey(8), state, actions
-    )
+    _, next_state, reward, _, info = env.step(jax.random.PRNGKey(8), state, actions)
 
     assert implementation.evaluation_count == 2
     assert bool(next_state.hsm_lane.cache_valid)
@@ -222,9 +236,7 @@ def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
         float(actor_agent == 0),
         float(actor_agent == 1),
     ]
-    assert info["env_reward"].tolist() == [
-        float(reward[agent]) for agent in env.agents
-    ]
+    assert info["env_reward"].tolist() == [float(reward[agent]) for agent in env.agents]
     assert not {
         "convention_applies",
         "convention_played",

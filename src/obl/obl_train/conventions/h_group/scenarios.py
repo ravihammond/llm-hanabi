@@ -14,6 +14,7 @@ from .api import (
     initialize_archive,
     record_transition,
 )
+from .outcomes import require_full_diagnostic_success
 from .contract import (
     MAX_TRANSITIONS,
     NULL_CARD_ID,
@@ -221,10 +222,9 @@ def run_scenario(
         semantic_profile=request.semantic_profile,
         output_mode=FullDiagnosticMode(),
     )
-    if not bool(outcome.success_valid):
-        raise AssertionError(
-            f"HSM scenario failed with category {int(outcome.failure.category)}"
-        )
-    actual = outcome.success.result
+    actual = require_full_diagnostic_success(
+        outcome,
+        consumer="chronological HSM scenario",
+    )
     assert_hsm_results_equal(actual, scenario.expected_result)
     return actual

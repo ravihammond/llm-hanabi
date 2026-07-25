@@ -12,6 +12,7 @@ import jax.numpy as jnp
 from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
 
 from . import api
+from .outcomes import require_full_diagnostic_success
 from .archive import ArchiveReplaySpine, HSMArchiveState
 from .config import SemanticProfile
 from .contract import (
@@ -283,11 +284,10 @@ class _AuthorityAdapter:
             semantic_profile=semantic_profile,
             output_mode=api.FullDiagnosticMode(),
         )
-        if not bool(outcome.success_valid):
-            raise ValueError(
-                f"HSM evaluation failed with category {int(outcome.failure.category)}"
-            )
-        return outcome.success.result
+        return require_full_diagnostic_success(
+            outcome,
+            consumer="authority workflow evaluation",
+        )
 
     def admit_grounded_repair(
         self,
@@ -419,6 +419,7 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
             generation_id=generation_id,
             boundary_zero_game=game,
         )
+
     def record_action(
         self,
         history: NormalizedHSMHistory,
@@ -830,13 +831,7 @@ def _canonical_action_id_from_live_action(
     if action_type == 3:
         if value < 1 or value > 5:
             raise ValueError("Hanabi.live rank clue must be one-based from 1 to 5")
-        return (
-            2 * hand_size
-            + (num_players - 1) * 5
-            + relative_target * 5
-            + value
-            - 1
-        )
+        return 2 * hand_size + (num_players - 1) * 5 + relative_target * 5 + value - 1
     raise ValueError(f"unsupported Hanabi.live legal action type {action_type}")
 
 

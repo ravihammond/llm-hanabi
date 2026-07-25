@@ -7,6 +7,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from . import api
+from .outcomes import require_full_diagnostic_success
 from .archive import HSMArchiveState
 from .config import SemanticProfile
 from .contract import (
@@ -592,13 +593,10 @@ def evaluate_jaxmarl_diagnostic_decision(
         semantic_profile=semantic_profile,
         output_mode=api.FullDiagnosticMode(),
     )
-    if not isinstance(outcome.success_valid, jax.core.Tracer) and not bool(
-        outcome.success_valid
-    ):
-        raise ValueError(
-            f"HSM evaluation failed with category {int(outcome.failure.category)}"
-        )
-    cached_result = outcome.success.result
+    cached_result = require_full_diagnostic_success(
+        outcome,
+        consumer="JAXMARL diagnostic evaluation",
+    )
     cache_identity = HSMResultCacheIdentity(
         generation_id=archive.generation_id,
         target_boundary=boundary,

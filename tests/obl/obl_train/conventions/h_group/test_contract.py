@@ -31,8 +31,8 @@ from obl.obl_train.conventions.h_group.contract import (
     HSMEvaluationRequest,
     HSMResult,
     empty_hsm_result,
-    validate_hsm_result,
 )
+from obl.obl_train.conventions.h_group.outcomes import validate_hsm_result
 
 
 def _request() -> HSMEvaluationRequest:

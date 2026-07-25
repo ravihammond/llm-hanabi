@@ -5,6 +5,9 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.outcomes import (
+    require_full_diagnostic_success,
+)
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -16,6 +19,19 @@ from obl.obl_train.conventions.h_group.contract import (
     Classifier,
     ObligationKind,
 )
+
+_public_evaluate_hsm = h_group.evaluate_hsm
+
+
+def _evaluate_hsm(*args, **kwargs) -> h_group.HSMResult:
+    """Evaluate the public full-diagnostic test contract."""
+
+    outcome = _public_evaluate_hsm(
+        *args,
+        output_mode=h_group.FullDiagnosticMode(),
+        **kwargs,
+    )
+    return require_full_diagnostic_success(outcome, consumer="play-response test")
 
 
 def _game(dealt_identities: tuple[int, ...], num_players: int = 2) -> BoundaryZeroGame:
@@ -107,7 +123,7 @@ def test_recorded_ready_play_positively_classifies_the_response() -> None:
     # Player 1's slot 2 contains the focused playable card, so action 7 is play slot 2.
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[7].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -149,7 +165,7 @@ def test_ready_play_response_is_independent_of_hidden_focus_truth() -> None:
             boundary_zero_game=game,
         )
         archive = h_group.record_transition(implementation, archive, _color_clue(1, 0))
-        return h_group.evaluate_hsm(
+        return _evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -157,7 +173,9 @@ def test_ready_play_response_is_independent_of_hidden_focus_truth() -> None:
             perspective_player=jnp.asarray(1, dtype=jnp.int8),
             action_count=jnp.asarray(21, dtype=jnp.int8),
             noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[5]
+            .set(True),
             semantic_profile=h_group.semantic_profile_from_config({}),
         )
 
@@ -189,7 +207,7 @@ def test_rejected_clue_does_not_establish_a_play_response() -> None:
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 4))
     archive = h_group.record_transition(implementation, archive, _color_clue(0, 2))
     clue_legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
-    clue_result = h_group.evaluate_hsm(
+    clue_result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -204,7 +222,7 @@ def test_rejected_clue_does_not_establish_a_play_response() -> None:
 
     archive = h_group.record_transition(implementation, archive, _color_clue(1, 0))
     play_legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[8].set(True)
-    response_result = h_group.evaluate_hsm(
+    response_result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(3, dtype=jnp.int16),
@@ -245,7 +263,7 @@ def test_clue_recipient_owned_prompt_uses_the_shared_response_schema() -> None:
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -297,7 +315,7 @@ def test_candidates_split_across_players_do_not_create_a_prompt() -> None:
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 0))
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 1))
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(3, dtype=jnp.int16),
@@ -336,7 +354,7 @@ def test_prompt_is_preferred_when_finesse_could_explain_the_prerequisite() -> No
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 1))
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -374,12 +392,10 @@ def test_independent_prompt_and_finesse_obligations_coexist_without_priority() -
     archive = h_group.record_transition(implementation, archive, _color_clue(1, 1))
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 1))
     legal = (
-        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-        .at[jnp.asarray((2, 5, 9))]
-        .set(True)
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray((2, 5, 9))].set(True)
     )
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -413,9 +429,7 @@ def test_independent_prompt_and_finesse_obligations_coexist_without_priority() -
         result.action_classification.rule_follow_mask[Classifier.FINESSE_RESPONSE, 2]
     )
     assert bool(
-        result.action_classification.rule_follow_mask[
-            Classifier.TRASH_BEFORE_CHOP, 2
-        ]
+        result.action_classification.rule_follow_mask[Classifier.TRASH_BEFORE_CHOP, 2]
     )
     assert bool(result.action_classification.final_follow_mask[2])
 
@@ -435,7 +449,7 @@ def test_recorded_finesse_positively_classifies_the_response() -> None:
     archive = h_group.record_transition(implementation, archive, _color_clue(2, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray((0, 9))].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -459,9 +473,7 @@ def test_recorded_finesse_positively_classifies_the_response() -> None:
         result.action_classification.rule_follow_mask[Classifier.FINESSE_RESPONSE, 0]
     )
     assert bool(
-        result.action_classification.rule_follow_mask[
-            Classifier.TRASH_BEFORE_CHOP, 0
-        ]
+        result.action_classification.rule_follow_mask[Classifier.TRASH_BEFORE_CHOP, 0]
     )
     assert bool(result.action_classification.final_follow_mask[0])
 
@@ -482,7 +494,7 @@ def test_obligation_owner_has_no_hypothetical_response_rows_off_turn() -> None:
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 1))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[9].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -516,7 +528,7 @@ def test_fulfilled_prerequisite_makes_the_waiting_play_ready() -> None:
     archive = h_group.record_transition(implementation, archive, _play(9))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[6].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -558,7 +570,7 @@ def test_fulfilled_prerequisite_does_not_resolve_play_or_save_ambiguity() -> Non
     archive = h_group.record_transition(implementation, archive, _play(1))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(5, dtype=jnp.int16),
@@ -593,7 +605,7 @@ def test_second_unresolved_level_one_finesse_is_not_established() -> None:
     archive = h_group.record_transition(implementation, archive, _color_clue(0, 2))
     archive = h_group.record_transition(implementation, archive, _color_clue(2, 0))
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -615,7 +627,7 @@ def test_second_unresolved_level_one_finesse_is_not_established() -> None:
     archive = h_group.record_transition(implementation, archive, _discard(9))
     archive = h_group.record_transition(implementation, archive, _color_clue(0, 2))
     archive = h_group.record_transition(implementation, archive, _color_clue(2, 1))
-    after_loss = h_group.evaluate_hsm(
+    after_loss = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(7, dtype=jnp.int16),
@@ -647,7 +659,7 @@ def test_removing_required_connector_drops_only_its_play_path() -> None:
     archive = h_group.record_transition(implementation, archive, _color_clue(2, 0))
     archive = h_group.record_transition(implementation, archive, _discard(9))
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -684,7 +696,7 @@ def test_prompt_candidates_are_ordered_left_to_right_within_unique_owner() -> No
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[6].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -730,7 +742,7 @@ def test_successful_nonmatching_prompt_play_advances_to_next_candidate() -> None
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(7, dtype=jnp.int16),
@@ -771,7 +783,7 @@ def test_later_literal_evidence_retracts_a_dependent_prompt_path() -> None:
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 1))
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
 
-    action_time = h_group.evaluate_hsm(
+    action_time = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -789,7 +801,7 @@ def test_later_literal_evidence_retracts_a_dependent_prompt_path() -> None:
 
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
     archive = h_group.record_transition(implementation, archive, _color_clue(1, 0))
-    current = h_group.evaluate_hsm(
+    current = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(6, dtype=jnp.int16),
@@ -828,7 +840,7 @@ def test_other_physical_copy_can_elide_a_removed_prerequisite() -> None:
     archive = h_group.record_transition(implementation, archive, _rank_clue(0, 0))
     archive = h_group.record_transition(implementation, archive, _play(0))
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -865,7 +877,7 @@ def test_later_outcome_does_not_rewrite_historical_response_classification() -> 
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[9].set(True)
 
     def evaluate(evidence_boundary: int) -> h_group.HSMResult:
-        return h_group.evaluate_hsm(
+        return _evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(1, dtype=jnp.int16),

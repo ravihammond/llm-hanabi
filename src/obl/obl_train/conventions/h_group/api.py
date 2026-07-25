@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol, TypeVar
+from typing import Protocol, TypeVar, overload
 
 import jax
 import jax.numpy as jnp
@@ -15,16 +15,10 @@ from .contract import (
     FullDiagnosticMode,
     GroundedRepair,
     HSMEvaluationRequest,
-    HSMEvaluationFailureCategory,
     HSMFullDiagnosticOutcome,
     HSMResult,
     HSMSelectedActionOutcome,
     SelectedActionMode,
-    full_diagnostic_failure_outcome,
-    full_diagnostic_outcome,
-    selected_action_failure_outcome,
-    selected_action_outcome,
-    validate_hsm_result,
 )
 
 ArchiveState = TypeVar("ArchiveState")
@@ -54,12 +48,25 @@ class HSMImplementation(Protocol[ArchiveState]):
     ) -> ArchiveState:
         """Admit one authority-validated Grounded Repair."""
 
+    @overload
     def evaluate_hsm(
         self,
         archive: ArchiveState,
         request: HSMEvaluationRequest,
-    ) -> HSMResult:
-        """Return the complete observer-relative exact HSM Result."""
+        *,
+        output_mode: FullDiagnosticMode,
+        selected_action_id: None,
+    ) -> HSMFullDiagnosticOutcome: ...
+
+    @overload
+    def evaluate_hsm(
+        self,
+        archive: ArchiveState,
+        request: HSMEvaluationRequest,
+        *,
+        output_mode: SelectedActionMode,
+        selected_action_id: jnp.ndarray,
+    ) -> HSMSelectedActionOutcome: ...
 
 
 def initialize_archive(
@@ -93,6 +100,7 @@ def admit_grounded_repair(
     return implementation.admit_grounded_repair(archive, repair)
 
 
+@overload
 def evaluate_hsm(
     implementation: HSMImplementation[ArchiveState],
     archive: ArchiveState,
@@ -104,7 +112,40 @@ def evaluate_hsm(
     noop_action_id: jnp.ndarray,
     legal_action_mask: jnp.ndarray,
     semantic_profile: SemanticProfile,
-    output_mode: FullDiagnosticMode | SelectedActionMode = FullDiagnosticMode(),
+    output_mode: FullDiagnosticMode,
+    selected_action_id: None = None,
+) -> HSMFullDiagnosticOutcome: ...
+
+
+@overload
+def evaluate_hsm(
+    implementation: HSMImplementation[ArchiveState],
+    archive: ArchiveState,
+    *,
+    target_boundary: jnp.ndarray,
+    evidence_boundary: jnp.ndarray,
+    perspective_player: jnp.ndarray,
+    action_count: jnp.ndarray,
+    noop_action_id: jnp.ndarray,
+    legal_action_mask: jnp.ndarray,
+    semantic_profile: SemanticProfile,
+    output_mode: SelectedActionMode,
+    selected_action_id: jnp.ndarray,
+) -> HSMSelectedActionOutcome: ...
+
+
+def evaluate_hsm(
+    implementation: HSMImplementation[ArchiveState],
+    archive: ArchiveState,
+    *,
+    target_boundary: jnp.ndarray,
+    evidence_boundary: jnp.ndarray,
+    perspective_player: jnp.ndarray,
+    action_count: jnp.ndarray,
+    noop_action_id: jnp.ndarray,
+    legal_action_mask: jnp.ndarray,
+    semantic_profile: SemanticProfile,
+    output_mode: FullDiagnosticMode | SelectedActionMode,
     selected_action_id: jnp.ndarray | None = None,
 ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
     """Evaluate one archive coordinate through the unified semantic operation.
@@ -126,6 +167,31 @@ def evaluate_hsm(
         A statically distinct complete success-or-failure outcome.
     """
 
+    if isinstance(output_mode, FullDiagnosticMode):
+        if selected_action_id is not None:
+            raise ValueError(
+                "full-diagnostic mode does not accept a selected action ID"
+            )
+    elif isinstance(output_mode, SelectedActionMode):
+        if selected_action_id is None:
+            raise ValueError("selected-action mode requires a selected action ID")
+        if selected_action_id.shape != () or selected_action_id.dtype != jnp.dtype(
+            jnp.int8
+        ):
+            raise ValueError("selected action ID violates its fixed scalar schema")
+        if not isinstance(selected_action_id, jax.core.Tracer):
+            action_id = int(selected_action_id)
+            if action_id < 0 or action_id >= int(action_count):
+                raise ValueError(
+                    "selected action ID is outside the topology action axis"
+                )
+            if action_id == int(noop_action_id):
+                raise ValueError("acting-player NOOP has no HSM classification")
+            if not bool(legal_action_mask[action_id]):
+                raise ValueError("selected action ID is not authority-legal")
+    else:
+        raise TypeError("output mode must be a static HSM mode marker")
+
     request = HSMEvaluationRequest(
         target_boundary=target_boundary,
         evidence_boundary=evidence_boundary,
@@ -135,68 +201,12 @@ def evaluate_hsm(
         legal_action_mask=legal_action_mask,
         semantic_profile=semantic_profile,
     )
-    result = implementation.evaluate_hsm(archive, request)
-    if not isinstance(request.target_boundary, jax.core.Tracer):
-        if int(result.solver_diagnostics.retained_interpretation_count) < 1:
-            if isinstance(output_mode, FullDiagnosticMode):
-                return full_diagnostic_failure_outcome(
-                    result,
-                    request,
-                    HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE,
-                )
-            if (
-                isinstance(output_mode, SelectedActionMode)
-                and selected_action_id is not None
-            ):
-                return selected_action_failure_outcome(
-                    result,
-                    request,
-                    selected_action_id,
-                    HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE,
-                )
-        try:
-            validate_hsm_result(result, request)
-        except ValueError:
-            if isinstance(output_mode, FullDiagnosticMode):
-                return full_diagnostic_failure_outcome(
-                    result,
-                    request,
-                    HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE,
-                )
-            if (
-                isinstance(output_mode, SelectedActionMode)
-                and selected_action_id is not None
-            ):
-                return selected_action_failure_outcome(
-                    result,
-                    request,
-                    selected_action_id,
-                    HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE,
-                )
-            raise
-    if isinstance(output_mode, FullDiagnosticMode):
-        if selected_action_id is not None:
-            raise ValueError(
-                "full-diagnostic mode does not accept a selected action ID"
-            )
-        return full_diagnostic_outcome(result, request)
-    if not isinstance(output_mode, SelectedActionMode):
-        raise TypeError("output mode must be a static HSM mode marker")
-    if selected_action_id is None:
-        raise ValueError("selected-action mode requires a selected action ID")
-    if selected_action_id.shape != () or selected_action_id.dtype != jnp.dtype(
-        jnp.int8
-    ):
-        raise ValueError("selected action ID violates its fixed scalar schema")
-    if not isinstance(selected_action_id, jax.core.Tracer):
-        action_id = int(selected_action_id)
-        if action_id < 0 or action_id >= int(request.action_count):
-            raise ValueError("selected action ID is outside the topology action axis")
-        if action_id == int(request.noop_action_id):
-            raise ValueError("acting-player NOOP has no HSM classification")
-        if not bool(request.legal_action_mask[action_id]):
-            raise ValueError("selected action ID is not authority-legal")
-    return selected_action_outcome(result, request, selected_action_id)
+    return implementation.evaluate_hsm(
+        archive,
+        request,
+        output_mode=output_mode,
+        selected_action_id=selected_action_id,
+    )
 
 
 def capture_action_time_classification(

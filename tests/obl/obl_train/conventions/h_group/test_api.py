@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from typing import get_overloads
 
 import jax
 import jax.numpy as jnp
@@ -22,6 +23,7 @@ from obl.obl_train.conventions.h_group.contract import (
     GroundedRepair,
     empty_hsm_result,
 )
+from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
 
 
 def _boundary_zero_game() -> BoundaryZeroGame:
@@ -52,13 +54,21 @@ class _RecordingImplementation:
         self.calls.append(("repair", repair))
         return archive
 
-    def evaluate_hsm(self, archive, request):
-        self.calls.append(("evaluate", request))
-        return empty_hsm_result(
+    def evaluate_hsm(
+        self,
+        archive,
+        request,
+        *,
+        output_mode,
+        selected_action_id,
+    ):
+        self.calls.append(("evaluate", (request, output_mode, selected_action_id)))
+        result = empty_hsm_result(
             generation_id=archive["generation_id"],
             request=request,
             exact_status=ExactStatus.EXACT_TRUSTED,
         )
+        return full_diagnostic_outcome(result, request)
 
 
 def test_public_surface_exposes_one_explicit_semantic_evaluation_operation() -> None:
@@ -76,6 +86,8 @@ def test_public_surface_exposes_one_explicit_semantic_evaluation_operation() -> 
         "output_mode",
         "selected_action_id",
     }.issubset(parameters)
+    assert parameters["output_mode"].default is inspect.Parameter.empty
+    assert len(get_overloads(api.evaluate_hsm)) == 2
     assert [name for name in dir(api) if name.startswith("evaluate_")] == [
         "evaluate_hsm"
     ]
@@ -119,13 +131,17 @@ def test_public_operations_dispatch_through_one_authority_neutral_contract() -> 
         output_mode=api.FullDiagnosticMode(),
     )
     result = outcome.success.result
+    _, output_mode, selected_action_id = implementation.calls[-1][1]
 
+    assert isinstance(result, api.HSMResult)
     assert [call[0] for call in implementation.calls] == [
         "initialize",
         "record",
         "repair",
         "evaluate",
     ]
+    assert isinstance(output_mode, api.FullDiagnosticMode)
+    assert selected_action_id is None
     assert int(result.generation_id) == 9
     assert int(result.target_boundary) == 1
 

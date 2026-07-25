@@ -24,6 +24,7 @@ from obl.obl_train.conventions.h_group.scenarios import (
     make_transition_sequence,
     run_scenario,
 )
+from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
 
 
 def _boundary_zero_game() -> BoundaryZeroGame:
@@ -75,13 +76,22 @@ class _ScenarioImplementation:
     def admit_grounded_repair(self, archive, repair):
         raise AssertionError("scenario contains no repairs")
 
-    def evaluate_hsm(self, archive, request):
+    def evaluate_hsm(
+        self,
+        archive,
+        request,
+        *,
+        output_mode,
+        selected_action_id,
+    ):
+        del output_mode, selected_action_id
         assert len(archive["transitions"]) == 2
-        return empty_hsm_result(
+        result = empty_hsm_result(
             generation_id=archive["generation_id"],
             request=request,
             exact_status=ExactStatus.EXACT_TRUSTED,
         )
+        return full_diagnostic_outcome(result, request)
 
 
 def _scenario() -> ChronologicalScenario:

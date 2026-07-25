@@ -9,6 +9,7 @@ from typing import Any
 import jax.numpy as jnp
 
 from . import api
+from .outcomes import require_full_diagnostic_success
 from .api import HSMImplementation
 from .config import semantic_profile_from_config
 from .contract import MAX_ACTIONS, BoundaryZeroGame, HSMEvaluationRequest, HSMResult
@@ -221,11 +222,10 @@ def run_willflame_comparison(
         semantic_profile=request.semantic_profile,
         output_mode=api.FullDiagnosticMode(),
     )
-    if not bool(outcome.success_valid):
-        raise ValueError(
-            f"HSM evaluation failed with category {int(outcome.failure.category)}"
-        )
-    hsm_result = outcome.success.result
+    hsm_result = require_full_diagnostic_success(
+        outcome,
+        consumer="Willflame comparison",
+    )
     partner_request = {
         "schema_version": 1,
         "scenario_id": scenario.scenario_id,
