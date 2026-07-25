@@ -703,11 +703,6 @@ class ActionTimeClassificationRecord:
         final_violation: Final violating classification for the selected action.
         rule_follow_mask: Per-classifier following rows for the action.
         rule_violation_mask: Per-classifier violating rows for the action.
-        focused_meaning_mask: Peer focused meanings for the action.
-        semantic_evidence_mask: Explanatory evidence flags for the action.
-        relaxed_source_count: Number of relaxed source events in the result.
-        relaxed_source_valid: Valid rows in the frozen relaxed-source detail.
-        relaxed_source_transition_index: Frozen relaxed source event indices.
     """
 
     generation_id: jnp.ndarray
@@ -721,11 +716,6 @@ class ActionTimeClassificationRecord:
     final_violation: jnp.ndarray
     rule_follow_mask: jnp.ndarray
     rule_violation_mask: jnp.ndarray
-    focused_meaning_mask: jnp.ndarray
-    semantic_evidence_mask: jnp.ndarray
-    relaxed_source_count: jnp.ndarray
-    relaxed_source_valid: jnp.ndarray
-    relaxed_source_transition_index: jnp.ndarray
 
 
 def empty_hsm_result(

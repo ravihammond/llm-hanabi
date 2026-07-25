@@ -271,12 +271,5 @@ def capture_action_time_classification(
         final_violation=classification.final_violation_mask[action_id],
         rule_follow_mask=classification.rule_follow_mask[:, action_id],
         rule_violation_mask=classification.rule_violation_mask[:, action_id],
-        focused_meaning_mask=classification.focused_meaning_mask[action_id],
-        semantic_evidence_mask=classification.semantic_evidence_mask[action_id],
-        relaxed_source_count=result.relaxed_sources.count,
-        relaxed_source_valid=result.relaxed_sources.valid,
-        relaxed_source_transition_index=(
-            result.relaxed_sources.source_transition_index
-        ),
     )
     return jax.lax.stop_gradient(record)

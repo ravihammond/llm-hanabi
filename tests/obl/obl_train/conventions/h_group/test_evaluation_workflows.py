@@ -129,13 +129,6 @@ def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:
     assert int(decision.selected_action.exact_status) == int(
         decision.cached_result.exact_status
     )
-    assert int(decision.selected_action.relaxed_source_count) == int(
-        decision.cached_result.relaxed_sources.count
-    )
-    assert jnp.array_equal(
-        decision.selected_action.relaxed_source_valid,
-        decision.cached_result.relaxed_sources.valid,
-    )
     assert int(decision.metric_delta.decision_count) == 1
     assert int(decision.metric_delta.minimum_relaxed_source_count) == int(
         decision.cached_result.solver_diagnostics.minimum_relaxed_source_count

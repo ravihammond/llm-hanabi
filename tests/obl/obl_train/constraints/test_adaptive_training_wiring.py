@@ -423,6 +423,32 @@ def test_shared_cost_advantage_helper_uses_detached_hsm_costs() -> None:
     )
 
 
+@pytest.mark.parametrize("controller", ["rcpo", "fixed_lambda"])
+def test_shared_cost_advantage_helper_rejects_failed_hsm_evaluations(
+    controller: str,
+) -> None:
+    """A typed HSM failure cannot become a zero training cost."""
+
+    def compute(failure_valid):
+        info = {
+            "hsm_violation": jnp.zeros((1, 2), dtype=jnp.float32),
+            "hsm_failure_valid": failure_valid,
+        }
+        return compute_training_cost_advantages(
+            info,
+            jnp.zeros((1, 2), dtype=jnp.bool_),
+            jnp.zeros((1, 2), dtype=jnp.float32),
+            _adaptive_config(CONSTRAINT_CONTROLLER=controller),
+            gamma=0.5,
+            gae_lambda=1.0,
+        )
+
+    with pytest.raises(ValueError, match="failed HSM evaluation"):
+        compute(jnp.ones((1, 2), dtype=jnp.bool_))
+    with pytest.raises(RuntimeError, match="failed HSM evaluation"):
+        jax.jit(compute)(jnp.ones((1, 2), dtype=jnp.bool_))
+
+
 def test_constraint_boundary_rejects_simultaneous_hsm_and_legacy_costs() -> None:
     """A rollout cannot apply the selected violation through two sources."""
 
