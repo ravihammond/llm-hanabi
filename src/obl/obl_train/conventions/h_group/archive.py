@@ -195,6 +195,237 @@ class HSMArchiveState:
     grounded_excluded_identity_mask: jnp.ndarray
 
 
+@struct.dataclass
+class ObserverReplayProjection:
+    """Privacy-safe physical replay input for one HSM evaluation coordinate.
+
+    The projection contains public chronology and only the Physical Card
+    Identity domains available to the selected outer observer by the evidence
+    Replay Boundary. It deliberately has no draw-order or omniscient scalar
+    identity field.
+    """
+
+    generation_id: jnp.ndarray
+    target_boundary: jnp.ndarray
+    evidence_boundary: jnp.ndarray
+    perspective_player: jnp.ndarray
+    num_players: jnp.ndarray
+    hand_size: jnp.ndarray
+    current_player: jnp.ndarray
+    hand_card_ids: jnp.ndarray
+    card_zone: jnp.ndarray
+    card_owner_seat: jnp.ndarray
+    card_slot: jnp.ndarray
+    card_birth_boundary: jnp.ndarray
+    card_identity_mask: jnp.ndarray
+    fireworks: jnp.ndarray
+    discard_counts: jnp.ndarray
+    terminal: jnp.ndarray
+    transition_action_kind: jnp.ndarray
+    transition_card_id: jnp.ndarray
+    transition_target_player: jnp.ndarray
+    transition_clue_value: jnp.ndarray
+    transition_clue_is_color: jnp.ndarray
+    transition_actor: jnp.ndarray
+    play_successful: jnp.ndarray
+    touched_card_mask: jnp.ndarray
+    focus_card_id: jnp.ndarray
+    grounded_repair_valid: jnp.ndarray
+    grounded_allowed_identity_mask: jnp.ndarray
+    grounded_excluded_identity_mask: jnp.ndarray
+
+
+def _observer_replay_projection(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+) -> ObserverReplayProjection:
+    """Build the sole privacy boundary between archive truth and semantics."""
+
+    full_identity_mask = jnp.asarray(
+        (1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32
+    )
+    transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
+    boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
+    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
+    identity_bits = jnp.left_shift(
+        jnp.asarray(1, dtype=jnp.uint32), identity_axis.astype(jnp.uint32)
+    )
+
+    matches_clue = jnp.where(
+        archive.transition_clue_is_color[:, None],
+        identity_axis[None, :] // 5 == archive.transition_clue_value[:, None],
+        identity_axis[None, :] % 5 == archive.transition_clue_value[:, None],
+    )
+    clue_masks = jnp.bitwise_or.reduce(
+        jnp.where(matches_clue, identity_bits[None, :], jnp.uint32(0)),
+        axis=1,
+    )
+    event_allowed_masks = jnp.where(
+        archive.touched_card_mask,
+        clue_masks[:, None],
+        jnp.bitwise_xor(clue_masks, full_identity_mask)[:, None],
+    )
+    observer_hands = archive.hand_card_ids[
+        transition_axis, request.perspective_player
+    ]
+    card_was_in_observer_hand = jnp.any(
+        observer_hands[:, :, None] == card_axis[None, None, :],
+        axis=1,
+    )
+    clue_to_observer = (
+        (transition_axis < request.evidence_boundary)
+        & (
+            (archive.transition_action_kind == int(ActionKind.REVEAL_COLOR))
+            | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
+        )
+        & (archive.transition_target_player == request.perspective_player)
+    )
+    literal_domains = jnp.bitwise_and.reduce(
+        jnp.where(
+            clue_to_observer[:, None] & card_was_in_observer_hand,
+            event_allowed_masks,
+            full_identity_mask,
+        ),
+        axis=0,
+    )
+
+    evidence_boundaries = boundary_axis <= request.evidence_boundary
+    born_by_boundary = (
+        archive.card_birth_boundary[None, :] >= 0
+    ) & (
+        archive.card_birth_boundary[None, :] <= boundary_axis[:, None]
+    )
+    visible_in_hand = (
+        (archive.card_zone == int(CardZone.HAND))
+        & (archive.card_owner_seat != request.perspective_player)
+    )
+    publicly_revealed = (archive.card_zone == int(CardZone.DISCARD)) | (
+        archive.card_zone == int(CardZone.FIREWORK)
+    )
+    remembered_visible = jnp.any(
+        evidence_boundaries[:, None]
+        & born_by_boundary
+        & (visible_in_hand | publicly_revealed),
+        axis=0,
+    )
+    physical_identity_masks = jnp.left_shift(
+        jnp.asarray(1, dtype=jnp.uint32),
+        archive.card_identity.astype(jnp.uint32),
+    )
+
+    repair_boundary_axis = boundary_axis[:, None]
+    applicable_repair = archive.grounded_repair_valid & (
+        repair_boundary_axis <= request.evidence_boundary
+    )
+    grounded_allowed = jnp.bitwise_and.reduce(
+        jnp.where(
+            applicable_repair,
+            archive.grounded_allowed_identity_mask,
+            full_identity_mask,
+        ),
+        axis=0,
+    )
+    grounded_excluded = jnp.bitwise_or.reduce(
+        jnp.where(
+            applicable_repair,
+            archive.grounded_excluded_identity_mask,
+            jnp.uint32(0),
+        ),
+        axis=0,
+    )
+    grounded_domains = grounded_allowed & ~grounded_excluded & full_identity_mask
+    observer_domains = (
+        jnp.where(remembered_visible, physical_identity_masks, literal_domains)
+        & grounded_domains
+    )
+
+    transition_visible = transition_axis < request.evidence_boundary
+    boundary_visible = evidence_boundaries
+    repair_visible = archive.grounded_repair_valid & boundary_visible[:, None]
+
+    return ObserverReplayProjection(
+        generation_id=archive.generation_id,
+        target_boundary=request.target_boundary,
+        evidence_boundary=request.evidence_boundary,
+        perspective_player=request.perspective_player,
+        num_players=archive.num_players,
+        hand_size=archive.hand_size,
+        current_player=jnp.where(
+            boundary_visible, archive.current_player, jnp.int8(-1)
+        ),
+        hand_card_ids=jnp.where(
+            boundary_visible[:, None, None],
+            archive.hand_card_ids,
+            jnp.int8(-1),
+        ),
+        card_zone=jnp.where(
+            boundary_visible[:, None],
+            archive.card_zone,
+            jnp.uint8(CardZone.UNBORN),
+        ),
+        card_owner_seat=jnp.where(
+            boundary_visible[:, None],
+            archive.card_owner_seat,
+            jnp.int8(-1),
+        ),
+        card_slot=jnp.where(
+            boundary_visible[:, None], archive.card_slot, jnp.int8(-1)
+        ),
+        card_birth_boundary=jnp.where(
+            archive.card_birth_boundary <= request.evidence_boundary,
+            archive.card_birth_boundary,
+            jnp.int16(-1),
+        ),
+        card_identity_mask=observer_domains,
+        fireworks=jnp.where(
+            boundary_visible[:, None], archive.fireworks, jnp.uint8(0)
+        ),
+        discard_counts=jnp.where(
+            boundary_visible[:, None], archive.discard_counts, jnp.uint8(0)
+        ),
+        terminal=jnp.where(boundary_visible, archive.terminal, False),
+        transition_action_kind=jnp.where(
+            transition_visible, archive.transition_action_kind, jnp.uint8(0)
+        ),
+        transition_card_id=jnp.where(
+            transition_visible, archive.transition_card_id, jnp.int8(-1)
+        ),
+        transition_target_player=jnp.where(
+            transition_visible, archive.transition_target_player, jnp.int8(-1)
+        ),
+        transition_clue_value=jnp.where(
+            transition_visible, archive.transition_clue_value, jnp.int8(-1)
+        ),
+        transition_clue_is_color=jnp.where(
+            transition_visible, archive.transition_clue_is_color, False
+        ),
+        transition_actor=jnp.where(
+            transition_visible, archive.transition_actor, jnp.int8(-1)
+        ),
+        play_successful=jnp.where(
+            transition_visible, archive.play_successful, False
+        ),
+        touched_card_mask=jnp.where(
+            transition_visible[:, None], archive.touched_card_mask, False
+        ),
+        focus_card_id=jnp.where(
+            transition_visible, archive.focus_card_id, jnp.int8(-1)
+        ),
+        grounded_repair_valid=repair_visible,
+        grounded_allowed_identity_mask=jnp.where(
+            repair_visible,
+            archive.grounded_allowed_identity_mask,
+            full_identity_mask,
+        ),
+        grounded_excluded_identity_mask=jnp.where(
+            repair_visible,
+            archive.grounded_excluded_identity_mask,
+            jnp.uint32(0),
+        ),
+    )
+
+
 class ArchiveReplaySpine:
     """Authority-neutral implementation of physical archive operations."""
 
@@ -1185,10 +1416,11 @@ class ArchiveReplaySpine:
             if int(request.noop_action_id) != action_count - 1:
                 raise ValueError("NOOP must be the final Canonical Action ID")
 
-        compilation = compile_chronological_knowledge(archive, request)
+        projection = _observer_replay_projection(archive, request)
+        compilation = compile_chronological_knowledge(projection, request)
         if not isinstance(request.target_boundary, jax.core.Tracer):
             validate_chronological_compilation(compilation)
-        result = project_compiled_knowledge(archive, request, compilation)
+        result = project_compiled_knowledge(projection, request, compilation)
         if isinstance(output_mode, FullDiagnosticMode):
             return full_diagnostic_outcome(result, request)
         assert selected_action_id is not None

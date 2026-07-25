@@ -12,6 +12,7 @@ from .archive import (
     ArchiveReplaySpine,
     CardZone,
     HSMArchiveState,
+    ObserverReplayProjection,
     ReplayBoundaryRef,
     ReplayBoundaryState,
 )
@@ -102,6 +103,7 @@ __all__ = [
     "HSMEvaluationMetricRates",
     "HSMImplementation",
     "HSMArchiveState",
+    "ObserverReplayProjection",
     "HSMFullDiagnosticOutcome",
     "HSMFullDiagnosticPayload",
     "HSMResult",

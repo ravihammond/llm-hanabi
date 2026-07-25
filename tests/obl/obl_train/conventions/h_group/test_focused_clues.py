@@ -900,8 +900,8 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     assert bool(classification.final_violation_mask[10])
 
 
-def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -> None:
-    """Grounded hindsight narrows truth but not the actor's historical belief."""
+def test_hindsight_evidence_narrows_latent_meaning_without_rewriting_knowledge() -> None:
+    """Later legal evidence narrows truth but not historical actor knowledge."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -935,8 +935,12 @@ def test_hindsight_repair_narrows_latent_meaning_without_rewriting_knowledge() -
     assert historical_play.bit_count() > 1
 
     archive = h_group.record_transition(implementation, archive, _play(7))
-    future_literal_only = evaluate(2)
-    assert int(future_literal_only.card_notes.play_identity_mask[2]) == historical_play
+    public_reveal = evaluate(2)
+    assert (
+        int(public_reveal.card_notes.candidate_identity_mask[2])
+        == historical_candidates
+    )
+    assert int(public_reveal.card_notes.play_identity_mask[2]) == 1 << 5
 
     archive = h_group.admit_grounded_repair(
         implementation,
