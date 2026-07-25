@@ -20,6 +20,22 @@ from obl.obl_train.conventions.h_group.contract import (
     HSMEvaluationRequest,
 )
 from obl.obl_train.conventions.h_group.compiler import compile_chronological_knowledge
+from obl.obl_train.conventions.h_group.outcomes import (
+    require_full_diagnostic_success,
+)
+
+_public_evaluate_hsm = h_group.evaluate_hsm
+
+
+def _evaluate_hsm(*args, **kwargs) -> h_group.HSMResult:
+    """Evaluate the public full-diagnostic test contract."""
+
+    outcome = _public_evaluate_hsm(
+        *args,
+        output_mode=h_group.FullDiagnosticMode(),
+        **kwargs,
+    )
+    return require_full_diagnostic_success(outcome, consumer="compiler test")
 
 
 def _standard_deck() -> list[int]:
@@ -81,7 +97,7 @@ def _evaluate(
 ) -> h_group.HSMResult:
     if evidence_boundary is None:
         evidence_boundary = target_boundary
-    return h_group.evaluate_hsm(
+    return _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),

@@ -19,15 +19,18 @@ from .contract import (
     STANDARD_IDENTITY_COPY_COUNTS,
     BoundaryZeroGame,
     CanonicalTransition,
+    FullDiagnosticMode,
     GroundedRepair,
     HSMEvaluationRequest,
-    HSMResult,
+    HSMFullDiagnosticOutcome,
+    HSMSelectedActionOutcome,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
+    SelectedActionMode,
     ActionKind,
-    validate_hsm_result,
 )
 from .focused_clues import select_focus_slot
+from .outcomes import full_diagnostic_outcome, selected_action_outcome
 
 
 class CardZone(IntEnum):
@@ -1115,16 +1118,23 @@ class ArchiveReplaySpine:
         return allowed & ~excluded & full_domain
 
     def evaluate_hsm(
-        self, archive: HSMArchiveState, request: HSMEvaluationRequest
-    ) -> HSMResult:
+        self,
+        archive: HSMArchiveState,
+        request: HSMEvaluationRequest,
+        *,
+        output_mode: FullDiagnosticMode | SelectedActionMode,
+        selected_action_id: jnp.ndarray | None,
+    ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
         """Compile observer-relative chronological knowledge for one request.
 
         Args:
             archive: Archive selected for semantic evaluation.
             request: Complete observer-relative evaluation coordinate.
+            output_mode: Static output contract compiled for this evaluation.
+            selected_action_id: Selected Canonical Action ID for projection mode.
 
         Returns:
-            Fixed-shape observer-relative knowledge projected as an HSM Result.
+            Fixed-shape success-or-failure outcome for the selected output mode.
 
         Raises:
             ValueError: If the request is outside the recorded archive prefix or
@@ -1179,6 +1189,7 @@ class ArchiveReplaySpine:
         if not isinstance(request.target_boundary, jax.core.Tracer):
             validate_chronological_compilation(compilation)
         result = project_compiled_knowledge(archive, request, compilation)
-        if not isinstance(request.target_boundary, jax.core.Tracer):
-            validate_hsm_result(result, request)
-        return result
+        if isinstance(output_mode, FullDiagnosticMode):
+            return full_diagnostic_outcome(result, request)
+        assert selected_action_id is not None
+        return selected_action_outcome(result, request, selected_action_id)

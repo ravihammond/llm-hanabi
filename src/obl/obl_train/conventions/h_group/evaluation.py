@@ -7,6 +7,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from . import api
+from .outcomes import require_full_diagnostic_success
 from .archive import HSMArchiveState
 from .config import SemanticProfile
 from .contract import (
@@ -580,7 +581,7 @@ def evaluate_jaxmarl_diagnostic_decision(
     )
     boundary = archive.transition_count.astype(jnp.int16)
     perspective = archive.current_player[boundary].astype(jnp.int8)
-    cached_result = api.evaluate_hsm(
+    outcome = api.evaluate_hsm(
         implementation,
         archive,
         target_boundary=boundary,
@@ -590,6 +591,11 @@ def evaluate_jaxmarl_diagnostic_decision(
         noop_action_id=(action_count - 1).astype(jnp.int8),
         legal_action_mask=legal_action_mask,
         semantic_profile=semantic_profile,
+        output_mode=api.FullDiagnosticMode(),
+    )
+    cached_result = require_full_diagnostic_success(
+        outcome,
+        consumer="JAXMARL diagnostic evaluation",
     )
     cache_identity = HSMResultCacheIdentity(
         generation_id=archive.generation_id,

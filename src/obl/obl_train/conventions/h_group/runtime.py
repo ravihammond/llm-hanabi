@@ -20,11 +20,13 @@ from .contract import (
     ActionTimeClassificationRecord,
     BoundaryZeroGame,
     ExactStatus,
+    FullDiagnosticMode,
     GroundedRepair,
     HSMEvaluationRequest,
     HSMResult,
     empty_hsm_result,
 )
+from .outcomes import require_full_diagnostic_success
 from .workflow_adapters import canonical_transition_from_action_id
 
 
@@ -134,7 +136,16 @@ def evaluate_h_group_lane(
         return lane.cached_result
 
     def evaluate(_: None) -> HSMResult:
-        return implementation.evaluate_hsm(lane.archive, request)
+        outcome = implementation.evaluate_hsm(
+            lane.archive,
+            request,
+            output_mode=FullDiagnosticMode(),
+            selected_action_id=None,
+        )
+        return require_full_diagnostic_success(
+            outcome,
+            consumer="H-Group runtime evaluation",
+        )
 
     if isinstance(cache_hit, jax.core.Tracer):
         result = jax.lax.cond(cache_hit, use_cached, evaluate, operand=None)
@@ -238,10 +249,9 @@ def h_group_constraint_info(
             raise ValueError("acting agent is outside the environment topology")
 
     is_acting_player = jnp.arange(num_agents, dtype=jnp.int8) == acting_agent
-    hsm_violation = (
-        is_acting_player.astype(jnp.float32)
-        * action_time.final_violation.astype(jnp.float32)
-    )
+    hsm_violation = is_acting_player.astype(
+        jnp.float32
+    ) * action_time.final_violation.astype(jnp.float32)
     return jax.lax.stop_gradient(
         {
             "is_acting_player": is_acting_player,

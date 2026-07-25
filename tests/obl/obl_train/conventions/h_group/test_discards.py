@@ -6,6 +6,9 @@ import jax.numpy as jnp
 import pytest
 
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.outcomes import (
+    require_full_diagnostic_success,
+)
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
@@ -17,6 +20,19 @@ from obl.obl_train.conventions.h_group.contract import (
     Classifier,
     EvidenceFlag,
 )
+
+_public_evaluate_hsm = h_group.evaluate_hsm
+
+
+def _evaluate_hsm(*args, **kwargs) -> h_group.HSMResult:
+    """Evaluate the public full-diagnostic test contract."""
+
+    outcome = _public_evaluate_hsm(
+        *args,
+        output_mode=h_group.FullDiagnosticMode(),
+        **kwargs,
+    )
+    return require_full_diagnostic_success(outcome, consumer="discard test")
 
 
 def _game(dealt_identities: tuple[int, ...], num_players: int = 2) -> BoundaryZeroGame:
@@ -146,7 +162,7 @@ def test_untouched_known_trash_does_not_become_or_move_chop() -> None:
     archive = _archive_with_untouched_known_trash()
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(12, dtype=jnp.int16),
@@ -174,7 +190,7 @@ def test_untouched_known_trash_discard_does_not_end_early_game() -> None:
     archive = h_group.record_transition(implementation, archive, _discard(0))
     only_discard = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(13, dtype=jnp.int16),
@@ -202,12 +218,14 @@ def test_every_known_trash_card_precedes_chop_without_becoming_chop() -> None:
     )
     archive = h_group.record_transition(implementation, archive, _clue(1, 0))
     archive = h_group.record_transition(implementation, archive, _clue(0, 1))
-    archive = h_group.record_transition(implementation, archive, _clue(1, 0, color=True))
+    archive = h_group.record_transition(
+        implementation, archive, _clue(1, 0, color=True)
+    )
     archive = h_group.record_transition(implementation, archive, _clue(0, 1))
     archive = h_group.record_transition(implementation, archive, _play(0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True).at[10].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(5, dtype=jnp.int16),
@@ -250,11 +268,15 @@ def test_duplicate_clued_copy_is_known_trash_before_chop() -> None:
     )
     archive = h_group.record_transition(implementation, archive, _clue(1, 3))
     archive = h_group.record_transition(implementation, archive, _clue(0, 3))
-    archive = h_group.record_transition(implementation, archive, _clue(1, 0, color=True))
-    archive = h_group.record_transition(implementation, archive, _clue(0, 0, color=True))
+    archive = h_group.record_transition(
+        implementation, archive, _clue(1, 0, color=True)
+    )
+    archive = h_group.record_transition(
+        implementation, archive, _clue(0, 0, color=True)
+    )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[1].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(4, dtype=jnp.int16),
@@ -285,7 +307,7 @@ def test_early_game_chop_discard_violates_while_play_clue_remains() -> None:
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[10].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -316,7 +338,7 @@ def test_early_game_chop_discard_violates_while_save_clue_remains() -> None:
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[19].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -346,7 +368,7 @@ def test_chop_discard_follows_without_a_clue_and_ends_early_game() -> None:
     archive = h_group.record_transition(implementation, archive, _clue(1, 4))
     only_discard = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True)
 
-    action_time = h_group.evaluate_hsm(
+    action_time = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -363,7 +385,7 @@ def test_chop_discard_follows_without_a_clue_and_ends_early_game() -> None:
     assert bool(action_time.action_classification.final_follow_mask[0])
 
     archive = h_group.record_transition(implementation, archive, _discard(5))
-    later = h_group.evaluate_hsm(
+    later = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -396,7 +418,7 @@ def test_tempo_clue_does_not_block_early_game_chop_discard() -> None:
     archive = h_group.record_transition(implementation, archive, _clue(0, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[0].set(True).at[15].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),
@@ -426,14 +448,16 @@ def test_trash_and_chop_preserve_stable_card_ids_after_compaction() -> None:
     )
     archive = h_group.record_transition(implementation, archive, _clue(1, 0))
     archive = h_group.record_transition(implementation, archive, _clue(0, 1))
-    archive = h_group.record_transition(implementation, archive, _clue(1, 0, color=True))
+    archive = h_group.record_transition(
+        implementation, archive, _clue(1, 0, color=True)
+    )
     archive = h_group.record_transition(implementation, archive, _clue(0, 1))
     archive = h_group.record_transition(implementation, archive, _play(0))
     archive = h_group.record_transition(implementation, archive, _discard(5))
     archive = h_group.record_transition(implementation, archive, _clue(1, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(7, dtype=jnp.int16),
@@ -466,13 +490,15 @@ def test_later_reveal_and_draw_do_not_rewrite_discard_classification() -> None:
     )
     archive = h_group.record_transition(implementation, archive, _clue(1, 0))
     archive = h_group.record_transition(implementation, archive, _clue(0, 1))
-    archive = h_group.record_transition(implementation, archive, _clue(1, 0, color=True))
+    archive = h_group.record_transition(
+        implementation, archive, _clue(1, 0, color=True)
+    )
     archive = h_group.record_transition(implementation, archive, _clue(0, 1))
     archive = h_group.record_transition(implementation, archive, _play(0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True)
 
     def evaluate(evidence_boundary: int) -> h_group.HSMResult:
-        return h_group.evaluate_hsm(
+        return _evaluate_hsm(
             implementation,
             archive,
             target_boundary=jnp.asarray(5, dtype=jnp.int16),
@@ -524,7 +550,7 @@ def test_chop_discard_uses_every_standard_hand_geometry(num_players: int) -> Non
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:hand_size].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
@@ -562,7 +588,7 @@ def test_fully_clued_hand_has_no_ordinary_discard_target() -> None:
     archive = h_group.record_transition(implementation, archive, _clue(0, 0))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:5].set(True)
 
-    result = h_group.evaluate_hsm(
+    result = _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(2, dtype=jnp.int16),

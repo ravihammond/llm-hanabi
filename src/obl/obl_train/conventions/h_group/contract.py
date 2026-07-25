@@ -6,6 +6,7 @@ convention interpretation, solver, workflow adapter, reward, or policy logic.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import IntEnum
 
 import jax.numpy as jnp
@@ -31,6 +32,16 @@ NULL_CARD_ID = -1
 NULL_PLAYER_ID = -1
 NULL_ACTION_ID = -1
 NULL_CLUE_VALUE = -1
+
+
+@dataclass(frozen=True, slots=True)
+class FullDiagnosticMode:
+    """Static executable mode that materializes complete HSM diagnostics."""
+
+
+@dataclass(frozen=True, slots=True)
+class SelectedActionMode:
+    """Static executable mode that projects exactly one selected action."""
 
 
 class ActionKind(IntEnum):
@@ -89,6 +100,14 @@ class ExactStatus(IntEnum):
 
     EXACT_TRUSTED = 1
     EXACT_RELAXED = 2
+
+
+class HSMEvaluationFailureCategory(IntEnum):
+    """Typed failure categories that replace partial semantic publication."""
+
+    OBSERVER_EVIDENCE_UNSATISFIABLE = 1
+    SEMANTIC_PROGRAM_UNSATISFIABLE = 2
+    STRUCTURAL_INVARIANT_FAILURE = 3
 
 
 @struct.dataclass
@@ -395,6 +414,149 @@ class HSMResult:
 
 
 @struct.dataclass
+class HSMDiagnoses:
+    """Fixed-shape complete diagnoses materialized by full-diagnostic mode.
+
+    The current chronological implementation has one canonical exact semantic
+    interpretation. The leading validity axis makes that interpretation
+    explicit, so reduction padding can never be mistaken for an empty success.
+
+    Attributes:
+        count: Number of valid HSM Diagnosis rows.
+        valid: Validity mask for padded HSM Diagnosis rows.
+        card_notes: Correlated card notes for each valid interpretation.
+        play_connections: Correlated Play Connections.
+        obligations: Correlated Connection Obligations.
+        action_classification: Correlated HSM Classification Rows.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    card_notes: CardNotes
+    play_connections: PlayConnections
+    obligations: Obligations
+    action_classification: ActionClassification
+
+
+@struct.dataclass
+class HSMConsensusProjection:
+    """Claims shared by every valid diagnosis in a full result.
+
+    Attributes:
+        card_notes: Card notes shared by every diagnosis.
+        play_connections: Play Connections shared by every diagnosis.
+        obligations: Connection Obligations shared by every diagnosis.
+        action_classification: Classification claims shared by every diagnosis.
+    """
+
+    card_notes: CardNotes
+    play_connections: PlayConnections
+    obligations: Obligations
+    action_classification: ActionClassification
+
+
+@struct.dataclass
+class HSMFullDiagnosticPayload:
+    """Successful full-diagnostic payload for one evaluation coordinate.
+
+    Attributes:
+        result: Complete HSM Result for the coordinate.
+        diagnoses: Complete fixed-shape HSM Diagnosis rows.
+        consensus: Claims shared by every valid diagnosis.
+    """
+
+    result: HSMResult
+    diagnoses: HSMDiagnoses
+    consensus: HSMConsensusProjection
+
+
+@struct.dataclass
+class HSMSelectedActionProjection:
+    """Successful exact projection for one selected Canonical Action ID.
+
+    Attributes:
+        generation_id: Archive Generation ID interpreted by this projection.
+        target_boundary: Replay Boundary whose action is classified.
+        evidence_boundary: Replay Boundary supplying Observer-Legal Evidence.
+        perspective_player: Selected outer observer.
+        semantic_profile_id: Stable semantic-profile identity.
+        exact_status: Exact completion status.
+        selected_action_id: Projected Canonical Action ID.
+        final_follow: Aggregate Follow for the selected action.
+        final_violation: Aggregate Violation for the selected action.
+        rule_follow_mask: Per-row Follow classifications.
+        rule_violation_mask: Per-row Violation classifications.
+    """
+
+    generation_id: jnp.ndarray
+    target_boundary: jnp.ndarray
+    evidence_boundary: jnp.ndarray
+    perspective_player: jnp.ndarray
+    semantic_profile_id: jnp.ndarray
+    exact_status: jnp.ndarray
+    selected_action_id: jnp.ndarray
+    final_follow: jnp.ndarray
+    final_violation: jnp.ndarray
+    rule_follow_mask: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
+
+
+@struct.dataclass
+class HSMEvaluationFailure:
+    """Fixed-shape typed failure published instead of an HSM success.
+
+    Attributes:
+        category: Typed failure category.
+        generation_id: Failed Archive Generation ID.
+        target_boundary: Failed target Replay Boundary.
+        evidence_boundary: Failed evidence Replay Boundary.
+        perspective_player: Selected outer observer.
+        semantic_profile_id: Stable semantic-profile identity.
+    """
+
+    category: jnp.ndarray
+    generation_id: jnp.ndarray
+    target_boundary: jnp.ndarray
+    evidence_boundary: jnp.ndarray
+    perspective_player: jnp.ndarray
+    semantic_profile_id: jnp.ndarray
+
+
+@struct.dataclass
+class HSMFullDiagnosticOutcome:
+    """Mutually exclusive full-diagnostic success or typed failure.
+
+    Attributes:
+        success_valid: Whether the success payload is active.
+        failure_valid: Whether the failure payload is active.
+        success: Complete diagnostic payload or canonical padding.
+        failure: Typed failure or canonical padding.
+    """
+
+    success_valid: jnp.ndarray
+    failure_valid: jnp.ndarray
+    success: HSMFullDiagnosticPayload
+    failure: HSMEvaluationFailure
+
+
+@struct.dataclass
+class HSMSelectedActionOutcome:
+    """Mutually exclusive selected-action success or typed failure.
+
+    Attributes:
+        success_valid: Whether the selected-action projection is active.
+        failure_valid: Whether the failure payload is active.
+        success: Exact selected-action projection or canonical padding.
+        failure: Typed failure or canonical padding.
+    """
+
+    success_valid: jnp.ndarray
+    failure_valid: jnp.ndarray
+    success: HSMSelectedActionProjection
+    failure: HSMEvaluationFailure
+
+
+@struct.dataclass
 class ActionTimeClassificationRecord:
     """Detached selected-action meaning captured before its transition.
 
@@ -443,7 +605,7 @@ def empty_hsm_result(
     *,
     generation_id: jnp.ndarray,
     request: HSMEvaluationRequest,
-    exact_status: ExactStatus,
+    exact_status: ExactStatus | jnp.ndarray,
 ) -> HSMResult:
     """Construct a canonically padded result for implementations and fixtures.
 
@@ -480,7 +642,7 @@ def empty_hsm_result(
         evidence_boundary=request.evidence_boundary,
         perspective_player=request.perspective_player,
         semantic_profile_id=request.semantic_profile.profile_id,
-        exact_status=jnp.asarray(int(exact_status), dtype=jnp.uint8),
+        exact_status=jnp.asarray(exact_status, dtype=jnp.uint8),
         card_notes=CardNotes(
             valid=hand_bool,
             stable_card_id=hand_ids,
@@ -565,69 +727,3 @@ def empty_hsm_result(
             obligation_capacity=jnp.asarray(MAX_OBLIGATIONS, dtype=jnp.int8),
         ),
     )
-
-
-def validate_hsm_result(
-    result: HSMResult,
-    request: HSMEvaluationRequest,
-) -> None:
-    """Validate public action-classification invariants in eager code.
-
-    Args:
-        result: Complete result to validate before publication.
-        request: Request whose legal-action geometry produced the result.
-
-    Raises:
-        ValueError: If capacity is exceeded, unavailable semantics are populated,
-            masks overlap, classify NOOP or illegal actions, or populate padded
-            action slots.
-    """
-
-    if not bool(result.capacity_diagnostics.within_proven_capacity):
-        raise ValueError("HSM Result exceeds a proven structural capacity")
-
-    classification = result.action_classification
-    overlap = jnp.logical_and(
-        classification.final_follow_mask,
-        classification.final_violation_mask,
-    )
-    if bool(jnp.any(overlap)):
-        raise ValueError("final follow and violation masks must be disjoint")
-
-    final_classified = jnp.logical_or(
-        classification.final_follow_mask,
-        classification.final_violation_mask,
-    )
-    rule_classified = jnp.any(
-        jnp.logical_or(
-            classification.rule_follow_mask,
-            classification.rule_violation_mask,
-        ),
-        axis=0,
-    )
-    classified = jnp.logical_or(final_classified, rule_classified)
-    action_semantics_populated = jnp.logical_or(
-        jnp.any(classified),
-        jnp.logical_or(
-            jnp.any(classification.focused_meaning_mask),
-            jnp.any(classification.semantic_evidence_mask),
-        ),
-    )
-    if not bool(classification.available) and bool(action_semantics_populated):
-        raise ValueError(
-            "action semantics must be empty when classification is unavailable"
-        )
-
-    noop_action_id = int(request.noop_action_id)
-    if bool(classified[noop_action_id]):
-        raise ValueError("acting-player NOOP must remain semantically neutral")
-    if bool(
-        jnp.any(jnp.logical_and(classified, jnp.logical_not(request.legal_action_mask)))
-    ):
-        raise ValueError("HSM classification must be a subset of legal actions")
-    if bool(
-        jnp.any(
-            jnp.logical_and(classified, jnp.logical_not(classification.action_valid))
-        )
-    ):
-        raise ValueError("padded action slots cannot be semantically classified")

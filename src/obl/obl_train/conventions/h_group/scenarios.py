@@ -14,6 +14,7 @@ from .api import (
     initialize_archive,
     record_transition,
 )
+from .outcomes import require_full_diagnostic_success
 from .contract import (
     MAX_TRANSITIONS,
     NULL_CARD_ID,
@@ -21,6 +22,7 @@ from .contract import (
     NULL_PLAYER_ID,
     BoundaryZeroGame,
     CanonicalTransition,
+    FullDiagnosticMode,
     HSMEvaluationRequest,
     HSMResult,
 )
@@ -208,7 +210,7 @@ def run_scenario(
         )
 
     request = scenario.request
-    actual = evaluate_hsm(
+    outcome = evaluate_hsm(
         implementation,
         archive,
         target_boundary=request.target_boundary,
@@ -218,6 +220,11 @@ def run_scenario(
         noop_action_id=request.noop_action_id,
         legal_action_mask=request.legal_action_mask,
         semantic_profile=request.semantic_profile,
+        output_mode=FullDiagnosticMode(),
+    )
+    actual = require_full_diagnostic_success(
+        outcome,
+        consumer="chronological HSM scenario",
     )
     assert_hsm_results_equal(actual, scenario.expected_result)
     return actual
