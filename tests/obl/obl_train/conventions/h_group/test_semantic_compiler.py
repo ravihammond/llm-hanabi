@@ -8,6 +8,7 @@ from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import semantics as semantic_compiler
 from obl.obl_train.conventions.h_group.semantics import (
     ApplicationState,
+    ClassificationKind,
     ClassificationSpec,
     ConventionApplication,
     ConventionApplicationCoordinate,
@@ -15,6 +16,7 @@ from obl.obl_train.conventions.h_group.semantics import (
     ConventionProgram,
     DerivedBelief,
     DerivedBeliefKind,
+    DiagnosisOutputSpec,
     FormulaKind,
     FormulaNode,
     GroundedFact,
@@ -22,6 +24,7 @@ from obl.obl_train.conventions.h_group.semantics import (
     MeaningConstraint,
     MistakenAction,
     RecordKind,
+    SemanticValueSpec,
     SymbolicGuard,
     canonical_formula,
     compile_convention_program,
@@ -353,8 +356,7 @@ def test_compilation_preserves_correlated_diagnoses_and_merges_equal_signatures(
     assert play_diagnosis.classifications["action-7"].follow
     assert not play_diagnosis.classifications["action-7"].violation
     assert save_diagnosis.physical_guard.worlds == frozenset({2})
-    assert play_diagnosis.physical_guard.name == "diagnosis-adversarial-collision-0"
-    assert save_diagnosis.physical_guard.name == "diagnosis-adversarial-collision-1"
+    assert play_diagnosis.physical_guard.name != save_diagnosis.physical_guard.name
     assert set(save_diagnosis.active_beliefs) == {"save-belief"}
     assert not save_diagnosis.classifications["action-7"].follow
     assert save_diagnosis.classifications["action-7"].violation
@@ -378,6 +380,198 @@ def test_compilation_preserves_correlated_diagnoses_and_merges_equal_signatures(
     assert (
         reversed_rows.aggregate_classifications == compilation.aggregate_classifications
     )
+
+
+def test_semantic_signature_label_survives_unrelated_world_retraction() -> None:
+    """A retained exact signature keeps its stable diagnosis label."""
+
+    earlier = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Focused Clue",
+        meaning="Play",
+        subject_kind="card",
+        subject_id=4,
+        guard=SymbolicGuard("earlier-signature", frozenset({1})),
+    )
+    retained = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Focused Clue",
+        meaning="Save",
+        subject_kind="card",
+        subject_id=4,
+        guard=SymbolicGuard("retained-signature", frozenset({2})),
+    )
+    historical = compile_convention_program(
+        ConventionProgram(
+            applications=(
+                ConventionApplicationSpec(earlier),
+                ConventionApplicationSpec(retained),
+            ),
+        ),
+        evidence_boundary=1,
+        surviving_worlds=frozenset({1, 2}),
+    )
+    retained_label = next(
+        diagnosis.physical_guard.name
+        for diagnosis in historical.diagnoses
+        if diagnosis.physical_guard.worlds == frozenset({2})
+    )
+
+    hindsight = historical.with_evidence(
+        evidence_boundary=2,
+        surviving_worlds=frozenset({2}),
+    )
+
+    assert hindsight.diagnoses[0].physical_guard.name == retained_label
+
+
+def test_requested_outputs_define_the_minimum_complete_semantic_partition() -> None:
+    """Unrequested differences merge without dropping declared semantic values."""
+
+    shared_play = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Focused Clue",
+        meaning="Play",
+        subject_kind="card",
+        subject_id=4,
+        guard=SymbolicGuard("shared-play", frozenset({1, 2})),
+    )
+    unrequested_save = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Focused Clue",
+        meaning="Save",
+        subject_kind="card",
+        subject_id=4,
+        guard=SymbolicGuard("world-one-save", frozenset({1})),
+    )
+    play_formula = canonical_formula(
+        FormulaKind.APPLICATION,
+        application=shared_play,
+    )
+    false_formula = canonical_formula(FormulaKind.FALSE)
+    compilation = compile_convention_program(
+        ConventionProgram(
+            applications=(
+                ConventionApplicationSpec(shared_play),
+                ConventionApplicationSpec(unrequested_save),
+            ),
+            formulas=(play_formula, false_formula),
+            classifications=(
+                ClassificationSpec(
+                    "focused-clue-play",
+                    follow_formula_id=play_formula.formula_id,
+                    violation_formula_id=false_formula.formula_id,
+                    classification_kind=ClassificationKind.RULE_LEVEL,
+                ),
+            ),
+            semantic_values=(
+                SemanticValueSpec("focus-is-play", play_formula.formula_id),
+            ),
+            outputs=DiagnosisOutputSpec(
+                applications=(shared_play,),
+                classifications=("focused-clue-play",),
+                semantic_values=("focus-is-play",),
+            ),
+        ),
+        evidence_boundary=1,
+        surviving_worlds=frozenset({1, 2}),
+    )
+
+    assert len(compilation.diagnoses) == 1
+    diagnosis = compilation.diagnoses[0]
+    assert diagnosis.physical_guard.worlds == frozenset({1, 2})
+    assert set(diagnosis.applications) == {shared_play}
+    assert diagnosis.semantic_values == {"focus-is-play": True}
+    assert (
+        diagnosis.classifications["focused-clue-play"].classification_kind
+        is ClassificationKind.RULE_LEVEL
+    )
+
+
+def test_exact_solver_is_invariant_to_branch_and_query_policy() -> None:
+    """Permitted exact policies match the bounded canonical partition."""
+
+    play = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Focused Clue",
+        meaning="Play",
+        subject_kind="card",
+        subject_id=4,
+        guard=SymbolicGuard("play-worlds", frozenset({1, 3})),
+    )
+    save = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Focused Clue",
+        meaning="Save",
+        subject_kind="card",
+        subject_id=4,
+        guard=SymbolicGuard("save-world", frozenset({2})),
+    )
+    play_formula = canonical_formula(FormulaKind.APPLICATION, application=play)
+    save_formula = canonical_formula(FormulaKind.APPLICATION, application=save)
+    program = ConventionProgram(
+        applications=(
+            ConventionApplicationSpec(play),
+            ConventionApplicationSpec(save),
+        ),
+        formulas=(play_formula, save_formula),
+        derived_beliefs=(
+            DerivedBelief("play-belief", "card", 4, play_formula.formula_id),
+            DerivedBelief("save-belief", "card", 4, save_formula.formula_id),
+        ),
+        classifications=(
+            ClassificationSpec(
+                "action-7",
+                play_formula.formula_id,
+                save_formula.formula_id,
+            ),
+        ),
+    )
+    canonical = semantic_compiler._compile_convention_program(
+        program,
+        evidence_boundary=1,
+        surviving_worlds=frozenset({1, 2, 3}),
+        previous=None,
+        solver_policy=semantic_compiler._ExactSolverPolicy(),
+    )
+    alternate = semantic_compiler._compile_convention_program(
+        program,
+        evidence_boundary=1,
+        surviving_worlds=frozenset({1, 2, 3}),
+        previous=None,
+        solver_policy=semantic_compiler._ExactSolverPolicy(
+            branch_order=(3, 2, 1),
+            query_mode=semantic_compiler._ExactQueryMode.SEPARATE,
+        ),
+    )
+
+    assert alternate.diagnoses == canonical.diagnoses
+    assert alternate.consensus == canonical.consensus
+    assert alternate.aggregate_classifications == canonical.aggregate_classifications
+    assert {
+        (
+            diagnosis.physical_guard.worlds,
+            frozenset(diagnosis.active_beliefs),
+            diagnosis.classifications["action-7"].follow,
+            diagnosis.classifications["action-7"].violation,
+        )
+        for diagnosis in canonical.diagnoses
+    } == {
+        (frozenset({1, 3}), frozenset({"play-belief"}), True, False),
+        (frozenset({2}), frozenset({"save-belief"}), False, True),
+    }
 
 
 def test_selected_classification_matches_full_projection_without_diagnoses() -> None:
@@ -436,6 +630,86 @@ def test_selected_classification_matches_full_projection_without_diagnoses() -> 
 
     assert selected == full.aggregate_classifications["action-7"]
     assert not hasattr(selected, "diagnoses")
+
+
+def test_selected_classification_slices_to_its_witness_formulas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Selected mode does not evaluate unrelated diagnostic formula roots."""
+
+    selected_application = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Focused Clue",
+        meaning="Play",
+        subject_kind="action",
+        subject_id=7,
+        guard=SymbolicGuard("selected-follow", frozenset({1})),
+    )
+    unrelated_application = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Good Touch",
+        meaning="Future Play",
+        subject_kind="card",
+        subject_id=4,
+        guard=SymbolicGuard("unrelated-diagnostic", frozenset({1})),
+    )
+    selected_formula = canonical_formula(
+        FormulaKind.APPLICATION,
+        application=selected_application,
+    )
+    unrelated_formula = canonical_formula(
+        FormulaKind.APPLICATION,
+        application=unrelated_application,
+    )
+    false_formula = canonical_formula(FormulaKind.FALSE)
+    program = ConventionProgram(
+        applications=(
+            ConventionApplicationSpec(selected_application),
+            ConventionApplicationSpec(unrelated_application),
+        ),
+        formulas=(selected_formula, unrelated_formula, false_formula),
+        derived_beliefs=(
+            DerivedBelief(
+                "unrelated-belief",
+                "card",
+                4,
+                unrelated_formula.formula_id,
+            ),
+        ),
+        classifications=(
+            ClassificationSpec(
+                "selected-action",
+                selected_formula.formula_id,
+                false_formula.formula_id,
+            ),
+        ),
+    )
+    original = semantic_compiler._formula_true_worlds
+
+    def reject_unrelated_formula(formula_id: str, *args, **kwargs):
+        if formula_id == unrelated_formula.formula_id:
+            raise AssertionError("selected mode evaluated an unrelated formula")
+        return original(formula_id, *args, **kwargs)
+
+    monkeypatch.setattr(
+        semantic_compiler,
+        "_formula_true_worlds",
+        reject_unrelated_formula,
+    )
+
+    selected = compile_selected_classification(
+        program,
+        evidence_boundary=1,
+        surviving_worlds=frozenset({1}),
+        classification_id="selected-action",
+    )
+
+    assert selected.follow
+    assert not selected.violation
 
 
 def test_later_evidence_resolves_a_correlated_composite_without_leaf_resolution() -> (
