@@ -46,6 +46,14 @@ class RecordKind(IntEnum):
     MISTAKEN_ACTION = 4
 
 
+class DerivedBeliefKind(IntEnum):
+    """Diagnosis-visible kinds supported by a Justification Formula."""
+
+    CARD_BELIEF = 0
+    PLAY_CONNECTION = 1
+    CONNECTION_OBLIGATION = 2
+
+
 @dataclass(frozen=True)
 class SymbolicGuard:
     """A stable symbolic predicate over correlated physical worlds.
@@ -229,6 +237,7 @@ class DerivedBelief:
         subject_kind: Kind of semantic subject described by the belief.
         subject_id: Stable identifier of the semantic subject.
         formula_id: Canonical complete-justification root.
+        belief_kind: Diagnosis-visible semantic output kind.
     """
 
     record_kind: ClassVar[RecordKind] = RecordKind.DERIVED_BELIEF
@@ -236,11 +245,112 @@ class DerivedBelief:
     subject_kind: str
     subject_id: int
     formula_id: str
+    belief_kind: DerivedBeliefKind = DerivedBeliefKind.CARD_BELIEF
 
     def __post_init__(self) -> None:
         _validate_named_record(self.belief_id, self.subject_kind, self.subject_id)
         if not self.formula_id:
             raise ValueError("a Derived Belief requires a Justification Formula")
+        if not isinstance(self.belief_kind, DerivedBeliefKind):
+            raise ValueError("a Derived Belief requires a known semantic output kind")
+
+
+@dataclass(frozen=True)
+class ClassificationSpec:
+    """One compiler-declared hierarchy-resolved classification output.
+
+    Attributes:
+        classification_id: Stable rule-and-action row identifier.
+        follow_formula_id: Formula proving Follow in a complete diagnosis.
+        violation_formula_id: Formula proving Violation in a complete diagnosis.
+    """
+
+    classification_id: str
+    follow_formula_id: str
+    violation_formula_id: str
+
+    def __post_init__(self) -> None:
+        if (
+            not self.classification_id
+            or not self.follow_formula_id
+            or not self.violation_formula_id
+        ):
+            raise ValueError("a Classification Spec requires complete identifiers")
+
+
+@dataclass(frozen=True)
+class HSMClassification:
+    """One exact Follow/Violation row in a diagnosis or aggregate projection."""
+
+    follow: bool
+    violation: bool
+
+
+@dataclass(frozen=True)
+class HSMDiagnosis:
+    """One complete correlated semantic signature and its Physical Guard."""
+
+    physical_guard: SymbolicGuard
+    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication]
+    active_beliefs: Mapping[str, DerivedBelief]
+    classifications: Mapping[str, HSMClassification]
+
+    @property
+    def play_connections(self) -> Mapping[str, DerivedBelief]:
+        """Return reason-separated Play Connections in this diagnosis."""
+
+        return MappingProxyType(
+            {
+                belief_id: belief
+                for belief_id, belief in self.active_beliefs.items()
+                if belief.belief_kind is DerivedBeliefKind.PLAY_CONNECTION
+            }
+        )
+
+    @property
+    def connection_obligations(self) -> Mapping[str, DerivedBelief]:
+        """Return reason-separated Connection Obligations in this diagnosis."""
+
+        return MappingProxyType(
+            {
+                belief_id: belief
+                for belief_id, belief in self.active_beliefs.items()
+                if belief.belief_kind is DerivedBeliefKind.CONNECTION_OBLIGATION
+            }
+        )
+
+
+@dataclass(frozen=True)
+class HSMConsensus:
+    """Semantic claims that are true in every surviving HSM Diagnosis."""
+
+    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication]
+    active_beliefs: Mapping[str, DerivedBelief]
+    classifications: Mapping[str, HSMClassification]
+
+    @property
+    def play_connections(self) -> Mapping[str, DerivedBelief]:
+        """Return Play Connections shared by every diagnosis."""
+
+        return MappingProxyType(
+            {
+                belief_id: belief
+                for belief_id, belief in self.active_beliefs.items()
+                if belief.belief_kind is DerivedBeliefKind.PLAY_CONNECTION
+            }
+        )
+
+    @property
+    def connection_obligations(self) -> Mapping[str, DerivedBelief]:
+        """Return Connection Obligations shared by every diagnosis."""
+
+        return MappingProxyType(
+            {
+                belief_id: belief
+                for belief_id, belief in self.active_beliefs.items()
+                if belief.belief_kind is DerivedBeliefKind.CONNECTION_OBLIGATION
+            }
+        )
 
 
 @dataclass(frozen=True)
@@ -400,6 +510,7 @@ class ConventionProgram:
         meaning_constraints: Rule-owned constraints over peer meanings.
         formulas: Canonical shared Justification Formula nodes.
         derived_beliefs: Convention-dependent semantic output declarations.
+        classifications: Compiler-declared hierarchy-resolved output rows.
         mistaken_actions: Universally proven mistaken-action declarations.
     """
 
@@ -409,6 +520,7 @@ class ConventionProgram:
     meaning_constraints: Tuple[MeaningConstraint, ...] = ()
     formulas: Tuple[FormulaNode, ...] = ()
     derived_beliefs: Tuple[DerivedBelief, ...] = ()
+    classifications: Tuple[ClassificationSpec, ...] = ()
     mistaken_actions: Tuple[MistakenAction, ...] = ()
 
 
@@ -443,6 +555,9 @@ class ConventionCompilation:
         constraint_states: Exact states of Meaning Constraints.
         formula_states: Exact states of canonical formula nodes.
         active_beliefs: Beliefs with at least one possible justification.
+        diagnoses: Complete correlated semantic signatures.
+        consensus: Claims true in every diagnosis.
+        aggregate_classifications: Universal Follow and existential Violation.
         mistaken_actions: Universally proven mistaken actions by transition.
         reevaluated_formula_ids: Reverse dependency closure affected by evidence.
     """
@@ -457,6 +572,9 @@ class ConventionCompilation:
     constraint_states: Mapping[str, ApplicationState]
     formula_states: Mapping[str, ApplicationState]
     active_beliefs: Mapping[str, DerivedBelief]
+    diagnoses: Tuple[HSMDiagnosis, ...]
+    consensus: HSMConsensus
+    aggregate_classifications: Mapping[str, HSMClassification]
     mistaken_actions: Mapping[int, MistakenAction]
     reevaluated_formula_ids: FrozenSet[str]
 
@@ -621,12 +739,197 @@ def _affected_formula_closure(
     return affected
 
 
+def _semantic_signature_hash(signature: tuple) -> str:
+    """Return the non-authoritative shortlist hash for a semantic signature."""
+
+    encoded = json.dumps(signature, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def _solve_correlated_diagnoses(
+    *,
+    surviving_worlds: FrozenSet[int],
+    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication],
+    beliefs: Mapping[str, DerivedBelief],
+    classifications: Mapping[str, ClassificationSpec],
+    formula_true_worlds: Mapping[str, FrozenSet[int]],
+) -> tuple[
+    Tuple[HSMDiagnosis, ...],
+    HSMConsensus,
+    Mapping[str, HSMClassification],
+]:
+    """Partition physical worlds by complete compiler-requested semantics.
+
+    The SHA-256 digest only shortlists candidate groups. Every candidate still
+    requires complete canonical signature equality, so a digest collision
+    cannot merge incompatible diagnoses.
+    """
+
+    application_items = tuple(
+        sorted(
+            applications.items(),
+            key=lambda item: json.dumps(
+                _application_payload(item[0]),
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+        )
+    )
+    belief_items = tuple(sorted(beliefs.items()))
+    classification_items = tuple(sorted(classifications.items()))
+    signature_buckets: dict[str, list[int]] = {}
+    grouped_signatures: list[tuple[tuple, set[int], str]] = []
+    for world in sorted(surviving_worlds):
+        application_values = tuple(
+            world in coordinate.guard.worlds for coordinate, _ in application_items
+        )
+        belief_values = tuple(
+            world in formula_true_worlds[belief.formula_id]
+            for _, belief in belief_items
+        )
+        classification_values = tuple(
+            (
+                world in formula_true_worlds[spec.follow_formula_id],
+                world in formula_true_worlds[spec.violation_formula_id],
+            )
+            for _, spec in classification_items
+        )
+        if any(follow and violation for follow, violation in classification_values):
+            raise ValueError(
+                "a complete semantic world cannot both Follow and Violate one "
+                "classification row"
+            )
+        signature = (
+            application_values,
+            belief_values,
+            classification_values,
+        )
+        signature_hash = _semantic_signature_hash(signature)
+        matching_group = None
+        for group_index in signature_buckets.get(signature_hash, ()):
+            if grouped_signatures[group_index][0] == signature:
+                matching_group = group_index
+                break
+        if matching_group is None:
+            matching_group = len(grouped_signatures)
+            grouped_signatures.append((signature, set(), signature_hash))
+            signature_buckets.setdefault(signature_hash, []).append(matching_group)
+        grouped_signatures[matching_group][1].add(world)
+
+    diagnoses = []
+    for diagnosis_index, (signature, worlds, signature_hash) in enumerate(
+        grouped_signatures
+    ):
+        application_values, belief_values, classification_values = signature
+        label = f"diagnosis-{signature_hash}-{diagnosis_index}"
+        diagnosis_applications = {
+            coordinate: ConventionApplication(
+                coordinate,
+                (ApplicationState.TRUE if value else ApplicationState.FALSE),
+            )
+            for (coordinate, _), value in zip(
+                application_items, application_values, strict=True
+            )
+        }
+        diagnosis_beliefs = {
+            belief_id: belief
+            for (belief_id, belief), value in zip(
+                belief_items, belief_values, strict=True
+            )
+            if value
+        }
+        diagnosis_classifications = {
+            classification_id: HSMClassification(*value)
+            for (classification_id, _), value in zip(
+                classification_items, classification_values, strict=True
+            )
+        }
+        diagnoses.append(
+            HSMDiagnosis(
+                physical_guard=SymbolicGuard(label, frozenset(worlds)),
+                applications=MappingProxyType(diagnosis_applications),
+                active_beliefs=MappingProxyType(diagnosis_beliefs),
+                classifications=MappingProxyType(diagnosis_classifications),
+            )
+        )
+
+    unanimous_applications = {
+        coordinate: diagnoses[0].applications[coordinate]
+        for coordinate, _ in application_items
+        if all(
+            diagnosis.applications[coordinate].state is ApplicationState.TRUE
+            for diagnosis in diagnoses
+        )
+    }
+    unanimous_beliefs = {
+        belief_id: belief
+        for belief_id, belief in belief_items
+        if all(belief_id in diagnosis.active_beliefs for diagnosis in diagnoses)
+    }
+    consensus_classifications = {
+        classification_id: HSMClassification(
+            follow=all(
+                diagnosis.classifications[classification_id].follow
+                for diagnosis in diagnoses
+            ),
+            violation=all(
+                diagnosis.classifications[classification_id].violation
+                for diagnosis in diagnoses
+            ),
+        )
+        for classification_id, _ in classification_items
+    }
+    aggregate_classifications = {
+        classification_id: HSMClassification(
+            follow=consensus_classifications[classification_id].follow,
+            violation=any(
+                diagnosis.classifications[classification_id].violation
+                for diagnosis in diagnoses
+            ),
+        )
+        for classification_id, _ in classification_items
+    }
+    return (
+        tuple(diagnoses),
+        HSMConsensus(
+            applications=MappingProxyType(unanimous_applications),
+            active_beliefs=MappingProxyType(unanimous_beliefs),
+            classifications=MappingProxyType(consensus_classifications),
+        ),
+        MappingProxyType(aggregate_classifications),
+    )
+
+
+def _project_classifications(
+    classifications: Mapping[str, ClassificationSpec],
+    formula_true_worlds: Mapping[str, FrozenSet[int]],
+    surviving_worlds: FrozenSet[int],
+) -> Mapping[str, HSMClassification]:
+    """Project universal Follow and existential Violation without diagnoses."""
+
+    projected = {}
+    for classification_id, spec in classifications.items():
+        follow_worlds = formula_true_worlds[spec.follow_formula_id]
+        violation_worlds = formula_true_worlds[spec.violation_formula_id]
+        if follow_worlds & violation_worlds:
+            raise ValueError(
+                "a complete semantic world cannot both Follow and Violate one "
+                "classification row"
+            )
+        projected[classification_id] = HSMClassification(
+            follow=follow_worlds == surviving_worlds,
+            violation=bool(violation_worlds),
+        )
+    return MappingProxyType(projected)
+
+
 def _compile_convention_program(
     program: ConventionProgram,
     *,
     evidence_boundary: int,
     surviving_worlds: FrozenSet[int],
     previous: Optional[ConventionCompilation],
+    materialize_diagnoses: bool = True,
 ) -> ConventionCompilation:
     if evidence_boundary < 0:
         raise ValueError("evidence Replay Boundary must be nonnegative")
@@ -737,6 +1040,35 @@ def _compile_convention_program(
         for belief_id, belief in beliefs.items()
         if formula_states[belief.formula_id] is not ApplicationState.FALSE
     }
+    classifications = _unique_records(program.classifications, name="classification_id")
+    for classification in classifications.values():
+        if (
+            classification.follow_formula_id not in formulas
+            or classification.violation_formula_id not in formulas
+        ):
+            raise ValueError("Classification Spec has a dangling formula reference")
+    if materialize_diagnoses:
+        (
+            diagnoses,
+            consensus,
+            aggregate_classifications,
+        ) = _solve_correlated_diagnoses(
+            surviving_worlds=surviving_worlds,
+            applications=applications,
+            beliefs=beliefs,
+            classifications=classifications,
+            formula_true_worlds=formula_true_worlds,
+        )
+    else:
+        diagnoses = ()
+        consensus = HSMConsensus(
+            applications=MappingProxyType({}),
+            active_beliefs=MappingProxyType({}),
+            classifications=MappingProxyType({}),
+        )
+        aggregate_classifications = _project_classifications(
+            classifications, formula_true_worlds, surviving_worlds
+        )
     mistaken_actions = _unique_records(program.mistaken_actions, name="transition")
     for action in mistaken_actions.values():
         if action.formula_id not in formulas:
@@ -753,6 +1085,9 @@ def _compile_convention_program(
         constraint_states=MappingProxyType(constraint_states),
         formula_states=MappingProxyType(formula_states),
         active_beliefs=MappingProxyType(active_beliefs),
+        diagnoses=diagnoses,
+        consensus=consensus,
+        aggregate_classifications=aggregate_classifications,
         mistaken_actions=MappingProxyType(mistaken_actions),
         reevaluated_formula_ids=frozenset(affected),
     )
@@ -786,3 +1121,42 @@ def compile_convention_program(
         surviving_worlds=surviving_worlds,
         previous=None,
     )
+
+
+def compile_selected_classification(
+    program: ConventionProgram,
+    *,
+    evidence_boundary: int,
+    surviving_worlds: FrozenSet[int],
+    classification_id: str,
+) -> HSMClassification:
+    """Compile one exact classification without diagnostic materialization.
+
+    Follow is proven only when no non-Follow witness survives. Violation is true
+    when at least one Violation witness survives. The path evaluates the same
+    compiler-owned formulas as full diagnostic mode but does not construct a
+    semantic signature, HSM Diagnosis, consensus, or Physical Guard.
+
+    Args:
+        program: Canonical compiler-owned semantic program.
+        evidence_boundary: Replay Boundary supplying Observer-Legal Evidence.
+        surviving_worlds: Nonempty correlated physical worlds.
+        classification_id: Requested hierarchy-resolved classification row.
+
+    Returns:
+        Universal Follow and existential Violation for the requested row.
+
+    Raises:
+        ValueError: If the program is invalid or the row is not declared.
+    """
+
+    compilation = _compile_convention_program(
+        program,
+        evidence_boundary=evidence_boundary,
+        surviving_worlds=surviving_worlds,
+        previous=None,
+        materialize_diagnoses=False,
+    )
+    if classification_id not in compilation.aggregate_classifications:
+        raise ValueError("selected classification is not declared by the compiler")
+    return compilation.aggregate_classifications[classification_id]
