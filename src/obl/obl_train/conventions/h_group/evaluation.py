@@ -16,6 +16,7 @@ from .contract import (
     NUM_FOCUSED_MEANINGS,
     ActionTimeClassificationRecord,
     ExactStatus,
+    HSMEvaluationFailure,
     HSMResult,
 )
 from .workflow_adapters import JAXMARLHSMAdapter
@@ -202,6 +203,8 @@ class JAXMARLHSMEvaluationDecision:
         selected_action: Detached selected-action and per-rule projection.
         metric_delta: Pure additive reduction of ``cached_result``.
         next_archive: Archive after recording the accepted selected action.
+        valid: Whether a complete HSM success exists for this decision.
+        failure: Typed HSM failure or canonical inactive padding.
     """
 
     cache_identity: HSMResultCacheIdentity
@@ -209,6 +212,8 @@ class JAXMARLHSMEvaluationDecision:
     selected_action: ActionTimeClassificationRecord
     metric_delta: HSMEvaluationMetricTotals
     next_archive: HSMArchiveState
+    valid: jnp.ndarray
+    failure: HSMEvaluationFailure
 
 
 @struct.dataclass
@@ -610,13 +615,30 @@ def evaluate_jaxmarl_diagnostic_decision(
         selected_action_id=selected_action_id,
     )
     metric_delta = evaluation_metric_delta(cached_result, selected_action)
-    next_archive = adapter.record_action_archive(archive, selected_action_id)
+    advanced_archive = adapter.record_action_archive(archive, selected_action_id)
+    success_valid = outcome.success_valid
+    selected_action = jax.tree.map(
+        lambda value: jnp.where(success_valid, value, jnp.zeros_like(value)),
+        selected_action,
+    )
+    metric_delta = jax.tree.map(
+        lambda value, padding: jnp.where(success_valid, value, padding),
+        metric_delta,
+        empty_evaluation_metric_totals(),
+    )
+    next_archive = jax.tree.map(
+        lambda advanced, original: jnp.where(success_valid, advanced, original),
+        advanced_archive,
+        archive,
+    )
     return JAXMARLHSMEvaluationDecision(
         cache_identity=cache_identity,
         cached_result=jax.lax.stop_gradient(cached_result),
         selected_action=selected_action,
         metric_delta=metric_delta,
         next_archive=next_archive,
+        valid=success_valid,
+        failure=outcome.failure,
     )
 
 
@@ -681,14 +703,22 @@ def observe_jaxmarl_diagnostic_decision(
             selected_action_id=selected_action_id,
             semantic_profile=semantic_profile,
         )
-        if workflow is not None:
-            log_evaluation_decision(decision, workflow=workflow)
-        return JAXMARLHSMEvaluationState(
-            archive=decision.next_archive,
-            metric_totals=add_evaluation_metrics(
-                state.metric_totals, decision.metric_delta
-            ),
-            valid=jnp.asarray(True, dtype=jnp.bool_),
+        def publish_success(_: None) -> JAXMARLHSMEvaluationState:
+            if workflow is not None:
+                log_evaluation_decision(decision, workflow=workflow)
+            return JAXMARLHSMEvaluationState(
+                archive=decision.next_archive,
+                metric_totals=add_evaluation_metrics(
+                    state.metric_totals, decision.metric_delta
+                ),
+                valid=jnp.asarray(True, dtype=jnp.bool_),
+            )
+
+        return jax.lax.cond(
+            decision.valid,
+            publish_success,
+            reject_invalid,
+            operand=None,
         )
 
     def reject_invalid(_: None) -> JAXMARLHSMEvaluationState:

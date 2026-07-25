@@ -9,7 +9,12 @@ import pytest
 
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
-from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
+from obl.obl_train.conventions.h_group.contract import (
+    MAX_ACTIONS,
+    ExactStatus,
+    empty_hsm_result,
+)
+from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -290,6 +295,71 @@ def test_compiled_invalid_decision_stops_without_metrics_or_archive_advance() ->
 
     with pytest.raises(ValueError, match="prevented result publication"):
         h_group.require_valid_evaluation(jnp.asarray([observed.valid]))
+
+
+def test_compiled_hsm_failure_stops_without_metrics_or_archive_advance() -> None:
+    """Typed semantic failure gates every derived compiled workflow output."""
+
+    class _UnsatisfiableReplaySpine(h_group.ArchiveReplaySpine):
+        def evaluate_hsm(
+            self,
+            archive,
+            request,
+            *,
+            output_mode,
+            selected_action_id,
+        ):
+            del output_mode, selected_action_id
+            result = empty_hsm_result(
+                generation_id=archive.generation_id,
+                request=request,
+                exact_status=ExactStatus.EXACT_TRUSTED,
+            )
+            result = result.replace(
+                solver_diagnostics=result.solver_diagnostics.replace(
+                    retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
+                )
+            )
+            return full_diagnostic_outcome(result, request)
+
+    implementation = _UnsatisfiableReplaySpine()
+    history = h_group.JAXMARLHSMAdapter(implementation).initialize_history(
+        generation_id=31,
+        deck_order=_standard_deck(),
+        num_players=2,
+        source_id="compiled-typed-failure-lane",
+    )
+    state = h_group.initialize_jaxmarl_evaluation_state(history.archive)
+
+    failed_decision = jax.jit(
+        lambda archive: h_group.evaluate_jaxmarl_diagnostic_decision(
+            implementation,
+            archive,
+            authority_legal_mask=jnp.zeros((21,), dtype=jnp.bool_).at[10].set(True),
+            selected_action_id=jnp.asarray(10, dtype=jnp.int8),
+            semantic_profile=semantic_profile_from_config({}),
+        )
+    )(history.archive)
+    assert not bool(failed_decision.valid)
+    assert int(failed_decision.next_archive.transition_count) == 0
+    assert int(failed_decision.metric_delta.decision_count) == 0
+    assert not bool(failed_decision.selected_action.final_follow)
+    assert not bool(failed_decision.selected_action.final_violation)
+
+    observed = jax.jit(
+        lambda evaluation_state: h_group.observe_jaxmarl_diagnostic_decision(
+            implementation,
+            evaluation_state,
+            authority_legal_mask=jnp.zeros((21,), dtype=jnp.bool_).at[10].set(True),
+            selected_action_id=jnp.asarray(10, dtype=jnp.int8),
+            semantic_profile=semantic_profile_from_config({}),
+            workflow="test",
+        )
+    )(state)
+
+    assert not bool(observed.valid)
+    assert int(observed.archive.transition_count) == 0
+    assert int(observed.metric_totals.decision_count) == 0
 
 
 def test_evaluation_metric_rates_publish_explicit_decision_denominators() -> None:
