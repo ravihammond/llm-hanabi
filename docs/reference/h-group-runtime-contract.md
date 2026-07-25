@@ -49,9 +49,12 @@ metric, or RCPO update, and there is no automatic fallback.
 The schemas cover standard two-to-five-player Hanabi and use canonical
 padding. Their fixed bounds are five players, five HSM Hand Slots, 25 Physical
 Card Identities, 49 Canonical Action IDs including NOOP, 50 Stable Card IDs,
-108 Canonical Transitions, and 109 Replay Boundaries. The semantic output axes
-contain nine HSM Classification Rows, four focused meanings, and six HSM
-Semantic Evidence flags.
+89 Canonical Transitions, and 90 Replay Boundaries. Per-topology generated
+manifests tighten those history axes to 89/90, 80/81, 79/80, and 72/73 for two
+through five players. The 108/109 shape exists only in the explicitly named
+unreachable-history superset manifest. The semantic output axes contain nine
+HSM Classification Rows, four focused meanings, and six HSM Semantic Evidence
+flags.
 
 An `HSMResult` contains observer-relative card notes, complete bounded Play
 connections, Prompt/Finesse obligations, final and per-rule follow/violation

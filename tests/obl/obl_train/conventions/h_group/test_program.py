@@ -221,7 +221,7 @@ def test_program_validation_rejects_out_of_range_stable_card_references(
 
 
 @pytest.mark.parametrize(
-    ("field_name", "value"), (("boundary", 109), ("observer_player", 2))
+    ("field_name", "value"), (("boundary", 90), ("observer_player", 2))
 )
 def test_program_validation_rejects_out_of_range_knowledge_frame_coordinates(
     field_name: str, value: int

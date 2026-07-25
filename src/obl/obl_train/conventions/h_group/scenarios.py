@@ -100,7 +100,7 @@ def make_transition_sequence(
         A numeric fixed-shape transition sequence with canonical padding.
 
     Raises:
-        ValueError: If more than 108 accepted transitions are supplied.
+        ValueError: If more than 89 accepted transitions are supplied.
     """
 
     if len(transitions) > MAX_TRANSITIONS:
