@@ -23,6 +23,7 @@ from obl.obl_train.conventions.h_group.semantics import (
     LiteralFact,
     MeaningConstraint,
     MistakenAction,
+    MistakenActionCandidate,
     RecordKind,
     SemanticValueSpec,
     SymbolicGuard,
@@ -708,9 +709,9 @@ def test_only_a_universal_violation_disables_its_action_wide_semantics() -> None
                     universal_formula.formula_id,
                 ),
             ),
-            mistaken_actions=(
-                MistakenAction(0, universal_formula.formula_id),
-                MistakenAction(1, ambiguous_formula.formula_id),
+            mistaken_action_candidates=(
+                MistakenActionCandidate(0, universal_formula.formula_id),
+                MistakenActionCandidate(1, ambiguous_formula.formula_id),
             ),
         ),
         evidence_boundary=2,
@@ -718,6 +719,14 @@ def test_only_a_universal_violation_disables_its_action_wide_semantics() -> None
     )
 
     assert set(compilation.mistaken_actions) == {0}
+    assert all(
+        isinstance(action, MistakenAction)
+        for action in compilation.mistaken_actions.values()
+    )
+    assert all(
+        isinstance(candidate, MistakenActionCandidate)
+        for candidate in compilation.program.mistaken_action_candidates
+    )
     assert compilation.applications[universal_violation].state is ApplicationState.FALSE
     assert (
         compilation.applications[ambiguous_violation].state
@@ -821,7 +830,7 @@ def test_mistaken_actions_cascade_through_authorized_exception_dependencies() ->
         FormulaKind.ALL,
         children=(second_violation_formula, no_exception_formula),
     )
-    action_wide_alternate = canonical_formula(
+    alternate_justification = canonical_formula(
         FormulaKind.ANY,
         children=(first_violation_formula, alternative_follow_formula),
     )
@@ -848,15 +857,15 @@ def test_mistaken_actions_cascade_through_authorized_exception_dependencies() ->
                 *application_formulas,
                 no_exception_formula,
                 second_mistake_formula,
-                action_wide_alternate,
+                alternate_justification,
                 false_formula,
             ),
             derived_beliefs=(
                 DerivedBelief(
-                    "first-action-wide-belief",
+                    "alternate-justification-belief",
                     "card",
                     4,
-                    action_wide_alternate.formula_id,
+                    alternate_justification.formula_id,
                 ),
                 DerivedBelief(
                     "second-obligation",
@@ -889,9 +898,9 @@ def test_mistaken_actions_cascade_through_authorized_exception_dependencies() ->
                     alternative_violation_formula.formula_id,
                 ),
             ),
-            mistaken_actions=(
-                MistakenAction(0, first_violation_formula.formula_id),
-                MistakenAction(1, second_mistake_formula.formula_id),
+            mistaken_action_candidates=(
+                MistakenActionCandidate(0, first_violation_formula.formula_id),
+                MistakenActionCandidate(1, second_mistake_formula.formula_id),
             ),
         ),
         evidence_boundary=3,
@@ -899,7 +908,7 @@ def test_mistaken_actions_cascade_through_authorized_exception_dependencies() ->
     )
 
     assert set(compilation.mistaken_actions) == {0, 1}
-    assert "first-action-wide-belief" not in compilation.active_beliefs
+    assert "alternate-justification-belief" in compilation.active_beliefs
     assert "second-obligation" not in compilation.active_beliefs
     assert "genuine-alternative" in compilation.active_beliefs
     assert compilation.literal_facts == {literal.fact_id: literal}
@@ -955,10 +964,94 @@ def test_mistaken_action_proof_must_be_a_hierarchy_resolved_violation() -> None:
                 ClassificationKind.RULE_LEVEL,
             ),
         ),
-        mistaken_actions=(MistakenAction(0, violation_formula.formula_id),),
+        mistaken_action_candidates=(
+            MistakenActionCandidate(0, violation_formula.formula_id),
+        ),
     )
 
     with pytest.raises(ValueError, match="hierarchy-resolved violation"):
+        compile_convention_program(
+            program,
+            evidence_boundary=1,
+            surviving_worlds=frozenset({1}),
+        )
+
+
+def test_mistaken_action_proof_must_belong_to_the_candidate_transition() -> None:
+    """One action cannot borrow another action's universal violation proof."""
+
+    foreign_violation = ConventionApplicationCoordinate(
+        source_transition=1,
+        historical_actor=1,
+        outer_observer=0,
+        rule="Good Touch",
+        meaning="Violation",
+        subject_kind="action",
+        subject_id=8,
+        guard=SymbolicGuard("foreign-violation", frozenset({1})),
+    )
+    violation_formula = canonical_formula(
+        FormulaKind.APPLICATION,
+        application=foreign_violation,
+    )
+    false_formula = canonical_formula(FormulaKind.FALSE)
+    program = ConventionProgram(
+        applications=(ConventionApplicationSpec(foreign_violation),),
+        formulas=(violation_formula, false_formula),
+        classifications=(
+            ClassificationSpec(
+                "action-8",
+                false_formula.formula_id,
+                violation_formula.formula_id,
+            ),
+        ),
+        mistaken_action_candidates=(
+            MistakenActionCandidate(0, violation_formula.formula_id),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="candidate transition"):
+        compile_convention_program(
+            program,
+            evidence_boundary=2,
+            surviving_worlds=frozenset({1}),
+        )
+
+
+def test_compilation_rejects_a_proven_record_as_an_unresolved_candidate() -> None:
+    """Only candidate declarations may enter universal proof evaluation."""
+
+    violation = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Good Touch",
+        meaning="Violation",
+        subject_kind="action",
+        subject_id=7,
+        guard=SymbolicGuard("violation", frozenset({1})),
+    )
+    violation_formula = canonical_formula(
+        FormulaKind.APPLICATION,
+        application=violation,
+    )
+    false_formula = canonical_formula(FormulaKind.FALSE)
+    program = ConventionProgram(
+        applications=(ConventionApplicationSpec(violation),),
+        formulas=(violation_formula, false_formula),
+        classifications=(
+            ClassificationSpec(
+                "action-7",
+                false_formula.formula_id,
+                violation_formula.formula_id,
+            ),
+        ),
+        mistaken_action_candidates=(
+            MistakenAction(0, violation_formula.formula_id),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="candidate declaration"):
         compile_convention_program(
             program,
             evidence_boundary=1,
