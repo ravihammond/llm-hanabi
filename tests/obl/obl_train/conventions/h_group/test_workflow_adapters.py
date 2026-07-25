@@ -99,7 +99,18 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
         legal_action_mask=legal,
         semantic_profile=profile,
     )
+    live_outcome = live.evaluate_full_diagnostic(
+        live_history,
+        target_boundary=2,
+        evidence_boundary=2,
+        perspective_player=0,
+        legal_action_mask=legal,
+        semantic_profile=profile,
+    )
     h_group.assert_hsm_results_equal(jax_result, live_result)
+    assert bool(live_outcome.success_valid)
+    assert int(live_outcome.success.diagnoses.count) == 1
+    h_group.assert_hsm_results_equal(live_result, live_outcome.success.result)
 
 
 def test_jaxmarl_action_normalization_composes_with_jit() -> None:

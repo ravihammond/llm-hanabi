@@ -23,6 +23,7 @@ from obl.obl_train.conventions.h_group.contract import (
     HSMEvaluationRequest,
     empty_hsm_result,
 )
+from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
 
 
 class _RecordingLiveAdapter:
@@ -89,6 +90,50 @@ class _RecordingLiveAdapter:
             )
         )
 
+    def evaluate_full_diagnostic(self, history, **kwargs):
+        result = self.evaluate(history, **kwargs)
+        boundary = kwargs["target_boundary"]
+        actor = (
+            None
+            if bool(history.archive.terminal[boundary])
+            else int(history.archive.current_player[boundary])
+        )
+        if kwargs["perspective_player"] != actor:
+            classification = result.action_classification
+            result = result.replace(
+                action_classification=classification.replace(
+                    available=jnp.asarray(False, dtype=jnp.bool_),
+                    final_follow_mask=jnp.zeros_like(
+                        classification.final_follow_mask
+                    ),
+                    final_violation_mask=jnp.zeros_like(
+                        classification.final_violation_mask
+                    ),
+                    rule_follow_mask=jnp.zeros_like(
+                        classification.rule_follow_mask
+                    ),
+                    rule_violation_mask=jnp.zeros_like(
+                        classification.rule_violation_mask
+                    ),
+                    focused_meaning_mask=jnp.zeros_like(
+                        classification.focused_meaning_mask
+                    ),
+                    semantic_evidence_mask=jnp.zeros_like(
+                        classification.semantic_evidence_mask
+                    ),
+                )
+            )
+        request = HSMEvaluationRequest(
+            target_boundary=result.target_boundary,
+            evidence_boundary=result.evidence_boundary,
+            perspective_player=result.perspective_player,
+            action_count=jnp.asarray(21, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+            legal_action_mask=kwargs["legal_action_mask"],
+            semantic_profile=kwargs["semantic_profile"],
+        )
+        return full_diagnostic_outcome(result, request)
+
     def consume_public_event(self, history, _event):
         self.calls.append("consume")
         history.archive.transition_count = jnp.asarray(1, dtype=jnp.int16)
@@ -102,6 +147,26 @@ class _FailingSnapshotAdapter(_RecordingLiveAdapter):
         if self.fail:
             raise RuntimeError("exact solver defect")
         return super().evaluate(history, **kwargs)
+
+
+class _TypedFailingSnapshotAdapter(_RecordingLiveAdapter):
+    def evaluate_full_diagnostic(self, history, **kwargs):
+        outcome = super().evaluate_full_diagnostic(history, **kwargs)
+        result = outcome.success.result.replace(
+            solver_diagnostics=outcome.success.result.solver_diagnostics.replace(
+                retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
+            )
+        )
+        request = HSMEvaluationRequest(
+            target_boundary=result.target_boundary,
+            evidence_boundary=result.evidence_boundary,
+            perspective_player=result.perspective_player,
+            action_count=jnp.asarray(21, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+            legal_action_mask=kwargs["legal_action_mask"],
+            semantic_profile=kwargs["semantic_profile"],
+        )
+        return full_diagnostic_outcome(result, request)
 
 
 class _TerminalLiveAdapter(_RecordingLiveAdapter):
@@ -326,8 +391,58 @@ def test_bearer_capabilities_gate_and_singleflight_exact_temporal_snapshots(
     )
     assert ready.status == "ready"
     assert ready.result is not None
-    assert not bool(ready.result.action_classification.available)
+    assert not bool(ready.result.result.action_classification.available)
     assert len(adapter.evaluations) == 2
+
+
+def test_normal_live_publication_includes_correlated_diagnoses(tmp_path) -> None:
+    adapter = _RecordingLiveAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
+        "/", 1
+    )[1]
+    request = {
+        "identity": "alice",
+        "request_id": 13,
+        "target_boundary": 0,
+        "evidence_boundary": 0,
+        "perspective_player": 0,
+        "actor_player": 0,
+    }
+    diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+    diagnostics.resolve_pending_snapshots()
+    publisher = _RecordingSnapshotPublisher()
+
+    service_hsm_snapshot_requests(
+        [request],
+        diagnostics=diagnostics,
+        bearer_tokens={"alice": token},
+        control_client=publisher,
+        session_id="game-1",
+        player_names=["Alice", "Bob"],
+    )
+
+    assert publisher.publications[0]["snapshot"]["diagnoses"][0][
+        "label"
+    ].startswith("diagnosis-")
 
 
 def test_snapshot_requests_use_only_authority_published_legal_actions(tmp_path) -> None:
@@ -426,7 +541,7 @@ def test_terminal_boundary_has_no_fabricated_decision_actor(tmp_path) -> None:
 
     assert response.status == "pending"
     assert ready.result is not None
-    assert not bool(ready.result.action_classification.available)
+    assert not bool(ready.result.result.action_classification.available)
     assert not any(ready.legal_action_mask or ())
 
 
@@ -736,6 +851,64 @@ def test_snapshot_polling_publishes_an_explicit_failure_before_terminating(
     ]
 
 
+def test_typed_snapshot_failure_is_published_without_terminating_live_authority(
+    tmp_path,
+) -> None:
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=_TypedFailingSnapshotAdapter(),
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
+        "/", 1
+    )[1]
+    request = {
+        "identity": "alice",
+        "request_id": 14,
+        "target_boundary": 0,
+        "evidence_boundary": 0,
+        "perspective_player": 0,
+        "actor_player": 0,
+    }
+    diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+
+    diagnostics.resolve_pending_snapshots()
+    publisher = _RecordingSnapshotPublisher()
+    service_hsm_snapshot_requests(
+        [request],
+        diagnostics=diagnostics,
+        bearer_tokens={"alice": token},
+        control_client=publisher,
+        session_id="game-1",
+        player_names=["Alice", "Bob"],
+    )
+
+    assert publisher.publications == []
+    assert publisher.failure_publications[0]["failure"]["category"] == (
+        "semantic_program_unsatisfiable"
+    )
+    assert diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    ).status == "failed"
+
+
 def test_run_store_retains_completed_artifacts_and_scavenges_abandoned_stores(
     tmp_path,
 ) -> None:
@@ -873,6 +1046,11 @@ def test_replacement_game_keeps_bearer_identity_but_updates_its_seat(tmp_path) -
         deck_order=[(0, 0)] * 50,
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
+    diagnostics.accept_action(
+        event={"type": "action_applied", "turn_index": 0, "action": {"id": 3}},
+        legal_actions=[{"id": 3}],
+    )
+    assert len(diagnostics.action_time_records) == 1
     first_link = diagnostics.mint_bearer_links("https://play.example")["alice"]
     diagnostics.start_game(
         generation_id=8,
@@ -884,6 +1062,7 @@ def test_replacement_game_keeps_bearer_identity_but_updates_its_seat(tmp_path) -
     token = second_link.rsplit("/", 1)[1]
 
     assert second_link == first_link
+    assert diagnostics.action_time_records == ()
     with pytest.raises(PermissionError, match="own perspective"):
         diagnostics.request_snapshot(
             bearer_token=token,
@@ -898,3 +1077,48 @@ def test_replacement_game_keeps_bearer_identity_but_updates_its_seat(tmp_path) -
         perspective_player=1,
     )
     assert response.status == "pending"
+
+
+def test_replacement_generation_discards_an_old_inflight_snapshot(tmp_path) -> None:
+    adapter = _BlockingSnapshotAdapter()
+    retention_root = tmp_path / "retained"
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path / "temporary",
+        retention_root=retention_root,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="attempt-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
+        "/", 1
+    )[1]
+    diagnostics.request_snapshot(
+        bearer_token=token,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+    adapter.block_snapshots = True
+    diagnostics.schedule_pending_snapshots()
+    assert adapter.snapshot_started.wait(timeout=1)
+
+    diagnostics.start_game(
+        generation_id=8,
+        source_id="attempt-2",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    adapter.snapshot_release.set()
+    diagnostics.close()
+
+    assert not (
+        retention_root / "run-1" / "diagnostic_snapshots.jsonl"
+    ).exists()

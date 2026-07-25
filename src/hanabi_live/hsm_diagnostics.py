@@ -25,7 +25,8 @@ from obl.obl_train.conventions.h_group.config import SemanticProfile
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     ActionTimeClassificationRecord,
-    HSMResult,
+    HSMEvaluationFailure,
+    HSMFullDiagnosticPayload,
 )
 from obl.obl_train.conventions.h_group.workflow_adapters import HanabiLiveHSMAdapter
 
@@ -76,7 +77,8 @@ class DiagnosticSnapshotResponse:
     """Visible loading or completed state for one exact snapshot request."""
 
     status: str
-    result: HSMResult | None = None
+    result: HSMFullDiagnosticPayload | None = None
+    failure: HSMEvaluationFailure | None = None
     action_time_record: ActionTimeClassificationRecord | None = None
     legal_action_mask: tuple[bool, ...] | None = None
 
@@ -209,7 +211,8 @@ class LiveHSMRunDiagnostics:
         self._links_by_identity: dict[str, str] = {}
         self._pending: dict[DiagnosticSnapshotKey, jnp.ndarray] = {}
         self._computing: set[DiagnosticSnapshotKey] = set()
-        self._snapshots: dict[DiagnosticSnapshotKey, HSMResult] = {}
+        self._snapshots: dict[DiagnosticSnapshotKey, HSMFullDiagnosticPayload] = {}
+        self._failures: dict[DiagnosticSnapshotKey, HSMEvaluationFailure] = {}
         self._snapshot_lock = threading.RLock()
         self._background_snapshot_worker_active = False
         self._background_snapshot_worker: threading.Thread | None = None
@@ -262,7 +265,7 @@ class LiveHSMRunDiagnostics:
         if sorted(seats.values()) != list(range(len(seats))):
             raise ValueError("Roster Player mapping must name every live seat once")
         try:
-            self._history = self._adapter.initialize_history(
+            history = self._adapter.initialize_history(
                 generation_id=generation_id,
                 deck_order=deck_order,
                 num_players=len(seats),
@@ -271,12 +274,17 @@ class LiveHSMRunDiagnostics:
             )
         except Exception as exc:
             self._fail_fatal(exc)
-        self._roster_player_to_seat = seats
-        self._generation_ids.add(generation_id)
         with self._snapshot_lock:
+            self._history = history
+            self._roster_player_to_seat = seats
+            self._generation_ids.add(generation_id)
+            self._action_time_records.clear()
+            self._legal_by_boundary.clear()
             self._pending.clear()
             self._computing.clear()
-        self._current_result = None
+            self._snapshots.clear()
+            self._failures.clear()
+            self._current_result = None
         self._append_artifact(
             "reconstruction_inputs.jsonl",
             {
@@ -379,6 +387,13 @@ class LiveHSMRunDiagnostics:
                     status="ready",
                     result=cached,
                     action_time_record=self._record_for(key),
+                    legal_action_mask=key.legal_action_projection,
+                )
+            failure = self._failures.get(key)
+            if failure is not None:
+                return DiagnosticSnapshotResponse(
+                    status="failed",
+                    failure=failure,
                     legal_action_mask=key.legal_action_projection,
                 )
             self._pending.setdefault(key, legal_projection)
@@ -498,7 +513,7 @@ class LiveHSMRunDiagnostics:
         legal_projection: jnp.ndarray,
     ) -> None:
         try:
-            result = self._adapter.evaluate(
+            outcome = self._adapter.evaluate_full_diagnostic(
                 history,
                 target_boundary=key.target_boundary,
                 evidence_boundary=key.evidence_boundary,
@@ -506,18 +521,31 @@ class LiveHSMRunDiagnostics:
                 legal_action_mask=legal_projection,
                 semantic_profile=self._semantic_profile,
             )
+            if not bool(outcome.success_valid):
+                with self._snapshot_lock:
+                    if not self._generation_is_active(key.generation_id):
+                        self._computing.discard(key)
+                        return
+                    self._failures[key] = outcome.failure
+                    self._pending.pop(key, None)
+                    self._computing.discard(key)
+                    self._append_artifact(
+                        "diagnostic_failures.jsonl",
+                        {"key": key, "failure": outcome.failure},
+                    )
+                return
+            result = outcome.success
             actor = _decision_actor(history.archive, key.target_boundary)
             if key.perspective_player != actor:
                 # Observer-only results retain notes, connections, and
                 # obligations but must never fabricate action meaning.
-                result = result.replace(
-                    action_classification=_empty_action_classification(
-                        result.action_classification
-                    )
-                )
+                result = _without_action_classification(result)
         except Exception as exc:
             self._fail_fatal(exc)
         with self._snapshot_lock:
+            if not self._generation_is_active(key.generation_id):
+                self._computing.discard(key)
+                return
             self._snapshots[key] = result
             self._pending.pop(key, None)
             self._computing.discard(key)
@@ -646,6 +674,7 @@ class LiveHSMRunDiagnostics:
             self._pending.clear()
             self._computing.clear()
             self._snapshots.clear()
+            self._failures.clear()
         self._fatal_error = str(error)
         self._append_artifact(
             "fatal.jsonl", {"kind": "fatal_hsm_defect", "message": str(error)}
@@ -665,6 +694,12 @@ class LiveHSMRunDiagnostics:
 
     def _append_artifact(self, filename: str, value: Any) -> None:
         self._store.append(filename, value)
+
+    def _generation_is_active(self, generation_id: int) -> bool:
+        return (
+            self._history is not None
+            and int(self._history.archive.generation_id) == generation_id
+        )
 
 
 def _jsonable(value: Any) -> Any:
@@ -693,6 +728,30 @@ def _empty_action_classification(classification: Any) -> Any:
         rule_violation_mask=jnp.zeros_like(classification.rule_violation_mask),
         focused_meaning_mask=jnp.zeros_like(classification.focused_meaning_mask),
         semantic_evidence_mask=jnp.zeros_like(classification.semantic_evidence_mask),
+    )
+
+
+def _without_action_classification(
+    payload: HSMFullDiagnosticPayload,
+) -> HSMFullDiagnosticPayload:
+    """Remove action meaning from every observer-only diagnostic projection."""
+
+    return payload.replace(
+        result=payload.result.replace(
+            action_classification=_empty_action_classification(
+                payload.result.action_classification
+            )
+        ),
+        diagnoses=payload.diagnoses.replace(
+            action_classification=_empty_action_classification(
+                payload.diagnoses.action_classification
+            )
+        ),
+        consensus=payload.consensus.replace(
+            action_classification=_empty_action_classification(
+                payload.consensus.action_classification
+            )
+        ),
     )
 
 

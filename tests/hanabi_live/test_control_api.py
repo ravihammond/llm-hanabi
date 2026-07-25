@@ -194,7 +194,8 @@ def test_research_control_client_publishes_hsm_snapshot_failure(monkeypatch) -> 
     result = client.publish_hsm_snapshot_failure(
         "single_game_102",
         request_id=9,
-        error="Exact HSM evaluation failed.",
+        error="HSM diagnostics unavailable.",
+        failure={"category": "semantic_program_unsatisfiable"},
     )
 
     assert result == {"status": "published"}
@@ -202,7 +203,8 @@ def test_research_control_client_publishes_hsm_snapshot_failure(monkeypatch) -> 
         "/research/sessions/single_game_102/hsm-snapshot-failure"
     )
     assert captured["body"] == (
-        b'{"request_id": 9, "error": "Exact HSM evaluation failed."}'
+        b'{"request_id": 9, "error": "HSM diagnostics unavailable.", '
+        b'"failure": {"category": "semantic_program_unsatisfiable"}}'
     )
 
 

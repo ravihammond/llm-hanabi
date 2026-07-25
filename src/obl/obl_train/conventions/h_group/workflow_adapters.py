@@ -27,6 +27,7 @@ from .contract import (
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
+    HSMFullDiagnosticOutcome,
     HSMResult,
 )
 
@@ -268,11 +269,48 @@ class _AuthorityAdapter:
             ValueError: If the legal-action projection is malformed.
         """
 
+        outcome = self.evaluate_full_diagnostic(
+            history,
+            target_boundary=target_boundary,
+            evidence_boundary=evidence_boundary,
+            perspective_player=perspective_player,
+            legal_action_mask=legal_action_mask,
+            semantic_profile=semantic_profile,
+        )
+        return require_full_diagnostic_success(
+            outcome,
+            consumer="authority workflow evaluation",
+        )
+
+    def evaluate_full_diagnostic(
+        self,
+        history: NormalizedHSMHistory,
+        *,
+        target_boundary: int,
+        evidence_boundary: int,
+        perspective_player: int,
+        legal_action_mask: jnp.ndarray,
+        semantic_profile: SemanticProfile,
+    ) -> HSMFullDiagnosticOutcome:
+        """Evaluate without discarding diagnoses, consensus, or typed failure.
+
+        Args:
+            history: Normalized history to evaluate.
+            target_boundary: Replay boundary whose meaning is requested.
+            evidence_boundary: Equal or later boundary supplying evidence.
+            perspective_player: Observer seat for the result.
+            legal_action_mask: Authority legal actions on the canonical axis.
+            semantic_profile: Convention profile used by the HSM.
+
+        Returns:
+            Complete full-diagnostic success or typed failure.
+        """
+
         num_players = int(history.archive.num_players)
         hand_size = int(history.archive.hand_size)
         action_count = canonical_action_count(num_players, hand_size)
         legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
-        outcome = api.evaluate_hsm(
+        return api.evaluate_hsm(
             self._implementation,
             history.archive,
             target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
@@ -283,10 +321,6 @@ class _AuthorityAdapter:
             legal_action_mask=legal,
             semantic_profile=semantic_profile,
             output_mode=api.FullDiagnosticMode(),
-        )
-        return require_full_diagnostic_success(
-            outcome,
-            consumer="authority workflow evaluation",
         )
 
     def admit_grounded_repair(

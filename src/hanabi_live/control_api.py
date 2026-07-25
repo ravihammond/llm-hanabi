@@ -149,12 +149,16 @@ class ResearchControlClient:
         *,
         request_id: int,
         error: str,
+        failure: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Publish an explicit terminal failure to one waiting game client."""
 
+        payload: dict[str, Any] = {"request_id": request_id, "error": error}
+        if failure is not None:
+            payload["failure"] = failure
         return self._post_json(
             f"/research/sessions/{game_id}/hsm-snapshot-failure",
-            {"request_id": request_id, "error": error},
+            payload,
             "HSM snapshot failure publication",
         )
 

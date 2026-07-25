@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -14,6 +17,10 @@ from obl.obl_train.conventions.h_group.contract import (
     EvidenceFlag,
     ExactStatus,
     FocusedMeaning,
+    HSMEvaluationFailure,
+    HSMEvaluationFailureCategory,
+    HSMEvaluationPhase,
+    HSMFullDiagnosticPayload,
     HSMResult,
     ObligationKind,
 )
@@ -46,7 +53,7 @@ _EVIDENCE_NAMES = {
 
 
 def serialize_hsm_snapshot(
-    result: HSMResult,
+    payload: HSMFullDiagnosticPayload,
     *,
     actor_player: int,
     player_names: Sequence[str],
@@ -56,6 +63,7 @@ def serialize_hsm_snapshot(
 ) -> dict[str, Any]:
     """Translate the numeric HSM contract without recomputing semantics."""
 
+    result = payload.result
     perspective = int(result.perspective_player)
     cards = _serialize_cards(result, perspective, player_names)
     classification = result.action_classification
@@ -69,36 +77,12 @@ def serialize_hsm_snapshot(
     legal &= np.arange(legal.shape[0]) < int(np.count_nonzero(valid)) - 1
     follow = np.asarray(classification.final_follow_mask, dtype=bool)
     violation = np.asarray(classification.final_violation_mask, dtype=bool)
-    focused_meanings = np.asarray(classification.focused_meaning_mask, dtype=bool)
-    semantic_evidence = np.asarray(classification.semantic_evidence_mask, dtype=bool)
-    legal_actions = []
-    for action_id in np.flatnonzero(legal):
-        action = int(action_id)
-        state = (
-            "follow"
-            if follow[action]
-            else "violation" if violation[action] else "neutral"
-        )
-        legal_actions.append(
-            {
-                "actionID": action,
-                **_action_presentation(
-                    action,
-                    action_count=int(np.count_nonzero(valid)),
-                    actor_player=actor_player,
-                    player_names=player_names,
-                ),
-                "classification": state,
-                "focusedMeanings": [
-                    _FOCUSED_MEANING_NAMES[FocusedMeaning(index)]
-                    for index in np.flatnonzero(focused_meanings[action])
-                ],
-                "semanticEvidence": [
-                    _EVIDENCE_NAMES[EvidenceFlag(index)]
-                    for index in np.flatnonzero(semantic_evidence[action])
-                ],
-            }
-        )
+    legal_actions = _serialize_legal_actions(
+        classification,
+        legal,
+        actor_player=actor_player,
+        player_names=player_names,
+    )
 
     rule_follow = np.asarray(classification.rule_follow_mask, dtype=bool)
     rule_violation = np.asarray(classification.rule_violation_mask, dtype=bool)
@@ -136,6 +120,92 @@ def serialize_hsm_snapshot(
         if not classification_visible
         else _classification_summary(follow, violation)
     )
+    diagnosis_result = result.replace(
+        card_notes=payload.diagnoses.card_notes,
+        play_connections=payload.diagnoses.play_connections,
+        obligations=payload.diagnoses.obligations,
+        action_classification=payload.diagnoses.action_classification,
+    )
+    diagnosis_cards = _serialize_cards(
+        diagnosis_result, perspective, player_names
+    )
+    diagnosis_actions = _serialize_legal_actions(
+        diagnosis_result.action_classification,
+        legal,
+        actor_player=actor_player,
+        player_names=player_names,
+    )
+    diagnosis_connections = _serialize_play_connections(diagnosis_result)
+    diagnosis_obligations = _serialize_connection_obligations(
+        diagnosis_result, player_names
+    )
+    signature = json.dumps(
+        _jsonable(
+            {
+                "card_notes": payload.diagnoses.card_notes,
+                "play_connections": payload.diagnoses.play_connections,
+                "obligations": payload.diagnoses.obligations,
+                "action_classification": (
+                    payload.diagnoses.action_classification
+                ),
+            }
+        ),
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    diagnosis_label = f"diagnosis-{hashlib.sha256(signature).hexdigest()}"
+    diagnoses = (
+        [
+            {
+                "label": diagnosis_label,
+                "cards": diagnosis_cards,
+                "legalActions": diagnosis_actions,
+                "playConnections": diagnosis_connections,
+                "connectionObligations": diagnosis_obligations,
+            }
+        ]
+        if int(payload.diagnoses.count) == 1
+        and bool(np.asarray(payload.diagnoses.valid, dtype=bool)[0])
+        else []
+    )
+    consensus_result = result.replace(
+        card_notes=payload.consensus.card_notes,
+        play_connections=payload.consensus.play_connections,
+        obligations=payload.consensus.obligations,
+        action_classification=payload.consensus.action_classification,
+    )
+    consensus = {
+        "cards": _serialize_cards(consensus_result, perspective, player_names),
+        "legalActions": _serialize_legal_actions(
+            consensus_result.action_classification,
+            legal,
+            actor_player=actor_player,
+            player_names=player_names,
+        ),
+        "playConnections": _serialize_play_connections(consensus_result),
+        "connectionObligations": _serialize_connection_obligations(
+            consensus_result, player_names
+        ),
+    }
+    violation_warnings = [
+        {
+            "actionID": int(action_id),
+            "diagnosisCount": sum(
+                action["classification"] == "violation"
+                for diagnosis in diagnoses
+                for action in diagnosis["legalActions"]
+                if action["actionID"] == int(action_id)
+            ),
+            "totalDiagnoses": len(diagnoses),
+        }
+        for action_id in np.flatnonzero(legal)
+        if any(
+            action["classification"] == "violation"
+            for diagnosis in diagnoses
+            for action in diagnosis["legalActions"]
+            if action["actionID"] == int(action_id)
+        )
+    ]
     snapshot = {
         "generationID": int(result.generation_id),
         "targetBoundary": target,
@@ -145,6 +215,9 @@ def serialize_hsm_snapshot(
         "cards": cards,
         "legalActions": legal_actions if classification_visible else [],
         "ruleRows": rule_rows if classification_visible else [],
+        "diagnoses": diagnoses,
+        "consensus": consensus,
+        "violationWarnings": violation_warnings,
         "relaxedSources": relaxed_sources,
         "solver": {
             "exactStatus": exact_name,
@@ -184,6 +257,33 @@ def serialize_hsm_snapshot(
             ],
         }
     return snapshot
+
+
+def serialize_hsm_failure(failure: HSMEvaluationFailure) -> dict[str, Any]:
+    """Publish one complete privacy-safe typed HSM failure."""
+
+    return {
+        "category": HSMEvaluationFailureCategory(
+            int(failure.category)
+        ).name.lower(),
+        "phase": HSMEvaluationPhase(int(failure.phase)).name.lower(),
+        "generationID": int(failure.generation_id),
+        "targetBoundary": int(failure.target_boundary),
+        "evidenceBoundary": int(failure.evidence_boundary),
+        "perspectivePlayer": int(failure.perspective_player),
+        "topologyID": int(failure.topology_id),
+        "capacityManifestID": bytes(
+            np.asarray(failure.capacity_manifest_id, dtype=np.uint8).tolist()
+        ).hex(),
+        "semanticProgramID": _jsonable(failure.semantic_program_id),
+        "semanticProfileID": int(failure.semantic_profile_id),
+        "legalActionProjection": [
+            bool(value)
+            for value in np.asarray(failure.legal_action_mask, dtype=bool)
+        ],
+        "unsatisfiableCore": _jsonable(failure.unsatisfiable_core),
+        "invariantFailure": _jsonable(failure.invariant_failure),
+    }
 
 
 def service_hsm_snapshot_requests(
@@ -226,6 +326,14 @@ def service_hsm_snapshot_requests(
             )
             fatal_error = exc
             continue
+        if response.status == "failed" and response.failure is not None:
+            control_client.publish_hsm_snapshot_failure(
+                session_id,
+                request_id=int(request["request_id"]),
+                error="HSM diagnostics unavailable.",
+                failure=serialize_hsm_failure(response.failure),
+            )
+            continue
         if response.status != "ready" or response.result is None:
             continue
         physical_truth = None
@@ -250,6 +358,21 @@ def service_hsm_snapshot_requests(
         )
     if fatal_error is not None:
         raise fatal_error
+
+
+def _jsonable(value: Any) -> Any:
+    if dataclasses.is_dataclass(value):
+        return {
+            field.name: _jsonable(getattr(value, field.name))
+            for field in dataclasses.fields(value)
+        }
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    return value
 
 
 def _serialize_cards(
@@ -289,6 +412,25 @@ def _serialize_cards(
             labels.append("Good Touch")
         if trash:
             labels.append("Trash")
+        beliefs = []
+        for mask_name, reason in (
+            ("candidate_identity_mask", "candidate"),
+            ("play_identity_mask", "play"),
+            ("ready_play_identity_mask", "play_ready"),
+            ("waiting_play_identity_mask", "play_waiting"),
+            ("five_save_identity_mask", "five_save"),
+            ("two_save_identity_mask", "two_save"),
+            ("critical_save_identity_mask", "critical_save"),
+            ("prompt_identity_mask", "prompt"),
+            ("finesse_identity_mask", "finesse"),
+            ("good_touch_identity_mask", "good_touch"),
+            ("trash_identity_mask", "trash"),
+        ):
+            identity_mask = int(getattr(notes, mask_name)[slot])
+            if identity_mask:
+                beliefs.append(
+                    {"reason": reason, "identityMask": identity_mask}
+                )
         play = "ready" if ready else "waiting" if waiting else "none"
         connections = _connections_for_card(result, stable_card_id)
         obligations = _obligations_for_card(result, stable_card_id, player_names)
@@ -311,6 +453,7 @@ def _serialize_cards(
                 "slot": int(slot),
                 "summary": " · ".join(summary_labels) or "No HSM note",
                 "notes": labels,
+                "beliefs": beliefs,
                 "play": play,
                 "saves": saves,
                 "trash": trash,
@@ -319,6 +462,128 @@ def _serialize_cards(
             }
         )
     return cards
+
+
+def _serialize_legal_actions(
+    classification: Any,
+    legal: np.ndarray,
+    *,
+    actor_player: int,
+    player_names: Sequence[str],
+) -> list[dict[str, Any]]:
+    """Serialize one correlated classification projection."""
+
+    valid = np.asarray(classification.action_valid, dtype=bool)
+    follow = np.asarray(classification.final_follow_mask, dtype=bool)
+    violation = np.asarray(classification.final_violation_mask, dtype=bool)
+    focused_meanings = np.asarray(classification.focused_meaning_mask, dtype=bool)
+    semantic_evidence = np.asarray(
+        classification.semantic_evidence_mask, dtype=bool
+    )
+    actions = []
+    for action_id in np.flatnonzero(legal):
+        action = int(action_id)
+        state = (
+            "follow"
+            if follow[action]
+            else "violation" if violation[action] else "neutral"
+        )
+        actions.append(
+            {
+                "actionID": action,
+                **_action_presentation(
+                    action,
+                    action_count=int(np.count_nonzero(valid)),
+                    actor_player=actor_player,
+                    player_names=player_names,
+                ),
+                "classification": state,
+                "focusedMeanings": [
+                    _FOCUSED_MEANING_NAMES[FocusedMeaning(index)]
+                    for index in np.flatnonzero(focused_meanings[action])
+                ],
+                "semanticEvidence": [
+                    _EVIDENCE_NAMES[EvidenceFlag(index)]
+                    for index in np.flatnonzero(semantic_evidence[action])
+                ],
+            }
+        )
+    return actions
+
+
+def _serialize_play_connections(result: HSMResult) -> list[dict[str, Any]]:
+    """Serialize every valid Play Connection without flattening its path."""
+
+    connections = result.play_connections
+    rows = []
+    for row in np.flatnonzero(np.asarray(connections.valid, dtype=bool)):
+        count = int(connections.prerequisite_count[row])
+        rows.append(
+            {
+                "sourceTransition": int(connections.source_transition_index[row]),
+                "availableFromBoundary": int(
+                    connections.available_from_boundary[row]
+                ),
+                "provenanceID": int(connections.provenance_id[row]),
+                "focusCardID": int(connections.focus_card_id[row]),
+                "focusIdentityMask": int(connections.focus_identity_mask[row]),
+                "prerequisites": [
+                    {
+                        "stableCardID": int(card_id),
+                        "identityMask": int(identity_mask),
+                    }
+                    for card_id, identity_mask in zip(
+                        np.asarray(connections.prerequisite_card_ids[row])[:count],
+                        np.asarray(connections.prerequisite_identity_masks[row])[
+                            :count
+                        ],
+                        strict=True,
+                    )
+                ],
+            }
+        )
+    return rows
+
+
+def _serialize_connection_obligations(
+    result: HSMResult, player_names: Sequence[str]
+) -> list[dict[str, Any]]:
+    """Serialize every valid Connection Obligation and all candidates."""
+
+    obligations = result.obligations
+    rows = []
+    for row in np.flatnonzero(np.asarray(obligations.valid, dtype=bool)):
+        count = int(obligations.candidate_count[row])
+        owner = int(obligations.owner_player[row])
+        rows.append(
+            {
+                "sourceTransition": int(obligations.source_transition_index[row]),
+                "availableFromBoundary": int(
+                    obligations.available_from_boundary[row]
+                ),
+                "provenanceID": int(obligations.provenance_id[row]),
+                "kind": ObligationKind(int(obligations.kind[row])).name.lower(),
+                "ownerPlayer": owner,
+                "ownerName": player_names[owner],
+                "focusCardID": int(obligations.focus_card_id[row]),
+                "focusIdentityMask": int(obligations.focus_identity_mask[row]),
+                "currentCandidateIndex": int(
+                    obligations.current_candidate_index[row]
+                ),
+                "candidates": [
+                    {
+                        "stableCardID": int(card_id),
+                        "identityMask": int(identity_mask),
+                    }
+                    for card_id, identity_mask in zip(
+                        np.asarray(obligations.candidate_card_ids[row])[:count],
+                        np.asarray(obligations.candidate_identity_masks[row])[:count],
+                        strict=True,
+                    )
+                ],
+            }
+        )
+    return rows
 
 
 def _connections_for_card(result: HSMResult, stable_card_id: int) -> list[str]:
