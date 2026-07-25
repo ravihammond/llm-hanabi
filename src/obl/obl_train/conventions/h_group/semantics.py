@@ -637,7 +637,7 @@ class ConventionProgram:
         classifications: Compiler-declared hierarchy-resolved output rows.
         semantic_values: Additional compiler-declared Boolean outputs.
         outputs: Roots defining the exact full-diagnostic signature.
-        mistaken_actions: Universally proven mistaken-action declarations.
+        mistaken_actions: Candidate actions with compiler-owned universal proofs.
     """
 
     literal_facts: Tuple[LiteralFact, ...] = ()
@@ -830,6 +830,7 @@ def _formula_true_worlds(
     constraint_true_worlds: Mapping[str, FrozenSet[int]],
     true_worlds: Mapping[str, FrozenSet[int]],
     surviving_worlds: FrozenSet[int],
+    disabled_source_transitions: FrozenSet[int] = frozenset(),
 ) -> FrozenSet[int]:
     node = formulas[formula_id]
     if node.kind in (
@@ -842,6 +843,8 @@ def _formula_true_worlds(
         return frozenset()
     if node.kind is FormulaKind.APPLICATION:
         assert node.application is not None
+        if node.application.source_transition in disabled_source_transitions:
+            return frozenset()
         return node.application.guard.worlds & surviving_worlds
     if node.kind is FormulaKind.MEANING_CONSTRAINT:
         return constraint_true_worlds[node.reference]
@@ -865,6 +868,36 @@ def _affected_formula_closure(
                 affected.add(parent)
                 pending.append(parent)
     return affected
+
+
+def _formula_source_transitions(
+    formulas: Mapping[str, FormulaNode],
+    meaning_constraints: Mapping[str, MeaningConstraint],
+) -> Mapping[str, FrozenSet[int]]:
+    """Return exact Convention Application provenance for every formula."""
+
+    sources: dict[str, FrozenSet[int]] = {}
+
+    def collect(formula_id: str) -> FrozenSet[int]:
+        if formula_id in sources:
+            return sources[formula_id]
+        node = formulas[formula_id]
+        if node.kind is FormulaKind.APPLICATION:
+            assert node.application is not None
+            result = frozenset({node.application.source_transition})
+        elif node.kind is FormulaKind.MEANING_CONSTRAINT:
+            result = frozenset(
+                application.source_transition
+                for application in meaning_constraints[node.reference].applications
+            )
+        else:
+            result = frozenset().union(*(collect(child) for child in node.children))
+        sources[formula_id] = result
+        return result
+
+    for formula_id in formulas:
+        collect(formula_id)
+    return MappingProxyType(sources)
 
 
 def _semantic_signature_hash(signature: tuple) -> str:
@@ -988,6 +1021,7 @@ def _solve_correlated_diagnoses(
     semantic_values: Mapping[str, SemanticValueSpec],
     outputs: DiagnosisOutputSpec,
     formula_true_worlds: Mapping[str, FrozenSet[int]],
+    application_true_worlds: Mapping[ConventionApplicationCoordinate, FrozenSet[int]],
     solver_policy: _ExactSolverPolicy,
 ) -> tuple[
     Tuple[HSMDiagnosis, ...],
@@ -1047,7 +1081,8 @@ def _solve_correlated_diagnoses(
             )
     for world in branch_order:
         application_values = tuple(
-            world in coordinate.guard.worlds for coordinate, _ in application_items
+            world in application_true_worlds[coordinate]
+            for coordinate, _ in application_items
         )
         belief_values = tuple(
             world in formula_true_worlds[belief.formula_id]
@@ -1278,9 +1313,7 @@ def _compile_convention_program(
     meaning_constraints = _unique_records(
         program.meaning_constraints, name="constraint_id"
     )
-    constraint_states = {}
-    constraint_true_worlds = {}
-    for constraint_id, constraint in meaning_constraints.items():
+    for constraint in meaning_constraints.values():
         if any(
             coordinate not in applications for coordinate in constraint.applications
         ):
@@ -1295,20 +1328,31 @@ def _compile_convention_program(
             raise ValueError(
                 "Meaning Constraint applications must be distinct peer meanings"
             )
-        true_worlds = frozenset(
-            world
-            for world in surviving_worlds
-            if constraint.minimum_true
-            <= sum(
-                world in coordinate.guard.worlds
-                for coordinate in constraint.applications
+
+    def evaluate_constraints(
+        disabled_transitions: FrozenSet[int],
+    ) -> tuple[dict[str, FrozenSet[int]], dict[str, ApplicationState]]:
+        true_worlds_by_constraint = {}
+        states = {}
+        for constraint_id, constraint in meaning_constraints.items():
+            true_worlds = frozenset(
+                world
+                for world in surviving_worlds
+                if constraint.minimum_true
+                <= sum(
+                    coordinate.source_transition not in disabled_transitions
+                    and world in coordinate.guard.worlds
+                    for coordinate in constraint.applications
+                )
+                <= constraint.maximum_true
             )
-            <= constraint.maximum_true
-        )
-        constraint_true_worlds[constraint_id] = true_worlds
-        constraint_states[constraint_id] = _state_from_true_worlds(
-            true_worlds, surviving_worlds
-        )
+            true_worlds_by_constraint[constraint_id] = true_worlds
+            states[constraint_id] = _state_from_true_worlds(
+                true_worlds, surviving_worlds
+            )
+        return true_worlds_by_constraint, states
+
+    constraint_true_worlds, constraint_states = evaluate_constraints(frozenset())
 
     formulas, parents = _validate_formulas(
         program,
@@ -1332,10 +1376,22 @@ def _compile_convention_program(
     for semantic_value in semantic_values.values():
         if semantic_value.formula_id not in formulas:
             raise ValueError("Semantic Value Spec has a dangling formula reference")
-    mistaken_actions = _unique_records(program.mistaken_actions, name="transition")
-    for action in mistaken_actions.values():
+    mistaken_action_candidates = _unique_records(
+        program.mistaken_actions, name="transition"
+    )
+    hierarchy_violation_formula_ids = {
+        classification.violation_formula_id
+        for classification in classifications.values()
+        if classification.classification_kind is ClassificationKind.HIERARCHY_RESOLVED
+    }
+    for action in mistaken_action_candidates.values():
         if action.formula_id not in formulas:
             raise ValueError("Mistaken Action has a dangling formula reference")
+        if action.formula_id not in hierarchy_violation_formula_ids:
+            raise ValueError(
+                "Mistaken Action proof must reference a hierarchy-resolved "
+                "violation formula"
+            )
     for records, requested, description in (
         (applications, program.outputs.applications, "Convention Application"),
         (beliefs, program.outputs.beliefs, "Derived Belief"),
@@ -1347,9 +1403,17 @@ def _compile_convention_program(
         if selected_classification_id not in classifications:
             raise ValueError("selected classification is not declared by the compiler")
         selected_specification = classifications[selected_classification_id]
-        formula_roots = (
-            selected_specification.follow_formula_id,
-            selected_specification.violation_formula_id,
+        formula_roots = tuple(
+            dict.fromkeys(
+                (
+                    selected_specification.follow_formula_id,
+                    selected_specification.violation_formula_id,
+                    *(
+                        action.formula_id
+                        for action in mistaken_action_candidates.values()
+                    ),
+                )
+            )
         )
     else:
         formula_roots = tuple(formulas)
@@ -1357,6 +1421,7 @@ def _compile_convention_program(
     formula_states: dict[str, ApplicationState] = {}
     formula_true_worlds: dict[str, FrozenSet[int]] = {}
     visiting: set[str] = set()
+    disabled_source_transitions: FrozenSet[int] = frozenset()
 
     def evaluate(formula_id: str) -> FrozenSet[int]:
         if formula_id in formula_true_worlds:
@@ -1372,6 +1437,7 @@ def _compile_convention_program(
             constraint_true_worlds,
             formula_true_worlds,
             surviving_worlds,
+            disabled_source_transitions,
         )
         visiting.remove(formula_id)
         formula_true_worlds[formula_id] = true_worlds
@@ -1387,6 +1453,75 @@ def _compile_convention_program(
     for formula_id in formula_roots:
         evaluate(formula_id)
 
+    mistaken_actions: dict[int, MistakenAction] = {}
+    cascade_affected: set[str] = set()
+    while True:
+        newly_proven = {
+            transition: action
+            for transition, action in mistaken_action_candidates.items()
+            if transition not in mistaken_actions
+            and formula_true_worlds.get(action.formula_id) == surviving_worlds
+        }
+        if not newly_proven:
+            break
+        mistaken_actions.update(newly_proven)
+        disabled_source_transitions = frozenset(mistaken_actions)
+        applications = {
+            coordinate: (
+                ConventionApplication(coordinate, ApplicationState.FALSE)
+                if coordinate.source_transition in disabled_source_transitions
+                else application
+            )
+            for coordinate, application in applications.items()
+        }
+        previous_constraint_worlds = constraint_true_worlds
+        constraint_true_worlds, constraint_states = evaluate_constraints(
+            disabled_source_transitions
+        )
+        changed_formula_ids = {
+            formula_id
+            for formula_id, node in formulas.items()
+            if (
+                node.kind is FormulaKind.APPLICATION
+                and node.application is not None
+                and node.application.source_transition in newly_proven
+            )
+            or (
+                node.kind is FormulaKind.MEANING_CONSTRAINT
+                and previous_constraint_worlds[node.reference]
+                != constraint_true_worlds[node.reference]
+            )
+        }
+        materialized_formula_ids = set(formula_true_worlds)
+        affected_by_cascade = (
+            _affected_formula_closure(parents, changed_formula_ids)
+            & materialized_formula_ids
+        )
+        cascade_affected.update(affected_by_cascade)
+        for formula_id in affected_by_cascade:
+            formula_states.pop(formula_id)
+            formula_true_worlds.pop(formula_id)
+        for formula_id in sorted(affected_by_cascade):
+            evaluate(formula_id)
+
+    application_true_worlds = {
+        coordinate: (
+            frozenset()
+            if coordinate.source_transition in disabled_source_transitions
+            else coordinate.guard.worlds & surviving_worlds
+        )
+        for coordinate in applications
+    }
+    formula_sources = _formula_source_transitions(formulas, meaning_constraints)
+    output_formula_true_worlds = {
+        formula_id: (
+            frozenset()
+            if formula_sources[formula_id] & disabled_source_transitions
+            else true_worlds
+        )
+        for formula_id, true_worlds in formula_true_worlds.items()
+    }
+
     if previous is None:
         affected = set(formula_true_worlds)
     else:
@@ -1396,12 +1531,13 @@ def _compile_convention_program(
             if previous.formula_states[formula_id] is not state
         }
         affected = _affected_formula_closure(parents, changed_formulas)
+    affected.update(cascade_affected)
 
     active_beliefs = (
         {
             belief_id: belief
             for belief_id, belief in beliefs.items()
-            if formula_states[belief.formula_id] is not ApplicationState.FALSE
+            if output_formula_true_worlds[belief.formula_id]
         }
         if selected_classification_id is None
         else {}
@@ -1418,7 +1554,8 @@ def _compile_convention_program(
             classifications=classifications,
             semantic_values=semantic_values,
             outputs=program.outputs,
-            formula_true_worlds=formula_true_worlds,
+            formula_true_worlds=output_formula_true_worlds,
+            application_true_worlds=application_true_worlds,
             solver_policy=solver_policy or _ExactSolverPolicy(),
         )
     else:
@@ -1438,7 +1575,7 @@ def _compile_convention_program(
         )
         aggregate_classifications = _project_classifications(
             projected_classifications,
-            formula_true_worlds,
+            output_formula_true_worlds,
             surviving_worlds,
         )
 

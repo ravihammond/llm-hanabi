@@ -632,6 +632,340 @@ def test_selected_classification_matches_full_projection_without_diagnoses() -> 
     assert not hasattr(selected, "diagnoses")
 
 
+def test_only_a_universal_violation_disables_its_action_wide_semantics() -> None:
+    """A Mistaken Action is proven before all of its derived meaning is disabled."""
+
+    universal_violation = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Good Touch",
+        meaning="Violation",
+        subject_kind="action",
+        subject_id=7,
+        guard=SymbolicGuard("universal-violation", frozenset({1, 2})),
+    )
+    ambiguous_violation = ConventionApplicationCoordinate(
+        source_transition=1,
+        historical_actor=1,
+        outer_observer=1,
+        rule="Good Touch",
+        meaning="Violation",
+        subject_kind="action",
+        subject_id=8,
+        guard=SymbolicGuard("ambiguous-violation", frozenset({1})),
+    )
+    universal_formula = canonical_formula(
+        FormulaKind.APPLICATION,
+        application=universal_violation,
+    )
+    ambiguous_formula = canonical_formula(
+        FormulaKind.APPLICATION,
+        application=ambiguous_violation,
+    )
+    false_formula = canonical_formula(FormulaKind.FALSE)
+    literal = LiteralFact("accepted-transition-0", "transition", 0)
+    grounded = GroundedFact("revealed-card-4", "card", 4)
+    compilation = compile_convention_program(
+        ConventionProgram(
+            literal_facts=(literal,),
+            grounded_facts=(grounded,),
+            applications=(
+                ConventionApplicationSpec(universal_violation),
+                ConventionApplicationSpec(ambiguous_violation),
+            ),
+            formulas=(universal_formula, ambiguous_formula, false_formula),
+            derived_beliefs=(
+                DerivedBelief(
+                    "mistaken-connection",
+                    "card",
+                    4,
+                    universal_formula.formula_id,
+                    DerivedBeliefKind.PLAY_CONNECTION,
+                ),
+                DerivedBelief(
+                    "alternative-meaning",
+                    "card",
+                    5,
+                    ambiguous_formula.formula_id,
+                ),
+            ),
+            classifications=(
+                ClassificationSpec(
+                    "action-7",
+                    false_formula.formula_id,
+                    universal_formula.formula_id,
+                ),
+                ClassificationSpec(
+                    "action-8",
+                    false_formula.formula_id,
+                    ambiguous_formula.formula_id,
+                ),
+            ),
+            semantic_values=(
+                SemanticValueSpec(
+                    "mistaken-obligation",
+                    universal_formula.formula_id,
+                ),
+            ),
+            mistaken_actions=(
+                MistakenAction(0, universal_formula.formula_id),
+                MistakenAction(1, ambiguous_formula.formula_id),
+            ),
+        ),
+        evidence_boundary=2,
+        surviving_worlds=frozenset({1, 2}),
+    )
+
+    assert set(compilation.mistaken_actions) == {0}
+    assert compilation.applications[universal_violation].state is ApplicationState.FALSE
+    assert (
+        compilation.applications[ambiguous_violation].state
+        is ApplicationState.UNRESOLVED
+    )
+    assert "mistaken-connection" not in compilation.active_beliefs
+    assert "alternative-meaning" in compilation.active_beliefs
+    assert all(
+        not diagnosis.classifications["action-7"].follow
+        and not diagnosis.classifications["action-7"].violation
+        and not diagnosis.semantic_values["mistaken-obligation"]
+        for diagnosis in compilation.diagnoses
+    )
+    assert compilation.literal_facts == {literal.fact_id: literal}
+    assert compilation.grounded_facts == {grounded.fact_id: grounded}
+    assert compilation.program.literal_facts == (literal,)
+    assert compilation.program.grounded_facts == (grounded,)
+
+
+def test_mistaken_actions_cascade_through_authorized_exception_dependencies() -> None:
+    """One universal mistake can expose another without collapsing alternatives."""
+
+    first_violation = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=2,
+        rule="Good Touch",
+        meaning="Violation",
+        subject_kind="action",
+        subject_id=7,
+        guard=SymbolicGuard("first-violation", frozenset({1, 2})),
+    )
+    authorized_exception = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=2,
+        rule="Save Principle",
+        meaning="Authorized Exception",
+        subject_kind="action",
+        subject_id=8,
+        guard=SymbolicGuard("authorized-exception", frozenset({1, 2})),
+    )
+    second_violation = ConventionApplicationCoordinate(
+        source_transition=1,
+        historical_actor=1,
+        outer_observer=2,
+        rule="Good Touch",
+        meaning="Violation",
+        subject_kind="action",
+        subject_id=8,
+        guard=SymbolicGuard("second-violation", frozenset({1, 2})),
+    )
+    alternative_follow = ConventionApplicationCoordinate(
+        source_transition=2,
+        historical_actor=2,
+        outer_observer=2,
+        rule="Focused Clue",
+        meaning="Play",
+        subject_kind="action",
+        subject_id=9,
+        guard=SymbolicGuard("alternative-follow", frozenset({1})),
+    )
+    alternative_violation = ConventionApplicationCoordinate(
+        source_transition=2,
+        historical_actor=2,
+        outer_observer=2,
+        rule="Good Touch",
+        meaning="Violation",
+        subject_kind="action",
+        subject_id=9,
+        guard=SymbolicGuard("alternative-violation", frozenset({2})),
+    )
+    application_formulas = tuple(
+        canonical_formula(FormulaKind.APPLICATION, application=application)
+        for application in (
+            first_violation,
+            authorized_exception,
+            second_violation,
+            alternative_follow,
+            alternative_violation,
+        )
+    )
+    (
+        first_violation_formula,
+        authorized_exception_formula,
+        second_violation_formula,
+        alternative_follow_formula,
+        alternative_violation_formula,
+    ) = application_formulas
+    no_exception = MeaningConstraint(
+        "no-authorized-exception",
+        (authorized_exception,),
+        minimum_true=0,
+        maximum_true=0,
+    )
+    no_exception_formula = canonical_formula(
+        FormulaKind.MEANING_CONSTRAINT,
+        reference=no_exception.constraint_id,
+    )
+    second_mistake_formula = canonical_formula(
+        FormulaKind.ALL,
+        children=(second_violation_formula, no_exception_formula),
+    )
+    action_wide_alternate = canonical_formula(
+        FormulaKind.ANY,
+        children=(first_violation_formula, alternative_follow_formula),
+    )
+    false_formula = canonical_formula(FormulaKind.FALSE)
+    literal = LiteralFact("accepted-transition-1", "transition", 1)
+    grounded = GroundedFact("public-reveal-5", "card", 5)
+
+    compilation = compile_convention_program(
+        ConventionProgram(
+            literal_facts=(literal,),
+            grounded_facts=(grounded,),
+            applications=tuple(
+                ConventionApplicationSpec(application)
+                for application in (
+                    first_violation,
+                    authorized_exception,
+                    second_violation,
+                    alternative_follow,
+                    alternative_violation,
+                )
+            ),
+            meaning_constraints=(no_exception,),
+            formulas=(
+                *application_formulas,
+                no_exception_formula,
+                second_mistake_formula,
+                action_wide_alternate,
+                false_formula,
+            ),
+            derived_beliefs=(
+                DerivedBelief(
+                    "first-action-wide-belief",
+                    "card",
+                    4,
+                    action_wide_alternate.formula_id,
+                ),
+                DerivedBelief(
+                    "second-obligation",
+                    "card",
+                    5,
+                    second_mistake_formula.formula_id,
+                    DerivedBeliefKind.CONNECTION_OBLIGATION,
+                ),
+                DerivedBelief(
+                    "genuine-alternative",
+                    "card",
+                    6,
+                    alternative_follow_formula.formula_id,
+                ),
+            ),
+            classifications=(
+                ClassificationSpec(
+                    "action-7",
+                    false_formula.formula_id,
+                    first_violation_formula.formula_id,
+                ),
+                ClassificationSpec(
+                    "action-8",
+                    authorized_exception_formula.formula_id,
+                    second_mistake_formula.formula_id,
+                ),
+                ClassificationSpec(
+                    "action-9",
+                    alternative_follow_formula.formula_id,
+                    alternative_violation_formula.formula_id,
+                ),
+            ),
+            mistaken_actions=(
+                MistakenAction(0, first_violation_formula.formula_id),
+                MistakenAction(1, second_mistake_formula.formula_id),
+            ),
+        ),
+        evidence_boundary=3,
+        surviving_worlds=frozenset({1, 2}),
+    )
+
+    assert set(compilation.mistaken_actions) == {0, 1}
+    assert "first-action-wide-belief" not in compilation.active_beliefs
+    assert "second-obligation" not in compilation.active_beliefs
+    assert "genuine-alternative" in compilation.active_beliefs
+    assert compilation.literal_facts == {literal.fact_id: literal}
+    assert compilation.grounded_facts == {grounded.fact_id: grounded}
+    assert len(compilation.diagnoses) == 2
+    assert all(
+        not diagnosis.classifications[action].follow
+        and not diagnosis.classifications[action].violation
+        for diagnosis in compilation.diagnoses
+        for action in ("action-7", "action-8")
+    )
+    assert not compilation.aggregate_classifications["action-9"].follow
+    assert compilation.aggregate_classifications["action-9"].violation
+    assert not compilation.consensus.classifications["action-9"].follow
+    assert not compilation.consensus.classifications["action-9"].violation
+    assert (
+        compile_selected_classification(
+            compilation.program,
+            evidence_boundary=3,
+            surviving_worlds=frozenset({1, 2}),
+            classification_id="action-8",
+        )
+        == compilation.aggregate_classifications["action-8"]
+    )
+
+
+def test_mistaken_action_proof_must_be_a_hierarchy_resolved_violation() -> None:
+    """Rule-level meaning cannot bypass priority and authorized exceptions."""
+
+    rule_violation = ConventionApplicationCoordinate(
+        source_transition=0,
+        historical_actor=0,
+        outer_observer=1,
+        rule="Good Touch",
+        meaning="Violation",
+        subject_kind="action",
+        subject_id=7,
+        guard=SymbolicGuard("rule-level-only", frozenset({1})),
+    )
+    violation_formula = canonical_formula(
+        FormulaKind.APPLICATION,
+        application=rule_violation,
+    )
+    false_formula = canonical_formula(FormulaKind.FALSE)
+    program = ConventionProgram(
+        applications=(ConventionApplicationSpec(rule_violation),),
+        formulas=(violation_formula, false_formula),
+        classifications=(
+            ClassificationSpec(
+                "good-touch-action-7",
+                false_formula.formula_id,
+                violation_formula.formula_id,
+                ClassificationKind.RULE_LEVEL,
+            ),
+        ),
+        mistaken_actions=(MistakenAction(0, violation_formula.formula_id),),
+    )
+
+    with pytest.raises(ValueError, match="hierarchy-resolved violation"):
+        compile_convention_program(
+            program,
+            evidence_boundary=1,
+            surviving_worlds=frozenset({1}),
+        )
+
+
 def test_selected_classification_slices_to_its_witness_formulas(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
