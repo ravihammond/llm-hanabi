@@ -41,7 +41,9 @@ class _FastCompiledHSM(h_group.ArchiveReplaySpine):
             action_classification=result.action_classification.replace(
                 available=jnp.asarray(True, dtype=jnp.bool_),
                 final_violation_mask=(
-                    result.action_classification.final_violation_mask.at[5].set(True)
+                    result.action_classification.final_violation_mask.at[5].set(
+                        request.legal_action_mask[5]
+                    )
                 ),
             )
         )
@@ -97,6 +99,31 @@ class _FatalCompiledHSM(h_group.ArchiveReplaySpine):
     ) -> HSMFullDiagnosticOutcome:
         del archive, request, output_mode, selected_action_id
         raise RuntimeError("fatal HSM defect")
+
+
+class _TypedFailureCompiledHSM(h_group.ArchiveReplaySpine):
+    """Return a traced typed failure through the normal runtime seam."""
+
+    def evaluate_hsm(
+        self,
+        archive: h_group.HSMArchiveState,
+        request: HSMEvaluationRequest,
+        *,
+        output_mode,
+        selected_action_id,
+    ) -> HSMFullDiagnosticOutcome:
+        del output_mode, selected_action_id
+        result = empty_hsm_result(
+            generation_id=archive.generation_id,
+            request=request,
+            exact_status=ExactStatus.EXACT_TRUSTED,
+        )
+        result = result.replace(
+            solver_diagnostics=result.solver_diagnostics.replace(
+                retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
+            )
+        )
+        return full_diagnostic_outcome(result, request)
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -195,6 +222,89 @@ def test_h_group_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
         )
 
     assert not bool(lane.cache_valid)
+
+
+def test_compiled_typed_failure_cannot_cache_or_advance_runtime_semantics() -> None:
+    """A traced failure keeps result and Action-Time publication inactive."""
+
+    implementation = _TypedFailureCompiledHSM()
+    profile = h_group.semantic_profile_from_config({})
+    lane = h_group_runtime.initialize_h_group_lane(
+        implementation,
+        generation_id=jnp.asarray(47, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero(),
+        semantic_profile=profile,
+    )
+
+    failed_lane, _, _ = jax.jit(
+        lambda current: h_group_runtime.evaluate_h_group_lane(
+            implementation,
+            current,
+            perspective_player=jnp.asarray(0, dtype=jnp.int8),
+            legal_action_mask=_legal_mask(5),
+            semantic_profile=profile,
+        )
+    )(lane)
+
+    assert not bool(failed_lane.cache_valid)
+    assert bool(failed_lane.failure_valid)
+    assert int(failed_lane.failure.category) == int(
+        h_group.HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE
+    )
+
+    unchanged, action_time = jax.jit(
+        lambda current: h_group_runtime.record_h_group_action(
+            implementation,
+            current,
+            selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        )
+    )(failed_lane)
+    assert int(unchanged.archive.transition_count) == 0
+    assert not bool(unchanged.cache_valid)
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            lambda value: bool(jnp.all(value == 0)),
+            action_time,
+        )
+    )
+
+
+def test_wrapper_failure_publishes_no_authority_transition_reward_or_action_time() -> None:
+    """A failed prepared decision leaves wrapper outputs as inactive padding."""
+
+    implementation = _TypedFailureCompiledHSM()
+    profile = h_group.semantic_profile_from_config({})
+    authority = jaxmarl.make("hanabi", num_agents=2)
+    env = h_group.HGroupWrapper(
+        authority,
+        implementation=implementation,
+        semantic_profile=profile,
+    )
+    _, state = jax.jit(env.reset)(jax.random.PRNGKey(7))
+    assert bool(state.hsm_lane.failure_valid)
+    actions = {
+        agent: jnp.asarray(0, dtype=jnp.int32)
+        for agent in env.agents
+    }
+
+    _, next_state, reward, _, info = jax.jit(env.step)(
+        jax.random.PRNGKey(8),
+        state,
+        actions,
+    )
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, next_state.env_state, state.env_state)
+    )
+    assert int(next_state.hsm_lane.archive.transition_count) == 0
+    assert all(float(reward[agent]) == 0.0 for agent in env.agents)
+    assert info["hsm_failure_valid"].tolist() == [True, True]
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            lambda value: bool(jnp.all(value == 0)),
+            info["hsm_action_time"],
+        )
+    )
 
 
 def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:

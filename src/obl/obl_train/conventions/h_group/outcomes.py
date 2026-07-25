@@ -2,22 +2,98 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import jax
 import jax.numpy as jnp
 
 from .contract import (
+    ExactStatus,
+    FullDiagnosticMode,
     HSMDiagnoses,
     HSMConsensusProjection,
     HSMEvaluationFailure,
     HSMEvaluationFailureCategory,
+    HSMEvaluationPhase,
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
     HSMFullDiagnosticPayload,
+    HSMInvariantDefect,
+    HSMInvariantFailure,
     HSMResult,
+    HSMSemanticCoordinateKind,
     HSMSelectedActionOutcome,
     HSMSelectedActionProjection,
+    HSMUnsatisfiableCore,
+    MAX_ACTIONS,
+    MAX_INVARIANT_FAILURES,
+    MAX_UNSATISFIABLE_CORE_ROWS,
+    SelectedActionMode,
     empty_hsm_result,
 )
+from .manifests import OutputMode, generate_capacity_manifest
+
+
+@lru_cache(maxsize=2)
+def _generated_manifest_digests(
+    output_mode: OutputMode,
+) -> tuple[tuple[int, ...], ...]:
+    """Return generated 256-bit manifest identities for topologies two to five."""
+
+    digests: list[tuple[int, ...]] = []
+    for num_players in range(2, 6):
+        manifest = generate_capacity_manifest(num_players, output_mode=output_mode)
+        digest = bytes.fromhex(manifest.manifest_id.rsplit(":", 1)[-1])
+        digests.append(tuple(digest))
+    return tuple(digests)
+
+
+def _failure_static_identity(
+    request: HSMEvaluationRequest,
+    *,
+    output_mode: OutputMode,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Derive topology and generated capacity-manifest identity under JIT."""
+
+    action_count = request.action_count.astype(jnp.int16)
+    topology_id = jnp.select(
+        (
+            action_count == 21,
+            action_count == 31,
+            action_count == 39,
+            action_count == 49,
+        ),
+        (
+            jnp.asarray(2, dtype=jnp.uint8),
+            jnp.asarray(3, dtype=jnp.uint8),
+            jnp.asarray(4, dtype=jnp.uint8),
+            jnp.asarray(5, dtype=jnp.uint8),
+        ),
+        default=jnp.asarray(0, dtype=jnp.uint8),
+    )
+    return _failure_identity_for_topology(topology_id, output_mode=output_mode)
+
+
+def _failure_identity_for_topology(
+    topology_id: jnp.ndarray,
+    *,
+    output_mode: OutputMode,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return an actual topology's manifest identity or canonical padding."""
+
+    topology_id = topology_id.astype(jnp.uint8)
+    manifest_index = jnp.clip(topology_id.astype(jnp.int32) - 2, 0, 3)
+    manifest_digests = jnp.asarray(
+        _generated_manifest_digests(output_mode),
+        dtype=jnp.uint8,
+    )
+    manifest_id = manifest_digests[manifest_index]
+    manifest_id = jnp.where(
+        topology_id != 0,
+        manifest_id,
+        jnp.zeros_like(manifest_id),
+    )
+    return topology_id, manifest_id
 
 
 def _result_invariant_failures(
@@ -42,13 +118,17 @@ def _result_invariant_failures(
     )
     classified = final_classified | rule_classified
     semantic_payload = (
-        jnp.any(classified)
-        | jnp.any(classification.focused_meaning_mask)
-        | jnp.any(classification.semantic_evidence_mask)
+        classified
+        | jnp.any(classification.focused_meaning_mask, axis=1)
+        | jnp.any(classification.semantic_evidence_mask, axis=1)
     )
     noop_action_id = request.noop_action_id.astype(jnp.int32)
     return {
         "capacity": ~result.capacity_diagnostics.within_proven_capacity,
+        "observer_evidence_unsatisfiable": jnp.any(
+            result.card_notes.valid
+            & (result.card_notes.candidate_identity_mask == 0)
+        ),
         "empty_interpretation": (
             result.solver_diagnostics.retained_interpretation_count < 1
         ),
@@ -56,39 +136,282 @@ def _result_invariant_failures(
         "rule_overlap": rule_overlap,
         "unavailable_payload": ~classification.available & semantic_payload,
         "noop_classified": classified[noop_action_id],
-        "illegal_classified": jnp.any(classified & ~request.legal_action_mask),
-        "padded_classified": jnp.any(classified & ~classification.action_valid),
+        "illegal_classified": classified & ~request.legal_action_mask,
+        "padded_classified": classified & ~classification.action_valid,
     }
 
 
 def _outcome_status(
     result: HSMResult,
     request: HSMEvaluationRequest,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
+) -> tuple[jnp.ndarray, jnp.ndarray, dict[str, jnp.ndarray]]:
     """Derive fixed-shape success validity and failure category under JIT."""
 
     failures = _result_invariant_failures(result, request)
-    semantic_failure = failures["empty_interpretation"]
+    observer_failure = failures["observer_evidence_unsatisfiable"]
+    semantic_failure = failures["empty_interpretation"] & ~observer_failure
     structural_failure = jnp.any(
         jnp.stack(
             tuple(
-                failure
+                jnp.any(failure)
                 for name, failure in failures.items()
-                if name != "empty_interpretation"
+                if name
+                not in ("observer_evidence_unsatisfiable", "empty_interpretation")
             )
         )
     )
-    success_valid = ~structural_failure & ~semantic_failure
+    success_valid = ~structural_failure & ~observer_failure & ~semantic_failure
     category = jnp.where(
         structural_failure,
         int(HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE),
         jnp.where(
-            semantic_failure,
-            int(HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE),
-            0,
+            observer_failure,
+            int(HSMEvaluationFailureCategory.OBSERVER_EVIDENCE_UNSATISFIABLE),
+            jnp.where(
+                semantic_failure,
+                int(HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE),
+                0,
+            ),
         ),
     ).astype(jnp.uint8)
-    return success_valid, category
+    return success_valid, category, failures
+
+
+def _invariant_failure(
+    result: HSMResult,
+    request: HSMEvaluationRequest,
+    failures: dict[str, jnp.ndarray],
+) -> HSMInvariantFailure:
+    """Materialize all structural defects in canonical precedence order."""
+
+    classification = result.action_classification
+    final_overlap = (
+        classification.final_follow_mask & classification.final_violation_mask
+    )
+    rule_overlap = (
+        classification.rule_follow_mask & classification.rule_violation_mask
+    )
+    classified = (
+        classification.final_follow_mask
+        | classification.final_violation_mask
+        | jnp.any(
+            classification.rule_follow_mask | classification.rule_violation_mask,
+            axis=0,
+        )
+    )
+    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
+    rule_axis = jnp.repeat(
+        jnp.arange(rule_overlap.shape[0], dtype=jnp.int16),
+        MAX_ACTIONS,
+    )
+    active = jnp.concatenate(
+        (
+            failures["capacity"].reshape((1,)),
+            final_overlap,
+            rule_overlap.reshape((-1,)),
+            failures["unavailable_payload"],
+            failures["noop_classified"].reshape((1,)),
+            failures["illegal_classified"],
+            failures["padded_classified"],
+        )
+    )
+    defect_by_row = jnp.concatenate(
+        (
+            jnp.full((1,), int(HSMInvariantDefect.CAPACITY_EXCEEDED), jnp.uint8),
+            jnp.full(
+                (MAX_ACTIONS,),
+                int(HSMInvariantDefect.FINAL_CLASSIFICATION_OVERLAP),
+                jnp.uint8,
+            ),
+            jnp.full(
+                (rule_overlap.size,),
+                int(HSMInvariantDefect.RULE_CLASSIFICATION_OVERLAP),
+                jnp.uint8,
+            ),
+            jnp.full(
+                (MAX_ACTIONS,),
+                int(HSMInvariantDefect.UNAVAILABLE_CLASSIFICATION_PAYLOAD),
+                jnp.uint8,
+            ),
+            jnp.full((1,), int(HSMInvariantDefect.NOOP_CLASSIFIED), jnp.uint8),
+            jnp.full(
+                (MAX_ACTIONS,),
+                int(HSMInvariantDefect.ILLEGAL_ACTION_CLASSIFIED),
+                jnp.uint8,
+            ),
+            jnp.full(
+                (MAX_ACTIONS,),
+                int(HSMInvariantDefect.PADDED_ACTION_CLASSIFIED),
+                jnp.uint8,
+            ),
+        )
+    )
+    rule_by_row = jnp.concatenate(
+        (
+            jnp.full((1 + MAX_ACTIONS,), -1, dtype=jnp.int16),
+            rule_axis,
+            jnp.full((3 * MAX_ACTIONS + 1,), -1, dtype=jnp.int16),
+        )
+    )
+    subject_by_row = jnp.concatenate(
+        (
+            jnp.full((1,), -1, dtype=jnp.int16),
+            action_axis,
+            jnp.tile(action_axis, rule_overlap.shape[0]),
+            action_axis,
+            request.noop_action_id.reshape((1,)).astype(jnp.int16),
+            action_axis,
+            action_axis,
+        )
+    )
+    active_indices = jnp.nonzero(
+        active,
+        size=MAX_INVARIANT_FAILURES,
+        fill_value=-1,
+    )[0]
+    safe_indices = jnp.maximum(active_indices, 0)
+    count = jnp.sum(active.astype(jnp.int16))
+    valid = jnp.arange(MAX_INVARIANT_FAILURES, dtype=jnp.int16) < count
+    padding = jnp.full((MAX_INVARIANT_FAILURES,), -1, dtype=jnp.int16)
+    defect = jnp.where(valid, defect_by_row[safe_indices], jnp.uint8(0))
+    primary_defect = jnp.where(
+        count > 0,
+        defect[0],
+        jnp.asarray(0, dtype=jnp.uint8),
+    )
+    return HSMInvariantFailure(
+        primary_defect=primary_defect,
+        count=count,
+        valid=valid,
+        defect=defect,
+        transition_index=padding,
+        rule_index=jnp.where(valid, rule_by_row[safe_indices], padding),
+        subject_index=jnp.where(valid, subject_by_row[safe_indices], padding),
+        evidence_boundary=jnp.where(valid, request.evidence_boundary, padding),
+        provenance_id=padding.astype(jnp.int32),
+    )
+
+
+def _unsatisfiable_core(
+    result: HSMResult,
+    request: HSMEvaluationRequest,
+    category: jnp.ndarray,
+) -> HSMUnsatisfiableCore:
+    """Select the lexicographically first proof-guided logical core.
+
+    An empty normalized card domain is independently contradictory, so its
+    single Stable Card coordinate is deletion-minimal. A no-diagnosis result
+    names the evaluation's root existence constraint; removing that sole root
+    leaves no semantic requirement and is likewise deletion-minimal.
+    """
+
+    observer_failure = category == int(
+        HSMEvaluationFailureCategory.OBSERVER_EVIDENCE_UNSATISFIABLE
+    )
+    semantic_failure = category == int(
+        HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE
+    )
+    logical_failure = observer_failure | semantic_failure
+    impossible_card = result.card_notes.valid & (
+        result.card_notes.candidate_identity_mask == 0
+    )
+    card_row = jnp.argmin(
+        jnp.where(
+            impossible_card,
+            result.card_notes.stable_card_id.astype(jnp.int16),
+            jnp.asarray(jnp.iinfo(jnp.int16).max, dtype=jnp.int16),
+        )
+    ).astype(jnp.int32)
+    coordinate_kind = jnp.where(
+        observer_failure,
+        int(HSMSemanticCoordinateKind.STABLE_CARD),
+        int(HSMSemanticCoordinateKind.EVALUATION),
+    ).astype(jnp.uint8)
+    transition_index = jnp.asarray(-1, dtype=jnp.int16)
+    subject_index = jnp.where(
+        observer_failure,
+        result.card_notes.stable_card_id[card_row].astype(jnp.int16),
+        jnp.asarray(-1, dtype=jnp.int16),
+    )
+    valid = jnp.arange(MAX_UNSATISFIABLE_CORE_ROWS) == 0
+    valid = valid & logical_failure
+    int16_padding = jnp.full(
+        (MAX_UNSATISFIABLE_CORE_ROWS,), -1, dtype=jnp.int16
+    )
+    int32_padding = jnp.full(
+        (MAX_UNSATISFIABLE_CORE_ROWS,), -1, dtype=jnp.int32
+    )
+    return HSMUnsatisfiableCore(
+        count=logical_failure.astype(jnp.int16),
+        valid=valid,
+        coordinate_kind=jnp.where(
+            valid,
+            coordinate_kind,
+            jnp.asarray(0, dtype=jnp.uint8),
+        ),
+        transition_index=jnp.where(valid, transition_index, int16_padding),
+        rule_index=int16_padding,
+        subject_index=jnp.where(valid, subject_index, int16_padding),
+        evidence_boundary=jnp.where(
+            valid,
+            request.evidence_boundary,
+            int16_padding,
+        ),
+        provenance_id=int32_padding,
+        subset_minimal=logical_failure,
+    )
+
+
+def _failure_phase(category: jnp.ndarray) -> jnp.ndarray:
+    """Map a failure category to its canonical detecting phase."""
+
+    return jnp.where(
+        category
+        == int(HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE),
+        int(HSMEvaluationPhase.STRUCTURAL_VALIDATION),
+        jnp.where(
+            category
+            == int(HSMEvaluationFailureCategory.OBSERVER_EVIDENCE_UNSATISFIABLE),
+            int(HSMEvaluationPhase.ARCHIVE_PROJECTION),
+            jnp.where(
+                category
+                == int(HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE),
+                int(HSMEvaluationPhase.EXACT_SOLVING),
+                0,
+            ),
+        ),
+    ).astype(jnp.uint8)
+
+
+def _evaluation_failure(
+    result: HSMResult,
+    request: HSMEvaluationRequest,
+    category: jnp.ndarray,
+    failures: dict[str, jnp.ndarray],
+    *,
+    output_mode: OutputMode,
+) -> HSMEvaluationFailure:
+    """Build the shared fixed-shape failure payload for either output mode."""
+
+    topology_id, manifest_id = _failure_static_identity(
+        request,
+        output_mode=output_mode,
+    )
+    return HSMEvaluationFailure(
+        category=category,
+        phase=_failure_phase(category),
+        generation_id=result.generation_id,
+        target_boundary=result.target_boundary,
+        evidence_boundary=result.evidence_boundary,
+        perspective_player=result.perspective_player,
+        topology_id=topology_id,
+        capacity_manifest_id=manifest_id,
+        semantic_program_id=request.semantic_profile.profile_id,
+        semantic_profile_id=result.semantic_profile_id,
+        legal_action_mask=request.legal_action_mask,
+        unsatisfiable_core=_unsatisfiable_core(result, request, category),
+        invariant_failure=_invariant_failure(result, request, failures),
+    )
 
 
 def full_diagnostic_outcome(
@@ -105,7 +428,7 @@ def full_diagnostic_outcome(
         A fixed-shape mutually exclusive full-diagnostic outcome.
     """
 
-    success_valid, category = _outcome_status(result, request)
+    success_valid, category, failures = _outcome_status(result, request)
     padding = empty_hsm_result(
         generation_id=result.generation_id,
         request=request,
@@ -138,13 +461,12 @@ def full_diagnostic_outcome(
             diagnoses=diagnoses,
             consensus=consensus,
         ),
-        failure=HSMEvaluationFailure(
-            category=category,
-            generation_id=result.generation_id,
-            target_boundary=result.target_boundary,
-            evidence_boundary=result.evidence_boundary,
-            perspective_player=result.perspective_player,
-            semantic_profile_id=result.semantic_profile_id,
+        failure=_evaluation_failure(
+            result,
+            request,
+            category,
+            failures,
+            output_mode=OutputMode.FULL_DIAGNOSTIC,
         ),
     )
 
@@ -165,7 +487,7 @@ def selected_action_outcome(
         A fixed-shape mutually exclusive selected-action outcome.
     """
 
-    result_valid, result_category = _outcome_status(result, request)
+    result_valid, result_category, failures = _outcome_status(result, request)
     action_id = selected_action_id.astype(jnp.int32)
     safe_action_id = jnp.clip(action_id, 0, request.legal_action_mask.size - 1)
     selected_action_valid = (
@@ -180,6 +502,13 @@ def selected_action_outcome(
         int(HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE),
         result_category,
     ).astype(jnp.uint8)
+    failures = dict(failures)
+    failures["padded_classified"] = failures["padded_classified"].at[
+        safe_action_id
+    ].set(
+        failures["padded_classified"][safe_action_id]
+        | (result_valid & ~selected_action_valid)
+    )
     classification = result.action_classification
     success = HSMSelectedActionProjection(
         generation_id=result.generation_id,
@@ -204,14 +533,72 @@ def selected_action_outcome(
         success_valid=success_valid,
         failure_valid=~success_valid,
         success=success,
-        failure=HSMEvaluationFailure(
-            category=category,
-            generation_id=result.generation_id,
-            target_boundary=result.target_boundary,
-            evidence_boundary=result.evidence_boundary,
-            perspective_player=result.perspective_player,
-            semantic_profile_id=result.semantic_profile_id,
+        failure=_evaluation_failure(
+            result,
+            request,
+            category,
+            failures,
+            output_mode=OutputMode.SELECTED_ACTION,
         ),
+    )
+
+
+def structural_preflight_failure_outcome(
+    *,
+    generation_id: jnp.ndarray,
+    request: HSMEvaluationRequest,
+    output_mode: FullDiagnosticMode | SelectedActionMode,
+    selected_action_id: jnp.ndarray | None,
+    defect: jnp.ndarray,
+    topology_id: jnp.ndarray,
+) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
+    """Return a typed preflight failure without entering semantic evaluation.
+
+    Args:
+        generation_id: Archive Generation rejected by structural preflight.
+        request: Complete evaluation coordinate rejected by preflight.
+        output_mode: Static output contract requested by the caller.
+        selected_action_id: Selected action for selected-action mode.
+        defect: Canonical primary preflight defect.
+        topology_id: Actual archive topology, independent of malformed request data.
+
+    Returns:
+        A fixed-shape structural failure with no active semantic payload.
+    """
+
+    result = empty_hsm_result(
+        generation_id=generation_id,
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    result = result.replace(
+        capacity_diagnostics=result.capacity_diagnostics.replace(
+            within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_)
+        )
+    )
+    if isinstance(output_mode, FullDiagnosticMode):
+        outcome = full_diagnostic_outcome(result, request)
+        manifest_mode = OutputMode.FULL_DIAGNOSTIC
+    else:
+        assert selected_action_id is not None
+        outcome = selected_action_outcome(result, request, selected_action_id)
+        manifest_mode = OutputMode.SELECTED_ACTION
+
+    actual_topology, manifest_id = _failure_identity_for_topology(
+        topology_id,
+        output_mode=manifest_mode,
+    )
+    report = outcome.failure.invariant_failure
+    report = report.replace(
+        primary_defect=defect.astype(jnp.uint8),
+        defect=report.defect.at[0].set(defect.astype(jnp.uint8)),
+    )
+    return outcome.replace(
+        failure=outcome.failure.replace(
+            topology_id=actual_topology,
+            capacity_manifest_id=manifest_id,
+            invariant_failure=report,
+        )
     )
 
 
@@ -259,7 +646,7 @@ def validate_hsm_result(
         ),
     )
     for name, message in checks:
-        if bool(failures[name]):
+        if bool(jnp.any(failures[name])):
             raise ValueError(message)
 
 

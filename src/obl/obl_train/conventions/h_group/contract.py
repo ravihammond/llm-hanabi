@@ -110,6 +110,58 @@ class HSMEvaluationFailureCategory(IntEnum):
     STRUCTURAL_INVARIANT_FAILURE = 3
 
 
+class HSMEvaluationPhase(IntEnum):
+    """Stable evaluation phases at which a typed failure may originate."""
+
+    ARCHIVE_PROJECTION = 1
+    SEMANTIC_COMPILATION = 2
+    EXACT_SOLVING = 3
+    RESULT_PROJECTION = 4
+    STRUCTURAL_VALIDATION = 5
+
+
+class HSMSemanticCoordinateKind(IntEnum):
+    """Privacy-safe kinds of coordinates carried by failure explanations."""
+
+    EVALUATION = 1
+    STABLE_CARD = 2
+    TRANSITION = 3
+    RULE = 4
+    ACTION = 5
+    EVIDENCE = 6
+
+
+class HSMInvariantDefect(IntEnum):
+    """Canonical structural defects ordered by publication precedence."""
+
+    CAPACITY_EXCEEDED = 1
+    FINAL_CLASSIFICATION_OVERLAP = 2
+    RULE_CLASSIFICATION_OVERLAP = 3
+    UNAVAILABLE_CLASSIFICATION_PAYLOAD = 4
+    NOOP_CLASSIFIED = 5
+    ILLEGAL_ACTION_CLASSIFIED = 6
+    PADDED_ACTION_CLASSIFIED = 7
+    UNSUPPORTED_TOPOLOGY = 8
+    EVALUATION_COORDINATE_INVALID = 9
+    CAPACITY_MANIFEST_MISMATCH = 10
+    MALFORMED_COMPILED_STRUCTURE = 11
+    QUERY_DEPENDENCY_CYCLE = 12
+
+
+# One row is retained for every observable defect coordinate, rather than one
+# row per defect kind. The ordering matches HSMInvariantDefect precedence.
+MAX_INVARIANT_FAILURES = (
+    1
+    + MAX_ACTIONS
+    + NUM_CLASSIFIERS * MAX_ACTIONS
+    + MAX_ACTIONS
+    + 1
+    + MAX_ACTIONS
+    + MAX_ACTIONS
+)
+MAX_UNSATISFIABLE_CORE_ROWS = MAX_TRANSITIONS
+
+
 @struct.dataclass
 class BoundaryZeroGame:
     """Authority-neutral physical input for an Archive Generation.
@@ -502,24 +554,99 @@ class HSMSelectedActionProjection:
 
 
 @struct.dataclass
+class HSMInvariantFailure:
+    """Complete canonical report of structural publication defects.
+
+    Rows follow :class:`HSMInvariantDefect` order. Indices are semantic
+    coordinates, not Physical Card Identities; ``-1`` is canonical padding.
+
+    Attributes:
+        primary_defect: First active defect in canonical precedence order.
+        count: Number of active defect rows.
+        valid: Validity mask over the fixed report rows.
+        defect: Typed defect for each valid row.
+        transition_index: Affected Canonical Transition, when applicable.
+        rule_index: Affected classification rule, when applicable.
+        subject_index: Affected action or other semantic subject.
+        evidence_boundary: Evidence coordinate associated with each defect.
+        provenance_id: Correctness-bearing provenance row, when available.
+    """
+
+    primary_defect: jnp.ndarray
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    defect: jnp.ndarray
+    transition_index: jnp.ndarray
+    rule_index: jnp.ndarray
+    subject_index: jnp.ndarray
+    evidence_boundary: jnp.ndarray
+    provenance_id: jnp.ndarray
+
+
+@struct.dataclass
+class HSMUnsatisfiableCore:
+    """One deterministic subset-minimal privacy-safe logical core.
+
+    Stable Card IDs are opaque Archive-Generation-local subjects. Physical
+    Card Identities and Candidate Identity Masks are deliberately absent.
+
+    Attributes:
+        count: Number of valid core coordinates.
+        valid: Validity mask over the fixed core rows.
+        coordinate_kind: Semantic coordinate kind for each valid row.
+        transition_index: Affected Canonical Transition, when applicable.
+        rule_index: Affected H-Group rule, when applicable.
+        subject_index: Opaque card, action, or other semantic subject.
+        evidence_boundary: Evidence coordinate supporting each core row.
+        provenance_id: Correctness-bearing provenance row, when available.
+        subset_minimal: Whether deletion of any retained coordinate is
+            proof-guided satisfiable.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    coordinate_kind: jnp.ndarray
+    transition_index: jnp.ndarray
+    rule_index: jnp.ndarray
+    subject_index: jnp.ndarray
+    evidence_boundary: jnp.ndarray
+    provenance_id: jnp.ndarray
+    subset_minimal: jnp.ndarray
+
+
+@struct.dataclass
 class HSMEvaluationFailure:
     """Fixed-shape typed failure published instead of an HSM success.
 
     Attributes:
         category: Typed failure category.
+        phase: Evaluation phase that detected the failure.
         generation_id: Failed Archive Generation ID.
         target_boundary: Failed target Replay Boundary.
         evidence_boundary: Failed evidence Replay Boundary.
         perspective_player: Selected outer observer.
+        topology_id: Standard-Hanabi player count identifying the topology.
+        capacity_manifest_id: Raw 256-bit generated manifest digest.
+        semantic_program_id: Stable semantic-program identity.
         semantic_profile_id: Stable semantic-profile identity.
+        legal_action_mask: Authority legal-action projection for the coordinate.
+        unsatisfiable_core: Logical core or canonical padding.
+        invariant_failure: Complete structural report or canonical padding.
     """
 
     category: jnp.ndarray
+    phase: jnp.ndarray
     generation_id: jnp.ndarray
     target_boundary: jnp.ndarray
     evidence_boundary: jnp.ndarray
     perspective_player: jnp.ndarray
+    topology_id: jnp.ndarray
+    capacity_manifest_id: jnp.ndarray
+    semantic_program_id: jnp.ndarray
     semantic_profile_id: jnp.ndarray
+    legal_action_mask: jnp.ndarray
+    unsatisfiable_core: HSMUnsatisfiableCore
+    invariant_failure: HSMInvariantFailure
 
 
 @struct.dataclass

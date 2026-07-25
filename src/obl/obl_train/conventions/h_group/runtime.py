@@ -22,11 +22,12 @@ from .contract import (
     ExactStatus,
     FullDiagnosticMode,
     GroundedRepair,
+    HSMEvaluationFailure,
     HSMEvaluationRequest,
     HSMResult,
     empty_hsm_result,
 )
-from .outcomes import require_full_diagnostic_success
+from .outcomes import full_diagnostic_outcome, require_full_diagnostic_success
 from .workflow_adapters import canonical_transition_from_action_id
 
 
@@ -61,6 +62,8 @@ class HGroupLaneState:
 
     archive: HSMArchiveState
     cache_valid: jnp.ndarray
+    failure_valid: jnp.ndarray
+    failure: HSMEvaluationFailure
     cache_key: HGroupCacheKey
     cached_result: HSMResult
 
@@ -132,28 +135,43 @@ def evaluate_h_group_lane(
         semantic_profile=semantic_profile,
     )
 
-    def use_cached(_: None) -> HSMResult:
-        return lane.cached_result
+    def use_cached(
+        _: None,
+    ) -> tuple[HSMResult, jnp.ndarray, HSMEvaluationFailure]:
+        return (
+            lane.cached_result,
+            jnp.asarray(True, dtype=jnp.bool_),
+            lane.failure,
+        )
 
-    def evaluate(_: None) -> HSMResult:
+    def evaluate(
+        _: None,
+    ) -> tuple[HSMResult, jnp.ndarray, HSMEvaluationFailure]:
         outcome = implementation.evaluate_hsm(
             lane.archive,
             request,
             output_mode=FullDiagnosticMode(),
             selected_action_id=None,
         )
-        return require_full_diagnostic_success(
+        result = require_full_diagnostic_success(
             outcome,
             consumer="H-Group runtime evaluation",
         )
+        return result, outcome.success_valid, outcome.failure
 
     if isinstance(cache_hit, jax.core.Tracer):
-        result = jax.lax.cond(cache_hit, use_cached, evaluate, operand=None)
+        result, result_valid, failure = jax.lax.cond(
+            cache_hit, use_cached, evaluate, operand=None
+        )
     else:
-        result = use_cached(None) if bool(cache_hit) else evaluate(None)
+        result, result_valid, failure = (
+            use_cached(None) if bool(cache_hit) else evaluate(None)
+        )
     result = jax.lax.stop_gradient(result)
     updated = lane.replace(
-        cache_valid=jnp.asarray(True, dtype=jnp.bool_),
+        cache_valid=result_valid,
+        failure_valid=~result_valid,
+        failure=failure,
         cache_key=key,
         cached_result=result,
     )
@@ -187,6 +205,10 @@ def record_h_group_action(
         lane.cached_result,
         selected_action_id=selected_action_id,
     )
+    action_time = jax.tree.map(
+        lambda value: jnp.where(lane.cache_valid, value, jnp.zeros_like(value)),
+        action_time,
+    )
     if not isinstance(selected_action_id, jax.core.Tracer) and not bool(
         lane.cache_key.legal_action_mask[int(selected_action_id)]
     ):
@@ -195,9 +217,19 @@ def record_h_group_action(
         lane.archive,
         selected_action_id,
     )
-    archive = jax.lax.stop_gradient(
-        implementation.record_transition(lane.archive, transition)
-    )
+    def advance(_: None) -> HSMArchiveState:
+        return implementation.record_transition(lane.archive, transition)
+
+    if isinstance(lane.cache_valid, jax.core.Tracer):
+        archive = jax.lax.cond(
+            lane.cache_valid,
+            advance,
+            lambda _: lane.archive,
+            operand=None,
+        )
+    else:
+        archive = advance(None)
+    archive = jax.lax.stop_gradient(archive)
     return (
         lane.replace(
             archive=archive,
@@ -344,9 +376,17 @@ def _lane_with_invalid_cache(
         legal_action_mask=empty_legal,
         semantic_profile=semantic_profile,
     )
+    empty_result = empty_hsm_result(
+        generation_id=archive.generation_id,
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    padding_failure = full_diagnostic_outcome(empty_result, request).failure
     return HGroupLaneState(
         archive=jax.lax.stop_gradient(archive),
         cache_valid=jnp.asarray(False, dtype=jnp.bool_),
+        failure_valid=jnp.asarray(False, dtype=jnp.bool_),
+        failure=padding_failure,
         cache_key=HGroupCacheKey(
             generation_id=archive.generation_id,
             target_boundary=boundary,
@@ -355,11 +395,7 @@ def _lane_with_invalid_cache(
             semantic_profile_id=semantic_profile.profile_id,
             legal_action_mask=empty_legal,
         ),
-        cached_result=empty_hsm_result(
-            generation_id=archive.generation_id,
-            request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
-        ),
+        cached_result=empty_result,
     )
 
 

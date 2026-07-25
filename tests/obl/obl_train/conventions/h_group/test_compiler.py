@@ -161,8 +161,81 @@ def test_evaluation_rejects_an_exceeded_reachable_bound_before_compilation() -> 
         boundary_valid=archive.boundary_valid.at[90].set(True),
     )
 
-    with pytest.raises(ValueError, match="reachable correctness-capacity manifest"):
-        _evaluate(implementation, archive, target_boundary=90)
+    outcome = _public_evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(90, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(90, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+
+    assert not bool(outcome.success_valid)
+    assert int(outcome.failure.category) == int(
+        h_group.HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE
+    )
+    assert int(outcome.failure.invariant_failure.primary_defect) == int(
+        h_group.HSMInvariantDefect.CAPACITY_EXCEEDED
+    )
+
+    compiled = jax.jit(
+        lambda boundary: _public_evaluate_hsm(
+            implementation,
+            archive,
+            target_boundary=boundary,
+            evidence_boundary=boundary,
+            perspective_player=jnp.asarray(0, dtype=jnp.int8),
+            action_count=jnp.asarray(21, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+            legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+            semantic_profile=h_group.semantic_profile_from_config({}),
+            output_mode=h_group.FullDiagnosticMode(),
+        )
+    )(jnp.asarray(90, dtype=jnp.int16))
+    assert int(compiled.failure.category) == int(outcome.failure.category)
+    assert int(compiled.failure.invariant_failure.primary_defect) == int(
+        outcome.failure.invariant_failure.primary_defect
+    )
+
+
+def test_manifest_mismatch_is_a_typed_preflight_failure_under_jit() -> None:
+    """A request cannot raise or enter semantics with the wrong topology shape."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+
+    def evaluate(action_count):
+        return _public_evaluate_hsm(
+            implementation,
+            archive,
+            target_boundary=jnp.asarray(0, dtype=jnp.int16),
+            evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+            perspective_player=jnp.asarray(0, dtype=jnp.int8),
+            action_count=action_count,
+            noop_action_id=(action_count - 1).astype(jnp.int8),
+            legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+            semantic_profile=h_group.semantic_profile_from_config({}),
+            output_mode=h_group.FullDiagnosticMode(),
+        )
+
+    eager = evaluate(jnp.asarray(22, dtype=jnp.int8))
+    compiled = jax.jit(evaluate)(jnp.asarray(22, dtype=jnp.int8))
+
+    for outcome in (eager, compiled):
+        assert not bool(outcome.success_valid)
+        assert int(outcome.failure.topology_id) == 2
+        assert bool(jnp.any(outcome.failure.capacity_manifest_id))
+        assert int(outcome.failure.invariant_failure.primary_defect) == int(
+            h_group.HSMInvariantDefect.CAPACITY_MANIFEST_MISMATCH
+        )
 
 
 def test_literal_clue_compiles_complete_positive_and_negative_self_knowledge() -> None:

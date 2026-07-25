@@ -11,7 +11,10 @@ from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     ExactStatus,
+    HSMEvaluationPhase,
     HSMEvaluationFailureCategory,
+    HSMInvariantDefect,
+    HSMSemanticCoordinateKind,
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.outcomes import (
@@ -172,6 +175,23 @@ def test_overlapping_classification_rows_publish_a_typed_failure() -> None:
     assert int(outcome.failure.category) == int(
         HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE
     )
+    assert int(outcome.failure.invariant_failure.primary_defect) == int(
+        HSMInvariantDefect.RULE_CLASSIFICATION_OVERLAP
+    )
+    assert int(outcome.failure.invariant_failure.count) == 1
+    assert bool(outcome.failure.invariant_failure.valid[0])
+    assert int(outcome.failure.invariant_failure.rule_index[0]) == 0
+    assert int(outcome.failure.invariant_failure.subject_index[0]) == 0
+    assert int(outcome.failure.generation_id) == 159
+    assert int(outcome.failure.target_boundary) == 0
+    assert int(outcome.failure.evidence_boundary) == 0
+    assert int(outcome.failure.perspective_player) == 0
+    assert int(outcome.failure.topology_id) == 2
+    assert outcome.failure.capacity_manifest_id.shape == (32,)
+    assert bool(jnp.any(outcome.failure.capacity_manifest_id))
+    assert int(outcome.failure.semantic_program_id) == int(
+        h_group.semantic_profile_from_config({}).profile_id
+    )
 
     compiled_outcome = jax.jit(
         lambda target_boundary: h_group.evaluate_hsm(
@@ -239,6 +259,262 @@ def test_zero_diagnoses_publish_an_unsatisfiable_failure() -> None:
     assert int(outcome.failure.category) == int(
         HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE
     )
+    assert int(outcome.failure.phase) == int(HSMEvaluationPhase.EXACT_SOLVING)
+    assert int(outcome.failure.unsatisfiable_core.count) == 1
+    assert bool(outcome.failure.unsatisfiable_core.subset_minimal)
+    assert int(outcome.failure.unsatisfiable_core.coordinate_kind[0]) == int(
+        HSMSemanticCoordinateKind.EVALUATION
+    )
+    assert int(outcome.failure.unsatisfiable_core.transition_index[0]) == -1
+
+
+def test_structural_report_retains_every_overlapping_rule_coordinate() -> None:
+    """A complete invariant report cannot collapse repeated defects by kind."""
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(159, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    classification = result.action_classification.replace(
+        available=jnp.asarray(True, dtype=jnp.bool_),
+        rule_follow_mask=(
+            result.action_classification.rule_follow_mask.at[0, 2].set(True).at[
+                3, 7
+            ].set(True)
+        ),
+        rule_violation_mask=(
+            result.action_classification.rule_violation_mask.at[0, 2].set(True).at[
+                3, 7
+            ].set(True)
+        ),
+    )
+
+    report = full_diagnostic_outcome(
+        result.replace(action_classification=classification),
+        request,
+    ).failure.invariant_failure
+
+    assert int(report.count) == 2
+    assert report.defect[:2].tolist() == [
+        int(HSMInvariantDefect.RULE_CLASSIFICATION_OVERLAP),
+        int(HSMInvariantDefect.RULE_CLASSIFICATION_OVERLAP),
+    ]
+    assert report.rule_index[:2].tolist() == [0, 3]
+    assert report.subject_index[:2].tolist() == [2, 7]
+
+
+def test_failure_preserves_legal_projection_and_never_invents_manifest_identity() -> None:
+    """Malformed topology coordinates use inactive manifest padding."""
+
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+        jnp.asarray([0, 3, 5])
+    ].set(True)
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(22, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(21, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(159, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    ).replace(
+        solver_diagnostics=empty_hsm_result(
+            generation_id=jnp.asarray(159, dtype=jnp.uint32),
+            request=request,
+            exact_status=ExactStatus.EXACT_TRUSTED,
+        ).solver_diagnostics.replace(
+            retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
+        )
+    )
+
+    failure = full_diagnostic_outcome(result, request).failure
+
+    assert int(failure.topology_id) == 0
+    assert not bool(jnp.any(failure.capacity_manifest_id))
+    assert jnp.array_equal(failure.legal_action_mask, legal)
+
+
+def test_impossible_observer_card_domain_publishes_a_privacy_safe_core() -> None:
+    """Observer evidence contradiction names an opaque card, not its identity."""
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(159, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    result = result.replace(
+        card_notes=result.card_notes.replace(
+            valid=result.card_notes.valid.at[0].set(True),
+            stable_card_id=result.card_notes.stable_card_id.at[0].set(17),
+        ),
+        solver_diagnostics=result.solver_diagnostics.replace(
+            retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32)
+        ),
+    )
+
+    outcome = full_diagnostic_outcome(result, request)
+
+    assert not bool(outcome.success_valid)
+    assert int(outcome.failure.category) == int(
+        HSMEvaluationFailureCategory.OBSERVER_EVIDENCE_UNSATISFIABLE
+    )
+    assert int(outcome.failure.phase) == int(HSMEvaluationPhase.ARCHIVE_PROJECTION)
+    assert int(outcome.failure.unsatisfiable_core.count) == 1
+    assert int(outcome.failure.unsatisfiable_core.coordinate_kind[0]) == int(
+        HSMSemanticCoordinateKind.STABLE_CARD
+    )
+    assert int(outcome.failure.unsatisfiable_core.subject_index[0]) == 17
+    assert int(outcome.failure.unsatisfiable_core.evidence_boundary[0]) == 3
+    assert not hasattr(outcome.failure.unsatisfiable_core, "identity")
+    assert not hasattr(outcome.failure.unsatisfiable_core, "identity_mask")
+
+
+def test_observer_core_uses_lexicographically_first_stable_card_coordinate() -> None:
+    """Result row order cannot choose among independently contradictory facts."""
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(159, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    result = result.replace(
+        card_notes=result.card_notes.replace(
+            valid=result.card_notes.valid.at[:2].set(True),
+            stable_card_id=result.card_notes.stable_card_id.at[:2].set(
+                jnp.asarray([17, 4], dtype=jnp.int8)
+            ),
+        )
+    )
+
+    core = full_diagnostic_outcome(result, request).failure.unsatisfiable_core
+
+    assert int(core.count) == 1
+    assert int(core.subject_index[0]) == 4
+
+
+def test_failure_payload_agrees_across_jit_vmap_scan_and_batch_positions() -> None:
+    """Compilation and batching cannot change category, core, or coordinates."""
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    def fail(generation_id, card_id):
+        result = empty_hsm_result(
+            generation_id=generation_id,
+            request=request,
+            exact_status=ExactStatus.EXACT_TRUSTED,
+        )
+        result = result.replace(
+            card_notes=result.card_notes.replace(
+                valid=result.card_notes.valid.at[0].set(True),
+                stable_card_id=result.card_notes.stable_card_id.at[0].set(card_id),
+            ),
+            solver_diagnostics=result.solver_diagnostics.replace(
+                retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32)
+            ),
+        )
+        return full_diagnostic_outcome(result, request).failure
+
+    eager = fail(jnp.asarray(5, dtype=jnp.uint32), jnp.asarray(9, dtype=jnp.int8))
+    compiled = jax.jit(fail)(
+        jnp.asarray(5, dtype=jnp.uint32), jnp.asarray(9, dtype=jnp.int8)
+    )
+    generation_ids = jnp.asarray([5, 8], dtype=jnp.uint32)
+    card_ids = jnp.asarray([9, 4], dtype=jnp.int8)
+    batched = jax.vmap(fail)(generation_ids, card_ids)
+    _, scanned = jax.lax.scan(
+        lambda carry, values: (carry, fail(values[0], values[1])),
+        None,
+        (generation_ids, card_ids),
+    )
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, eager, compiled)
+    )
+    assert batched.category.tolist() == scanned.category.tolist()
+    assert (
+        batched.unsatisfiable_core.subject_index[:, 0].tolist()
+        == scanned.unsatisfiable_core.subject_index[:, 0].tolist()
+        == [9, 4]
+    )
+    assert jnp.array_equal(
+        batched.capacity_manifest_id,
+        scanned.capacity_manifest_id,
+    )
+
+
+def test_universal_violation_remains_a_satisfiable_success() -> None:
+    """A universal Mistaken Action is meaning, not logical unsatisfiability."""
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(159, dtype=jnp.uint32),
+        request=request,
+        exact_status=ExactStatus.EXACT_TRUSTED,
+    )
+    result = result.replace(
+        action_classification=result.action_classification.replace(
+            available=jnp.asarray(True, dtype=jnp.bool_),
+            final_violation_mask=(
+                result.action_classification.final_violation_mask.at[0].set(True)
+            ),
+        )
+    )
+
+    outcome = full_diagnostic_outcome(result, request)
+
+    assert bool(outcome.success_valid)
+    assert not bool(outcome.failure_valid)
+    assert bool(outcome.success.result.action_classification.final_violation_mask[0])
+    assert int(outcome.success.diagnoses.count) == 1
 
 
 def test_selected_action_failure_publishes_no_partial_classification() -> None:
