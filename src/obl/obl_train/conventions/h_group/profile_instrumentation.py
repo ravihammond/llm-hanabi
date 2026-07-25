@@ -150,7 +150,7 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
             pruned_branches=None,
             merged_diagnoses=None,
             diagnoses=_counter(payload.diagnoses.count),
-            mistaken_actions=None,
+            mistaken_actions=_counter(result.relaxed_sources.count),
             cache_hits=None,
             cache_misses=None,
             capacity_pressure=_counter(

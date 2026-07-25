@@ -104,6 +104,7 @@ def load_eval_inference_policy(
     *,
     config_path: str | Path | None = None,
     checkpoint_path: str | Path | None = None,
+    model_seed: int = 0,
 ) -> EvalInferencePolicy:
     """Load a trained policy from a checkpoint folder for headless inference."""
 
@@ -118,6 +119,7 @@ def load_eval_inference_policy(
     resolved_checkpoint_path = resolve_checkpoint_path(
         model_dir,
         checkpoint_path=checkpoint_path,
+        model_seed=model_seed,
     )
     params = unflatten_dict(load_file(str(resolved_checkpoint_path)), sep=",")
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
@@ -167,6 +169,7 @@ def resolve_checkpoint_path(
     checkpoint_dir: Path,
     *,
     checkpoint_path: str | Path | None = None,
+    model_seed: int = 0,
 ) -> Path:
     """Resolve the concrete safetensors checkpoint used for inference."""
 
@@ -181,20 +184,28 @@ def resolve_checkpoint_path(
         raise FileNotFoundError(
             f"Checkpoint folder contains no .safetensors files: {checkpoint_dir}"
         )
-    seed_zero_checkpoint = _seed_zero_checkpoint(checkpoints)
-    if seed_zero_checkpoint is not None:
-        return seed_zero_checkpoint
-    return checkpoints[0]
+    matching = [
+        checkpoint
+        for checkpoint in checkpoints
+        if _checkpoint_matches_model_seed(checkpoint, model_seed)
+    ]
+    if len(matching) == 1:
+        return matching[0]
+    if len(matching) > 1:
+        names = ", ".join(checkpoint.name for checkpoint in matching)
+        raise ValueError(f"Multiple checkpoints match Model Seed {model_seed}: {names}")
+    available = ", ".join(checkpoint.name for checkpoint in checkpoints)
+    raise FileNotFoundError(
+        f"No checkpoint matches Model Seed {model_seed}. Available: {available}"
+    )
 
 
-def _seed_zero_checkpoint(checkpoints: list[Path]) -> Path | None:
-    for checkpoint in checkpoints:
-        stem = checkpoint.stem.lower()
-        if stem in {"seed_0", "seed0"}:
-            return checkpoint
-        if stem.endswith("_seed_0") or stem.endswith("_seed0"):
-            return checkpoint
-    return None
+def _checkpoint_matches_model_seed(checkpoint: Path, model_seed: int) -> bool:
+    """Return whether a checkpoint stem names the requested model seed."""
+
+    stem = checkpoint.stem.lower()
+    tokens = (f"seed_{model_seed}", f"seed{model_seed}")
+    return stem in tokens or any(stem.endswith(f"_{token}") for token in tokens)
 
 
 def _apply_eval_derived_flags(config: dict[str, Any]) -> None:

@@ -51,24 +51,33 @@ class ProfileConfig:
         game_index: Non-negative offset within the run.
         replay_boundary: Boundary at which the sole HSM evaluation occurs.
         policy_path: Optional trained-policy checkpoint directory.
+        config_path: Optional saved policy configuration override.
+        model_seed: Non-negative policy checkpoint seed.
         preset_action_ids: Optional exact sequence of Canonical Action IDs.
         manual: Whether to prompt for authority-legal actions.
         detail: Whether the report includes detailed measurements.
+        num_players: Number of players in the profiling game.
     """
 
     run_seed: int = 0
     game_index: int = 0
     replay_boundary: int = 0
     policy_path: Path | None = None
+    config_path: Path | None = None
+    model_seed: int = 0
     preset_action_ids: tuple[int, ...] | None = None
     manual: bool = False
     detail: bool = False
     num_players: int = 2
 
     def __post_init__(self) -> None:
-        if min(self.run_seed, self.game_index, self.replay_boundary) < 0:
+        if (
+            min(self.run_seed, self.game_index, self.replay_boundary, self.model_seed)
+            < 0
+        ):
             raise ValueError(
-                "Run Seed, Game Index, and Replay Boundary must be non-negative"
+                "Run Seed, Game Index, Replay Boundary, and Model Seed must be "
+                "non-negative"
             )
         if (
             self.policy_path is None
@@ -104,14 +113,94 @@ class ProfileRun:
     report: str
 
 
-def _milliseconds(start_ns: int, end_ns: int) -> float:
-    return (end_ns - start_ns) / 1_000_000
+def _seconds(start_ns: int, end_ns: int) -> float:
+    return (end_ns - start_ns) / 1_000_000_000
 
 
-def _current_authority_agent(env: Any, state: Any) -> tuple[int, str]:
+def _current_authority_agent(env: Any, state: Any) -> tuple[int, int, str]:
     actor_seat = int(jnp.argmax(state.cur_player_idx))
     roster_player = int(state.seat_order[actor_seat])
-    return actor_seat, env.agents[roster_player]
+    return actor_seat, roster_player, env.agents[roster_player]
+
+
+def _select_traversal_action(
+    *,
+    source: TraversalSource,
+    config: ProfileConfig,
+    boundary_index: int,
+    authority_agent: str,
+    roster_player: int,
+    authority_legal: Any,
+    action_encoding: dict[int, Any],
+    observations: Any,
+    policy: Any,
+    hidden_states: list[Any] | None,
+    runtime_key: Any,
+    input_fn: Callable[[str], str],
+) -> tuple[int, Any]:
+    """Select one action from the resolved source without changing authority."""
+
+    if source is TraversalSource.PRESET:
+        assert config.preset_action_ids is not None
+        return int(config.preset_action_ids[boundary_index]), runtime_key
+    if source is TraversalSource.POLICY:
+        assert policy is not None and hidden_states is not None
+        runtime_key, policy_key = jax.random.split(runtime_key)
+        decision = policy.greedy_action(
+            observation=observations[authority_agent],
+            legal_actions=authority_legal,
+            hidden_state=hidden_states[roster_player],
+            done=False,
+            rng=policy_key,
+        )
+        hidden_states[roster_player] = decision.hidden_state
+        return int(decision.action_index), runtime_key
+
+    legal_ids = tuple(
+        int(index) for index in jnp.flatnonzero(authority_legal[:-1]).tolist()
+    )
+    legal_actions = ", ".join(
+        f"{action_id}={action_encoding.get(action_id, action_id)}"
+        for action_id in legal_ids
+    )
+    while True:
+        try:
+            action = int(
+                input_fn(
+                    f"Boundary {boundary_index}; legal Canonical Action IDs "
+                    f"{legal_actions}: "
+                )
+            )
+        except (TypeError, ValueError):
+            continue
+        if action in legal_ids:
+            return action, runtime_key
+
+
+def _evaluate_full_diagnostic(
+    hsm: api.HSMImplementation[Any],
+    archive: Any,
+    legal_action_mask: Any,
+    *,
+    replay_boundary: int,
+    perspective_player: int,
+    action_count: int,
+    profile: Any,
+) -> Any:
+    """Evaluate the runner's sole equal-boundary full-diagnostic request."""
+
+    return api.evaluate_hsm(
+        hsm,
+        archive,
+        target_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
+        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+        action_count=jnp.asarray(action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+        legal_action_mask=legal_action_mask,
+        semantic_profile=profile,
+        output_mode=FullDiagnosticMode(),
+    )
 
 
 def _format_success_report(
@@ -119,16 +208,33 @@ def _format_success_report(
     *,
     perspective_player: int,
     timings: dict[str, float],
-    report_materialization_ms: float,
+    report_materialization_seconds: float,
     work: HSMWorkMeasurements,
     cache_state: str,
 ) -> str:
     def measurement(counter: MeasurementCounter | None) -> str:
         return "n/a" if counter is None else counter.render()
 
+    phase_rows = (
+        ("Startup", "startup"),
+        ("Preparation", "preparation"),
+        ("Traversal", "traversal"),
+        ("Lowering", "lowering"),
+        ("Compilation", "compilation"),
+        ("Single Evaluation", "evaluation"),
+        ("Final Synchronization", "synchronization"),
+    )
+    available_phases = [
+        (label, timings[key]) for label, key in phase_rows if timings[key] >= 0
+    ]
+    slowest_label, slowest_seconds = max(available_phases, key=lambda item: item[1])
+    additive_total = (
+        sum(duration for _, duration in available_phases)
+        + report_materialization_seconds
+    )
     rows = [
         "HSM ONE-BOUNDARY PROFILE",
-        "Result: SUCCESS",
+        "Result: OK",
         f"Measurements: {'OVERFLOWED' if work.overflowed else 'COMPLETE'}",
         "",
         "RUN",
@@ -136,35 +242,38 @@ def _format_success_report(
         f"Game Index: {config.game_index}",
         f"Game Seed: {config.game_seed}",
         f"Replay Boundary: {config.replay_boundary}",
-        f"Perspective Player: {perspective_player}",
+        f"Acting Roster Player: {perspective_player}",
         f"Traversal Source: {resolve_traversal_source(config).value}",
         f"Instrumentation Mode: {'detailed' if config.detail else 'counters'}",
         "",
         "TIMING",
-        f"Startup: {timings['startup']:.3f} ms",
-        f"Preparation: {timings['preparation']:.3f} ms",
-        f"Traversal: {timings['traversal']:.3f} ms",
+        f"Startup: {timings['startup']:.3f} s",
+        f"Preparation: {timings['preparation']:.3f} s",
+        f"Traversal: {timings['traversal']:.3f} s",
         (
             "Lowering: n/a"
             if timings["lowering"] < 0
-            else f"Lowering: {timings['lowering']:.3f} ms"
+            else f"Lowering: {timings['lowering']:.3f} s"
         ),
         (
             "Compilation: n/a"
             if timings["compilation"] < 0
-            else f"Compilation: {timings['compilation']:.3f} ms"
+            else f"Compilation: {timings['compilation']:.3f} s"
         ),
         f"Compilation Cache: {cache_state}",
-        f"Single Evaluation: {timings['evaluation']:.3f} ms",
-        f"Final Synchronization: {timings['synchronization']:.3f} ms",
-        f"Host Report Materialization: {report_materialization_ms:.3f} ms",
-        "Nested HSM spans overlap and are not additive.",
+        f"Single Evaluation: {timings['evaluation']:.3f} s",
+        f"Final Synchronization: {timings['synchronization']:.3f} s",
+        f"Host Report Materialization: {report_materialization_seconds:.3f} s",
+        f"Additive Total: {additive_total:.3f} s",
+        f"Slowest Run Phase: {slowest_label} ({slowest_seconds:.3f} s)",
+        "HSM attribution may overlap and does not sum to elapsed time.",
         "Stable Projection: n/a",
         "Compilation: n/a",
         "Backwards Slicing: n/a",
         "Propagation/Canonicalization: n/a",
         "Exact Solving: n/a",
         "Result Projection: n/a",
+        "Slowest HSM Stage: n/a",
         "",
         "WORK",
         f"Sliced Items: {measurement(work.sliced_items)}",
@@ -204,12 +313,12 @@ def _format_failure_report(
 ) -> str:
     def timing(name: str) -> str:
         value = timings.get(name)
-        return "n/a" if value is None else f"{value:.3f} ms"
+        return "n/a" if value is None else f"{value:.3f} s"
 
     rows = (
         "HSM ONE-BOUNDARY PROFILE",
-        "Result: FAILURE",
-        "Measurements: PARTIAL",
+        "Result: FAILED",
+        "Measurements: COMPLETE",
         f"Failure: {failure}",
         f"Reason: {message}",
         "",
@@ -224,8 +333,9 @@ def _format_failure_report(
         f"Startup: {timing('startup')}",
         f"Preparation: {timing('preparation')}",
         f"Traversal: {timing('traversal')}",
-        f"Lowering/Compilation: {timing('compilation')}",
-        "Compilation Cache: n/a",
+        f"Lowering: {timing('lowering')}",
+        f"Compilation: {timing('compilation')}",
+        "Compilation Cache: unknown",
         f"Single Evaluation: {timing('evaluation')}",
         f"Final Synchronization: {timing('synchronization')}",
         f"Host Report Materialization: {timing('materialization')}",
@@ -259,30 +369,63 @@ def _format_hsm_failure_report(
         base,
         f"Category: {category}",
         f"Phase: {phase}",
+        ("Invariant Defects: " f"{int(failure.invariant_failure.count)}"),
+        ("Unsatisfiable Core Entries: " f"{int(failure.unsatisfiable_core.count)}"),
     ]
     if config.detail:
         rows.extend(
             (
                 f"Topology Players: {int(failure.topology_id)}",
                 f"Semantic Profile ID: {int(failure.semantic_profile_id)}",
-                (
-                    "Invariant Defect: "
-                    f"{int(failure.invariant_failure.primary_defect)}"
-                ),
-                (
-                    "Unsatisfiable Core Entries: "
-                    f"{int(failure.unsatisfiable_core.count)}"
-                ),
             )
         )
+        invariant = failure.invariant_failure
+        for index in range(int(invariant.count)):
+            rows.append(
+                f"Invariant Row {index + 1}: "
+                f"defect={int(invariant.defect[index])}, "
+                f"transition={int(invariant.transition_index[index])}, "
+                f"rule={int(invariant.rule_index[index])}, "
+                f"subject={int(invariant.subject_index[index])}, "
+                f"evidence={int(invariant.evidence_boundary[index])}, "
+                f"provenance={int(invariant.provenance_id[index])}"
+            )
+        core = failure.unsatisfiable_core
+        for index in range(int(core.count)):
+            rows.append(
+                f"Core Row {index + 1}: "
+                f"kind={int(core.coordinate_kind[index])}, "
+                f"transition={int(core.transition_index[index])}, "
+                f"rule={int(core.rule_index[index])}, "
+                f"subject={int(core.subject_index[index])}, "
+                f"evidence={int(core.evidence_boundary[index])}, "
+                f"provenance={int(core.provenance_id[index])}"
+            )
+        if int(core.count):
+            rows.append(f"Core Subset-Minimal: {bool(core.subset_minimal)}")
+
+    def measurement(counter: MeasurementCounter | None) -> str:
+        return "n/a" if counter is None else counter.render()
+
     rows.extend(
         (
             "",
             "WORK",
             f"Evaluation Invocations: {work.evaluation_invocations.render()}",
+            f"Sliced Items: {measurement(work.sliced_items)}",
+            f"Propagation Steps: {measurement(work.propagation_steps)}",
+            f"Exact Queries: {measurement(work.exact_queries)}",
+            f"Branches: {measurement(work.branches)}",
+            f"Pruned Branches: {measurement(work.pruned_branches)}",
+            f"Cache Hits: {measurement(work.cache_hits)}",
+            f"Cache Misses: {measurement(work.cache_misses)}",
+            f"Capacity Pressure: {measurement(work.capacity_pressure)}",
         )
     )
-    return "\n".join(rows) + "\n"
+    report = "\n".join(rows) + "\n"
+    if work.overflowed:
+        report = report.replace("Measurements: COMPLETE", "Measurements: OVERFLOWED", 1)
+    return report
 
 
 def run_profile(
@@ -290,7 +433,7 @@ def run_profile(
     *,
     implementation: api.HSMImplementation[Any] | None = None,
     input_fn: Callable[[str], str] = input,
-    policy_loader: Callable[[Path], Any] | None = None,
+    policy_loader: Callable[..., Any] | None = None,
     clock_ns: Callable[[], int] = perf_counter_ns,
 ) -> ProfileRun:
     """Traverse one JAXMARL game and evaluate exactly one Replay Boundary.
@@ -301,7 +444,8 @@ def run_profile(
             supplies the instrumented implementation; callers may provide
             another implementation at this public HSM boundary.
         input_fn: Manual-input boundary used only for manual traversal.
-        policy_loader: Repository trained-policy loader boundary.
+        policy_loader: Repository trained-policy loader boundary accepting the
+            checkpoint folder, saved-config override, and Model Seed.
         clock_ns: Monotonic host clock used for additive timing attribution.
 
     Returns:
@@ -340,7 +484,11 @@ def run_profile(
 
             policy_loader = load_eval_inference_policy
         assert config.policy_path is not None
-        policy = policy_loader(config.policy_path)
+        policy = policy_loader(
+            config.policy_path,
+            config_path=config.config_path,
+            model_seed=config.model_seed,
+        )
         policy_players = getattr(getattr(policy, "env", None), "num_agents", None)
         if policy_players is not None and int(policy_players) != config.num_players:
             raise ValueError("policy topology does not match the profiling game")
@@ -350,41 +498,22 @@ def run_profile(
     preparation_finished = clock_ns()
 
     for boundary_index in range(config.replay_boundary):
-        actor_seat, authority_agent = _current_authority_agent(env, state)
-        del actor_seat
+        _, roster_player, authority_agent = _current_authority_agent(env, state)
         authority_legal = env.get_legal_moves(state)[authority_agent].astype(jnp.bool_)
-        if selected_source is TraversalSource.PRESET:
-            assert config.preset_action_ids is not None
-            action = int(config.preset_action_ids[boundary_index])
-        elif selected_source is TraversalSource.POLICY:
-            assert policy is not None and hidden_states is not None
-            roster_player = env.agents.index(authority_agent)
-            runtime_key, policy_key = jax.random.split(runtime_key)
-            decision = policy.greedy_action(
-                observation=observations[authority_agent],
-                legal_actions=authority_legal,
-                hidden_state=hidden_states[roster_player],
-                done=False,
-                rng=policy_key,
-            )
-            hidden_states[roster_player] = decision.hidden_state
-            action = int(decision.action_index)
-        else:
-            legal_ids = tuple(
-                int(index) for index in jnp.flatnonzero(authority_legal[:-1]).tolist()
-            )
-            while True:
-                try:
-                    action = int(
-                        input_fn(
-                            f"Boundary {boundary_index}; legal Canonical Action "
-                            f"IDs {legal_ids}: "
-                        )
-                    )
-                except (TypeError, ValueError):
-                    continue
-                if action in legal_ids:
-                    break
+        action, runtime_key = _select_traversal_action(
+            source=selected_source,
+            config=config,
+            boundary_index=boundary_index,
+            authority_agent=authority_agent,
+            roster_player=roster_player,
+            authority_legal=authority_legal,
+            action_encoding=getattr(env, "action_encoding", {}),
+            observations=observations,
+            policy=policy,
+            hidden_states=hidden_states,
+            runtime_key=runtime_key,
+            input_fn=input_fn,
+        )
 
         action_is_legal = (
             action >= 0
@@ -402,11 +531,9 @@ def run_profile(
                 ),
                 message=f"Canonical Action ID {action} is not authority-legal",
                 timings={
-                    "startup": _milliseconds(started, startup_finished),
-                    "preparation": _milliseconds(
-                        startup_finished, preparation_finished
-                    ),
-                    "traversal": _milliseconds(preparation_finished, failed),
+                    "startup": _seconds(started, startup_finished),
+                    "preparation": _seconds(startup_finished, preparation_finished),
+                    "traversal": _seconds(preparation_finished, failed),
                 },
             )
             return ProfileRun(success=False, report=report)
@@ -427,37 +554,32 @@ def run_profile(
                     f"Replay Boundary {config.replay_boundary}"
                 ),
                 timings={
-                    "startup": _milliseconds(started, startup_finished),
-                    "preparation": _milliseconds(
-                        startup_finished, preparation_finished
-                    ),
-                    "traversal": _milliseconds(preparation_finished, failed),
+                    "startup": _seconds(started, startup_finished),
+                    "preparation": _seconds(startup_finished, preparation_finished),
+                    "traversal": _seconds(preparation_finished, failed),
                 },
             )
             return ProfileRun(success=False, report=report)
     traversal_finished = clock_ns()
 
-    actor_seat, authority_agent = _current_authority_agent(env, state)
+    _, perspective_player, authority_agent = _current_authority_agent(env, state)
     authority_legal = env.get_legal_moves(state)[authority_agent].astype(jnp.bool_)
     legal_action_mask = adapter.project_legal_actions_archive(archive, authority_legal)
     action_count = authority_legal.shape[0]
     profile = semantic_profile_from_config({})
-    lowering_ms = -1.0
-    compilation_ms = -1.0
-    cache_state = "n/a"
+    lowering_seconds = -1.0
+    compilation_seconds = -1.0
+    cache_state = "unknown"
     if instrumented:
         evaluation_operation = jax.jit(
-            lambda current_archive, current_legal: api.evaluate_hsm(
+            lambda current_archive, current_legal: _evaluate_full_diagnostic(
                 hsm,
                 current_archive,
-                target_boundary=jnp.asarray(config.replay_boundary, dtype=jnp.int16),
-                evidence_boundary=jnp.asarray(config.replay_boundary, dtype=jnp.int16),
-                perspective_player=jnp.asarray(actor_seat, dtype=jnp.int8),
-                action_count=jnp.asarray(action_count, dtype=jnp.int8),
-                noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-                legal_action_mask=current_legal,
-                semantic_profile=profile,
-                output_mode=FullDiagnosticMode(),
+                current_legal,
+                replay_boundary=config.replay_boundary,
+                perspective_player=perspective_player,
+                action_count=action_count,
+                profile=profile,
             )
         )
         lowering_started = clock_ns()
@@ -465,24 +587,21 @@ def run_profile(
         lowering_finished = clock_ns()
         executable = lowered.compile()
         compilation_finished = clock_ns()
-        lowering_ms = _milliseconds(lowering_started, lowering_finished)
-        compilation_ms = _milliseconds(lowering_finished, compilation_finished)
-        cache_state = "MISS"
+        lowering_seconds = _seconds(lowering_started, lowering_finished)
+        compilation_seconds = _seconds(lowering_finished, compilation_finished)
+        cache_state = "unknown"
         evaluation_started = clock_ns()
         outcome = executable(archive, legal_action_mask)
     else:
         evaluation_started = clock_ns()
-        outcome = api.evaluate_hsm(
+        outcome = _evaluate_full_diagnostic(
             hsm,
             archive,
-            target_boundary=jnp.asarray(config.replay_boundary, dtype=jnp.int16),
-            evidence_boundary=jnp.asarray(config.replay_boundary, dtype=jnp.int16),
-            perspective_player=jnp.asarray(actor_seat, dtype=jnp.int8),
-            action_count=jnp.asarray(action_count, dtype=jnp.int8),
-            noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-            legal_action_mask=legal_action_mask,
-            semantic_profile=profile,
-            output_mode=FullDiagnosticMode(),
+            legal_action_mask,
+            replay_boundary=config.replay_boundary,
+            perspective_player=perspective_player,
+            action_count=action_count,
+            profile=profile,
         )
     evaluation_finished = clock_ns()
     jax.block_until_ready(outcome)
@@ -492,19 +611,29 @@ def run_profile(
             failed_work = hsm.materialize_work(outcome)
         else:
             failed_work = unavailable_work_measurements(evaluation_invocations=1)
+        failure_timings = {
+            "startup": _seconds(started, startup_finished),
+            "preparation": _seconds(startup_finished, preparation_finished),
+            "traversal": _seconds(preparation_finished, traversal_finished),
+            "lowering": None if lowering_seconds < 0 else lowering_seconds,
+            "compilation": (None if compilation_seconds < 0 else compilation_seconds),
+            "evaluation": _seconds(evaluation_started, evaluation_finished),
+            "synchronization": _seconds(evaluation_finished, synchronized),
+        }
+        _format_hsm_failure_report(
+            config,
+            outcome=outcome,
+            timings=failure_timings,
+            work=failed_work,
+        )
+        materialization_finished = clock_ns()
+        failure_timings["materialization"] = _seconds(
+            synchronized, materialization_finished
+        )
         report = _format_hsm_failure_report(
             config,
             outcome=outcome,
-            timings={
-                "startup": _milliseconds(started, startup_finished),
-                "preparation": _milliseconds(startup_finished, preparation_finished),
-                "traversal": _milliseconds(preparation_finished, traversal_finished),
-                "compilation": (
-                    None if compilation_ms < 0 else compilation_ms + lowering_ms
-                ),
-                "evaluation": _milliseconds(evaluation_started, evaluation_finished),
-                "synchronization": _milliseconds(evaluation_finished, synchronized),
-            },
+            timings=failure_timings,
             work=failed_work,
         )
         return ProfileRun(success=False, report=report)
@@ -514,29 +643,29 @@ def run_profile(
         work = unavailable_work_measurements(evaluation_invocations=1)
 
     timings = {
-        "startup": _milliseconds(started, startup_finished),
-        "preparation": _milliseconds(startup_finished, preparation_finished),
-        "traversal": _milliseconds(preparation_finished, traversal_finished),
-        "lowering": lowering_ms,
-        "compilation": compilation_ms,
-        "evaluation": _milliseconds(evaluation_started, evaluation_finished),
-        "synchronization": _milliseconds(evaluation_finished, synchronized),
+        "startup": _seconds(started, startup_finished),
+        "preparation": _seconds(startup_finished, preparation_finished),
+        "traversal": _seconds(preparation_finished, traversal_finished),
+        "lowering": lowering_seconds,
+        "compilation": compilation_seconds,
+        "evaluation": _seconds(evaluation_started, evaluation_finished),
+        "synchronization": _seconds(evaluation_finished, synchronized),
     }
-    materialization_started = clock_ns()
+    materialization_started = synchronized
     _format_success_report(
         config,
-        perspective_player=actor_seat,
+        perspective_player=perspective_player,
         timings=timings,
-        report_materialization_ms=0.0,
+        report_materialization_seconds=0.0,
         work=work,
         cache_state=cache_state,
     )
     materialization_finished = clock_ns()
     report = _format_success_report(
         config,
-        perspective_player=actor_seat,
+        perspective_player=perspective_player,
         timings=timings,
-        report_materialization_ms=_milliseconds(
+        report_materialization_seconds=_seconds(
             materialization_started, materialization_finished
         ),
         work=work,
@@ -552,6 +681,19 @@ def _non_negative(value: str) -> int:
     return parsed
 
 
+def _preset_actions(value: str) -> tuple[int, ...]:
+    """Parse one comma-separated Canonical Action ID sequence."""
+
+    if not value:
+        return ()
+    try:
+        return tuple(int(action_id) for action_id in value.split(","))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "preset actions must be comma-separated integer IDs"
+        ) from error
+
+
 def parse_profile_args(
     argv: tuple[str, ...] | list[str] | None = None,
 ) -> ProfileConfig:
@@ -563,10 +705,28 @@ def parse_profile_args(
     )
     parser.add_argument("--run-seed", type=_non_negative, default=0)
     parser.add_argument("--game-index", type=_non_negative, default=0)
-    parser.add_argument("--replay-boundary", type=_non_negative, default=0)
+    parser.add_argument(
+        "--turn",
+        "--replay-boundary",
+        dest="replay_boundary",
+        type=_non_negative,
+        default=0,
+    )
     parser.add_argument("--policy", type=Path)
-    parser.add_argument("--preset-action-ids", nargs="*", type=int)
-    parser.add_argument("--manual", action="store_true")
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--model-seed", type=_non_negative, default=0)
+    parser.add_argument(
+        "--preset-actions",
+        "--preset-action-ids",
+        dest="preset_action_ids",
+        type=_preset_actions,
+    )
+    parser.add_argument(
+        "--manual-actions",
+        "--manual",
+        dest="manual",
+        action="store_true",
+    )
     parser.add_argument("--detail", action="store_true")
     parser.add_argument("--num-players", type=int, choices=range(2, 6), default=2)
     args = parser.parse_args(argv)
@@ -576,23 +736,22 @@ def parse_profile_args(
             game_index=args.game_index,
             replay_boundary=args.replay_boundary,
             policy_path=args.policy,
-            preset_action_ids=(
-                None
-                if args.preset_action_ids is None
-                else tuple(args.preset_action_ids)
-            ),
+            config_path=args.config,
+            model_seed=args.model_seed,
+            preset_action_ids=args.preset_action_ids,
             manual=args.manual,
             detail=args.detail,
             num_players=args.num_players,
         )
     except ValueError as error:
         parser.error(str(error))
-    if (
-        resolve_traversal_source(config) is TraversalSource.PRESET
-        and len(config.preset_action_ids or ()) != config.replay_boundary
+    if resolve_traversal_source(config) is TraversalSource.PRESET and (
+        config.replay_boundary == 0
+        or len(config.preset_action_ids or ()) != config.replay_boundary
     ):
         parser.error(
-            "preset Canonical Action IDs must have exactly Replay Boundary entries"
+            "preset Canonical Action IDs must be omitted at Boundary 0 and otherwise "
+            "have exactly Replay Boundary entries"
         )
     return config
 
@@ -609,7 +768,9 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
             report=_format_failure_report(
                 config,
                 failure="INITIALIZATION",
-                message=str(error),
+                message=(
+                    "profiling initialization failed " f"({type(error).__name__})"
+                ),
                 timings={},
             ),
         )
