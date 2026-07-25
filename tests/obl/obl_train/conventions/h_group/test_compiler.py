@@ -147,6 +147,24 @@ def test_public_result_reports_the_exact_aggregate_it_projects() -> None:
     assert int(result.solver_diagnostics.decision_count) > 0
 
 
+def test_evaluation_rejects_an_exceeded_reachable_bound_before_compilation() -> None:
+    """An impossible superset history cannot enter the normal manifest path."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(17, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = archive.replace(
+        transition_count=jnp.asarray(90, dtype=jnp.int16),
+        boundary_valid=archive.boundary_valid.at[90].set(True),
+    )
+
+    with pytest.raises(ValueError, match="reachable correctness-capacity manifest"):
+        _evaluate(implementation, archive, target_boundary=90)
+
+
 def test_literal_clue_compiles_complete_positive_and_negative_self_knowledge() -> None:
     """A recipient knows both which cards match a clue and which cards do not."""
 

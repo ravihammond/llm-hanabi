@@ -53,7 +53,7 @@ def test_standard_hanabi_axes_are_frozen() -> None:
 
     assert (MAX_PLAYERS, MAX_HAND_SIZE, NUM_IDENTITIES, MAX_ACTIONS) == (5, 5, 25, 49)
     assert MAX_CARDS == MAX_CONNECTIONS == MAX_OBLIGATIONS == 50
-    assert MAX_TRANSITIONS == 108
+    assert MAX_TRANSITIONS == 89
     assert NUM_CLASSIFIERS == len(Classifier) == 9
     assert NUM_FOCUSED_MEANINGS == len(FocusedMeaning) == 4
     assert NUM_EVIDENCE_FLAGS == len(EvidenceFlag) == 6

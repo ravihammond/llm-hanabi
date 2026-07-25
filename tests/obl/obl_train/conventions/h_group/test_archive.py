@@ -695,7 +695,7 @@ def test_last_draw_starts_one_final_turn_per_player_before_terminal() -> None:
 
     assert int(archive.draw_cursor) == 40
     assert int(archive.card_count) == 50
-    assert archive.grounded_repair_valid.shape == (109, 50)
+    assert archive.grounded_repair_valid.shape == (90, 50)
     assert archive.final_turns_remaining[80:83].tolist() == [2, 1, 0]
     assert not bool(archive.terminal[81])
     assert bool(archive.terminal[82])
@@ -758,7 +758,7 @@ def test_failed_plays_derive_discard_and_life_terminal_condition() -> None:
 
 
 def test_final_transition_and_dense_repair_cells_are_usable() -> None:
-    """The 108th transition succeeds and the 109th is an impossible-domain defect."""
+    """The 89th transition succeeds and the 90th exceeds the shared bound."""
 
     implementation = ArchiveReplaySpine()
     archive = api.initialize_archive(
@@ -766,7 +766,7 @@ def test_final_transition_and_dense_repair_cells_are_usable() -> None:
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero_game(),
     )
-    final_pre_boundary = 107
+    final_pre_boundary = 88
     archive = archive.replace(
         transition_count=jnp.asarray(final_pre_boundary, dtype=jnp.int16),
         boundary_valid=archive.boundary_valid.at[final_pre_boundary].set(True),
@@ -801,21 +801,21 @@ def test_final_transition_and_dense_repair_cells_are_usable() -> None:
 
     archive = api.record_transition(implementation, archive, transition)
 
-    assert int(archive.transition_count) == 108
-    assert bool(archive.boundary_valid[108])
+    assert int(archive.transition_count) == 89
+    assert bool(archive.boundary_valid[89])
     with pytest.raises(ValueError, match="capacity exhausted"):
         api.record_transition(implementation, archive, transition)
 
     repair = GroundedRepair(
         generation_id=jnp.asarray(17, dtype=jnp.uint32),
-        available_from_boundary=jnp.asarray(108, dtype=jnp.int16),
+        available_from_boundary=jnp.asarray(89, dtype=jnp.int16),
         card_id=jnp.asarray(0, dtype=jnp.int8),
         allowed_identity_mask=jnp.asarray(1, dtype=jnp.uint32),
         excluded_identity_mask=jnp.asarray(0, dtype=jnp.uint32),
     )
     archive = api.admit_grounded_repair(implementation, archive, repair)
 
-    assert bool(archive.grounded_repair_valid[108, 0])
+    assert bool(archive.grounded_repair_valid[89, 0])
 
 
 def test_replaying_the_same_game_and_prefix_is_leafwise_deterministic() -> None:

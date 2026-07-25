@@ -2457,7 +2457,7 @@ def _enumerate_exact_program(
 
 @partial(
     jax.jit,
-    static_argnames=("merge_cache_capacity",),
+    static_argnames=("merge_cache_capacity", "active_work_window"),
 )
 def solve_exact_program(
     program: GuardedTemporalConstraintProgram,
@@ -2467,6 +2467,7 @@ def solve_exact_program(
     most_constrained_first: bool = True,
     enable_relevance_pruning: bool = True,
     merge_cache_capacity: int = 0,
+    active_work_window: int = 1,
 ) -> ExactSolveResult:
     """Solve trusted semantics first, then exact minimum-source relaxation.
 
@@ -2487,12 +2488,24 @@ def solve_exact_program(
             every requested output.
         merge_cache_capacity: Optional fixed residual-key rows. Zero disables
             merging; cache fullness continues exact uncached enumeration.
+        active_work_window: Positive concurrency window for resumable search.
+            The iterative DFS retains unstarted siblings in parent cursor
+            continuations, so saturation changes scheduling but cannot drop work.
 
     Returns:
         Exact Trusted or Exact Relaxed fixed-shape aggregate. An inconsistent
         literal program returns ``satisfiable=False`` and must not be projected
         into an HSM Result.
+
+    Raises:
+        ValueError: If a performance capacity is negative or the active-work
+            window is not positive.
     """
+
+    if merge_cache_capacity < 0:
+        raise ValueError("merge cache capacity must be non-negative")
+    if active_work_window <= 0:
+        raise ValueError("active-work window must be positive")
 
     sources = program.sources
     safe_trust_decisions = jnp.maximum(sources.trust_decision_id, 0)

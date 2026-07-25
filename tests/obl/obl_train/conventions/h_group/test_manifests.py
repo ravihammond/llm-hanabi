@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from obl.obl_train.conventions.h_group import manifests as h_group_manifests, program as h_group_program
+from obl.obl_train.conventions.h_group import (
+    manifests as h_group_manifests,
+    program as h_group_program,
+)
 from obl.obl_train.conventions.h_group.manifests import (
     COMPILER_MANIFEST,
     PROPAGATOR_MANIFEST,
@@ -21,13 +24,26 @@ from obl.obl_train.conventions.h_group.manifests import (
 
 
 @pytest.mark.parametrize(
-    ("num_players", "hand_size", "action_count"),
-    ((2, 5, 21), (3, 5, 31), (4, 4, 39), (5, 4, 49)),
+    (
+        "num_players",
+        "hand_size",
+        "action_count",
+        "max_transitions",
+        "max_boundaries",
+    ),
+    (
+        (2, 5, 21, 89, 90),
+        (3, 5, 31, 80, 81),
+        (4, 4, 39, 79, 80),
+        (5, 4, 49, 72, 73),
+    ),
 )
 def test_capacity_manifests_cover_every_supported_topology(
     num_players: int,
     hand_size: int,
     action_count: int,
+    max_transitions: int,
+    max_boundaries: int,
 ) -> None:
     """Compiler and solver shapes are reproducible topology consequences."""
 
@@ -36,6 +52,8 @@ def test_capacity_manifests_cover_every_supported_topology(
     assert manifest.topology.num_players == num_players
     assert manifest.topology.hand_size == hand_size
     assert manifest.topology.action_count == action_count
+    assert manifest.topology.max_transitions == max_transitions
+    assert manifest.topology.max_boundaries == max_boundaries
     assert len(manifest.compiler.table_rows) == len(h_group_manifests.ProgramTable)
     assert all(rows > 0 for rows in manifest.compiler.table_rows)
     assert (
@@ -76,17 +94,98 @@ def test_frame_local_relations_cover_every_five_player_knowledge_frame() -> None
 
     manifest = h_group_manifests.generate_capacity_manifest(5)
 
-    assert manifest.compiler.table_rows[h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS] == (
-        109 * 50 + 109 * 5 * 4 * 50 + 49 * 4
-    )
+    assert manifest.compiler.table_rows[
+        h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS
+    ] == (73 * 50 + 73 * 5 * 4 * 50 + 49 * 4)
     assert (
         manifest.compiler.table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES]
-        == 109 * 5 * 4 * 50 * 2
+        == 73 * 5 * 4 * 50 * 2
     )
     assert (
-        manifest.compiler.table_rows[h_group_manifests.ProgramTable.EVIDENCE_AVAILABILITY]
-        == 108 * 109 * 5 * 4
+        manifest.compiler.table_rows[
+            h_group_manifests.ProgramTable.EVIDENCE_AVAILABILITY
+        ]
+        == 72 * 73 * 5 * 4
     )
+
+
+def test_unreachable_history_superset_requires_the_explicit_generator() -> None:
+    """The legacy 108/109 archive shape cannot masquerade as reachable play."""
+
+    reachable = h_group_manifests.generate_capacity_manifest(2)
+    superset = (
+        h_group_manifests.generate_unreachable_history_superset_capacity_manifest()
+    )
+
+    assert (reachable.topology.max_transitions, reachable.topology.max_boundaries) == (
+        89,
+        90,
+    )
+    assert (superset.topology.max_transitions, superset.topology.max_boundaries) == (
+        108,
+        109,
+    )
+
+
+def test_manifest_identity_and_static_executable_key_cover_every_static_contract() -> (
+    None
+):
+    """Output, workload, scheduling, and instrumentation cannot share a key."""
+
+    full = h_group_manifests.generate_capacity_manifest(
+        3,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+    )
+    selected = h_group_manifests.generate_capacity_manifest(
+        3,
+        output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
+    )
+    workload = h_group_manifests.WorkloadShape(batch_size=8, lane_count=4)
+    scheduler = h_group_manifests.SchedulerShape(active_work_window=1)
+    key = h_group_manifests.build_static_executable_key(
+        selected,
+        semantic_program_id="level-1",
+        workload=workload,
+        scheduler=scheduler,
+        instrumentation_mode=h_group_manifests.InstrumentationMode.DISABLED,
+    )
+
+    assert full.manifest_id.startswith("hsm-capacity-v2:sha256:")
+    assert len(full.manifest_id.rsplit(":", 1)[1]) == 64
+    assert full.manifest_id != selected.manifest_id
+    assert key.topology_id == "standard-hanabi-3p"
+    assert key.semantic_program_id == "level-1"
+    assert key.output_mode is h_group_manifests.OutputMode.SELECTED_ACTION
+    assert key.workload == workload
+    assert key.scheduler == scheduler
+    assert key.instrumentation_mode is h_group_manifests.InstrumentationMode.DISABLED
+    assert key.capacity_manifest_id == selected.manifest_id
+
+
+def test_selected_action_manifest_omits_every_diagnostic_structure() -> None:
+    """The policy fast path carries witnesses, never diagnostic payload tables."""
+
+    selected = h_group_manifests.generate_capacity_manifest(
+        4,
+        output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
+    )
+    full = h_group_manifests.generate_capacity_manifest(
+        4,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+    )
+
+    assert selected.correctness.diagnoses == 0
+    assert selected.correctness.full_signatures == 0
+    assert selected.correctness.symbolic_diagnosis_guards == 0
+    assert selected.correctness.consensus_rows == 0
+    assert selected.correctness.diagnostic_payload_rows == 0
+    assert full.correctness.diagnoses > 0
+    assert full.correctness.full_signatures == full.correctness.diagnoses
+    assert full.correctness.symbolic_diagnosis_guards >= full.correctness.diagnoses
+    assert full.correctness.consensus_rows > 0
+    assert full.correctness.diagnostic_payload_rows > 0
+    assert full.fixed_device_feasible is False
+    assert selected.fixed_device_feasible is True
 
 
 @pytest.mark.parametrize("num_players", (1, 6))
@@ -150,8 +249,10 @@ def test_optional_cache_shapes_do_not_change_correctness_capacities(
 
     assert configured.compiler == uncached.compiler
     assert configured.solver == uncached.solver
+    assert configured.correctness == uncached.correctness
     assert configured.program_bytes == uncached.program_bytes
     assert configured.solver_bytes == uncached.solver_bytes
+    assert configured.correctness_bytes == uncached.correctness_bytes
     assert configured.caches == caches
 
 
@@ -182,9 +283,49 @@ def test_generated_artifact_is_reproducible_and_documents_each_topology() -> Non
 
     assert rendered == render_capacity_manifest_artifact()
     assert rendered == checked_in
+    assert artifact["schema_version"] == 2
     assert tuple(artifact["topologies"]) == ("2", "3", "4", "5")
-    assert tuple(artifact["topologies"]["2"]["compiler_rows"]) == tuple(
+    two_player = artifact["topologies"]["2"]["full-diagnostic"]
+    selected = artifact["topologies"]["2"]["selected-action"]
+    assert two_player["topology"]["max_transitions"] == 89
+    assert two_player["topology"]["max_boundaries"] == 90
+    assert set(two_player["compiler_rows"]) == {
         table.name for table in h_group_manifests.ProgramTable
+    }
+    assert two_player["manifest_id"].startswith("hsm-capacity-v2:sha256:")
+    assert selected["correctness"]["diagnoses"] == 0
+    assert (
+        artifact["unreachable_history_superset"]["topology"]["max_transitions"] == 108
     )
-    assert artifact["topologies"]["5"]["program_bytes"]["total"] > 0
-    assert artifact["topologies"]["5"]["solver_bytes"]["by_dtype"]["int32"] > 0
+    assert artifact["unreachable_history_superset"]["topology"]["max_boundaries"] == 109
+    assert artifact["topologies"]["5"]["full-diagnostic"]["program_bytes"]["total"] > 0
+    assert (
+        artifact["topologies"]["5"]["full-diagnostic"]["solver_bytes"]["by_dtype"][
+            "int32"
+        ]
+        > 0
+    )
+
+
+def test_generated_coverage_report_accounts_for_all_reviewed_structures() -> None:
+    """A checked-in generated report detects an uncovered correctness family."""
+
+    rendered = h_group_manifests.render_capacity_manifest_coverage_report()
+    report = json.loads(rendered)
+    checked_in = Path("docs/reference/hsm-capacity-manifest-coverage.json").read_text()
+
+    assert rendered == checked_in
+    assert report["schema_version"] == 2
+    assert report["complete"] is True
+    assert set(report["compiler_emission_sites"]) == {
+        site.name for site in h_group_manifests.CompilerEmissionSite
+    }
+    assert set(report["solver_propagator_sites"]) == {
+        site.name for site in h_group_manifests.PropagatorSite
+    }
+    assert set(report["correctness_structures"]) == set(
+        h_group_manifests.CorrectnessCapacities.__dataclass_fields__
+    )
+    assert tuple(report["correctness_structures"]) == (
+        h_group_manifests.REQUIRED_CORRECTNESS_STRUCTURES
+    )

@@ -271,9 +271,7 @@ def _observer_replay_projection(
 ) -> ObserverReplayProjection:
     """Build the sole privacy boundary between archive truth and semantics."""
 
-    full_identity_mask = jnp.asarray(
-        (1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32
-    )
+    full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
     transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
     boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
@@ -296,9 +294,7 @@ def _observer_replay_projection(
         clue_masks[:, None],
         jnp.bitwise_xor(clue_masks, full_identity_mask)[:, None],
     )
-    observer_hands = archive.hand_card_ids[
-        transition_axis, request.perspective_player
-    ]
+    observer_hands = archive.hand_card_ids[transition_axis, request.perspective_player]
     card_was_in_observer_hand = jnp.any(
         observer_hands[:, :, None] == card_axis[None, None, :],
         axis=1,
@@ -321,14 +317,11 @@ def _observer_replay_projection(
     )
 
     evidence_boundaries = boundary_axis <= request.evidence_boundary
-    born_by_boundary = (
-        archive.card_birth_boundary[None, :] >= 0
-    ) & (
+    born_by_boundary = (archive.card_birth_boundary[None, :] >= 0) & (
         archive.card_birth_boundary[None, :] <= boundary_axis[:, None]
     )
-    visible_in_hand = (
-        (archive.card_zone == int(CardZone.HAND))
-        & (archive.card_owner_seat != request.perspective_player)
+    visible_in_hand = (archive.card_zone == int(CardZone.HAND)) & (
+        archive.card_owner_seat != request.perspective_player
     )
     publicly_revealed = (archive.card_zone == int(CardZone.DISCARD)) | (
         archive.card_zone == int(CardZone.FIREWORK)
@@ -399,18 +392,14 @@ def _observer_replay_projection(
             archive.card_owner_seat,
             jnp.int8(-1),
         ),
-        card_slot=jnp.where(
-            boundary_visible[:, None], archive.card_slot, jnp.int8(-1)
-        ),
+        card_slot=jnp.where(boundary_visible[:, None], archive.card_slot, jnp.int8(-1)),
         card_birth_boundary=jnp.where(
             archive.card_birth_boundary <= request.evidence_boundary,
             archive.card_birth_boundary,
             jnp.int16(-1),
         ),
         card_identity_mask=observer_domains,
-        fireworks=jnp.where(
-            boundary_visible[:, None], archive.fireworks, jnp.uint8(0)
-        ),
+        fireworks=jnp.where(boundary_visible[:, None], archive.fireworks, jnp.uint8(0)),
         discard_counts=jnp.where(
             boundary_visible[:, None], archive.discard_counts, jnp.uint8(0)
         ),
@@ -433,9 +422,7 @@ def _observer_replay_projection(
         transition_actor=jnp.where(
             transition_visible, archive.transition_actor, jnp.int8(-1)
         ),
-        play_successful=jnp.where(
-            transition_visible, archive.play_successful, False
-        ),
+        play_successful=jnp.where(transition_visible, archive.play_successful, False),
         touched_card_mask=jnp.where(
             transition_visible[:, None], archive.touched_card_mask, False
         ),
@@ -1407,6 +1394,7 @@ class ArchiveReplaySpine:
             project_compiled_knowledge,
             validate_chronological_compilation,
         )
+        from .manifests import OutputMode, generate_capacity_manifest
 
         if request.legal_action_mask.shape != (MAX_ACTIONS,) or (
             request.legal_action_mask.dtype != jnp.dtype(jnp.bool_)
@@ -1445,6 +1433,20 @@ class ArchiveReplaySpine:
                 raise ValueError("action count does not match the selected topology")
             if int(request.noop_action_id) != action_count - 1:
                 raise ValueError("NOOP must be the final Canonical Action ID")
+            manifest_output_mode = (
+                OutputMode.FULL_DIAGNOSTIC
+                if isinstance(output_mode, FullDiagnosticMode)
+                else OutputMode.SELECTED_ACTION
+            )
+            manifest = generate_capacity_manifest(
+                int(archive.num_players),
+                output_mode=manifest_output_mode,
+            )
+            if evidence > manifest.topology.max_transitions:
+                raise ValueError(
+                    "evaluation exceeds the reachable correctness-capacity "
+                    f"manifest {manifest.manifest_id}"
+                )
 
         projection = _observer_replay_projection(archive, request)
         compilation = compile_chronological_knowledge(projection, request)

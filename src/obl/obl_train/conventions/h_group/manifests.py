@@ -7,8 +7,9 @@ independently selected runtime limits.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import IntEnum
+from dataclasses import dataclass, replace
+from enum import Enum, IntEnum
+import hashlib
 from math import prod
 from collections import Counter
 import json
@@ -19,15 +20,69 @@ from flax import struct
 
 from .contract import (
     MAX_ACTIONS,
-    MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_HAND_SIZE,
-    MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
     NUM_EVIDENCE_FLAGS,
     NUM_FOCUSED_MEANINGS,
     NUM_IDENTITIES,
 )
+
+MANIFEST_SCHEMA_VERSION = 2
+MANIFEST_DIGEST_ALGORITHM = "sha256"
+UNREACHABLE_HISTORY_SUPERSET_TRANSITIONS = 108
+UNREACHABLE_HISTORY_SUPERSET_BOUNDARIES = 109
+
+
+class OutputMode(str, Enum):
+    """Static result materialization mode."""
+
+    FULL_DIAGNOSTIC = "full-diagnostic"
+    SELECTED_ACTION = "selected-action"
+
+
+class InstrumentationMode(str, Enum):
+    """Static executable instrumentation contract."""
+
+    DISABLED = "disabled"
+    COUNTERS = "counters"
+    DETAILED = "detailed"
+
+
+@dataclass(frozen=True)
+class WorkloadShape:
+    """Static batch workload dimensions."""
+
+    batch_size: int
+    lane_count: int
+
+    def __post_init__(self) -> None:
+        if self.batch_size <= 0 or self.lane_count <= 0:
+            raise ValueError("workload dimensions must be positive")
+
+
+@dataclass(frozen=True)
+class SchedulerShape:
+    """Performance-only exact-work scheduling dimensions."""
+
+    active_work_window: int
+
+    def __post_init__(self) -> None:
+        if self.active_work_window <= 0:
+            raise ValueError("active-work window must be positive")
+
+
+@dataclass(frozen=True)
+class StaticExecutableKey:
+    """Complete static identity of one compiled HSM executable."""
+
+    topology_id: str
+    semantic_program_id: str
+    output_mode: OutputMode
+    workload: WorkloadShape
+    scheduler: SchedulerShape
+    instrumentation_mode: InstrumentationMode
+    capacity_manifest_id: str
 
 
 class ProgramTable(IntEnum):
@@ -130,11 +185,15 @@ class TopologyShape:
         num_players: Number of players in the selected topology.
         hand_size: HSM Hand Slots per player.
         action_count: Canonical Action IDs including NOOP.
+        max_transitions: Reachable maximum accepted Canonical Transitions.
+        max_boundaries: Reachable maximum Replay Boundaries.
     """
 
     num_players: int
     hand_size: int
     action_count: int
+    max_transitions: int
+    max_boundaries: int
 
 
 @dataclass(frozen=True)
@@ -259,26 +318,112 @@ class CacheCapacities:
 
 
 @dataclass(frozen=True)
+class CapacityProof:
+    """One reviewed proof expression and its generated value."""
+
+    structure: str
+    expression: str
+    value: int
+
+
+@dataclass(frozen=True)
+class DTypeRange:
+    """Required representation range for a correctness dtype."""
+
+    dtype: str
+    minimum: int
+    maximum: int
+
+
+@dataclass(frozen=True)
+class CorrectnessCapacities:
+    """Proof-derived capacities for every correctness-bearing structure."""
+
+    formula_rows: int
+    formula_edges: int
+    provenance_edges: int
+    dependency_edges: int
+    slice_rows: int
+    propagation_rows: int
+    mutable_state_cells: int
+    trail_entries: int
+    query_rows: int
+    continuation_frames: int
+    active_work_items: int
+    solver_rows: int
+    guard_rows: int
+    symbolic_diagnosis_guards: int
+    full_signatures: int
+    diagnoses: int
+    consensus_rows: int
+    diagnostic_payload_rows: int
+    result_rows: int
+    core_rows: int
+    invariant_rows: int
+
+
+REQUIRED_CORRECTNESS_STRUCTURES = (
+    "formula_rows",
+    "formula_edges",
+    "provenance_edges",
+    "dependency_edges",
+    "slice_rows",
+    "propagation_rows",
+    "mutable_state_cells",
+    "trail_entries",
+    "query_rows",
+    "continuation_frames",
+    "active_work_items",
+    "solver_rows",
+    "guard_rows",
+    "symbolic_diagnosis_guards",
+    "full_signatures",
+    "diagnoses",
+    "consensus_rows",
+    "diagnostic_payload_rows",
+    "result_rows",
+    "core_rows",
+    "invariant_rows",
+)
+
+
+@dataclass(frozen=True)
 class CapacityManifest:
     """Complete generated compiler, solver, and memory manifest.
 
     Attributes:
         topology: Standard-Hanabi geometry represented by the manifest.
+        output_mode: Static result materialization mode.
         compiler: Generated typed-table row capacities.
         solver: Generated correctness-bearing solver capacities.
+        correctness: All remaining correctness-bearing fixed-shape capacities.
+        proofs: Reviewed expressions from which capacities were generated.
+        dtype_ranges: Required integer representations and ranges.
         program_bytes: Fixed program storage accounting.
         solver_bytes: Fixed solver storage accounting.
+        correctness_bytes: Fixed non-program correctness storage accounting.
         caches: Optional performance-only cache capacities.
         cache_bytes: Optional cache storage accounting.
+        fixed_device_feasible: Whether all correctness IDs fit generated int32
+            indexing. False exposes a requirement decision and is never
+            converted into a smaller inexact cap.
+        manifest_id: Versioned digest of the canonical manifest serialization.
     """
 
     topology: TopologyShape
+    output_mode: OutputMode
     compiler: CompilerCapacityManifest
     solver: SolverCapacityManifest
+    correctness: CorrectnessCapacities
+    proofs: tuple[CapacityProof, ...]
+    dtype_ranges: tuple[DTypeRange, ...]
     program_bytes: ByteAccounting
     solver_bytes: ByteAccounting
+    correctness_bytes: ByteAccounting
     caches: CacheCapacities
     cache_bytes: ByteAccounting
+    fixed_device_feasible: bool
+    manifest_id: str
 
 
 @struct.dataclass
@@ -609,8 +754,8 @@ _PROGRAM_ROW_LAYOUT: dict[ProgramTable, tuple[tuple[str, int], ...]] = {
 def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
     return {
         LoopDomain.CARDS: MAX_CARDS,
-        LoopDomain.TRANSITIONS: MAX_TRANSITIONS,
-        LoopDomain.BOUNDARIES: MAX_BOUNDARIES,
+        LoopDomain.TRANSITIONS: topology.max_transitions,
+        LoopDomain.BOUNDARIES: topology.max_boundaries,
         LoopDomain.PLAYERS: topology.num_players,
         LoopDomain.HAND_SLOTS: topology.hand_size,
         LoopDomain.ACTIONS: topology.action_count,
@@ -658,6 +803,173 @@ def _solver_capacities(compiler: CompilerCapacityManifest) -> SolverCapacityMani
     )
 
 
+def _correctness_capacities(
+    compiler: CompilerCapacityManifest,
+    solver: SolverCapacityManifest,
+    output_mode: OutputMode,
+) -> CorrectnessCapacities:
+    table_rows = compiler.table_rows
+    formula_rows = (
+        table_rows[ProgramTable.GUARDS]
+        + table_rows[ProgramTable.SOURCES]
+        + table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS]
+    )
+    formula_edges = sum(
+        table_rows[entry.table] * entry.child_reference_arity
+        for entry in COMPILER_MANIFEST
+    )
+    provenance_edges = table_rows[ProgramTable.PROVENANCE] * 4
+    dependency_edges = (
+        table_rows[ProgramTable.KNOWLEDGE_QUERIES] * 2
+        + formula_edges
+        + provenance_edges
+    )
+    slice_rows = sum(table_rows)
+    query_rows = table_rows[ProgramTable.KNOWLEDGE_QUERIES] * 2
+    continuation_frames = (
+        solver.dfs_frames + query_rows + table_rows[ProgramTable.PLAY_CONNECTIONS]
+    )
+    source_assignments = 2 ** table_rows[ProgramTable.SOURCES]
+    diagnostic = output_mode is OutputMode.FULL_DIAGNOSTIC
+    diagnoses = source_assignments if diagnostic else 0
+    full_signatures = diagnoses
+    symbolic_diagnosis_guards = diagnoses * max(solver.decision_domains, 1)
+    consensus_rows = table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS] if diagnostic else 0
+    diagnostic_payload_rows = (
+        diagnoses
+        * (
+            table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS]
+            + table_rows[ProgramTable.PLAY_CONNECTIONS]
+            + table_rows[ProgramTable.OBLIGATIONS]
+        )
+        if diagnostic
+        else 0
+    )
+    result_rows = (
+        table_rows[ProgramTable.ACTION_LICENSES]
+        + table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS]
+    )
+    core_rows = slice_rows + formula_edges + provenance_edges
+    invariant_rows = len(CompilerEmissionSite) + len(PropagatorSite) + len(ProgramTable)
+    return CorrectnessCapacities(
+        formula_rows=formula_rows,
+        formula_edges=formula_edges,
+        provenance_edges=provenance_edges,
+        dependency_edges=dependency_edges,
+        slice_rows=slice_rows,
+        propagation_rows=solver.propagation_queue_slots,
+        mutable_state_cells=solver.trail_entries,
+        trail_entries=solver.trail_entries,
+        query_rows=query_rows,
+        continuation_frames=continuation_frames,
+        active_work_items=solver.propagation_queue_slots,
+        solver_rows=sum(
+            (
+                solver.decision_domains,
+                solver.propagation_queue_slots,
+                solver.dfs_frames,
+                solver.trail_checkpoints,
+                solver.trail_entries,
+                solver.gcc_card_slots,
+                solver.gcc_identity_slots,
+                solver.gcc_edge_slots,
+                solver.verification_rows,
+                solver.aggregation_rows,
+            )
+        ),
+        guard_rows=table_rows[ProgramTable.GUARDS],
+        symbolic_diagnosis_guards=symbolic_diagnosis_guards,
+        full_signatures=full_signatures,
+        diagnoses=diagnoses,
+        consensus_rows=consensus_rows,
+        diagnostic_payload_rows=diagnostic_payload_rows,
+        result_rows=result_rows,
+        core_rows=core_rows,
+        invariant_rows=invariant_rows,
+    )
+
+
+def _capacity_proofs(
+    topology: TopologyShape,
+    compiler: CompilerCapacityManifest,
+    solver: SolverCapacityManifest,
+    correctness: CorrectnessCapacities,
+) -> tuple[CapacityProof, ...]:
+    proofs = [
+        CapacityProof(
+            "reachable_transitions",
+            "card_actions + token_restoring_rank_five_plays + final_round_actions",
+            topology.max_transitions,
+        ),
+        CapacityProof(
+            "reachable_boundaries",
+            "reachable_transitions + boundary_zero",
+            topology.max_boundaries,
+        ),
+    ]
+    sizes = _domain_sizes(topology)
+    for entry in COMPILER_MANIFEST:
+        factors = " * ".join(domain.name.lower() for domain in entry.loop_domains)
+        proofs.append(
+            CapacityProof(
+                f"compiler.{entry.site.name.lower()}",
+                f"{entry.rows_per_iteration} * {factors}",
+                entry.rows_per_iteration
+                * prod(sizes[domain] for domain in entry.loop_domains),
+            )
+        )
+    proofs.extend(
+        (
+            CapacityProof(
+                "formula.edges",
+                "sum(compiler_rows_at_site * reviewed_child_reference_arity)",
+                correctness.formula_edges,
+            ),
+            CapacityProof(
+                "dependency.edges",
+                "two_sided_queries + formula_edges + provenance_edges",
+                correctness.dependency_edges,
+            ),
+            CapacityProof(
+                "propagation.queue",
+                "sum(propagated_rows * simultaneous_slots_per_row)",
+                solver.propagation_queue_slots,
+            ),
+            CapacityProof(
+                "continuation.frames",
+                "dfs_frames + two_sided_queries + play_connections",
+                correctness.continuation_frames,
+            ),
+            CapacityProof(
+                "diagnoses",
+                "binary_convention_source_applicability_assignments",
+                correctness.diagnoses,
+            ),
+            CapacityProof(
+                "core.rows",
+                "program_rows + formula_edges + provenance_edges",
+                correctness.core_rows,
+            ),
+            CapacityProof(
+                "invariant.rows",
+                "compiler_sites + propagator_sites + program_tables",
+                correctness.invariant_rows,
+            ),
+        )
+    )
+    return tuple(proofs)
+
+
+_REQUIRED_DTYPE_RANGES = (
+    DTypeRange("bool", 0, 1),
+    DTypeRange("uint8", 0, 255),
+    DTypeRange("int8", -128, 127),
+    DTypeRange("int16", -32_768, 32_767),
+    DTypeRange("uint32", 0, 4_294_967_295),
+    DTypeRange("int32", -2_147_483_648, 2_147_483_647),
+)
+
+
 def _account(elements: dict[str, int]) -> ByteAccounting:
     by_dtype = tuple(
         DTypeBytes(dtype=dtype, elements=count, bytes=count * _DTYPE_SIZES[dtype])
@@ -701,23 +1013,152 @@ def _cache_bytes(caches: CacheCapacities) -> ByteAccounting:
     return _account({"bool": rows, "int32": rows * 2, "uint32": rows})
 
 
+def _correctness_bytes(
+    correctness: CorrectnessCapacities,
+) -> ByteAccounting:
+    """Account for every declared non-program correctness structure."""
+
+    return _account(
+        {
+            "bool": (
+                correctness.formula_rows
+                + correctness.propagation_rows
+                + correctness.consensus_rows
+            ),
+            "uint32": correctness.symbolic_diagnosis_guards,
+            "int32": (
+                correctness.formula_edges
+                + correctness.provenance_edges
+                + correctness.dependency_edges
+                + correctness.slice_rows
+                + correctness.mutable_state_cells
+                + correctness.trail_entries
+                + correctness.query_rows
+                + correctness.continuation_frames
+                + correctness.active_work_items
+                + correctness.full_signatures
+                + correctness.diagnoses
+                + correctness.diagnostic_payload_rows
+                + correctness.result_rows
+                + correctness.core_rows
+                + correctness.invariant_rows
+            ),
+        }
+    )
+
+
 def _topology(num_players: int) -> TopologyShape:
     if num_players < 2 or num_players > 5:
         raise ValueError("standard Hanabi supports two to five players")
     hand_size = 5 if num_players <= 3 else 4
     action_count = 2 * hand_size + 10 * (num_players - 1) + 1
-    return TopologyShape(num_players, hand_size, action_count)
+    max_transitions = {2: 89, 3: 80, 4: 79, 5: 72}[num_players]
+    return TopologyShape(
+        num_players,
+        hand_size,
+        action_count,
+        max_transitions,
+        max_transitions + 1,
+    )
+
+
+def _manifest_digest_payload(manifest: CapacityManifest) -> dict[str, object]:
+    return {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "topology": {
+            "num_players": manifest.topology.num_players,
+            "hand_size": manifest.topology.hand_size,
+            "action_count": manifest.topology.action_count,
+            "max_transitions": manifest.topology.max_transitions,
+            "max_boundaries": manifest.topology.max_boundaries,
+        },
+        "output_mode": manifest.output_mode.value,
+        "compiler_rows": {
+            table.name: manifest.compiler.table_rows[table] for table in ProgramTable
+        },
+        "solver": manifest.solver.__dict__,
+        "correctness": manifest.correctness.__dict__,
+        "proofs": [
+            {
+                "structure": proof.structure,
+                "expression": proof.expression,
+                "value": proof.value,
+            }
+            for proof in manifest.proofs
+        ],
+        "dtype_ranges": [
+            {
+                "dtype": dtype.dtype,
+                "minimum": dtype.minimum,
+                "maximum": dtype.maximum,
+            }
+            for dtype in manifest.dtype_ranges
+        ],
+        "program_bytes": _bytes_artifact(manifest.program_bytes),
+        "solver_bytes": _bytes_artifact(manifest.solver_bytes),
+        "correctness_bytes": _bytes_artifact(manifest.correctness_bytes),
+        "caches": manifest.caches.__dict__,
+        "cache_bytes": _bytes_artifact(manifest.cache_bytes),
+        "fixed_device_feasible": manifest.fixed_device_feasible,
+    }
+
+
+def _with_manifest_identity(manifest: CapacityManifest) -> CapacityManifest:
+    canonical = json.dumps(
+        _manifest_digest_payload(manifest),
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    digest = hashlib.sha256(canonical).hexdigest()
+    return replace(
+        manifest,
+        manifest_id=(
+            f"hsm-capacity-v{MANIFEST_SCHEMA_VERSION}:"
+            f"{MANIFEST_DIGEST_ALGORITHM}:{digest}"
+        ),
+    )
+
+
+def _generate_manifest(
+    topology: TopologyShape,
+    *,
+    output_mode: OutputMode,
+    caches: CacheCapacities,
+) -> CapacityManifest:
+    compiler = _compiler_capacities(topology)
+    solver = _solver_capacities(compiler)
+    correctness = _correctness_capacities(compiler, solver, output_mode)
+    manifest = CapacityManifest(
+        topology=topology,
+        output_mode=output_mode,
+        compiler=compiler,
+        solver=solver,
+        correctness=correctness,
+        proofs=_capacity_proofs(topology, compiler, solver, correctness),
+        dtype_ranges=_REQUIRED_DTYPE_RANGES,
+        program_bytes=_program_bytes(compiler),
+        solver_bytes=_solver_bytes(solver),
+        correctness_bytes=_correctness_bytes(correctness),
+        caches=caches,
+        cache_bytes=_cache_bytes(caches),
+        fixed_device_feasible=(max(correctness.__dict__.values()) <= 2_147_483_647),
+        manifest_id="",
+    )
+    validate_manifest_registry(COMPILER_MANIFEST, PROPAGATOR_MANIFEST, manifest)
+    return _with_manifest_identity(manifest)
 
 
 def generate_capacity_manifest(
     num_players: int,
     *,
+    output_mode: OutputMode = OutputMode.FULL_DIAGNOSTIC,
     caches: CacheCapacities = CacheCapacities(),
 ) -> CapacityManifest:
     """Generate the exact reviewed structural manifest for one topology.
 
     Args:
         num_players: Supported standard-Hanabi player count.
+        output_mode: Static result materialization mode.
         caches: Optional performance-only cache capacities.
 
     Returns:
@@ -737,20 +1178,13 @@ def generate_capacity_manifest(
         )
     ):
         raise ValueError("cache capacities must be non-negative")
-    topology = _topology(num_players)
-    compiler = _compiler_capacities(topology)
-    solver = _solver_capacities(compiler)
-    manifest = CapacityManifest(
-        topology=topology,
-        compiler=compiler,
-        solver=solver,
-        program_bytes=_program_bytes(compiler),
-        solver_bytes=_solver_bytes(solver),
+    if not isinstance(output_mode, OutputMode):
+        raise ValueError("output_mode must be a generated OutputMode")
+    return _generate_manifest(
+        _topology(num_players),
+        output_mode=output_mode,
         caches=caches,
-        cache_bytes=_cache_bytes(caches),
     )
-    validate_manifest_registry(COMPILER_MANIFEST, PROPAGATOR_MANIFEST, manifest)
-    return manifest
 
 
 def generate_shared_capacity_manifest() -> CapacityManifest:
@@ -760,22 +1194,112 @@ def generate_shared_capacity_manifest() -> CapacityManifest:
         A manifest whose correctness-bearing shapes cover every topology.
     """
 
-    manifests = tuple(generate_capacity_manifest(players) for players in range(2, 6))
+    manifests = tuple(
+        generate_capacity_manifest(
+            players,
+            output_mode=OutputMode.SELECTED_ACTION,
+        )
+        for players in range(2, 6)
+    )
     compiler = CompilerCapacityManifest(
         table_rows=tuple(
             max(manifest.compiler.table_rows[index] for manifest in manifests)
             for index in range(len(ProgramTable))
         )
     )
+    topology = TopologyShape(
+        MAX_CARDS // 10,
+        MAX_HAND_SIZE,
+        MAX_ACTIONS,
+        max(manifest.topology.max_transitions for manifest in manifests),
+        max(manifest.topology.max_boundaries for manifest in manifests),
+    )
     solver = _solver_capacities(compiler)
-    return CapacityManifest(
-        topology=TopologyShape(MAX_CARDS // 10, MAX_HAND_SIZE, MAX_ACTIONS),
+    correctness = _correctness_capacities(
+        compiler,
+        solver,
+        OutputMode.SELECTED_ACTION,
+    )
+    manifest = CapacityManifest(
+        topology=topology,
+        output_mode=OutputMode.SELECTED_ACTION,
         compiler=compiler,
         solver=solver,
+        correctness=correctness,
+        proofs=_capacity_proofs(topology, compiler, solver, correctness),
+        dtype_ranges=_REQUIRED_DTYPE_RANGES,
         program_bytes=_program_bytes(compiler),
         solver_bytes=_solver_bytes(solver),
+        correctness_bytes=_correctness_bytes(correctness),
         caches=CacheCapacities(),
         cache_bytes=_cache_bytes(CacheCapacities()),
+        fixed_device_feasible=(max(correctness.__dict__.values()) <= 2_147_483_647),
+        manifest_id="",
+    )
+    return _with_manifest_identity(manifest)
+
+
+def generate_unreachable_history_superset_capacity_manifest() -> CapacityManifest:
+    """Generate the explicitly named legacy 108/109 history superset.
+
+    This shape is for structurally valid synthetic histories that cannot be
+    reached under standard Hanabi termination rules. Runtime evaluation uses
+    :func:`generate_capacity_manifest`.
+
+    Returns:
+        A shared-topology manifest with 108 transition and 109 boundary slots.
+    """
+
+    topology = TopologyShape(
+        MAX_CARDS // 10,
+        MAX_HAND_SIZE,
+        MAX_ACTIONS,
+        UNREACHABLE_HISTORY_SUPERSET_TRANSITIONS,
+        UNREACHABLE_HISTORY_SUPERSET_BOUNDARIES,
+    )
+    return _generate_manifest(
+        topology,
+        output_mode=OutputMode.FULL_DIAGNOSTIC,
+        caches=CacheCapacities(),
+    )
+
+
+def build_static_executable_key(
+    manifest: CapacityManifest,
+    *,
+    semantic_program_id: str,
+    workload: WorkloadShape,
+    scheduler: SchedulerShape,
+    instrumentation_mode: InstrumentationMode,
+) -> StaticExecutableKey:
+    """Build the complete static executable identity.
+
+    Args:
+        manifest: Capacity and output-mode identity for the executable.
+        semantic_program_id: Canonical semantic program identity.
+        workload: Static batch workload dimensions.
+        scheduler: Performance-only exact-work scheduler dimensions.
+        instrumentation_mode: Static instrumentation selection.
+
+    Returns:
+        A hashable key covering every compilation-sensitive dimension.
+
+    Raises:
+        ValueError: If a supplied identity or mode is invalid.
+    """
+
+    if not semantic_program_id:
+        raise ValueError("semantic_program_id must be non-empty")
+    if not isinstance(instrumentation_mode, InstrumentationMode):
+        raise ValueError("instrumentation_mode must be generated")
+    return StaticExecutableKey(
+        topology_id=f"standard-hanabi-{manifest.topology.num_players}p",
+        semantic_program_id=semantic_program_id,
+        output_mode=manifest.output_mode,
+        workload=workload,
+        scheduler=scheduler,
+        instrumentation_mode=instrumentation_mode,
+        capacity_manifest_id=manifest.manifest_id,
     )
 
 
@@ -899,31 +1423,22 @@ def capacity_manifest_artifact() -> dict[str, object]:
 
     topologies: dict[str, object] = {}
     for players in range(2, 6):
-        manifest = generate_capacity_manifest(players)
         topologies[str(players)] = {
-            "hand_size": manifest.topology.hand_size,
-            "action_count": manifest.topology.action_count,
-            "compiler_rows": {
-                table.name: manifest.compiler.table_rows[table]
-                for table in ProgramTable
-            },
-            "solver": {
-                "decision_domains": manifest.solver.decision_domains,
-                "propagation_queue_slots": manifest.solver.propagation_queue_slots,
-                "dfs_frames": manifest.solver.dfs_frames,
-                "trail_checkpoints": manifest.solver.trail_checkpoints,
-                "trail_entries": manifest.solver.trail_entries,
-                "gcc_card_slots": manifest.solver.gcc_card_slots,
-                "gcc_identity_slots": manifest.solver.gcc_identity_slots,
-                "gcc_edge_slots": manifest.solver.gcc_edge_slots,
-                "verification_rows": manifest.solver.verification_rows,
-                "aggregation_rows": manifest.solver.aggregation_rows,
-            },
-            "program_bytes": _bytes_artifact(manifest.program_bytes),
-            "solver_bytes": _bytes_artifact(manifest.solver_bytes),
+            mode.value: {
+                **_manifest_digest_payload(
+                    generate_capacity_manifest(players, output_mode=mode)
+                ),
+                "manifest_id": generate_capacity_manifest(
+                    players,
+                    output_mode=mode,
+                ).manifest_id,
+            }
+            for mode in OutputMode
         }
+    superset = generate_unreachable_history_superset_capacity_manifest()
     return {
-        "schema_version": 1,
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "digest_algorithm": MANIFEST_DIGEST_ALGORITHM,
         "compiler_emission_sites": [
             {
                 "site": entry.site.name,
@@ -944,6 +1459,10 @@ def capacity_manifest_artifact() -> dict[str, object]:
             for entry in PROPAGATOR_MANIFEST
         ],
         "topologies": topologies,
+        "unreachable_history_superset": {
+            **_manifest_digest_payload(superset),
+            "manifest_id": superset.manifest_id,
+        },
     }
 
 
@@ -954,4 +1473,44 @@ def render_capacity_manifest_artifact() -> str:
         Compact JSON with a trailing newline.
     """
 
-    return json.dumps(capacity_manifest_artifact(), separators=(",", ":")) + "\n"
+    return (
+        json.dumps(
+            capacity_manifest_artifact(),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
+
+
+def capacity_manifest_coverage_report() -> dict[str, object]:
+    """Return generated proof-registry coverage for human review."""
+
+    compiler_sites = [entry.site.name for entry in COMPILER_MANIFEST]
+    propagator_sites = [entry.site.name for entry in PROPAGATOR_MANIFEST]
+    correctness_structures = list(CorrectnessCapacities.__dataclass_fields__)
+    complete = (
+        set(compiler_sites) == {site.name for site in CompilerEmissionSite}
+        and set(propagator_sites) == {site.name for site in PropagatorSite}
+        and tuple(correctness_structures) == REQUIRED_CORRECTNESS_STRUCTURES
+    )
+    return {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "complete": complete,
+        "compiler_emission_sites": compiler_sites,
+        "solver_propagator_sites": propagator_sites,
+        "correctness_structures": correctness_structures,
+    }
+
+
+def render_capacity_manifest_coverage_report() -> str:
+    """Render the generated coverage report as canonical checked-in JSON."""
+
+    return (
+        json.dumps(
+            capacity_manifest_coverage_report(),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    )

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 from jax import lax
 import pytest
 
-from obl.obl_train.conventions.h_group import manifests as h_group_manifests, program as h_group_program
+from obl.obl_train.conventions.h_group import (
+    manifests as h_group_manifests,
+    program as h_group_program,
+)
 from obl.obl_train.conventions.h_group.contract import ExactStatus
 from obl.obl_train.conventions.h_group.solver import (
     GuardStatus,
@@ -28,10 +33,48 @@ from obl.obl_train.conventions.h_group.solver import (
 )
 
 
+def test_every_positive_active_work_window_preserves_the_exact_outcome() -> None:
+    """Scheduler fullness backpressures resumable DFS work without dropping it."""
+
+    program = h_group_program.empty_constraint_program(
+        replace(
+            h_group_manifests.generate_capacity_manifest(2),
+            compiler=h_group_manifests.CompilerCapacityManifest(
+                table_rows=(1,) * len(h_group_manifests.ProgramTable)
+            ),
+        )
+    )
+
+    single = jax.device_get(
+        solve_exact_program(
+            program,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+            active_work_window=1,
+        )
+    )
+    jax.clear_caches()
+    wider = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        active_work_window=7,
+    )
+
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, single, wider))
+    with pytest.raises(ValueError, match="active-work window"):
+        solve_exact_program(
+            program,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+            active_work_window=0,
+        )
+    jax.clear_caches()
+
+
 def test_streamed_aggregation_uses_all_verified_interpretations() -> None:
     """Follow is universal, violation existential, and disagreement is neutral."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
@@ -96,7 +139,9 @@ def test_streamed_output_retraction_survives_when_any_interpretation_disputes_it
 ):
     """A matching negative contribution retracts its asserted output destination."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
@@ -116,7 +161,9 @@ def test_streamed_output_retraction_survives_when_any_interpretation_disputes_it
         positive=program.output_contributions.positive.at[:2].set(
             jnp.asarray((True, False))
         ),
-        kind=program.output_contributions.kind.at[:2].set(h_group_program.OutputKind.CARD_NOTE),
+        kind=program.output_contributions.kind.at[:2].set(
+            h_group_program.OutputKind.CARD_NOTE
+        ),
         target_index=program.output_contributions.target_index.at[:2].set(0),
         auxiliary_index=program.output_contributions.auxiliary_index.at[:2].set(0),
         guard_id=program.output_contributions.guard_id.at[:2].set(
@@ -140,7 +187,9 @@ def test_streamed_output_retraction_survives_when_any_interpretation_disputes_it
 def test_streamed_output_masks_retain_identity_ambiguity() -> None:
     """Supported identities are unioned across every retained interpretation."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
@@ -152,7 +201,9 @@ def test_streamed_output_masks_retain_identity_ambiguity() -> None:
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.output_contributions.valid.at[0].set(True),
         positive=program.output_contributions.positive.at[0].set(True),
-        kind=program.output_contributions.kind.at[0].set(h_group_program.OutputKind.CARD_NOTE),
+        kind=program.output_contributions.kind.at[0].set(
+            h_group_program.OutputKind.CARD_NOTE
+        ),
         target_index=program.output_contributions.target_index.at[0].set(0),
         auxiliary_index=program.output_contributions.auxiliary_index.at[0].set(0),
         identity_decision_id=program.output_contributions.identity_decision_id.at[
@@ -174,7 +225,9 @@ def test_streamed_output_masks_retain_identity_ambiguity() -> None:
 def test_exact_relevance_pruning_collapses_only_semantic_dont_cares() -> None:
     """An unreferenced decision cannot multiply the retained residual subtree."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.decisions.valid.at[:2].set(True),
@@ -199,7 +252,9 @@ def test_exact_relevance_pruning_collapses_only_semantic_dont_cares() -> None:
         guard_id=program.action_licenses.guard_id.at[:2].set(
             jnp.asarray((0, 1), dtype=jnp.int32)
         ),
-        kind=program.action_licenses.kind.at[:2].set(h_group_program.LicenseKind.FOLLOW),
+        kind=program.action_licenses.kind.at[:2].set(
+            h_group_program.LicenseKind.FOLLOW
+        ),
     )
     program = program.replace(
         decisions=decisions,
@@ -223,11 +278,15 @@ def test_exact_relevance_pruning_collapses_only_semantic_dont_cares() -> None:
 def test_trusted_unsatisfiability_triggers_exact_minimum_source_relaxation() -> None:
     """Literal truth wins by relaxing the minimum convention source event."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
-        kind=program.decisions.kind.at[0].set(h_group_program.DecisionKind.SOURCE_TRUST),
+        kind=program.decisions.kind.at[0].set(
+            h_group_program.DecisionKind.SOURCE_TRUST
+        ),
         domain_size=program.decisions.domain_size.at[0].set(2),
         domain_mask=program.decisions.domain_mask.at[0].set(3),
         source_id=program.decisions.source_id.at[0].set(0),
@@ -274,11 +333,15 @@ def test_trusted_unsatisfiability_triggers_exact_minimum_source_relaxation() -> 
 def test_relaxation_aggregates_every_interpretation_at_the_proven_optimum() -> None:
     """Equal-cost source alternatives all contribute to semantic reducers."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.decisions.valid.at[:2].set(True),
-        kind=program.decisions.kind.at[:2].set(h_group_program.DecisionKind.SOURCE_TRUST),
+        kind=program.decisions.kind.at[:2].set(
+            h_group_program.DecisionKind.SOURCE_TRUST
+        ),
         domain_size=program.decisions.domain_size.at[:2].set(2),
         domain_mask=program.decisions.domain_mask.at[:2].set(3),
         source_id=program.decisions.source_id.at[:2].set(
@@ -318,7 +381,10 @@ def test_relaxation_aggregates_every_interpretation_at_the_proven_optimum() -> N
         source_id=program.action_licenses.source_id.at[:2].set(0),
         kind=program.action_licenses.kind.at[:2].set(
             jnp.asarray(
-                (h_group_program.LicenseKind.FOLLOW, h_group_program.LicenseKind.VIOLATION),
+                (
+                    h_group_program.LicenseKind.FOLLOW,
+                    h_group_program.LicenseKind.VIOLATION,
+                ),
                 dtype=jnp.uint8,
             )
         ),
@@ -395,7 +461,9 @@ def test_exact_upper_cardinality_forces_non_membership() -> None:
 def test_decision_narrowing_restores_by_explicit_state_threading() -> None:
     """Sibling search nodes retain independent monotone domains and guards."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
@@ -495,7 +563,9 @@ def test_exact_query_rejects_a_conflicting_singleton_result() -> None:
     queries = program.knowledge_queries.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.knowledge_queries.valid.at[0].set(True),
-        kind=program.knowledge_queries.kind.at[0].set(h_group_program.KnowledgeQueryKind.POSSIBLE),
+        kind=program.knowledge_queries.kind.at[0].set(
+            h_group_program.KnowledgeQueryKind.POSSIBLE
+        ),
         frame_id=program.knowledge_queries.frame_id.at[0].set(0),
         card_id=program.knowledge_queries.card_id.at[0].set(0),
         result_decision_id=program.knowledge_queries.result_decision_id.at[0].set(0),
@@ -543,7 +613,9 @@ def test_copy_filter_detects_a_hall_set_missed_by_scalar_counts() -> None:
 def test_query_dependency_cycle_is_an_invariant_defect() -> None:
     """Mutually guarded exact queries cannot silently remain unresolved."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.decisions.valid.at[:2].set(True),
@@ -561,7 +633,9 @@ def test_query_dependency_cycle_is_an_invariant_defect() -> None:
     queries = program.knowledge_queries.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.knowledge_queries.valid.at[:2].set(True),
-        kind=program.knowledge_queries.kind.at[:2].set(h_group_program.KnowledgeQueryKind.POSSIBLE),
+        kind=program.knowledge_queries.kind.at[:2].set(
+            h_group_program.KnowledgeQueryKind.POSSIBLE
+        ),
         frame_id=program.knowledge_queries.frame_id.at[:2].set(0),
         card_id=program.knowledge_queries.card_id.at[:2].set(0),
         result_decision_id=program.knowledge_queries.result_decision_id.at[:2].set(
@@ -584,7 +658,9 @@ def test_query_dependency_cycle_is_an_invariant_defect() -> None:
 def test_query_dependency_cycle_through_frame_constraints_is_a_defect() -> None:
     """Query cycles mediated by guarded frame restrictions are rejected."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     decisions = program.decisions.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.decisions.valid.at[:2].set(True),
@@ -602,7 +678,9 @@ def test_query_dependency_cycle_through_frame_constraints_is_a_defect() -> None:
     queries = program.knowledge_queries.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.knowledge_queries.valid.at[:2].set(True),
-        kind=program.knowledge_queries.kind.at[:2].set(h_group_program.KnowledgeQueryKind.POSSIBLE),
+        kind=program.knowledge_queries.kind.at[:2].set(
+            h_group_program.KnowledgeQueryKind.POSSIBLE
+        ),
         frame_id=program.knowledge_queries.frame_id.at[:2].set(
             jnp.asarray((0, 1), dtype=jnp.int32)
         ),
@@ -691,7 +769,9 @@ def test_candidate_verification_rejects_an_incorrect_query_answer() -> None:
     queries = program.knowledge_queries.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.knowledge_queries.valid.at[0].set(True),
-        kind=program.knowledge_queries.kind.at[0].set(h_group_program.KnowledgeQueryKind.POSSIBLE),
+        kind=program.knowledge_queries.kind.at[0].set(
+            h_group_program.KnowledgeQueryKind.POSSIBLE
+        ),
         frame_id=program.knowledge_queries.frame_id.at[0].set(0),
         card_id=program.knowledge_queries.card_id.at[0].set(0),
         result_decision_id=program.knowledge_queries.result_decision_id.at[0].set(0),
@@ -810,7 +890,9 @@ def test_typed_identity_relation_applies_only_when_guard_is_true() -> None:
 def test_query_cache_uses_exact_keys_and_full_cache_falls_back() -> None:
     """Cache collisions and capacity never substitute an inexact answer."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     state = initialize_solver_state(program)
     cache = empty_knowledge_query_cache(program, capacity=1)
     cache = query_cache_store(
@@ -866,7 +948,9 @@ def test_query_cache_uses_exact_keys_and_full_cache_falls_back() -> None:
 def test_residual_cache_requires_hash_and_exact_future_state_equality() -> None:
     """Hash collisions and cache fullness cannot merge distinct residuals."""
 
-    program = h_group_program.empty_constraint_program(h_group_manifests.generate_capacity_manifest(2))
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
     state = initialize_solver_state(program)
     cache = empty_residual_merge_cache(program, capacity=1)
     cache = residual_cache_store(
