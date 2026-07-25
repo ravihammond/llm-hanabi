@@ -65,7 +65,13 @@ def _representative_identity(
     projection: ObserverReplayProjection,
     card_ids: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Choose a deterministic identity only from observer-legal domains."""
+    """Return a stable index for calculations separately guarded by a domain.
+
+    The lowest possible identity is only an array-indexing representative. It
+    is not evidence that the represented card has that identity; callers whose
+    output depends on one concrete identity must separately prove the domain is
+    a singleton or that every possible identity yields the same conclusion.
+    """
 
     safe_card_ids = jnp.clip(card_ids, 0, MAX_CARDS - 1)
     domains = projection.card_identity_mask[safe_card_ids]
@@ -73,6 +79,12 @@ def _representative_identity(
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
     possible = (domains[..., None] & identity_bits) != 0
     return jnp.argmax(possible, axis=-1).astype(jnp.int16)
+
+
+def _identity_domain_is_singleton(domains: jnp.ndarray) -> jnp.ndarray:
+    """Return whether each nonempty Physical Card Identity domain is exact."""
+
+    return (domains != 0) & ((domains & (domains - jnp.uint32(1))) == 0)
 
 
 def _trash_identity_mask(fireworks: jnp.ndarray) -> jnp.ndarray:
@@ -234,11 +246,22 @@ def _historical_unambiguous_ready_play_cards(
     focus_slot = archive.card_slot[transition_axis, safe_focus]
     focus_on_chop = (archive.focus_card_id >= 0) & (focus_slot == chop_slot)
 
+    focus_domains = archive.card_identity_mask[safe_focus]
     focus_identity = _representative_identity(archive, safe_focus)
     focus_color = focus_identity // 5
     focus_rank = focus_identity % 5
     fireworks = archive.fireworks[transition_axis]
     ready = fireworks[transition_axis, focus_color] == focus_rank
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
+    possible_identity = (focus_domains[:, None] & identity_bits[None, :]) != 0
+    possible_ready = (
+        fireworks[:, identity_axis // 5] == identity_axis[None, :] % 5
+    )
+    unambiguously_ready = jnp.all(
+        ~possible_identity | possible_ready,
+        axis=1,
+    )
     remaining = _COPY_COUNTS[focus_identity].astype(jnp.int16) - archive.discard_counts[
         transition_axis, focus_identity
     ].astype(jnp.int16)
@@ -299,7 +322,11 @@ def _historical_unambiguous_ready_play_cards(
         & ordinary_two_eligible
     )
     critical_save = focus_on_chop & critical & (focus_rank != 4) & ~ready
-    supported = past_clue & ready & ~(five_save | two_save | critical_save)
+    supported = (
+        past_clue
+        & unambiguously_ready
+        & ~(five_save | two_save | critical_save)
+    )
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
     return jnp.any(
         supported[:, None] & (archive.focus_card_id[:, None] == card_axis[None, :]),
@@ -348,10 +375,8 @@ def _project_historical_card_notes(
         touched_before[:, :, None]
         & (archive.card_zone[transition_axis] == int(CardZone.HAND))[:, :, None]
         & (
-            _representative_identity(
-                archive, jnp.arange(MAX_CARDS, dtype=jnp.int8)
-            )[None, :, None]
-            == identity_axis[None, None, :]
+            archive.card_identity_mask[None, :, None]
+            == identity_bits[None, None, :]
         ),
         axis=1,
     )
@@ -1037,21 +1062,25 @@ def _project_play_responses(
     ]
     connections = result.play_connections
     connection_focus = connections.focus_card_id
-    focus_identity = _representative_identity(
-        archive, jnp.clip(connection_focus, 0, MAX_CARDS - 1)
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
+    prerequisite_possible = (
+        connections.prerequisite_identity_masks[:, :, None]
+        & identity_bits[None, None, :]
+    ) != 0
+    identity_fulfilled = (
+        archive.fireworks[
+            request.target_boundary,
+            identity_axis // 5,
+        ]
+        > identity_axis % 5
     )
-    focus_color = focus_identity // 5
-    prerequisite_identity = _representative_identity(
-        archive,
-        jnp.clip(connections.prerequisite_card_ids, 0, MAX_CARDS - 1),
+    prerequisite_fulfilled = jnp.all(
+        ~prerequisite_possible | identity_fulfilled[None, None, :],
+        axis=2,
     )
-    prerequisite_rank = prerequisite_identity % 5
     prerequisite_valid = (
         jnp.arange(MAX_CARDS)[None, :] < connections.prerequisite_count[:, None]
-    )
-    prerequisite_fulfilled = (
-        archive.fireworks[request.target_boundary, focus_color][:, None]
-        > prerequisite_rank
     )
     ready_connection = connections.valid & jnp.all(
         ~prerequisite_valid | prerequisite_fulfilled, axis=1
@@ -1299,6 +1328,8 @@ def _project_historical_connections(
     def source_facts(source: jnp.ndarray):
         focus = archive.focus_card_id[source]
         safe_focus = jnp.clip(focus, 0, MAX_CARDS - 1)
+        focus_domain = archive.card_identity_mask[safe_focus]
+        focus_domain_is_singleton = _identity_domain_is_singleton(focus_domain)
         identity = _representative_identity(archive, safe_focus)
         color = identity // 5
         rank = identity % 5
@@ -1327,10 +1358,8 @@ def _project_historical_connections(
             & in_hand[None, :]
             & observable
             & (
-                _representative_identity(
-                    archive, jnp.arange(MAX_CARDS, dtype=jnp.int8)
-                )[None, :]
-                == prerequisite_identity[:, None]
+                archive.card_identity_mask[None, :]
+                == prerequisite_bits[:, None]
             )
             & (card_axis[None, :] != focus)
         )
@@ -1379,8 +1408,8 @@ def _project_historical_connections(
             & (finesse_owner != target)
             & (finesse_card >= 0)
             & (
-                _representative_identity(archive, safe_finesse_card)
-                == prerequisite_identity
+                archive.card_identity_mask[safe_finesse_card]
+                == prerequisite_bits
             )
         )
         found = prompt_found | finesse_found
@@ -1447,10 +1476,8 @@ def _project_historical_connections(
             & in_hand[None, :]
             & receiver_observes_identity
             & (
-                _representative_identity(
-                    archive, jnp.arange(MAX_CARDS, dtype=jnp.int8)
-                )[None, :]
-                == identity_axis[:, None]
+                archive.card_identity_mask[None, :]
+                == identity_bits[:, None]
             ),
             axis=1,
         )
@@ -1485,7 +1512,11 @@ def _project_historical_connections(
         observer_ready_mask = focus_post_clue_mask & jnp.bitwise_or.reduce(
             jnp.where(ready_identity, identity_bits, jnp.uint32(0))
         )
-        observer_ready = (observer_ready_mask != 0) & ~waiting
+        observer_ready = (
+            (observer_ready_mask != 0)
+            & (observer_ready_mask == focus_post_clue_mask)
+            & ~waiting
+        )
         observer_ready_identity = jnp.argmax(
             (observer_ready_mask & identity_bits) != 0
         ).astype(jnp.int16)
@@ -1498,10 +1529,15 @@ def _project_historical_connections(
         semantic_prerequisite_count = jnp.where(
             observer_ready, jnp.int16(0), prerequisite_count
         )
+        unambiguous_waiting = waiting & focus_domain_is_singleton
         established = (
             past_clue[source]
             & (focus >= 0)
-            & (observer_ready | ready | waiting)
+            & (
+                observer_ready
+                | (ready & focus_domain_is_singleton)
+                | unambiguous_waiting
+            )
             & good_touch
         )
 
@@ -1850,21 +1886,25 @@ def _project_historical_connections(
     focus_matches_slot = valid[:, None] & (
         connection_focus[:, None] == current_hand[None, :]
     )
-    connection_identity = _representative_identity(
-        archive, jnp.clip(connection_focus, 0, MAX_CARDS - 1)
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
+    prerequisite_possible = (
+        connections.prerequisite_identity_masks[:, :, None]
+        & identity_bits[None, None, :]
+    ) != 0
+    identity_fulfilled = (
+        archive.fireworks[
+            request.target_boundary,
+            identity_axis // 5,
+        ]
+        > identity_axis % 5
     )
-    connection_color = connection_identity // 5
-    prerequisite_cards = connections.prerequisite_card_ids
-    prerequisite_identity = _representative_identity(
-        archive, jnp.clip(prerequisite_cards, 0, MAX_CARDS - 1)
+    prerequisite_fulfilled = jnp.all(
+        ~prerequisite_possible | identity_fulfilled[None, None, :],
+        axis=2,
     )
-    prerequisite_rank = prerequisite_identity % 5
     prerequisite_valid = (
         jnp.arange(MAX_CARDS)[None, :] < connections.prerequisite_count[:, None]
-    )
-    prerequisite_fulfilled = (
-        archive.fireworks[request.target_boundary, connection_color][:, None]
-        > prerequisite_rank
     )
     connection_ready = valid & jnp.all(
         ~prerequisite_valid | prerequisite_fulfilled, axis=1
@@ -2148,10 +2188,10 @@ def _compile_knowledge_frames(
 
 def _compile_copy_cardinalities(
     program: GuardedTemporalConstraintProgram,
-    archive: ObserverReplayProjection,
+    projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
 ) -> CardinalityTable:
-    """Emit boundary-local standard-deck copy constraints."""
+    """Emit evidence-bounded standard-deck copy constraints."""
 
     capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.CARDINALITIES]
     axis = jnp.arange(capacity, dtype=jnp.int32)
@@ -2159,26 +2199,31 @@ def _compile_copy_cardinalities(
     valid = axis < count
     boundary = axis // NUM_IDENTITIES
     identity = axis % NUM_IDENTITIES
-    card_count = jnp.sum(
-        (archive.card_birth_boundary[None, :] >= 0)
-        & (archive.card_birth_boundary[None, :] <= boundary[:, None]),
-        axis=1,
-        dtype=jnp.int32,
+    evidence_card = (projection.card_birth_boundary >= 0) & (
+        projection.card_birth_boundary <= request.evidence_boundary
+    )
+    card_count = jnp.broadcast_to(
+        jnp.sum(evidence_card, dtype=jnp.int32), boundary.shape
+    )
+    member_card_ids = jnp.nonzero(
+        evidence_card,
+        size=MAX_CARDS,
+        fill_value=0,
+    )[0]
+    member_ids = jnp.broadcast_to(
+        member_card_ids,
+        (capacity, MAX_CARDS),
+    )
+    member_ids = jnp.where(
+        jnp.arange(MAX_CARDS, dtype=jnp.int32)[None, :] < card_count[:, None],
+        member_ids,
+        jnp.asarray(-1, dtype=jnp.int32),
     )
     frame_id = _knowledge_frame_id(
         boundary,
         jnp.asarray(0, dtype=jnp.int32),
-        archive.num_players,
+        projection.num_players,
         KnowledgeFrameKind.ONTIC,
-    )
-    member_ids = jnp.broadcast_to(
-        jnp.arange(MAX_CARDS, dtype=jnp.int32),
-        (capacity, MAX_CARDS),
-    )
-    member_ids = jnp.where(
-        member_ids < card_count[:, None],
-        member_ids,
-        jnp.asarray(-1, dtype=jnp.int32),
     )
     return program.cardinalities.replace(
         count=count,
@@ -2211,16 +2256,27 @@ def _compile_guarded_program(
     restriction_capacity = _SHARED_MANIFEST.compiler.table_rows[
         ProgramTable.IDENTITY_RESTRICTIONS
     ]
-    # Frame-major opportunities are compacted so unborn Stable Card IDs never
-    # appear as valid program rows or reveal future card existence.
+    # Epistemic frames contain only cards born by their historical boundary.
+    # Ontic frames also contain evidence-visible future births so they can
+    # constrain physical feasibility without receiving historical semantics.
     opportunity_count = frame_capacity * MAX_CARDS
     opportunity_axis = jnp.arange(opportunity_count, dtype=jnp.int32)
     opportunity_frame = opportunity_axis // MAX_CARDS
     opportunity_card = opportunity_axis % MAX_CARDS
     opportunity_boundary = frames.boundary[opportunity_frame]
     born = archive.card_birth_boundary[opportunity_card]
+    physical_frame = (
+        frames.kind[opportunity_frame] == int(KnowledgeFrameKind.ONTIC)
+    )
+    latest_relevant_boundary = jnp.where(
+        physical_frame,
+        request.evidence_boundary,
+        opportunity_boundary,
+    )
     opportunity_valid = (
-        frames.valid[opportunity_frame] & (born >= 0) & (born <= opportunity_boundary)
+        frames.valid[opportunity_frame]
+        & (born >= 0)
+        & (born <= latest_relevant_boundary)
     )
     restriction_count = jnp.sum(opportunity_valid, dtype=jnp.int32)
     selected = jnp.nonzero(
@@ -2299,10 +2355,10 @@ def _compile_guarded_program(
 
     decision_capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.DECISIONS]
     decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
-    born_at_target = (archive.card_birth_boundary >= 0) & (
-        archive.card_birth_boundary <= request.target_boundary
+    born_by_evidence = (archive.card_birth_boundary >= 0) & (
+        archive.card_birth_boundary <= request.evidence_boundary
     )
-    identity_decision_count = jnp.sum(born_at_target, dtype=jnp.int32)
+    identity_decision_count = jnp.sum(born_by_evidence, dtype=jnp.int32)
     hand_size = archive.hand_size.astype(jnp.int32)
     action_axis = jnp.arange(request.legal_action_mask.shape[0], dtype=jnp.int32)
     clue_start = 2 * hand_size

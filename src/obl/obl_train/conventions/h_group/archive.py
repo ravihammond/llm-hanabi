@@ -203,6 +203,36 @@ class ObserverReplayProjection:
     Identity domains available to the selected outer observer by the evidence
     Replay Boundary. It deliberately has no draw-order or omniscient scalar
     identity field.
+
+    Attributes:
+        generation_id: Archive Generation ID owning the projection.
+        target_boundary: Replay Boundary whose semantics are evaluated.
+        evidence_boundary: Replay Boundary supplying Observer-Legal Evidence.
+        perspective_player: Selected outer observer seat.
+        num_players: Number of live seats.
+        hand_size: Number of live HSM Hand Slots per seat.
+        current_player: Next actor at each legally visible boundary.
+        hand_card_ids: Stable Card IDs by visible boundary, seat, and slot.
+        card_zone: Physical card zones at visible boundaries.
+        card_owner_seat: Card owners at visible boundaries.
+        card_slot: HSM Hand Slots at visible boundaries.
+        card_birth_boundary: Birth boundaries known by the evidence boundary.
+        card_identity_mask: Evidence-pruned Physical Card Identity domains.
+        fireworks: Public firework progress at visible boundaries.
+        discard_counts: Public discard multiplicities at visible boundaries.
+        terminal: Public terminal state at visible boundaries.
+        transition_action_kind: Public action kinds before the evidence boundary.
+        transition_card_id: Public acted-on Stable Card IDs.
+        transition_target_player: Public clue-recipient seats.
+        transition_clue_value: Public literal clue values.
+        transition_clue_is_color: Whether each public clue names a color.
+        transition_actor: Public acting seats.
+        play_successful: Public play consequences.
+        touched_card_mask: Public clue-touch geometry.
+        focus_card_id: Literal clue-focus Stable Card IDs.
+        grounded_repair_valid: Evidence-bounded Grounded Repair validity.
+        grounded_allowed_identity_mask: Grounded allowed identity domains.
+        grounded_excluded_identity_mask: Grounded excluded identity domains.
     """
 
     generation_id: jnp.ndarray

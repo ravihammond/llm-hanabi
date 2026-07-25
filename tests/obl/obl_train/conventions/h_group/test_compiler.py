@@ -552,7 +552,7 @@ def test_deck_valid_secret_substitution_preserves_literal_clue_result() -> None:
 
 
 def test_hindsight_evidence_does_not_create_decisions_for_future_cards() -> None:
-    """Later evidence cannot add future-born cards to target semantic output."""
+    """Future-born cards constrain feasibility without target semantic output."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -581,6 +581,7 @@ def test_hindsight_evidence_does_not_create_decisions_for_future_cards() -> None
 
     assert int(result.capacity_diagnostics.card_count) == 10
     assert 10 not in result.card_notes.stable_card_id.tolist()
+    assert int(result.solver_diagnostics.decision_count) == 11
 
 
 def test_target_projection_card_count_is_temporally_monotone() -> None:
