@@ -88,6 +88,32 @@ class HGroupWrapper(JaxMARLWrapper):
         obs, next_env_state, reward, done, authority_info = self._env.step(
             key, state.env_state, action
         )
+        hsm_success = state.hsm_lane.cache_valid
+        obs = jax.tree.map(
+            lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
+            obs,
+        )
+        next_env_state = jax.tree.map(
+            lambda advanced, original: jnp.where(
+                hsm_success,
+                advanced,
+                original,
+            ),
+            next_env_state,
+            state.env_state,
+        )
+        reward = jax.tree.map(
+            lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
+            reward,
+        )
+        done = jax.tree.map(
+            lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
+            done,
+        )
+        authority_info = jax.tree.map(
+            lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
+            authority_info,
+        )
         next_generation_id = _next_generation_id(
             state.hsm_lane.archive.generation_id
         )
@@ -113,6 +139,7 @@ class HGroupWrapper(JaxMARLWrapper):
             action_time=action_time,
             constraint_info=constraint_info,
             generation_was_reset=generation_was_reset,
+            failure_valid=state.hsm_lane.failure_valid,
             agents=self.agents,
         )
         return (
@@ -167,6 +194,7 @@ def _h_group_step_info(
     action_time: ActionTimeClassificationRecord,
     constraint_info: dict[str, jnp.ndarray],
     generation_was_reset: jnp.ndarray,
+    failure_valid: jnp.ndarray,
     agents: list[str],
 ) -> dict[str, Any]:
     """Publish detached canonical HSM observations and authority reward."""
@@ -188,6 +216,7 @@ def _h_group_step_info(
             "hsm_generation_was_reset": jnp.full(
                 (num_agents,), generation_was_reset
             ),
+            "hsm_failure_valid": jnp.full((num_agents,), failure_valid),
         }
     )
     return info

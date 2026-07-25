@@ -23,6 +23,7 @@ from .contract import (
     GroundedRepair,
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
+    HSMInvariantDefect,
     HSMSelectedActionOutcome,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
@@ -30,7 +31,11 @@ from .contract import (
     ActionKind,
 )
 from .focused_clues import select_focus_slot
-from .outcomes import full_diagnostic_outcome, selected_action_outcome
+from .outcomes import (
+    full_diagnostic_outcome,
+    selected_action_outcome,
+    structural_preflight_failure_outcome,
+)
 
 
 class CardZone(IntEnum):
@@ -1385,8 +1390,7 @@ class ArchiveReplaySpine:
             Fixed-shape success-or-failure outcome for the selected output mode.
 
         Raises:
-            ValueError: If the request is outside the recorded archive prefix or
-                violates the fixed standard-Hanabi schema.
+            ValueError: If request arrays violate the fixed compiled schema.
         """
 
         from .compiler import (
@@ -1411,49 +1415,117 @@ class ArchiveReplaySpine:
             value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
         ):
             raise ValueError("evaluation request violates its fixed scalar schema")
-        if not isinstance(request.target_boundary, jax.core.Tracer):
-            target = int(request.target_boundary)
-            evidence = int(request.evidence_boundary)
-            perspective = int(request.perspective_player)
-            action_count = int(request.action_count)
-            expected_action_count = (
-                2 * int(archive.hand_size) + 10 * (int(archive.num_players) - 1) + 1
-            )
-            if (
-                target < 0
-                or evidence < target
-                or evidence > int(archive.transition_count)
-            ):
-                raise ValueError(
-                    "evaluation boundaries must select the recorded prefix"
-                )
-            if perspective < 0 or perspective >= int(archive.num_players):
-                raise ValueError("perspective player is outside the live topology")
-            if action_count != expected_action_count:
-                raise ValueError("action count does not match the selected topology")
-            if int(request.noop_action_id) != action_count - 1:
-                raise ValueError("NOOP must be the final Canonical Action ID")
-            manifest_output_mode = (
-                OutputMode.FULL_DIAGNOSTIC
-                if isinstance(output_mode, FullDiagnosticMode)
-                else OutputMode.SELECTED_ACTION
-            )
-            manifest = generate_capacity_manifest(
-                int(archive.num_players),
-                output_mode=manifest_output_mode,
-            )
-            if evidence > manifest.topology.max_transitions:
-                raise ValueError(
-                    "evaluation exceeds the reachable correctness-capacity "
-                    f"manifest {manifest.manifest_id}"
-                )
+        manifest_output_mode = (
+            OutputMode.FULL_DIAGNOSTIC
+            if isinstance(output_mode, FullDiagnosticMode)
+            else OutputMode.SELECTED_ACTION
+        )
+        reachable_bounds = jnp.asarray(
+            tuple(
+                generate_capacity_manifest(
+                    players,
+                    output_mode=manifest_output_mode,
+                ).topology.max_transitions
+                for players in range(2, 6)
+            ),
+            dtype=jnp.int16,
+        )
+        max_transitions = jnp.select(
+            (
+                archive.num_players == 2,
+                archive.num_players == 3,
+                archive.num_players == 4,
+                archive.num_players == 5,
+            ),
+            tuple(reachable_bounds),
+            default=jnp.asarray(-1, dtype=jnp.int16),
+        )
+        expected_action_count = (
+            2 * archive.hand_size + 10 * (archive.num_players - 1) + 1
+        ).astype(jnp.int8)
+        topology_supported = max_transitions >= 0
+        coordinate_valid = (
+            (request.target_boundary >= 0)
+            & (request.evidence_boundary >= request.target_boundary)
+            & (request.evidence_boundary <= archive.transition_count)
+            & (request.perspective_player >= 0)
+            & (request.perspective_player < archive.num_players)
+        )
+        manifest_matches = (
+            (request.action_count == expected_action_count)
+            & (request.noop_action_id == request.action_count - 1)
+        )
+        within_capacity = (
+            (request.evidence_boundary <= max_transitions)
+            & (request.target_boundary <= max_transitions)
+        )
+        preflight_valid = (
+            topology_supported
+            & coordinate_valid
+            & manifest_matches
+            & within_capacity
+        )
+        preflight_defect = jnp.where(
+            ~topology_supported,
+            int(HSMInvariantDefect.UNSUPPORTED_TOPOLOGY),
+            jnp.where(
+                ~coordinate_valid,
+                int(HSMInvariantDefect.EVALUATION_COORDINATE_INVALID),
+                jnp.where(
+                    ~manifest_matches,
+                    int(HSMInvariantDefect.CAPACITY_MANIFEST_MISMATCH),
+                    int(HSMInvariantDefect.CAPACITY_EXCEEDED),
+                ),
+            ),
+        ).astype(jnp.uint8)
 
-        projection = _observer_replay_projection(archive, request)
-        compilation = compile_chronological_knowledge(projection, request)
-        if not isinstance(request.target_boundary, jax.core.Tracer):
-            validate_chronological_compilation(compilation)
-        result = project_compiled_knowledge(projection, request, compilation)
-        if isinstance(output_mode, FullDiagnosticMode):
-            return full_diagnostic_outcome(result, request)
-        assert selected_action_id is not None
-        return selected_action_outcome(result, request, selected_action_id)
+        def evaluate_semantics(
+            _: None,
+        ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
+            projection = _observer_replay_projection(archive, request)
+            compilation = compile_chronological_knowledge(projection, request)
+            if not isinstance(request.target_boundary, jax.core.Tracer):
+                try:
+                    validate_chronological_compilation(compilation)
+                except ValueError as error:
+                    defect = (
+                        HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE
+                        if "cycle" in str(error)
+                        else HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE
+                    )
+                    return structural_preflight_failure_outcome(
+                        generation_id=archive.generation_id,
+                        request=request,
+                        output_mode=output_mode,
+                        selected_action_id=selected_action_id,
+                        defect=jnp.asarray(defect, dtype=jnp.uint8),
+                        topology_id=archive.num_players,
+                    )
+            result = project_compiled_knowledge(projection, request, compilation)
+            if isinstance(output_mode, FullDiagnosticMode):
+                return full_diagnostic_outcome(result, request)
+            assert selected_action_id is not None
+            return selected_action_outcome(result, request, selected_action_id)
+
+        def reject_preflight(
+            _: None,
+        ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
+            return structural_preflight_failure_outcome(
+                generation_id=archive.generation_id,
+                request=request,
+                output_mode=output_mode,
+                selected_action_id=selected_action_id,
+                defect=preflight_defect,
+                topology_id=archive.num_players,
+            )
+
+        if isinstance(preflight_valid, jax.core.Tracer):
+            return jax.lax.cond(
+                preflight_valid,
+                evaluate_semantics,
+                reject_preflight,
+                operand=None,
+            )
+        if not bool(preflight_valid):
+            return reject_preflight(None)
+        return evaluate_semantics(None)

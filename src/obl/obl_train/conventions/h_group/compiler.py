@@ -3255,8 +3255,7 @@ def _aggregate_projected_action_semantics(
         minimum_relaxed_source_count=exact.minimum_relaxed_source_count,
     )
     exact_capacity_proven = (
-        exact.satisfiable
-        & (initial_decision_count + source_count <= decisions.valid.size)
+        (initial_decision_count + source_count <= decisions.valid.size)
         & (license_count <= license_capacity)
         & (output_count <= output_capacity)
         & (restriction_count <= restriction_capacity)

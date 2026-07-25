@@ -252,7 +252,7 @@ def test_compiled_typed_failure_cannot_cache_or_advance_runtime_semantics() -> N
         h_group.HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE
     )
 
-    unchanged, _ = jax.jit(
+    unchanged, action_time = jax.jit(
         lambda current: h_group_runtime.record_h_group_action(
             implementation,
             current,
@@ -261,6 +261,50 @@ def test_compiled_typed_failure_cannot_cache_or_advance_runtime_semantics() -> N
     )(failed_lane)
     assert int(unchanged.archive.transition_count) == 0
     assert not bool(unchanged.cache_valid)
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            lambda value: bool(jnp.all(value == 0)),
+            action_time,
+        )
+    )
+
+
+def test_wrapper_failure_publishes_no_authority_transition_reward_or_action_time() -> None:
+    """A failed prepared decision leaves wrapper outputs as inactive padding."""
+
+    implementation = _TypedFailureCompiledHSM()
+    profile = h_group.semantic_profile_from_config({})
+    authority = jaxmarl.make("hanabi", num_agents=2)
+    env = h_group.HGroupWrapper(
+        authority,
+        implementation=implementation,
+        semantic_profile=profile,
+    )
+    _, state = jax.jit(env.reset)(jax.random.PRNGKey(7))
+    assert bool(state.hsm_lane.failure_valid)
+    actions = {
+        agent: jnp.asarray(0, dtype=jnp.int32)
+        for agent in env.agents
+    }
+
+    _, next_state, reward, _, info = jax.jit(env.step)(
+        jax.random.PRNGKey(8),
+        state,
+        actions,
+    )
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, next_state.env_state, state.env_state)
+    )
+    assert int(next_state.hsm_lane.archive.transition_count) == 0
+    assert all(float(reward[agent]) == 0.0 for agent in env.agents)
+    assert info["hsm_failure_valid"].tolist() == [True, True]
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            lambda value: bool(jnp.all(value == 0)),
+            info["hsm_action_time"],
+        )
+    )
 
 
 def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:

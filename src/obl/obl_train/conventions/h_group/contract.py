@@ -141,9 +141,24 @@ class HSMInvariantDefect(IntEnum):
     NOOP_CLASSIFIED = 5
     ILLEGAL_ACTION_CLASSIFIED = 6
     PADDED_ACTION_CLASSIFIED = 7
+    UNSUPPORTED_TOPOLOGY = 8
+    EVALUATION_COORDINATE_INVALID = 9
+    CAPACITY_MANIFEST_MISMATCH = 10
+    MALFORMED_COMPILED_STRUCTURE = 11
+    QUERY_DEPENDENCY_CYCLE = 12
 
 
-MAX_INVARIANT_FAILURES = len(HSMInvariantDefect)
+# One row is retained for every observable defect coordinate, rather than one
+# row per defect kind. The ordering matches HSMInvariantDefect precedence.
+MAX_INVARIANT_FAILURES = (
+    1
+    + MAX_ACTIONS
+    + NUM_CLASSIFIERS * MAX_ACTIONS
+    + MAX_ACTIONS
+    + 1
+    + MAX_ACTIONS
+    + MAX_ACTIONS
+)
 MAX_UNSATISFIABLE_CORE_ROWS = MAX_TRANSITIONS
 
 
@@ -614,6 +629,7 @@ class HSMEvaluationFailure:
         capacity_manifest_id: Raw 256-bit generated manifest digest.
         semantic_program_id: Stable semantic-program identity.
         semantic_profile_id: Stable semantic-profile identity.
+        legal_action_mask: Authority legal-action projection for the coordinate.
         unsatisfiable_core: Logical core or canonical padding.
         invariant_failure: Complete structural report or canonical padding.
     """
@@ -628,6 +644,7 @@ class HSMEvaluationFailure:
     capacity_manifest_id: jnp.ndarray
     semantic_program_id: jnp.ndarray
     semantic_profile_id: jnp.ndarray
+    legal_action_mask: jnp.ndarray
     unsatisfiable_core: HSMUnsatisfiableCore
     invariant_failure: HSMInvariantFailure
 

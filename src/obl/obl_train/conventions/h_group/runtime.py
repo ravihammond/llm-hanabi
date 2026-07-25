@@ -205,6 +205,10 @@ def record_h_group_action(
         lane.cached_result,
         selected_action_id=selected_action_id,
     )
+    action_time = jax.tree.map(
+        lambda value: jnp.where(lane.cache_valid, value, jnp.zeros_like(value)),
+        action_time,
+    )
     if not isinstance(selected_action_id, jax.core.Tracer) and not bool(
         lane.cache_key.legal_action_mask[int(selected_action_id)]
     ):
