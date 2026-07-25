@@ -282,6 +282,8 @@ def evaluation_metric_delta(
     ).astype(jnp.int32)
     diagnostics = result.solver_diagnostics
     capacities = result.capacity_diagnostics
+    action_id = selected.selected_action_id.astype(jnp.int32)
+    classification = result.action_classification
     return HSMEvaluationMetricTotals(
         decision_count=jnp.asarray(1, dtype=jnp.int32),
         follow_count=follow,
@@ -289,8 +291,12 @@ def evaluation_metric_delta(
         neutral_count=neutral,
         rule_follow_count=selected.rule_follow_mask.astype(jnp.int32),
         rule_violation_count=selected.rule_violation_mask.astype(jnp.int32),
-        focused_meaning_count=selected.focused_meaning_mask.astype(jnp.int32),
-        semantic_evidence_count=selected.semantic_evidence_mask.astype(jnp.int32),
+        focused_meaning_count=classification.focused_meaning_mask[action_id].astype(
+            jnp.int32
+        ),
+        semantic_evidence_count=classification.semantic_evidence_mask[
+            action_id
+        ].astype(jnp.int32),
         exact_trusted_count=(
             result.exact_status == int(ExactStatus.EXACT_TRUSTED)
         ).astype(jnp.int32),
@@ -467,6 +473,8 @@ def log_evaluation_decision(
 
     selected = decision.selected_action
     result = decision.cached_result
+    action_id = selected.selected_action_id.astype(jnp.int32)
+    classification = result.action_classification
     jax.debug.print(
         f"[hsm][{workflow}][decision] generation={{}} boundary={{}} perspective={{}} "
         "profile={} action={} follow={} violation={} rule_follow={} "
@@ -482,12 +490,12 @@ def log_evaluation_decision(
         selected.final_violation,
         selected.rule_follow_mask,
         selected.rule_violation_mask,
-        selected.focused_meaning_mask,
-        selected.semantic_evidence_mask,
+        classification.focused_meaning_mask[action_id],
+        classification.semantic_evidence_mask[action_id],
         selected.exact_status,
-        selected.relaxed_source_count,
-        selected.relaxed_source_valid,
-        selected.relaxed_source_transition_index,
+        result.relaxed_sources.count,
+        result.relaxed_sources.valid,
+        result.relaxed_sources.source_transition_index,
         result.solver_diagnostics,
         result.capacity_diagnostics,
     )

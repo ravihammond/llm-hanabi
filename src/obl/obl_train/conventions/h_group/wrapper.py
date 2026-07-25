@@ -17,10 +17,10 @@ from .contract import ActionTimeClassificationRecord
 from .evaluation import evaluation_generation_id
 from .runtime import (
     HGroupLaneState,
-    evaluate_h_group_lane,
+    complete_h_group_step,
+    evaluate_h_group_selected_action,
     initialize_h_group_lane,
     h_group_constraint_info,
-    step_h_group_lane,
 )
 from .workflow_adapters import (
     JAXMARLHSMAdapter,
@@ -39,10 +39,10 @@ class HGroupWrapperState:
 class HGroupWrapper(JaxMARLWrapper):
     """Run canonical HSM classification without changing Hanabi authority.
 
-    The wrapper owns one archive/cache per environment lane. It observes the
+    The wrapper owns one archive per environment lane. It observes the
     unmodified authority legal mask before selection, records the accepted
-    transition before any auto-reset replacement, and adds only detached HSM
-    diagnostics and the acting-agent binary violation to step ``info``.
+    transition before any auto-reset replacement, and adds only the detached
+    selected-action classification to step ``info``.
     """
 
     def __init__(
@@ -67,7 +67,6 @@ class HGroupWrapper(JaxMARLWrapper):
             boundary_zero_game=boundary_zero_from_jaxmarl_state(env_state),
             semantic_profile=self._semantic_profile,
         )
-        lane, _ = self._prepare_decision(env_state, lane)
         return obs, HGroupWrapperState(env_state=env_state, hsm_lane=lane)
 
     def step(
@@ -84,11 +83,31 @@ class HGroupWrapper(JaxMARLWrapper):
         acting_agent = state.env_state.seat_order[actor_seat].astype(jnp.int8)
         selected_by_agent = jnp.stack([action[agent_id] for agent_id in self.agents])
         selected_action = selected_by_agent[acting_agent].astype(jnp.int8)
+        authority_legal = self._env.get_legal_moves(state.env_state)
+        legal_by_agent = jnp.stack(
+            [authority_legal[agent_id] for agent_id in self.agents]
+        )
+        fixed_legal = self._adapter.project_legal_actions_archive(
+            state.hsm_lane.archive,
+            legal_by_agent[acting_agent].astype(jnp.bool_),
+        )
+        perspective = state.hsm_lane.archive.current_player[
+            state.hsm_lane.archive.transition_count
+        ].astype(jnp.int8)
+        evaluated_lane, action_time, hsm_success = (
+            evaluate_h_group_selected_action(
+                self._implementation,
+                state.hsm_lane,
+                perspective_player=perspective,
+                legal_action_mask=fixed_legal,
+                selected_action_id=selected_action,
+                semantic_profile=self._semantic_profile,
+            )
+        )
 
         obs, next_env_state, reward, done, authority_info = self._env.step(
             key, state.env_state, action
         )
-        hsm_success = state.hsm_lane.cache_valid
         obs = jax.tree.map(
             lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
             obs,
@@ -117,17 +136,17 @@ class HGroupWrapper(JaxMARLWrapper):
         next_generation_id = _next_generation_id(
             state.hsm_lane.archive.generation_id
         )
-        lane, action_time, generation_was_reset = step_h_group_lane(
+        lane, generation_was_reset = complete_h_group_step(
             self._implementation,
-            state.hsm_lane,
+            evaluated_lane,
             selected_action_id=selected_action,
+            evaluation_succeeded=hsm_success,
             replacement_generation_id=next_generation_id,
             replacement_boundary_zero_game=boundary_zero_from_jaxmarl_state(
                 next_env_state
             ),
             semantic_profile=self._semantic_profile,
         )
-        lane, _ = self._prepare_decision(next_env_state, lane)
         constraint_info = h_group_constraint_info(
             action_time,
             num_agents=self.num_agents,
@@ -139,7 +158,7 @@ class HGroupWrapper(JaxMARLWrapper):
             action_time=action_time,
             constraint_info=constraint_info,
             generation_was_reset=generation_was_reset,
-            failure_valid=state.hsm_lane.failure_valid,
+            failure_valid=evaluated_lane.failure_valid,
             agents=self.agents,
         )
         return (
@@ -149,36 +168,6 @@ class HGroupWrapper(JaxMARLWrapper):
             done,
             info,
         )
-
-    def _prepare_decision(
-        self,
-        env_state: Any,
-        lane: HGroupLaneState,
-    ) -> tuple[HGroupLaneState, jnp.ndarray]:
-        """Cache the complete HSM Result before authority can choose an action."""
-
-        authority_legal = self._env.get_legal_moves(env_state)
-        actor_seat = jnp.argmax(env_state.cur_player_idx).astype(jnp.int8)
-        acting_agent = env_state.seat_order[actor_seat].astype(jnp.int8)
-        legal_by_agent = jnp.stack(
-            [authority_legal[agent_id] for agent_id in self.agents]
-        )
-        fixed_legal = self._adapter.project_legal_actions_archive(
-            lane.archive,
-            legal_by_agent[acting_agent].astype(jnp.bool_),
-        )
-        perspective = lane.archive.current_player[
-            lane.archive.transition_count
-        ].astype(jnp.int8)
-        prepared, _, cache_hit = evaluate_h_group_lane(
-            self._implementation,
-            lane,
-            perspective_player=perspective,
-            legal_action_mask=fixed_legal,
-            semantic_profile=self._semantic_profile,
-        )
-        return prepared, cache_hit
-
 
 def _next_generation_id(generation_id: jnp.ndarray) -> jnp.ndarray:
     """Return a nonzero lane-local generation identity with wrap handling."""
@@ -206,6 +195,7 @@ def _h_group_step_info(
         {
             "env_reward": env_reward,
             "is_acting_player": constraint_info["is_acting_player"],
+            "hsm_follow": constraint_info["hsm_follow"],
             "hsm_violation": constraint_info["hsm_violation"],
             "hsm_action_time": jax.tree.map(
                 lambda value: jnp.broadcast_to(

@@ -176,9 +176,6 @@ def test_action_time_record_is_a_detached_projection_of_one_current_result() -> 
         rule_follow_mask=result.action_classification.rule_follow_mask.at[2, 3].set(
             True
         ),
-        semantic_evidence_mask=result.action_classification.semantic_evidence_mask.at[
-            3, 1
-        ].set(True),
     )
     result = result.replace(action_classification=classification)
 
@@ -195,7 +192,6 @@ def test_action_time_record_is_a_detached_projection_of_one_current_result() -> 
     assert [call[0] for call in implementation.calls] == ["initialize", "evaluate"]
     assert bool(record.final_follow)
     assert bool(record.rule_follow_mask[2])
-    assert bool(record.semantic_evidence_mask[1])
     assert not bool(changed.action_classification.final_follow_mask[3])
     assert bool(record.final_follow)
     assert all(

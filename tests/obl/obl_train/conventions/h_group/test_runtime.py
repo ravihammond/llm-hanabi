@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
+
 import jax
 import jax.numpy as jnp
 import jaxmarl
@@ -14,9 +16,13 @@ from obl.obl_train.conventions.h_group.contract import (
     ExactStatus,
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
+    HSMSelectedActionOutcome,
     empty_hsm_result,
 )
-from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
+from obl.obl_train.conventions.h_group.outcomes import (
+    full_diagnostic_outcome,
+    selected_action_outcome,
+)
 
 
 class _FastCompiledHSM(h_group.ArchiveReplaySpine):
@@ -29,9 +35,9 @@ class _FastCompiledHSM(h_group.ArchiveReplaySpine):
         *,
         output_mode,
         selected_action_id,
-    ) -> HSMFullDiagnosticOutcome:
-        assert isinstance(output_mode, h_group.FullDiagnosticMode)
-        assert selected_action_id is None
+    ) -> HSMSelectedActionOutcome:
+        assert isinstance(output_mode, h_group.SelectedActionMode)
+        assert selected_action_id is not None
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
@@ -47,7 +53,7 @@ class _FastCompiledHSM(h_group.ArchiveReplaySpine):
                 ),
             )
         )
-        return full_diagnostic_outcome(result, request)
+        return selected_action_outcome(result, request, selected_action_id)
 
 
 class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
@@ -64,9 +70,9 @@ class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
         *,
         output_mode,
         selected_action_id,
-    ) -> HSMFullDiagnosticOutcome:
-        assert isinstance(output_mode, h_group.FullDiagnosticMode)
-        assert selected_action_id is None
+    ) -> HSMSelectedActionOutcome:
+        assert isinstance(output_mode, h_group.SelectedActionMode)
+        assert selected_action_id is not None
         self.evaluation_count += 1
         result = empty_hsm_result(
             generation_id=archive.generation_id,
@@ -83,7 +89,42 @@ class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
                 ),
             )
         )
-        return full_diagnostic_outcome(result, request)
+        return selected_action_outcome(result, request, selected_action_id)
+
+
+class _SelectedOnlyCompiledHSM(h_group.ArchiveReplaySpine):
+    """Evaluator that accepts only ordinary selected-action runtime work."""
+
+    def __init__(self) -> None:
+        self.selected_action_ids: list[int] = []
+
+    def evaluate_hsm(
+        self,
+        archive: h_group.HSMArchiveState,
+        request: HSMEvaluationRequest,
+        *,
+        output_mode,
+        selected_action_id,
+    ) -> HSMSelectedActionOutcome:
+        assert isinstance(output_mode, h_group.SelectedActionMode)
+        assert selected_action_id is not None
+        self.selected_action_ids.append(int(selected_action_id))
+        result = empty_hsm_result(
+            generation_id=archive.generation_id,
+            request=request,
+            exact_status=ExactStatus.EXACT_TRUSTED,
+        )
+        result = result.replace(
+            action_classification=result.action_classification.replace(
+                available=jnp.asarray(True, dtype=jnp.bool_),
+                final_violation_mask=(
+                    result.action_classification.final_violation_mask.at[
+                        selected_action_id
+                    ].set(True)
+                ),
+            )
+        )
+        return selected_action_outcome(result, request, selected_action_id)
 
 
 class _FatalCompiledHSM(h_group.ArchiveReplaySpine):
@@ -111,8 +152,9 @@ class _TypedFailureCompiledHSM(h_group.ArchiveReplaySpine):
         *,
         output_mode,
         selected_action_id,
-    ) -> HSMFullDiagnosticOutcome:
-        del output_mode, selected_action_id
+    ) -> HSMSelectedActionOutcome:
+        assert isinstance(output_mode, h_group.SelectedActionMode)
+        assert selected_action_id is not None
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
@@ -123,7 +165,7 @@ class _TypedFailureCompiledHSM(h_group.ArchiveReplaySpine):
                 retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
             )
         )
-        return full_diagnostic_outcome(result, request)
+        return selected_action_outcome(result, request, selected_action_id)
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -177,27 +219,32 @@ def test_h_group_selected_action_projects_acting_agent_hsm_cost(
         semantic_profile=profile,
     )
     legal = _legal_mask(5, 6, 10)
-    lane, _, _ = h_group_runtime.evaluate_h_group_lane(
+    lane, action_time, success = h_group_runtime.evaluate_h_group_selected_action(
         implementation,
         lane,
         perspective_player=jnp.asarray(1, dtype=jnp.int8),
         legal_action_mask=legal,
+        selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
         semantic_profile=profile,
     )
-    lane, action_time = h_group_runtime.record_h_group_action(
+    lane = h_group_runtime.advance_h_group_lane(
         implementation,
         lane,
         selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
+        evaluation_succeeded=success,
     )
 
     info = h_group_runtime.h_group_constraint_info(action_time, num_agents=2)
 
     assert int(action_time.exact_status) == exact_status
     assert info["is_acting_player"].tolist() == [False, True]
+    assert info["hsm_follow"].tolist() == [
+        0.0,
+        float(selected_action_id == 6),
+    ]
     assert info["hsm_violation"].tolist() == [0.0, expected_cost]
     assert implementation.evaluation_count == 1
-    assert jnp.array_equal(lane.cache_key.legal_action_mask, legal)
-    assert bool(lane.cache_key.legal_action_mask[5])
+    assert not hasattr(lane, "cached_result")
 
 
 def test_h_group_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
@@ -213,15 +260,16 @@ def test_h_group_hsm_defect_publishes_no_result_or_substitute_cost() -> None:
     )
 
     with pytest.raises(RuntimeError, match="fatal HSM defect"):
-        h_group_runtime.evaluate_h_group_lane(
+        h_group_runtime.evaluate_h_group_selected_action(
             implementation,
             lane,
             perspective_player=jnp.asarray(0, dtype=jnp.int8),
             legal_action_mask=_legal_mask(5),
+            selected_action_id=jnp.asarray(5, dtype=jnp.int8),
             semantic_profile=profile,
         )
 
-    assert not bool(lane.cache_valid)
+    assert int(lane.archive.transition_count) == 0
 
 
 def test_compiled_typed_failure_cannot_cache_or_advance_runtime_semantics() -> None:
@@ -236,31 +284,31 @@ def test_compiled_typed_failure_cannot_cache_or_advance_runtime_semantics() -> N
         semantic_profile=profile,
     )
 
-    failed_lane, _, _ = jax.jit(
-        lambda current: h_group_runtime.evaluate_h_group_lane(
+    failed_lane, action_time, _ = jax.jit(
+        lambda current: h_group_runtime.evaluate_h_group_selected_action(
             implementation,
             current,
             perspective_player=jnp.asarray(0, dtype=jnp.int8),
             legal_action_mask=_legal_mask(5),
+            selected_action_id=jnp.asarray(5, dtype=jnp.int8),
             semantic_profile=profile,
         )
     )(lane)
 
-    assert not bool(failed_lane.cache_valid)
     assert bool(failed_lane.failure_valid)
     assert int(failed_lane.failure.category) == int(
         h_group.HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE
     )
 
-    unchanged, action_time = jax.jit(
-        lambda current: h_group_runtime.record_h_group_action(
+    unchanged = jax.jit(
+        lambda current: h_group_runtime.advance_h_group_lane(
             implementation,
             current,
             selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+            evaluation_succeeded=jnp.asarray(False, dtype=jnp.bool_),
         )
     )(failed_lane)
     assert int(unchanged.archive.transition_count) == 0
-    assert not bool(unchanged.cache_valid)
     assert jax.tree_util.tree_all(
         jax.tree.map(
             lambda value: bool(jnp.all(value == 0)),
@@ -281,7 +329,7 @@ def test_wrapper_failure_publishes_no_authority_transition_reward_or_action_time
         semantic_profile=profile,
     )
     _, state = jax.jit(env.reset)(jax.random.PRNGKey(7))
-    assert bool(state.hsm_lane.failure_valid)
+    assert not bool(state.hsm_lane.failure_valid)
     actions = {
         agent: jnp.asarray(0, dtype=jnp.int32)
         for agent in env.agents
@@ -297,6 +345,7 @@ def test_wrapper_failure_publishes_no_authority_transition_reward_or_action_time
         jax.tree.map(jnp.array_equal, next_state.env_state, state.env_state)
     )
     assert int(next_state.hsm_lane.archive.transition_count) == 0
+    assert bool(next_state.hsm_lane.failure_valid)
     assert all(float(reward[agent]) == 0.0 for agent in env.agents)
     assert info["hsm_failure_valid"].tolist() == [True, True]
     assert jax.tree_util.tree_all(
@@ -304,6 +353,51 @@ def test_wrapper_failure_publishes_no_authority_transition_reward_or_action_time
             lambda value: bool(jnp.all(value == 0)),
             info["hsm_action_time"],
         )
+    )
+
+
+def test_wrapper_evaluates_only_the_authority_selected_action_at_step() -> None:
+    """Ordinary wrapper state never constructs or caches full diagnostics."""
+
+    implementation = _SelectedOnlyCompiledHSM()
+    profile = h_group.semantic_profile_from_config({})
+    env = h_group.HGroupWrapper(
+        jaxmarl.make("hanabi", num_agents=2),
+        implementation=implementation,
+        semantic_profile=profile,
+    )
+    _, state = env.reset(jax.random.PRNGKey(7))
+    assert implementation.selected_action_ids == []
+    raw_state = state.env_state
+    actor_seat = int(jnp.argmax(raw_state.cur_player_idx))
+    actor_agent = int(raw_state.seat_order[actor_seat])
+    selected_action = 5
+    actions = {
+        agent: jnp.asarray(
+            selected_action if index == actor_agent else 20,
+            dtype=jnp.int32,
+        )
+        for index, agent in enumerate(env.agents)
+    }
+
+    _, next_state, _, _, info = env.step(jax.random.PRNGKey(8), state, actions)
+
+    assert implementation.selected_action_ids == [selected_action]
+    assert int(next_state.hsm_lane.archive.transition_count) == 1
+    assert info["hsm_action_time"].selected_action_id.tolist() == [5, 5]
+    assert info["hsm_violation"].tolist() == [
+        float(actor_agent == 0),
+        float(actor_agent == 1),
+    ]
+    assert not hasattr(next_state.hsm_lane, "cached_result")
+    assert {field.name for field in fields(type(info["hsm_action_time"]))}.isdisjoint(
+        {
+            "focused_meaning_mask",
+            "semantic_evidence_mask",
+            "relaxed_source_count",
+            "relaxed_source_valid",
+            "relaxed_source_transition_index",
+        }
     )
 
 
@@ -320,8 +414,8 @@ def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
     )
     reset_key = jax.random.PRNGKey(7)
     _, state = env.reset(reset_key)
-    assert implementation.evaluation_count == 1
-    assert bool(state.hsm_lane.cache_valid)
+    assert implementation.evaluation_count == 0
+    assert not state.hsm_lane.failure_valid
     raw_state = state.env_state
     legal_before = env.get_legal_moves(raw_state)
     actor_seat = int(jnp.argmax(raw_state.cur_player_idx))
@@ -338,10 +432,11 @@ def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
 
     _, next_state, reward, _, info = env.step(jax.random.PRNGKey(8), state, actions)
 
-    assert implementation.evaluation_count == 2
-    assert bool(next_state.hsm_lane.cache_valid)
+    assert implementation.evaluation_count == 1
+    assert not next_state.hsm_lane.failure_valid
     assert int(next_state.hsm_lane.archive.transition_count) == 1
     assert info["is_acting_player"].tolist() == [actor_agent == 0, actor_agent == 1]
+    assert info["hsm_follow"].tolist() == [0.0, 0.0]
     assert info["hsm_violation"].tolist() == [
         float(actor_agent == 0),
         float(actor_agent == 1),
@@ -362,8 +457,8 @@ def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
     )
 
 
-def test_h_group_lane_reuses_one_current_result_and_detaches_selected_action() -> None:
-    """One lane caches its decision result and emits an immutable projection."""
+def test_h_group_lane_detaches_selected_action_before_archive_advance() -> None:
+    """Later archive evidence cannot rewrite the selected-action record."""
 
     implementation = h_group.ArchiveReplaySpine()
     profile = h_group.semantic_profile_from_config({})
@@ -375,55 +470,47 @@ def test_h_group_lane_reuses_one_current_result_and_detaches_selected_action() -
     )
     legal = _legal_mask(0, 5, 10)
 
-    lane, first, first_hit = h_group_runtime.evaluate_h_group_lane(
+    lane, action_time, success = h_group_runtime.evaluate_h_group_selected_action(
         implementation,
         lane,
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
         legal_action_mask=legal,
+        selected_action_id=jnp.asarray(10, dtype=jnp.int8),
         semantic_profile=profile,
     )
-    lane, second, second_hit = h_group_runtime.evaluate_h_group_lane(
-        implementation,
-        lane,
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        legal_action_mask=legal,
-        semantic_profile=profile,
-    )
-
-    assert not bool(first_hit)
-    assert bool(second_hit)
-    h_group.assert_hsm_results_equal(first, second)
-    assert int(lane.archive.transition_count) == 0
-    assert int(lane.cached_result.target_boundary) == 0
-    assert lane.cached_result.card_notes.play_identity_mask.dtype == jnp.uint32
-
-    lane, action_time = h_group_runtime.record_h_group_action(
+    lane = h_group_runtime.advance_h_group_lane(
         implementation,
         lane,
         selected_action_id=jnp.asarray(10, dtype=jnp.int8),
+        evaluation_succeeded=success,
     )
 
-    assert not bool(lane.cache_valid)
     assert int(lane.archive.transition_count) == 1
     assert int(action_time.generation_id) == 41
     assert int(action_time.target_boundary) == 0
     assert int(action_time.selected_action_id) == 10
+    frozen_follow = bool(action_time.final_follow)
+    frozen_violation = bool(action_time.final_violation)
 
-    lane, later, later_hit = h_group_runtime.evaluate_h_group_lane(
+    lane, later, later_success = h_group_runtime.evaluate_h_group_selected_action(
         implementation,
         lane,
         perspective_player=jnp.asarray(1, dtype=jnp.int8),
         legal_action_mask=legal,
+        selected_action_id=jnp.asarray(10, dtype=jnp.int8),
         semantic_profile=profile,
     )
 
-    assert not bool(later_hit)
+    assert bool(later_success)
     assert int(later.target_boundary) == 1
     assert int(action_time.target_boundary) == 0
+    assert bool(action_time.final_follow) is frozen_follow
+    assert bool(action_time.final_violation) is frozen_violation
+    assert not hasattr(lane, "cached_result")
 
 
-def test_h_group_lane_rejects_action_outside_cached_legal_mask() -> None:
-    """Action recording cannot bypass the decision's authority legal mask."""
+def test_h_group_lane_rejects_selected_action_outside_authority_legal_mask() -> None:
+    """Selected-action evaluation cannot bypass authority legality."""
 
     implementation = _FastCompiledHSM()
     profile = h_group.semantic_profile_from_config({})
@@ -433,23 +520,17 @@ def test_h_group_lane_rejects_action_outside_cached_legal_mask() -> None:
         boundary_zero_game=_boundary_zero(),
         semantic_profile=profile,
     )
-    lane, _, _ = h_group_runtime.evaluate_h_group_lane(
-        implementation,
-        lane,
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        legal_action_mask=_legal_mask(0),
-        semantic_profile=profile,
-    )
-
-    with pytest.raises(ValueError, match="cached environment legal mask"):
-        h_group_runtime.record_h_group_action(
+    with pytest.raises(ValueError, match="authority-legal"):
+        h_group_runtime.evaluate_h_group_selected_action(
             implementation,
             lane,
+            perspective_player=jnp.asarray(0, dtype=jnp.int8),
+            legal_action_mask=_legal_mask(0),
             selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+            semantic_profile=profile,
         )
 
     assert int(lane.archive.transition_count) == 0
-    assert bool(lane.cache_valid)
 
 
 def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> None:
@@ -474,16 +555,11 @@ def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> 
     def rollout_step(lane_batch, step_index):
         def lane_step(lane, replacement_game, lane_index):
             actor = lane.archive.current_player[lane.archive.transition_count]
-            lane, _, first_hit = h_group_runtime.evaluate_h_group_lane(
+            lane, action_time_record, terminal = h_group_runtime.step_h_group_lane(
                 implementation,
                 lane,
                 perspective_player=actor,
                 legal_action_mask=legal,
-                semantic_profile=profile,
-            )
-            lane, action_time_record, terminal = h_group_runtime.step_h_group_lane(
-                implementation,
-                lane,
                 selected_action_id=jnp.asarray(5, dtype=jnp.int8),
                 replacement_generation_id=(
                     jnp.asarray(100, dtype=jnp.uint32)
@@ -499,7 +575,6 @@ def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> 
             )
             return lane, (
                 action_time_record,
-                first_hit,
                 terminal,
                 constraint_info["hsm_violation"],
             )
@@ -510,7 +585,7 @@ def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> 
             jnp.arange(2, dtype=jnp.uint32),
         )
 
-    final_lanes, (action_time_records, first_hits, terminals, hsm_costs) = jax.jit(
+    final_lanes, (action_time_records, terminals, hsm_costs) = jax.jit(
         lambda initial: jax.lax.scan(
             rollout_step,
             initial,
@@ -518,7 +593,6 @@ def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> 
         )
     )(lanes)
 
-    assert first_hits.tolist() == [[False, False]] * 3
     assert terminals.tolist() == [
         [False, False],
         [False, False],
@@ -537,61 +611,20 @@ def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> 
     ]
     assert final_lanes.archive.transition_count.tolist() == [0, 0]
     assert final_lanes.archive.generation_id.tolist() == [102, 103]
-    assert not bool(jnp.any(final_lanes.cache_valid))
+    assert not hasattr(final_lanes, "cached_result")
 
 
-def test_h_group_lane_cache_key_and_repair_invalidation_are_complete() -> None:
-    """Every semantic coordinate and archive mutation invalidates the cache."""
+def test_h_group_lane_owns_grounded_repairs_without_diagnostic_state() -> None:
+    """Archive repairs persist while ordinary lane state stays minimal."""
 
     implementation = _FastCompiledHSM()
     default_profile = h_group.semantic_profile_from_config({})
-    mcvp_profile = h_group.semantic_profile_from_config({"HSM_ENABLE_MCVP": True})
     lane = h_group_runtime.initialize_h_group_lane(
         implementation,
         generation_id=jnp.asarray(71, dtype=jnp.uint32),
         boundary_zero_game=_boundary_zero(),
         semantic_profile=default_profile,
     )
-
-    lane, _, initial_hit = h_group_runtime.evaluate_h_group_lane(
-        implementation,
-        lane,
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        legal_action_mask=_legal_mask(0),
-        semantic_profile=default_profile,
-    )
-    lane, _, legal_mask_hit = h_group_runtime.evaluate_h_group_lane(
-        implementation,
-        lane,
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        legal_action_mask=_legal_mask(5),
-        semantic_profile=default_profile,
-    )
-    lane, _, profile_hit = h_group_runtime.evaluate_h_group_lane(
-        implementation,
-        lane,
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        legal_action_mask=_legal_mask(5),
-        semantic_profile=mcvp_profile,
-    )
-    lane, _, perspective_hit = h_group_runtime.evaluate_h_group_lane(
-        implementation,
-        lane,
-        perspective_player=jnp.asarray(1, dtype=jnp.int8),
-        legal_action_mask=_legal_mask(5),
-        semantic_profile=mcvp_profile,
-    )
-
-    assert not bool(initial_hit)
-    assert not bool(legal_mask_hit)
-    assert not bool(profile_hit)
-    assert not bool(perspective_hit)
-    assert int(lane.cache_key.generation_id) == 71
-    assert int(lane.cache_key.target_boundary) == 0
-    assert int(lane.cache_key.evidence_boundary) == 0
-    assert int(lane.cache_key.perspective_player) == 1
-    assert int(lane.cache_key.semantic_profile_id) == 2
-    assert jnp.array_equal(lane.cache_key.legal_action_mask, _legal_mask(5))
 
     identity = int(lane.archive.card_identity[5])
     lane = h_group_runtime.admit_h_group_repair(
@@ -606,4 +639,5 @@ def test_h_group_lane_cache_key_and_repair_invalidation_are_complete() -> None:
         ),
     )
 
-    assert not bool(lane.cache_valid)
+    assert bool(lane.archive.grounded_repair_valid[0, 5])
+    assert not hasattr(lane, "cached_result")

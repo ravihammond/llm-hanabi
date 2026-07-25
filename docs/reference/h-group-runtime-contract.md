@@ -67,6 +67,22 @@ All compiled-path fields are numeric JAX arrays in registered pytrees. Literal
 clue knowledge remains in the Observer Replay Projection and is not duplicated
 as semantic card notes.
 
+## Environment runtime
+
+`HGroupWrapper` owns one Archive Generation per environment lane. Reset
+initializes the archive without evaluating semantics. Step projects the
+authority legal-action mask, evaluates exactly the acting policy's selected
+action in selected-action mode, and detaches an Action-Time Classification
+Record before recording the accepted Canonical Transition. Terminal
+auto-reset replaces the Archive Generation without retaining diagnostic
+results in rollout state.
+
+The wrapper publishes raw `hsm_follow` and `hsm_violation` values for the
+acting agent and does not alter authority actions, legal masks, rewards, or
+successful environment transitions. Reward shaping, constraint costs, and
+learning behavior remain caller-owned. A typed HSM failure publishes no
+classification, metric, cost, reward, or advanced transition.
+
 ## Public operations and scenarios
 
 An implementation supplies four operations through `HSMImplementation`:
