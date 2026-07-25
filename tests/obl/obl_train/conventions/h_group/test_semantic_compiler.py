@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from obl.obl_train.conventions.h_group import (
+from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group.semantics import (
     ApplicationState,
     ConventionApplication,
     ConventionApplicationCoordinate,
@@ -22,6 +23,13 @@ from obl.obl_train.conventions.h_group import (
     canonical_formula,
     compile_convention_program,
 )
+
+
+def test_semantic_records_do_not_add_a_projection_bypassing_public_compiler() -> None:
+    """Only evaluate_hsm remains the public projection-driven compiler seam."""
+
+    assert not hasattr(h_group, "compile_convention_program")
+    assert not hasattr(h_group, "ConventionProgram")
 
 
 def test_later_evidence_resolves_the_same_convention_application() -> None:
@@ -89,15 +97,11 @@ def test_alternate_justification_survives_selective_retraction() -> None:
         subject_id=5,
         guard=SymbolicGuard("unrelated-worlds", frozenset({1, 2})),
     )
-    play_formula = canonical_formula(
-        FormulaKind.APPLICATION, application=play
-    )
-    save_formula = canonical_formula(
-        FormulaKind.APPLICATION, application=save
-    )
+    play_formula = canonical_formula(FormulaKind.APPLICATION, application=play)
+    save_formula = canonical_formula(FormulaKind.APPLICATION, application=save)
     alternate_formula = canonical_formula(
         FormulaKind.ANY,
-        children=(play_formula.formula_id, save_formula.formula_id),
+        children=(play_formula, save_formula),
     )
     unrelated_formula = canonical_formula(
         FormulaKind.APPLICATION, application=unrelated
@@ -193,6 +197,186 @@ def test_peer_meanings_coexist_unless_an_explicit_constraint_rejects_them() -> N
         ApplicationState.TRUE,
     ]
     assert not compilation.active_beliefs
+
+
+def test_formula_and_constraint_states_preserve_world_correlation() -> None:
+    """Exact formulas retain complementary application guards."""
+
+    peers = tuple(
+        ConventionApplicationCoordinate(
+            source_transition=0,
+            historical_actor=0,
+            outer_observer=1,
+            rule="Focused Clue",
+            meaning=meaning,
+            subject_kind="card",
+            subject_id=4,
+            guard=SymbolicGuard(f"{meaning}-guard", frozenset({world})),
+        )
+        for meaning, world in (("Play", 1), ("Save", 2))
+    )
+    leaves = tuple(
+        canonical_formula(FormulaKind.APPLICATION, application=peer) for peer in peers
+    )
+    all_formula = canonical_formula(
+        FormulaKind.ALL,
+        children=leaves,
+    )
+    any_formula = canonical_formula(
+        FormulaKind.ANY,
+        children=leaves,
+    )
+    constraint = MeaningConstraint(
+        constraint_id="exactly-one",
+        applications=peers,
+        minimum_true=1,
+        maximum_true=1,
+    )
+    constraint_formula = canonical_formula(
+        FormulaKind.MEANING_CONSTRAINT,
+        reference=constraint.constraint_id,
+    )
+
+    compilation = compile_convention_program(
+        ConventionProgram(
+            applications=tuple(ConventionApplicationSpec(peer) for peer in peers),
+            meaning_constraints=(constraint,),
+            formulas=(*leaves, all_formula, any_formula, constraint_formula),
+            derived_beliefs=(
+                DerivedBelief("all", "card", 4, all_formula.formula_id),
+                DerivedBelief("any", "card", 4, any_formula.formula_id),
+                DerivedBelief(
+                    "constraint",
+                    "card",
+                    4,
+                    constraint_formula.formula_id,
+                ),
+            ),
+        ),
+        evidence_boundary=1,
+        surviving_worlds=frozenset({1, 2}),
+    )
+
+    assert compilation.formula_states[all_formula.formula_id] is ApplicationState.FALSE
+    assert compilation.formula_states[any_formula.formula_id] is ApplicationState.TRUE
+    assert (
+        compilation.formula_states[constraint_formula.formula_id]
+        is ApplicationState.TRUE
+    )
+    assert set(compilation.active_beliefs) == {"any", "constraint"}
+
+
+def test_later_evidence_resolves_a_correlated_composite_without_leaf_resolution() -> (
+    None
+):
+    """A formula changes when evidence removes its only unsupported world."""
+
+    applications = tuple(
+        ConventionApplicationCoordinate(
+            source_transition=0,
+            historical_actor=0,
+            outer_observer=1,
+            rule="Focused Clue",
+            meaning=meaning,
+            subject_kind="card",
+            subject_id=4,
+            guard=SymbolicGuard(f"{meaning}-guard", frozenset({world})),
+        )
+        for meaning, world in (("Play", 1), ("Save", 2))
+    )
+    leaves = tuple(
+        canonical_formula(FormulaKind.APPLICATION, application=application)
+        for application in applications
+    )
+    formula = canonical_formula(FormulaKind.ANY, children=leaves)
+    historical = compile_convention_program(
+        ConventionProgram(
+            applications=tuple(
+                ConventionApplicationSpec(application) for application in applications
+            ),
+            formulas=(*leaves, formula),
+            derived_beliefs=(
+                DerivedBelief("supported", "card", 4, formula.formula_id),
+            ),
+        ),
+        evidence_boundary=1,
+        surviving_worlds=frozenset({1, 2, 3}),
+    )
+
+    hindsight = historical.with_evidence(
+        evidence_boundary=2,
+        surviving_worlds=frozenset({1, 2}),
+    )
+
+    assert all(
+        application.state is ApplicationState.UNRESOLVED
+        for application in hindsight.applications.values()
+    )
+    assert historical.formula_states[formula.formula_id] is ApplicationState.UNRESOLVED
+    assert hindsight.formula_states[formula.formula_id] is ApplicationState.TRUE
+    assert hindsight.reevaluated_formula_ids == {formula.formula_id}
+
+
+def test_canonical_formulas_flatten_deduplicate_and_fold_safely() -> None:
+    """Equivalent formulas share one safely reduced canonical node."""
+
+    facts = tuple(
+        canonical_formula(FormulaKind.LITERAL_FACT, reference=f"fact-{index}")
+        for index in range(3)
+    )
+    nested = canonical_formula(FormulaKind.ANY, children=(facts[0], facts[1]))
+    flattened = canonical_formula(
+        FormulaKind.ANY,
+        children=(nested, facts[1], facts[2]),
+    )
+    direct = canonical_formula(FormulaKind.ANY, children=facts)
+    true_node = canonical_formula(FormulaKind.TRUE)
+    false_node = canonical_formula(FormulaKind.FALSE)
+
+    assert flattened == direct
+    assert (
+        canonical_formula(FormulaKind.ALL, children=(true_node, facts[0])) == facts[0]
+    )
+    assert canonical_formula(FormulaKind.ALL, children=(false_node, facts[0])) == (
+        false_node
+    )
+    assert (
+        canonical_formula(FormulaKind.ANY, children=(false_node, facts[0])) == facts[0]
+    )
+    assert (
+        canonical_formula(FormulaKind.ANY, children=(true_node, facts[0])) == true_node
+    )
+
+
+def test_compilation_rejects_meaning_constraints_over_nonpeer_applications() -> None:
+    """Meaning Constraints can relate only meanings at one semantic coordinate."""
+
+    applications = tuple(
+        ConventionApplicationCoordinate(
+            source_transition=0,
+            historical_actor=0,
+            outer_observer=1,
+            rule=rule,
+            meaning="Play",
+            subject_kind="card",
+            subject_id=4,
+            guard=SymbolicGuard(f"{rule}-guard", frozenset({1})),
+        )
+        for rule in ("Focused Clue", "Good Touch")
+    )
+    program = ConventionProgram(
+        applications=tuple(
+            ConventionApplicationSpec(application) for application in applications
+        ),
+        meaning_constraints=(MeaningConstraint("not-peers", applications, 0, 1),),
+    )
+
+    with pytest.raises(ValueError, match="peer"):
+        compile_convention_program(
+            program,
+            evidence_boundary=1,
+            surviving_worlds=frozenset({1}),
+        )
 
 
 def test_compilation_rejects_malformed_justification_graphs() -> None:

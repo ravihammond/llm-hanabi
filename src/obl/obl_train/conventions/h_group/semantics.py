@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import IntEnum
 from types import MappingProxyType
 from typing import ClassVar, FrozenSet, Mapping, Optional, Tuple
@@ -32,6 +32,8 @@ class FormulaKind(IntEnum):
     MEANING_CONSTRAINT = 3
     ALL = 4
     ANY = 5
+    TRUE = 6
+    FALSE = 7
 
 
 class RecordKind(IntEnum):
@@ -50,6 +52,10 @@ class SymbolicGuard:
 
     ``worlds`` is the exact set of world identifiers in which the predicate is
     true. The human-readable ``name`` is provenance, not a solver preference.
+
+    Attributes:
+        name: Human-readable predicate provenance.
+        worlds: Correlated physical worlds in which the predicate is true.
     """
 
     name: str
@@ -68,6 +74,16 @@ class ConventionApplicationCoordinate:
 
     The evidence Replay Boundary is deliberately absent. Later evidence
     re-evaluates this coordinate instead of manufacturing a new application.
+
+    Attributes:
+        source_transition: Originating Canonical Transition index.
+        historical_actor: Player who acted at the originating transition.
+        outer_observer: Selected observer whose meaning is compiled.
+        rule: Named H-Group rule proposing the application.
+        meaning: Meaning proposed by the named rule.
+        subject_kind: Kind of affected semantic subject.
+        subject_id: Stable identifier of the affected subject.
+        guard: Exact symbolic world guard for the proposed meaning.
     """
 
     source_transition: int
@@ -92,7 +108,11 @@ class ConventionApplicationCoordinate:
 
 @dataclass(frozen=True)
 class ConventionApplicationSpec:
-    """One structurally proposed Convention Application."""
+    """One structurally proposed Convention Application.
+
+    Attributes:
+        coordinate: Stable coordinate of the proposed application.
+    """
 
     record_kind: ClassVar[RecordKind] = RecordKind.CONVENTION_APPLICATION
     coordinate: ConventionApplicationCoordinate
@@ -100,7 +120,12 @@ class ConventionApplicationSpec:
 
 @dataclass(frozen=True)
 class ConventionApplication:
-    """One evaluated Convention Application at an evidence boundary."""
+    """One evaluated Convention Application at an evidence boundary.
+
+    Attributes:
+        coordinate: Stable coordinate shared across evidence boundaries.
+        state: Exact three-valued state under the current evidence.
+    """
 
     record_kind: ClassVar[RecordKind] = RecordKind.CONVENTION_APPLICATION
     coordinate: ConventionApplicationCoordinate
@@ -109,7 +134,14 @@ class ConventionApplication:
 
 @dataclass(frozen=True)
 class MeaningConstraint:
-    """Explicit inclusive true-count requirement over peer meanings."""
+    """Explicit inclusive true-count requirement over peer meanings.
+
+    Attributes:
+        constraint_id: Stable identifier for the rule-owned constraint.
+        applications: Distinct peer meanings constrained together.
+        minimum_true: Inclusive minimum number of true peer meanings.
+        maximum_true: Inclusive maximum number of true peer meanings.
+    """
 
     constraint_id: str
     applications: Tuple[ConventionApplicationCoordinate, ...]
@@ -133,7 +165,13 @@ class MeaningConstraint:
 
 @dataclass(frozen=True)
 class LiteralFact:
-    """Observer-independent fact reconstructed from immutable replay."""
+    """Observer-independent fact reconstructed from immutable replay.
+
+    Attributes:
+        fact_id: Stable fact identifier.
+        subject_kind: Kind of physical subject described by the fact.
+        subject_id: Stable identifier of the physical subject.
+    """
 
     record_kind: ClassVar[RecordKind] = RecordKind.LITERAL_FACT
     fact_id: str
@@ -146,7 +184,13 @@ class LiteralFact:
 
 @dataclass(frozen=True)
 class GroundedFact:
-    """Authority-validated physical restriction independent of convention."""
+    """Authority-validated physical restriction independent of convention.
+
+    Attributes:
+        fact_id: Stable fact identifier.
+        subject_kind: Kind of physical subject described by the fact.
+        subject_id: Stable identifier of the physical subject.
+    """
 
     record_kind: ClassVar[RecordKind] = RecordKind.GROUNDED_FACT
     fact_id: str
@@ -159,7 +203,15 @@ class GroundedFact:
 
 @dataclass(frozen=True)
 class FormulaNode:
-    """One canonical hash-consed node in a Justification Formula DAG."""
+    """One canonical hash-consed node in a Justification Formula DAG.
+
+    Attributes:
+        formula_id: SHA-256 identifier derived from canonical node content.
+        kind: Fact, application, constraint, constant, or logical node kind.
+        reference: Stable referenced record identifier for referenced leaves.
+        application: Stable application coordinate for application leaves.
+        children: Canonically ordered child formula identifiers.
+    """
 
     formula_id: str
     kind: FormulaKind
@@ -170,7 +222,14 @@ class FormulaNode:
 
 @dataclass(frozen=True)
 class DerivedBelief:
-    """Convention-dependent semantic record supported by one formula root."""
+    """Convention-dependent semantic record supported by one formula root.
+
+    Attributes:
+        belief_id: Stable derived-belief identifier.
+        subject_kind: Kind of semantic subject described by the belief.
+        subject_id: Stable identifier of the semantic subject.
+        formula_id: Canonical complete-justification root.
+    """
 
     record_kind: ClassVar[RecordKind] = RecordKind.DERIVED_BELIEF
     belief_id: str
@@ -186,7 +245,12 @@ class DerivedBelief:
 
 @dataclass(frozen=True)
 class MistakenAction:
-    """A separately typed universally proven convention violation record."""
+    """A separately typed universally proven convention violation record.
+
+    Attributes:
+        transition: Canonical Transition proven mistaken.
+        formula_id: Canonical universal-proof formula root.
+    """
 
     record_kind: ClassVar[RecordKind] = RecordKind.MISTAKEN_ACTION
     transition: int
@@ -224,12 +288,25 @@ def _application_payload(
     }
 
 
+def _meaning_peer_key(
+    coordinate: ConventionApplicationCoordinate,
+) -> tuple[int, int, int, str, str, int]:
+    return (
+        coordinate.source_transition,
+        coordinate.historical_actor,
+        coordinate.outer_observer,
+        coordinate.rule,
+        coordinate.subject_kind,
+        coordinate.subject_id,
+    )
+
+
 def canonical_formula(
     kind: FormulaKind,
     *,
     reference: str = "",
     application: Optional[ConventionApplicationCoordinate] = None,
-    children: Tuple[str, ...] = (),
+    children: Tuple[FormulaNode, ...] = (),
 ) -> FormulaNode:
     """Construct one canonically identified Justification Formula node.
 
@@ -237,7 +314,7 @@ def canonical_formula(
         kind: Fact, application-state, constraint, or logical node kind.
         reference: Stable fact or Meaning Constraint identifier for a leaf.
         application: Stable Convention Application coordinate for a leaf.
-        children: Child formula identifiers for an ``ALL`` or ``ANY`` node.
+        children: Complete child nodes for an ``ALL`` or ``ANY`` node.
 
     Returns:
         A node whose SHA-256 identifier is derived from canonical content.
@@ -249,18 +326,45 @@ def canonical_formula(
     if kind in (FormulaKind.ALL, FormulaKind.ANY):
         if reference or application is not None:
             raise ValueError("ALL and ANY formula nodes accept only children")
-        if len(children) < 2:
-            raise ValueError("ALL and ANY require at least two complete justifications")
-        canonical_children = tuple(sorted(set(children)))
-        if len(canonical_children) != len(children) or any(
-            not child for child in canonical_children
-        ):
-            raise ValueError("formula children must be distinct canonical references")
+        if any(not isinstance(child, FormulaNode) for child in children):
+            raise ValueError("ALL and ANY require complete child formula nodes")
+        decisive_kind = (
+            FormulaKind.FALSE if kind is FormulaKind.ALL else FormulaKind.TRUE
+        )
+        identity_kind = (
+            FormulaKind.TRUE if kind is FormulaKind.ALL else FormulaKind.FALSE
+        )
+        if any(child.kind is decisive_kind for child in children):
+            return canonical_formula(decisive_kind)
+        child_by_id = {
+            child.formula_id: child
+            for child in children
+            if child.kind is not identity_kind
+        }
+        child_ids = []
+        for child in child_by_id.values():
+            if child.kind is kind:
+                child_ids.extend(child.children)
+            else:
+                child_ids.append(child.formula_id)
+        canonical_children = tuple(sorted(set(child_ids)))
+        if not canonical_children:
+            return canonical_formula(identity_kind)
+        if len(canonical_children) == 1:
+            only_child = child_by_id.get(canonical_children[0])
+            if only_child is None:
+                raise ValueError(
+                    "safe formula reduction requires a complete child node"
+                )
+            return only_child
     else:
         if children:
             raise ValueError("formula leaves cannot contain children")
         canonical_children = ()
-        if kind is FormulaKind.APPLICATION:
+        if kind in (FormulaKind.TRUE, FormulaKind.FALSE):
+            if reference or application is not None:
+                raise ValueError("constant formula nodes accept no payload")
+        elif kind is FormulaKind.APPLICATION:
             if application is None or reference:
                 raise ValueError("an application formula leaf requires one application")
         elif application is not None or not reference:
@@ -287,7 +391,17 @@ def canonical_formula(
 
 @dataclass(frozen=True)
 class ConventionProgram:
-    """Canonical semantic inputs emitted by H-Group rules."""
+    """Canonical semantic inputs emitted by H-Group rules.
+
+    Attributes:
+        literal_facts: Immutable physical facts reconstructed from replay.
+        grounded_facts: Authority-validated physical facts.
+        applications: Structurally proposed convention meanings.
+        meaning_constraints: Rule-owned constraints over peer meanings.
+        formulas: Canonical shared Justification Formula nodes.
+        derived_beliefs: Convention-dependent semantic output declarations.
+        mistaken_actions: Universally proven mistaken-action declarations.
+    """
 
     literal_facts: Tuple[LiteralFact, ...] = ()
     grounded_facts: Tuple[GroundedFact, ...] = ()
@@ -301,7 +415,12 @@ class ConventionProgram:
 def _application_state(
     guard: SymbolicGuard, surviving_worlds: FrozenSet[int]
 ) -> ApplicationState:
-    true_worlds = guard.worlds & surviving_worlds
+    return _state_from_true_worlds(guard.worlds & surviving_worlds, surviving_worlds)
+
+
+def _state_from_true_worlds(
+    true_worlds: FrozenSet[int], surviving_worlds: FrozenSet[int]
+) -> ApplicationState:
     if not true_worlds:
         return ApplicationState.FALSE
     if true_worlds == surviving_worlds:
@@ -311,22 +430,35 @@ def _application_state(
 
 @dataclass(frozen=True)
 class ConventionCompilation:
-    """Evaluated semantic products and their current evidence coordinate."""
+    """Evaluated semantic products and their current evidence coordinate.
+
+    Attributes:
+        program: Canonical rule-owned semantic program.
+        evidence_boundary: Replay Boundary supplying current evidence.
+        surviving_worlds: Exact correlated worlds surviving that evidence.
+        applications: Evaluated applications keyed by stable coordinate.
+        literal_facts: Immutable literal facts keyed by stable identifier.
+        grounded_facts: Immutable grounded facts keyed by stable identifier.
+        meaning_constraints: Rule-owned constraints keyed by identifier.
+        constraint_states: Exact states of Meaning Constraints.
+        formula_states: Exact states of canonical formula nodes.
+        active_beliefs: Beliefs with at least one possible justification.
+        mistaken_actions: Universally proven mistaken actions by transition.
+        reevaluated_formula_ids: Reverse dependency closure affected by evidence.
+    """
 
     program: ConventionProgram
     evidence_boundary: int
     surviving_worlds: FrozenSet[int]
-    applications: Mapping[
-        ConventionApplicationCoordinate, ConventionApplication
-    ] = field(compare=True)
-    literal_facts: Mapping[str, LiteralFact] = field(compare=True)
-    grounded_facts: Mapping[str, GroundedFact] = field(compare=True)
-    meaning_constraints: Mapping[str, MeaningConstraint] = field(compare=True)
-    constraint_states: Mapping[str, ApplicationState] = field(compare=True)
-    formula_states: Mapping[str, ApplicationState] = field(compare=True)
-    active_beliefs: Mapping[str, DerivedBelief] = field(compare=True)
-    mistaken_actions: Mapping[int, MistakenAction] = field(compare=True)
-    reevaluated_formula_ids: FrozenSet[str] = field(compare=True)
+    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication]
+    literal_facts: Mapping[str, LiteralFact]
+    grounded_facts: Mapping[str, GroundedFact]
+    meaning_constraints: Mapping[str, MeaningConstraint]
+    constraint_states: Mapping[str, ApplicationState]
+    formula_states: Mapping[str, ApplicationState]
+    active_beliefs: Mapping[str, DerivedBelief]
+    mistaken_actions: Mapping[int, MistakenAction]
+    reevaluated_formula_ids: FrozenSet[str]
 
     def with_evidence(
         self,
@@ -427,7 +559,7 @@ def _validate_formulas(
             node.kind,
             reference=node.reference,
             application=node.application,
-            children=node.children,
+            children=tuple(formulas[child] for child in node.children),
         )
         if canonical != node:
             raise ValueError("noncanonical Justification Formula node")
@@ -446,55 +578,40 @@ def _validate_formulas(
     return formulas, parents
 
 
-def _formula_state(
+def _formula_true_worlds(
     formula_id: str,
     formulas: Mapping[str, FormulaNode],
-    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication],
-    constraint_states: Mapping[str, ApplicationState],
-    states: Mapping[str, ApplicationState],
-) -> ApplicationState:
+    constraint_true_worlds: Mapping[str, FrozenSet[int]],
+    true_worlds: Mapping[str, FrozenSet[int]],
+    surviving_worlds: FrozenSet[int],
+) -> FrozenSet[int]:
     node = formulas[formula_id]
-    if node.kind in (FormulaKind.LITERAL_FACT, FormulaKind.GROUNDED_FACT):
-        return ApplicationState.TRUE
+    if node.kind in (
+        FormulaKind.LITERAL_FACT,
+        FormulaKind.GROUNDED_FACT,
+        FormulaKind.TRUE,
+    ):
+        return surviving_worlds
+    if node.kind is FormulaKind.FALSE:
+        return frozenset()
     if node.kind is FormulaKind.APPLICATION:
         assert node.application is not None
-        return applications[node.application].state
+        return node.application.guard.worlds & surviving_worlds
     if node.kind is FormulaKind.MEANING_CONSTRAINT:
-        return constraint_states[node.reference]
-    child_states = tuple(states[child] for child in node.children)
+        return constraint_true_worlds[node.reference]
+    child_true_worlds = tuple(true_worlds[child] for child in node.children)
     if node.kind is FormulaKind.ALL:
-        if ApplicationState.FALSE in child_states:
-            return ApplicationState.FALSE
-        if all(state is ApplicationState.TRUE for state in child_states):
-            return ApplicationState.TRUE
-        return ApplicationState.UNRESOLVED
+        return frozenset.intersection(*child_true_worlds)
     if node.kind is FormulaKind.ANY:
-        if ApplicationState.TRUE in child_states:
-            return ApplicationState.TRUE
-        if all(state is ApplicationState.FALSE for state in child_states):
-            return ApplicationState.FALSE
-        return ApplicationState.UNRESOLVED
+        return frozenset.union(*child_true_worlds)
     raise AssertionError(f"unsupported formula kind: {node.kind}")
 
 
 def _affected_formula_closure(
-    formulas: Mapping[str, FormulaNode],
     parents: Mapping[str, set[str]],
-    changed_applications: set[ConventionApplicationCoordinate],
-    changed_constraints: set[str],
+    changed_formulas: set[str],
 ) -> set[str]:
-    affected = {
-        formula_id
-        for formula_id, node in formulas.items()
-        if node.kind is FormulaKind.APPLICATION
-        and node.application in changed_applications
-    }
-    affected.update(
-        formula_id
-        for formula_id, node in formulas.items()
-        if node.kind is FormulaKind.MEANING_CONSTRAINT
-        and node.reference in changed_constraints
-    )
+    affected = set(changed_formulas)
     pending = list(affected)
     while pending:
         for parent in parents[pending.pop()]:
@@ -534,28 +651,36 @@ def _compile_convention_program(
         program.meaning_constraints, name="constraint_id"
     )
     constraint_states = {}
+    constraint_true_worlds = {}
     for constraint_id, constraint in meaning_constraints.items():
         if any(
             coordinate not in applications for coordinate in constraint.applications
         ):
             raise ValueError("Meaning Constraint has a dangling application reference")
-        states = tuple(
-            applications[coordinate].state for coordinate in constraint.applications
+        if len(
+            {_meaning_peer_key(coordinate) for coordinate in constraint.applications}
+        ) != 1 or len(
+            {coordinate.meaning for coordinate in constraint.applications}
+        ) != len(
+            constraint.applications
+        ):
+            raise ValueError(
+                "Meaning Constraint applications must be distinct peer meanings"
+            )
+        true_worlds = frozenset(
+            world
+            for world in surviving_worlds
+            if constraint.minimum_true
+            <= sum(
+                world in coordinate.guard.worlds
+                for coordinate in constraint.applications
+            )
+            <= constraint.maximum_true
         )
-        proven_true = sum(state is ApplicationState.TRUE for state in states)
-        unresolved = sum(state is ApplicationState.UNRESOLVED for state in states)
-        if (
-            proven_true > constraint.maximum_true
-            or proven_true + unresolved < constraint.minimum_true
-        ):
-            constraint_states[constraint_id] = ApplicationState.FALSE
-        elif (
-            proven_true >= constraint.minimum_true
-            and proven_true + unresolved <= constraint.maximum_true
-        ):
-            constraint_states[constraint_id] = ApplicationState.TRUE
-        else:
-            constraint_states[constraint_id] = ApplicationState.UNRESOLVED
+        constraint_true_worlds[constraint_id] = true_worlds
+        constraint_states[constraint_id] = _state_from_true_worlds(
+            true_worlds, surviving_worlds
+        )
 
     formulas, parents = _validate_formulas(
         program,
@@ -564,51 +689,44 @@ def _compile_convention_program(
         applications,
         meaning_constraints,
     )
-    if previous is None:
-        affected = set(formulas)
-        formula_states: dict[str, ApplicationState] = {}
-    else:
-        changed = {
-            coordinate
-            for coordinate, application in applications.items()
-            if application.state is not previous.applications[coordinate].state
-        }
-        changed_constraints = {
-            constraint_id
-            for constraint_id, state in constraint_states.items()
-            if previous.constraint_states[constraint_id] is not state
-        }
-        affected = _affected_formula_closure(
-            formulas, parents, changed, changed_constraints
-        )
-        formula_states = dict(previous.formula_states)
-        for formula_id in affected:
-            formula_states.pop(formula_id)
-
+    formula_states: dict[str, ApplicationState] = {}
+    formula_true_worlds: dict[str, FrozenSet[int]] = {}
     visiting: set[str] = set()
 
-    def evaluate(formula_id: str) -> ApplicationState:
-        if formula_id in formula_states:
-            return formula_states[formula_id]
+    def evaluate(formula_id: str) -> FrozenSet[int]:
+        if formula_id in formula_true_worlds:
+            return formula_true_worlds[formula_id]
         if formula_id in visiting:
             raise ValueError("Justification Formula cycle")
         visiting.add(formula_id)
         for child in formulas[formula_id].children:
             evaluate(child)
-        state = _formula_state(
+        true_worlds = _formula_true_worlds(
             formula_id,
             formulas,
-            applications,
-            constraint_states,
-            formula_states,
+            constraint_true_worlds,
+            formula_true_worlds,
+            surviving_worlds,
         )
         visiting.remove(formula_id)
-        formula_states[formula_id] = state
-        return state
+        formula_true_worlds[formula_id] = true_worlds
+        formula_states[formula_id] = _state_from_true_worlds(
+            true_worlds, surviving_worlds
+        )
+        return true_worlds
 
     for formula_id in formulas:
-        if formula_id in affected:
-            evaluate(formula_id)
+        evaluate(formula_id)
+
+    if previous is None:
+        affected = set(formulas)
+    else:
+        changed_formulas = {
+            formula_id
+            for formula_id, state in formula_states.items()
+            if previous.formula_states[formula_id] is not state
+        }
+        affected = _affected_formula_closure(parents, changed_formulas)
 
     beliefs = _unique_records(program.derived_beliefs, name="belief_id")
     for belief in beliefs.values():
