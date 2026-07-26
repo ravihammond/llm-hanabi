@@ -4022,6 +4022,7 @@ def _aggregate_projected_action_semantics(
     materialize_diagnoses: bool,
     disabled_source_transitions: jnp.ndarray,
     selected_action_id: jnp.ndarray | None = None,
+    exact_solver=solve_exact_program,
 ) -> HSMFullDiagnosticComputation | HSMResult:
     """Run projected action meaning through the shared exact reducers.
 
@@ -5030,7 +5031,7 @@ def _aggregate_projected_action_semantics(
         sources=sources,
         output_contributions=outputs,
     )
-    exact = solve_exact_program(
+    exact = exact_solver(
         exact_program,
         frame_id=exact_frame_id,
     )
@@ -5598,6 +5599,8 @@ def _resolve_mistaken_actions(
     request: HSMEvaluationRequest,
     compiled: CompiledMultiRootSemantics,
     initial: MistakenActions,
+    *,
+    exact_solver=solve_exact_multi_root,
 ) -> MistakenActions:
     """Run the monotone Mistaken Action fixed point over one compiled program.
 
@@ -5614,7 +5617,7 @@ def _resolve_mistaken_actions(
 
     def solve_pass(state):
         iteration, mistaken, _ = state
-        summary = solve_exact_multi_root(
+        summary = exact_solver(
             compiled.program,
             outer_observer=compiled.roots.outer_observer,
             root_valid=compiled.roots.valid,
@@ -5653,6 +5656,8 @@ def _project_compiled_knowledge(
     *,
     materialize_diagnoses: bool,
     selected_action_id: jnp.ndarray | None = None,
+    exact_solver=solve_exact_program,
+    multi_root_solver=solve_exact_multi_root,
 ) -> HSMFullDiagnosticComputation | HSMResult:
     """Project compiled knowledge through one statically selected executable."""
 
@@ -5664,6 +5669,7 @@ def _project_compiled_knowledge(
         request,
         multi_root,
         seed_result.mistaken_actions,
+        exact_solver=multi_root_solver,
     )
     result = _project_base_knowledge(
         projection,
@@ -5680,6 +5686,7 @@ def _project_compiled_knowledge(
         materialize_diagnoses=materialize_diagnoses,
         disabled_source_transitions=mistaken_actions.valid,
         selected_action_id=selected_action_id,
+        exact_solver=exact_solver,
     )
     if isinstance(aggregate, HSMFullDiagnosticComputation):
         return aggregate.replace(
@@ -5693,6 +5700,9 @@ def project_compiled_full_diagnostic(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
+    *,
+    exact_solver=solve_exact_program,
+    multi_root_solver=solve_exact_multi_root,
 ) -> HSMFullDiagnosticComputation:
     """Project every correlated full-diagnostic row and universal consensus."""
 
@@ -5703,6 +5713,8 @@ def project_compiled_full_diagnostic(
         multi_root,
         materialize_diagnoses=True,
         selected_action_id=None,
+        exact_solver=exact_solver,
+        multi_root_solver=multi_root_solver,
     )
     assert isinstance(computation, HSMFullDiagnosticComputation)
     return computation

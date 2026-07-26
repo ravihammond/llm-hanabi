@@ -163,13 +163,30 @@ def _trace_documents(directory: Path) -> Iterator[dict[str, Any]]:
             yield document
 
 
+def _interval_union_duration(intervals: list[tuple[float, float]]) -> float:
+    """Return the union duration of intervals on one device track."""
+
+    if not intervals:
+        return 0.0
+    ordered = sorted(intervals)
+    started, finished = ordered[0]
+    duration = 0.0
+    for next_started, next_finished in ordered[1:]:
+        if next_started <= finished:
+            finished = max(finished, next_finished)
+            continue
+        duration += finished - started
+        started, finished = next_started, next_finished
+    return duration + finished - started
+
+
 def parse_profile_trace(directory: Path) -> tuple[HSMStageMeasurement, ...]:
-    """Extract real named-scope envelopes from a Chrome/Perfetto trace.
+    """Extract real named-scope interval unions from a Chrome/Perfetto trace.
 
     Chrome trace timestamps and durations are expressed in microseconds. When a
     backend emits several operations carrying the same JAX named scope, the
-    reported duration is the enclosing interval on the track with the longest
-    envelope; overlapping device tracks are never summed. If the backend does
+    reported duration is their interval union on the track with the greatest
+    active duration. Gaps and overlapping device tracks are never counted. If the backend does
     not preserve usable named-scope events, the stable rows remain ``n/a``.
     """
 
@@ -200,13 +217,12 @@ def parse_profile_trace(directory: Path) -> tuple[HSMStageMeasurement, ...]:
 
     durations: dict[str, float | None] = {}
     for scope, tracks in intervals_by_scope.items():
-        track_envelopes = [
-            max(finished for _, finished in intervals)
-            - min(started for started, _ in intervals)
+        track_unions = [
+            _interval_union_duration(intervals)
             for intervals in tracks.values()
             if intervals
         ]
-        durations[scope] = max(track_envelopes) / 1_000_000 if track_envelopes else None
+        durations[scope] = max(track_unions) / 1_000_000 if track_unions else None
     return (
         HSMStageMeasurement(
             name=_EVALUATION_SPAN,
@@ -284,16 +300,21 @@ class MeasurementCounter:
 
     value: int = 0
     overflowed: bool = False
+    disabled: bool = False
 
     def __post_init__(self) -> None:
         if self.value < 0 or self.value > UINT32_MAX:
             raise ValueError("measurement counter must fit unsigned 32-bit storage")
+        if self.disabled and (self.value != 0 or self.overflowed):
+            raise ValueError("disabled measurements cannot carry a value")
 
     def add(self, increment: int) -> "MeasurementCounter":
         """Return the saturating sum and preserve prior overflow."""
 
         if increment < 0:
             raise ValueError("measurement increments must be non-negative")
+        if self.disabled:
+            raise ValueError("disabled measurements cannot be incremented")
         total = self.value + increment
         return MeasurementCounter(
             value=min(total, UINT32_MAX),
@@ -303,6 +324,8 @@ class MeasurementCounter:
     def render(self) -> str:
         """Render an exact value or an overflowed lower bound."""
 
+        if self.disabled:
+            return "disabled"
         prefix = ">= " if self.overflowed else ""
         return f"{prefix}{self.value}"
 
@@ -319,11 +342,13 @@ class DeviceMeasurementRecorder:
         values: Saturating unsigned 32-bit values.
         overflowed: Sticky overflow flags.
         available: Whether the corresponding operation site emitted a value.
+        disabled: Whether the underlying optional facility was not compiled.
     """
 
     values: jnp.ndarray
     overflowed: jnp.ndarray
     available: jnp.ndarray
+    disabled: jnp.ndarray
 
     def add(
         self,
@@ -346,6 +371,18 @@ class DeviceMeasurementRecorder:
             values=self.values.at[index].set(value),
             overflowed=self.overflowed.at[index].set(self.overflowed[index] | overflow),
             available=self.available.at[index].set(True),
+            disabled=self.disabled.at[index].set(False),
+        )
+
+    def disable(self, counter: HSMProfileCounter) -> "DeviceMeasurementRecorder":
+        """Mark one optional facility as absent from this executable."""
+
+        index = int(counter)
+        return self.replace(
+            values=self.values.at[index].set(jnp.uint32(0)),
+            overflowed=self.overflowed.at[index].set(False),
+            available=self.available.at[index].set(False),
+            disabled=self.disabled.at[index].set(True),
         )
 
 
@@ -356,6 +393,7 @@ def empty_device_measurement_recorder() -> DeviceMeasurementRecorder:
         values=jnp.zeros((_COUNTER_COUNT,), dtype=jnp.uint32),
         overflowed=jnp.zeros((_COUNTER_COUNT,), dtype=jnp.bool_),
         available=jnp.zeros((_COUNTER_COUNT,), dtype=jnp.bool_),
+        disabled=jnp.zeros((_COUNTER_COUNT,), dtype=jnp.bool_),
     )
 
 
@@ -444,6 +482,8 @@ def _materialize_counter(
     counter: HSMProfileCounter,
 ) -> MeasurementCounter | None:
     index = int(counter)
+    if bool(recorder.disabled[index]):
+        return MeasurementCounter(disabled=True)
     if not bool(recorder.available[index]):
         return None
     return MeasurementCounter(

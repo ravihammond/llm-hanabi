@@ -21,11 +21,13 @@ from obl.obl_train.conventions.h_group import (
 )
 from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from obl.obl_train.conventions.h_group.contract import (
-    ExactStatus,
     FullDiagnosticMode,
     empty_hsm_result,
 )
-from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
+from obl.obl_train.conventions.h_group.outcomes import (
+    empty_full_diagnostic_computation,
+    full_diagnostic_outcome,
+)
 from obl.obl_train.conventions.h_group.profile import (
     UINT32_MAX,
     MeasurementCounter,
@@ -112,9 +114,20 @@ class _CountingProfileImplementation(ArchiveReplaySpine):
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
-        return full_diagnostic_outcome(result, request)
+        computation = empty_full_diagnostic_computation(result)
+        computation = computation.replace(
+            result=result.replace(
+                solver_diagnostics=result.solver_diagnostics.replace(
+                    retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32)
+                )
+            ),
+            diagnoses=computation.diagnoses.replace(
+                count=jnp.asarray(1, dtype=jnp.int32),
+                valid=computation.diagnoses.valid.at[0].set(True),
+            ),
+        )
+        return full_diagnostic_outcome(computation, request)
 
 
 @pytest.mark.jax
@@ -385,8 +398,8 @@ def test_unavailable_profile_stage_topology_is_stable(tmp_path) -> None:
     assert all(span.elapsed_seconds is None for span in spans)
 
 
-def test_profile_trace_parser_uses_real_named_scope_envelopes(tmp_path) -> None:
-    """Backend trace events become stage durations without summing overlap."""
+def test_profile_trace_parser_unions_real_named_scope_intervals(tmp_path) -> None:
+    """Repeated stage events exclude both overlap and inactive gaps."""
 
     trace = {
         "traceEvents": [
@@ -404,7 +417,23 @@ def test_profile_trace_parser_uses_real_named_scope_envelopes(tmp_path) -> None:
                 "pid": 1,
                 "tid": 2,
                 "ts": 200.0,
-                "dur": 400.0,
+                "dur": 100.0,
+            },
+            {
+                "ph": "X",
+                "name": "hsm_evaluation/semantic_compilation/row",
+                "pid": 1,
+                "tid": 2,
+                "ts": 250.0,
+                "dur": 100.0,
+            },
+            {
+                "ph": "X",
+                "name": "hsm_evaluation/semantic_compilation/row",
+                "pid": 1,
+                "tid": 2,
+                "ts": 500.0,
+                "dur": 100.0,
             },
             {
                 "ph": "X",
@@ -423,7 +452,7 @@ def test_profile_trace_parser_uses_real_named_scope_envelopes(tmp_path) -> None:
     spans = {span.name: span for span in parse_profile_trace(tmp_path)}
 
     assert spans["hsm_evaluation"].elapsed_seconds == 0.001
-    assert spans["semantic_compilation"].elapsed_seconds == 0.0004
+    assert spans["semantic_compilation"].elapsed_seconds == 0.00025
     assert spans["exact_solving"].elapsed_seconds == 0.0002
     assert spans["backwards_slicing"].elapsed_seconds is None
 
@@ -447,6 +476,21 @@ def test_profile_trace_setup_failure_is_observational(monkeypatch) -> None:
 
     assert body_ran
     assert all(span.elapsed_seconds is None for span in capture.measurements)
+
+
+def test_disabled_device_measurement_is_not_rendered_as_zero() -> None:
+    """An uncompiled optional cache remains distinct from zero activity."""
+
+    recorder = empty_device_measurement_recorder().add(
+        HSMProfileCounter.EVALUATION_INVOCATIONS,
+        1,
+    )
+    recorder = recorder.disable(HSMProfileCounter.CACHE_HITS)
+
+    work = materialize_device_work(recorder)
+
+    assert work.cache_hits is not None
+    assert work.cache_hits.render() == "disabled"
 
 
 def test_profile_dispatch_lowers_compiles_dispatches_and_synchronizes_once() -> None:
@@ -646,14 +690,16 @@ def test_typed_hsm_failure_reports_provenance_without_partial_diagnoses() -> Non
             result = empty_hsm_result(
                 generation_id=archive.generation_id,
                 request=request,
-                exact_status=ExactStatus.EXACT_TRUSTED,
             )
             result = result.replace(
                 solver_diagnostics=result.solver_diagnostics.replace(
                     retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
                 )
             )
-            return full_diagnostic_outcome(result, request)
+            return full_diagnostic_outcome(
+                empty_full_diagnostic_computation(result),
+                request,
+            )
 
     implementation = _FailingImplementation()
 
