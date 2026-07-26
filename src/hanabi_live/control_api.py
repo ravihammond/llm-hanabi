@@ -151,6 +151,7 @@ class ResearchControlClient:
         target_boundary: int,
         evidence_boundary: int,
         perspective_player: int,
+        actor_player: int,
         semantic_profile_id: int,
         authority_legal_projection_digest: str,
         snapshot: dict[str, Any],
@@ -167,6 +168,7 @@ class ResearchControlClient:
                 "target_boundary": target_boundary,
                 "evidence_boundary": evidence_boundary,
                 "perspective_player": perspective_player,
+                "actor_player": actor_player,
                 "semantic_profile_id": semantic_profile_id,
                 "authority_legal_projection_digest": (
                     authority_legal_projection_digest
@@ -187,6 +189,7 @@ class ResearchControlClient:
         target_boundary: int,
         evidence_boundary: int,
         perspective_player: int,
+        actor_player: int,
         semantic_profile_id: int,
         authority_legal_projection_digest: str,
         error: str,
@@ -202,6 +205,7 @@ class ResearchControlClient:
             "target_boundary": target_boundary,
             "evidence_boundary": evidence_boundary,
             "perspective_player": perspective_player,
+            "actor_player": actor_player,
             "semantic_profile_id": semantic_profile_id,
             "authority_legal_projection_digest": (authority_legal_projection_digest),
             "error": error,
@@ -224,6 +228,7 @@ class ResearchControlClient:
         target_boundary: int,
         evidence_boundary: int,
         perspective_player: int,
+        actor_player: int,
         semantic_profile_id: int,
         authority_legal_projection_digest: str,
         reason_code: str,
@@ -241,6 +246,7 @@ class ResearchControlClient:
                 "target_boundary": target_boundary,
                 "evidence_boundary": evidence_boundary,
                 "perspective_player": perspective_player,
+                "actor_player": actor_player,
                 "semantic_profile_id": semantic_profile_id,
                 "authority_legal_projection_digest": (
                     authority_legal_projection_digest

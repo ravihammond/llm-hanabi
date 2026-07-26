@@ -169,6 +169,7 @@ def test_research_control_client_publishes_authorized_hsm_snapshot(monkeypatch) 
         target_boundary=3,
         evidence_boundary=4,
         perspective_player=0,
+        actor_player=1,
         semantic_profile_id=1,
         authority_legal_projection_digest="sha256:abc",
         snapshot={"actorPlayer": 0, "plainText": "[hsm] exact"},
@@ -180,7 +181,7 @@ def test_research_control_client_publishes_authorized_hsm_snapshot(monkeypatch) 
         b'{"protocol_version": 1, "server_request_id": 9, '
         b'"client_request_id": 19, "archive_generation_id": 2, '
         b'"target_boundary": 3, "evidence_boundary": 4, '
-        b'"perspective_player": 0, "semantic_profile_id": 1, '
+        b'"perspective_player": 0, "actor_player": 1, "semantic_profile_id": 1, '
         b'"authority_legal_projection_digest": "sha256:abc", '
         b'"snapshot": {"actorPlayer": 0, "plainText": "[hsm] exact"}}'
     )
@@ -208,6 +209,7 @@ def test_research_control_client_publishes_hsm_snapshot_failure(monkeypatch) -> 
         target_boundary=3,
         evidence_boundary=4,
         perspective_player=0,
+        actor_player=1,
         semantic_profile_id=1,
         authority_legal_projection_digest="sha256:abc",
         error="HSM diagnostics unavailable.",
@@ -222,7 +224,7 @@ def test_research_control_client_publishes_hsm_snapshot_failure(monkeypatch) -> 
         b'{"protocol_version": 1, "server_request_id": 9, '
         b'"client_request_id": 19, "archive_generation_id": 2, '
         b'"target_boundary": 3, "evidence_boundary": 4, '
-        b'"perspective_player": 0, "semantic_profile_id": 1, '
+        b'"perspective_player": 0, "actor_player": 1, "semantic_profile_id": 1, '
         b'"authority_legal_projection_digest": "sha256:abc", '
         b'"error": "HSM diagnostics unavailable.", '
         b'"failure": {"category": "semantic_program_unsatisfiable"}}'
@@ -253,6 +255,7 @@ def test_research_control_client_publishes_hsm_snapshot_unavailable(
         target_boundary=3,
         evidence_boundary=4,
         perspective_player=0,
+        actor_player=1,
         semantic_profile_id=1,
         authority_legal_projection_digest="sha256:abc",
         reason_code="diagnostics_unavailable",
@@ -267,7 +270,7 @@ def test_research_control_client_publishes_hsm_snapshot_unavailable(
         b'{"protocol_version": 1, "server_request_id": 9, '
         b'"client_request_id": 19, "archive_generation_id": 2, '
         b'"target_boundary": 3, "evidence_boundary": 4, '
-        b'"perspective_player": 0, "semantic_profile_id": 1, '
+        b'"perspective_player": 0, "actor_player": 1, "semantic_profile_id": 1, '
         b'"authority_legal_projection_digest": "sha256:abc", '
         b'"reason_code": "diagnostics_unavailable", '
         b'"error": "HSM diagnostics are unavailable."}'

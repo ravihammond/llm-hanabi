@@ -29,11 +29,25 @@ from obl.obl_train.conventions.h_group.contract import (
     HSMFullDiagnosticPayload,
     HSMSelectedActionProjection,
 )
+from obl.obl_train.conventions.h_group.semantics import (
+    MaterializedHSMFullDiagnostic,
+    materialize_full_diagnostic,
+)
 from obl.obl_train.conventions.h_group.workflow_adapters import HanabiLiveHSMAdapter
 
 _STORE_PREFIX = "hsm-diagnostics-"
 HSM_PROTOCOL_VERSION = 1
 LEGAL_ACTION_PROJECTION_ENCODING = "canonical-action-legality-v1"
+_RETAINED_ARTIFACT_ALLOWLIST = frozenset(
+    {
+        "semantic_configuration.jsonl",
+        "reconstruction_inputs.jsonl",
+        "association_provenance.jsonl",
+        "action_time_records.jsonl",
+        "diagnostic_snapshots.jsonl",
+    }
+)
+_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
 
 def debug_capabilities_from_config(
@@ -199,7 +213,7 @@ class DiagnosticSnapshotResponse:
     status: str
     actor_player: int | None
     key: DiagnosticSnapshotKey
-    result: HSMFullDiagnosticPayload | None = None
+    result: MaterializedHSMFullDiagnostic | None = None
     failure: HSMEvaluationFailure | None = None
     action_time_record: ActionTimeClassificationRecord | None = None
     legal_action_mask: tuple[bool, ...] | None = None
@@ -247,9 +261,13 @@ class _DiagnosticArtifactStore:
         """Append one JSON-lines artifact to temporary and retained stores."""
 
         encoded = json.dumps(_jsonable(value), sort_keys=True) + "\n"
-        for root in (self.temporary_path, self._retention_path):
-            if root is None:
-                continue
+        roots = [self.temporary_path]
+        if (
+            self._retention_path is not None
+            and filename in _RETAINED_ARTIFACT_ALLOWLIST
+        ):
+            roots.append(self._retention_path)
+        for root in roots:
             with (root / filename).open("a", encoding="utf-8") as stream:
                 stream.write(encoded)
 
@@ -349,7 +367,7 @@ class LiveHSMRunDiagnostics:
         self._legal_by_boundary: dict[tuple[int, int], jnp.ndarray] = {}
         self._pending: dict[DiagnosticSnapshotKey, jnp.ndarray] = {}
         self._computing: set[DiagnosticSnapshotKey] = set()
-        self._snapshots: dict[DiagnosticSnapshotKey, HSMFullDiagnosticPayload] = {}
+        self._snapshots: dict[DiagnosticSnapshotKey, MaterializedHSMFullDiagnostic] = {}
         self._failures: dict[DiagnosticSnapshotKey, HSMEvaluationFailure] = {}
         self._snapshot_lock = threading.RLock()
         self._background_snapshot_worker_active = False
@@ -758,8 +776,9 @@ class LiveHSMRunDiagnostics:
                         {"key": key, "failure": outcome.failure},
                     )
                 return
-            result = outcome.success
-            _validate_success_coordinate(result, key)
+            numeric_payload = outcome.success
+            _validate_success_coordinate(numeric_payload, key)
+            result = materialize_full_diagnostic(numeric_payload)
         except Exception as exc:
             # A replacement game may become active while the old generation is
             # still compiling. Its completion, including an old-generation
@@ -919,7 +938,12 @@ class LiveHSMRunDiagnostics:
         with self._snapshot_lock:
             worker = self._background_snapshot_worker
         if worker is not None and worker is not threading.current_thread():
-            worker.join()
+            worker.join(timeout=_WORKER_SHUTDOWN_TIMEOUT_SECONDS)
+            if worker.is_alive():
+                self._disable_diagnostics(
+                    TimeoutError("HSM snapshot worker did not stop before shutdown")
+                )
+                return
         try:
             self._store.close()
         except Exception as exc:
@@ -1083,7 +1107,6 @@ def _action_time_record_from_projection(
         evidence_boundary=projection.evidence_boundary,
         perspective_player=projection.perspective_player,
         semantic_profile_id=projection.semantic_profile_id,
-        exact_status=projection.exact_status,
         selected_action_id=projection.selected_action_id,
         final_follow=projection.final_follow,
         final_violation=projection.final_violation,

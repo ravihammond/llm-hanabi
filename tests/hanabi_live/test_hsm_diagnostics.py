@@ -29,6 +29,7 @@ from obl.obl_train.conventions.h_group.contract import (
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.outcomes import (
+    empty_full_diagnostic_computation,
     full_diagnostic_outcome,
     selected_action_outcome,
 )
@@ -157,7 +158,34 @@ class _RecordingLiveAdapter:
             legal_action_mask=kwargs["legal_action_mask"],
             semantic_profile=kwargs["semantic_profile"],
         )
-        return full_diagnostic_outcome(result, request)
+        computation = empty_full_diagnostic_computation(result)
+        diagnoses = computation.diagnoses.replace(
+            count=jnp.asarray(1, dtype=jnp.int32),
+            valid=computation.diagnoses.valid.at[0].set(True),
+            physical_guard=computation.diagnoses.physical_guard.replace(
+                count=computation.diagnoses.physical_guard.count.at[0].set(1),
+                valid=computation.diagnoses.physical_guard.valid.at[0, 0].set(True),
+                physical_feasibility_proven=(
+                    computation.diagnoses.physical_guard.physical_feasibility_proven.at[
+                        0, 0
+                    ].set(True)
+                ),
+                evidence_boundary=(
+                    computation.diagnoses.physical_guard.evidence_boundary.at[0, 0].set(
+                        result.evidence_boundary
+                    )
+                ),
+                semantic_profile_id=(
+                    computation.diagnoses.physical_guard.semantic_profile_id.at[
+                        0, 0
+                    ].set(result.semantic_profile_id)
+                ),
+            ),
+        )
+        return full_diagnostic_outcome(
+            computation.replace(diagnoses=diagnoses),
+            request,
+        )
 
     def consume_public_event(self, history, _event):
         self.calls.append("consume")
@@ -176,9 +204,9 @@ class _FailingSnapshotAdapter(_RecordingLiveAdapter):
 
 class _TypedFailingSnapshotAdapter(_RecordingLiveAdapter):
     def evaluate_full_diagnostic(self, history, **kwargs):
-        outcome = super().evaluate_full_diagnostic(history, **kwargs)
-        result = outcome.success.result.replace(
-            solver_diagnostics=outcome.success.result.solver_diagnostics.replace(
+        result = self._result(history, **kwargs)
+        result = result.replace(
+            solver_diagnostics=result.solver_diagnostics.replace(
                 retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
             )
         )
@@ -191,7 +219,10 @@ class _TypedFailingSnapshotAdapter(_RecordingLiveAdapter):
             legal_action_mask=kwargs["legal_action_mask"],
             semantic_profile=kwargs["semantic_profile"],
         )
-        return full_diagnostic_outcome(result, request)
+        return full_diagnostic_outcome(
+            empty_full_diagnostic_computation(result),
+            request,
+        )
 
 
 class _MismatchedSnapshotAdapter(_RecordingLiveAdapter):
@@ -555,7 +586,7 @@ def test_server_authorized_identities_gate_and_singleflight_exact_snapshots(
     )
     assert ready.status == "ready"
     assert ready.result is not None
-    assert not bool(ready.result.result.action_classification.available)
+    assert ready.result.aggregate_action_classifications == ()
     assert len(adapter.evaluations) == 2
 
 
@@ -597,7 +628,7 @@ def test_normal_live_publication_includes_correlated_diagnoses(tmp_path) -> None
     )
 
     assert publisher.publications[0]["snapshot"]["diagnoses"][0]["label"].startswith(
-        "diagnosis-"
+        "hsm-diagnosis:"
     )
 
 
@@ -660,7 +691,7 @@ def test_live_publication_preserves_the_exact_server_response_identity(
         "evidence_boundary": 0,
         "perspective_player": 0,
     }
-    assert publication["snapshot"]["actorPlayer"] == 0
+    assert publication["actor_player"] == 0
     assert {
         "generationID",
         "targetBoundary",
@@ -849,7 +880,7 @@ def test_terminal_boundary_has_no_fabricated_decision_actor(tmp_path) -> None:
 
     assert response.status == "pending"
     assert ready.result is not None
-    assert not bool(ready.result.result.action_classification.available)
+    assert ready.result.aggregate_action_classifications == ()
     assert not any(ready.legal_action_mask or ())
 
 
@@ -1169,6 +1200,7 @@ def test_unexpected_snapshot_defect_publishes_unavailable_without_typed_failure(
             "target_boundary": 0,
             "evidence_boundary": 0,
             "perspective_player": 0,
+            "actor_player": 0,
             "semantic_profile_id": 1,
             "authority_legal_projection_digest": _authority_projection(3).digest,
             "reason_code": "diagnostics_unavailable",
