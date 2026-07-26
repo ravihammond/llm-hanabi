@@ -5,10 +5,16 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import pytest
+from types import SimpleNamespace
 
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
-from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS, GroundedRepair
+from obl.obl_train.conventions.h_group.contract import (
+    MAX_ACTIONS,
+    FullDiagnosticMode,
+    GroundedRepair,
+    SelectedActionMode,
+)
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -31,6 +37,71 @@ def _explicit_color_translation_deck() -> list[tuple[int, int]]:
     color_three = deck.index((3, 0))
     deck[5], deck[color_three] = deck[color_three], deck[5]
     return deck
+
+
+def test_authority_adapter_preserves_complete_mode_specific_outcomes() -> None:
+    """Authority adapters do not collapse full diagnostics to aggregate results."""
+
+    full_outcome = object()
+    selected_outcome = object()
+
+    class OutcomeSpy:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def evaluate_hsm(
+            self,
+            archive,
+            request,
+            *,
+            output_mode,
+            selected_action_id,
+        ):
+            self.calls.append((archive, request, output_mode, selected_action_id))
+            if isinstance(output_mode, FullDiagnosticMode):
+                return full_outcome
+            return selected_outcome
+
+    implementation = OutcomeSpy()
+    adapter = h_group.JAXMARLHSMAdapter(implementation)
+    archive = SimpleNamespace(
+        num_players=jnp.asarray(2, dtype=jnp.int8),
+        hand_size=jnp.asarray(5, dtype=jnp.int8),
+    )
+    history = h_group.NormalizedHSMHistory(
+        archive=archive,
+        provenance=h_group.ArchiveProvenance(
+            authority="jaxmarl",
+            source_id="lane",
+        ),
+    )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+    profile = semantic_profile_from_config({})
+
+    actual_full = adapter.evaluate_full_diagnostic(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        semantic_profile=profile,
+    )
+    actual_selected = adapter.evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        semantic_profile=profile,
+        selected_action_id=5,
+    )
+
+    assert actual_full is full_outcome
+    assert actual_selected is selected_outcome
+    assert isinstance(implementation.calls[0][2], FullDiagnosticMode)
+    assert implementation.calls[0][3] is None
+    assert isinstance(implementation.calls[1][2], SelectedActionMode)
+    assert int(implementation.calls[1][3]) == 5
 
 
 def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:

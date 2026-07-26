@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import inspect
 
 import jax
@@ -9,20 +10,41 @@ import jax.numpy as jnp
 import pytest
 
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import compiler as hsm_compiler
+from obl.obl_train.conventions.h_group import manifests as h_group_manifests
+from obl.obl_train.conventions.h_group import program as h_group_program
+from obl.obl_train.conventions.h_group.archive import _observer_replay_projection
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
+    MAX_BOUNDARIES,
     MAX_CARDS,
+    MAX_DIAGNOSTIC_OUTPUTS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
+    NUM_CLASSIFIERS,
     NUM_IDENTITIES,
     ActionKind,
     BoundaryZeroGame,
     CanonicalTransition,
     GroundedRepair,
+    HSMEvaluationFailureCategory,
+    HSMEvaluationPhase,
+    HSMEvaluationRequest,
+    HSMInvariantDefect,
+    empty_hsm_result,
 )
-from obl.obl_train.conventions.h_group.compiler import compile_chronological_knowledge
+from obl.obl_train.conventions.h_group.compiler import (
+    CompiledMultiRootSemantics,
+    compile_chronological_knowledge,
+)
 from obl.obl_train.conventions.h_group.outcomes import (
+    empty_full_diagnostic_computation,
+    full_diagnostic_outcome,
     require_full_diagnostic_success,
+)
+from obl.obl_train.conventions.h_group.solver import (
+    MultiRootExactSummary,
+    empty_multi_root_exact_summary,
 )
 
 _public_evaluate_hsm = h_group.evaluate_hsm
@@ -36,6 +58,8 @@ def test_semantic_compiler_accepts_only_observer_replay_projection() -> None:
     ]
 
     assert parameter.annotation == "ObserverReplayProjection"
+    assert not hasattr(h_group, "compile_convention_program")
+    assert not hasattr(h_group, "ConventionProgram")
 
 
 def test_observer_replay_projection_omits_omniscient_identity_sources() -> None:
@@ -46,6 +70,206 @@ def test_observer_replay_projection_omits_omniscient_identity_sources() -> None:
     assert "card_identity_mask" in projection_fields
     assert "card_identity" not in projection_fields
     assert "draw_pile_identity" not in projection_fields
+
+
+def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
+    """Historical roots share one program and one compact exact summary."""
+
+    assert tuple(CompiledMultiRootSemantics.__dataclass_fields__) == (
+        "program",
+        "roots",
+        "root_legal_action_mask",
+        "root_source_transition_mask",
+    )
+    assert "root_boundary" in hsm_compiler.ActionLicenseTable.__dataclass_fields__
+    assert tuple(MultiRootExactSummary.__dataclass_fields__) == (
+        "root_valid",
+        "satisfiable",
+        "universal_final_violation",
+        "universal_rule_violation_mask",
+    )
+
+    summary = empty_multi_root_exact_summary(
+        jnp.ones((MAX_BOUNDARIES,), dtype=jnp.bool_)
+    )
+    assert summary.satisfiable.shape == (MAX_BOUNDARIES,)
+    assert summary.universal_final_violation.shape == (MAX_BOUNDARIES,)
+    assert summary.universal_rule_violation_mask.shape == (
+        MAX_BOUNDARIES,
+        NUM_CLASSIFIERS,
+    )
+
+
+def test_internal_output_rows_compact_onto_the_public_application_axis() -> None:
+    """Topology-sized internal padding never leaks into the public diagnosis schema."""
+
+    internal_capacity = MAX_DIAGNOSTIC_OUTPUTS + 2
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    table_rows[h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS] = internal_capacity
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    outputs = h_group_program.empty_constraint_program(manifest).output_contributions
+    declared_rows = jnp.asarray([1, internal_capacity - 1], dtype=jnp.int32)
+    outputs = outputs.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=outputs.valid.at[declared_rows].set(True),
+        source_id=outputs.source_id.at[declared_rows].set(0),
+        source_transition_index=outputs.source_transition_index.at[declared_rows].set(
+            0
+        ),
+        application_rule_id=outputs.application_rule_id.at[declared_rows].set(1),
+    )
+    internal_active = jnp.zeros((2, internal_capacity), dtype=jnp.bool_)
+    internal_active = (
+        internal_active.at[0, declared_rows[0]]
+        .set(True)
+        .at[1, declared_rows[1]]
+        .set(True)
+    )
+
+    rows, valid, active, overflow = hsm_compiler._compact_public_application_axis(
+        outputs,
+        internal_active,
+        jnp.asarray([True, True]),
+    )
+
+    assert rows[:2].tolist() == declared_rows.tolist()
+    assert valid.shape == (2, MAX_DIAGNOSTIC_OUTPUTS)
+    assert active.shape == (2, MAX_DIAGNOSTIC_OUTPUTS)
+    assert valid[0, :2].tolist() == [True, True]
+    assert not bool(jnp.any(valid[0, 2:]))
+    assert jnp.array_equal(valid[1], valid[0])
+    assert active[0, :2].tolist() == [True, False]
+    assert active[1, :2].tolist() == [False, True]
+    assert not bool(overflow)
+
+
+def test_public_application_compaction_reports_overflow_without_shape_drift() -> None:
+    """Excess declarations retain the public shape and fail through typed capacity."""
+
+    internal_capacity = MAX_DIAGNOSTIC_OUTPUTS + 1
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    table_rows[h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS] = internal_capacity
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    outputs = h_group_program.empty_constraint_program(manifest).output_contributions
+    outputs = outputs.replace(
+        count=jnp.asarray(internal_capacity, dtype=jnp.int32),
+        valid=jnp.ones((internal_capacity,), dtype=jnp.bool_),
+        source_id=jnp.zeros((internal_capacity,), dtype=jnp.int32),
+        source_transition_index=jnp.zeros((internal_capacity,), dtype=jnp.int16),
+        application_rule_id=jnp.ones((internal_capacity,), dtype=jnp.int16),
+    )
+
+    _, valid, active, overflow = hsm_compiler._compact_public_application_axis(
+        outputs,
+        jnp.ones((1, internal_capacity), dtype=jnp.bool_),
+        jnp.asarray([True]),
+    )
+
+    assert valid.shape == (1, MAX_DIAGNOSTIC_OUTPUTS)
+    assert active.shape == (1, MAX_DIAGNOSTIC_OUTPUTS)
+    assert bool(jnp.all(valid))
+    assert bool(jnp.all(active))
+    assert bool(overflow)
+
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 21,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(1, dtype=jnp.uint32),
+        request=request,
+    )
+    result = result.replace(
+        solver_diagnostics=result.solver_diagnostics.replace(
+            retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32)
+        )
+    )
+    computation = empty_full_diagnostic_computation(result)
+    computation = computation.replace(
+        diagnoses=computation.diagnoses.replace(
+            count=jnp.asarray(1, dtype=jnp.int32),
+            valid=computation.diagnoses.valid.at[0].set(True),
+        ),
+        capacity_exceeded=overflow,
+    )
+    outcome = full_diagnostic_outcome(computation, request)
+
+    assert not bool(outcome.success_valid)
+    assert bool(outcome.failure_valid)
+    assert int(outcome.failure.category) == int(
+        HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE
+    )
+    assert int(outcome.failure.phase) == int(HSMEvaluationPhase.STRUCTURAL_VALIDATION)
+    assert int(outcome.failure.invariant_failure.primary_defect) == int(
+        HSMInvariantDefect.CAPACITY_EXCEEDED
+    )
+
+
+def test_projected_invalid_semantic_rows_use_complete_canonical_padding() -> None:
+    """Projection clears every field owned by an invalid diagnosis carrier row."""
+
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 21,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    padding = empty_hsm_result(
+        generation_id=jnp.asarray(1, dtype=jnp.uint32),
+        request=request,
+    )
+    dirty_connections = padding.play_connections.replace(
+        source_transition_index=padding.play_connections.source_transition_index.at[
+            0
+        ].set(4),
+        focus_card_id=padding.play_connections.focus_card_id.at[0].set(3),
+        prerequisite_card_ids=padding.play_connections.prerequisite_card_ids.at[
+            0, 0
+        ].set(2),
+    )
+    dirty_obligations = padding.obligations.replace(
+        source_transition_index=padding.obligations.source_transition_index.at[0].set(
+            4
+        ),
+        owner_player=padding.obligations.owner_player.at[0].set(1),
+        candidate_card_ids=padding.obligations.candidate_card_ids.at[0, 0].set(2),
+    )
+
+    connections = hsm_compiler._mask_invalid_projected_rows(
+        dirty_connections,
+        padding.play_connections,
+        jnp.zeros_like(padding.play_connections.valid),
+    )
+    obligations = hsm_compiler._mask_invalid_projected_rows(
+        dirty_obligations,
+        padding.obligations,
+        jnp.zeros_like(padding.obligations.valid),
+    )
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, connections, padding.play_connections)
+    )
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, obligations, padding.obligations)
+    )
 
 
 def _evaluate_hsm(*args, **kwargs) -> h_group.HSMResult:
@@ -129,6 +353,49 @@ def _evaluate(
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=h_group.semantic_profile_from_config({}),
     )
+
+
+@pytest.mark.jax
+def test_chronological_compiler_does_not_batch_copy_solver_over_padded_roots() -> None:
+    """Only valid semantic roots may allocate exact copy-matching scratch."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(23, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 21,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    projection = _observer_replay_projection(archive, request)
+    traced = jax.make_jaxpr(compile_chronological_knowledge)(projection, request)
+
+    forbidden_scratch_shapes = {
+        (MAX_BOUNDARIES, MAX_CARDS, MAX_CARDS),
+        (MAX_BOUNDARIES, MAX_CARDS, NUM_IDENTITIES),
+        (MAX_BOUNDARIES, NUM_IDENTITIES, MAX_CARDS),
+    }
+    pending = [traced]
+    while pending:
+        closed = pending.pop()
+        for equation in closed.jaxpr.eqns:
+            for variable in (*equation.invars, *equation.outvars):
+                shape = getattr(getattr(variable, "aval", None), "shape", ())
+                assert shape not in forbidden_scratch_shapes
+            for value in equation.params.values():
+                if isinstance(value, jax.core.ClosedJaxpr):
+                    pending.append(value)
+                elif isinstance(value, (tuple, list)):
+                    pending.extend(
+                        item for item in value if isinstance(item, jax.core.ClosedJaxpr)
+                    )
 
 
 def test_public_result_reports_the_exact_aggregate_it_projects() -> None:

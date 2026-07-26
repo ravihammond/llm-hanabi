@@ -18,6 +18,7 @@ This directory records durable architectural choices whose reversal would be cos
 | [0010](0010-willflame-live-clients-are-compose-managed.md) | Accepted | Willflame Live Clients Are Compose-Managed Per Player |
 | [0011](0011-remote-human-tunnel-uses-cloudflare-quick-tunnel.md) | Accepted | Remote Human Tunnel Uses Cloudflare Quick Tunnel |
 | [0012](0012-sandcastle-uses-host-docker-socket-shim.md) | Accepted | Sandcastle Uses Host Docker Through a Per-Agent Socket Shim |
+| [0013](0013-full-hsm-diagnostics-fail-on-bounded-materialization-overflow.md) | Accepted | Full HSM Diagnostics Fail on Bounded Materialization Overflow |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 

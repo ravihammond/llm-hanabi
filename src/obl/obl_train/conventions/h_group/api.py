@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol, TypeVar, overload
+from typing import Protocol, TypeVar, cast, overload
 
 import jax
 import jax.numpy as jnp
@@ -209,6 +209,102 @@ def evaluate_hsm(
     )
 
 
+def evaluate_full_diagnostic(
+    implementation: HSMImplementation[ArchiveState],
+    archive: ArchiveState,
+    *,
+    target_boundary: jnp.ndarray,
+    evidence_boundary: jnp.ndarray,
+    perspective_player: jnp.ndarray,
+    action_count: jnp.ndarray,
+    noop_action_id: jnp.ndarray,
+    legal_action_mask: jnp.ndarray,
+    semantic_profile: SemanticProfile,
+) -> HSMFullDiagnosticOutcome:
+    """Evaluate and preserve the complete correlated diagnostic outcome.
+
+    This named seam prevents authority and transport adapters from accidentally
+    reducing a full diagnostic to its aggregate ``HSMResult``. Callers that
+    need diagnoses, Physical Guards, consensus, or a typed failure must use
+    this operation.
+
+    Args:
+        implementation: Canonical replay-and-solve implementation.
+        archive: One implementation-owned HSM Archive State.
+        target_boundary: Replay Boundary whose action meaning is interpreted.
+        evidence_boundary: Equal or later boundary supplying grounded evidence.
+        perspective_player: Outer observer whose possible worlds are retained.
+        action_count: Number of real action slots for the selected topology.
+        noop_action_id: Canonical NOOP slot, which is never classified.
+        legal_action_mask: Sole authority-owned physical legality projection.
+        semantic_profile: Stable Level-1 semantic identity and MCVP option.
+
+    Returns:
+        Complete correlated success-or-typed-failure outcome.
+    """
+
+    outcome = evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=target_boundary,
+        evidence_boundary=evidence_boundary,
+        perspective_player=perspective_player,
+        action_count=action_count,
+        noop_action_id=noop_action_id,
+        legal_action_mask=legal_action_mask,
+        semantic_profile=semantic_profile,
+        output_mode=FullDiagnosticMode(),
+    )
+    return cast(HSMFullDiagnosticOutcome, outcome)
+
+
+def evaluate_selected_action(
+    implementation: HSMImplementation[ArchiveState],
+    archive: ArchiveState,
+    *,
+    target_boundary: jnp.ndarray,
+    evidence_boundary: jnp.ndarray,
+    perspective_player: jnp.ndarray,
+    action_count: jnp.ndarray,
+    noop_action_id: jnp.ndarray,
+    legal_action_mask: jnp.ndarray,
+    semantic_profile: SemanticProfile,
+    selected_action_id: jnp.ndarray,
+) -> HSMSelectedActionOutcome:
+    """Evaluate one action without constructing correlated diagnoses.
+
+    Args:
+        implementation: Canonical replay-and-solve implementation.
+        archive: One implementation-owned HSM Archive State.
+        target_boundary: Replay Boundary whose action meaning is interpreted.
+        evidence_boundary: Equal or later boundary supplying grounded evidence.
+        perspective_player: Outer observer whose possible worlds are retained.
+        action_count: Number of real action slots for the selected topology.
+        noop_action_id: Canonical NOOP slot, which is never classified.
+        legal_action_mask: Sole authority-owned physical legality projection.
+        semantic_profile: Stable Level-1 semantic identity and MCVP option.
+        selected_action_id: Authority-legal Canonical Action ID to project.
+
+    Returns:
+        Diagnosis-free selected-action success-or-typed-failure outcome.
+    """
+
+    outcome = evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=target_boundary,
+        evidence_boundary=evidence_boundary,
+        perspective_player=perspective_player,
+        action_count=action_count,
+        noop_action_id=noop_action_id,
+        legal_action_mask=legal_action_mask,
+        semantic_profile=semantic_profile,
+        output_mode=SelectedActionMode(),
+        selected_action_id=selected_action_id,
+    )
+    return cast(HSMSelectedActionOutcome, outcome)
+
+
 def capture_action_time_classification(
     result: HSMResult,
     *,
@@ -265,7 +361,6 @@ def capture_action_time_classification(
         evidence_boundary=result.evidence_boundary,
         perspective_player=result.perspective_player,
         semantic_profile_id=result.semantic_profile_id,
-        exact_status=result.exact_status,
         selected_action_id=selected_action_id,
         final_follow=classification.final_follow_mask[action_id],
         final_violation=classification.final_violation_mask[action_id],

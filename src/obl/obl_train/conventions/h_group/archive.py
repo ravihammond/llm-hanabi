@@ -1403,10 +1403,13 @@ class ArchiveReplaySpine:
 
         from .compiler import (
             compile_chronological_knowledge,
+            compile_multi_root_semantics,
+            compiled_program_invariant_defect,
+            project_compiled_full_diagnostic,
             project_compiled_knowledge,
-            validate_chronological_compilation,
         )
         from .manifests import OutputMode, generate_capacity_manifest
+        from .program import CompiledProgramInvariantDefect
 
         if request.legal_action_mask.shape != (MAX_ACTIONS,) or (
             request.legal_action_mask.dtype != jnp.dtype(jnp.bool_)
@@ -1459,19 +1462,14 @@ class ArchiveReplaySpine:
             & (request.perspective_player >= 0)
             & (request.perspective_player < archive.num_players)
         )
-        manifest_matches = (
-            (request.action_count == expected_action_count)
-            & (request.noop_action_id == request.action_count - 1)
+        manifest_matches = (request.action_count == expected_action_count) & (
+            request.noop_action_id == request.action_count - 1
         )
-        within_capacity = (
-            (request.evidence_boundary <= max_transitions)
-            & (request.target_boundary <= max_transitions)
+        within_capacity = (request.evidence_boundary <= max_transitions) & (
+            request.target_boundary <= max_transitions
         )
         preflight_valid = (
-            topology_supported
-            & coordinate_valid
-            & manifest_matches
-            & within_capacity
+            topology_supported & coordinate_valid & manifest_matches & within_capacity
         )
         preflight_defect = jnp.where(
             ~topology_supported,
@@ -1492,28 +1490,63 @@ class ArchiveReplaySpine:
         ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
             projection = project_observer_replay(archive, request)
             compilation = compile_chronological_knowledge(projection, request)
-            if not isinstance(request.target_boundary, jax.core.Tracer):
-                try:
-                    validate_chronological_compilation(compilation)
-                except ValueError as error:
-                    defect = (
-                        HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE
-                        if "cycle" in str(error)
-                        else HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE
+            multi_root = compile_multi_root_semantics(
+                projection,
+                compilation,
+                request,
+            )
+            program_defect = compiled_program_invariant_defect(multi_root)
+            program_valid = program_defect == int(CompiledProgramInvariantDefect.VALID)
+            published_defect = jnp.where(
+                program_defect
+                == int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE),
+                int(HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE),
+                int(HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
+            ).astype(jnp.uint8)
+
+            def project_valid_compilation(
+                _: None,
+            ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
+                if isinstance(output_mode, FullDiagnosticMode):
+                    computation = project_compiled_full_diagnostic(
+                        projection,
+                        request,
+                        compilation,
+                        multi_root,
                     )
-                    return structural_preflight_failure_outcome(
-                        generation_id=archive.generation_id,
-                        request=request,
-                        output_mode=output_mode,
-                        selected_action_id=selected_action_id,
-                        defect=jnp.asarray(defect, dtype=jnp.uint8),
-                        topology_id=archive.num_players,
-                    )
-            result = project_compiled_knowledge(projection, request, compilation)
-            if isinstance(output_mode, FullDiagnosticMode):
-                return full_diagnostic_outcome(result, request)
-            assert selected_action_id is not None
-            return selected_action_outcome(result, request, selected_action_id)
+                    return full_diagnostic_outcome(computation, request)
+                assert selected_action_id is not None
+                result = project_compiled_knowledge(
+                    projection,
+                    request,
+                    compilation,
+                    multi_root,
+                    selected_action_id,
+                )
+                return selected_action_outcome(result, request, selected_action_id)
+
+            def reject_compilation(
+                _: None,
+            ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
+                return structural_preflight_failure_outcome(
+                    generation_id=archive.generation_id,
+                    request=request,
+                    output_mode=output_mode,
+                    selected_action_id=selected_action_id,
+                    defect=published_defect,
+                    topology_id=archive.num_players,
+                )
+
+            if isinstance(program_valid, jax.core.Tracer):
+                return jax.lax.cond(
+                    program_valid,
+                    project_valid_compilation,
+                    reject_compilation,
+                    operand=None,
+                )
+            if not bool(program_valid):
+                return reject_compilation(None)
+            return project_valid_compilation(None)
 
         def reject_preflight(
             _: None,

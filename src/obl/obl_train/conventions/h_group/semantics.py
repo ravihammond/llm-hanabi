@@ -1,129 +1,138 @@
-"""Canonical Convention Application and justification compilation.
+"""Validated host materialization for canonical numeric HSM diagnostics.
 
-The records in this module are transient deterministic compiler products.  The
-physical archive remains the sole replay input; convention interpretation never
-becomes a new source of physical truth.
+The JAX compiler and exact solver are the sole semantic authority.  This module
+does not compile, solve, rank, relax, or repair semantics.  It validates the
+complete numeric result at the device-to-host boundary and converts it into a
+deterministic, privacy-safe transport object.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
-from enum import IntEnum
-from types import MappingProxyType
-from typing import ClassVar, FrozenSet, Mapping, Optional, Tuple
+from dataclasses import dataclass, fields
+from typing import Any, Tuple
+
+import numpy as np
+
+from .contract import (
+    MAX_ACTIONS,
+    MAX_CARDS,
+    MAX_CONNECTIONS,
+    MAX_DIAGNOSES,
+    MAX_DIAGNOSIS_GUARD_CLAUSES,
+    MAX_DIAGNOSTIC_OUTPUTS,
+    MAX_HAND_SIZE,
+    MAX_OBLIGATIONS,
+    MAX_TRANSITIONS,
+    NUM_CLASSIFIERS,
+    NUM_EVIDENCE_FLAGS,
+    NUM_FOCUSED_MEANINGS,
+    NUM_IDENTITIES,
+    Classifier,
+    EvidenceFlag,
+    FocusedMeaning,
+    HSMApplicationMeaning,
+    HSMApplicationRule,
+    HSMApplicationSubjectKind,
+    HSMEvaluationFailureCategory,
+    HSMEvaluationPhase,
+    HSMFullDiagnosticOutcome,
+    HSMFullDiagnosticPayload,
+    ObligationKind,
+)
+from .identity import (
+    CANONICAL_SEMANTIC_PROGRAM_ID,
+    canonical_semantic_program_digest,
+)
+
+_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
+_TOPOLOGY_BY_ACTION_COUNT = {21: 2, 31: 3, 39: 4, 49: 5}
 
 
-class ApplicationState(IntEnum):
-    """Exact state of a structurally valid Convention Application."""
+class HSMHostContractViolation(ValueError):
+    """Typed structural failure raised before any diagnostic is published."""
 
-    FALSE = 0
-    UNRESOLVED = 1
-    TRUE = 2
+    category = HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE
+    phase = HSMEvaluationPhase.STRUCTURAL_VALIDATION
 
+    def __init__(self, defect: str):
+        """Initialize one privacy-safe host-contract failure."""
 
-class FormulaKind(IntEnum):
-    """Kinds in the canonical Justification Formula DAG."""
-
-    LITERAL_FACT = 0
-    GROUNDED_FACT = 1
-    APPLICATION = 2
-    MEANING_CONSTRAINT = 3
-    ALL = 4
-    ANY = 5
-    TRUE = 6
-    FALSE = 7
+        super().__init__(defect)
+        self.defect = defect
 
 
-class RecordKind(IntEnum):
-    """Disjoint compiler record kinds with different persistence rules."""
+class HSMNumericEvaluationFailure(RuntimeError):
+    """Typed numeric HSM failure selected by a full-diagnostic outcome."""
 
-    LITERAL_FACT = 0
-    GROUNDED_FACT = 1
-    CONVENTION_APPLICATION = 2
-    DERIVED_BELIEF = 3
-    MISTAKEN_ACTION = 4
+    def __init__(self, failure: Any):
+        """Retain the complete numeric failure without publishing padding."""
 
-
-class DerivedBeliefKind(IntEnum):
-    """Diagnosis-visible kinds supported by a Justification Formula."""
-
-    CARD_BELIEF = 0
-    PLAY_CONNECTION = 1
-    CONNECTION_OBLIGATION = 2
+        self.failure = failure
+        category = _enum_label(
+            HSMEvaluationFailureCategory,
+            int(np.asarray(failure.category)),
+        )
+        phase = _enum_label(HSMEvaluationPhase, int(np.asarray(failure.phase)))
+        super().__init__(f"HSM evaluation failed: category={category} phase={phase}")
 
 
-class ClassificationKind(IntEnum):
-    """Compiler-declared classification identities retained in diagnoses."""
+@dataclass(frozen=True, order=True)
+class CardBeliefReason:
+    """One named reason and its exact Physical Card Identity mask."""
 
-    HIERARCHY_RESOLVED = 0
-    RULE_LEVEL = 1
-
-
-class _ExactQueryMode(IntEnum):
-    """Semantics-equivalent exact proposition query strategies."""
-
-    FUSED = 0
-    SEPARATE = 1
+    reason: str
+    identity_mask: int
 
 
-@dataclass(frozen=True)
-class _ExactSolverPolicy:
-    """Non-semantic exact-solver choices used by bounded parity checks.
+@dataclass(frozen=True, order=True)
+class CardBelief:
+    """Lossless observer-relative belief state for one Stable Card."""
 
-    Attributes:
-        branch_order: Optional exact permutation of surviving physical worlds.
-        query_mode: Fused or separate two-sided proposition queries.
-    """
-
-    branch_order: Optional[Tuple[int, ...]] = None
-    query_mode: _ExactQueryMode = _ExactQueryMode.FUSED
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.query_mode, _ExactQueryMode):
-            raise ValueError("exact solver requires a known query mode")
+    stable_card_id: int
+    candidate_identity_mask: int
+    reason_identity_masks: Tuple[CardBeliefReason, ...]
 
 
-@dataclass(frozen=True)
-class SymbolicGuard:
-    """A stable symbolic predicate over correlated physical worlds.
+@dataclass(frozen=True, order=True)
+class CardIdentityRequirement:
+    """One ordered Stable Card requirement and supported identity mask."""
 
-    ``worlds`` is the exact set of world identifiers in which the predicate is
-    true. The human-readable ``name`` is provenance, not a solver preference.
-
-    Attributes:
-        name: Human-readable predicate provenance.
-        worlds: Correlated physical worlds in which the predicate is true.
-    """
-
-    name: str
-    worlds: FrozenSet[int]
-
-    def __post_init__(self) -> None:
-        if not self.name:
-            raise ValueError("a symbolic guard requires a nonempty name")
-        if any(world < 0 for world in self.worlds):
-            raise ValueError("symbolic guard world identifiers must be nonnegative")
+    stable_card_id: int
+    identity_mask: int
 
 
-@dataclass(frozen=True)
-class ConventionApplicationCoordinate:
-    """Stable identity of one observer-relative convention claim.
+@dataclass(frozen=True, order=True)
+class MaterializedPlayConnection:
+    """One complete Play Connection from the numeric diagnostic."""
 
-    The evidence Replay Boundary is deliberately absent. Later evidence
-    re-evaluates this coordinate instead of manufacturing a new application.
+    source_transition: int
+    available_from_boundary: int
+    provenance_id: int
+    focus_card_id: int
+    focus_identity_mask: int
+    prerequisites: Tuple[CardIdentityRequirement, ...]
 
-    Attributes:
-        source_transition: Originating Canonical Transition index.
-        historical_actor: Player who acted at the originating transition.
-        outer_observer: Selected observer whose meaning is compiled.
-        rule: Named H-Group rule proposing the application.
-        meaning: Meaning proposed by the named rule.
-        subject_kind: Kind of affected semantic subject.
-        subject_id: Stable identifier of the affected subject.
-        guard: Exact symbolic world guard for the proposed meaning.
-    """
+
+@dataclass(frozen=True, order=True)
+class MaterializedConnectionObligation:
+    """One complete Prompt or Finesse obligation."""
+
+    kind: str
+    owner_player: int
+    source_transition: int
+    available_from_boundary: int
+    provenance_id: int
+    focus_card_id: int
+    focus_identity_mask: int
+    candidates: Tuple[CardIdentityRequirement, ...]
+    current_candidate_index: int
+
+
+@dataclass(frozen=True, order=True)
+class MaterializedConventionApplication:
+    """One named source-backed Convention Application value."""
 
     source_transition: int
     historical_actor: int
@@ -132,1583 +141,2094 @@ class ConventionApplicationCoordinate:
     meaning: str
     subject_kind: str
     subject_id: int
-    guard: SymbolicGuard
-
-    def __post_init__(self) -> None:
-        if self.source_transition < 0:
-            raise ValueError("application source transition must be nonnegative")
-        if self.historical_actor < 0 or self.outer_observer < 0:
-            raise ValueError("application players must be nonnegative")
-        if not self.rule or not self.meaning or not self.subject_kind:
-            raise ValueError("application rule, meaning, and subject kind are required")
-        if self.subject_id < 0:
-            raise ValueError("application subject ID must be nonnegative")
+    provenance_id: int
+    applicable: bool
 
 
-@dataclass(frozen=True)
-class ConventionApplicationSpec:
-    """One structurally proposed Convention Application.
+@dataclass(frozen=True, order=True)
+class MaterializedClassification:
+    """One active final or rule-level action classification."""
 
-    Attributes:
-        coordinate: Stable coordinate of the proposed application.
-    """
-
-    record_kind: ClassVar[RecordKind] = RecordKind.CONVENTION_APPLICATION
-    coordinate: ConventionApplicationCoordinate
-
-
-@dataclass(frozen=True)
-class ConventionApplication:
-    """One evaluated Convention Application at an evidence boundary.
-
-    Attributes:
-        coordinate: Stable coordinate shared across evidence boundaries.
-        state: Exact three-valued state under the current evidence.
-    """
-
-    record_kind: ClassVar[RecordKind] = RecordKind.CONVENTION_APPLICATION
-    coordinate: ConventionApplicationCoordinate
-    state: ApplicationState
-
-
-@dataclass(frozen=True)
-class MeaningConstraint:
-    """Explicit inclusive true-count requirement over peer meanings.
-
-    Attributes:
-        constraint_id: Stable identifier for the rule-owned constraint.
-        applications: Distinct peer meanings constrained together.
-        minimum_true: Inclusive minimum number of true peer meanings.
-        maximum_true: Inclusive maximum number of true peer meanings.
-    """
-
-    constraint_id: str
-    applications: Tuple[ConventionApplicationCoordinate, ...]
-    minimum_true: int
-    maximum_true: int
-
-    def __post_init__(self) -> None:
-        if not self.constraint_id:
-            raise ValueError("a Meaning Constraint requires a nonempty identifier")
-        if not self.applications:
-            raise ValueError("a Meaning Constraint requires peer applications")
-        if len(set(self.applications)) != len(self.applications):
-            raise ValueError("a Meaning Constraint cannot repeat an application")
-        if (
-            self.minimum_true < 0
-            or self.maximum_true < self.minimum_true
-            or self.maximum_true > len(self.applications)
-        ):
-            raise ValueError("invalid Meaning Constraint inclusive bounds")
-
-
-@dataclass(frozen=True)
-class LiteralFact:
-    """Observer-independent fact reconstructed from immutable replay.
-
-    Attributes:
-        fact_id: Stable fact identifier.
-        subject_kind: Kind of physical subject described by the fact.
-        subject_id: Stable identifier of the physical subject.
-    """
-
-    record_kind: ClassVar[RecordKind] = RecordKind.LITERAL_FACT
-    fact_id: str
-    subject_kind: str
-    subject_id: int
-
-    def __post_init__(self) -> None:
-        _validate_named_record(self.fact_id, self.subject_kind, self.subject_id)
-
-
-@dataclass(frozen=True)
-class GroundedFact:
-    """Authority-validated physical restriction independent of convention.
-
-    Attributes:
-        fact_id: Stable fact identifier.
-        subject_kind: Kind of physical subject described by the fact.
-        subject_id: Stable identifier of the physical subject.
-    """
-
-    record_kind: ClassVar[RecordKind] = RecordKind.GROUNDED_FACT
-    fact_id: str
-    subject_kind: str
-    subject_id: int
-
-    def __post_init__(self) -> None:
-        _validate_named_record(self.fact_id, self.subject_kind, self.subject_id)
-
-
-@dataclass(frozen=True)
-class FormulaNode:
-    """One canonical hash-consed node in a Justification Formula DAG.
-
-    Attributes:
-        formula_id: SHA-256 identifier derived from canonical node content.
-        kind: Fact, application, constraint, constant, or logical node kind.
-        reference: Stable referenced record identifier for referenced leaves.
-        application: Stable application coordinate for application leaves.
-        children: Canonically ordered child formula identifiers.
-    """
-
-    formula_id: str
-    kind: FormulaKind
-    reference: str = ""
-    application: Optional[ConventionApplicationCoordinate] = None
-    children: Tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class DerivedBelief:
-    """Convention-dependent semantic record supported by one formula root.
-
-    Attributes:
-        belief_id: Stable derived-belief identifier.
-        subject_kind: Kind of semantic subject described by the belief.
-        subject_id: Stable identifier of the semantic subject.
-        formula_id: Canonical complete-justification root.
-        belief_kind: Diagnosis-visible semantic output kind.
-    """
-
-    record_kind: ClassVar[RecordKind] = RecordKind.DERIVED_BELIEF
-    belief_id: str
-    subject_kind: str
-    subject_id: int
-    formula_id: str
-    belief_kind: DerivedBeliefKind = DerivedBeliefKind.CARD_BELIEF
-
-    def __post_init__(self) -> None:
-        _validate_named_record(self.belief_id, self.subject_kind, self.subject_id)
-        if not self.formula_id:
-            raise ValueError("a Derived Belief requires a Justification Formula")
-        if not isinstance(self.belief_kind, DerivedBeliefKind):
-            raise ValueError("a Derived Belief requires a known semantic output kind")
-
-
-@dataclass(frozen=True)
-class SemanticValueSpec:
-    """One additional compiler-declared Boolean semantic output.
-
-    Attributes:
-        value_id: Stable identity of the declared semantic value.
-        formula_id: Formula deciding the value in each complete diagnosis.
-    """
-
-    value_id: str
-    formula_id: str
-
-    def __post_init__(self) -> None:
-        if not self.value_id or not self.formula_id:
-            raise ValueError("a Semantic Value Spec requires complete identifiers")
-
-
-@dataclass(frozen=True)
-class DiagnosisOutputSpec:
-    """Compiler-owned roots that define the full-diagnostic signature.
-
-    A ``None`` field requests every declaration of that kind. An empty tuple
-    explicitly requests none.
-
-    Attributes:
-        applications: Requested Convention Application coordinates.
-        beliefs: Requested reason-separated Derived Belief identifiers.
-        classifications: Requested classification row identifiers.
-        semantic_values: Requested additional semantic value identifiers.
-    """
-
-    applications: Optional[Tuple[ConventionApplicationCoordinate, ...]] = None
-    beliefs: Optional[Tuple[str, ...]] = None
-    classifications: Optional[Tuple[str, ...]] = None
-    semantic_values: Optional[Tuple[str, ...]] = None
-
-    def __post_init__(self) -> None:
-        for requested in (
-            self.applications,
-            self.beliefs,
-            self.classifications,
-            self.semantic_values,
-        ):
-            if requested is not None and len(set(requested)) != len(requested):
-                raise ValueError("diagnosis outputs cannot contain duplicate roots")
-
-
-@dataclass(frozen=True)
-class ClassificationSpec:
-    """One compiler-declared hierarchy-resolved classification output.
-
-    Attributes:
-        classification_id: Stable rule-and-action row identifier.
-        follow_formula_id: Formula proving Follow in a complete diagnosis.
-        violation_formula_id: Formula proving Violation in a complete diagnosis.
-        classification_kind: Hierarchy-resolved or rule-level row identity.
-    """
-
-    classification_id: str
-    follow_formula_id: str
-    violation_formula_id: str
-    classification_kind: ClassificationKind = ClassificationKind.HIERARCHY_RESOLVED
-
-    def __post_init__(self) -> None:
-        if (
-            not self.classification_id
-            or not self.follow_formula_id
-            or not self.violation_formula_id
-        ):
-            raise ValueError("a Classification Spec requires complete identifiers")
-        if not isinstance(self.classification_kind, ClassificationKind):
-            raise ValueError("a Classification Spec requires a known row kind")
-
-
-@dataclass(frozen=True)
-class HSMClassification:
-    """One exact Follow/Violation row in a diagnosis or aggregate projection.
-
-    Attributes:
-        follow: Whether this complete world follows the declared row.
-        violation: Whether this complete world violates the declared row.
-        classification_kind: Hierarchy-resolved or rule-level row identity.
-    """
-
+    action_id: int
+    classifier: str
     follow: bool
     violation: bool
-    classification_kind: ClassificationKind = ClassificationKind.HIERARCHY_RESOLVED
+
+
+@dataclass(frozen=True, order=True)
+class MaterializedMistakenAction:
+    """One shared historical action proven violating in every diagnosis."""
+
+    transition_index: int
+    historical_actor: int
+    action_id: int
+    violating_classifiers: Tuple[str, ...]
+
+
+@dataclass(frozen=True, order=True)
+class MaterializedSemanticValue:
+    """One named focused meaning or semantic-evidence value."""
+
+    action_id: int
+    category: str
+    name: str
+    active: bool
 
 
 @dataclass(frozen=True)
-class _SelectedWitnesses:
-    """Minimal exact state retained by selected-action solving.
+class MaterializedPhysicalGuard:
+    """Privacy-safe exact symbolic clauses supporting one diagnosis.
 
-    Attributes:
-        diagnosis_exists: Whether physical feasibility has a surviving world.
-        non_follow_exists: Whether any surviving world does not Follow.
-        violation_exists: Whether any surviving world Violates.
+    ``clause_ids`` are SHA-256 commitments over the exact symbolic residual
+    domains and Convention Application assignment.  The browser never receives
+    raw identity masks or concrete hidden card identities.
     """
 
-    diagnosis_exists: bool
-    non_follow_exists: bool
-    violation_exists: bool
-
-
-def _beliefs_of_kind(
-    beliefs: Mapping[str, DerivedBelief],
-    belief_kind: DerivedBeliefKind,
-) -> Mapping[str, DerivedBelief]:
-    """Return an immutable projection of one diagnosis-visible belief kind."""
-
-    return MappingProxyType(
-        {
-            belief_id: belief
-            for belief_id, belief in beliefs.items()
-            if belief.belief_kind is belief_kind
-        }
-    )
-
-
-@dataclass(frozen=True)
-class HSMDiagnosis:
-    """One complete correlated semantic signature and its Physical Guard.
-
-    Attributes:
-        physical_guard: Symbolic guard shared by exactly equivalent worlds.
-        applications: Requested Convention Application values.
-        active_beliefs: Requested beliefs true in this diagnosis.
-        classifications: Requested hierarchy-resolved and rule-level rows.
-        semantic_values: Requested additional compiler-declared values.
-    """
-
-    physical_guard: SymbolicGuard
-    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication]
-    active_beliefs: Mapping[str, DerivedBelief]
-    classifications: Mapping[str, HSMClassification]
-    semantic_values: Mapping[str, bool]
-
-    @property
-    def play_connections(self) -> Mapping[str, DerivedBelief]:
-        """Return reason-separated Play Connections in this diagnosis."""
-
-        return _beliefs_of_kind(
-            self.active_beliefs,
-            DerivedBeliefKind.PLAY_CONNECTION,
-        )
-
-    @property
-    def connection_obligations(self) -> Mapping[str, DerivedBelief]:
-        """Return reason-separated Connection Obligations in this diagnosis."""
-
-        return _beliefs_of_kind(
-            self.active_beliefs,
-            DerivedBeliefKind.CONNECTION_OBLIGATION,
-        )
-
-
-@dataclass(frozen=True)
-class HSMConsensus:
-    """Semantic claims that are true in every surviving HSM Diagnosis.
-
-    Attributes:
-        applications: Requested applications true in every diagnosis.
-        active_beliefs: Requested beliefs active in every diagnosis.
-        classifications: Universal Follow and universal Violation row values.
-        semantic_values: Additional values true in every diagnosis.
-    """
-
-    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication]
-    active_beliefs: Mapping[str, DerivedBelief]
-    classifications: Mapping[str, HSMClassification]
-    semantic_values: Mapping[str, bool]
-
-    @property
-    def play_connections(self) -> Mapping[str, DerivedBelief]:
-        """Return Play Connections shared by every diagnosis."""
-
-        return _beliefs_of_kind(
-            self.active_beliefs,
-            DerivedBeliefKind.PLAY_CONNECTION,
-        )
-
-    @property
-    def connection_obligations(self) -> Mapping[str, DerivedBelief]:
-        """Return Connection Obligations shared by every diagnosis."""
-
-        return _beliefs_of_kind(
-            self.active_beliefs,
-            DerivedBeliefKind.CONNECTION_OBLIGATION,
-        )
-
-
-@dataclass(frozen=True)
-class MistakenActionCandidate:
-    """A compiler-owned candidate for universal mistaken-action proof.
-
-    Attributes:
-        transition: Canonical Transition whose violation must be proven.
-        formula_id: Canonical universal-proof formula root.
-    """
-
-    transition: int
-    formula_id: str
-
-    def __post_init__(self) -> None:
-        if self.transition < 0:
-            raise ValueError("a Mistaken Action candidate must be nonnegative")
-        if not self.formula_id:
-            raise ValueError(
-                "a Mistaken Action candidate requires a Justification Formula"
-            )
-
-
-@dataclass(frozen=True)
-class MistakenAction:
-    """A separately typed universally proven convention violation record.
-
-    Attributes:
-        transition: Canonical Transition proven mistaken.
-        formula_id: Canonical universal-proof formula root.
-    """
-
-    record_kind: ClassVar[RecordKind] = RecordKind.MISTAKEN_ACTION
-    transition: int
-    formula_id: str
-
-    def __post_init__(self) -> None:
-        if self.transition < 0:
-            raise ValueError("a Mistaken Action transition must be nonnegative")
-        if not self.formula_id:
-            raise ValueError("a Mistaken Action requires a Justification Formula")
-
-
-def _validate_named_record(record_id: str, subject_kind: str, subject_id: int) -> None:
-    if not record_id or not subject_kind:
-        raise ValueError("record and subject identifiers must be nonempty")
-    if subject_id < 0:
-        raise ValueError("record subject ID must be nonnegative")
-
-
-def _application_payload(
-    coordinate: ConventionApplicationCoordinate,
-) -> Mapping[str, object]:
-    return {
-        "source_transition": coordinate.source_transition,
-        "historical_actor": coordinate.historical_actor,
-        "outer_observer": coordinate.outer_observer,
-        "rule": coordinate.rule,
-        "meaning": coordinate.meaning,
-        "subject_kind": coordinate.subject_kind,
-        "subject_id": coordinate.subject_id,
-        "guard": {
-            "name": coordinate.guard.name,
-            "worlds": sorted(coordinate.guard.worlds),
-        },
-    }
-
-
-def _meaning_peer_key(
-    coordinate: ConventionApplicationCoordinate,
-) -> tuple[int, int, int, str, str, int]:
-    return (
-        coordinate.source_transition,
-        coordinate.historical_actor,
-        coordinate.outer_observer,
-        coordinate.rule,
-        coordinate.subject_kind,
-        coordinate.subject_id,
-    )
-
-
-def canonical_formula(
-    kind: FormulaKind,
-    *,
-    reference: str = "",
-    application: Optional[ConventionApplicationCoordinate] = None,
-    children: Tuple[FormulaNode, ...] = (),
-) -> FormulaNode:
-    """Construct one canonically identified Justification Formula node.
-
-    Args:
-        kind: Fact, application-state, constraint, or logical node kind.
-        reference: Stable fact or Meaning Constraint identifier for a leaf.
-        application: Stable Convention Application coordinate for a leaf.
-        children: Complete child nodes for an ``ALL`` or ``ANY`` node.
-
-    Returns:
-        A node whose SHA-256 identifier is derived from canonical content.
-
-    Raises:
-        ValueError: If the payload is malformed or not a complete formula node.
-    """
-
-    if kind in (FormulaKind.ALL, FormulaKind.ANY):
-        if reference or application is not None:
-            raise ValueError("ALL and ANY formula nodes accept only children")
-        if any(not isinstance(child, FormulaNode) for child in children):
-            raise ValueError("ALL and ANY require complete child formula nodes")
-        decisive_kind = (
-            FormulaKind.FALSE if kind is FormulaKind.ALL else FormulaKind.TRUE
-        )
-        identity_kind = (
-            FormulaKind.TRUE if kind is FormulaKind.ALL else FormulaKind.FALSE
-        )
-        if any(child.kind is decisive_kind for child in children):
-            return canonical_formula(decisive_kind)
-        child_by_id = {
-            child.formula_id: child
-            for child in children
-            if child.kind is not identity_kind
-        }
-        child_ids = []
-        for child in child_by_id.values():
-            if child.kind is kind:
-                child_ids.extend(child.children)
-            else:
-                child_ids.append(child.formula_id)
-        canonical_children = tuple(sorted(set(child_ids)))
-        if not canonical_children:
-            return canonical_formula(identity_kind)
-        if len(canonical_children) == 1:
-            only_child = child_by_id.get(canonical_children[0])
-            if only_child is None:
-                raise ValueError(
-                    "safe formula reduction requires a complete child node"
-                )
-            return only_child
-    else:
-        if children:
-            raise ValueError("formula leaves cannot contain children")
-        canonical_children = ()
-        if kind in (FormulaKind.TRUE, FormulaKind.FALSE):
-            if reference or application is not None:
-                raise ValueError("constant formula nodes accept no payload")
-        elif kind is FormulaKind.APPLICATION:
-            if application is None or reference:
-                raise ValueError("an application formula leaf requires one application")
-        elif application is not None or not reference:
-            raise ValueError("a referenced formula leaf requires one record reference")
-
-    payload = {
-        "kind": int(kind),
-        "reference": reference,
-        "application": (
-            _application_payload(application) if application is not None else None
-        ),
-        "children": canonical_children,
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    formula_id = hashlib.sha256(encoded).hexdigest()
-    return FormulaNode(
-        formula_id=formula_id,
-        kind=kind,
-        reference=reference,
-        application=application,
-        children=canonical_children,
-    )
-
-
-@dataclass(frozen=True)
-class ConventionProgram:
-    """Canonical semantic inputs emitted by H-Group rules.
-
-    Attributes:
-        literal_facts: Immutable physical facts reconstructed from replay.
-        grounded_facts: Authority-validated physical facts.
-        applications: Structurally proposed convention meanings.
-        meaning_constraints: Rule-owned constraints over peer meanings.
-        formulas: Canonical shared Justification Formula nodes.
-        derived_beliefs: Convention-dependent semantic output declarations.
-        classifications: Compiler-declared hierarchy-resolved output rows.
-        semantic_values: Additional compiler-declared Boolean outputs.
-        outputs: Roots defining the exact full-diagnostic signature.
-        mistaken_action_candidates: Actions with compiler-owned universal proofs.
-    """
-
-    literal_facts: Tuple[LiteralFact, ...] = ()
-    grounded_facts: Tuple[GroundedFact, ...] = ()
-    applications: Tuple[ConventionApplicationSpec, ...] = ()
-    meaning_constraints: Tuple[MeaningConstraint, ...] = ()
-    formulas: Tuple[FormulaNode, ...] = ()
-    derived_beliefs: Tuple[DerivedBelief, ...] = ()
-    classifications: Tuple[ClassificationSpec, ...] = ()
-    semantic_values: Tuple[SemanticValueSpec, ...] = ()
-    outputs: DiagnosisOutputSpec = DiagnosisOutputSpec()
-    mistaken_action_candidates: Tuple[MistakenActionCandidate, ...] = ()
-
-
-def _application_state(
-    guard: SymbolicGuard, surviving_worlds: FrozenSet[int]
-) -> ApplicationState:
-    return _state_from_true_worlds(guard.worlds & surviving_worlds, surviving_worlds)
-
-
-def _state_from_true_worlds(
-    true_worlds: FrozenSet[int], surviving_worlds: FrozenSet[int]
-) -> ApplicationState:
-    if not true_worlds:
-        return ApplicationState.FALSE
-    if true_worlds == surviving_worlds:
-        return ApplicationState.TRUE
-    return ApplicationState.UNRESOLVED
-
-
-@dataclass(frozen=True)
-class ConventionCompilation:
-    """Evaluated semantic products and their current evidence coordinate.
-
-    Attributes:
-        program: Canonical rule-owned semantic program.
-        evidence_boundary: Replay Boundary supplying current evidence.
-        surviving_worlds: Exact correlated worlds surviving that evidence.
-        applications: Evaluated applications keyed by stable coordinate.
-        literal_facts: Immutable literal facts keyed by stable identifier.
-        grounded_facts: Immutable grounded facts keyed by stable identifier.
-        meaning_constraints: Rule-owned constraints keyed by identifier.
-        constraint_states: Exact states of Meaning Constraints.
-        formula_states: Exact states of canonical formula nodes.
-        active_beliefs: Beliefs with at least one possible justification.
-        diagnoses: Complete correlated semantic signatures.
-        consensus: Claims true in every diagnosis.
-        aggregate_classifications: Universal Follow and existential Violation.
-        mistaken_actions: Universally proven mistaken actions by transition.
-        reevaluated_formula_ids: Reverse dependency closure affected by evidence.
-    """
-
-    program: ConventionProgram
+    clause_ids: Tuple[str, ...]
     evidence_boundary: int
-    surviving_worlds: FrozenSet[int]
-    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication]
-    literal_facts: Mapping[str, LiteralFact]
-    grounded_facts: Mapping[str, GroundedFact]
-    meaning_constraints: Mapping[str, MeaningConstraint]
-    constraint_states: Mapping[str, ApplicationState]
-    formula_states: Mapping[str, ApplicationState]
-    active_beliefs: Mapping[str, DerivedBelief]
-    diagnoses: Tuple[HSMDiagnosis, ...]
-    consensus: HSMConsensus
-    aggregate_classifications: Mapping[str, HSMClassification]
-    mistaken_actions: Mapping[int, MistakenAction]
-    reevaluated_formula_ids: FrozenSet[str]
-
-    def with_evidence(
-        self,
-        *,
-        evidence_boundary: int,
-        surviving_worlds: FrozenSet[int],
-    ) -> "ConventionCompilation":
-        """Re-evaluate stable applications under later Observer-Legal Evidence.
-
-        Args:
-            evidence_boundary: Equal-or-later Replay Boundary supplying evidence.
-            surviving_worlds: Exact monotone subset of still-compatible worlds.
-
-        Returns:
-            A new transient compilation at the later evidence coordinate.
-
-        Raises:
-            ValueError: If evidence moves backward, restores a world, eliminates
-                every world, or reverses an already proven Boolean application.
-        """
-
-        if evidence_boundary < self.evidence_boundary:
-            raise ValueError("later evidence cannot move the Replay Boundary backward")
-        if not surviving_worlds:
-            raise ValueError("Observer-Legal Evidence leaves no surviving world")
-        if not surviving_worlds <= self.surviving_worlds:
-            raise ValueError("later evidence cannot restore eliminated physical worlds")
-
-        updated = _compile_convention_program(
-            self.program,
-            evidence_boundary=evidence_boundary,
-            surviving_worlds=surviving_worlds,
-            previous=self,
-        )
-        for coordinate, prior in self.applications.items():
-            current = updated.applications[coordinate]
-            if (
-                prior.state is not ApplicationState.UNRESOLVED
-                and current.state is not prior.state
-            ):
-                raise ValueError(
-                    "later evidence reversed a proven Convention Application"
-                )
-        return updated
+    semantic_profile_id: int
 
 
-def _unique_records(records, *, name: str) -> dict:
-    unique = {}
-    for record in records:
-        record_id = getattr(record, name)
-        if record_id in unique:
-            raise ValueError(f"duplicate {type(record).__name__} identifier")
-        unique[record_id] = record
-    return unique
+@dataclass(frozen=True)
+class MaterializedHSMDiagnosis:
+    """One complete, typed, correlated host diagnosis."""
+
+    label: str
+    physical_guard: MaterializedPhysicalGuard
+    applications: Tuple[MaterializedConventionApplication, ...]
+    card_beliefs: Tuple[CardBelief, ...]
+    play_connections: Tuple[MaterializedPlayConnection, ...]
+    connection_obligations: Tuple[MaterializedConnectionObligation, ...]
+    classifications: Tuple[MaterializedClassification, ...]
+    semantic_values: Tuple[MaterializedSemanticValue, ...]
 
 
-def _validate_formulas(
-    program: ConventionProgram,
-    literal_facts: Mapping[str, LiteralFact],
-    grounded_facts: Mapping[str, GroundedFact],
-    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication],
-    meaning_constraints: Mapping[str, MeaningConstraint],
-) -> tuple[dict[str, FormulaNode], dict[str, set[str]]]:
-    formulas: dict[str, FormulaNode] = {}
-    for node in program.formulas:
-        if node.formula_id in formulas:
-            raise ValueError("duplicate noncanonical Justification Formula node")
-        formulas[node.formula_id] = node
+@dataclass(frozen=True)
+class MaterializedHSMConsensus:
+    """Complete typed projection shared across all diagnoses."""
 
-    parents = {formula_id: set() for formula_id in formulas}
-    for node in formulas.values():
-        if node.kind in (FormulaKind.ALL, FormulaKind.ANY):
-            if any(child not in formulas for child in node.children):
-                raise ValueError("dangling child Justification Formula reference")
-            for child in node.children:
-                parents[child].add(node.formula_id)
-
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(formula_id: str) -> None:
-        if formula_id in visiting:
-            raise ValueError("Justification Formula cycle")
-        if formula_id in visited:
-            return
-        visiting.add(formula_id)
-        for child in formulas[formula_id].children:
-            if child in formulas:
-                visit(child)
-        visiting.remove(formula_id)
-        visited.add(formula_id)
-
-    for formula_id in formulas:
-        visit(formula_id)
-
-    for node in formulas.values():
-        canonical = canonical_formula(
-            node.kind,
-            reference=node.reference,
-            application=node.application,
-            children=tuple(formulas[child] for child in node.children),
-        )
-        if canonical != node:
-            raise ValueError("noncanonical Justification Formula node")
-        if node.kind is FormulaKind.LITERAL_FACT:
-            if node.reference not in literal_facts:
-                raise ValueError("dangling Literal Fact formula reference")
-        elif node.kind is FormulaKind.GROUNDED_FACT:
-            if node.reference not in grounded_facts:
-                raise ValueError("dangling Grounded Fact formula reference")
-        elif node.kind is FormulaKind.APPLICATION:
-            if node.application not in applications:
-                raise ValueError("dangling Convention Application formula reference")
-        elif node.kind is FormulaKind.MEANING_CONSTRAINT:
-            if node.reference not in meaning_constraints:
-                raise ValueError("dangling Meaning Constraint formula reference")
-    return formulas, parents
+    applications: Tuple[MaterializedConventionApplication, ...]
+    card_beliefs: Tuple[CardBelief, ...]
+    play_connections: Tuple[MaterializedPlayConnection, ...]
+    connection_obligations: Tuple[MaterializedConnectionObligation, ...]
+    classifications: Tuple[MaterializedClassification, ...]
+    semantic_values: Tuple[MaterializedSemanticValue, ...]
 
 
-def _formula_true_worlds(
-    formula_id: str,
-    formulas: Mapping[str, FormulaNode],
-    constraint_true_worlds: Mapping[str, FrozenSet[int]],
-    true_worlds: Mapping[str, FrozenSet[int]],
-    surviving_worlds: FrozenSet[int],
-    disabled_source_transitions: FrozenSet[int] = frozenset(),
-) -> FrozenSet[int]:
-    node = formulas[formula_id]
-    if node.kind in (
-        FormulaKind.LITERAL_FACT,
-        FormulaKind.GROUNDED_FACT,
-        FormulaKind.TRUE,
-    ):
-        return surviving_worlds
-    if node.kind is FormulaKind.FALSE:
-        return frozenset()
-    if node.kind is FormulaKind.APPLICATION:
-        assert node.application is not None
-        if node.application.source_transition in disabled_source_transitions:
-            return frozenset()
-        return node.application.guard.worlds & surviving_worlds
-    if node.kind is FormulaKind.MEANING_CONSTRAINT:
-        return constraint_true_worlds[node.reference]
-    child_true_worlds = tuple(true_worlds[child] for child in node.children)
-    if node.kind is FormulaKind.ALL:
-        return frozenset.intersection(*child_true_worlds)
-    if node.kind is FormulaKind.ANY:
-        return frozenset.union(*child_true_worlds)
-    raise AssertionError(f"unsupported formula kind: {node.kind}")
+@dataclass(frozen=True)
+class MaterializedHSMFullDiagnostic:
+    """Deterministic host-domain view of a successful full diagnostic."""
+
+    generation_id: int
+    target_boundary: int
+    evidence_boundary: int
+    perspective_player: int
+    semantic_program_id: str
+    semantic_profile_id: int
+    mistaken_actions: Tuple[MaterializedMistakenAction, ...]
+    aggregate_action_classifications: Tuple[MaterializedClassification, ...]
+    diagnoses: Tuple[MaterializedHSMDiagnosis, ...]
+    consensus: MaterializedHSMConsensus
+
+    def to_payload(self) -> dict[str, object]:
+        """Return the deterministic transport primitive for this DTO."""
+
+        return _dto_primitive(self)
+
+    def to_json_bytes(self) -> bytes:
+        """Return canonical JSON bytes for transport and regression checks."""
+
+        return json.dumps(
+            self.to_payload(),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
 
 
-def _affected_formula_closure(
-    parents: Mapping[str, set[str]],
-    changed_formulas: set[str],
-) -> set[str]:
-    affected = set(changed_formulas)
-    pending = list(affected)
-    while pending:
-        for parent in parents[pending.pop()]:
-            if parent not in affected:
-                affected.add(parent)
-                pending.append(parent)
-    return affected
+@dataclass(frozen=True)
+class _MaterializedDiagnosisDraft:
+    """Complete semantic fields and exact host-only clause identities."""
+
+    applications: Tuple[MaterializedConventionApplication, ...]
+    card_beliefs: Tuple[CardBelief, ...]
+    play_connections: Tuple[MaterializedPlayConnection, ...]
+    connection_obligations: Tuple[MaterializedConnectionObligation, ...]
+    classifications: Tuple[MaterializedClassification, ...]
+    semantic_values: Tuple[MaterializedSemanticValue, ...]
+    clause_ids: Tuple[str, ...]
+    evidence_boundary: int
+    semantic_profile_id: int
 
 
-def _formula_source_transitions(
-    formulas: Mapping[str, FormulaNode],
-    meaning_constraints: Mapping[str, MeaningConstraint],
-) -> Mapping[str, FrozenSet[int]]:
-    """Return Convention Application provenance for every canonical formula."""
+def _fail(message: str) -> None:
+    """Raise one typed host-contract violation."""
 
-    sources: dict[str, FrozenSet[int]] = {}
-
-    def collect(formula_id: str) -> FrozenSet[int]:
-        if formula_id in sources:
-            return sources[formula_id]
-        node = formulas[formula_id]
-        if node.kind is FormulaKind.APPLICATION:
-            assert node.application is not None
-            result = frozenset({node.application.source_transition})
-        elif node.kind is FormulaKind.MEANING_CONSTRAINT:
-            result = frozenset(
-                application.source_transition
-                for application in meaning_constraints[node.reference].applications
-            )
-        else:
-            result = frozenset().union(*(collect(child) for child in node.children))
-        sources[formula_id] = result
-        return result
-
-    for formula_id in formulas:
-        collect(formula_id)
-    return MappingProxyType(sources)
+    raise HSMHostContractViolation(message)
 
 
-def _semantic_signature_hash(signature: tuple) -> str:
-    """Return the non-authoritative shortlist hash for a semantic signature."""
+def _require(condition: bool, message: str) -> None:
+    """Require one host-side structural invariant."""
 
-    encoded = json.dumps(signature, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()[:16]
+    if not condition:
+        _fail(message)
 
 
-def _requested_items(
-    records: Mapping,
-    requested: Optional[tuple],
+def _array(
+    value: Any,
     *,
-    description: str,
-) -> tuple:
-    """Resolve and canonically order compiler-declared output roots."""
+    name: str,
+    shape: tuple[int, ...],
+    dtype: str,
+) -> np.ndarray:
+    """Return one exactly shaped and typed host array."""
 
-    requested_keys = tuple(records) if requested is None else requested
-    if any(key not in records for key in requested_keys):
-        raise ValueError(f"diagnosis output has a dangling {description} reference")
+    array = np.asarray(value)
+    _require(array.shape == shape, f"{name} has shape {array.shape}, expected {shape}")
+    _require(
+        str(array.dtype) == dtype, f"{name} has dtype {array.dtype}, expected {dtype}"
+    )
+    return array
 
-    def canonical_key(item: tuple) -> str:
-        key, _ = item
-        if isinstance(key, ConventionApplicationCoordinate):
-            return json.dumps(
-                _application_payload(key),
-                sort_keys=True,
-                separators=(",", ":"),
+
+def _scalar(value: Any, *, name: str, dtype: str) -> int:
+    """Return one exactly typed scalar integer."""
+
+    return int(_array(value, name=name, shape=(), dtype=dtype))
+
+
+def _enum_label(enum_type: type, value: int) -> str:
+    """Return a canonical lower-case label for a validated numeric enum."""
+
+    try:
+        return enum_type(value).name.lower().replace("_", "-")
+    except ValueError as error:
+        raise HSMHostContractViolation(
+            f"unknown {enum_type.__name__} value in full diagnostic: {value}"
+        ) from error
+
+
+def _numeric_row(table: Any, index: int) -> Any:
+    """Select one leading-axis row from a numeric flax dataclass."""
+
+    return type(table)(
+        **{field.name: getattr(table, field.name)[index] for field in fields(table)}
+    )
+
+
+def _dto_primitive(value: Any) -> Any:
+    """Convert one typed DTO into exact JSON-compatible primitives."""
+
+    if hasattr(value, "__dataclass_fields__"):
+        return {
+            field.name: _dto_primitive(getattr(value, field.name))
+            for field in fields(value)
+        }
+    if isinstance(value, tuple):
+        return [_dto_primitive(item) for item in value]
+    return value
+
+
+def _identity_mask(mask: int, *, name: str, allow_zero: bool = False) -> None:
+    """Validate one bounded 25-identity bit mask."""
+
+    _require(mask >= 0 and mask & ~_IDENTITY_MASK == 0, f"{name} is out of range")
+    if not allow_zero:
+        _require(mask != 0, f"{name} cannot be empty")
+
+
+def _validate_card_notes(
+    card_notes: Any,
+    *,
+    prefix: tuple[int, ...],
+    name: str,
+) -> None:
+    """Validate exact card-note shapes, ranges, masks, and padding."""
+
+    shape = prefix + (MAX_HAND_SIZE,)
+    valid = _array(card_notes.valid, name=f"{name}.valid", shape=shape, dtype="bool")
+    stable = _array(
+        card_notes.stable_card_id,
+        name=f"{name}.stable_card_id",
+        shape=shape,
+        dtype="int8",
+    )
+    mask_fields = (
+        "candidate_identity_mask",
+        "play_identity_mask",
+        "ready_play_identity_mask",
+        "waiting_play_identity_mask",
+        "five_save_identity_mask",
+        "two_save_identity_mask",
+        "critical_save_identity_mask",
+        "prompt_identity_mask",
+        "finesse_identity_mask",
+        "good_touch_identity_mask",
+        "trash_identity_mask",
+    )
+    masks = {
+        field: _array(
+            getattr(card_notes, field),
+            name=f"{name}.{field}",
+            shape=shape,
+            dtype="uint32",
+        )
+        for field in mask_fields
+    }
+    rows = int(np.prod(prefix, dtype=int)) if prefix else 1
+    flat_valid = valid.reshape(rows, MAX_HAND_SIZE)
+    flat_stable = stable.reshape(rows, MAX_HAND_SIZE)
+    flat_masks = {
+        field: values.reshape(rows, MAX_HAND_SIZE) for field, values in masks.items()
+    }
+    for row in range(rows):
+        ids: list[int] = []
+        for slot in range(MAX_HAND_SIZE):
+            if not bool(flat_valid[row, slot]):
+                _require(
+                    int(flat_stable[row, slot]) == -1,
+                    f"{name} padded card ID is not -1",
+                )
+                _require(
+                    all(int(values[row, slot]) == 0 for values in flat_masks.values()),
+                    f"{name} padded card masks are not zero",
+                )
+                continue
+            card_id = int(flat_stable[row, slot])
+            _require(0 <= card_id < MAX_CARDS, f"{name} card ID is out of range")
+            ids.append(card_id)
+            candidate = int(flat_masks["candidate_identity_mask"][row, slot])
+            _identity_mask(candidate, name=f"{name} candidate mask")
+            for field, values in flat_masks.items():
+                mask = int(values[row, slot])
+                _identity_mask(
+                    mask,
+                    name=f"{name} {field}",
+                    allow_zero=field != "candidate_identity_mask",
+                )
+                _require(
+                    mask & ~candidate == 0,
+                    f"{name} {field} is not a subset of the candidate mask",
+                )
+        _require(len(ids) == len(set(ids)), f"{name} repeats a Stable Card ID")
+
+
+def _validate_play_connections(
+    table: Any,
+    *,
+    prefix: tuple[int, ...],
+    name: str,
+    evidence_boundary: int,
+) -> None:
+    """Validate complete Play Connection rows and canonical padding."""
+
+    row_shape = prefix + (MAX_CONNECTIONS,)
+    matrix_shape = row_shape + (MAX_CARDS,)
+    valid = _array(table.valid, name=f"{name}.valid", shape=row_shape, dtype="bool")
+    source = _array(
+        table.source_transition_index,
+        name=f"{name}.source_transition_index",
+        shape=row_shape,
+        dtype="int16",
+    )
+    available = _array(
+        table.available_from_boundary,
+        name=f"{name}.available_from_boundary",
+        shape=row_shape,
+        dtype="int16",
+    )
+    provenance = _array(
+        table.provenance_id,
+        name=f"{name}.provenance_id",
+        shape=row_shape,
+        dtype="int16",
+    )
+    focus = _array(
+        table.focus_card_id,
+        name=f"{name}.focus_card_id",
+        shape=row_shape,
+        dtype="int8",
+    )
+    focus_mask = _array(
+        table.focus_identity_mask,
+        name=f"{name}.focus_identity_mask",
+        shape=row_shape,
+        dtype="uint32",
+    )
+    count = _array(
+        table.prerequisite_count,
+        name=f"{name}.prerequisite_count",
+        shape=row_shape,
+        dtype="int8",
+    )
+    card_ids = _array(
+        table.prerequisite_card_ids,
+        name=f"{name}.prerequisite_card_ids",
+        shape=matrix_shape,
+        dtype="int8",
+    )
+    masks = _array(
+        table.prerequisite_identity_masks,
+        name=f"{name}.prerequisite_identity_masks",
+        shape=matrix_shape,
+        dtype="uint32",
+    )
+    rows = int(np.prod(prefix, dtype=int)) if prefix else 1
+    for row in range(rows):
+        for index in range(MAX_CONNECTIONS):
+            key = (row, index)
+            is_valid = bool(valid.reshape(rows, MAX_CONNECTIONS)[key])
+            scalar_values = (
+                source.reshape(rows, MAX_CONNECTIONS)[key],
+                available.reshape(rows, MAX_CONNECTIONS)[key],
+                provenance.reshape(rows, MAX_CONNECTIONS)[key],
+                focus.reshape(rows, MAX_CONNECTIONS)[key],
+                focus_mask.reshape(rows, MAX_CONNECTIONS)[key],
+                count.reshape(rows, MAX_CONNECTIONS)[key],
             )
-        return str(key)
+            row_ids = card_ids.reshape(rows, MAX_CONNECTIONS, MAX_CARDS)[key]
+            row_masks = masks.reshape(rows, MAX_CONNECTIONS, MAX_CARDS)[key]
+            if not is_valid:
+                _require(
+                    tuple(int(value) for value in scalar_values)
+                    == (-1, -1, -1, -1, 0, 0),
+                    f"{name} has noncanonical padded row",
+                )
+                _require(
+                    bool(np.all(row_ids == -1)) and bool(np.all(row_masks == 0)),
+                    f"{name} has noncanonical padded prerequisites",
+                )
+                continue
+            source_id, boundary, provenance_id, focus_id, identity_mask, size = (
+                int(value) for value in scalar_values
+            )
+            # Current-decision convention candidates use the target boundary as
+            # their prospective source transition and become available at the
+            # following boundary.  Established rows are strictly earlier.
+            _require(
+                0 <= source_id <= evidence_boundary,
+                f"{name} source transition is out of range",
+            )
+            _require(
+                source_id + 1 <= boundary <= evidence_boundary + 1,
+                f"{name} availability boundary is out of range",
+            )
+            _require(provenance_id >= 0, f"{name} provenance is out of range")
+            _require(0 <= focus_id < MAX_CARDS, f"{name} focus card is out of range")
+            _identity_mask(identity_mask, name=f"{name} focus identity mask")
+            _require(0 <= size <= MAX_CARDS, f"{name} prerequisite count is invalid")
+            for child in range(MAX_CARDS):
+                if child < size:
+                    _require(
+                        0 <= int(row_ids[child]) < MAX_CARDS,
+                        f"{name} prerequisite card is out of range",
+                    )
+                    _identity_mask(
+                        int(row_masks[child]),
+                        name=f"{name} prerequisite identity mask",
+                    )
+                else:
+                    _require(
+                        int(row_ids[child]) == -1 and int(row_masks[child]) == 0,
+                        f"{name} prerequisite padding is not canonical",
+                    )
+
+
+def _validate_obligations(
+    table: Any,
+    *,
+    prefix: tuple[int, ...],
+    name: str,
+    evidence_boundary: int,
+    num_players: int,
+) -> None:
+    """Validate complete Prompt/Finesse obligations and canonical padding."""
+
+    row_shape = prefix + (MAX_OBLIGATIONS,)
+    matrix_shape = row_shape + (MAX_HAND_SIZE,)
+    valid = _array(table.valid, name=f"{name}.valid", shape=row_shape, dtype="bool")
+    fields_and_dtypes = {
+        "source_transition_index": "int16",
+        "available_from_boundary": "int16",
+        "provenance_id": "int16",
+        "kind": "uint8",
+        "owner_player": "int8",
+        "focus_card_id": "int8",
+        "focus_identity_mask": "uint32",
+        "candidate_count": "int8",
+        "current_candidate_index": "int8",
+    }
+    arrays = {
+        field: _array(
+            getattr(table, field),
+            name=f"{name}.{field}",
+            shape=row_shape,
+            dtype=dtype,
+        )
+        for field, dtype in fields_and_dtypes.items()
+    }
+    card_ids = _array(
+        table.candidate_card_ids,
+        name=f"{name}.candidate_card_ids",
+        shape=matrix_shape,
+        dtype="int8",
+    )
+    masks = _array(
+        table.candidate_identity_masks,
+        name=f"{name}.candidate_identity_masks",
+        shape=matrix_shape,
+        dtype="uint32",
+    )
+    rows = int(np.prod(prefix, dtype=int)) if prefix else 1
+    flat = {
+        field: value.reshape(rows, MAX_OBLIGATIONS) for field, value in arrays.items()
+    }
+    flat_valid = valid.reshape(rows, MAX_OBLIGATIONS)
+    flat_ids = card_ids.reshape(rows, MAX_OBLIGATIONS, MAX_HAND_SIZE)
+    flat_masks = masks.reshape(rows, MAX_OBLIGATIONS, MAX_HAND_SIZE)
+    for row in range(rows):
+        for index in range(MAX_OBLIGATIONS):
+            if not bool(flat_valid[row, index]):
+                expected = {
+                    "source_transition_index": -1,
+                    "available_from_boundary": -1,
+                    "provenance_id": -1,
+                    "kind": int(ObligationKind.NONE),
+                    "owner_player": -1,
+                    "focus_card_id": -1,
+                    "focus_identity_mask": 0,
+                    "candidate_count": 0,
+                    "current_candidate_index": -1,
+                }
+                _require(
+                    all(
+                        int(flat[field][row, index]) == padded
+                        for field, padded in expected.items()
+                    ),
+                    f"{name} has noncanonical padded row",
+                )
+                _require(
+                    bool(np.all(flat_ids[row, index] == -1))
+                    and bool(np.all(flat_masks[row, index] == 0)),
+                    f"{name} has noncanonical candidate padding",
+                )
+                continue
+            source = int(flat["source_transition_index"][row, index])
+            available = int(flat["available_from_boundary"][row, index])
+            _require(
+                0 <= source <= evidence_boundary,
+                f"{name} source transition is out of range",
+            )
+            _require(
+                source + 1 <= available <= evidence_boundary + 1,
+                f"{name} availability boundary is out of range",
+            )
+            _require(
+                int(flat["provenance_id"][row, index]) >= 0,
+                f"{name} provenance is out of range",
+            )
+            kind = int(flat["kind"][row, index])
+            _require(
+                kind in (int(ObligationKind.PROMPT), int(ObligationKind.FINESSE)),
+                f"{name} has an unknown obligation kind",
+            )
+            _require(
+                0 <= int(flat["owner_player"][row, index]) < num_players,
+                f"{name} owner is out of range",
+            )
+            _require(
+                0 <= int(flat["focus_card_id"][row, index]) < MAX_CARDS,
+                f"{name} focus card is out of range",
+            )
+            _identity_mask(
+                int(flat["focus_identity_mask"][row, index]),
+                name=f"{name} focus identity mask",
+            )
+            size = int(flat["candidate_count"][row, index])
+            current = int(flat["current_candidate_index"][row, index])
+            _require(1 <= size <= MAX_HAND_SIZE, f"{name} candidate count is invalid")
+            _require(0 <= current < size, f"{name} candidate index is invalid")
+            for child in range(MAX_HAND_SIZE):
+                if child < size:
+                    _require(
+                        0 <= int(flat_ids[row, index, child]) < MAX_CARDS,
+                        f"{name} candidate card is out of range",
+                    )
+                    _identity_mask(
+                        int(flat_masks[row, index, child]),
+                        name=f"{name} candidate identity mask",
+                    )
+                else:
+                    _require(
+                        int(flat_ids[row, index, child]) == -1
+                        and int(flat_masks[row, index, child]) == 0,
+                        f"{name} candidate padding is not canonical",
+                    )
+
+
+def _validate_classification(
+    table: Any,
+    *,
+    prefix: tuple[int, ...],
+    name: str,
+    action_valid: np.ndarray | None = None,
+) -> np.ndarray:
+    """Validate hierarchy, rule, meaning, and evidence classification axes."""
+
+    action_shape = prefix + (MAX_ACTIONS,)
+    available = _array(
+        table.available,
+        name=f"{name}.available",
+        shape=prefix,
+        dtype="bool",
+    )
+    valid = _array(
+        table.action_valid,
+        name=f"{name}.action_valid",
+        shape=action_shape,
+        dtype="bool",
+    )
+    final_follow = _array(
+        table.final_follow_mask,
+        name=f"{name}.final_follow_mask",
+        shape=action_shape,
+        dtype="bool",
+    )
+    final_violation = _array(
+        table.final_violation_mask,
+        name=f"{name}.final_violation_mask",
+        shape=action_shape,
+        dtype="bool",
+    )
+    rule_follow = _array(
+        table.rule_follow_mask,
+        name=f"{name}.rule_follow_mask",
+        shape=prefix + (NUM_CLASSIFIERS, MAX_ACTIONS),
+        dtype="bool",
+    )
+    rule_violation = _array(
+        table.rule_violation_mask,
+        name=f"{name}.rule_violation_mask",
+        shape=prefix + (NUM_CLASSIFIERS, MAX_ACTIONS),
+        dtype="bool",
+    )
+    focused = _array(
+        table.focused_meaning_mask,
+        name=f"{name}.focused_meaning_mask",
+        shape=prefix + (MAX_ACTIONS, NUM_FOCUSED_MEANINGS),
+        dtype="bool",
+    )
+    evidence = _array(
+        table.semantic_evidence_mask,
+        name=f"{name}.semantic_evidence_mask",
+        shape=prefix + (MAX_ACTIONS, NUM_EVIDENCE_FLAGS),
+        dtype="bool",
+    )
+    rows = int(np.prod(prefix, dtype=int)) if prefix else 1
+    flat_available = available.reshape(rows)
+    flat_valid = valid.reshape(rows, MAX_ACTIONS)
+    flat_final_follow = final_follow.reshape(rows, MAX_ACTIONS)
+    flat_final_violation = final_violation.reshape(rows, MAX_ACTIONS)
+    flat_rule_follow = rule_follow.reshape(rows, NUM_CLASSIFIERS, MAX_ACTIONS)
+    flat_rule_violation = rule_violation.reshape(rows, NUM_CLASSIFIERS, MAX_ACTIONS)
+    flat_focused = focused.reshape(rows, MAX_ACTIONS, NUM_FOCUSED_MEANINGS)
+    flat_evidence = evidence.reshape(rows, MAX_ACTIONS, NUM_EVIDENCE_FLAGS)
+    expected = None if action_valid is None else np.asarray(action_valid, dtype=bool)
+    for row in range(rows):
+        row_valid = flat_valid[row]
+        count = int(np.count_nonzero(row_valid))
+        _require(
+            count in _TOPOLOGY_BY_ACTION_COUNT,
+            f"{name} has unsupported action topology",
+        )
+        _require(
+            bool(np.all(row_valid[:count])) and not bool(np.any(row_valid[count:])),
+            f"{name} action validity is not a canonical prefix",
+        )
+        if expected is not None:
+            _require(
+                bool(np.array_equal(row_valid, expected)),
+                f"{name} action-valid axis differs from the aggregate result",
+            )
+        _require(
+            not bool(np.any(flat_final_follow[row] & flat_final_violation[row])),
+            f"{name} final Follow and Violation overlap",
+        )
+        _require(
+            not bool(np.any(flat_rule_follow[row] & flat_rule_violation[row])),
+            f"{name} rule Follow and Violation overlap",
+        )
+        noop = count - 1
+        payload = (
+            flat_final_follow[row]
+            | flat_final_violation[row]
+            | np.any(flat_rule_follow[row] | flat_rule_violation[row], axis=0)
+            | np.any(flat_focused[row], axis=1)
+            | np.any(flat_evidence[row], axis=1)
+        )
+        _require(not bool(payload[noop]), f"{name} classifies canonical NOOP")
+        _require(
+            not bool(np.any(payload[~row_valid])),
+            f"{name} classifies a padded action",
+        )
+        if not bool(flat_available[row]):
+            _require(
+                not bool(np.any(payload)),
+                f"{name} publishes classifications while unavailable",
+            )
+    return valid
+
+
+def _validate_mistaken_actions(
+    table: Any,
+    *,
+    evidence_boundary: int,
+    num_players: int,
+    action_count: int,
+) -> None:
+    """Validate universal Mistaken Action proofs and padding."""
+
+    count = _scalar(table.count, name="result.mistaken_actions.count", dtype="int16")
+    valid = _array(
+        table.valid,
+        name="result.mistaken_actions.valid",
+        shape=(MAX_TRANSITIONS,),
+        dtype="bool",
+    )
+    transition = _array(
+        table.transition_index,
+        name="result.mistaken_actions.transition_index",
+        shape=(MAX_TRANSITIONS,),
+        dtype="int16",
+    )
+    actor = _array(
+        table.historical_actor,
+        name="result.mistaken_actions.historical_actor",
+        shape=(MAX_TRANSITIONS,),
+        dtype="int8",
+    )
+    action = _array(
+        table.action_id,
+        name="result.mistaken_actions.action_id",
+        shape=(MAX_TRANSITIONS,),
+        dtype="int8",
+    )
+    violation = _array(
+        table.rule_violation_mask,
+        name="result.mistaken_actions.rule_violation_mask",
+        shape=(MAX_TRANSITIONS, NUM_CLASSIFIERS),
+        dtype="bool",
+    )
+    _require(count == int(np.count_nonzero(valid)), "Mistaken Action count mismatch")
+    coordinates: list[int] = []
+    for row in range(MAX_TRANSITIONS):
+        if not bool(valid[row]):
+            _require(
+                int(transition[row]) == -1
+                and int(actor[row]) == -1
+                and int(action[row]) == -1
+                and not bool(np.any(violation[row])),
+                "Mistaken Action padding is not canonical",
+            )
+            continue
+        transition_id = int(transition[row])
+        _require(
+            0 <= transition_id < evidence_boundary,
+            "Mistaken Action transition is out of range",
+        )
+        _require(
+            0 <= int(actor[row]) < num_players,
+            "Mistaken Action actor is out of range",
+        )
+        _require(
+            0 <= int(action[row]) < action_count - 1,
+            "Mistaken Action action is out of range",
+        )
+        _require(
+            bool(np.any(violation[row])),
+            "Mistaken Action has no universal violating classifier",
+        )
+        coordinates.append(transition_id)
+    _require(
+        coordinates == sorted(set(coordinates)),
+        "Mistaken Actions are not unique canonical transitions",
+    )
+
+
+def _validate_result(payload: HSMFullDiagnosticPayload) -> tuple[int, int, np.ndarray]:
+    """Validate aggregate result coordinates, topology, tables, and padding."""
+
+    result = payload.result
+    generation = _scalar(
+        result.generation_id, name="result.generation_id", dtype="uint32"
+    )
+    target = _scalar(
+        result.target_boundary, name="result.target_boundary", dtype="int16"
+    )
+    evidence = _scalar(
+        result.evidence_boundary,
+        name="result.evidence_boundary",
+        dtype="int16",
+    )
+    perspective = _scalar(
+        result.perspective_player,
+        name="result.perspective_player",
+        dtype="int8",
+    )
+    program = _array(
+        result.semantic_program_id,
+        name="result.semantic_program_id",
+        shape=(32,),
+        dtype="uint8",
+    )
+    _scalar(
+        result.semantic_profile_id,
+        name="result.semantic_profile_id",
+        dtype="uint8",
+    )
+    _require(generation > 0, "result generation must be nonzero")
+    _require(
+        0 <= target <= evidence <= MAX_TRANSITIONS, "result boundaries are invalid"
+    )
+    _require(
+        tuple(int(value) for value in program)
+        == tuple(int(value) for value in canonical_semantic_program_digest()),
+        "full diagnostic has an unknown semantic-program identity",
+    )
+    action_valid = _validate_classification(
+        result.action_classification,
+        prefix=(),
+        name="result.action_classification",
+    )
+    action_count = int(np.count_nonzero(action_valid))
+    num_players = _TOPOLOGY_BY_ACTION_COUNT[action_count]
+    _require(
+        0 <= perspective < num_players,
+        "result perspective player is outside its topology",
+    )
+    _validate_card_notes(result.card_notes, prefix=(), name="result.card_notes")
+    _validate_play_connections(
+        result.play_connections,
+        prefix=(),
+        name="result.play_connections",
+        evidence_boundary=evidence,
+    )
+    _validate_obligations(
+        result.obligations,
+        prefix=(),
+        name="result.obligations",
+        evidence_boundary=evidence,
+        num_players=num_players,
+    )
+    _validate_mistaken_actions(
+        result.mistaken_actions,
+        evidence_boundary=evidence,
+        num_players=num_players,
+        action_count=action_count,
+    )
+    solver = result.solver_diagnostics
+    for field in (
+        "retained_interpretation_count",
+        "decision_count",
+        "propagation_count",
+        "exact_knowledge_query_count",
+    ):
+        value = _scalar(
+            getattr(solver, field),
+            name=f"result.solver_diagnostics.{field}",
+            dtype="int32",
+        )
+        _require(value >= 0, f"result solver diagnostic {field} is negative")
+    _require(
+        int(np.asarray(solver.retained_interpretation_count)) > 0,
+        "successful full diagnostic retained no exact interpretations",
+    )
+    capacity = result.capacity_diagnostics
+    _require(
+        bool(
+            _array(
+                capacity.within_proven_capacity,
+                name="result.capacity_diagnostics.within_proven_capacity",
+                shape=(),
+                dtype="bool",
+            )
+        ),
+        "successful full diagnostic exceeded proven capacity",
+    )
+    capacity_fields = (
+        ("transition_count", "int16", 0, MAX_TRANSITIONS),
+        ("card_count", "int8", 0, MAX_CARDS),
+        ("connection_count", "int8", 0, MAX_CONNECTIONS),
+        ("obligation_count", "int8", 0, MAX_OBLIGATIONS),
+        ("transition_capacity", "int16", MAX_TRANSITIONS, MAX_TRANSITIONS),
+        ("card_capacity", "int8", MAX_CARDS, MAX_CARDS),
+        ("connection_capacity", "int8", MAX_CONNECTIONS, MAX_CONNECTIONS),
+        ("obligation_capacity", "int8", MAX_OBLIGATIONS, MAX_OBLIGATIONS),
+    )
+    for field, dtype, minimum, maximum in capacity_fields:
+        value = _scalar(
+            getattr(capacity, field),
+            name=f"result.capacity_diagnostics.{field}",
+            dtype=dtype,
+        )
+        _require(
+            minimum <= value <= maximum,
+            f"result capacity diagnostic {field} is invalid",
+        )
+    return evidence, num_players, action_valid
+
+
+def _validate_applications(
+    applications: Any,
+    *,
+    diagnosis_valid: np.ndarray,
+    evidence_boundary: int,
+    num_players: int,
+) -> None:
+    """Validate complete declaration metadata and exact per-diagnosis values."""
+
+    row_shape = (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS)
+    count = _array(
+        applications.count,
+        name="diagnoses.convention_applications.count",
+        shape=(MAX_DIAGNOSES,),
+        dtype="int16",
+    )
+    valid = _array(
+        applications.valid,
+        name="diagnoses.convention_applications.valid",
+        shape=row_shape,
+        dtype="bool",
+    )
+    applicable = _array(
+        applications.applicable,
+        name="diagnoses.convention_applications.applicable",
+        shape=row_shape,
+        dtype="bool",
+    )
+    specifications = {
+        "source_transition_index": ("int16", -1),
+        "historical_actor": ("int8", -1),
+        "outer_observer": ("int8", -1),
+        "rule_id": ("int16", -1),
+        "meaning_id": ("int16", -1),
+        "subject_kind": ("uint8", 0),
+        "subject_id": ("int16", -1),
+        "provenance_id": ("int32", -1),
+    }
+    metadata = {
+        field: _array(
+            getattr(applications, field),
+            name=f"diagnoses.convention_applications.{field}",
+            shape=row_shape,
+            dtype=dtype,
+        )
+        for field, (dtype, _) in specifications.items()
+    }
+    reference_valid: np.ndarray | None = None
+    reference_metadata: tuple[np.ndarray, ...] | None = None
+    for diagnosis in range(MAX_DIAGNOSES):
+        row_valid = valid[diagnosis]
+        if not bool(diagnosis_valid[diagnosis]):
+            _require(
+                int(count[diagnosis]) == 0
+                and not bool(np.any(row_valid))
+                and not bool(np.any(applicable[diagnosis])),
+                "padded diagnosis has Convention Application values",
+            )
+        _require(
+            int(count[diagnosis]) == int(np.count_nonzero(row_valid)),
+            "Convention Application count does not match valid rows",
+        )
+        coordinates: list[tuple[int, ...]] = []
+        for row in range(MAX_DIAGNOSTIC_OUTPUTS):
+            if not bool(row_valid[row]):
+                _require(
+                    not bool(applicable[diagnosis, row])
+                    and all(
+                        int(metadata[field][diagnosis, row]) == padded
+                        for field, (_, padded) in specifications.items()
+                    ),
+                    "Convention Application padding is not canonical",
+                )
+                continue
+            source = int(metadata["source_transition_index"][diagnosis, row])
+            actor = int(metadata["historical_actor"][diagnosis, row])
+            observer = int(metadata["outer_observer"][diagnosis, row])
+            rule = int(metadata["rule_id"][diagnosis, row])
+            meaning = int(metadata["meaning_id"][diagnosis, row])
+            subject_kind = int(metadata["subject_kind"][diagnosis, row])
+            subject = int(metadata["subject_id"][diagnosis, row])
+            provenance = int(metadata["provenance_id"][diagnosis, row])
+            _require(
+                0 <= source <= evidence_boundary,
+                "Convention Application source transition is out of range",
+            )
+            _require(
+                0 <= actor < num_players and 0 <= observer < num_players,
+                "Convention Application player is out of range",
+            )
+            _enum_label(HSMApplicationRule, rule)
+            _enum_label(HSMApplicationMeaning, meaning)
+            _enum_label(HSMApplicationSubjectKind, subject_kind)
+            maximum_subject = (
+                MAX_ACTIONS
+                if subject_kind == int(HSMApplicationSubjectKind.CANONICAL_ACTION)
+                else MAX_CARDS
+            )
+            _require(
+                0 <= subject < maximum_subject,
+                "Convention Application subject is out of range",
+            )
+            _require(provenance >= 0, "Convention Application provenance is invalid")
+            coordinates.append(
+                (
+                    source,
+                    actor,
+                    observer,
+                    rule,
+                    meaning,
+                    subject_kind,
+                    subject,
+                    provenance,
+                )
+            )
+        _require(
+            len(coordinates) == len(set(coordinates)),
+            "one diagnosis repeats a Convention Application declaration",
+        )
+        if bool(diagnosis_valid[diagnosis]):
+            row_metadata = tuple(
+                values[diagnosis].copy() for values in metadata.values()
+            )
+            if reference_valid is None:
+                reference_valid = row_valid.copy()
+                reference_metadata = row_metadata
+            else:
+                _require(
+                    bool(np.array_equal(row_valid, reference_valid))
+                    and all(
+                        np.array_equal(left, right)
+                        for left, right in zip(
+                            row_metadata,
+                            reference_metadata or (),
+                            strict=True,
+                        )
+                    ),
+                    "diagnoses do not share one Convention Application declaration axis",
+                )
+
+
+def _clause_commitment(
+    guard: Any,
+    *,
+    diagnosis: int,
+    clause: int,
+    program_digest: np.ndarray,
+) -> str:
+    """Commit one exact symbolic clause without exposing hidden identities."""
+
+    card_valid = np.asarray(guard.card_valid[diagnosis, clause], dtype=bool)
+    domains = np.asarray(guard.identity_domain_mask[diagnosis, clause], dtype=np.uint32)
+    application_valid = np.asarray(
+        guard.application_valid[diagnosis, clause],
+        dtype=bool,
+    )
+    application_values = np.asarray(
+        guard.application_applicable[diagnosis, clause],
+        dtype=bool,
+    )
+    primitive = {
+        "schema": "hsm-symbolic-guard-v1",
+        "semantic_program_id": bytes(program_digest).hex(),
+        "evidence_boundary": int(guard.evidence_boundary[diagnosis, clause]),
+        "semantic_profile_id": int(guard.semantic_profile_id[diagnosis, clause]),
+        "applications": [
+            [int(index), bool(application_values[index])]
+            for index in np.flatnonzero(application_valid)
+        ],
+        "card_domains": [
+            [int(index), int(domains[index])] for index in np.flatnonzero(card_valid)
+        ],
+    }
+    encoded = json.dumps(
+        primitive,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+
+
+def _validate_guards(
+    payload: HSMFullDiagnosticPayload,
+    *,
+    diagnosis_valid: np.ndarray,
+) -> tuple[Tuple[str, ...], ...]:
+    """Validate exact symbolic DNF clauses and derive host-only commitments."""
+
+    guard = payload.diagnoses.physical_guard
+    count = _array(
+        guard.count,
+        name="diagnoses.physical_guard.count",
+        shape=(MAX_DIAGNOSES,),
+        dtype="int32",
+    )
+    clause_shape = (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES)
+    application_shape = clause_shape + (MAX_DIAGNOSTIC_OUTPUTS,)
+    card_shape = clause_shape + (MAX_CARDS,)
+    valid = _array(
+        guard.valid,
+        name="diagnoses.physical_guard.valid",
+        shape=clause_shape,
+        dtype="bool",
+    )
+    application_valid = _array(
+        guard.application_valid,
+        name="diagnoses.physical_guard.application_valid",
+        shape=application_shape,
+        dtype="bool",
+    )
+    application_values = _array(
+        guard.application_applicable,
+        name="diagnoses.physical_guard.application_applicable",
+        shape=application_shape,
+        dtype="bool",
+    )
+    card_valid = _array(
+        guard.card_valid,
+        name="diagnoses.physical_guard.card_valid",
+        shape=card_shape,
+        dtype="bool",
+    )
+    domains = _array(
+        guard.identity_domain_mask,
+        name="diagnoses.physical_guard.identity_domain_mask",
+        shape=card_shape,
+        dtype="uint32",
+    )
+    proven = _array(
+        guard.physical_feasibility_proven,
+        name="diagnoses.physical_guard.physical_feasibility_proven",
+        shape=clause_shape,
+        dtype="bool",
+    )
+    evidence = _array(
+        guard.evidence_boundary,
+        name="diagnoses.physical_guard.evidence_boundary",
+        shape=clause_shape,
+        dtype="int16",
+    )
+    profile = _array(
+        guard.semantic_profile_id,
+        name="diagnoses.physical_guard.semantic_profile_id",
+        shape=clause_shape,
+        dtype="uint32",
+    )
+    result = payload.result
+    result_evidence = int(np.asarray(result.evidence_boundary))
+    result_profile = int(np.asarray(result.semantic_profile_id))
+    diagnosis_applications = payload.diagnoses.convention_applications
+    commitments: list[Tuple[str, ...]] = []
+    program_digest = np.asarray(result.semantic_program_id, dtype=np.uint8)
+    for diagnosis in range(MAX_DIAGNOSES):
+        row_valid = valid[diagnosis]
+        size = int(np.count_nonzero(row_valid))
+        _require(
+            int(count[diagnosis]) == size,
+            "Physical Guard count does not match valid clauses",
+        )
+        if bool(diagnosis_valid[diagnosis]):
+            _require(size > 0, "every diagnosis requires an exact Physical Guard")
+        else:
+            _require(size == 0, "padded diagnosis has Physical Guard clauses")
+        row_commitments: list[str] = []
+        exact_clauses: list[tuple[Any, ...]] = []
+        for clause in range(MAX_DIAGNOSIS_GUARD_CLAUSES):
+            if not bool(row_valid[clause]):
+                _require(
+                    not bool(np.any(application_valid[diagnosis, clause]))
+                    and not bool(np.any(application_values[diagnosis, clause]))
+                    and not bool(np.any(card_valid[diagnosis, clause]))
+                    and not bool(np.any(domains[diagnosis, clause]))
+                    and not bool(proven[diagnosis, clause])
+                    and int(evidence[diagnosis, clause]) == -1
+                    and int(profile[diagnosis, clause]) == 0,
+                    "Physical Guard padding is not canonical",
+                )
+                continue
+            _require(
+                bool(proven[diagnosis, clause]),
+                "Physical Guard clause lacks an exact feasibility proof",
+            )
+            _require(
+                int(evidence[diagnosis, clause]) == result_evidence
+                and int(profile[diagnosis, clause]) == result_profile,
+                "Physical Guard coordinate differs from the result coordinate",
+            )
+            expected_valid = np.asarray(
+                diagnosis_applications.valid[diagnosis],
+                dtype=bool,
+            )
+            expected_values = np.asarray(
+                diagnosis_applications.applicable[diagnosis],
+                dtype=bool,
+            )
+            _require(
+                bool(
+                    np.array_equal(
+                        application_valid[diagnosis, clause],
+                        expected_valid,
+                    )
+                )
+                and bool(
+                    np.array_equal(
+                        application_values[diagnosis, clause],
+                        expected_values,
+                    )
+                ),
+                "Physical Guard application assignment differs from its diagnosis",
+            )
+            for card in range(MAX_CARDS):
+                domain = int(domains[diagnosis, clause, card])
+                if bool(card_valid[diagnosis, clause, card]):
+                    _identity_mask(domain, name="Physical Guard identity domain")
+                else:
+                    _require(
+                        domain == 0,
+                        "Physical Guard padded card domain is not zero",
+                    )
+            exact_clauses.append(
+                (
+                    tuple(
+                        bool(value) for value in application_values[diagnosis, clause]
+                    ),
+                    tuple(bool(value) for value in card_valid[diagnosis, clause]),
+                    tuple(int(value) for value in domains[diagnosis, clause]),
+                )
+            )
+            row_commitments.append(
+                _clause_commitment(
+                    guard,
+                    diagnosis=diagnosis,
+                    clause=clause,
+                    program_digest=program_digest,
+                )
+            )
+        _require(
+            len(exact_clauses) == len(set(exact_clauses)),
+            "one diagnosis repeats an exact Physical Guard clause",
+        )
+        commitments.append(tuple(sorted(row_commitments)))
+    return tuple(commitments)
+
+
+def _materialize_card_beliefs(card_notes: Any) -> Tuple[CardBelief, ...]:
+    """Materialize exact reason-separated card masks without formulas."""
+
+    reason_fields = (
+        ("play", card_notes.play_identity_mask),
+        ("ready-play", card_notes.ready_play_identity_mask),
+        ("waiting-play", card_notes.waiting_play_identity_mask),
+        ("five-save", card_notes.five_save_identity_mask),
+        ("two-save", card_notes.two_save_identity_mask),
+        ("critical-save", card_notes.critical_save_identity_mask),
+        ("prompt", card_notes.prompt_identity_mask),
+        ("finesse", card_notes.finesse_identity_mask),
+        ("good-touch", card_notes.good_touch_identity_mask),
+        ("trash", card_notes.trash_identity_mask),
+    )
+    beliefs = [
+        CardBelief(
+            stable_card_id=int(card_notes.stable_card_id[slot]),
+            candidate_identity_mask=int(card_notes.candidate_identity_mask[slot]),
+            reason_identity_masks=tuple(
+                CardBeliefReason(reason=reason, identity_mask=int(masks[slot]))
+                for reason, masks in reason_fields
+                if int(masks[slot]) != 0
+            ),
+        )
+        for slot, valid in enumerate(card_notes.valid)
+        if bool(valid)
+    ]
+    return tuple(sorted(beliefs))
+
+
+def _materialize_play_connections(
+    play_connections: Any,
+) -> Tuple[MaterializedPlayConnection, ...]:
+    """Materialize complete connections with ordered prerequisites."""
+
+    connections = []
+    for row, valid in enumerate(play_connections.valid):
+        if not bool(valid):
+            continue
+        prerequisite_count = int(play_connections.prerequisite_count[row])
+        connections.append(
+            MaterializedPlayConnection(
+                source_transition=int(play_connections.source_transition_index[row]),
+                available_from_boundary=int(
+                    play_connections.available_from_boundary[row]
+                ),
+                provenance_id=int(play_connections.provenance_id[row]),
+                focus_card_id=int(play_connections.focus_card_id[row]),
+                focus_identity_mask=int(play_connections.focus_identity_mask[row]),
+                prerequisites=tuple(
+                    CardIdentityRequirement(
+                        stable_card_id=int(
+                            play_connections.prerequisite_card_ids[row, index]
+                        ),
+                        identity_mask=int(
+                            play_connections.prerequisite_identity_masks[row, index]
+                        ),
+                    )
+                    for index in range(prerequisite_count)
+                ),
+            )
+        )
+    return tuple(sorted(connections))
+
+
+def _materialize_obligations(
+    obligations: Any,
+) -> Tuple[MaterializedConnectionObligation, ...]:
+    """Materialize complete obligations with ordered candidate state."""
+
+    materialized = []
+    for row, valid in enumerate(obligations.valid):
+        if not bool(valid):
+            continue
+        candidate_count = int(obligations.candidate_count[row])
+        materialized.append(
+            MaterializedConnectionObligation(
+                kind=_enum_label(ObligationKind, int(obligations.kind[row])),
+                owner_player=int(obligations.owner_player[row]),
+                source_transition=int(obligations.source_transition_index[row]),
+                available_from_boundary=int(obligations.available_from_boundary[row]),
+                provenance_id=int(obligations.provenance_id[row]),
+                focus_card_id=int(obligations.focus_card_id[row]),
+                focus_identity_mask=int(obligations.focus_identity_mask[row]),
+                candidates=tuple(
+                    CardIdentityRequirement(
+                        stable_card_id=int(obligations.candidate_card_ids[row, index]),
+                        identity_mask=int(
+                            obligations.candidate_identity_masks[row, index]
+                        ),
+                    )
+                    for index in range(candidate_count)
+                ),
+                current_candidate_index=int(obligations.current_candidate_index[row]),
+            )
+        )
+    return tuple(sorted(materialized))
+
+
+def _materialize_classifications(
+    classification: Any,
+) -> Tuple[MaterializedClassification, ...]:
+    """Materialize only active final and rule-level classification claims."""
+
+    materialized = []
+    for action_id, valid in enumerate(classification.action_valid):
+        if not bool(valid):
+            continue
+        final_follow = bool(classification.final_follow_mask[action_id])
+        final_violation = bool(classification.final_violation_mask[action_id])
+        if final_follow or final_violation:
+            materialized.append(
+                MaterializedClassification(
+                    action_id=action_id,
+                    classifier="hierarchy-resolved",
+                    follow=final_follow,
+                    violation=final_violation,
+                )
+            )
+        for classifier_id in range(classification.rule_follow_mask.shape[0]):
+            follow = bool(classification.rule_follow_mask[classifier_id, action_id])
+            violation = bool(
+                classification.rule_violation_mask[classifier_id, action_id]
+            )
+            if follow or violation:
+                materialized.append(
+                    MaterializedClassification(
+                        action_id=action_id,
+                        classifier=_enum_label(Classifier, classifier_id),
+                        follow=follow,
+                        violation=violation,
+                    )
+                )
+    return tuple(sorted(materialized))
+
+
+def _materialize_mistaken_actions(
+    mistaken_actions: Any,
+) -> Tuple[MaterializedMistakenAction, ...]:
+    """Materialize the universal rule proofs shared by every diagnosis."""
 
     return tuple(
         sorted(
-            ((key, records[key]) for key in requested_keys),
-            key=canonical_key,
+            MaterializedMistakenAction(
+                transition_index=int(mistaken_actions.transition_index[row]),
+                historical_actor=int(mistaken_actions.historical_actor[row]),
+                action_id=int(mistaken_actions.action_id[row]),
+                violating_classifiers=tuple(
+                    _enum_label(Classifier, classifier_id)
+                    for classifier_id, violated in enumerate(
+                        mistaken_actions.rule_violation_mask[row]
+                    )
+                    if bool(violated)
+                ),
+            )
+            for row, valid in enumerate(mistaken_actions.valid)
+            if bool(valid)
         )
     )
 
 
-def _semantic_signature_label(
-    signature: tuple,
-    application_items: tuple,
-    belief_items: tuple,
-    classification_items: tuple,
-    semantic_value_items: tuple,
-) -> str:
-    """Return a stable label derived from the complete declared signature."""
-
-    payload = {
-        "applications": [
-            _application_payload(coordinate) for coordinate, _ in application_items
-        ],
-        "beliefs": [
-            {
-                "belief_id": belief_id,
-                "subject_kind": belief.subject_kind,
-                "subject_id": belief.subject_id,
-                "formula_id": belief.formula_id,
-                "belief_kind": int(belief.belief_kind),
-            }
-            for belief_id, belief in belief_items
-        ],
-        "classifications": [
-            {
-                "classification_id": classification_id,
-                "follow_formula_id": specification.follow_formula_id,
-                "violation_formula_id": specification.violation_formula_id,
-                "classification_kind": int(specification.classification_kind),
-            }
-            for classification_id, specification in classification_items
-        ],
-        "semantic_values": [
-            {
-                "value_id": value_id,
-                "formula_id": specification.formula_id,
-            }
-            for value_id, specification in semantic_value_items
-        ],
-        "values": signature,
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    return f"diagnosis-{hashlib.sha256(encoded).hexdigest()}"
-
-
-def _classification_value_in_world(
-    specification: ClassificationSpec,
-    world: int,
-    formula_true_worlds: Mapping[str, FrozenSet[int]],
-    query_mode: _ExactQueryMode,
-) -> tuple[bool, bool]:
-    """Evaluate exact two-sided classification possibilities in one world."""
-
-    if query_mode is _ExactQueryMode.FUSED:
-        follow = world in formula_true_worlds[specification.follow_formula_id]
-        violation = world in formula_true_worlds[specification.violation_formula_id]
-    else:
-        # Separate assumption/refutation queries deliberately share no result
-        # other than their final Booleans.
-        follow = any(
-            candidate == world
-            for candidate in formula_true_worlds[specification.follow_formula_id]
-        )
-        violation = any(
-            candidate == world
-            for candidate in formula_true_worlds[specification.violation_formula_id]
-        )
-    if follow and violation:
-        raise ValueError(
-            "a complete semantic world cannot both Follow and Violate one "
-            "classification row"
-        )
-    return follow, violation
-
-
-def _solve_correlated_diagnoses(
+def _materialize_semantic_values(
+    classification: Any,
     *,
-    surviving_worlds: FrozenSet[int],
-    applications: Mapping[ConventionApplicationCoordinate, ConventionApplication],
-    beliefs: Mapping[str, DerivedBelief],
-    classifications: Mapping[str, ClassificationSpec],
-    semantic_values: Mapping[str, SemanticValueSpec],
-    outputs: DiagnosisOutputSpec,
-    formula_true_worlds: Mapping[str, FrozenSet[int]],
-    application_true_worlds: Mapping[ConventionApplicationCoordinate, FrozenSet[int]],
-    solver_policy: _ExactSolverPolicy,
-) -> tuple[
-    Tuple[HSMDiagnosis, ...],
-    HSMConsensus,
-    Mapping[str, HSMClassification],
-]:
-    """Partition physical worlds by complete compiler-requested semantics.
+    active_only: bool,
+) -> Tuple[MaterializedSemanticValue, ...]:
+    """Materialize named focused meanings and semantic-evidence values."""
 
-    The SHA-256 digest only shortlists candidate groups. Every candidate still
-    requires complete canonical signature equality, so a digest collision
-    cannot merge incompatible diagnoses.
-    """
+    values = []
+    for action_id, valid in enumerate(classification.action_valid):
+        if not bool(valid):
+            continue
+        for meaning_id in range(classification.focused_meaning_mask.shape[1]):
+            active = bool(classification.focused_meaning_mask[action_id, meaning_id])
+            if active or not active_only:
+                values.append(
+                    MaterializedSemanticValue(
+                        action_id=action_id,
+                        category="focused-meaning",
+                        name=_enum_label(FocusedMeaning, meaning_id),
+                        active=active,
+                    )
+                )
+        for evidence_id in range(classification.semantic_evidence_mask.shape[1]):
+            active = bool(classification.semantic_evidence_mask[action_id, evidence_id])
+            if active or not active_only:
+                values.append(
+                    MaterializedSemanticValue(
+                        action_id=action_id,
+                        category="semantic-evidence",
+                        name=_enum_label(EvidenceFlag, evidence_id),
+                        active=active,
+                    )
+                )
+    return tuple(sorted(values))
 
-    all_application_items = tuple(
+
+def _materialize_applications(
+    applications: Any,
+    diagnosis_id: int,
+) -> Tuple[MaterializedConventionApplication, ...]:
+    """Materialize complete named source-backed application declarations."""
+
+    materialized = []
+    for application_id in range(applications.valid.shape[1]):
+        if not bool(applications.valid[diagnosis_id, application_id]):
+            continue
+        materialized.append(
+            MaterializedConventionApplication(
+                source_transition=int(
+                    applications.source_transition_index[diagnosis_id, application_id]
+                ),
+                historical_actor=int(
+                    applications.historical_actor[diagnosis_id, application_id]
+                ),
+                outer_observer=int(
+                    applications.outer_observer[diagnosis_id, application_id]
+                ),
+                rule=_enum_label(
+                    HSMApplicationRule,
+                    int(applications.rule_id[diagnosis_id, application_id]),
+                ),
+                meaning=_enum_label(
+                    HSMApplicationMeaning,
+                    int(applications.meaning_id[diagnosis_id, application_id]),
+                ),
+                subject_kind=_enum_label(
+                    HSMApplicationSubjectKind,
+                    int(applications.subject_kind[diagnosis_id, application_id]),
+                ),
+                subject_id=int(applications.subject_id[diagnosis_id, application_id]),
+                provenance_id=int(
+                    applications.provenance_id[diagnosis_id, application_id]
+                ),
+                applicable=bool(applications.applicable[diagnosis_id, application_id]),
+            )
+        )
+    return tuple(sorted(materialized))
+
+
+def _semantic_signature(draft: _MaterializedDiagnosisDraft) -> tuple[Any, ...]:
+    """Return the exact semantic tuple used for host diagnosis identity."""
+
+    return (
+        draft.applications,
+        draft.card_beliefs,
+        draft.play_connections,
+        draft.connection_obligations,
+        draft.classifications,
+        draft.semantic_values,
+    )
+
+
+def _signature_bytes(signature: tuple[Any, ...]) -> bytes:
+    """Encode one exact semantic tuple for stable diagnosis labels."""
+
+    return json.dumps(
+        _dto_primitive(signature),
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+
+
+def _application_consensus(
+    drafts: Tuple[_MaterializedDiagnosisDraft, ...],
+) -> Tuple[MaterializedConventionApplication, ...]:
+    """Return every declaration true in every exact diagnosis."""
+
+    if not drafts:
+        return ()
+    by_coordinate: dict[tuple[Any, ...], list[bool]] = {}
+    templates: dict[tuple[Any, ...], MaterializedConventionApplication] = {}
+    for draft in drafts:
+        for application in draft.applications:
+            coordinate = (
+                application.source_transition,
+                application.historical_actor,
+                application.outer_observer,
+                application.rule,
+                application.meaning,
+                application.subject_kind,
+                application.subject_id,
+                application.provenance_id,
+            )
+            templates[coordinate] = application
+            by_coordinate.setdefault(coordinate, []).append(application.applicable)
+    return tuple(
         sorted(
-            applications.items(),
-            key=lambda item: json.dumps(
-                _application_payload(item[0]),
-                sort_keys=True,
-                separators=(",", ":"),
-            ),
-        )
-    )
-    application_by_coordinate = dict(all_application_items)
-    application_items = _requested_items(
-        application_by_coordinate,
-        outputs.applications,
-        description="Convention Application",
-    )
-    belief_items = _requested_items(
-        beliefs,
-        outputs.beliefs,
-        description="Derived Belief",
-    )
-    classification_items = _requested_items(
-        classifications,
-        outputs.classifications,
-        description="classification",
-    )
-    semantic_value_items = _requested_items(
-        semantic_values,
-        outputs.semantic_values,
-        description="semantic value",
-    )
-    signature_buckets: dict[str, list[int]] = {}
-    grouped_signatures: list[tuple[tuple, set[int], str]] = []
-    if solver_policy.branch_order is None:
-        branch_order = tuple(sorted(surviving_worlds))
-    else:
-        branch_order = solver_policy.branch_order
-        if (
-            len(branch_order) != len(surviving_worlds)
-            or frozenset(branch_order) != surviving_worlds
-        ):
-            raise ValueError(
-                "exact solver branch order must permute every surviving world"
+            MaterializedConventionApplication(
+                source_transition=template.source_transition,
+                historical_actor=template.historical_actor,
+                outer_observer=template.outer_observer,
+                rule=template.rule,
+                meaning=template.meaning,
+                subject_kind=template.subject_kind,
+                subject_id=template.subject_id,
+                provenance_id=template.provenance_id,
+                applicable=True,
             )
-    for world in branch_order:
-        application_values = tuple(
-            world in application_true_worlds[coordinate]
-            for coordinate, _ in application_items
+            for coordinate, template in templates.items()
+            if len(by_coordinate[coordinate]) == len(drafts)
+            and all(by_coordinate[coordinate])
         )
-        belief_values = tuple(
-            world in formula_true_worlds[belief.formula_id]
-            for _, belief in belief_items
-        )
-        classification_values = tuple(
-            _classification_value_in_world(
-                spec,
-                world,
-                formula_true_worlds,
-                solver_policy.query_mode,
-            )
-            for _, spec in classification_items
-        )
-        semantic_values_for_world = tuple(
-            world in formula_true_worlds[spec.formula_id]
-            for _, spec in semantic_value_items
-        )
-        signature = (
-            application_values,
-            belief_values,
-            classification_values,
-            semantic_values_for_world,
-        )
-        signature_hash = _semantic_signature_hash(signature)
-        matching_group = None
-        for group_index in signature_buckets.get(signature_hash, ()):
-            if grouped_signatures[group_index][0] == signature:
-                matching_group = group_index
-                break
-        if matching_group is None:
-            matching_group = len(grouped_signatures)
-            grouped_signatures.append((signature, set(), signature_hash))
-            signature_buckets.setdefault(signature_hash, []).append(matching_group)
-        grouped_signatures[matching_group][1].add(world)
+    )
 
-    # Branch order affects discovery only. The stable physical-world order is
-    # presentation ordering and never removes or prefers a diagnosis.
-    grouped_signatures.sort(key=lambda group: min(group[1]))
-    diagnoses = []
-    for signature, worlds, _ in grouped_signatures:
-        (
-            application_values,
-            belief_values,
-            classification_values,
-            semantic_values_for_world,
-        ) = signature
-        label = _semantic_signature_label(
-            signature,
-            application_items,
-            belief_items,
-            classification_items,
-            semantic_value_items,
+
+def _classification_arrays(table: Any) -> tuple[np.ndarray, ...]:
+    """Return classification semantic arrays in stable combination order."""
+
+    return (
+        np.asarray(table.final_follow_mask, dtype=bool),
+        np.asarray(table.final_violation_mask, dtype=bool),
+        np.asarray(table.rule_follow_mask, dtype=bool),
+        np.asarray(table.rule_violation_mask, dtype=bool),
+        np.asarray(table.focused_meaning_mask, dtype=bool),
+        np.asarray(table.semantic_evidence_mask, dtype=bool),
+    )
+
+
+def _validate_aggregate_and_consensus(
+    payload: HSMFullDiagnosticPayload,
+    *,
+    diagnosis_indices: list[int],
+    action_valid: np.ndarray,
+    num_players: int,
+    evidence_boundary: int,
+) -> None:
+    """Recompute every aggregate/consensus claim from correlated diagnoses."""
+
+    diagnoses = payload.diagnoses
+    result = payload.result
+    consensus = payload.consensus
+    _validate_card_notes(
+        diagnoses.card_notes,
+        prefix=(MAX_DIAGNOSES,),
+        name="diagnoses.card_notes",
+    )
+    _validate_play_connections(
+        diagnoses.play_connections,
+        prefix=(MAX_DIAGNOSES,),
+        name="diagnoses.play_connections",
+        evidence_boundary=evidence_boundary,
+    )
+    _validate_obligations(
+        diagnoses.obligations,
+        prefix=(MAX_DIAGNOSES,),
+        name="diagnoses.obligations",
+        evidence_boundary=evidence_boundary,
+        num_players=num_players,
+    )
+    _validate_classification(
+        diagnoses.action_classification,
+        prefix=(MAX_DIAGNOSES,),
+        name="diagnoses.action_classification",
+        action_valid=action_valid,
+    )
+    _validate_card_notes(consensus.card_notes, prefix=(), name="consensus.card_notes")
+    _validate_play_connections(
+        consensus.play_connections,
+        prefix=(),
+        name="consensus.play_connections",
+        evidence_boundary=evidence_boundary,
+    )
+    _validate_obligations(
+        consensus.obligations,
+        prefix=(),
+        name="consensus.obligations",
+        evidence_boundary=evidence_boundary,
+        num_players=num_players,
+    )
+    _validate_classification(
+        consensus.action_classification,
+        prefix=(),
+        name="consensus.action_classification",
+        action_valid=action_valid,
+    )
+
+    diagnosis_classifications = [
+        _classification_arrays(_numeric_row(diagnoses.action_classification, diagnosis))
+        for diagnosis in diagnosis_indices
+    ]
+    axes = tuple(
+        np.stack(
+            [classification[index] for classification in diagnosis_classifications],
+            axis=0,
         )
-        diagnosis_applications = {
-            coordinate: ConventionApplication(
-                coordinate,
-                (ApplicationState.TRUE if value else ApplicationState.FALSE),
-            )
-            for (coordinate, _), value in zip(
-                application_items, application_values, strict=True
-            )
-        }
-        diagnosis_beliefs = {
-            belief_id: belief
-            for (belief_id, belief), value in zip(
-                belief_items, belief_values, strict=True
-            )
-            if value
-        }
-        diagnosis_classifications = {
-            classification_id: HSMClassification(
-                follow=value[0],
-                violation=value[1],
-                classification_kind=specification.classification_kind,
-            )
-            for (classification_id, specification), value in zip(
-                classification_items, classification_values, strict=True
-            )
-        }
-        diagnosis_semantic_values = {
-            value_id: value
-            for (value_id, _), value in zip(
-                semantic_value_items,
-                semantic_values_for_world,
+        for index in range(6)
+    )
+    aggregate_expected = (
+        np.all(axes[0], axis=0),
+        np.any(axes[1], axis=0),
+        np.all(axes[2], axis=0),
+        np.any(axes[3], axis=0),
+        np.any(axes[4], axis=0),
+        np.any(axes[5], axis=0),
+    )
+    consensus_expected = tuple(np.all(axis, axis=0) for axis in axes)
+    _require(
+        all(
+            np.array_equal(actual, expected)
+            for actual, expected in zip(
+                _classification_arrays(result.action_classification),
+                aggregate_expected,
                 strict=True,
             )
-        }
-        diagnoses.append(
-            HSMDiagnosis(
-                physical_guard=SymbolicGuard(label, frozenset(worlds)),
-                applications=MappingProxyType(diagnosis_applications),
-                active_beliefs=MappingProxyType(diagnosis_beliefs),
-                classifications=MappingProxyType(diagnosis_classifications),
-                semantic_values=MappingProxyType(diagnosis_semantic_values),
-            )
-        )
-
-    unanimous_applications = {
-        coordinate: diagnoses[0].applications[coordinate]
-        for coordinate, _ in application_items
-        if all(
-            diagnosis.applications[coordinate].state is ApplicationState.TRUE
-            for diagnosis in diagnoses
-        )
-    }
-    unanimous_beliefs = {
-        belief_id: belief
-        for belief_id, belief in belief_items
-        if all(belief_id in diagnosis.active_beliefs for diagnosis in diagnoses)
-    }
-    consensus_classifications = {
-        classification_id: HSMClassification(
-            follow=all(
-                diagnosis.classifications[classification_id].follow
-                for diagnosis in diagnoses
-            ),
-            violation=all(
-                diagnosis.classifications[classification_id].violation
-                for diagnosis in diagnoses
-            ),
-            classification_kind=specification.classification_kind,
-        )
-        for classification_id, specification in classification_items
-    }
-    consensus_semantic_values = {
-        value_id: True
-        for value_id, _ in semantic_value_items
-        if all(diagnosis.semantic_values[value_id] for diagnosis in diagnoses)
-    }
-    aggregate_classifications = {
-        classification_id: HSMClassification(
-            follow=consensus_classifications[classification_id].follow,
-            violation=any(
-                diagnosis.classifications[classification_id].violation
-                for diagnosis in diagnoses
-            ),
-            classification_kind=specification.classification_kind,
-        )
-        for classification_id, specification in classification_items
-    }
-    return (
-        tuple(diagnoses),
-        HSMConsensus(
-            applications=MappingProxyType(unanimous_applications),
-            active_beliefs=MappingProxyType(unanimous_beliefs),
-            classifications=MappingProxyType(consensus_classifications),
-            semantic_values=MappingProxyType(consensus_semantic_values),
         ),
-        MappingProxyType(aggregate_classifications),
+        "aggregate action classifications do not recompute from diagnoses",
+    )
+    _require(
+        all(
+            np.array_equal(actual, expected)
+            for actual, expected in zip(
+                _classification_arrays(consensus.action_classification),
+                consensus_expected,
+                strict=True,
+            )
+        ),
+        "consensus action classifications do not recompute from diagnoses",
+    )
+    _require(
+        bool(np.asarray(result.action_classification.available))
+        == all(
+            bool(np.asarray(diagnoses.action_classification.available[index]))
+            for index in diagnosis_indices
+        )
+        == bool(np.asarray(consensus.action_classification.available)),
+        "classification availability differs across correlated projections",
     )
 
-
-def _project_classifications(
-    classifications: Mapping[str, ClassificationSpec],
-    formula_true_worlds: Mapping[str, FrozenSet[int]],
-    surviving_worlds: FrozenSet[int],
-) -> Mapping[str, HSMClassification]:
-    """Project universal Follow and existential Violation without diagnoses."""
-
-    projected = {}
-    for classification_id, spec in classifications.items():
-        if (
-            formula_true_worlds[spec.follow_formula_id]
-            & formula_true_worlds[spec.violation_formula_id]
-        ):
-            raise ValueError(
-                "a complete semantic world cannot both Follow and Violate one "
-                "classification row"
-            )
-        diagnosis_exists = False
-        non_follow_exists = False
-        violation_exists = False
-        for world in sorted(surviving_worlds):
-            follow, violation = _classification_value_in_world(
-                spec,
-                world,
-                formula_true_worlds,
-                _ExactQueryMode.FUSED,
-            )
-            diagnosis_exists = True
-            non_follow_exists |= not follow
-            violation_exists |= violation
-            if non_follow_exists and violation_exists:
-                break
-        witnesses = _SelectedWitnesses(
-            diagnosis_exists=diagnosis_exists,
-            non_follow_exists=non_follow_exists,
-            violation_exists=violation_exists,
-        )
-        projected[classification_id] = HSMClassification(
-            follow=witnesses.diagnosis_exists and not witnesses.non_follow_exists,
-            violation=witnesses.violation_exists,
-            classification_kind=spec.classification_kind,
-        )
-    return MappingProxyType(projected)
-
-
-def _compile_convention_program(
-    program: ConventionProgram,
-    *,
-    evidence_boundary: int,
-    surviving_worlds: FrozenSet[int],
-    previous: Optional[ConventionCompilation],
-    materialize_diagnoses: bool = True,
-    selected_classification_id: Optional[str] = None,
-    solver_policy: Optional[_ExactSolverPolicy] = None,
-) -> ConventionCompilation:
-    if evidence_boundary < 0:
-        raise ValueError("evidence Replay Boundary must be nonnegative")
-    if not surviving_worlds:
-        raise ValueError("Observer-Legal Evidence leaves no surviving world")
-    if any(world < 0 for world in surviving_worlds):
-        raise ValueError("surviving world identifiers must be nonnegative")
-
-    literal_facts = _unique_records(program.literal_facts, name="fact_id")
-    grounded_facts = _unique_records(program.grounded_facts, name="fact_id")
-    applications = {}
-    for spec in program.applications:
-        coordinate = spec.coordinate
-        if coordinate in applications:
-            raise ValueError("duplicate Convention Application coordinate")
-        applications[coordinate] = ConventionApplication(
-            coordinate=coordinate,
-            state=_application_state(coordinate.guard, surviving_worlds),
-        )
-
-    meaning_constraints = _unique_records(
-        program.meaning_constraints, name="constraint_id"
+    diagnosis_card_notes = [
+        _numeric_row(diagnoses.card_notes, diagnosis) for diagnosis in diagnosis_indices
+    ]
+    valid_rows = [np.asarray(notes.valid, dtype=bool) for notes in diagnosis_card_notes]
+    stable_rows = [
+        np.asarray(notes.stable_card_id, dtype=np.int8)
+        for notes in diagnosis_card_notes
+    ]
+    _require(
+        all(np.array_equal(valid_rows[0], row) for row in valid_rows[1:])
+        and all(np.array_equal(stable_rows[0], row) for row in stable_rows[1:]),
+        "diagnoses disagree on current Stable Card rows",
     )
-    for constraint in meaning_constraints.values():
-        if any(
-            coordinate not in applications for coordinate in constraint.applications
-        ):
-            raise ValueError("Meaning Constraint has a dangling application reference")
-        if len(
-            {_meaning_peer_key(coordinate) for coordinate in constraint.applications}
-        ) != 1 or len(
-            {coordinate.meaning for coordinate in constraint.applications}
-        ) != len(
-            constraint.applications
-        ):
-            raise ValueError(
-                "Meaning Constraint applications must be distinct peer meanings"
-            )
-
-    def evaluate_constraint(
-        constraint: MeaningConstraint,
-        disabled_transitions: FrozenSet[int],
-    ) -> FrozenSet[int]:
-        return frozenset(
-            world
-            for world in surviving_worlds
-            if constraint.minimum_true
-            <= sum(
-                coordinate.source_transition not in disabled_transitions
-                and world in coordinate.guard.worlds
-                for coordinate in constraint.applications
-            )
-            <= constraint.maximum_true
+    _require(
+        np.array_equal(np.asarray(result.card_notes.valid), valid_rows[0])
+        and np.array_equal(np.asarray(consensus.card_notes.valid), valid_rows[0])
+        and np.array_equal(
+            np.asarray(result.card_notes.stable_card_id),
+            stable_rows[0],
         )
-
-    constraint_true_worlds = {
-        constraint_id: evaluate_constraint(constraint, frozenset())
-        for constraint_id, constraint in meaning_constraints.items()
-    }
-    constraint_states = {
-        constraint_id: _state_from_true_worlds(true_worlds, surviving_worlds)
-        for constraint_id, true_worlds in constraint_true_worlds.items()
-    }
-
-    formulas, parents = _validate_formulas(
-        program,
-        literal_facts,
-        grounded_facts,
-        applications,
-        meaning_constraints,
+        and np.array_equal(
+            np.asarray(consensus.card_notes.stable_card_id),
+            stable_rows[0],
+        ),
+        "aggregate/consensus Stable Card rows differ from diagnoses",
     )
-    application_formulas_by_source: dict[int, set[str]] = {}
-    constraint_formulas_by_reference: dict[str, set[str]] = {}
-    for formula_id, node in formulas.items():
-        if node.kind is FormulaKind.APPLICATION:
-            assert node.application is not None
-            application_formulas_by_source.setdefault(
-                node.application.source_transition, set()
-            ).add(formula_id)
-        elif node.kind is FormulaKind.MEANING_CONSTRAINT:
-            constraint_formulas_by_reference.setdefault(node.reference, set()).add(
-                formula_id
-            )
-    constraints_by_source: dict[int, set[str]] = {}
-    for constraint_id, constraint in meaning_constraints.items():
-        for coordinate in constraint.applications:
-            constraints_by_source.setdefault(coordinate.source_transition, set()).add(
-                constraint_id
-            )
-    beliefs = _unique_records(program.derived_beliefs, name="belief_id")
-    for belief in beliefs.values():
-        if belief.formula_id not in formulas:
-            raise ValueError("Derived Belief has a dangling formula reference")
-    classifications = _unique_records(program.classifications, name="classification_id")
-    for classification in classifications.values():
-        if (
-            classification.follow_formula_id not in formulas
-            or classification.violation_formula_id not in formulas
-        ):
-            raise ValueError("Classification Spec has a dangling formula reference")
-    semantic_values = _unique_records(program.semantic_values, name="value_id")
-    for semantic_value in semantic_values.values():
-        if semantic_value.formula_id not in formulas:
-            raise ValueError("Semantic Value Spec has a dangling formula reference")
-    mistaken_action_candidates = _unique_records(
-        program.mistaken_action_candidates, name="transition"
+    mask_fields = (
+        "candidate_identity_mask",
+        "play_identity_mask",
+        "ready_play_identity_mask",
+        "waiting_play_identity_mask",
+        "five_save_identity_mask",
+        "two_save_identity_mask",
+        "critical_save_identity_mask",
+        "prompt_identity_mask",
+        "finesse_identity_mask",
+        "good_touch_identity_mask",
+        "trash_identity_mask",
     )
-    formula_sources = _formula_source_transitions(formulas, meaning_constraints)
-    hierarchy_violation_formula_ids = {
-        classification.violation_formula_id
-        for classification in classifications.values()
-        if classification.classification_kind is ClassificationKind.HIERARCHY_RESOLVED
-    }
-    for action in mistaken_action_candidates.values():
-        if not isinstance(action, MistakenActionCandidate):
-            raise ValueError(
-                "Mistaken Action proof requires a candidate declaration"
-            )
-        if action.formula_id not in formulas:
-            raise ValueError("Mistaken Action has a dangling formula reference")
-        if action.formula_id not in hierarchy_violation_formula_ids:
-            raise ValueError(
-                "Mistaken Action proof must reference a hierarchy-resolved "
-                "violation formula"
-            )
-        if action.transition not in formula_sources[action.formula_id]:
-            raise ValueError(
-                "Mistaken Action proof must reference its candidate transition"
-            )
-    for records, requested, description in (
-        (applications, program.outputs.applications, "Convention Application"),
-        (beliefs, program.outputs.beliefs, "Derived Belief"),
-        (classifications, program.outputs.classifications, "classification"),
-        (semantic_values, program.outputs.semantic_values, "semantic value"),
-    ):
-        _requested_items(records, requested, description=description)
-    if selected_classification_id is not None:
-        if selected_classification_id not in classifications:
-            raise ValueError("selected classification is not declared by the compiler")
-        selected_specification = classifications[selected_classification_id]
-        formula_roots = tuple(
-            dict.fromkeys(
-                (
-                    selected_specification.follow_formula_id,
-                    selected_specification.violation_formula_id,
-                    *(
-                        action.formula_id
-                        for action in mistaken_action_candidates.values()
-                    ),
-                )
-            )
+    for field in mask_fields:
+        rows = np.stack(
+            [
+                np.asarray(getattr(notes, field), dtype=np.uint32)
+                for notes in diagnosis_card_notes
+            ],
+            axis=0,
         )
-    else:
-        formula_roots = tuple(formulas)
-
-    formula_states: dict[str, ApplicationState] = {}
-    formula_true_worlds: dict[str, FrozenSet[int]] = {}
-    visiting: set[str] = set()
-    disabled_source_transitions: FrozenSet[int] = frozenset()
-
-    def evaluate(formula_id: str) -> FrozenSet[int]:
-        if formula_id in formula_true_worlds:
-            return formula_true_worlds[formula_id]
-        if formula_id in visiting:
-            raise ValueError("Justification Formula cycle")
-        visiting.add(formula_id)
-        for child in formulas[formula_id].children:
-            evaluate(child)
-        true_worlds = _formula_true_worlds(
-            formula_id,
-            formulas,
-            constraint_true_worlds,
-            formula_true_worlds,
-            surviving_worlds,
-            disabled_source_transitions,
+        union = np.bitwise_or.reduce(rows, axis=0)
+        intersection = np.bitwise_and.reduce(rows, axis=0)
+        _require(
+            np.array_equal(np.asarray(getattr(result.card_notes, field)), union),
+            f"aggregate card-note field {field} does not recompute from diagnoses",
         )
-        visiting.remove(formula_id)
-        formula_true_worlds[formula_id] = true_worlds
-        formula_states[formula_id] = _state_from_true_worlds(
-            true_worlds, surviving_worlds
-        )
-        return true_worlds
-
-    # Structural preflight validates and canonicalizes the complete DAG above.
-    # Exact evaluation slices backward from this mode's roots. Each newly proven
-    # mistake then disables its source applications and follows only indexed
-    # constraint/formula reverse dependencies until no further proof is exposed.
-    for formula_id in formula_roots:
-        evaluate(formula_id)
-
-    mistaken_actions: dict[int, MistakenAction] = {}
-    cascade_affected: set[str] = set()
-    while True:
-        newly_proven = {
-            transition: MistakenAction(transition, candidate.formula_id)
-            for transition, candidate in mistaken_action_candidates.items()
-            if transition not in mistaken_actions
-            and formula_true_worlds.get(candidate.formula_id) == surviving_worlds
-        }
-        if not newly_proven:
-            break
-        mistaken_actions.update(newly_proven)
-        disabled_source_transitions = frozenset(mistaken_actions)
-        applications = {
-            coordinate: (
-                ConventionApplication(coordinate, ApplicationState.FALSE)
-                if coordinate.source_transition in disabled_source_transitions
-                else application
-            )
-            for coordinate, application in applications.items()
-        }
-        affected_constraint_ids = set().union(
-            *(
-                constraints_by_source.get(transition, set())
-                for transition in newly_proven
-            )
-        )
-        changed_constraint_ids = set()
-        for constraint_id in affected_constraint_ids:
-            true_worlds = evaluate_constraint(
-                meaning_constraints[constraint_id],
-                disabled_source_transitions,
-            )
-            if true_worlds != constraint_true_worlds[constraint_id]:
-                changed_constraint_ids.add(constraint_id)
-                constraint_true_worlds[constraint_id] = true_worlds
-                constraint_states[constraint_id] = _state_from_true_worlds(
-                    true_worlds, surviving_worlds
-                )
-        changed_formula_ids = set().union(
-            *(
-                application_formulas_by_source.get(transition, set())
-                for transition in newly_proven
+        _require(
+            np.array_equal(
+                np.asarray(getattr(consensus.card_notes, field)),
+                intersection,
             ),
-            *(
-                constraint_formulas_by_reference.get(constraint_id, set())
-                for constraint_id in changed_constraint_ids
+            f"consensus card-note field {field} does not recompute from diagnoses",
+        )
+
+    def validate_correlated_table(
+        diagnosis_table: Any,
+        aggregate_table: Any,
+        consensus_table: Any,
+        *,
+        table_name: str,
+        row_count: int,
+        mask_fields: tuple[str, ...],
+        metadata_fields: tuple[str, ...],
+    ) -> None:
+        """Recompute one aligned fixed-row semantic output table."""
+
+        valid_rows = np.stack(
+            [
+                np.asarray(diagnosis_table.valid[index], dtype=bool)
+                for index in diagnosis_indices
+            ],
+            axis=0,
+        )
+        aggregate_valid = np.any(valid_rows, axis=0)
+        universally_valid = np.all(valid_rows, axis=0)
+        _require(
+            np.array_equal(
+                np.asarray(aggregate_table.valid, dtype=bool),
+                aggregate_valid,
             ),
+            f"aggregate {table_name} validity does not recompute from diagnoses",
         )
-        materialized_formula_ids = set(formula_true_worlds)
-        affected_by_cascade = (
-            _affected_formula_closure(parents, changed_formula_ids)
-            & materialized_formula_ids
+        _require(
+            np.array_equal(
+                np.asarray(consensus_table.valid, dtype=bool),
+                universally_valid,
+            ),
+            f"consensus {table_name} validity does not recompute from diagnoses",
         )
-        cascade_affected.update(affected_by_cascade)
-        for formula_id in affected_by_cascade:
-            formula_states.pop(formula_id)
-            formula_true_worlds.pop(formula_id)
-        for formula_id in sorted(affected_by_cascade):
-            evaluate(formula_id)
+        for field in metadata_fields:
+            rows = np.stack(
+                [
+                    np.asarray(getattr(diagnosis_table, field)[index])
+                    for index in diagnosis_indices
+                ],
+                axis=0,
+            )
+            trailing_axes = (1,) * (rows.ndim - 2)
+            diagnosis_active = valid_rows.reshape(
+                (len(diagnosis_indices), row_count) + trailing_axes
+            )
+            first_valid_diagnosis = np.argmax(valid_rows, axis=0)
+            reference = rows[first_valid_diagnosis, np.arange(row_count)]
+            _require(
+                bool(
+                    np.all(
+                        np.where(
+                            diagnosis_active,
+                            rows == reference[None, ...],
+                            True,
+                        )
+                    )
+                ),
+                f"diagnoses disagree on {table_name} metadata {field}",
+            )
+            aggregate_active = aggregate_valid.reshape((row_count,) + trailing_axes)
+            consensus_active = universally_valid.reshape((row_count,) + trailing_axes)
+            _require(
+                bool(
+                    np.all(
+                        np.where(
+                            aggregate_active,
+                            np.asarray(getattr(aggregate_table, field)) == reference,
+                            True,
+                        )
+                    )
+                )
+                and bool(
+                    np.all(
+                        np.where(
+                            consensus_active,
+                            np.asarray(getattr(consensus_table, field)) == reference,
+                            True,
+                        )
+                    )
+                ),
+                f"aggregate/consensus {table_name} metadata {field} drifted",
+            )
+        for field in mask_fields:
+            rows = np.stack(
+                [
+                    np.asarray(
+                        getattr(diagnosis_table, field)[index],
+                        dtype=np.uint32,
+                    )
+                    for index in diagnosis_indices
+                ],
+                axis=0,
+            )
+            trailing_axes = (1,) * (rows.ndim - 2)
+            diagnosis_active = valid_rows.reshape(
+                (len(diagnosis_indices), row_count) + trailing_axes
+            )
+            union = np.bitwise_or.reduce(
+                np.where(diagnosis_active, rows, np.uint32(0)),
+                axis=0,
+            )
+            intersection = np.bitwise_and.reduce(rows, axis=0)
+            aggregate_active = aggregate_valid.reshape((row_count,) + trailing_axes)
+            consensus_active = universally_valid.reshape((row_count,) + trailing_axes)
+            union = np.where(aggregate_active, union, np.uint32(0))
+            intersection = np.where(
+                consensus_active,
+                intersection,
+                np.uint32(0),
+            )
+            _require(
+                np.array_equal(
+                    np.asarray(getattr(aggregate_table, field)),
+                    union,
+                ),
+                f"aggregate {table_name} mask {field} does not recompute",
+            )
+            _require(
+                np.array_equal(
+                    np.asarray(getattr(consensus_table, field)),
+                    intersection,
+                ),
+                f"consensus {table_name} mask {field} does not recompute",
+            )
 
-    application_true_worlds = {
-        coordinate: (
-            frozenset()
-            if coordinate.source_transition in disabled_source_transitions
-            else coordinate.guard.worlds & surviving_worlds
-        )
-        for coordinate in applications
-    }
-    if previous is None:
-        affected = set(formula_true_worlds)
-    else:
-        changed_formulas = {
-            formula_id
-            for formula_id, state in formula_states.items()
-            if previous.formula_states[formula_id] is not state
-        }
-        affected = _affected_formula_closure(parents, changed_formulas)
-    affected.update(cascade_affected)
-
-    active_beliefs = (
-        {
-            belief_id: belief
-            for belief_id, belief in beliefs.items()
-            if formula_true_worlds[belief.formula_id]
-        }
-        if selected_classification_id is None
-        else {}
+    validate_correlated_table(
+        diagnoses.play_connections,
+        result.play_connections,
+        consensus.play_connections,
+        table_name="Play Connections",
+        row_count=MAX_CONNECTIONS,
+        mask_fields=(
+            "focus_identity_mask",
+            "prerequisite_identity_masks",
+        ),
+        metadata_fields=(
+            "source_transition_index",
+            "available_from_boundary",
+            "provenance_id",
+            "focus_card_id",
+            "prerequisite_count",
+            "prerequisite_card_ids",
+        ),
     )
-    if materialize_diagnoses:
-        (
-            diagnoses,
-            consensus,
-            aggregate_classifications,
-        ) = _solve_correlated_diagnoses(
-            surviving_worlds=surviving_worlds,
-            applications=applications,
-            beliefs=beliefs,
-            classifications=classifications,
-            semantic_values=semantic_values,
-            outputs=program.outputs,
-            formula_true_worlds=formula_true_worlds,
-            application_true_worlds=application_true_worlds,
-            solver_policy=solver_policy or _ExactSolverPolicy(),
-        )
-    else:
-        diagnoses = ()
-        consensus = HSMConsensus(
-            applications=MappingProxyType({}),
-            active_beliefs=MappingProxyType({}),
-            classifications=MappingProxyType({}),
-            semantic_values=MappingProxyType({}),
-        )
-        projected_classifications = (
-            classifications
-            if selected_classification_id is None
-            else {
-                selected_classification_id: classifications[selected_classification_id]
-            }
-        )
-        aggregate_classifications = _project_classifications(
-            projected_classifications,
-            formula_true_worlds,
-            surviving_worlds,
-        )
-
-    return ConventionCompilation(
-        program=program,
-        evidence_boundary=evidence_boundary,
-        surviving_worlds=surviving_worlds,
-        applications=MappingProxyType(applications),
-        literal_facts=MappingProxyType(literal_facts),
-        grounded_facts=MappingProxyType(grounded_facts),
-        meaning_constraints=MappingProxyType(meaning_constraints),
-        constraint_states=MappingProxyType(constraint_states),
-        formula_states=MappingProxyType(formula_states),
-        active_beliefs=MappingProxyType(active_beliefs),
-        diagnoses=diagnoses,
-        consensus=consensus,
-        aggregate_classifications=aggregate_classifications,
-        mistaken_actions=MappingProxyType(mistaken_actions),
-        reevaluated_formula_ids=frozenset(affected),
+    validate_correlated_table(
+        diagnoses.obligations,
+        result.obligations,
+        consensus.obligations,
+        table_name="obligations",
+        row_count=MAX_OBLIGATIONS,
+        mask_fields=(
+            "focus_identity_mask",
+            "candidate_identity_masks",
+        ),
+        metadata_fields=(
+            "source_transition_index",
+            "available_from_boundary",
+            "provenance_id",
+            "kind",
+            "owner_player",
+            "focus_card_id",
+            "candidate_count",
+            "current_candidate_index",
+            "candidate_card_ids",
+        ),
     )
 
 
-def compile_convention_program(
-    program: ConventionProgram,
+def _build_drafts(
+    payload: HSMFullDiagnosticPayload,
     *,
-    evidence_boundary: int,
-    surviving_worlds: FrozenSet[int],
-) -> ConventionCompilation:
-    """Compile exact Convention Applications and justification dependencies.
+    diagnosis_indices: list[int],
+    commitments: tuple[Tuple[str, ...], ...],
+) -> Tuple[_MaterializedDiagnosisDraft, ...]:
+    """Build validated exact semantic drafts in device discovery order."""
 
-    Args:
-        program: Canonical facts, rule applications, constraints, formulas, and
-            convention-derived output declarations.
-        evidence_boundary: Replay Boundary supplying Observer-Legal Evidence.
-        surviving_worlds: Nonempty correlated physical worlds at that boundary.
+    numeric = payload.diagnoses
+    drafts = []
+    for diagnosis in diagnosis_indices:
+        drafts.append(
+            _MaterializedDiagnosisDraft(
+                applications=_materialize_applications(
+                    numeric.convention_applications,
+                    diagnosis,
+                ),
+                card_beliefs=_materialize_card_beliefs(
+                    _numeric_row(numeric.card_notes, diagnosis)
+                ),
+                play_connections=_materialize_play_connections(
+                    _numeric_row(numeric.play_connections, diagnosis)
+                ),
+                connection_obligations=_materialize_obligations(
+                    _numeric_row(numeric.obligations, diagnosis)
+                ),
+                classifications=_materialize_classifications(
+                    _numeric_row(numeric.action_classification, diagnosis)
+                ),
+                semantic_values=_materialize_semantic_values(
+                    _numeric_row(numeric.action_classification, diagnosis),
+                    active_only=False,
+                ),
+                clause_ids=commitments[diagnosis],
+                evidence_boundary=int(payload.result.evidence_boundary),
+                semantic_profile_id=int(payload.result.semantic_profile_id),
+            )
+        )
+    signatures = tuple(_semantic_signature(draft) for draft in drafts)
+    _require(
+        len(signatures) == len(set(signatures)),
+        "numeric diagnoses contain duplicate semantic signatures",
+    )
+    return tuple(drafts)
 
-    Returns:
-        A transient deterministic compilation with exact three-valued states.
 
-    Raises:
-        ValueError: If evidence or any semantic record, reference, constraint,
-            formula node, or dependency is structurally invalid.
+def validate_full_diagnostic_payload(
+    payload: HSMFullDiagnosticPayload,
+) -> Tuple[_MaterializedDiagnosisDraft, ...]:
+    """Deeply validate one numeric full-diagnostic payload before publication.
+
+    The validator covers exact shapes and dtypes, canonical padding and counts,
+    enum/range constraints, application metadata, guard/application equality,
+    result coordinates, duplicate signatures, and aggregate/consensus
+    recomputation.  It returns the validated host drafts so materialization
+    cannot accidentally decode an unchecked payload.
     """
 
-    return _compile_convention_program(
-        program,
-        evidence_boundary=evidence_boundary,
-        surviving_worlds=surviving_worlds,
-        previous=None,
+    _require(
+        isinstance(payload, HSMFullDiagnosticPayload),
+        "host materialization requires HSMFullDiagnosticPayload",
+    )
+    evidence, num_players, action_valid = _validate_result(payload)
+    diagnoses = payload.diagnoses
+    count = _scalar(diagnoses.count, name="diagnoses.count", dtype="int32")
+    valid = _array(
+        diagnoses.valid,
+        name="diagnoses.valid",
+        shape=(MAX_DIAGNOSES,),
+        dtype="bool",
+    )
+    diagnosis_indices = [index for index in range(MAX_DIAGNOSES) if bool(valid[index])]
+    _require(
+        count == len(diagnosis_indices), "diagnosis count does not match valid rows"
+    )
+    _require(count > 0, "successful full diagnostic contains no diagnoses")
+    _validate_applications(
+        diagnoses.convention_applications,
+        diagnosis_valid=valid,
+        evidence_boundary=evidence,
+        num_players=num_players,
+    )
+    commitments = _validate_guards(payload, diagnosis_valid=valid)
+    _validate_aggregate_and_consensus(
+        payload,
+        diagnosis_indices=diagnosis_indices,
+        action_valid=action_valid,
+        num_players=num_players,
+        evidence_boundary=evidence,
+    )
+    return _build_drafts(
+        payload,
+        diagnosis_indices=diagnosis_indices,
+        commitments=commitments,
     )
 
 
-def compile_selected_classification(
-    program: ConventionProgram,
-    *,
-    evidence_boundary: int,
-    surviving_worlds: FrozenSet[int],
-    classification_id: str,
-) -> HSMClassification:
-    """Compile one exact classification without diagnostic materialization.
+def _validate_numeric_failure(outcome: HSMFullDiagnosticOutcome) -> None:
+    """Validate the selected typed failure before exposing it to host code."""
 
-    Follow is proven only when no non-Follow witness survives. Violation is true
-    when at least one Violation witness survives. The path evaluates the same
-    compiler-owned formulas as full diagnostic mode but does not construct a
-    semantic signature, HSM Diagnosis, consensus, or Physical Guard.
-
-    Args:
-        program: Canonical compiler-owned semantic program.
-        evidence_boundary: Replay Boundary supplying Observer-Legal Evidence.
-        surviving_worlds: Nonempty correlated physical worlds.
-        classification_id: Requested hierarchy-resolved classification row.
-
-    Returns:
-        Universal Follow and existential Violation for the requested row.
-
-    Raises:
-        ValueError: If the program is invalid or the row is not declared.
-    """
-
-    compilation = _compile_convention_program(
-        program,
-        evidence_boundary=evidence_boundary,
-        surviving_worlds=surviving_worlds,
-        previous=None,
-        materialize_diagnoses=False,
-        selected_classification_id=classification_id,
+    failure = outcome.failure
+    category = _scalar(failure.category, name="failure.category", dtype="uint8")
+    phase = _scalar(failure.phase, name="failure.phase", dtype="uint8")
+    _enum_label(HSMEvaluationFailureCategory, category)
+    _enum_label(HSMEvaluationPhase, phase)
+    generation = _scalar(
+        failure.generation_id,
+        name="failure.generation_id",
+        dtype="uint32",
     )
-    return compilation.aggregate_classifications[classification_id]
+    target = _scalar(
+        failure.target_boundary,
+        name="failure.target_boundary",
+        dtype="int16",
+    )
+    evidence = _scalar(
+        failure.evidence_boundary,
+        name="failure.evidence_boundary",
+        dtype="int16",
+    )
+    topology = _scalar(failure.topology_id, name="failure.topology_id", dtype="uint8")
+    perspective = _scalar(
+        failure.perspective_player,
+        name="failure.perspective_player",
+        dtype="int8",
+    )
+    _require(generation > 0, "typed failure generation must be nonzero")
+    _require(
+        0 <= target <= evidence <= MAX_TRANSITIONS,
+        "typed failure boundaries are invalid",
+    )
+    _require(2 <= topology <= 5, "typed failure topology is invalid")
+    _require(0 <= perspective < topology, "typed failure perspective is invalid")
+    _array(
+        failure.capacity_manifest_id,
+        name="failure.capacity_manifest_id",
+        shape=(32,),
+        dtype="uint8",
+    )
+    program = _array(
+        failure.semantic_program_id,
+        name="failure.semantic_program_id",
+        shape=(32,),
+        dtype="uint8",
+    )
+    _require(
+        tuple(int(value) for value in program)
+        == tuple(int(value) for value in canonical_semantic_program_digest()),
+        "typed failure has an unknown semantic-program identity",
+    )
+    _scalar(
+        failure.semantic_profile_id,
+        name="failure.semantic_profile_id",
+        dtype="uint8",
+    )
+    _array(
+        failure.legal_action_mask,
+        name="failure.legal_action_mask",
+        shape=(MAX_ACTIONS,),
+        dtype="bool",
+    )
+
+
+def materialize_full_diagnostic_outcome(
+    outcome: HSMFullDiagnosticOutcome,
+) -> MaterializedHSMFullDiagnostic:
+    """Select and materialize exactly one success or raise its typed failure."""
+
+    _require(
+        isinstance(outcome, HSMFullDiagnosticOutcome),
+        "host materialization requires HSMFullDiagnosticOutcome",
+    )
+    success = bool(
+        _array(
+            outcome.success_valid,
+            name="outcome.success_valid",
+            shape=(),
+            dtype="bool",
+        )
+    )
+    failure = bool(
+        _array(
+            outcome.failure_valid,
+            name="outcome.failure_valid",
+            shape=(),
+            dtype="bool",
+        )
+    )
+    _require(success != failure, "full-diagnostic outcome is not mutually exclusive")
+    if failure:
+        _validate_numeric_failure(outcome)
+        raise HSMNumericEvaluationFailure(outcome.failure)
+    return materialize_full_diagnostic(outcome.success)
+
+
+def materialize_full_diagnostic(
+    payload: HSMFullDiagnosticPayload,
+) -> MaterializedHSMFullDiagnostic:
+    """Validate and decode one numeric payload into canonical host DTOs."""
+
+    drafts = validate_full_diagnostic_payload(payload)
+    ordered = tuple(sorted(drafts, key=_semantic_signature))
+    signatures = tuple(_semantic_signature(draft) for draft in ordered)
+    diagnoses = []
+    for draft, signature in zip(ordered, signatures, strict=True):
+        digest = hashlib.sha256(_signature_bytes(signature)).hexdigest()
+        diagnoses.append(
+            MaterializedHSMDiagnosis(
+                label=f"hsm-diagnosis:{digest}",
+                physical_guard=MaterializedPhysicalGuard(
+                    clause_ids=draft.clause_ids,
+                    evidence_boundary=draft.evidence_boundary,
+                    semantic_profile_id=draft.semantic_profile_id,
+                ),
+                applications=draft.applications,
+                card_beliefs=draft.card_beliefs,
+                play_connections=draft.play_connections,
+                connection_obligations=draft.connection_obligations,
+                classifications=draft.classifications,
+                semantic_values=draft.semantic_values,
+            )
+        )
+    consensus = payload.consensus
+    draft_tuple = tuple(ordered)
+    return MaterializedHSMFullDiagnostic(
+        generation_id=int(payload.result.generation_id),
+        target_boundary=int(payload.result.target_boundary),
+        evidence_boundary=int(payload.result.evidence_boundary),
+        perspective_player=int(payload.result.perspective_player),
+        semantic_program_id=CANONICAL_SEMANTIC_PROGRAM_ID,
+        semantic_profile_id=int(payload.result.semantic_profile_id),
+        mistaken_actions=_materialize_mistaken_actions(payload.result.mistaken_actions),
+        aggregate_action_classifications=_materialize_classifications(
+            payload.result.action_classification
+        ),
+        diagnoses=tuple(diagnoses),
+        consensus=MaterializedHSMConsensus(
+            applications=_application_consensus(draft_tuple),
+            card_beliefs=_materialize_card_beliefs(consensus.card_notes),
+            play_connections=_materialize_play_connections(consensus.play_connections),
+            connection_obligations=_materialize_obligations(consensus.obligations),
+            classifications=_materialize_classifications(
+                consensus.action_classification
+            ),
+            semantic_values=_materialize_semantic_values(
+                consensus.action_classification,
+                active_only=True,
+            ),
+        ),
+    )

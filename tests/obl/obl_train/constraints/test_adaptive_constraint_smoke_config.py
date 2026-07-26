@@ -31,7 +31,7 @@ from conventions.base import BaseConventionRewardWrapper
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.utils import HGroupRuntime, get_verifier
 from obl.obl_train.conventions import h_group
-from obl.obl_train.conventions.h_group.contract import ExactStatus, empty_hsm_result
+from obl.obl_train.conventions.h_group.contract import empty_hsm_result
 from wrappers import ConventionRewardLogWrapper
 
 train = importlib.import_module("train")
@@ -44,7 +44,6 @@ class _FastHGroup(h_group.ArchiveReplaySpine):
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
         return result.replace(
             action_classification=result.action_classification.replace(

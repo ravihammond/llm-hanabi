@@ -11,7 +11,7 @@ from flax import struct
 # ArchiveReplaySpine loads its compiler lazily to avoid an archive/compiler
 # import cycle. Import it once at runtime-module setup so JAX tracing never
 # creates module-level arrays while compiling selected-action evaluation.
-from . import compiler as _compiler
+from . import compiler as _compiler  # noqa: F401
 from .api import HSMImplementation
 from .archive import HSMArchiveState
 from .config import SemanticProfile
@@ -19,7 +19,6 @@ from .contract import (
     MAX_ACTIONS,
     ActionTimeClassificationRecord,
     BoundaryZeroGame,
-    ExactStatus,
     GroundedRepair,
     HSMEvaluationFailure,
     HSMEvaluationRequest,
@@ -163,6 +162,7 @@ def advance_h_group_lane(
         lane.archive,
         selected_action_id,
     )
+
     def advance(_: None) -> HSMArchiveState:
         return implementation.record_transition(lane.archive, transition)
 
@@ -221,9 +221,7 @@ def h_group_constraint_info(
             raise ValueError("acting agent is outside the environment topology")
 
     is_acting_player = jnp.arange(num_agents, dtype=jnp.int8) == acting_agent
-    acting_mask = is_acting_player.astype(
-        jnp.float32
-    )
+    acting_mask = is_acting_player.astype(jnp.float32)
     hsm_follow = acting_mask * action_time.final_follow.astype(jnp.float32)
     hsm_violation = acting_mask * action_time.final_violation.astype(jnp.float32)
     return jax.lax.stop_gradient(
@@ -369,7 +367,6 @@ def _lane_without_failure(
     empty_result = empty_hsm_result(
         generation_id=archive.generation_id,
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     padding_failure = selected_action_outcome(
         empty_result,
@@ -394,7 +391,6 @@ def _capture_selected_action_time(
         evidence_boundary=projection.evidence_boundary,
         perspective_player=projection.perspective_player,
         semantic_profile_id=projection.semantic_profile_id,
-        exact_status=projection.exact_status,
         selected_action_id=projection.selected_action_id,
         final_follow=projection.final_follow,
         final_violation=projection.final_violation,

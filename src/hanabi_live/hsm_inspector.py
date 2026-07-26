@@ -12,7 +12,6 @@ from obl.obl_train.conventions.h_group.contract import (
     ActionTimeClassificationRecord,
     Classifier,
     EvidenceFlag,
-    ExactStatus,
     FocusedMeaning,
     HSMResult,
     ObligationKind,
@@ -112,19 +111,23 @@ def serialize_hsm_snapshot(
         }
         for index in range(rule_follow.shape[0])
     ]
-    relaxed = result.relaxed_sources
-    relaxed_indexes = np.asarray(relaxed.source_transition_index)
-    relaxed_valid = np.asarray(relaxed.valid, dtype=bool)
-    relaxed_sources = [
-        f"transition {int(index)}" for index in relaxed_indexes[relaxed_valid]
+    mistaken = result.mistaken_actions
+    mistaken_actions = [
+        {
+            "transitionIndex": int(mistaken.transition_index[row]),
+            "historicalActor": int(mistaken.historical_actor[row]),
+            "actionID": int(mistaken.action_id[row]),
+            "violatingRules": [
+                _RULE_NAMES[Classifier(classifier_id)]
+                for classifier_id in np.flatnonzero(
+                    np.asarray(mistaken.rule_violation_mask[row], dtype=bool)
+                )
+            ],
+        }
+        for row in np.flatnonzero(np.asarray(mistaken.valid, dtype=bool))
     ]
     solver = result.solver_diagnostics
     capacity = result.capacity_diagnostics
-    exact_name = (
-        "exact_trusted"
-        if int(result.exact_status) == int(ExactStatus.EXACT_TRUSTED)
-        else "exact_relaxed"
-    )
     target = int(result.target_boundary)
     evidence = int(result.evidence_boundary)
     perspective_name = player_names[perspective]
@@ -145,9 +148,8 @@ def serialize_hsm_snapshot(
         "cards": cards,
         "legalActions": legal_actions if classification_visible else [],
         "ruleRows": rule_rows if classification_visible else [],
-        "relaxedSources": relaxed_sources,
+        "mistakenActions": mistaken_actions,
         "solver": {
-            "exactStatus": exact_name,
             "interpretations": int(solver.retained_interpretation_count),
             "decisions": int(solver.decision_count),
             "propagations": int(solver.propagation_count),
@@ -163,9 +165,9 @@ def serialize_hsm_snapshot(
         "diagnosticInterpretation": diagnostic,
         "plainText": (
             f"[hsm] perspective={perspective_name} target={target} evidence={evidence} "
-            f"actor={actor_player} exact={exact_name} interpretations="
-            f"{int(solver.retained_interpretation_count)} relaxed_sources="
-            f"{int(relaxed.count)}"
+            f"actor={actor_player} interpretations="
+            f"{int(solver.retained_interpretation_count)} mistaken_actions="
+            f"{int(mistaken.count)}"
         ),
     }
     if physical_truth is not None:
