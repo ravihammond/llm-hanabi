@@ -13,16 +13,12 @@ from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
-    ExactStatus,
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
     HSMSelectedActionOutcome,
     empty_hsm_result,
 )
-from obl.obl_train.conventions.h_group.outcomes import (
-    full_diagnostic_outcome,
-    selected_action_outcome,
-)
+from obl.obl_train.conventions.h_group.outcomes import selected_action_outcome
 
 
 class _FastCompiledHSM(h_group.ArchiveReplaySpine):
@@ -41,7 +37,6 @@ class _FastCompiledHSM(h_group.ArchiveReplaySpine):
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
         result = result.replace(
             action_classification=result.action_classification.replace(
@@ -59,8 +54,7 @@ class _FastCompiledHSM(h_group.ArchiveReplaySpine):
 class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
     """Fixed selected-action classifications for the constraint boundary."""
 
-    def __init__(self, exact_status: ExactStatus):
-        self.exact_status = exact_status
+    def __init__(self) -> None:
         self.evaluation_count = 0
 
     def evaluate_hsm(
@@ -77,7 +71,6 @@ class _SelectedActionCompiledHSM(h_group.ArchiveReplaySpine):
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
-            exact_status=self.exact_status,
         )
         classification = result.action_classification
         result = result.replace(
@@ -112,7 +105,6 @@ class _SelectedOnlyCompiledHSM(h_group.ArchiveReplaySpine):
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
         result = result.replace(
             action_classification=result.action_classification.replace(
@@ -158,7 +150,6 @@ class _TypedFailureCompiledHSM(h_group.ArchiveReplaySpine):
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
         result = result.replace(
             solver_diagnostics=result.solver_diagnostics.replace(
@@ -196,21 +187,16 @@ def _legal_mask(*action_ids: int) -> jnp.ndarray:
 
 
 @pytest.mark.parametrize(
-    "exact_status",
-    [ExactStatus.EXACT_TRUSTED, ExactStatus.EXACT_RELAXED],
-)
-@pytest.mark.parametrize(
     ("selected_action_id", "expected_cost"),
     [(6, 0.0), (5, 1.0), (10, 0.0)],
 )
 def test_h_group_selected_action_projects_acting_agent_hsm_cost(
-    exact_status: ExactStatus,
     selected_action_id: int,
     expected_cost: float,
 ) -> None:
-    """Trusted and relaxed records supply exact acting-agent binary costs."""
+    """The exact selected result supplies the acting agent's binary cost."""
 
-    implementation = _SelectedActionCompiledHSM(exact_status)
+    implementation = _SelectedActionCompiledHSM()
     profile = h_group.semantic_profile_from_config({})
     lane = h_group_runtime.initialize_h_group_lane(
         implementation,
@@ -236,7 +222,6 @@ def test_h_group_selected_action_projects_acting_agent_hsm_cost(
 
     info = h_group_runtime.h_group_constraint_info(action_time, num_agents=2)
 
-    assert int(action_time.exact_status) == exact_status
     assert info["is_acting_player"].tolist() == [False, True]
     assert info["hsm_follow"].tolist() == [
         0.0,
@@ -317,7 +302,9 @@ def test_compiled_typed_failure_cannot_cache_or_advance_runtime_semantics() -> N
     )
 
 
-def test_wrapper_failure_publishes_no_authority_transition_reward_or_action_time() -> None:
+def test_wrapper_failure_publishes_no_authority_transition_reward_or_action_time() -> (
+    None
+):
     """A failed prepared decision leaves wrapper outputs as inactive padding."""
 
     implementation = _TypedFailureCompiledHSM()
@@ -330,10 +317,7 @@ def test_wrapper_failure_publishes_no_authority_transition_reward_or_action_time
     )
     _, state = jax.jit(env.reset)(jax.random.PRNGKey(7))
     assert not bool(state.hsm_lane.failure_valid)
-    actions = {
-        agent: jnp.asarray(0, dtype=jnp.int32)
-        for agent in env.agents
-    }
+    actions = {agent: jnp.asarray(0, dtype=jnp.int32) for agent in env.agents}
 
     _, next_state, reward, _, info = jax.jit(env.step)(
         jax.random.PRNGKey(8),
@@ -394,9 +378,6 @@ def test_wrapper_evaluates_only_the_authority_selected_action_at_step() -> None:
         {
             "focused_meaning_mask",
             "semantic_evidence_mask",
-            "relaxed_source_count",
-            "relaxed_source_valid",
-            "relaxed_source_transition_index",
         }
     )
 
@@ -404,7 +385,7 @@ def test_wrapper_evaluates_only_the_authority_selected_action_at_step() -> None:
 def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
     """Canonical training publishes acting cost while preserving authority output."""
 
-    implementation = _SelectedActionCompiledHSM(ExactStatus.EXACT_TRUSTED)
+    implementation = _SelectedActionCompiledHSM()
     profile = h_group.semantic_profile_from_config({})
     authority = jaxmarl.make("hanabi", num_agents=2)
     env = h_group.HGroupWrapper(

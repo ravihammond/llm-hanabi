@@ -10,7 +10,7 @@ from flax import struct
 
 from .api import (
     HSMImplementation,
-    evaluate_hsm,
+    evaluate_full_diagnostic,
     initialize_archive,
     record_transition,
 )
@@ -22,7 +22,6 @@ from .contract import (
     NULL_PLAYER_ID,
     BoundaryZeroGame,
     CanonicalTransition,
-    FullDiagnosticMode,
     HSMEvaluationRequest,
     HSMResult,
 )
@@ -210,7 +209,7 @@ def run_scenario(
         )
 
     request = scenario.request
-    outcome = evaluate_hsm(
+    outcome = evaluate_full_diagnostic(
         implementation,
         archive,
         target_boundary=request.target_boundary,
@@ -220,7 +219,6 @@ def run_scenario(
         noop_action_id=request.noop_action_id,
         legal_action_mask=request.legal_action_mask,
         semantic_profile=request.semantic_profile,
-        output_mode=FullDiagnosticMode(),
     )
     actual = require_full_diagnostic_success(
         outcome,

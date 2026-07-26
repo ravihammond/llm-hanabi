@@ -17,9 +17,13 @@ from obl.obl_train.conventions.h_group.manifests import (
     PROPAGATOR_MANIFEST,
     CacheCapacities,
     account_pytree_bytes,
+    allocate_correctness_storage,
     allocate_solver_storage,
     validate_manifest_registry,
     render_capacity_manifest_artifact,
+)
+from obl.obl_train.conventions.h_group.identity import (
+    CANONICAL_SEMANTIC_PROGRAM_ID,
 )
 
 
@@ -94,9 +98,17 @@ def test_frame_local_relations_cover_every_five_player_knowledge_frame() -> None
 
     manifest = h_group_manifests.generate_capacity_manifest(5)
 
+    ontic_restrictions = 73 * 50
+    observer_restrictions = 73 * 5 * 4 * 50
+    # The old ``49 * 4`` term covered one action/hand-slot plane but omitted
+    # the 72 reachable transition roots.  Each root may own a distinct
+    # canonical counterfactual clue restriction.  The compiler subsequently
+    # compacts only valid root/action/occupied-slot opportunities into this
+    # reviewed bounded arena.
+    counterfactual_clue_restrictions = 72 * 49 * 4
     assert manifest.compiler.table_rows[
         h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS
-    ] == (73 * 50 + 73 * 5 * 4 * 50 + 49 * 4)
+    ] == (ontic_restrictions + observer_restrictions + counterfactual_clue_restrictions)
     assert (
         manifest.compiler.table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES]
         == 73 * 5 * 4 * 50 * 2
@@ -144,7 +156,6 @@ def test_manifest_identity_and_static_executable_key_cover_every_static_contract
     scheduler = h_group_manifests.SchedulerShape(active_work_window=1)
     key = h_group_manifests.build_static_executable_key(
         selected,
-        semantic_program_id="level-1",
         workload=workload,
         scheduler=scheduler,
         instrumentation_mode=h_group_manifests.InstrumentationMode.DISABLED,
@@ -154,12 +165,26 @@ def test_manifest_identity_and_static_executable_key_cover_every_static_contract
     assert len(full.manifest_id.rsplit(":", 1)[1]) == 64
     assert full.manifest_id != selected.manifest_id
     assert key.topology_id == "standard-hanabi-3p"
-    assert key.semantic_program_id == "level-1"
+    assert key.semantic_program_id == CANONICAL_SEMANTIC_PROGRAM_ID
+    assert key.semantic_program_id.startswith("sha256:")
+    assert len(key.semantic_program_id) == len("sha256:") + 64
     assert key.output_mode is h_group_manifests.OutputMode.SELECTED_ACTION
     assert key.workload == workload
     assert key.scheduler == scheduler
     assert key.instrumentation_mode is h_group_manifests.InstrumentationMode.DISABLED
     assert key.capacity_manifest_id == selected.manifest_id
+
+
+def test_scheduler_shape_enforces_the_reviewed_static_work_arena_ceiling() -> None:
+    """The 32-lane compiled arena is accepted and no wider shape is implicit."""
+
+    maximum = h_group_manifests.SchedulerShape(
+        active_work_window=h_group_manifests.MAX_ACTIVE_WORK_WINDOW
+    )
+
+    assert maximum.active_work_window == h_group_manifests.MAX_ACTIVE_WORK_WINDOW == 32
+    with pytest.raises(ValueError, match="reviewed static ceiling"):
+        h_group_manifests.SchedulerShape(active_work_window=33)
 
 
 def test_selected_action_manifest_omits_every_diagnostic_structure() -> None:
@@ -175,17 +200,38 @@ def test_selected_action_manifest_omits_every_diagnostic_structure() -> None:
     )
 
     assert selected.correctness.diagnoses == 0
+    assert selected.correctness.materialized_diagnoses == 0
+    assert selected.correctness.guard_clauses_per_diagnosis == 0
     assert selected.correctness.full_signatures == 0
     assert selected.correctness.symbolic_diagnosis_guards == 0
     assert selected.correctness.consensus_rows == 0
     assert selected.correctness.diagnostic_payload_rows == 0
     assert full.correctness.diagnoses > 0
-    assert full.correctness.full_signatures == full.correctness.diagnoses
-    assert full.correctness.symbolic_diagnosis_guards >= full.correctness.diagnoses
+    assert full.correctness.materialized_diagnoses == 32
+    assert full.correctness.guard_clauses_per_diagnosis == 32
+    assert full.correctness.full_signatures == 32
+    assert full.correctness.diagnoses > full.correctness.full_signatures
+    assert full.correctness.symbolic_diagnosis_guards == 32 * 32 * 50
+    assert full.correctness.symbolic_diagnosis_guards < full.correctness.diagnoses
     assert full.correctness.consensus_rows > 0
     assert full.correctness.diagnostic_payload_rows > 0
     assert full.fixed_device_feasible is False
     assert selected.fixed_device_feasible is True
+
+
+def test_static_executable_key_rejects_noncanonical_program_identity() -> None:
+    """A cache key cannot name a program other than the numeric result program."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(2)
+
+    with pytest.raises(ValueError, match="canonical SHA-256"):
+        h_group_manifests.build_static_executable_key(
+            manifest,
+            semantic_program_id="level-1",
+            workload=h_group_manifests.WorkloadShape(batch_size=1, lane_count=1),
+            scheduler=h_group_manifests.SchedulerShape(active_work_window=1),
+            instrumentation_mode=h_group_manifests.InstrumentationMode.DISABLED,
+        )
 
 
 @pytest.mark.parametrize("num_players", (1, 6))
@@ -221,14 +267,75 @@ def test_reviewed_sites_have_exactly_one_manifest_entry() -> None:
 
 
 def test_manifest_byte_accounting_matches_actual_fixed_shape_pytrees() -> None:
-    """Documented dtype bytes are measured from allocated program and solver leaves."""
+    """Every byte total is measured from an actually allocated numeric pytree."""
 
-    manifest = h_group_manifests.generate_capacity_manifest(2)
-    program = h_group_program.maximum_constraint_program(manifest)
-    solver = allocate_solver_storage(manifest)
+    for output_mode in h_group_manifests.OutputMode:
+        manifest = h_group_manifests.generate_capacity_manifest(
+            2,
+            output_mode=output_mode,
+        )
+        program = h_group_program.maximum_constraint_program(manifest)
+        solver = allocate_solver_storage(manifest)
+        correctness = allocate_correctness_storage(
+            manifest.topology,
+            output_mode,
+            manifest.correctness,
+        )
 
-    assert account_pytree_bytes(program) == manifest.program_bytes
-    assert account_pytree_bytes(solver) == manifest.solver_bytes
+        assert account_pytree_bytes(program) == manifest.program_bytes
+        assert account_pytree_bytes(solver) == manifest.solver_bytes
+        assert account_pytree_bytes(correctness) == manifest.correctness_bytes
+
+
+def test_full_storage_owns_exact_bounded_guards_and_both_outcome_branches() -> None:
+    """The 32×32 guard decision is real storage, not scalar arithmetic."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(
+        5,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+    )
+    storage = allocate_correctness_storage(
+        manifest.topology,
+        manifest.output_mode,
+        manifest.correctness,
+    )
+
+    assert storage.output.diagnoses.valid.shape == (32,)
+    assert storage.output.diagnoses.physical_guard.valid.shape == (32, 32)
+    assert storage.output.diagnoses.physical_guard.card_valid.shape == (32, 32, 50)
+    assert storage.output.diagnoses.physical_guard.identity_domain_mask.shape == (
+        32,
+        32,
+        50,
+    )
+    assert storage.failure.capacity_manifest_id.shape == (32,)
+    assert storage.failure.unsatisfiable_core.valid.shape == (89,)
+    assert storage.failure.invariant_failure.valid.ndim == 1
+    assert storage.work_arena_active.shape == (32,)
+    assert storage.work_arena_base_depth.shape == (32,)
+    assert storage.work_arena_depth.shape == (32,)
+    assert storage.work_arena_decision_domains.shape == (
+        32,
+        manifest.solver.decision_domains,
+    )
+    assert storage.work_arena_guard_status.shape == (
+        32,
+        manifest.correctness.guard_rows,
+    )
+    assert storage.work_arena_consistent.shape == (32,)
+    assert storage.work_arena_cursor.shape == (
+        32,
+        manifest.solver.decision_domains,
+    )
+    assert storage.work_arena_trail_domain.shape == (
+        32,
+        manifest.solver.decision_domains,
+    )
+    assert storage.work_arena_peak_active.shape == ()
+    assert storage.work_arena_fork_count.shape == ()
+    assert storage.work_arena_backpressure_count.shape == ()
+    assert manifest.correctness.diagnoses > 32
+    assert manifest.correctness_bytes.total < 100_000_000
 
 
 @pytest.mark.parametrize(
