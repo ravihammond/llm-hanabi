@@ -26,12 +26,12 @@ test('implementation and review keep generic submodule commits local for Sandcas
 test('merge consumes published nested results and never closes issues itself', () => {
   const contents = prompt('merge-prompt.md');
   assert.match(contents, /\{\{SUBMODULES\}\}/);
-  assert.match(contents, /nested repositories only/i);
-  assert.match(contents, /must not push the\s+superproject/i);
+  assert.match(contents, /do not push the superproject or any nested repository/i);
   assert.match(contents, /update.*parent gitlink/i);
   assert.match(contents, /duplicate commit pins/i);
-  assert.match(contents, /fetch --no-tags.*recorded/i);
-  assert.match(contents, /fresh/i);
+  assert.match(contents, /fetch its listed integration ref/i);
+  assert.match(contents, /do not fetch an unadvertised raw SHA/i);
+  assert.match(contents, /host non-force[\s\S]*fresh remote clone/i);
   assert.match(contents, /do not close/i);
   assert.match(contents, /do not output COMPLETE[\s\S]*fails/i);
 });
@@ -39,6 +39,8 @@ test('merge consumes published nested results and never closes issues itself', (
 test('agent guidance prohibits OOM-prone aggregate HSM validation', () => {
   const agents = repositoryFile('AGENTS.md');
   const implement = prompt('implement-prompt.md');
+  const review = prompt('review-prompt.md');
+  const merge = prompt('merge-prompt.md');
 
   for (const contents of [agents, implement]) {
     assert.match(contents, /aggregate (?:H-Group|HSM) test runs are prohibited/i);
@@ -47,23 +49,22 @@ test('agent guidance prohibits OOM-prone aggregate HSM validation', () => {
       contents,
       /at most one explicitly relevant (?:H-Group|HSM) test file[\s\S]*per pytest process/i,
     );
-    assert.match(contents, /tests\/obl\/obl_train\/hsm/);
+    assert.match(contents, /tests\/obl\/obl_train\/conventions\/h_group/);
   }
 
-  assert.doesNotMatch(
-    implement,
-    /tests\/obl\/obl_train\/conventions\/h_group|nested `h_group`/,
-  );
   assert.doesNotMatch(
     agents,
     /`uv run pytest tests\/obl\/obl_train\/conventions\/h_group\/ -q` for h_group-only work/,
   );
   assert.match(
     agents,
-    /--ignore=tests\/obl\/obl_train\/hsm[\s\S]*--ignore=tests\/obl\/obl_train\/conventions\/h_group/,
+    /uv run pytest tests\/ -q --ignore=tests\/obl\/obl_train\/conventions\/h_group/,
   );
-  assert.match(
-    implement,
-    /even when an issue explicitly names that path/i,
-  );
+  assert.match(implement, /even when an issue explicitly\s+names that path/i);
+  for (const contents of [implement, review, merge]) {
+    assert.match(contents, /fast, targeted/i);
+    assert.match(contents, /do not run JAX-marked tests/i);
+    assert.match(contents, /known multi-minute/i);
+    assert.match(contents, /exact validation gap/i);
+  }
 });

@@ -110,6 +110,14 @@ if (
   process.exit(0);
 }
 
+if (
+  args[0] === 'exec' &&
+  args.some((arg) => arg.includes('SANDCASTLE_CANONICAL_DIRECTORY'))
+) {
+  process.stdout.write(args.at(-1) + '\\0');
+  process.exit(0);
+}
+
 if (args[0] === 'exec') {
   process.stdout.write('join http://localhost:5000\\n');
   process.exit(0);
@@ -771,6 +779,17 @@ test('main-hanabi-live --exec prepares declared submodules through the Compose p
       cwd: realpathSync(worktreePath),
       terminalPrompt: '0',
     },
+    {
+      args: [
+        'submodule',
+        'foreach',
+        '--recursive',
+        '--quiet',
+        'printf "%s\\0" "$displaypath"',
+      ],
+      cwd: realpathSync(worktreePath),
+      terminalPrompt: '0',
+    },
   ]);
 });
 
@@ -791,6 +810,7 @@ test('main-hanabi-live gives Sandcastle the Compose provider with host-socket sh
   assert.deepEqual(createSandbox.options.sandbox.env, {
     COMPOSE_PROJECT_NAME: HANABI_LIVE_WORKER_1_PROJECT_NAME,
     DOCKER_HOST: 'unix:///run/sandcastle/docker.sock',
+    GIT_NO_REPLACE_OBJECTS: '1',
     SANDCASTLE_AGENT_CONTAINER_NAME: `${HANABI_LIVE_WORKER_1_PROJECT_NAME}-agent`,
   });
 });

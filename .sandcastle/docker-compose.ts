@@ -27,9 +27,8 @@ import { homedir, tmpdir } from "node:os";
 import {
   isAbsolute,
   join,
-  relative,
+  posix as posixPath,
   resolve as resolvePath,
-  sep,
 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -89,6 +88,8 @@ interface BindMountSandboxHandle {
   ): Promise<{ exitCode: number }>;
   copyFileIn(hostPath: string, sandboxPath: string): Promise<void>;
   copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
+  /** Refresh provider-owned prerequisites immediately before synchronization. */
+  prepareForSyncOut?(): Promise<void>;
   /** Detach automatic process-exit cleanup while keeping explicit close(). */
   preserve?(): Promise<void>;
   close(): Promise<void>;
@@ -328,11 +329,29 @@ export const dockerCompose = (
         options?.containerName ?? `sandcastle-${randomUUID()}`;
       const projectName = options?.projectName ?? containerName;
 
-      const sandboxWorktreePath = options?.mountWorktreeAtHostPath
-        ? createOptions.worktreePath
-        : createOptions.mounts.find(
-          (m) => m.hostPath === createOptions.worktreePath,
-        )?.sandboxPath ?? SANDBOX_REPO_DIR;
+      const worktreeMount = createOptions.mounts.find(
+        (mount) =>
+          resolvePath(mount.hostPath) ===
+          resolvePath(createOptions.worktreePath),
+      );
+      if (
+        options?.mountWorktreeAtHostPath === true &&
+        process.platform === 'win32'
+      ) {
+        throw new Error(
+          'mountWorktreeAtHostPath requires a POSIX host path; ' +
+            'use the explicit sandboxPath mapping on Windows.',
+        );
+      }
+      const sandboxWorktreePath =
+        options?.mountWorktreeAtHostPath === true
+          ? createOptions.worktreePath
+          : (worktreeMount?.sandboxPath ?? SANDBOX_REPO_DIR);
+      if (!posixPath.isAbsolute(sandboxWorktreePath)) {
+        throw new Error(
+          `Sandbox worktree path must be POSIX-absolute: ${sandboxWorktreePath}`,
+        );
+      }
 
       if (options?.projectName !== undefined) {
         await Effect.runPromise(
@@ -406,15 +425,11 @@ export const dockerCompose = (
           ),
         );
 
-        const initializedSubmodulePaths =
-          await listInitializedRecursiveSubmodulePaths(
-            createOptions.worktreePath,
-            submoduleOptions?.timeoutMs ?? DEFAULT_SUBMODULE_TIMEOUT_MS,
-          );
-        await registerContainerGitSafeDirectories(
+        await refreshContainerGitSafeDirectories(
           containerName,
+          createOptions.worktreePath,
           sandboxWorktreePath,
-          initializedSubmodulePaths,
+          submoduleOptions?.timeoutMs ?? DEFAULT_SUBMODULE_TIMEOUT_MS,
         );
       } catch (error) {
         await Effect.runPromise(
@@ -481,6 +496,15 @@ export const dockerCompose = (
 
       const handle: BindMountSandboxHandle = {
         worktreePath: sandboxWorktreePath,
+
+        prepareForSyncOut: async (): Promise<void> => {
+          await refreshContainerGitSafeDirectories(
+            containerName,
+            createOptions.worktreePath,
+            sandboxWorktreePath,
+            submoduleOptions?.timeoutMs ?? DEFAULT_SUBMODULE_TIMEOUT_MS,
+          );
+        },
 
         preserve: async (): Promise<void> => {
           removeProcessCleanupListeners();
@@ -664,42 +688,126 @@ const listInitializedRecursiveSubmodulePaths = async (
   return output.split("\0").filter(Boolean);
 };
 
+const refreshContainerGitSafeDirectories = async (
+  containerName: string,
+  hostWorktreePath: string,
+  sandboxWorktreePath: string,
+  timeoutMs: number,
+): Promise<void> => {
+  const initializedSubmodulePaths =
+    await listInitializedRecursiveSubmodulePaths(hostWorktreePath, timeoutMs);
+  await registerContainerGitSafeDirectories(
+    containerName,
+    sandboxWorktreePath,
+    initializedSubmodulePaths,
+    timeoutMs,
+  );
+};
+
 const registerContainerGitSafeDirectories = async (
   containerName: string,
   sandboxWorktreePath: string,
   initializedSubmodulePaths: readonly string[],
+  timeoutMs: number,
 ): Promise<void> => {
-  const worktreeRoot = resolvePath(sandboxWorktreePath);
-  const safeDirectories = [worktreeRoot];
+  const worktreeRoot = posixPath.resolve(sandboxWorktreePath);
+  const lexicalDirectories = [worktreeRoot];
 
   for (const submodulePath of initializedSubmodulePaths) {
-    const normalizedRelativePath = relative(
+    const normalizedRelativePath = posixPath.relative(
       worktreeRoot,
-      resolvePath(worktreeRoot, submodulePath),
+      posixPath.resolve(worktreeRoot, submodulePath),
     );
     if (
-      normalizedRelativePath === ".." ||
-      normalizedRelativePath.startsWith(`..${sep}`) ||
-      isAbsolute(normalizedRelativePath)
+      normalizedRelativePath === '..' ||
+      normalizedRelativePath.startsWith('../') ||
+      posixPath.isAbsolute(normalizedRelativePath)
     ) {
       throw new Error(
         `Initialized submodule path escapes the mounted worktree: ${submodulePath}`,
       );
     }
-    safeDirectories.push(resolvePath(worktreeRoot, normalizedRelativePath));
+    lexicalDirectories.push(
+      posixPath.resolve(worktreeRoot, normalizedRelativePath),
+    );
   }
 
-  for (const safeDirectory of new Set(safeDirectories)) {
+  for (const lexicalDirectory of new Set(lexicalDirectories)) {
+    const safeDirectory = await canonicalizeContainerGitDirectory(
+      containerName,
+      worktreeRoot,
+      lexicalDirectory,
+      timeoutMs,
+    );
     await registerContainerGitSafeDirectory(
       containerName,
       safeDirectory,
+      timeoutMs,
     );
   }
 };
 
+const canonicalizeContainerGitDirectory = (
+  containerName: string,
+  worktreeRoot: string,
+  candidate: string,
+  timeoutMs: number,
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const script = [
+      'set -eu',
+      '# SANDCASTLE_CANONICAL_DIRECTORY',
+      'root=$(CDPATH= cd "$1" && pwd -P)',
+      'candidate=$(CDPATH= cd "$2" && pwd -P)',
+      'case "$candidate" in',
+      '  "$root"|"$root"/*) printf "%s\\0" "$candidate" ;;',
+      '  *)',
+      '    printf "Initialized submodule canonical container path escapes the mounted worktree: %s\\n" "$candidate" >&2',
+      '    exit 64',
+      '    ;;',
+      'esac',
+    ].join('\n');
+    execFile(
+      'docker',
+      [
+        'exec',
+        containerName,
+        'sh',
+        '-c',
+        script,
+        'sandcastle-canonical-directory',
+        worktreeRoot,
+        candidate,
+      ],
+      {
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: timeoutMs,
+        encoding: 'buffer',
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = stderr?.toString().trim() || error.message;
+          reject(new Error(detail));
+          return;
+        }
+        const canonicalDirectory = stdout.toString().split('\0', 1)[0];
+        if (!canonicalDirectory) {
+          reject(
+            new Error(
+              `Container returned no canonical path for '${candidate}'.`,
+            ),
+          );
+          return;
+        }
+        resolve(canonicalDirectory);
+      },
+    );
+  });
+
 const registerContainerGitSafeDirectory = (
   containerName: string,
   safeDirectory: string,
+  timeoutMs: number,
 ): Promise<void> =>
   new Promise((resolve, reject) => {
     execFile(
@@ -716,7 +824,7 @@ const registerContainerGitSafeDirectory = (
       ],
       {
         maxBuffer: 10 * 1024 * 1024,
-        timeout: DEFAULT_SUBMODULE_TIMEOUT_MS,
+        timeout: timeoutMs,
       },
       (error, _stdout, stderr) => {
         if (error) {
@@ -882,6 +990,7 @@ const execGit = (
         cwd,
         env: {
           ...process.env,
+          GIT_NO_REPLACE_OBJECTS: "1",
           GIT_TERMINAL_PROMPT: "0",
         },
         maxBuffer: 10 * 1024 * 1024,

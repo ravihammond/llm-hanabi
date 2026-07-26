@@ -1,30 +1,72 @@
 diff --git a/node_modules/@ai-hero/sandcastle/dist/SandboxProvider-EkSMuBp8.d.ts b/node_modules/@ai-hero/sandcastle/dist/SandboxProvider-EkSMuBp8.d.ts
-index 5ebe750..d3d0783 100644
+index 5ebe750..d68be7a 100644
 --- a/node_modules/@ai-hero/sandcastle/dist/SandboxProvider-EkSMuBp8.d.ts
 +++ b/node_modules/@ai-hero/sandcastle/dist/SandboxProvider-EkSMuBp8.d.ts
-@@ -52,6 +52,8 @@ interface BindMountSandboxHandle {
+@@ -52,6 +52,10 @@ interface BindMountSandboxHandle {
      copyFileIn(hostPath: string, sandboxPath: string): Promise<void>;
      /** Copy a single file from the sandbox to the host. */
      copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
++    /** Refresh provider-owned prerequisites immediately before synchronization. */
++    prepareForSyncOut?(): Promise<void>;
 +    /** Detach automatic process-exit cleanup while keeping explicit close(). */
 +    preserve?(): Promise<void>;
      /** Tear down the sandbox. */
      close(): Promise<void>;
  }
-@@ -120,6 +122,8 @@ interface IsolatedSandboxHandle {
+@@ -120,6 +124,10 @@ interface IsolatedSandboxHandle {
      copyIn(hostPath: string, sandboxPath: string): Promise<void>;
      /** Copy a single file from the sandbox to the host. */
      copyFileOut(sandboxPath: string, hostPath: string): Promise<void>;
++    /** Refresh provider-owned prerequisites immediately before synchronization. */
++    prepareForSyncOut?(): Promise<void>;
 +    /** Detach automatic process-exit cleanup while keeping explicit close(). */
 +    preserve?(): Promise<void>;
      /** Tear down the sandbox. */
      close(): Promise<void>;
  }
 diff --git a/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js b/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
-index 93f24d1..172ce17 100644
+index 93f24d1..d970db8 100644
 --- a/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
 +++ b/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
-@@ -25228,7 +25228,7 @@ var fastForwardFromOrigin = (worktreePath, branch) => Effect_exports.gen(functio
+@@ -1,16 +1,15 @@
+ import { createRequire } from 'node:module';
+ import { __export } from './chunk-NGBM7T3E.js';
+ import * as clack from '@clack/prompts';
+-import { join as join$1, basename, dirname, resolve, posix, normalize, isAbsolute } from 'path';
++import { join as join$1, basename, dirname, resolve, posix, normalize, isAbsolute, relative, sep } from 'path';
+ import { styleText, promisify } from 'util';
+ import { existsSync, statSync } from 'fs';
+ import { tmpdir, homedir } from 'os';
+-import { mkdtemp, writeFile, mkdir, readFile, rm, readdir, stat } from 'fs/promises';
+-import { exec, execFile } from 'child_process';
+-import { randomBytes } from 'crypto';
+-
++import { mkdtemp, writeFile, rename, link, mkdir, readFile, rm, readdir, stat, realpath, lstat } from 'fs/promises';
++import { exec, execFile, spawn } from 'child_process';
++import { createHash, randomBytes } from 'crypto';
++// Local patch: recursively persist submodule objects before sandbox cleanup.
+ createRequire(import.meta.url);
+-
+ // node_modules/effect/dist/esm/Effect.js
+ var Effect_exports = {};
+ __export(Effect_exports, {
+@@ -25147,7 +25146,14 @@ var execGit = (args2, cwd) => Effect_exports.async((resume2) => {
+   execFile(
+     "git",
+     args2,
+-    { cwd, env: { ...process.env, LC_ALL: "C" } },
++    {
++      cwd,
++      env: {
++        ...process.env,
++        GIT_NO_REPLACE_OBJECTS: "1",
++        LC_ALL: "C"
++      }
++    },
+     (error3, stdout2, stderr2) => {
+       if (error3) {
+         resume2(
+@@ -25228,7 +25234,7 @@ var fastForwardFromOrigin = (worktreePath, branch) => Effect_exports.gen(functio
    );
    if (fetchResult._tag === "Left") {
      console.log(
@@ -33,49 +75,284 @@ index 93f24d1..172ce17 100644
      );
      return;
    }
-@@ -25616,6 +25616,139 @@ var createPatchDir = (hostRepoDir) => Effect_exports.tryPromise({
+@@ -25546,23 +25552,105 @@ var formatCommandBlock = (commands) => {
+ // src/syncOut.ts
+ var SYNC_BASE_REF = "refs/sandcastle/sync-base";
++var withoutGitReplaceObjects = (command) => `export GIT_NO_REPLACE_OBJECTS=1; ${command}`;
++var sandboxGitTimeoutMs = () => {
++  const configured = Number(process.env.SANDCASTLE_GIT_TIMEOUT_MS ?? 3e5);
++  return Number.isSafeInteger(configured) && configured > 0 ? configured : 3e5;
++};
++var terminateProcessGroup = (child, signal) => {
++  try {
++    if (process.platform === "win32") {
++      child.kill(signal);
++    } else if (child.pid !== void 0) {
++      process.kill(-child.pid, signal);
++    }
++  } catch {
++  }
++};
+ var execHost = (command, cwd) => Effect_exports.tryPromise({
+-  try: async () => {
+-    const { exec: exec2 } = await import('child_process');
+-    const { promisify: promisify2 } = await import('util');
+-    const execAsync2 = promisify2(exec2);
+-    const { stdout: stdout2 } = await execAsync2(command, {
++  try: () => new Promise((resolve2, reject) => {
++    const timeoutMs = sandboxGitTimeoutMs();
++    const child = spawn("sh", ["-c", command], {
+       cwd,
+-      maxBuffer: 10 * 1024 * 1024
++      detached: process.platform !== "win32",
++      env: {
++        ...process.env,
++        GIT_NO_REPLACE_OBJECTS: "1",
++        GIT_TERMINAL_PROMPT: "0"
++      },
++      stdio: ["ignore", "pipe", "pipe"]
+     });
+-    return stdout2;
+-  },
++    let stdout2 = "";
++    let stderr2 = "";
++    let timedOut = false;
++    child.stdout.setEncoding("utf8");
++    child.stderr.setEncoding("utf8");
++    child.stdout.on("data", (chunk) => {
++      stdout2 += chunk;
++      if (stdout2.length > 10 * 1024 * 1024) {
++        terminateProcessGroup(child, "SIGKILL");
++      }
++    });
++    child.stderr.on("data", (chunk) => {
++      stderr2 += chunk;
++      if (stderr2.length > 10 * 1024 * 1024) {
++        terminateProcessGroup(child, "SIGKILL");
++      }
++    });
++    const timeout = setTimeout(() => {
++      timedOut = true;
++      terminateProcessGroup(child, "SIGTERM");
++      setTimeout(() => terminateProcessGroup(child, "SIGKILL"), 1e3).unref();
++    }, timeoutMs);
++    timeout.unref();
++    child.once("error", reject);
++    child.once("close", (code, signal) => {
++      clearTimeout(timeout);
++      if (timedOut) {
++        reject(new Error(
++          `Command exceeded its ${timeoutMs}ms deadline and was terminated in ${cwd}: ${command}`
++        ));
++      } else if (code !== 0) {
++        reject(new Error(
++          `Command failed with exit ${code ?? `signal ${signal}`} in ${cwd}: ${command}
++${stderr2.trim()}`
++        ));
++      } else {
++        resolve2(stdout2);
++      }
++    });
++  }),
+   catch: (e) => new SyncError({
+     message: `Host command failed: ${command}
+ ${e instanceof Error ? e.message : String(e)}`
+   })
+ });
++var boundedSandboxCommand = (command) => {
++  const timeoutMs = sandboxGitTimeoutMs();
++  const runner = `
++const {spawn} = require("node:child_process");
++const command = process.argv[1];
++const timeoutMs = Number(process.argv[2]);
++const child = spawn("sh", ["-c", command], {stdio: "inherit", detached: true, env: process.env});
++let timedOut = false;
++const terminate = (signal) => { try { process.kill(-child.pid, signal); } catch {} };
++const timeout = setTimeout(() => {
++  timedOut = true;
++  terminate("SIGTERM");
++  setTimeout(() => terminate("SIGKILL"), 1000).unref();
++}, timeoutMs);
++child.once("error", (error) => { clearTimeout(timeout); console.error(error.message); process.exit(127); });
++child.once("close", (code, signal) => {
++  clearTimeout(timeout);
++  if (timedOut) {
++    console.error("Sandcastle command exceeded its " + timeoutMs + "ms deadline and was terminated: " + command);
++    process.exit(124);
++  }
++  process.exit(code ?? (signal ? 128 : 1));
++});`;
++  return `node -e ${shellQuote(runner)} ${shellQuote(withoutGitReplaceObjects(command))} ${shellQuote(String(timeoutMs))}`;
++};
+ var execOk = (handle, command, options) => Effect_exports.tryPromise({
+-  try: () => handle.exec(command, options),
++  try: () => handle.exec(boundedSandboxCommand(command), options),
+   catch: (e) => new SyncError({
+     message: `Sandbox exec failed: ${command}
+ ${e instanceof Error ? e.message : String(e)}`
+@@ -25578,7 +25666,7 @@ ${result.stderr}`
+   )
+ );
+ var execSandbox = (handle, command, options) => Effect_exports.tryPromise({
+-  try: () => handle.exec(command, options),
++  try: () => handle.exec(boundedSandboxCommand(command), options),
+   catch: (e) => new SyncError({
+     message: `Sandbox exec failed: ${command}
+ ${e instanceof Error ? e.message : String(e)}`
+@@ -25616,8 +25704,821 @@ var createPatchDir = (hostRepoDir) => Effect_exports.tryPromise({
      message: `Failed to create patch directory: ${e instanceof Error ? e.message : String(e)}`
    })
  });
 +var shellQuote = (value5) => `'${value5.replace(/'/g, `'\\''`)}'`;
-+var changedSubmodules = (handle, worktreePath, base) => Effect_exports.gen(function* () {
-+  const diff = yield* execOk(
++var parseCommittedSubmoduleMetadata = (raw, ownerRef) => {
++  const records = /* @__PURE__ */ new Map();
++  for (const record of raw.split("\0")) {
++    if (record === "") continue;
++    const separator = record.indexOf("\n");
++    if (separator < 1) {
++      throw new SyncError({
++        message: `Committed .gitmodules at ${ownerRef} contains an unreadable metadata record`
++      });
++    }
++    const key = record.slice(0, separator);
++    const values = records.get(key) ?? [];
++    values.push(record.slice(separator + 1));
++    records.set(key, values);
++  }
++  return records;
++};
++var singleCommittedSubmoduleValue = (records, key, ownerRef) => {
++  const values = records.get(key) ?? [];
++  if (values.length !== 1 || values[0] === "") {
++    throw new SyncError({
++      message: `Committed .gitmodules at ${ownerRef} must define exactly one '${key}'`
++    });
++  }
++  return values[0];
++};
++var committedSubmoduleInventory = (handle, worktreePath, ownerRef) => Effect_exports.gen(function* () {
++  const tree = yield* execOk(
 +    handle,
-+    `git diff --cached --raw --no-abbrev -z ${shellQuote(base)} --`,
++    `git ls-tree -r -z ${shellQuote(ownerRef)} --`,
 +    { cwd: worktreePath }
 +  );
-+  const fields = diff.stdout.split("\0");
-+  const changed = [];
-+  for (let index3 = 0; index3 < fields.length; index3++) {
-+    const metadata = fields[index3];
-+    if (!metadata?.startsWith(":")) continue;
-+    const match4 = metadata.match(/^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/);
-+    if (!match4) continue;
-+    let submodulePath = fields[++index3];
-+    if (match4[5] === "R" || match4[5] === "C") {
-+      submodulePath = fields[++index3];
++  const gitlinks = /* @__PURE__ */ new Map();
++  for (const record of tree.stdout.split("\0")) {
++    const match4 = record.match(/^160000 commit ([0-9a-f]+)\t([\s\S]+)$/);
++    if (match4) gitlinks.set(match4[2], match4[1]);
++  }
++  const gitmodulesBlob = `${ownerRef}:.gitmodules`;
++  const blob = yield* execSandbox(
++    handle,
++    `git cat-file -e ${shellQuote(gitmodulesBlob)}`,
++    { cwd: worktreePath }
++  );
++  if (blob.exitCode !== 0) {
++    if (gitlinks.size === 0) return /* @__PURE__ */ new Map();
++    return yield* Effect_exports.fail(new SyncError({
++      message: `Committed submodule inventory at ${ownerRef} has gitlinks but no .gitmodules`
++    }));
++  }
++  const config = yield* execSandbox(
++    handle,
++    `git config -z --blob ${shellQuote(gitmodulesBlob)} --get-regexp '^submodule\\.'`,
++    { cwd: worktreePath }
++  );
++  if (config.exitCode !== 0 && config.exitCode !== 1) {
++    return yield* Effect_exports.fail(new SyncError({
++      message: `Failed to read committed submodule inventory at ${ownerRef}: ${config.stderr}`
++    }));
++  }
++  const records = config.exitCode === 1 ? /* @__PURE__ */ new Map() : parseCommittedSubmoduleMetadata(config.stdout, ownerRef);
++  const names = /* @__PURE__ */ new Set();
++  for (const key of records.keys()) {
++    const match4 = key.match(/^submodule\.(.+)\.([^.]+)$/);
++    if (!match4) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Committed .gitmodules at ${ownerRef} has unsupported key '${key}'`
++      }));
 +    }
-+    if (match4[2] === "160000" && submodulePath) {
++    names.add(match4[1]);
++  }
++  const inventory = /* @__PURE__ */ new Map();
++  for (const name of names) {
++    const submodulePath = singleCommittedSubmoduleValue(records, `submodule.${name}.path`, ownerRef);
++    const rawUrl = singleCommittedSubmoduleValue(records, `submodule.${name}.url`, ownerRef);
++    const sha = gitlinks.get(submodulePath);
++    if (sha === void 0) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Committed .gitmodules at ${ownerRef} has extra metadata for '${submodulePath}'`
++      }));
++    }
++    if (inventory.has(submodulePath)) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Committed .gitmodules at ${ownerRef} defines '${submodulePath}' more than once`
++      }));
++    }
++    const metadata = [...records.entries()].filter(([key]) => key.startsWith(`submodule.${name}.`)).flatMap(([key, values]) => values.map((value5) => `${key}\0${value5}`)).sort();
++    inventory.set(submodulePath, { name, path: submodulePath, rawUrl, sha, metadata });
++  }
++  for (const submodulePath of gitlinks.keys()) {
++    if (!inventory.has(submodulePath)) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Committed submodule inventory at ${ownerRef} has gitlink '${submodulePath}' without .gitmodules metadata`
++      }));
++    }
++  }
++  return inventory;
++});
++var changedSubmodules = (handle, worktreePath, base, result) => Effect_exports.gen(function* () {
++  if (base === void 0) {
++    return yield* Effect_exports.fail(new SyncError({
++      message: `Submodule inventory at ${result} has no fixed-base authority`
++    }));
++  }
++  const baseInventory = yield* committedSubmoduleInventory(handle, worktreePath, base);
++  const resultInventory = yield* committedSubmoduleInventory(handle, worktreePath, result);
++  const changed = [];
++  for (const [submodulePath, resultEntry] of resultInventory) {
++    const baseEntry = baseInventory.get(submodulePath);
++    if (baseEntry === void 0) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Submodule inventory at ${result} adds or renames '${submodulePath}' without fixed-base authority`
++      }));
++    }
++    if (resultEntry.name !== baseEntry.name || resultEntry.rawUrl !== baseEntry.rawUrl || JSON.stringify(resultEntry.metadata) !== JSON.stringify(baseEntry.metadata)) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Submodule inventory has conflicting committed remotes or metadata authority for '${submodulePath}' between ${base} and ${result}`
++      }));
++    }
++    if (resultEntry.sha !== baseEntry.sha) {
 +      changed.push({
 +        path: submodulePath,
-+        baseSha: match4[1] === "160000" ? match4[3] : void 0,
-+        resultSha: match4[4]
++        baseSha: baseEntry.sha,
++        resultSha: resultEntry.sha
 +      });
 +    }
 +  }
-+  return changed;
++  for (const [submodulePath, baseEntry] of baseInventory) {
++    if (!resultInventory.has(submodulePath)) {
++      changed.push({
++        path: submodulePath,
++        baseSha: baseEntry.sha,
++        deleted: true
++      });
++    }
++  }
++  return changed.sort((left, right) => left.path.localeCompare(right.path));
 +});
-+var configuredSubmoduleUrl = (handle, worktreePath, submodulePath) => Effect_exports.gen(function* () {
++var committedSubmoduleUrl = (handle, worktreePath, ownerRef, submodulePath) => Effect_exports.gen(function* () {
++  const gitmodulesBlob = `${ownerRef}:.gitmodules`;
 +  const paths = yield* execOk(
 +    handle,
-+    "git config -f .gitmodules --get-regexp '^submodule\\..*\\.path$'",
++    `git config -z --blob ${shellQuote(gitmodulesBlob)} --get-regexp '^submodule\\..*\\.path$'`,
 +    { cwd: worktreePath }
 +  );
-+  const entry = paths.stdout.split("\n").map((line) => {
-+    const separator = line.search(/\s/);
++  const entry = paths.stdout.split("\0").map((record) => {
++    const separator = record.indexOf("\n");
 +    return separator < 0 ? void 0 : {
-+      key: line.slice(0, separator),
-+      value: line.slice(separator).trimStart()
++      key: record.slice(0, separator),
++      value: record.slice(separator + 1)
 +    };
 +  }).find((candidate) => candidate?.value === submodulePath);
 +  if (!entry) {
@@ -86,22 +363,546 @@ index 93f24d1..172ce17 100644
 +  const name = entry.key.slice("submodule.".length, -".path".length);
 +  const rawUrl = (yield* execOk(
 +    handle,
-+    `git config -f .gitmodules --get ${shellQuote(`submodule.${name}.url`)}`,
++    `git config --blob ${shellQuote(gitmodulesBlob)} --get ${shellQuote(`submodule.${name}.url`)}`,
 +    { cwd: worktreePath }
 +  )).stdout.trim();
-+  const localUrl = yield* execSandbox(
-+    handle,
-+    `git config --get ${shellQuote(`submodule.${name}.url`)}`,
-+    { cwd: worktreePath }
-+  );
-+  if (localUrl.exitCode === 0 && localUrl.stdout.trim()) {
-+    return { configuredUrl: localUrl.stdout.trim(), rawUrl };
++  return rawUrl;
++});
++var trustedSubmoduleUrl = (parentUrl, rawUrl, logicalPath) => {
++  if (!rawUrl.startsWith("./") && !rawUrl.startsWith("../")) {
++    return rawUrl;
 +  }
-+  return { configuredUrl: rawUrl, rawUrl };
++  if (parentUrl === void 0) {
++    throw new SyncError({
++      message: `Top-level submodule '${logicalPath}' uses a relative URL with no trusted parent remote`
++    });
++  }
++  if (parentUrl.includes("://")) {
++    const baseUrl = parentUrl.endsWith("/") ? parentUrl : `${parentUrl}/`;
++    return new URL(rawUrl, baseUrl).toString();
++  }
++  const scpLike = parentUrl.match(/^([^/]+@[^:]+:)(.*)$/);
++  if (scpLike) {
++    return `${scpLike[1]}${posix.normalize(posix.join(scpLike[2], rawUrl))}`;
++  }
++  return resolve(parentUrl, rawUrl);
++};
++var processIsAlive = (pid) => {
++  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
++  try {
++    process.kill(pid, 0);
++    return true;
++  } catch (error) {
++    return error?.code === "EPERM";
++  }
++};
++var removeAbandonedDurableRepositoryLock = async (lockPath) => {
++  let lockInfo;
++  try {
++    lockInfo = await lstat(lockPath);
++  } catch (error) {
++    if (error?.code === "ENOENT") return true;
++    throw error;
++  }
++  if (lockInfo.isSymbolicLink() || !lockInfo.isDirectory()) {
++    throw new Error(`Sandcastle lock path is not a real directory: ${lockPath}`);
++  }
++  let owner;
++  try {
++    owner = JSON.parse(await readFile(join$1(lockPath, "owner.json"), "utf8"));
++  } catch {
++    if (Date.now() - lockInfo.mtimeMs < 2e3) return false;
++    owner = { pid: -1 };
++  }
++  if (processIsAlive(owner.pid)) return false;
++  const stalePath = `${lockPath}.stale-${process.pid}-${randomBytes(8).toString("hex")}`;
++  try {
++    await rename(lockPath, stalePath);
++  } catch (error) {
++    if (error?.code === "ENOENT") return true;
++    return false;
++  }
++  await rm(stalePath, { recursive: true, force: true });
++  return true;
++};
++var acquireDurableRepositoryMutex = async (durableRepo) => {
++  const durableParent = dirname(durableRepo);
++  await mkdir(durableParent, { recursive: true });
++  const canonicalParent = await realpath(durableParent);
++  const key = join$1(canonicalParent, basename(durableRepo));
++  const lockPath = `${key}.sandcastle-lock`;
++  const timeoutMs = sandboxGitTimeoutMs();
++  const deadline = Date.now() + timeoutMs;
++  const nonce = `${process.pid}-${randomBytes(16).toString("hex")}`;
++  while (true) {
++    try {
++      await mkdir(lockPath);
++      await writeFile(
++        join$1(lockPath, "owner.json"),
++        JSON.stringify({
++          pid: process.pid,
++          createdAt: (/* @__PURE__ */ new Date()).toISOString(),
++          nonce
++        }) + "\n",
++        { flag: "wx" }
++      );
++      break;
++    } catch (error) {
++      if (error?.code !== "EEXIST") throw error;
++      if (await removeAbandonedDurableRepositoryLock(lockPath)) continue;
++      if (Date.now() >= deadline) {
++        throw new Error(
++          `Timed out after ${timeoutMs}ms waiting for Sandcastle filesystem lock: ${lockPath}`
++        );
++      }
++      await new Promise((resolve2) => setTimeout(resolve2, Math.min(25, deadline - Date.now())));
++    }
++  }
++  let released = false;
++  return async () => {
++    if (released) return;
++    released = true;
++    let owner;
++    try {
++      owner = JSON.parse(await readFile(join$1(lockPath, "owner.json"), "utf8"));
++    } catch {
++      return;
++    }
++    if (owner.nonce === nonce) {
++      await rm(lockPath, { recursive: true, force: true });
++    }
++  };
++};
++var preflightChangedSubmoduleClosure = (handle, ownerCwd, ownerBase, ownerResult, parentPathChain, activeAncestry) => Effect_exports.gen(function* () {
++  const changed = yield* changedSubmodules(handle, ownerCwd, ownerBase, ownerResult);
++  for (const submodule of changed) {
++    if (submodule.deleted === true) continue;
++    const pathChain = [...parentPathChain, submodule.path];
++    const logicalPath = pathChain.join("/");
++    const submoduleCwd = `${ownerCwd}/${submodule.path}`;
++    const checkedOutHead = (yield* execOk(
++      handle,
++      "git rev-parse HEAD",
++      { cwd: submoduleCwd }
++    )).stdout.trim();
++    if (checkedOutHead !== submodule.resultSha) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Changed submodule '${logicalPath}' is checked out at ${checkedOutHead}, expected gitlink ${submodule.resultSha}`
++      }));
++    }
++    const ancestryKey = `${submoduleCwd}\0${submodule.resultSha}`;
++    if (activeAncestry.includes(ancestryKey)) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Recursive submodule cycle detected at '${logicalPath}' (${submodule.resultSha})`
++      }));
++    }
++    yield* preflightChangedSubmoduleClosure(
++      handle,
++      submoduleCwd,
++      submodule.baseSha,
++      submodule.resultSha,
++      pathChain,
++      [...activeAncestry, ancestryKey]
++    );
++  }
++});
++var exportChangedSubmoduleClosure = (handle, ownerCwd, ownerBase, ownerResult, parentPathChain, parentRemoteUrl, activeAncestry, handoffId, repositoryRoot, handoffRoot, bundlesDir) => Effect_exports.gen(function* () {
++  const changed = yield* changedSubmodules(handle, ownerCwd, ownerBase, ownerResult);
++  const entries = [];
++  for (const submodule of changed) {
++    const pathChain = [...parentPathChain, submodule.path];
++    const logicalPath = pathChain.join("/");
++    const parentPath = parentPathChain.length === 0 ? void 0 : parentPathChain.join("/");
++    if (ownerBase === void 0 || submodule.baseSha === void 0) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Changed submodule '${logicalPath}' has no trusted pre-run remote identity`
++      }));
++    }
++    const baseRawUrl = yield* committedSubmoduleUrl(
++      handle,
++      ownerCwd,
++      ownerBase,
++      submodule.path
++    );
++    let configuredUrl;
++    try {
++      configuredUrl = trustedSubmoduleUrl(
++        parentRemoteUrl,
++        baseRawUrl,
++        logicalPath
++      );
++    } catch (error) {
++      return yield* Effect_exports.fail(
++        error instanceof SyncError ? error : new SyncError({
++          message: `Failed to resolve trusted remote for '${logicalPath}': ${error instanceof Error ? error.message : String(error)}`
++        })
++      );
++    }
++    if (submodule.deleted === true) {
++      entries.push({
++        path: logicalPath,
++        pathChain,
++        parentPath,
++        relativePath: submodule.path,
++        depth: pathChain.length,
++        configuredUrl,
++        rawUrl: baseRawUrl,
++        baseSha: submodule.baseSha,
++        deleted: true
++      });
++      continue;
++    }
++    const encodedPath = pathChain.length === 1 ? encodeURIComponent(submodule.path) : createHash("sha256").update(JSON.stringify(pathChain)).digest("hex");
++    const exportRef = `refs/sandcastle/export/${handoffId}/result`;
++    const exportBaseRef = `refs/sandcastle/export/${handoffId}/base`;
++    const durableRef = `refs/sandcastle/handoffs/${handoffId}/result`;
++    const durableBaseRef = `refs/sandcastle/handoffs/${handoffId}/base`;
++    const sandboxBundle = (yield* execOk(handle, "mktemp -t sandcastle-submodule-XXXXXX.bundle")).stdout.trim();
++    const hostBundle = join$1(bundlesDir, `${handoffId}-${encodedPath}.bundle`);
++    const durableRepo = yield* prepareDurableRepository(
++      join$1(handoffRoot, "repositories", `${encodedPath}.git`)
++    );
++    const submoduleCwd = `${ownerCwd}/${submodule.path}`;
++    const treeEntry = (yield* execOk(
++      handle,
++      `git ls-tree -z ${shellQuote(ownerResult)} -- ${shellQuote(submodule.path)}`,
++      { cwd: ownerCwd }
++    )).stdout.replace(/\0$/, "");
++    const expectedTreeEntry = `160000 commit ${submodule.resultSha}\t${submodule.path}`;
++    if (treeEntry !== expectedTreeEntry) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Owner tree ${ownerResult} does not record submodule '${logicalPath}' at ${submodule.resultSha}`
++      }));
++    }
++    const rawUrl = yield* committedSubmoduleUrl(
++      handle,
++      ownerCwd,
++      ownerResult,
++      submodule.path
++    );
++    if (rawUrl !== baseRawUrl) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Changed submodule '${logicalPath}' changed its committed remote during the sandbox run`
++      }));
++    }
++    const checkedOutHead = (yield* execOk(
++      handle,
++      "git rev-parse HEAD",
++      { cwd: submoduleCwd }
++    )).stdout.trim();
++    if (checkedOutHead !== submodule.resultSha) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Changed submodule '${logicalPath}' is checked out at ${checkedOutHead}, expected gitlink ${submodule.resultSha}`
++      }));
++    }
++    const ancestryKey = `${configuredUrl}\0${submodule.resultSha}`;
++    if (activeAncestry.includes(ancestryKey)) {
++      return yield* Effect_exports.fail(new SyncError({
++        message: `Recursive submodule cycle detected at '${logicalPath}' (${submodule.resultSha})`
++      }));
++    }
++    try {
++      const baseCommands = submodule.baseSha === void 0 ? [] : [
++        `git cat-file -e ${shellQuote(`${submodule.baseSha}^{commit}`)}`,
++        `git update-ref ${shellQuote(exportBaseRef)} ${shellQuote(submodule.baseSha)}`
++      ];
++      yield* execOk(
++        handle,
++        [
++          `git cat-file -e ${shellQuote(`${submodule.resultSha}^{commit}`)}`,
++          ...baseCommands,
++          `git update-ref ${shellQuote(exportRef)} ${shellQuote(submodule.resultSha)}`,
++          `git bundle create ${shellQuote(sandboxBundle)} ${shellQuote(exportRef)}${submodule.baseSha === void 0 ? "" : ` ${shellQuote(exportBaseRef)}`}`
++        ].join(" && "),
++        { cwd: submoduleCwd }
++      );
++      yield* Effect_exports.tryPromise({
++        try: () => handle.copyFileOut(sandboxBundle, hostBundle),
++        catch: (e) => new SyncError({
++          message: `Failed to copy submodule bundle for ${logicalPath}: ${e instanceof Error ? e.message : String(e)}`
++        })
++      });
++    } finally {
++      yield* execSandbox(handle, `rm -f ${shellQuote(sandboxBundle)}`);
++    }
++    const releaseDurableRepository = yield* Effect_exports.tryPromise({
++      try: () => acquireDurableRepositoryMutex(durableRepo),
++      catch: (e) => new SyncError({
++        message: `Failed to acquire durable submodule repository lock for ${logicalPath}: ${e instanceof Error ? e.message : String(e)}`
++      })
++    });
++    try {
++      yield* execHost(`git init --bare ${shellQuote(durableRepo)}`, repositoryRoot);
++      const fetchRefspecs = [
++        `${exportRef}:${durableRef}`,
++        ...(
++          submodule.baseSha === void 0 ? [] : [`${exportBaseRef}:${durableBaseRef}`]
++        )
++      ];
++      yield* execHost(
++        `git --git-dir=${shellQuote(durableRepo)} fetch --no-write-fetch-head ${shellQuote(hostBundle)} ${fetchRefspecs.map(shellQuote).join(" ")}`,
++        repositoryRoot
++      );
++      const durableResult = (yield* execHost(
++        `git --git-dir=${shellQuote(durableRepo)} rev-parse ${shellQuote(durableRef)}`,
++        repositoryRoot
++      )).trim();
++      if (durableResult !== submodule.resultSha) {
++        return yield* Effect_exports.fail(new SyncError({
++          message: `Durable result ref for '${logicalPath}' is ${durableResult}, expected ${submodule.resultSha}`
++        }));
++      }
++      if (submodule.baseSha !== void 0) {
++        const durableBase = (yield* execHost(
++          `git --git-dir=${shellQuote(durableRepo)} rev-parse ${shellQuote(durableBaseRef)}`,
++          repositoryRoot
++        )).trim();
++        if (durableBase !== submodule.baseSha) {
++          return yield* Effect_exports.fail(new SyncError({
++            message: `Durable base ref for '${logicalPath}' is ${durableBase}, expected ${submodule.baseSha}`
++          }));
++        }
++      }
++    } finally {
++      yield* Effect_exports.promise(() => releaseDurableRepository());
++    }
++    entries.push({
++      path: logicalPath,
++      pathChain,
++      parentPath,
++      relativePath: submodule.path,
++      depth: pathChain.length,
++      configuredUrl,
++      rawUrl,
++      baseSha: submodule.baseSha,
++      resultSha: submodule.resultSha,
++      durableRepo,
++      durableRef,
++      durableBaseRef: submodule.baseSha === void 0 ? void 0 : durableBaseRef
++    });
++    const descendants = yield* exportChangedSubmoduleClosure(
++      handle,
++      submoduleCwd,
++      submodule.baseSha,
++      submodule.resultSha,
++      pathChain,
++      configuredUrl,
++      [...activeAncestry, ancestryKey],
++      handoffId,
++      repositoryRoot,
++      handoffRoot,
++      bundlesDir
++    );
++    entries.push(...descendants);
++  }
++  return entries;
++});
++var cumulativeHandoffBase = (manifestsDir, branch, phaseBase) => Effect_exports.tryPromise({
++  try: async () => {
++    let manifestNames;
++    try {
++      manifestNames = await readdir(manifestsDir);
++    } catch (error) {
++      if (error?.code === "ENOENT") {
++        return phaseBase;
++      }
++      throw error;
++    }
++    const priorBases = /* @__PURE__ */ new Set();
++    for (const manifestName of manifestNames) {
++      if (!manifestName.endsWith(".json")) {
++        continue;
++      }
++      const manifest = JSON.parse(
++        await readFile(join$1(manifestsDir, manifestName), "utf8")
++      );
++      if (manifest.version === 2 && manifest.branch === branch && manifest.root?.resultSha === phaseBase) {
++        priorBases.add(manifest.root.baseSha);
++      }
++    }
++    if (priorBases.size > 1) {
++      throw new Error(
++        `Phase base ${phaseBase} on '${branch}' has conflicting cumulative handoff bases`
++      );
++    }
++    return priorBases.values().next().value ?? phaseBase;
++  },
++  catch: (e) => new SyncError({
++    message: `Failed to resolve cumulative submodule handoff base: ${e instanceof Error ? e.message : String(e)}`
++  })
++});
++var currentHandoffAlreadyExported = (manifestsDir, branch, sandboxHead) => Effect_exports.tryPromise({
++  try: async () => {
++    let manifestNames;
++    try {
++      manifestNames = await readdir(manifestsDir);
++    } catch (error) {
++      if (error?.code === "ENOENT") {
++        return false;
++      }
++      throw error;
++    }
++    let matchingManifestCount = 0;
++    for (const manifestName of manifestNames) {
++      if (!manifestName.endsWith(".json")) {
++        continue;
++      }
++      const manifest = JSON.parse(
++        await readFile(join$1(manifestsDir, manifestName), "utf8")
++      );
++      if (manifest.version === 2 && manifest.branch === branch && manifest.root?.resultSha === sandboxHead) {
++        matchingManifestCount += 1;
++      }
++    }
++    if (matchingManifestCount > 1) {
++      throw new Error(
++        `Branch tip ${sandboxHead} on '${branch}' already has ${matchingManifestCount} cumulative handoff manifests`
++      );
++    }
++    return matchingManifestCount === 1;
++  },
++  catch: (e) => new SyncError({
++    message: `Failed to resolve current submodule handoff: ${e instanceof Error ? e.message : String(e)}`
++  })
++});
++var prepareHandleForSyncOut = (handle) => handle.prepareForSyncOut ? Effect_exports.tryPromise({
++  try: () => handle.prepareForSyncOut(),
++  catch: (e) => new SyncError({
++    message: `Sandbox sync-out preparation failed: ${e instanceof Error ? e.message : String(e)}`
++  })
++}) : Effect_exports.void;
++var createUniqueHandoffId = (context, sandboxHead) => {
++  const safeContext = String(context).replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "handoff";
++  return `${safeContext}-${sandboxHead.slice(0, 12)}-${randomBytes(16).toString("hex")}`;
++};
++var handoffManifestIdentity = (branch, sandboxHead) => createHash("sha256").update(JSON.stringify([branch, sandboxHead])).digest("hex");
++var isCanonicalPathWithin = (canonicalParent, canonicalCandidate) => {
++  const candidateRelativePath = relative(canonicalParent, canonicalCandidate);
++  return candidateRelativePath === "" || candidateRelativePath !== ".." && !candidateRelativePath.startsWith(`..${sep}`) && !isAbsolute(candidateRelativePath);
++};
++var existingRealDirectory = async (candidate, canonicalParent, label) => {
++  let candidateStat;
++  try {
++    candidateStat = await lstat(candidate);
++  } catch (error) {
++    if (error?.code === "ENOENT") {
++      return void 0;
++    }
++    throw error;
++  }
++  if (candidateStat.isSymbolicLink()) {
++    throw new Error(`${label} handoff storage is a symbolic link: ${candidate}`);
++  }
++  if (!candidateStat.isDirectory()) {
++    throw new Error(`${label} handoff storage is not a directory: ${candidate}`);
++  }
++  const canonicalCandidate = await realpath(candidate);
++  if (!isCanonicalPathWithin(canonicalParent, canonicalCandidate)) {
++    throw new Error(`${label} handoff storage escapes its repository: ${candidate}`);
++  }
++  return canonicalCandidate;
++};
++var ensureRealDirectory = async (candidate, canonicalParent, label) => {
++  try {
++    await mkdir(candidate);
++  } catch (error) {
++    if (error?.code !== "EEXIST") {
++      throw error;
++    }
++  }
++  const canonicalCandidate = await existingRealDirectory(
++    candidate,
++    canonicalParent,
++    label
++  );
++  if (canonicalCandidate === void 0) {
++    throw new Error(`${label} handoff storage disappeared during preparation: ${candidate}`);
++  }
++  return canonicalCandidate;
++};
++var validateExistingHandoffStorage = (repositoryRoot, handoffRoot, bundlesDir, manifestsDir, repositoriesDir) => Effect_exports.tryPromise({
++  try: async () => {
++    const canonicalRepositoryRoot = await realpath(repositoryRoot);
++    const sandcastleRoot = join$1(repositoryRoot, ".sandcastle");
++    const canonicalSandcastleRoot = await existingRealDirectory(
++      sandcastleRoot,
++      canonicalRepositoryRoot,
++      "Sandcastle"
++    );
++    if (canonicalSandcastleRoot === void 0) {
++      return;
++    }
++    const canonicalHandoffRoot = await existingRealDirectory(
++      handoffRoot,
++      canonicalSandcastleRoot,
++      "Submodule handoff"
++    );
++    if (canonicalHandoffRoot === void 0) {
++      return;
++    }
++    await Promise.all([
++      existingRealDirectory(bundlesDir, canonicalHandoffRoot, "Bundle"),
++      existingRealDirectory(manifestsDir, canonicalHandoffRoot, "Manifest"),
++      existingRealDirectory(repositoriesDir, canonicalHandoffRoot, "Repository")
++    ]);
++  },
++  catch: (e) => new SyncError({
++    message: `Unsafe submodule handoff storage: ${e instanceof Error ? e.message : String(e)}`
++  })
++});
++var prepareHandoffStorage = (repositoryRoot) => Effect_exports.tryPromise({
++  try: async () => {
++    const canonicalRepositoryRoot = await realpath(repositoryRoot);
++    const sandcastleRoot = await ensureRealDirectory(
++      join$1(canonicalRepositoryRoot, ".sandcastle"),
++      canonicalRepositoryRoot,
++      "Sandcastle"
++    );
++    const handoffRoot = await ensureRealDirectory(
++      join$1(sandcastleRoot, "submodule-handoffs"),
++      sandcastleRoot,
++      "Submodule handoff"
++    );
++    const bundlesDir = await ensureRealDirectory(
++      join$1(handoffRoot, "bundles"),
++      handoffRoot,
++      "Bundle"
++    );
++    const manifestsDir = await ensureRealDirectory(
++      join$1(handoffRoot, "manifests"),
++      handoffRoot,
++      "Manifest"
++    );
++    const repositoriesDir = await ensureRealDirectory(
++      join$1(handoffRoot, "repositories"),
++      handoffRoot,
++      "Repository"
++    );
++    return { handoffRoot, bundlesDir, manifestsDir, repositoriesDir };
++  },
++  catch: (e) => new SyncError({
++    message: `Failed to prepare safe submodule handoff storage: ${e instanceof Error ? e.message : String(e)}`
++  })
++});
++var prepareDurableRepository = (durableRepo) => Effect_exports.tryPromise({
++  try: async () => {
++    const canonicalRepositoriesDir = await realpath(dirname(durableRepo));
++    return ensureRealDirectory(
++      durableRepo,
++      canonicalRepositoriesDir,
++      "Durable repository"
++    );
++  },
++  catch: (e) => new SyncError({
++    message: `Unsafe durable repository: ${e instanceof Error ? e.message : String(e)}`
++  })
 +});
 +var transportChangedSubmodules = (hostRepoDir, handle, worktreePath, base, handoffId) => Effect_exports.gen(function* () {
-+  const changed = yield* changedSubmodules(handle, worktreePath, base);
-+  if (changed.length === 0) return;
++  const sandboxHead = (yield* execOk(
++    handle,
++    "git rev-parse HEAD",
++    { cwd: worktreePath }
++  )).stdout.trim();
 +  const commonDir = (yield* execHost(
 +    "git rev-parse --path-format=absolute --git-common-dir",
 +    hostRepoDir
@@ -110,82 +911,221 @@ index 93f24d1..172ce17 100644
 +  const handoffRoot = join$1(repositoryRoot, ".sandcastle", "submodule-handoffs");
 +  const bundlesDir = join$1(handoffRoot, "bundles");
 +  const manifestsDir = join$1(handoffRoot, "manifests");
-+  yield* Effect_exports.tryPromise({
-+    try: () => Promise.all([
-+      mkdir(bundlesDir, { recursive: true }),
-+      mkdir(manifestsDir, { recursive: true })
-+    ]),
++  const repositoriesDir = join$1(handoffRoot, "repositories");
++  yield* validateExistingHandoffStorage(
++    repositoryRoot,
++    handoffRoot,
++    bundlesDir,
++    manifestsDir,
++    repositoriesDir
++  );
++  const branch = (yield* execHost("git rev-parse --abbrev-ref HEAD", hostRepoDir)).trim();
++  if (yield* currentHandoffAlreadyExported(manifestsDir, branch, sandboxHead)) {
++    return;
++  }
++  const cumulativeBase = yield* cumulativeHandoffBase(
++    manifestsDir,
++    branch,
++    base
++  );
++  const changed = yield* changedSubmodules(
++    handle,
++    worktreePath,
++    cumulativeBase,
++    sandboxHead
++  );
++  if (changed.length === 0) return;
++  yield* preflightChangedSubmoduleClosure(
++    handle,
++    worktreePath,
++    cumulativeBase,
++    sandboxHead,
++    [],
++    []
++  );
++  const preparedStorage = yield* prepareHandoffStorage(repositoryRoot);
++  const manifestPath = join$1(
++    preparedStorage.manifestsDir,
++    `${handoffManifestIdentity(branch, sandboxHead)}.json`
++  );
++  const releaseManifestLock = yield* Effect_exports.tryPromise({
++    try: () => acquireDurableRepositoryMutex(manifestPath),
 +    catch: (e) => new SyncError({
-+      message: `Failed to prepare submodule handoff storage: ${e instanceof Error ? e.message : String(e)}`
++      message: `Failed to lock recursive submodule handoff manifest: ${e instanceof Error ? e.message : String(e)}`
 +    })
 +  });
-+  const branch = (yield* execHost("git rev-parse --abbrev-ref HEAD", hostRepoDir)).trim();
-+  const manifestEntries = [];
-+  for (const submodule of changed) {
-+    const encodedPath = encodeURIComponent(submodule.path);
-+    const exportRef = `refs/sandcastle/export/${handoffId}`;
-+    const durableRef = `refs/sandcastle/handoffs/${handoffId}`;
-+    const sandboxBundle = (yield* execOk(handle, "mktemp -t sandcastle-submodule-XXXXXX.bundle")).stdout.trim();
-+    const hostBundle = join$1(bundlesDir, `${handoffId}-${encodedPath}.bundle`);
-+    const durableRepo = join$1(handoffRoot, "repositories", `${encodedPath}.git`);
-+    const submoduleCwd = `${worktreePath}/${submodule.path}`;
-+    try {
-+      yield* execOk(
-+        handle,
-+        `git cat-file -e ${shellQuote(`${submodule.resultSha}^{commit}`)} && git update-ref ${shellQuote(exportRef)} ${shellQuote(submodule.resultSha)} && git bundle create ${shellQuote(sandboxBundle)} ${shellQuote(exportRef)}`,
-+        { cwd: submoduleCwd }
-+      );
-+      yield* Effect_exports.tryPromise({
-+        try: () => handle.copyFileOut(sandboxBundle, hostBundle),
-+        catch: (e) => new SyncError({
-+          message: `Failed to copy submodule bundle for ${submodule.path}: ${e instanceof Error ? e.message : String(e)}`
-+        })
-+      });
-+    } finally {
-+      yield* execSandbox(handle, `rm -f ${shellQuote(sandboxBundle)}`);
++  try {
++    if (yield* currentHandoffAlreadyExported(preparedStorage.manifestsDir, branch, sandboxHead)) {
++      return;
 +    }
-+    yield* execHost(`git init --bare ${shellQuote(durableRepo)}`, repositoryRoot);
-+    yield* execHost(
-+      `git --git-dir=${shellQuote(durableRepo)} fetch ${shellQuote(hostBundle)} ${shellQuote(`${exportRef}:${durableRef}`)}`,
-+      repositoryRoot
++    const manifestEntries = yield* exportChangedSubmoduleClosure(
++      handle,
++      worktreePath,
++      cumulativeBase,
++      sandboxHead,
++      [],
++      void 0,
++      [],
++      handoffId,
++      repositoryRoot,
++      preparedStorage.handoffRoot,
++      preparedStorage.bundlesDir
 +    );
-+    const urls = yield* configuredSubmoduleUrl(handle, worktreePath, submodule.path);
-+    manifestEntries.push({
-+      path: submodule.path,
-+      configuredUrl: urls.configuredUrl,
-+      rawUrl: urls.rawUrl,
-+      baseSha: submodule.baseSha,
-+      resultSha: submodule.resultSha,
-+      durableRepo,
-+      durableRef
++    const temporaryManifestPath = `${manifestPath}.${randomBytes(8).toString("hex")}.tmp`;
++    yield* Effect_exports.tryPromise({
++      try: async () => {
++        const contents = JSON.stringify({
++          version: 2,
++          handoffId,
++          branch,
++          root: { baseSha: cumulativeBase, resultSha: sandboxHead },
++          entries: manifestEntries
++        }, null, 2) + "\n";
++        try {
++          await writeFile(temporaryManifestPath, contents, { flag: "wx" });
++          try {
++            await link(temporaryManifestPath, manifestPath);
++            await rm(temporaryManifestPath, { force: true });
++          } catch (error) {
++            let existing;
++            try {
++              existing = JSON.parse(await readFile(manifestPath, "utf8"));
++            } catch {
++              throw error;
++            }
++            if (existing.version !== 2 || existing.branch !== branch || existing.root?.resultSha !== sandboxHead) {
++              throw error;
++            }
++            await rm(temporaryManifestPath, { force: true });
++          }
++        } catch (error) {
++          await rm(temporaryManifestPath, { force: true });
++          throw error;
++        }
++      },
++      catch: (e) => new SyncError({
++        message: `Failed to write submodule handoff manifest: ${e instanceof Error ? e.message : String(e)}`
++      })
++    });
++  } finally {
++    yield* Effect_exports.tryPromise({
++      try: () => releaseManifestLock(),
++      catch: (e) => new SyncError({
++        message: `Failed to release recursive submodule handoff manifest lock: ${e instanceof Error ? e.message : String(e)}`
++      })
 +    });
 +  }
-+  yield* Effect_exports.tryPromise({
-+    try: () => writeFile(
-+      join$1(manifestsDir, `${handoffId}.json`),
-+      JSON.stringify({ version: 1, branch, entries: manifestEntries }, null, 2) + "\n"
-+    ),
-+    catch: (e) => new SyncError({
-+      message: `Failed to write submodule handoff manifest: ${e instanceof Error ? e.message : String(e)}`
-+    })
-+  });
 +});
  var countCommitsToSync = (sandbox3, cwd, hostHead) => Effect_exports.gen(function* () {
-   const baseResult = yield* sandbox3.exec(`git rev-parse --verify --quiet ${SYNC_BASE_REF}`, { cwd }).pipe(
+-  const baseResult = yield* sandbox3.exec(`git rev-parse --verify --quiet ${SYNC_BASE_REF}`, { cwd }).pipe(
++  const baseResult = yield* sandbox3.exec(withoutGitReplaceObjects(`git rev-parse --verify --quiet ${SYNC_BASE_REF}`), { cwd }).pipe(
      Effect_exports.catchAll(
-@@ -25671,6 +25804,8 @@ var syncOut = (hostRepoDir, handle) => Effect_exports.gen(function* () {
+       () => Effect_exports.succeed({
+         stdout: "",
+@@ -25627,7 +26528,7 @@ var countCommitsToSync = (sandbox3, cwd, hostHead) => Effect_exports.gen(functio
+     )
+   );
+   const base = baseResult.exitCode === 0 && baseResult.stdout.trim().length > 0 ? baseResult.stdout.trim() : hostHead;
+-  const countResult = yield* sandbox3.exec(`git rev-list "${base}..HEAD" --count`, { cwd }).pipe(
++  const countResult = yield* sandbox3.exec(withoutGitReplaceObjects(`git rev-list "${base}..HEAD" --count`), { cwd }).pipe(
+     Effect_exports.catchAll(
+       () => Effect_exports.succeed({
+         stdout: "0",
+@@ -25642,6 +26543,7 @@ var countCommitsToSync = (sandbox3, cwd, hostHead) => Effect_exports.gen(functio
+ });
+ var syncOut = (hostRepoDir, handle) => Effect_exports.gen(function* () {
+   const worktreePath = handle.worktreePath;
++  yield* prepareHandleForSyncOut(handle);
+   const hostHead = (yield* execHost(
+     "git rev-parse HEAD",
+     hostRepoDir
+@@ -25671,6 +26573,8 @@ var syncOut = (hostRepoDir, handle) => Effect_exports.gen(function* () {
      return;
    }
    const patchDir = yield* createPatchDir(hostRepoDir);
-+  const handoffId = `${basename(patchDir)}-${sandboxHead.slice(0, 12)}`;
++  const handoffId = createUniqueHandoffId(basename(patchDir), sandboxHead);
 +  yield* transportChangedSubmodules(hostRepoDir, handle, worktreePath, base, handoffId);
    const relativePatchDir = join$1(".sandcastle", "patches", basename(patchDir));
    const nonEmptyPatches = [];
    if (hasCommits) {
-@@ -26012,6 +26147,19 @@ ${err instanceof Error ? err.message : String(err)}`
+@@ -25879,14 +26783,23 @@ var withSandboxLifecycle = (options, sandbox3, work) => Effect_exports.gen(funct
+   const hostCurrentBranch = !branch ? yield* Effect_exports.promise(async () => {
+     const { stdout: stdout2 } = await execAsync(
+       "git rev-parse --abbrev-ref HEAD",
+-      { cwd: hostRepoDir }
++      {
++        cwd: hostRepoDir,
++        env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
++      }
+     );
+     return stdout2.trim();
+   }) : null;
+   const [hostGitName, hostGitEmail] = yield* Effect_exports.promise(async () => {
+     const [nameResult, emailResult] = await Promise.all([
+-      execAsync("git config user.name", { cwd: hostRepoDir }).then((r) => r.stdout.trim()).catch(() => ""),
+-      execAsync("git config user.email", { cwd: hostRepoDir }).then((r) => r.stdout.trim()).catch(() => "")
++      execAsync("git config user.name", {
++        cwd: hostRepoDir,
++        env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
++      }).then((r) => r.stdout.trim()).catch(() => ""),
++      execAsync("git config user.email", {
++        cwd: hostRepoDir,
++        env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
++      }).then((r) => r.stdout.trim()).catch(() => "")
+     ]);
+     return [nameResult, emailResult];
+   });
+@@ -25897,26 +26810,32 @@ var withSandboxLifecycle = (options, sandbox3, work) => Effect_exports.gen(funct
+     (message) => Effect_exports.gen(function* () {
+       yield* execOkWithGitTimeout(
+         sandbox3,
+-        `git config --global --add safe.directory "${sandboxRepoDir}"`,
++        withoutGitReplaceObjects(
++          `git config --global --add safe.directory "${sandboxRepoDir}"`
++        ),
+         gitSetupTimeoutMs
+       );
+       if (hostGitName) {
+         yield* execOkWithGitTimeout(
+           sandbox3,
+-          `git config --global user.name "${hostGitName.replace(/"/g, '\\"')}"`,
++          withoutGitReplaceObjects(
++            `git config --global user.name "${hostGitName.replace(/"/g, '\\"')}"`
++          ),
+           gitSetupTimeoutMs
+         );
+       }
+       if (hostGitEmail) {
+         yield* execOkWithGitTimeout(
+           sandbox3,
+-          `git config --global user.email "${hostGitEmail.replace(/"/g, '\\"')}"`,
++          withoutGitReplaceObjects(
++            `git config --global user.email "${hostGitEmail.replace(/"/g, '\\"')}"`
++          ),
+           gitSetupTimeoutMs
+         );
+       }
+       resolvedBranch = (yield* execOkWithGitTimeout(
+         sandbox3,
+-        "git rev-parse --abbrev-ref HEAD",
++        withoutGitReplaceObjects("git rev-parse --abbrev-ref HEAD"),
+         gitSetupTimeoutMs,
+         { cwd: sandboxRepoDir }
+       )).stdout.trim();
+@@ -26007,11 +26926,28 @@ ${err instanceof Error ? err.message : String(err)}`
+   const targetBranch = branch ?? resolvedBranch;
+   const baseHead = yield* Effect_exports.promise(async () => {
+     const { stdout: stdout2 } = await execAsync("git rev-parse HEAD", {
+-      cwd: hostSideWorktreePath
++      cwd: hostSideWorktreePath,
++      env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
+     });
      return stdout2.trim();
    });
    const result = yield* work({ sandbox: sandbox3, sandboxRepoDir, baseHead });
++  if (sandbox3.prepareForSyncOut) {
++    yield* sandbox3.prepareForSyncOut();
++  }
 +  if (options.submoduleTransportHandle) {
 +    const transportHandle = options.submoduleTransportHandle;
 +    const sandboxHead = (yield* execOk(transportHandle, "git rev-parse HEAD", {
@@ -196,13 +1136,107 @@ index 93f24d1..172ce17 100644
 +      transportHandle,
 +      sandboxRepoDir,
 +      baseHead,
-+      `${Date.now()}-${sandboxHead.slice(0, 12)}`
++      createUniqueHandoffId(Date.now(), sandboxHead)
 +    );
 +  }
    if (options.applyToHost) {
      const commitCount = yield* countCommitsToSync(
        sandbox3,
-@@ -26451,6 +26599,29 @@ var attachPreservedPath = (path, e) => {
+@@ -26030,7 +26966,10 @@ ${err instanceof Error ? err.message : String(err)}`
+       try {
+         const { stdout: stdout2 } = await execAsync(
+           `git rev-list "${baseHead}..HEAD" --count`,
+-          { cwd: hostSideWorktreePath }
++          {
++            cwd: hostSideWorktreePath,
++            env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
++          }
+         );
+         return parseInt(stdout2.trim(), 10) > 0;
+       } catch {
+@@ -26038,7 +26977,7 @@ ${err instanceof Error ? err.message : String(err)}`
+       }
+     });
+     if (!options.keepSourceBranch) {
+-      yield* execOk2(sandbox3, "git checkout --detach", {
++      yield* execOk2(sandbox3, withoutGitReplaceObjects("git checkout --detach"), {
+         cwd: sandboxRepoDir
+       });
+     }
+@@ -26049,7 +26988,8 @@ ${err instanceof Error ? err.message : String(err)}`
+           try: async () => {
+             try {
+               await execAsync(`git merge "${resolvedBranch}"`, {
+-                cwd: hostRepoDir
++                cwd: hostRepoDir,
++                env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
+               });
+             } catch {
+               throw new Error(
+@@ -26076,7 +27016,8 @@ ${err instanceof Error ? err.message : String(err)}`
+     if (!options.keepSourceBranch) {
+       yield* Effect_exports.promise(
+         () => execAsync(`git branch -D "${resolvedBranch}"`, {
+-          cwd: hostRepoDir
++          cwd: hostRepoDir,
++          env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
+         }).catch(() => {
+         })
+       );
+@@ -26087,7 +27028,10 @@ ${err instanceof Error ? err.message : String(err)}`
+         try {
+           const { stdout: stdout2 } = await execAsync(
+             `git rev-list "${baseHead}..HEAD" --reverse`,
+-            { cwd: hostRepoDir }
++            {
++              cwd: hostRepoDir,
++              env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
++            }
+           );
+           const lines2 = stdout2.trim();
+           if (!lines2) return [];
+@@ -26113,7 +27057,10 @@ ${err instanceof Error ? err.message : String(err)}`
+         try {
+           const { stdout: stdout2 } = await execAsync(
+             `git rev-list "${baseHead}..refs/heads/${targetBranch}" --reverse`,
+-            { cwd: hostRepoDir }
++            {
++              cwd: hostRepoDir,
++              env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
++            }
+           );
+           const lines2 = stdout2.trim();
+           if (!lines2) return [];
+@@ -26142,7 +27089,8 @@ var execHost2 = (command, cwd) => Effect_exports.tryPromise({
+     const execAsync2 = promisify2(exec2);
+     const { stdout: stdout2 } = await execAsync2(command, {
+       cwd,
+-      maxBuffer: 10 * 1024 * 1024
++      maxBuffer: 10 * 1024 * 1024,
++      env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" }
+     });
+     return stdout2;
+   },
+@@ -26152,7 +27100,7 @@ ${e instanceof Error ? e.message : String(e)}`
+   })
+ });
+ var execOk3 = (handle, command, options) => Effect_exports.tryPromise({
+-  try: () => handle.exec(command, options),
++  try: () => handle.exec(withoutGitReplaceObjects(command), options),
+   catch: (e) => new SyncError({
+     message: `Sandbox exec failed: ${command}
+ ${e instanceof Error ? e.message : String(e)}`
+@@ -26401,7 +27349,8 @@ var makeSandboxFromHandle = (handle) => ({
+     new CopyError({
+       message: "copyFileOut is not supported for this sandbox provider"
+     })
+-  )
++  ),
++  prepareForSyncOut: "prepareForSyncOut" in handle && handle.prepareForSyncOut ? () => prepareHandleForSyncOut(handle) : void 0
+ });
+ var SANDBOX_REPO_DIR = "/home/agent/workspace";
+ var SandboxFactory = class extends Context_exports.Tag("SandboxFactory")() {
+@@ -26451,6 +27400,29 @@ var attachPreservedPath = (path, e) => {
    }
    return e;
  };
@@ -232,7 +1266,7 @@ index 93f24d1..172ce17 100644
  var resolveGitMounts = (gitPath) => Effect_exports.gen(function* () {
    const fs = yield* FileSystem_exports.FileSystem;
    const stat2 = yield* fs.stat(gitPath);
-@@ -26482,13 +26653,15 @@ var WorktreeDockerSandboxFactory = {
+@@ -26482,13 +27454,15 @@ var WorktreeDockerSandboxFactory = {
          branchStrategy,
          hooks,
          signal,
@@ -249,7 +1283,7 @@ index 93f24d1..172ce17 100644
        const pruneAndCreate = () => pruneStale(hostRepoDir).pipe(
          Effect_exports.catchAll(
            (e) => Effect_exports.sync(() => {
-@@ -26501,7 +26674,10 @@ var WorktreeDockerSandboxFactory = {
+@@ -26501,7 +27475,10 @@ var WorktreeDockerSandboxFactory = {
          Effect_exports.andThen(
            branch ? create(hostRepoDir, { branch, baseBranch }) : create(hostRepoDir, { name })
          ),
@@ -261,7 +1295,7 @@ index 93f24d1..172ce17 100644
        );
        return {
          withSandbox: (makeEffect) => {
-@@ -26528,10 +26704,11 @@ var WorktreeDockerSandboxFactory = {
+@@ -26528,10 +27505,11 @@ var WorktreeDockerSandboxFactory = {
                        },
                        sandbox3
                      ),
@@ -277,7 +1311,7 @@ index 93f24d1..172ce17 100644
                    ).pipe(
                      Effect_exports.map((value5) => ({
                        value: value5,
-@@ -26574,14 +26751,19 @@ var WorktreeDockerSandboxFactory = {
+@@ -26574,14 +27552,19 @@ var WorktreeDockerSandboxFactory = {
                        },
                        sandbox3
                      ),
@@ -302,7 +1336,7 @@ index 93f24d1..172ce17 100644
                  Effect_exports.tap((p) => {
                    preservedPath = p;
                  }),
-@@ -26594,7 +26776,10 @@ var WorktreeDockerSandboxFactory = {
+@@ -26594,7 +27577,10 @@ var WorktreeDockerSandboxFactory = {
                  preservedWorktreePath: preservedPath
                })),
                Effect_exports.mapError(
@@ -314,7 +1348,7 @@ index 93f24d1..172ce17 100644
                )
              );
            }
-@@ -26626,14 +26811,19 @@ var WorktreeDockerSandboxFactory = {
+@@ -26626,14 +27612,19 @@ var WorktreeDockerSandboxFactory = {
                        },
                        sandbox3
                      ),
@@ -339,7 +1373,7 @@ index 93f24d1..172ce17 100644
                  Effect_exports.tap((p) => {
                    preservedPath = p;
                  }),
-@@ -26646,7 +26836,10 @@ var WorktreeDockerSandboxFactory = {
+@@ -26646,7 +27637,10 @@ var WorktreeDockerSandboxFactory = {
                  preservedWorktreePath: preservedPath
                })),
                Effect_exports.mapError(
@@ -351,7 +1385,7 @@ index 93f24d1..172ce17 100644
                )
              );
            }
-@@ -26690,10 +26883,11 @@ var WorktreeDockerSandboxFactory = {
+@@ -26690,10 +27684,11 @@ var WorktreeDockerSandboxFactory = {
                      sandbox3
                    ),
                    // Release
@@ -367,7 +1401,7 @@ index 93f24d1..172ce17 100644
                  ).pipe(
                    Effect_exports.map((value5) => ({
                      value: value5,
-@@ -26763,15 +26957,20 @@ var WorktreeDockerSandboxFactory = {
+@@ -26763,15 +27758,20 @@ var WorktreeDockerSandboxFactory = {
                      },
                      sandbox3
                    ),
@@ -393,7 +1427,7 @@ index 93f24d1..172ce17 100644
                Effect_exports.tap((p) => {
                  preservedWorktreePath = p;
                }),
-@@ -26784,7 +26983,10 @@ var WorktreeDockerSandboxFactory = {
+@@ -26784,7 +27784,10 @@ var WorktreeDockerSandboxFactory = {
                preservedWorktreePath
              })),
              Effect_exports.mapError(

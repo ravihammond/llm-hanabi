@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { resolve as resolvePath } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   codex,
   createSandbox,
+  createWorktree,
   Output,
   run,
   type Sandbox,
@@ -27,10 +29,13 @@ import {
 } from './issues.mts';
 import { planSchema, type PlannedIssue } from './plan-output.mts';
 import {
+  cleanupConsumedSubmoduleHandoffs,
   integrateSubmoduleHandoffs,
-  verifyFreshSubmodules,
   verifyIntegratedGitlinks,
 } from './submodule-integration.mts';
+import {gitOutput} from './git-process.mts';
+import {publishAndVerifyParent} from './parent-publication.mts';
+import {acquireFilesystemLockSync} from './filesystem-lock.mts';
 
 const PROJECT_NAME = 'sandcastle-llm-hanabi-main';
 const WORKER_PROJECT_PREFIX = 'sandcastle-llm-hanabi-worker';
@@ -56,6 +61,7 @@ interface Options {
   readonly issue?: number;
   readonly prd?: number;
   readonly parallelWorkers: number;
+  readonly gitTimeout: number;
 }
 
 interface CompletedIssue {
@@ -102,6 +108,12 @@ function parseOptions(): Options {
       'Maximum number of issue implement/review pipelines to run at once.',
       positiveInteger,
       1,
+    )
+    .option(
+      '--git-timeout <seconds>',
+      'Deadline for each Git, bundle, push, clone, and submodule command.',
+      positiveInteger,
+      300,
     )
     .exitOverride()
     .parse(process.argv.slice(2), { from: 'user' });
@@ -237,6 +249,7 @@ function sandbox(workerIndex?: number) {
   const dockerEnv = {
     COMPOSE_PROJECT_NAME: projectName,
     DOCKER_HOST: `unix://${DOCKER_SHIM_SOCKET}`,
+    GIT_NO_REPLACE_OBJECTS: '1',
     SANDCASTLE_AGENT_CONTAINER_NAME: containerName,
   };
 
@@ -372,11 +385,11 @@ async function implementAndReviewIssue(
 
     const commits = [...(implement.commits ?? [])];
     const branchCommitCount = Number.parseInt(
-      execFileSync(
-        'git',
-        ['rev-list', '--count', `${baseBranch}..${issue.branch}`],
-        { encoding: 'utf8' },
-      ).trim(),
+      gitOutput(process.cwd(), [
+        'rev-list',
+        '--count',
+        `${baseBranch}..${issue.branch}`,
+      ]),
       10,
     );
     if (commits.length === 0 && branchCommitCount === 0) {
@@ -426,9 +439,11 @@ async function implementAndReview(
   issues: readonly PlannedIssue[],
   options: Options,
 ): Promise<readonly CompletedIssue[]> {
-  const baseBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-    encoding: 'utf8',
-  }).trim();
+  const baseBranch = gitOutput(process.cwd(), [
+    'rev-parse',
+    '--abbrev-ref',
+    'HEAD',
+  ]);
   const results: Array<CompletedIssue | undefined> = new Array(issues.length);
   const failures: unknown[] = [];
   let nextIssueIndex = 0;
@@ -476,19 +491,50 @@ async function mergeIssues(
     return;
   }
 
-  const integrations = integrateSubmoduleHandoffs({
-    repositoryRoot: process.cwd(),
+  const repositoryRoot = process.cwd();
+  const gitCommonDir = gitOutput(repositoryRoot, [
+    'rev-parse',
+    '--git-common-dir',
+  ]);
+  const releaseTransaction = acquireFilesystemLockSync(
+    resolvePath(repositoryRoot, gitCommonDir, 'sandcastle-parent-transaction'),
+    {label: 'Sandcastle parent publication transaction'},
+  );
+  try {
+    await mergeIssuesUnderLock(completed, options, repositoryRoot);
+  } finally {
+    releaseTransaction();
+  }
+}
+
+async function mergeIssuesUnderLock(
+  completed: readonly CompletedIssue[],
+  options: Options,
+  repositoryRoot: string,
+): Promise<void> {
+  const preMergeBaseSha = gitOutput(repositoryRoot, ['rev-parse', 'HEAD']);
+  const plan = integrateSubmoduleHandoffs({
+    repositoryRoot,
     branches: completed.map((entry) => entry.issue.branch),
     baseRef: 'HEAD',
-    integrationId: String(Date.now()),
+    integrationId: `${Date.now()}-${process.pid}-${randomUUID()}`,
   });
-
+  const integrations = plan.instructions;
+  const mergeWorktree = await createWorktree({
+    cwd: repositoryRoot,
+    branchStrategy: {type: 'merge-to-head'},
+    hooks: installHooks(),
+  });
+  let mergeSandbox: Sandbox | undefined;
+  let lifecycleComplete = false;
   try {
-    await run({
-      name: 'merge',
+    mergeSandbox = await mergeWorktree.createSandbox({
       sandbox: sandbox(),
-      agent: codexAgent(),
       hooks: installHooks(),
+    });
+    await mergeSandbox.run({
+      name: 'merge',
+      agent: codexAgent(),
       promptArgs: {
         BRANCHES: completed.map((entry) => `- ${entry.issue.branch}`).join('\n'),
         ISSUES: completed
@@ -500,41 +546,70 @@ async function mergeIssues(
             : integrations
                 .map(
                   (entry) =>
-                    '- ' +
-                    entry.path +
-                    ': ' +
-                    entry.resultSha +
-                    ' (' +
-                    entry.remoteRef +
-                    ')',
+                    entry.deleted
+                      ? `- ${entry.path}: DELETE (base ${entry.baseSha})`
+                      : `- ${entry.path}: ${entry.resultSha} (${entry.remoteRef})`,
                 )
                 .join('\n'),
       },
       promptFile: promptPath('merge-prompt.md'),
-      branchStrategy: { type: 'merge-to-head' },
       maxIterations: 5,
       logging: loggingOptions(options),
       completionSignal: COMPLETE,
       idleTimeoutSeconds: options.idleTimeout,
-      preserveOnFailure: true,
     });
+    const expectedParentSha = gitOutput(repositoryRoot, ['rev-parse', 'HEAD']);
+    verifyIntegratedGitlinks(
+      repositoryRoot,
+      integrations,
+      preMergeBaseSha,
+    );
+    publishAndVerifyParent({
+      repositoryRoot,
+      expectedSha: expectedParentSha,
+      preMergeBaseSha,
+      plan,
+    });
+    cleanupConsumedSubmoduleHandoffs(repositoryRoot, plan);
+    await mergeSandbox.close();
+    const worktreeClose = await mergeWorktree.close();
+    if (worktreeClose.preservedWorktreePath !== undefined) {
+      throw new Error(
+        `Verified merge worktree remained dirty at ${worktreeClose.preservedWorktreePath}.`,
+      );
+    }
+    lifecycleComplete = true;
   } catch (error) {
-    reportRetainedFailure('merge', PROJECT_NAME);
+    await mergeSandbox?.preserve().catch(() => undefined);
+    const currentParentSha = (() => {
+      try {
+        return gitOutput(repositoryRoot, ['rev-parse', 'HEAD']);
+      } catch {
+        return '(unavailable)';
+      }
+    })();
+    console.error(
+      `Parent lifecycle state: pre-merge ${preMergeBaseSha}; current ${currentParentSha}.`,
+    );
+    reportRetainedFailure(
+      'merge',
+      PROJECT_NAME,
+      mergeWorktree.worktreePath,
+    );
     throw error;
   }
-
-  if (integrations.length > 0) {
-    verifyIntegratedGitlinks(process.cwd(), integrations);
-    verifyFreshSubmodules(process.cwd());
+  if (!lifecycleComplete) {
+    throw new Error('Merge lifecycle did not complete.');
   }
 
   for (const entry of completed) {
-    execFileSync(
-      'git',
-      ['merge-base', '--is-ancestor', entry.issue.branch, 'HEAD'],
-      { stdio: 'ignore' },
-    );
-    execFileSync('git', ['branch', '--delete', entry.issue.branch], {
+    gitOutput(process.cwd(), [
+      'merge-base',
+      '--is-ancestor',
+      entry.issue.branch,
+      'HEAD',
+    ]);
+    gitOutput(process.cwd(), ['branch', '--delete', entry.issue.branch], {
       stdio: 'inherit',
     });
   }
@@ -575,6 +650,7 @@ async function main() {
   await ensureSandcastleImage();
 
   const options = parseOptions();
+  process.env.SANDCASTLE_GIT_TIMEOUT_MS = String(options.gitTimeout * 1000);
   const cycleLimit =
     options.issue === undefined ? (options.iterations ?? 1) : 1;
 

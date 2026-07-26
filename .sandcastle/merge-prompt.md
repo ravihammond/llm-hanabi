@@ -14,17 +14,18 @@ For each branch:
 1. Run `git merge <branch> --no-ff --no-edit`
 2. If there are merge conflicts, resolve them intelligently by reading both sides and choosing the correct resolution.
 3. For every listed submodule, update the parent gitlink to exactly the published SHA. Update duplicate commit pins wherever the repository records the same nested revision.
-4. After resolving conflicts, verify with the smallest relevant `uv run pytest` scope for the merged code, plus `uv run python -m compileall -q src tests` if Python changed. Do not run aggregate `tests/obl/obl_train/conventions/h_group/**` targets or full training/W&B jobs.
+4. After resolving conflicts, verify with the smallest fast, targeted `uv run pytest` scope for the merged code, plus `uv run python -m compileall -q src tests` if Python changed. Do not run JAX-marked tests, aggregate `tests/obl/obl_train/conventions/h_group/**` targets, known multi-minute nodes, performance benchmarks, or full training/W&B jobs. Skip known multi-minute nodes and report the exact validation gap.
 5. If tests fail, fix the issues before proceeding to the next branch.
 
-The merge phase may push integration refs in nested repositories only when
-recovery requires republishing a listed result. It must not push the
-superproject. Do not push unrelated nested refs.
+Do not push the superproject or any nested repository. The host has already
+published every listed nested integration ref and owns all publication.
 
-For every changed gitlink, run `git -C <path> fetch --no-tags <configured-remote> <recorded-gitlink-sha>`.
-Then verify from a fresh superproject clone with recursive `git submodule sync`
-and `git submodule update --init --recursive`; do not rely on nested objects left
-in the merge checkout.
+For every non-deleted changed gitlink, fetch its listed integration ref from the
+configured remote and verify that the fetched commit is the listed SHA before
+recording it in the parent. Do not fetch an unadvertised raw SHA. Perform only
+local merge validation here. After this agent succeeds, the host non-force
+pushes the parent and verifies it with staged recursive initialization from a
+fresh remote clone.
 
 After all branches are merged, make a single commit summarizing the merge.
 
@@ -35,7 +36,7 @@ the merged parent passes remote-backed fresh verification:
 
 {{ISSUES}}
 
-Any failed submodule initialization, merge, publication, reachability check, or
-fresh verification is fatal. Preserve the recovery context, leave the parent
-merge incomplete, and do not output COMPLETE when any such step fails. Otherwise,
+Any failed submodule initialization, integration-ref fetch, merge, or local
+validation is fatal. Preserve the recovery context, leave the parent merge
+incomplete, and do not output COMPLETE when any such step fails. Otherwise,
 output <promise>COMPLETE</promise>.

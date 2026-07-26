@@ -79,3 +79,9 @@ names that path:
 - Do not run the whole directory, a glob selecting all of its tests, a loop over
   every test file, or a broader suite that collects that path.
 - Do not broaden HSM coverage solely because many HSM modules changed.
+
+Run only fast, targeted validation in Sandcastle. Do not run JAX-marked tests,
+aggregate H-Group/HSM targets, known multi-minute test nodes, performance
+benchmarks, training jobs, or W&B-backed commands. If the nearest test is known
+to take multiple minutes, skip that node, run a faster public-seam test, and
+record the exact validation gap for the host.

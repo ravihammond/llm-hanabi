@@ -60,6 +60,7 @@ function createHanabiLiveSandbox(workerIndex: number) {
     env: {
       COMPOSE_PROJECT_NAME: projectName,
       DOCKER_HOST: `unix://${DOCKER_SHIM_SOCKET}`,
+      GIT_NO_REPLACE_OBJECTS: '1',
       SANDCASTLE_AGENT_CONTAINER_NAME: containerName,
     },
     mounts: [

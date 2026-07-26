@@ -36,6 +36,8 @@ function createFakeDocker(
       readonly directory: string;
       readonly commandFragment: string;
     };
+    readonly canonicalDirectoryRewrites?: Readonly<Record<string, string>>;
+    readonly safeDirectorySleepMs?: number;
   } = {},
 ) {
   const testRoot = mkdtempSync(path.join(tmpdir(), 'compose-provider-docker-'));
@@ -53,6 +55,10 @@ function createFakeDocker(
     process.env.FAKE_DOCKER_FAIL_SAFE_DIRECTORY;
   const originalSafeDirectoryGuard =
     process.env.FAKE_DOCKER_SAFE_DIRECTORY_GUARD;
+  const originalCanonicalDirectoryRewrites =
+    process.env.FAKE_DOCKER_CANONICAL_DIRECTORY_REWRITES;
+  const originalSafeDirectorySleepMs =
+    process.env.FAKE_DOCKER_SAFE_DIRECTORY_SLEEP_MS;
   writeFileSync(logPath, '', 'utf8');
   writeFileSync(
     statePath,
@@ -67,14 +73,21 @@ function createFakeDocker(
   writeFileSync(
     dockerPath,
     `#!/usr/bin/env node
-const {appendFileSync, readFileSync, writeFileSync} = require('node:fs');
+const {
+  appendFileSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} = require('node:fs');
 
 const args = process.argv.slice(2);
 const readState = () => JSON.parse(readFileSync(process.env.FAKE_DOCKER_STATE, 'utf8'));
-const writeState = (state) => writeFileSync(
-  process.env.FAKE_DOCKER_STATE,
-  JSON.stringify(state) + '\\n',
-);
+const writeState = (state) => {
+  const temporaryPath =
+    process.env.FAKE_DOCKER_STATE + '.' + process.pid + '.tmp';
+  writeFileSync(temporaryPath, JSON.stringify(state) + '\\n');
+  renameSync(temporaryPath, process.env.FAKE_DOCKER_STATE);
+};
 if (
   args[0] === 'compose' &&
   args.includes('run') &&
@@ -127,6 +140,31 @@ if (args[0] === 'compose' && args.includes('down')) {
 
 if (args[0] === 'exec') {
   if (
+    args[2] === 'sh' &&
+    args[3] === '-c' &&
+    args[4].includes('SANDCASTLE_CANONICAL_DIRECTORY')
+  ) {
+    const root = args[6];
+    const candidate = args[7];
+    const rewrites = JSON.parse(
+      process.env.FAKE_DOCKER_CANONICAL_DIRECTORY_REWRITES ?? '{}',
+    );
+    const canonicalRoot = rewrites[root] ?? root;
+    const canonicalCandidate = rewrites[candidate] ?? candidate;
+    if (
+      canonicalCandidate !== canonicalRoot &&
+      !canonicalCandidate.startsWith(canonicalRoot + '/')
+    ) {
+      console.error(
+        'Initialized submodule canonical container path escapes the mounted worktree: ' +
+          canonicalCandidate,
+      );
+      process.exit(64);
+    }
+    process.stdout.write(canonicalCandidate + '\\0');
+    process.exit(0);
+  }
+  if (
     args[2] === 'git' &&
     args[3] === 'config' &&
     args[4] === '--global' &&
@@ -144,6 +182,12 @@ if (args[0] === 'exec') {
     args[5] === '--add' &&
     args[6] === 'safe.directory'
   ) {
+    const sleepMs = Number(
+      process.env.FAKE_DOCKER_SAFE_DIRECTORY_SLEEP_MS ?? '0',
+    );
+    if (sleepMs > 0) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
+    }
     const state = readState();
     writeState({
       ...state,
@@ -191,6 +235,14 @@ process.exit(0);
       options.requireSafeDirectoryForCommand,
     );
   }
+  process.env.FAKE_DOCKER_CANONICAL_DIRECTORY_REWRITES = JSON.stringify(
+    options.canonicalDirectoryRewrites ?? {},
+  );
+  if (options.safeDirectorySleepMs !== undefined) {
+    process.env.FAKE_DOCKER_SAFE_DIRECTORY_SLEEP_MS = String(
+      options.safeDirectorySleepMs,
+    );
+  }
 
   t.after(() => {
     if (originalPath === undefined) {
@@ -231,6 +283,18 @@ process.exit(0);
     } else {
       process.env.FAKE_DOCKER_SAFE_DIRECTORY_GUARD =
         originalSafeDirectoryGuard;
+    }
+    if (originalCanonicalDirectoryRewrites === undefined) {
+      delete process.env.FAKE_DOCKER_CANONICAL_DIRECTORY_REWRITES;
+    } else {
+      process.env.FAKE_DOCKER_CANONICAL_DIRECTORY_REWRITES =
+        originalCanonicalDirectoryRewrites;
+    }
+    if (originalSafeDirectorySleepMs === undefined) {
+      delete process.env.FAKE_DOCKER_SAFE_DIRECTORY_SLEEP_MS;
+    } else {
+      process.env.FAKE_DOCKER_SAFE_DIRECTORY_SLEEP_MS =
+        originalSafeDirectorySleepMs;
     }
     rmSync(testRoot, {recursive: true, force: true});
   });
@@ -678,6 +742,106 @@ test('dockerCompose trusts the mounted worktree and every initialized recursive 
   }
 });
 
+test('dockerCompose maps host submodules onto the default POSIX container worktree', async (t) => {
+  const {worktreePath} = createHostMounts(t);
+  const fakeDocker = createFakeDocker(t);
+  createFakeGit(t, {
+    initializedSubmodulePaths: ['vendor/nested repo'],
+  });
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+  });
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    const registrations = fakeDocker
+      .readCalls()
+      .filter(
+        (call) =>
+          call.args[0] === 'exec' &&
+          call.args[2] === 'git' &&
+          call.args[3] === 'config' &&
+          call.args[6] === 'safe.directory',
+      )
+      .map((call) => call.args[7]);
+    assert.deepEqual(registrations, [
+      '/home/agent/workspace',
+      '/home/agent/workspace/vendor/nested repo',
+    ]);
+    assert.equal(
+      registrations.some((directory) => directory.startsWith(worktreePath)),
+      false,
+    );
+  } finally {
+    await handle.close();
+  }
+});
+
+test('dockerCompose rediscovers and re-registers every repository immediately before sync-out', async (t) => {
+  const {worktreePath} = createHostMounts(t);
+  const lateSubmodulePath = path.join(
+    worktreePath,
+    'vendor/late nested;$(touch should-not-run)',
+  );
+  const fakeDocker = createFakeDocker(t);
+  createFakeGit(t);
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    mountWorktreeAtHostPath: true,
+  });
+
+  const handle = await provider.create({
+    worktreePath,
+    hostRepoPath: process.cwd(),
+    mounts: [
+      {
+        hostPath: worktreePath,
+        sandboxPath: '/home/agent/workspace',
+      },
+    ],
+    env: {},
+  });
+
+  try {
+    process.env.FAKE_GIT_SUBMODULE_PATHS = JSON.stringify([
+      'vendor/late nested;$(touch should-not-run)',
+    ]);
+    assert.equal(typeof handle.prepareForSyncOut, 'function');
+    await handle.prepareForSyncOut();
+
+    const registrations = fakeDocker
+      .readCalls()
+      .filter(
+        (call) =>
+          call.args[0] === 'exec' &&
+          call.args[2] === 'git' &&
+          call.args[3] === 'config' &&
+          call.args[6] === 'safe.directory',
+      )
+      .map((call) => call.args[7]);
+    assert.deepEqual(registrations, [
+      worktreePath,
+      worktreePath,
+      lateSubmodulePath,
+    ]);
+  } finally {
+    await handle.close();
+  }
+});
+
 test('dockerCompose stops startup clearly when a nested safe-directory registration fails', async (t) => {
   const {worktreePath} = createHostMounts(t);
   const nestedSandboxPath = path.join(
@@ -729,6 +893,39 @@ test('dockerCompose stops startup clearly when a nested safe-directory registrat
     cleanupIndex > failedRegistrationIndex,
     'Compose cleanup must follow the failed registration.',
   );
+});
+
+test('dockerCompose rejects a submodule whose canonical container path escapes the worktree', async (t) => {
+  const {worktreePath} = createHostMounts(t);
+  const lexicalSubmodulePath = path.join(worktreePath, 'vendor/linked');
+  createFakeDocker(t, {
+    canonicalDirectoryRewrites: {
+      [lexicalSubmodulePath]: '/outside/untrusted-repository',
+    },
+  });
+  createFakeGit(t, {
+    initializedSubmodulePaths: ['vendor/linked'],
+  });
+  writeFileSync(path.join(worktreePath, '.gitmodules'), '[submodule "lib"]\n');
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    mountWorktreeAtHostPath: true,
+  });
+
+  await assert.rejects(async () => {
+    const handle = await provider.create({
+      worktreePath,
+      hostRepoPath: process.cwd(),
+      mounts: [
+        {
+          hostPath: worktreePath,
+          sandboxPath: '/home/agent/workspace',
+        },
+      ],
+      env: {},
+    });
+    await handle.close();
+  }, /canonical container path escapes the mounted worktree/);
 });
 
 test('dockerCompose mounts the worktree into requested dependency services through an override file', async (t) => {
@@ -1155,6 +1352,34 @@ test('dockerCompose applies the configured submodule timeout before Compose star
     /git submodule update --init failed/,
   );
   assert.deepEqual(fakeDocker.readCalls(), []);
+});
+
+test('dockerCompose applies the configured submodule timeout to final safe-directory registration', async (t) => {
+  createFakeDocker(t, {safeDirectorySleepMs: 500});
+  createFakeGit(t);
+  const {worktreePath} = createHostMounts(t);
+  const provider = dockerCompose({
+    composeFile: 'package.json',
+    submodules: {
+      mode: 'auto',
+      timeoutMs: 100,
+    },
+  });
+
+  await assert.rejects(
+    provider.create({
+      worktreePath,
+      hostRepoPath: process.cwd(),
+      mounts: [
+        {
+          hostPath: worktreePath,
+          sandboxPath: '/home/agent/workspace',
+        },
+      ],
+      env: {},
+    }),
+    /Git safe\.directory registration failed/,
+  );
 });
 
 test('dockerCompose gives each sandbox create a distinct default Compose project name', async (t) => {

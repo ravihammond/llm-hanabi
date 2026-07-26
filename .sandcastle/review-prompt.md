@@ -92,7 +92,10 @@ Before committing:
 - Run the smallest meaningful pytest scope for the touched code.
 - Run `uv run python -m compileall -q src tests` if Python code changed.
 - Run any additional focused checks the findings specifically require.
-- Do not run full training jobs or W&B-backed commands.
+- Run only fast, targeted tests. Do not run JAX-marked tests, aggregate
+  H-Group/HSM targets, known multi-minute nodes, performance benchmarks, full
+  training jobs, or W&B-backed commands. Skip a known multi-minute node, use a
+  faster public-seam test, and report the exact validation gap.
 
 If verification fails, fix it before proceeding. If you are genuinely blocked,
 explain the blocker and stop — do not fabricate a fix.
