@@ -9,6 +9,17 @@ from urllib import error, request
 class ControlApiError(RuntimeError):
     """Raised when the research control API rejects a request."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retryable = retryable
+
 
 @dataclass(frozen=True)
 class CreatedSingleGame:
@@ -21,6 +32,7 @@ class CreatedSingleGame:
     seat_order: list[int]
     join_links: dict[str, str]
     table_id: int | None = None
+    hsm_archive_generation_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -132,14 +144,35 @@ class ResearchControlClient:
         self,
         game_id: str,
         *,
-        request_id: int,
+        protocol_version: int,
+        server_request_id: int,
+        client_request_id: int,
+        archive_generation_id: int,
+        target_boundary: int,
+        evidence_boundary: int,
+        perspective_player: int,
+        semantic_profile_id: int,
+        authority_legal_projection_digest: str,
         snapshot: dict[str, Any],
     ) -> dict[str, Any]:
         """Publish one completed authorized snapshot to waiting game clients."""
 
         return self._post_json(
             f"/research/sessions/{game_id}/hsm-snapshot",
-            {"request_id": request_id, "snapshot": snapshot},
+            {
+                "protocol_version": protocol_version,
+                "server_request_id": server_request_id,
+                "client_request_id": client_request_id,
+                "archive_generation_id": archive_generation_id,
+                "target_boundary": target_boundary,
+                "evidence_boundary": evidence_boundary,
+                "perspective_player": perspective_player,
+                "semantic_profile_id": semantic_profile_id,
+                "authority_legal_projection_digest": (
+                    authority_legal_projection_digest
+                ),
+                "snapshot": snapshot,
+            },
             "HSM snapshot publication",
         )
 
@@ -147,19 +180,131 @@ class ResearchControlClient:
         self,
         game_id: str,
         *,
-        request_id: int,
+        protocol_version: int,
+        server_request_id: int,
+        client_request_id: int,
+        archive_generation_id: int,
+        target_boundary: int,
+        evidence_boundary: int,
+        perspective_player: int,
+        semantic_profile_id: int,
+        authority_legal_projection_digest: str,
         error: str,
-        failure: dict[str, Any] | None = None,
+        failure: dict[str, Any],
     ) -> dict[str, Any]:
         """Publish an explicit terminal failure to one waiting game client."""
 
-        payload: dict[str, Any] = {"request_id": request_id, "error": error}
-        if failure is not None:
-            payload["failure"] = failure
+        payload: dict[str, Any] = {
+            "protocol_version": protocol_version,
+            "server_request_id": server_request_id,
+            "client_request_id": client_request_id,
+            "archive_generation_id": archive_generation_id,
+            "target_boundary": target_boundary,
+            "evidence_boundary": evidence_boundary,
+            "perspective_player": perspective_player,
+            "semantic_profile_id": semantic_profile_id,
+            "authority_legal_projection_digest": (authority_legal_projection_digest),
+            "error": error,
+            "failure": failure,
+        }
         return self._post_json(
             f"/research/sessions/{game_id}/hsm-snapshot-failure",
             payload,
             "HSM snapshot failure publication",
+        )
+
+    def publish_hsm_snapshot_unavailable(
+        self,
+        game_id: str,
+        *,
+        protocol_version: int,
+        server_request_id: int,
+        client_request_id: int,
+        archive_generation_id: int,
+        target_boundary: int,
+        evidence_boundary: int,
+        perspective_player: int,
+        semantic_profile_id: int,
+        authority_legal_projection_digest: str,
+        reason_code: str,
+        error: str,
+    ) -> dict[str, Any]:
+        """Publish a privacy-safe terminal diagnostic-unavailable response."""
+
+        return self._post_json(
+            f"/research/sessions/{game_id}/hsm-snapshot-unavailable",
+            {
+                "protocol_version": protocol_version,
+                "server_request_id": server_request_id,
+                "client_request_id": client_request_id,
+                "archive_generation_id": archive_generation_id,
+                "target_boundary": target_boundary,
+                "evidence_boundary": evidence_boundary,
+                "perspective_player": perspective_player,
+                "semantic_profile_id": semantic_profile_id,
+                "authority_legal_projection_digest": (
+                    authority_legal_projection_digest
+                ),
+                "reason_code": reason_code,
+                "error": error,
+            },
+            "HSM snapshot unavailable publication",
+        )
+
+    def publish_hsm_physical_truth(
+        self,
+        game_id: str,
+        *,
+        protocol_version: int,
+        server_request_id: int,
+        client_request_id: int,
+        archive_generation_id: int,
+        target_boundary: int,
+        perspective_player: int,
+        overlay: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Publish a separately authorized Physical Truth Overlay."""
+
+        return self._post_json(
+            f"/research/sessions/{game_id}/hsm-physical-truth",
+            {
+                "protocol_version": protocol_version,
+                "server_request_id": server_request_id,
+                "client_request_id": client_request_id,
+                "archive_generation_id": archive_generation_id,
+                "target_boundary": target_boundary,
+                "perspective_player": perspective_player,
+                "overlay": overlay,
+            },
+            "Physical Truth publication",
+        )
+
+    def publish_hsm_physical_truth_failure(
+        self,
+        game_id: str,
+        *,
+        protocol_version: int,
+        server_request_id: int,
+        client_request_id: int,
+        archive_generation_id: int,
+        target_boundary: int,
+        perspective_player: int,
+        error: str,
+    ) -> dict[str, Any]:
+        """Publish a privacy-safe Physical Truth request rejection."""
+
+        return self._post_json(
+            f"/research/sessions/{game_id}/hsm-physical-truth-failure",
+            {
+                "protocol_version": protocol_version,
+                "server_request_id": server_request_id,
+                "client_request_id": client_request_id,
+                "archive_generation_id": archive_generation_id,
+                "target_boundary": target_boundary,
+                "perspective_player": perspective_player,
+                "error": error,
+            },
+            "Physical Truth failure publication",
         )
 
     def get_session_status(self, game_id: str) -> dict[str, Any]:
@@ -211,11 +356,21 @@ class ResearchControlClient:
         )
         try:
             with request.urlopen(http_request, timeout=10) as response:
-                return json.loads(response.read().decode("utf-8"))
+                decoded = json.loads(response.read().decode("utf-8"))
+                if not isinstance(decoded, dict):
+                    raise ControlApiError(
+                        f"Control API returned an invalid response for {operation}."
+                    )
+                return decoded
         except error.HTTPError as exc:
             detail = exc.read().decode("utf-8")
             raise ControlApiError(
-                f"Control API rejected {operation}: {detail}"
+                f"Control API rejected {operation}: {detail}",
+                status_code=exc.code,
+                retryable=exc.code == 503,
             ) from exc
         except error.URLError as exc:
-            raise ControlApiError(f"Control API is unavailable: {exc.reason}") from exc
+            raise ControlApiError(
+                f"Control API is unavailable: {exc.reason}",
+                retryable=True,
+            ) from exc

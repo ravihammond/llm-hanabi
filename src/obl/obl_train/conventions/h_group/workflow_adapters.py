@@ -29,6 +29,8 @@ from .contract import (
     GroundedRepair,
     HSMFullDiagnosticOutcome,
     HSMResult,
+    HSMSelectedActionOutcome,
+    SelectedActionMode,
 )
 
 
@@ -321,6 +323,50 @@ class _AuthorityAdapter:
             legal_action_mask=legal,
             semantic_profile=semantic_profile,
             output_mode=api.FullDiagnosticMode(),
+        )
+
+    def evaluate_selected_action(
+        self,
+        history: NormalizedHSMHistory,
+        *,
+        target_boundary: int,
+        evidence_boundary: int,
+        perspective_player: int,
+        legal_action_mask: jnp.ndarray,
+        selected_action_id: int,
+        semantic_profile: SemanticProfile,
+    ) -> HSMSelectedActionOutcome:
+        """Evaluate only one authority-selected pre-transition action.
+
+        Args:
+            history: Normalized history to evaluate.
+            target_boundary: Current pre-transition Replay Boundary.
+            evidence_boundary: Equal action-time evidence boundary.
+            perspective_player: Acting player at the boundary.
+            legal_action_mask: Authority legal actions on the canonical axis.
+            selected_action_id: Accepted Canonical Action ID.
+            semantic_profile: Convention profile used by the HSM.
+
+        Returns:
+            Exact selected-action success or coordinate-local typed failure.
+        """
+
+        num_players = int(history.archive.num_players)
+        hand_size = int(history.archive.hand_size)
+        action_count = canonical_action_count(num_players, hand_size)
+        legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
+        return api.evaluate_hsm(
+            self._implementation,
+            history.archive,
+            target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
+            evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
+            perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+            action_count=jnp.asarray(action_count, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile,
+            output_mode=SelectedActionMode(),
+            selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
         )
 
     def admit_grounded_repair(

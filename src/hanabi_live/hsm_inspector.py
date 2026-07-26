@@ -5,12 +5,21 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
-from hanabi_live.hsm_diagnostics import LiveHSMFatalError
+from hanabi_live.control_api import ControlApiError
+from hanabi_live.hsm_diagnostics import (
+    HSM_PROTOCOL_VERSION,
+    AuthorityLegalActionProjection,
+    DiagnosticCorrelationError,
+    DiagnosticNotFoundError,
+    DiagnosticSnapshotKey,
+    DiagnosticUnavailableError,
+    StaleDiagnosticRequestError,
+)
 from obl.obl_train.conventions.h_group.contract import (
     ActionTimeClassificationRecord,
     Classifier,
@@ -52,58 +61,152 @@ _EVIDENCE_NAMES = {
 }
 
 
+@dataclasses.dataclass(frozen=True)
+class HSMSnapshotResponseIdentity:
+    """Exact server/client correlation for one semantic response."""
+
+    protocol_version: int
+    server_request_id: int
+    client_request_id: int
+    archive_generation_id: int
+    target_boundary: int
+    evidence_boundary: int
+    perspective_player: int
+    semantic_profile_id: int
+    authority_legal_projection_digest: str
+
+    @classmethod
+    def from_request(
+        cls,
+        request: Mapping[str, Any],
+        projection: AuthorityLegalActionProjection,
+    ) -> HSMSnapshotResponseIdentity:
+        """Parse the server-owned response identity from one polled request."""
+
+        return cls(
+            protocol_version=HSM_PROTOCOL_VERSION,
+            server_request_id=_strict_int(request, "server_request_id", minimum=1),
+            client_request_id=_strict_int(request, "client_request_id", minimum=1),
+            archive_generation_id=_strict_int(
+                request,
+                "archive_generation_id",
+                minimum=1,
+            ),
+            target_boundary=_strict_int(request, "target_boundary", minimum=0),
+            evidence_boundary=_strict_int(request, "evidence_boundary", minimum=0),
+            perspective_player=_strict_int(
+                request,
+                "perspective_player",
+                minimum=0,
+            ),
+            semantic_profile_id=_strict_int(
+                request,
+                "semantic_profile_id",
+                minimum=1,
+            ),
+            authority_legal_projection_digest=projection.digest,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class HSMSnapshotTransportRequest:
+    """One strictly parsed, server-authorized semantic request."""
+
+    identity: str
+    actor_player: int
+    response_identity: HSMSnapshotResponseIdentity
+    legal_projection: AuthorityLegalActionProjection
+
+    @classmethod
+    def from_request(
+        cls,
+        request: Mapping[str, Any],
+    ) -> "HSMSnapshotTransportRequest":
+        """Parse all correlation fields before starting any HSM work."""
+
+        identity = request.get("identity")
+        if not isinstance(identity, str) or not identity:
+            raise DiagnosticCorrelationError(
+                "HSM request identity must be a non-empty string"
+            )
+        projection = AuthorityLegalActionProjection.from_transport(
+            request.get("authority_legal_projection")
+        )
+        return cls(
+            identity=identity,
+            actor_player=_strict_int(request, "actor_player", minimum=-1),
+            response_identity=HSMSnapshotResponseIdentity.from_request(
+                request,
+                projection,
+            ),
+            legal_projection=projection,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class HSMPhysicalTruthResponseIdentity:
+    """Exact server/client correlation for one Physical Truth response."""
+
+    protocol_version: int
+    server_request_id: int
+    client_request_id: int
+    archive_generation_id: int
+    target_boundary: int
+    perspective_player: int
+
+    @classmethod
+    def from_request(
+        cls,
+        request: Mapping[str, Any],
+    ) -> "HSMPhysicalTruthResponseIdentity":
+        """Strictly parse a separate Physical Truth request identity."""
+
+        return cls(
+            protocol_version=HSM_PROTOCOL_VERSION,
+            server_request_id=_strict_int(request, "server_request_id", minimum=1),
+            client_request_id=_strict_int(request, "client_request_id", minimum=1),
+            archive_generation_id=_strict_int(
+                request,
+                "archive_generation_id",
+                minimum=1,
+            ),
+            target_boundary=_strict_int(request, "target_boundary", minimum=0),
+            perspective_player=_strict_int(
+                request,
+                "perspective_player",
+                minimum=0,
+            ),
+        )
+
+
 def serialize_hsm_snapshot(
     payload: HSMFullDiagnosticPayload,
     *,
     actor_player: int,
     player_names: Sequence[str],
     action_time_record: ActionTimeClassificationRecord | None,
-    physical_truth: Any | None,
+    physical_truth: Any | None = None,
     legal_action_mask: Sequence[bool] | None = None,
 ) -> dict[str, Any]:
     """Translate the numeric HSM contract without recomputing semantics."""
 
+    if physical_truth is not None:
+        raise ValueError(
+            "Physical Truth must use the separate overlay publication path"
+        )
+    if legal_action_mask is None:
+        raise ValueError("authority legal projection is required")
     result = payload.result
     perspective = int(result.perspective_player)
-    cards = _serialize_cards(result, perspective, player_names)
     classification = result.action_classification
     valid = np.asarray(classification.action_valid, dtype=bool)
-    legal = (
-        valid.copy()
-        if legal_action_mask is None
-        else np.asarray(legal_action_mask, dtype=bool)
-    )
+    legal = np.asarray(legal_action_mask, dtype=bool)
+    if legal.shape != (len(classification.action_valid),):
+        raise ValueError("authority legal projection has the wrong fixed shape")
     # Canonical NOOP is structurally valid but is never a player decision.
     legal &= np.arange(legal.shape[0]) < int(np.count_nonzero(valid)) - 1
     follow = np.asarray(classification.final_follow_mask, dtype=bool)
     violation = np.asarray(classification.final_violation_mask, dtype=bool)
-    legal_actions = _serialize_legal_actions(
-        classification,
-        legal,
-        actor_player=actor_player,
-        player_names=player_names,
-    )
-
-    rule_follow = np.asarray(classification.rule_follow_mask, dtype=bool)
-    rule_violation = np.asarray(classification.rule_violation_mask, dtype=bool)
-    rule_rows = [
-        {
-            "rule": _RULE_NAMES[Classifier(index)],
-            "follow": [int(value) for value in np.flatnonzero(rule_follow[index])],
-            "violation": [
-                int(value) for value in np.flatnonzero(rule_violation[index])
-            ],
-        }
-        for index in range(rule_follow.shape[0])
-    ]
-    relaxed = result.relaxed_sources
-    relaxed_indexes = np.asarray(relaxed.source_transition_index)
-    relaxed_valid = np.asarray(relaxed.valid, dtype=bool)
-    relaxed_sources = [
-        f"transition {int(index)}" for index in relaxed_indexes[relaxed_valid]
-    ]
-    solver = result.solver_diagnostics
-    capacity = result.capacity_diagnostics
     exact_name = (
         "exact_trusted"
         if int(result.exact_status) == int(ExactStatus.EXACT_TRUSTED)
@@ -126,9 +229,7 @@ def serialize_hsm_snapshot(
         obligations=payload.diagnoses.obligations,
         action_classification=payload.diagnoses.action_classification,
     )
-    diagnosis_cards = _serialize_cards(
-        diagnosis_result, perspective, player_names
-    )
+    diagnosis_cards = _serialize_cards(diagnosis_result, perspective, player_names)
     diagnosis_actions = _serialize_legal_actions(
         diagnosis_result.action_classification,
         legal,
@@ -145,9 +246,7 @@ def serialize_hsm_snapshot(
                 "card_notes": payload.diagnoses.card_notes,
                 "play_connections": payload.diagnoses.play_connections,
                 "obligations": payload.diagnoses.obligations,
-                "action_classification": (
-                    payload.diagnoses.action_classification
-                ),
+                "action_classification": (payload.diagnoses.action_classification),
             }
         ),
         sort_keys=True,
@@ -160,6 +259,9 @@ def serialize_hsm_snapshot(
                 "label": diagnosis_label,
                 "cards": diagnosis_cards,
                 "legalActions": diagnosis_actions,
+                "classificationRows": _serialize_classification_rows(
+                    diagnosis_result.action_classification
+                ),
                 "playConnections": diagnosis_connections,
                 "connectionObligations": diagnosis_obligations,
             }
@@ -182,6 +284,9 @@ def serialize_hsm_snapshot(
             actor_player=actor_player,
             player_names=player_names,
         ),
+        "classificationRows": _serialize_classification_rows(
+            consensus_result.action_classification
+        ),
         "playConnections": _serialize_play_connections(consensus_result),
         "connectionObligations": _serialize_connection_obligations(
             consensus_result, player_names
@@ -191,7 +296,7 @@ def serialize_hsm_snapshot(
         {
             "actionID": int(action_id),
             "diagnosisCount": sum(
-                action["classification"] == "violation"
+                action["violation"]
                 for diagnosis in diagnoses
                 for action in diagnosis["legalActions"]
                 if action["actionID"] == int(action_id)
@@ -200,77 +305,61 @@ def serialize_hsm_snapshot(
         }
         for action_id in np.flatnonzero(legal)
         if any(
-            action["classification"] == "violation"
+            action["violation"]
             for diagnosis in diagnoses
             for action in diagnosis["legalActions"]
             if action["actionID"] == int(action_id)
         )
     ]
     snapshot = {
-        "generationID": int(result.generation_id),
-        "targetBoundary": target,
-        "evidenceBoundary": evidence,
-        "perspectivePlayer": perspective,
         "actorPlayer": actor_player,
-        "cards": cards,
-        "legalActions": legal_actions if classification_visible else [],
-        "ruleRows": rule_rows if classification_visible else [],
+        "semanticProfileID": int(result.semantic_profile_id),
+        "authorityLegalActionProjection": [
+            bool(value) for value in np.asarray(legal_action_mask, dtype=bool)
+        ],
+        "exactStatus": exact_name,
         "diagnoses": diagnoses,
         "consensus": consensus,
         "violationWarnings": violation_warnings,
-        "relaxedSources": relaxed_sources,
-        "solver": {
-            "exactStatus": exact_name,
-            "interpretations": int(solver.retained_interpretation_count),
-            "decisions": int(solver.decision_count),
-            "propagations": int(solver.propagation_count),
-            "knowledgeQueries": int(solver.exact_knowledge_query_count),
-        },
-        "capacity": {
-            "transitions": f"{int(capacity.transition_count)} / {int(capacity.transition_capacity)}",
-            "cards": f"{int(capacity.card_count)} / {int(capacity.card_capacity)}",
-            "connections": f"{int(capacity.connection_count)} / {int(capacity.connection_capacity)}",
-            "obligations": f"{int(capacity.obligation_count)} / {int(capacity.obligation_capacity)}",
-        },
         "actionTimeClassification": _record_summary(action_time_record),
-        "diagnosticInterpretation": diagnostic,
         "plainText": (
             f"[hsm] perspective={perspective_name} target={target} evidence={evidence} "
-            f"actor={actor_player} exact={exact_name} interpretations="
-            f"{int(solver.retained_interpretation_count)} relaxed_sources="
-            f"{int(relaxed.count)}"
+            f"actor={actor_player} exact={exact_name} diagnoses={len(diagnoses)}; "
+            f"{diagnostic}"
         ),
     }
-    if physical_truth is not None:
-        snapshot["physicalTruth"] = {
-            "generationID": int(physical_truth.generation_id),
-            "targetBoundary": int(physical_truth.target_boundary),
-            "cards": [
-                {"stableCardID": int(card_id), "identity": int(identity)}
-                for card_ids, identities in zip(
-                    physical_truth.hand_card_ids,
-                    physical_truth.hand_identities,
-                    strict=True,
-                )
-                for card_id, identity in zip(card_ids, identities, strict=True)
-                if int(card_id) >= 0
-            ],
-        }
     return snapshot
+
+
+def materialize_hsm_browser_snapshot(
+    payload: HSMFullDiagnosticPayload,
+    *,
+    actor_player: int,
+    player_names: Sequence[str],
+    action_time_record: ActionTimeClassificationRecord | None,
+    authority_legal_projection: AuthorityLegalActionProjection,
+) -> dict[str, Any]:
+    """Adapt the canonical full result at one isolated browser DTO seam.
+
+    The correlated-diagnosis materializer repaired by issue #162 can replace
+    this adapter without changing authorization, caching, or transport code.
+    """
+
+    return serialize_hsm_snapshot(
+        payload,
+        actor_player=actor_player,
+        player_names=player_names,
+        action_time_record=action_time_record,
+        legal_action_mask=authority_legal_projection.legality,
+    )
 
 
 def serialize_hsm_failure(failure: HSMEvaluationFailure) -> dict[str, Any]:
     """Publish one complete privacy-safe typed HSM failure."""
 
     return {
-        "category": HSMEvaluationFailureCategory(
-            int(failure.category)
-        ).name.lower(),
+        "category": HSMEvaluationFailureCategory(int(failure.category)).name.lower(),
         "phase": HSMEvaluationPhase(int(failure.phase)).name.lower(),
-        "generationID": int(failure.generation_id),
-        "targetBoundary": int(failure.target_boundary),
-        "evidenceBoundary": int(failure.evidence_boundary),
-        "perspectivePlayer": int(failure.perspective_player),
         "topologyID": int(failure.topology_id),
         "capacityManifestID": bytes(
             np.asarray(failure.capacity_manifest_id, dtype=np.uint8).tolist()
@@ -278,8 +367,7 @@ def serialize_hsm_failure(failure: HSMEvaluationFailure) -> dict[str, Any]:
         "semanticProgramID": _jsonable(failure.semantic_program_id),
         "semanticProfileID": int(failure.semantic_profile_id),
         "legalActionProjection": [
-            bool(value)
-            for value in np.asarray(failure.legal_action_mask, dtype=bool)
+            bool(value) for value in np.asarray(failure.legal_action_mask, dtype=bool)
         ],
         "unsatisfiableCore": _jsonable(failure.unsatisfiable_core),
         "invariantFailure": _jsonable(failure.invariant_failure),
@@ -290,74 +378,199 @@ def service_hsm_snapshot_requests(
     requests: Sequence[dict[str, Any]],
     *,
     diagnostics: Any,
-    bearer_tokens: dict[str, str],
     control_client: Any,
     session_id: str,
     player_names: Sequence[str],
 ) -> None:
     """Resolve server-authorized browser requests and publish completed views."""
 
-    fatal_error: LiveHSMFatalError | None = None
     for request in requests:
-        identity = str(request["identity"])
-        token = bearer_tokens.get(identity)
-        if token is None:
+        transport_request = HSMSnapshotTransportRequest.from_request(request)
+        response_identity = transport_request.response_identity
+        response = diagnostics.request_snapshot(
+            identity=transport_request.identity,
+            archive_generation_id=response_identity.archive_generation_id,
+            target_boundary=response_identity.target_boundary,
+            evidence_boundary=response_identity.evidence_boundary,
+            perspective_player=response_identity.perspective_player,
+            semantic_profile_id=response_identity.semantic_profile_id,
+            authority_legal_projection=transport_request.legal_projection,
+        )
+        if response.status == "unavailable":
+            _publish_with_retry_policy(
+                control_client.publish_hsm_snapshot_unavailable,
+                session_id,
+                **dataclasses.asdict(response_identity),
+                reason_code="diagnostics_unavailable",
+                error="HSM diagnostics are unavailable.",
+            )
             continue
-        try:
+        if response.status == "pending":
+            diagnostics.schedule_pending_snapshots()
             response = diagnostics.request_snapshot(
-                bearer_token=token,
-                target_boundary=int(request["target_boundary"]),
-                evidence_boundary=int(request["evidence_boundary"]),
-                perspective_player=int(request["perspective_player"]),
+                identity=transport_request.identity,
+                archive_generation_id=response_identity.archive_generation_id,
+                target_boundary=response_identity.target_boundary,
+                evidence_boundary=response_identity.evidence_boundary,
+                perspective_player=response_identity.perspective_player,
+                semantic_profile_id=response_identity.semantic_profile_id,
+                authority_legal_projection=transport_request.legal_projection,
             )
-            if response.status == "pending":
-                diagnostics.schedule_pending_snapshots()
-                response = diagnostics.request_snapshot(
-                    bearer_token=token,
-                    target_boundary=int(request["target_boundary"]),
-                    evidence_boundary=int(request["evidence_boundary"]),
-                    perspective_player=int(request["perspective_player"]),
-                )
-        except LiveHSMFatalError as exc:
-            control_client.publish_hsm_snapshot_failure(
+        if response.status == "unavailable":
+            _publish_with_retry_policy(
+                control_client.publish_hsm_snapshot_unavailable,
                 session_id,
-                request_id=int(request["request_id"]),
-                error="Exact HSM evaluation failed.",
+                **dataclasses.asdict(response_identity),
+                reason_code="diagnostics_unavailable",
+                error="HSM diagnostics are unavailable.",
             )
-            fatal_error = exc
             continue
+        _require_response_identity(response.key, response_identity)
+        derived_actor = -1 if response.actor_player is None else response.actor_player
+        if transport_request.actor_player != derived_actor:
+            raise DiagnosticCorrelationError(
+                "Hanabi.live actor does not match the active HSM Archive Generation"
+            )
         if response.status == "failed" and response.failure is not None:
-            control_client.publish_hsm_snapshot_failure(
+            _publish_with_retry_policy(
+                control_client.publish_hsm_snapshot_failure,
                 session_id,
-                request_id=int(request["request_id"]),
+                **dataclasses.asdict(response_identity),
                 error="HSM diagnostics unavailable.",
                 failure=serialize_hsm_failure(response.failure),
             )
             continue
         if response.status != "ready" or response.result is None:
             continue
-        physical_truth = None
-        if bool(request.get("physical_truth")):
-            physical_truth = diagnostics.request_physical_truth(
-                bearer_token=token,
-                target_boundary=int(request["target_boundary"]),
-                perspective_player=int(request["perspective_player"]),
-            )
-        snapshot = serialize_hsm_snapshot(
+        snapshot = materialize_hsm_browser_snapshot(
             response.result,
-            actor_player=int(request["actor_player"]),
+            actor_player=derived_actor,
             player_names=player_names,
             action_time_record=response.action_time_record,
-            physical_truth=physical_truth,
-            legal_action_mask=response.legal_action_mask,
+            authority_legal_projection=transport_request.legal_projection,
         )
-        control_client.publish_hsm_snapshot(
+        _publish_with_retry_policy(
+            control_client.publish_hsm_snapshot,
             session_id,
-            request_id=int(request["request_id"]),
+            **dataclasses.asdict(response_identity),
             snapshot=snapshot,
         )
-    if fatal_error is not None:
-        raise fatal_error
+
+
+def service_hsm_physical_truth_requests(
+    requests: Sequence[dict[str, Any]],
+    *,
+    diagnostics: Any,
+    control_client: Any,
+    session_id: str,
+) -> None:
+    """Resolve and publish the separately authorized Physical Truth path."""
+
+    for request in requests:
+        response_identity = HSMPhysicalTruthResponseIdentity.from_request(request)
+        identity = request.get("identity")
+        if not isinstance(identity, str) or not identity:
+            raise DiagnosticCorrelationError(
+                "Physical Truth identity must be a non-empty string"
+            )
+        try:
+            truth = diagnostics.request_physical_truth(
+                identity=identity,
+                archive_generation_id=response_identity.archive_generation_id,
+                target_boundary=response_identity.target_boundary,
+                perspective_player=response_identity.perspective_player,
+            )
+        except (
+            DiagnosticNotFoundError,
+            DiagnosticUnavailableError,
+            PermissionError,
+            ValueError,
+            DiagnosticCorrelationError,
+            StaleDiagnosticRequestError,
+        ):
+            _publish_with_retry_policy(
+                control_client.publish_hsm_physical_truth_failure,
+                session_id,
+                **dataclasses.asdict(response_identity),
+                error="Physical Truth is unavailable for this request.",
+            )
+            continue
+        if (
+            truth.generation_id != response_identity.archive_generation_id
+            or truth.target_boundary != response_identity.target_boundary
+        ):
+            raise DiagnosticCorrelationError(
+                "Physical Truth response coordinate does not match its request"
+            )
+        overlay = {
+            "cards": [
+                {"stableCardID": int(card_id), "identity": int(card_identity)}
+                for card_ids, identities in zip(
+                    truth.hand_card_ids,
+                    truth.hand_identities,
+                    strict=True,
+                )
+                for card_id, card_identity in zip(
+                    card_ids,
+                    identities,
+                    strict=True,
+                )
+                if int(card_id) >= 0
+            ]
+        }
+        _publish_with_retry_policy(
+            control_client.publish_hsm_physical_truth,
+            session_id,
+            **dataclasses.asdict(response_identity),
+            overlay=overlay,
+        )
+
+
+def _strict_int(
+    value: Mapping[str, Any],
+    field: str,
+    *,
+    minimum: int,
+) -> int:
+    """Read one JSON integer without accepting booleans or coercible strings."""
+
+    raw = value.get(field)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
+        raise DiagnosticCorrelationError(
+            f"HSM transport field {field!r} is not a valid integer"
+        )
+    return raw
+
+
+def _require_response_identity(
+    key: DiagnosticSnapshotKey,
+    identity: HSMSnapshotResponseIdentity,
+) -> None:
+    """Ensure a cached/computed value still belongs to the polled request."""
+
+    if (
+        key.generation_id != identity.archive_generation_id
+        or key.target_boundary != identity.target_boundary
+        or key.evidence_boundary != identity.evidence_boundary
+        or key.perspective_player != identity.perspective_player
+        or key.semantic_profile_id != identity.semantic_profile_id
+        or key.legal_action_projection_digest
+        != identity.authority_legal_projection_digest
+    ):
+        raise DiagnosticCorrelationError(
+            "HSM cached response identity does not match its transport request"
+        )
+
+
+def _publish_with_retry_policy(publisher: Any, session_id: str, **payload: Any) -> None:
+    """Leave a server-pending response intact after retryable delivery failure."""
+
+    try:
+        publisher(session_id, **payload)
+    except ControlApiError as exc:
+        if exc.retryable:
+            return
+        raise
 
 
 def _jsonable(value: Any) -> Any:
@@ -428,9 +641,7 @@ def _serialize_cards(
         ):
             identity_mask = int(getattr(notes, mask_name)[slot])
             if identity_mask:
-                beliefs.append(
-                    {"reason": reason, "identityMask": identity_mask}
-                )
+                beliefs.append({"reason": reason, "identityMask": identity_mask})
         play = "ready" if ready else "waiting" if waiting else "none"
         connections = _connections_for_card(result, stable_card_id)
         obligations = _obligations_for_card(result, stable_card_id, player_names)
@@ -477,9 +688,7 @@ def _serialize_legal_actions(
     follow = np.asarray(classification.final_follow_mask, dtype=bool)
     violation = np.asarray(classification.final_violation_mask, dtype=bool)
     focused_meanings = np.asarray(classification.focused_meaning_mask, dtype=bool)
-    semantic_evidence = np.asarray(
-        classification.semantic_evidence_mask, dtype=bool
-    )
+    semantic_evidence = np.asarray(classification.semantic_evidence_mask, dtype=bool)
     actions = []
     for action_id in np.flatnonzero(legal):
         action = int(action_id)
@@ -497,7 +706,8 @@ def _serialize_legal_actions(
                     actor_player=actor_player,
                     player_names=player_names,
                 ),
-                "classification": state,
+                "follow": state == "follow",
+                "violation": state == "violation",
                 "focusedMeanings": [
                     _FOCUSED_MEANING_NAMES[FocusedMeaning(index)]
                     for index in np.flatnonzero(focused_meanings[action])
@@ -511,6 +721,27 @@ def _serialize_legal_actions(
     return actions
 
 
+def _serialize_classification_rows(
+    classification: Any,
+) -> list[dict[str, Any]]:
+    """Serialize complete per-rule action classifications."""
+
+    rule_follow = np.asarray(classification.rule_follow_mask, dtype=bool)
+    rule_violation = np.asarray(classification.rule_violation_mask, dtype=bool)
+    return [
+        {
+            "rule": _RULE_NAMES[Classifier(index)],
+            "followActionIDs": [
+                int(value) for value in np.flatnonzero(rule_follow[index])
+            ],
+            "violationActionIDs": [
+                int(value) for value in np.flatnonzero(rule_violation[index])
+            ],
+        }
+        for index in range(rule_follow.shape[0])
+    ]
+
+
 def _serialize_play_connections(result: HSMResult) -> list[dict[str, Any]]:
     """Serialize every valid Play Connection without flattening its path."""
 
@@ -521,9 +752,7 @@ def _serialize_play_connections(result: HSMResult) -> list[dict[str, Any]]:
         rows.append(
             {
                 "sourceTransition": int(connections.source_transition_index[row]),
-                "availableFromBoundary": int(
-                    connections.available_from_boundary[row]
-                ),
+                "availableFromBoundary": int(connections.available_from_boundary[row]),
                 "provenanceID": int(connections.provenance_id[row]),
                 "focusCardID": int(connections.focus_card_id[row]),
                 "focusIdentityMask": int(connections.focus_identity_mask[row]),
@@ -558,18 +787,14 @@ def _serialize_connection_obligations(
         rows.append(
             {
                 "sourceTransition": int(obligations.source_transition_index[row]),
-                "availableFromBoundary": int(
-                    obligations.available_from_boundary[row]
-                ),
+                "availableFromBoundary": int(obligations.available_from_boundary[row]),
                 "provenanceID": int(obligations.provenance_id[row]),
                 "kind": ObligationKind(int(obligations.kind[row])).name.lower(),
                 "ownerPlayer": owner,
                 "ownerName": player_names[owner],
                 "focusCardID": int(obligations.focus_card_id[row]),
                 "focusIdentityMask": int(obligations.focus_identity_mask[row]),
-                "currentCandidateIndex": int(
-                    obligations.current_candidate_index[row]
-                ),
+                "currentCandidateIndex": int(obligations.current_candidate_index[row]),
                 "candidates": [
                     {
                         "stableCardID": int(card_id),
@@ -667,12 +892,32 @@ def _action_presentation(
     }
 
 
-def _record_summary(record: ActionTimeClassificationRecord | None) -> str | None:
+def _record_summary(
+    record: ActionTimeClassificationRecord | None,
+) -> dict[str, Any] | None:
     if record is None:
         return None
-    state = (
-        "follow"
-        if bool(record.final_follow)
-        else "violation" if bool(record.final_violation) else "neutral"
+    exact_name = (
+        "exact_trusted"
+        if int(record.exact_status) == int(ExactStatus.EXACT_TRUSTED)
+        else "exact_relaxed"
     )
-    return f"{state} (recorded action {int(record.selected_action_id)})"
+    return {
+        "archiveGenerationID": int(record.generation_id),
+        "targetBoundary": int(record.target_boundary),
+        "evidenceBoundary": int(record.evidence_boundary),
+        "perspectivePlayer": int(record.perspective_player),
+        "semanticProfileID": int(record.semantic_profile_id),
+        "exactStatus": exact_name,
+        "selectedActionID": int(record.selected_action_id),
+        "finalFollow": bool(record.final_follow),
+        "finalViolation": bool(record.final_violation),
+        "ruleFollow": [
+            bool(value)
+            for value in np.asarray(record.rule_follow_mask, dtype=bool).tolist()
+        ],
+        "ruleViolation": [
+            bool(value)
+            for value in np.asarray(record.rule_violation_mask, dtype=bool).tolist()
+        ],
+    }

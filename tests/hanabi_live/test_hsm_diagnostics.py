@@ -9,13 +9,19 @@ import jax.numpy as jnp
 import pytest
 
 from hanabi_live.config import resolve_play_config
+from hanabi_live.control_api import ControlApiError
 from hanabi_live.hsm_diagnostics import (
+    AuthorityLegalActionProjection,
+    DiagnosticCorrelationError,
     DiagnosticNotFoundError,
-    LiveHSMFatalError,
     LiveHSMRunDiagnostics,
+    StaleDiagnosticRequestError,
     debug_capabilities_from_config,
 )
-from hanabi_live.hsm_inspector import service_hsm_snapshot_requests
+from hanabi_live.hsm_inspector import (
+    service_hsm_physical_truth_requests,
+    service_hsm_snapshot_requests,
+)
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
@@ -23,7 +29,10 @@ from obl.obl_train.conventions.h_group.contract import (
     HSMEvaluationRequest,
     empty_hsm_result,
 )
-from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
+from obl.obl_train.conventions.h_group.outcomes import (
+    full_diagnostic_outcome,
+    selected_action_outcome,
+)
 
 
 class _RecordingLiveAdapter:
@@ -65,6 +74,9 @@ class _RecordingLiveAdapter:
     def evaluate(self, history, **kwargs):
         self.calls.append("evaluate")
         self.evaluations.append(kwargs)
+        return self._result(history, **kwargs)
+
+    def _result(self, history, **kwargs):
         request = HSMEvaluationRequest(
             target_boundary=jnp.asarray(kwargs["target_boundary"], dtype=jnp.int16),
             evidence_boundary=jnp.asarray(kwargs["evidence_boundary"], dtype=jnp.int16),
@@ -90,6 +102,25 @@ class _RecordingLiveAdapter:
             )
         )
 
+    def evaluate_selected_action(self, history, **kwargs):
+        self.calls.append("evaluate_selected")
+        self.evaluations.append(kwargs)
+        result = self._result(history, **kwargs)
+        request = HSMEvaluationRequest(
+            target_boundary=result.target_boundary,
+            evidence_boundary=result.evidence_boundary,
+            perspective_player=result.perspective_player,
+            action_count=jnp.asarray(21, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+            legal_action_mask=kwargs["legal_action_mask"],
+            semantic_profile=kwargs["semantic_profile"],
+        )
+        return selected_action_outcome(
+            result,
+            request,
+            jnp.asarray(kwargs["selected_action_id"], dtype=jnp.int8),
+        )
+
     def evaluate_full_diagnostic(self, history, **kwargs):
         result = self.evaluate(history, **kwargs)
         boundary = kwargs["target_boundary"]
@@ -103,15 +134,11 @@ class _RecordingLiveAdapter:
             result = result.replace(
                 action_classification=classification.replace(
                     available=jnp.asarray(False, dtype=jnp.bool_),
-                    final_follow_mask=jnp.zeros_like(
-                        classification.final_follow_mask
-                    ),
+                    final_follow_mask=jnp.zeros_like(classification.final_follow_mask),
                     final_violation_mask=jnp.zeros_like(
                         classification.final_violation_mask
                     ),
-                    rule_follow_mask=jnp.zeros_like(
-                        classification.rule_follow_mask
-                    ),
+                    rule_follow_mask=jnp.zeros_like(classification.rule_follow_mask),
                     rule_violation_mask=jnp.zeros_like(
                         classification.rule_violation_mask
                     ),
@@ -169,6 +196,17 @@ class _TypedFailingSnapshotAdapter(_RecordingLiveAdapter):
         return full_diagnostic_outcome(result, request)
 
 
+class _MismatchedSnapshotAdapter(_RecordingLiveAdapter):
+    def evaluate_full_diagnostic(self, history, **kwargs):
+        outcome = super().evaluate_full_diagnostic(history, **kwargs)
+        mismatched = outcome.success.replace(
+            result=outcome.success.result.replace(
+                generation_id=jnp.asarray(8, dtype=jnp.uint32)
+            )
+        )
+        return outcome.replace(success=mismatched)
+
+
 class _TerminalLiveAdapter(_RecordingLiveAdapter):
     def consume_public_event(self, history, event):
         history = super().consume_public_event(history, event)
@@ -197,12 +235,73 @@ class _RecordingSnapshotPublisher:
     def __init__(self) -> None:
         self.publications: list[dict] = []
         self.failure_publications: list[dict] = []
+        self.unavailable_publications: list[dict] = []
 
     def publish_hsm_snapshot(self, _session_id, **publication):
         self.publications.append(publication)
 
     def publish_hsm_snapshot_failure(self, _session_id, **publication):
         self.failure_publications.append(publication)
+
+    def publish_hsm_snapshot_unavailable(self, _session_id, **publication):
+        self.unavailable_publications.append(publication)
+
+    def publish_hsm_physical_truth(self, _session_id, **publication):
+        self.publications.append(publication)
+
+    def publish_hsm_physical_truth_failure(self, _session_id, **publication):
+        self.failure_publications.append(publication)
+
+
+class _RetryingSnapshotPublisher(_RecordingSnapshotPublisher):
+    def __init__(self) -> None:
+        super().__init__()
+        self.attempts = 0
+
+    def publish_hsm_snapshot(self, _session_id, **publication):
+        self.attempts += 1
+        if self.attempts == 1:
+            raise ControlApiError(
+                "delivery unavailable",
+                status_code=503,
+                retryable=True,
+            )
+        super().publish_hsm_snapshot(_session_id, **publication)
+
+
+def _authority_projection(*legal_action_ids: int) -> AuthorityLegalActionProjection:
+    mask = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+    for action_id in legal_action_ids:
+        mask = mask.at[action_id].set(True)
+    return AuthorityLegalActionProjection.from_mask(mask)
+
+
+def _snapshot_transport_request(
+    *,
+    server_request_id: int,
+    client_request_id: int,
+    identity: str = "alice",
+    generation_id: int = 7,
+    target_boundary: int = 0,
+    evidence_boundary: int = 0,
+    perspective_player: int = 0,
+    actor_player: int = 0,
+    legal_action_ids: tuple[int, ...] = (3,),
+) -> dict:
+    return {
+        "identity": identity,
+        "server_request_id": server_request_id,
+        "client_request_id": client_request_id,
+        "archive_generation_id": generation_id,
+        "target_boundary": target_boundary,
+        "evidence_boundary": evidence_boundary,
+        "perspective_player": perspective_player,
+        "actor_player": actor_player,
+        "semantic_profile_id": 1,
+        "authority_legal_projection": _authority_projection(
+            *legal_action_ids
+        ).to_transport(),
+    }
 
 
 def test_accepted_action_captures_the_pre_action_result_before_advancing(
@@ -235,8 +334,8 @@ def test_accepted_action_captures_the_pre_action_result_before_advancing(
     assert adapter.calls == [
         "initialize",
         "project",
-        "evaluate",
         "project",
+        "evaluate_selected",
         "consume",
     ]
     assert int(record.target_boundary) == 0
@@ -264,7 +363,9 @@ def test_diagnostic_authority_uses_only_resolved_stable_identity_capabilities() 
     }
 
 
-def test_unknown_bearer_never_discloses_diagnostic_lifecycle(tmp_path) -> None:
+def test_unknown_server_identity_never_discloses_diagnostic_lifecycle(
+    tmp_path,
+) -> None:
     adapter = _FailingSnapshotAdapter()
     diagnostics = LiveHSMRunDiagnostics(
         run_id="run-1",
@@ -276,7 +377,7 @@ def test_unknown_bearer_never_discloses_diagnostic_lifecycle(tmp_path) -> None:
 
     with pytest.raises(DiagnosticNotFoundError):
         diagnostics.request_snapshot(
-            bearer_token="not-a-token",
+            identity="unknown-viewer",
             target_boundary=0,
             evidence_boundary=0,
             perspective_player=0,
@@ -296,29 +397,99 @@ def test_unknown_bearer_never_discloses_diagnostic_lifecycle(tmp_path) -> None:
         },
         legal_actions=[{"id": 3}],
     )
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=1,
         perspective_player=1,
     )
     adapter.fail = True
-    with pytest.raises(LiveHSMFatalError):
-        diagnostics.resolve_pending_snapshots()
+    diagnostics.resolve_pending_snapshots()
+
+    unavailable = diagnostics.request_snapshot(
+        identity="alice",
+        archive_generation_id=7,
+        target_boundary=0,
+        evidence_boundary=1,
+        perspective_player=1,
+        semantic_profile_id=1,
+        authority_legal_projection=_authority_projection(3),
+    )
+    assert unavailable.status == "unavailable"
 
     with pytest.raises(DiagnosticNotFoundError):
         diagnostics.request_snapshot(
-            bearer_token="not-a-token",
+            identity="unknown-viewer",
             target_boundary=0,
             evidence_boundary=0,
             perspective_player=0,
         )
 
 
-def test_bearer_capabilities_gate_and_singleflight_exact_temporal_snapshots(
+def test_snapshot_request_rejects_a_stale_server_archive_generation(tmp_path) -> None:
+    adapter = _RecordingLiveAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    with pytest.raises(StaleDiagnosticRequestError, match="Archive Generation"):
+        diagnostics.request_snapshot(
+            identity="alice",
+            archive_generation_id=6,
+            target_boundary=0,
+            evidence_boundary=0,
+            perspective_player=0,
+        )
+
+    assert adapter.evaluations == []
+
+
+def test_snapshot_result_must_match_its_exact_requested_coordinate(tmp_path) -> None:
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=_MismatchedSnapshotAdapter(),
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    diagnostics.request_snapshot(
+        identity="alice",
+        archive_generation_id=7,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+
+    diagnostics.resolve_pending_snapshots()
+    unavailable = diagnostics.request_snapshot(
+        identity="alice",
+        archive_generation_id=7,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        semantic_profile_id=1,
+        authority_legal_projection=_authority_projection(3),
+    )
+    assert unavailable.status == "unavailable"
+
+
+def test_server_authorized_identities_gate_and_singleflight_exact_snapshots(
     tmp_path,
 ) -> None:
     adapter = _RecordingLiveAdapter()
@@ -347,34 +518,29 @@ def test_bearer_capabilities_gate_and_singleflight_exact_temporal_snapshots(
         },
         legal_actions=[{"id": 3}, {"id": 4}],
     )
-    links = diagnostics.mint_bearer_links("https://play.example")
-    alice_token = links["alice"].rsplit("/", 1)[1]
-    spectator_token = links["hsm_debug_spectator"].rsplit("/", 1)[1]
-
-    assert set(links) == {"alice", "hsm_debug_spectator"}
     with pytest.raises(DiagnosticNotFoundError):
         diagnostics.request_snapshot(
-            bearer_token="not-a-token",
+            identity="unknown-viewer",
             target_boundary=0,
             evidence_boundary=1,
             perspective_player=0,
         )
     with pytest.raises(PermissionError, match="own perspective"):
         diagnostics.request_snapshot(
-            bearer_token=alice_token,
+            identity="alice",
             target_boundary=0,
             evidence_boundary=1,
             perspective_player=1,
         )
 
     first = diagnostics.request_snapshot(
-        bearer_token=spectator_token,
+        identity="hsm_debug_spectator",
         target_boundary=0,
         evidence_boundary=1,
         perspective_player=1,
     )
     concurrent = diagnostics.request_snapshot(
-        bearer_token=spectator_token,
+        identity="hsm_debug_spectator",
         target_boundary=0,
         evidence_boundary=1,
         perspective_player=1,
@@ -384,7 +550,7 @@ def test_bearer_capabilities_gate_and_singleflight_exact_temporal_snapshots(
     assert len(adapter.evaluations) == 1
     diagnostics.resolve_pending_snapshots()
     ready = diagnostics.request_snapshot(
-        bearer_token=spectator_token,
+        identity="hsm_debug_spectator",
         target_boundary=0,
         evidence_boundary=1,
         perspective_player=1,
@@ -411,19 +577,12 @@ def test_normal_live_publication_includes_correlated_diagnoses(tmp_path) -> None
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
     diagnostics.publish_current_legal_actions([{"id": 3}])
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
-    request = {
-        "identity": "alice",
-        "request_id": 13,
-        "target_boundary": 0,
-        "evidence_boundary": 0,
-        "perspective_player": 0,
-        "actor_player": 0,
-    }
+    request = _snapshot_transport_request(
+        server_request_id=13,
+        client_request_id=91,
+    )
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=0,
@@ -434,15 +593,173 @@ def test_normal_live_publication_includes_correlated_diagnoses(tmp_path) -> None
     service_hsm_snapshot_requests(
         [request],
         diagnostics=diagnostics,
-        bearer_tokens={"alice": token},
         control_client=publisher,
         session_id="game-1",
         player_names=["Alice", "Bob"],
     )
 
-    assert publisher.publications[0]["snapshot"]["diagnoses"][0][
-        "label"
-    ].startswith("diagnosis-")
+    assert publisher.publications[0]["snapshot"]["diagnoses"][0]["label"].startswith(
+        "diagnosis-"
+    )
+
+
+def test_live_publication_preserves_the_exact_server_response_identity(
+    tmp_path,
+) -> None:
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=_RecordingLiveAdapter(),
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    diagnostics.request_snapshot(
+        identity="alice",
+        archive_generation_id=7,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+    diagnostics.resolve_pending_snapshots()
+    publisher = _RecordingSnapshotPublisher()
+
+    service_hsm_snapshot_requests(
+        [
+            _snapshot_transport_request(
+                server_request_id=13,
+                client_request_id=91,
+            )
+        ],
+        diagnostics=diagnostics,
+        control_client=publisher,
+        session_id="game-1",
+        player_names=["Alice", "Bob"],
+    )
+
+    publication = publisher.publications[0]
+    assert {
+        key: publication[key]
+        for key in (
+            "server_request_id",
+            "client_request_id",
+            "archive_generation_id",
+            "target_boundary",
+            "evidence_boundary",
+            "perspective_player",
+        )
+    } == {
+        "server_request_id": 13,
+        "client_request_id": 91,
+        "archive_generation_id": 7,
+        "target_boundary": 0,
+        "evidence_boundary": 0,
+        "perspective_player": 0,
+    }
+    assert publication["snapshot"]["actorPlayer"] == 0
+    assert {
+        "generationID",
+        "targetBoundary",
+        "evidenceBoundary",
+        "perspectivePlayer",
+    }.isdisjoint(publication["snapshot"])
+
+
+def test_transport_projection_and_profile_must_match_live_authority(tmp_path) -> None:
+    adapter = _RecordingLiveAdapter()
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=adapter,
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    publisher = _RecordingSnapshotPublisher()
+
+    mismatched_projection = _snapshot_transport_request(
+        server_request_id=20,
+        client_request_id=120,
+        legal_action_ids=(4,),
+    )
+    with pytest.raises(DiagnosticCorrelationError, match="live authority"):
+        service_hsm_snapshot_requests(
+            [mismatched_projection],
+            diagnostics=diagnostics,
+            control_client=publisher,
+            session_id="game-1",
+            player_names=["Alice", "Bob"],
+        )
+
+    mismatched_profile = _snapshot_transport_request(
+        server_request_id=21,
+        client_request_id=121,
+    )
+    mismatched_profile["semantic_profile_id"] = 2
+    with pytest.raises(DiagnosticCorrelationError, match="semantic profile"):
+        service_hsm_snapshot_requests(
+            [mismatched_profile],
+            diagnostics=diagnostics,
+            control_client=publisher,
+            session_id="game-1",
+            player_names=["Alice", "Bob"],
+        )
+
+    assert adapter.evaluations == []
+    assert publisher.publications == []
+
+
+def test_retryable_snapshot_delivery_keeps_the_exact_result_for_retry(tmp_path) -> None:
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "own_perspective"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=_RecordingLiveAdapter(),
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    diagnostics.publish_current_legal_actions([{"id": 3}])
+    diagnostics.request_snapshot(
+        identity="alice",
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+    )
+    diagnostics.resolve_pending_snapshots()
+    request = _snapshot_transport_request(
+        server_request_id=22,
+        client_request_id=122,
+    )
+    publisher = _RetryingSnapshotPublisher()
+
+    for _attempt in range(2):
+        service_hsm_snapshot_requests(
+            [request],
+            diagnostics=diagnostics,
+            control_client=publisher,
+            session_id="game-1",
+            player_names=["Alice", "Bob"],
+        )
+
+    assert publisher.attempts == 2
+    assert publisher.publications[0]["server_request_id"] == 22
 
 
 def test_snapshot_requests_use_only_authority_published_legal_actions(tmp_path) -> None:
@@ -461,12 +778,9 @@ def test_snapshot_requests_use_only_authority_published_legal_actions(tmp_path) 
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
     diagnostics.publish_current_legal_actions([{"id": 3}, {"id": 4}])
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
 
     response = diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=0,
@@ -521,19 +835,15 @@ def test_terminal_boundary_has_no_fabricated_decision_actor(tmp_path) -> None:
         event={"type": "action_applied", "turn_index": 0, "action": {"id": 3}},
         legal_actions=[{"id": 3}],
     )
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
-
     response = diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=1,
         evidence_boundary=1,
         perspective_player=1,
     )
     diagnostics.resolve_pending_snapshots()
     ready = diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=1,
         evidence_boundary=1,
         perspective_player=1,
@@ -552,6 +862,7 @@ def test_physical_truth_has_a_separate_role_and_context_gate(tmp_path) -> None:
             "alice": "switchable",
             "hsm_debug_spectator": "switchable",
         },
+        physical_truth_grants={"hsm_debug_spectator"},
         semantic_profile=semantic_profile_from_config({}),
         temporary_root=tmp_path,
         adapter=_RecordingLiveAdapter(),
@@ -562,30 +873,62 @@ def test_physical_truth_has_a_separate_role_and_context_gate(tmp_path) -> None:
         deck_order=[(0, 0)] * 50,
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
-    links = diagnostics.mint_bearer_links("https://play.example")
-    alice_token = links["alice"].rsplit("/", 1)[1]
-    spectator_token = links["hsm_debug_spectator"].rsplit("/", 1)[1]
-
     with pytest.raises(PermissionError, match="Physical Truth"):
         diagnostics.request_physical_truth(
-            bearer_token=alice_token,
+            identity="alice",
             target_boundary=0,
             perspective_player=0,
         )
 
-    participant_truth = diagnostics.request_physical_truth(
-        bearer_token=alice_token,
-        target_boundary=0,
-        perspective_player=1,
-    )
     spectator_truth = diagnostics.request_physical_truth(
-        bearer_token=spectator_token,
+        identity="hsm_debug_spectator",
+        archive_generation_id=7,
         target_boundary=0,
         perspective_player=0,
     )
 
-    assert participant_truth == spectator_truth
-    assert participant_truth.hand_identities[0] == (0, 1, 2, 3, 4)
+    assert spectator_truth.hand_identities[0] == (0, 1, 2, 3, 4)
+
+
+def test_physical_truth_uses_a_separate_correlated_publication_path(tmp_path) -> None:
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"debug-viewer": "switchable"},
+        physical_truth_grants={"debug-viewer"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=_RecordingLiveAdapter(),
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    publisher = _RecordingSnapshotPublisher()
+
+    service_hsm_physical_truth_requests(
+        [
+            {
+                "identity": "debug-viewer",
+                "server_request_id": 31,
+                "client_request_id": 131,
+                "archive_generation_id": 7,
+                "target_boundary": 0,
+                "perspective_player": 1,
+            }
+        ],
+        diagnostics=diagnostics,
+        control_client=publisher,
+        session_id="game-1",
+    )
+
+    assert publisher.publications[0]["server_request_id"] == 31
+    assert publisher.publications[0]["overlay"]["cards"][0] == {
+        "stableCardID": 0,
+        "identity": 0,
+    }
+    assert "snapshot" not in publisher.publications[0]
 
 
 def test_concurrent_snapshot_resolvers_compute_one_exact_result(tmp_path) -> None:
@@ -611,11 +954,8 @@ def test_concurrent_snapshot_resolvers_compute_one_exact_result(tmp_path) -> Non
         },
         legal_actions=[{"id": 3}],
     )
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=1,
         perspective_player=1,
@@ -629,7 +969,7 @@ def test_concurrent_snapshot_resolvers_compute_one_exact_result(tmp_path) -> Non
     second.start()
     second.join(timeout=1)
     during = diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=1,
         perspective_player=1,
@@ -662,25 +1002,17 @@ def test_snapshot_polling_stays_responsive_while_exact_evaluation_runs(
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
     diagnostics.publish_current_legal_actions([{"id": 3}])
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
     publisher = _RecordingSnapshotPublisher()
-    request = {
-        "identity": "alice",
-        "request_id": 11,
-        "target_boundary": 0,
-        "evidence_boundary": 0,
-        "perspective_player": 0,
-        "actor_player": 0,
-    }
+    request = _snapshot_transport_request(
+        server_request_id=11,
+        client_request_id=71,
+    )
     adapter.block_snapshots = True
 
     started = time.monotonic()
     service_hsm_snapshot_requests(
         [request],
         diagnostics=diagnostics,
-        bearer_tokens={"alice": token},
         control_client=publisher,
         session_id="game-1",
         player_names=["Alice", "Bob"],
@@ -697,14 +1029,13 @@ def test_snapshot_polling_stays_responsive_while_exact_evaluation_runs(
         service_hsm_snapshot_requests(
             [request],
             diagnostics=diagnostics,
-            bearer_tokens={"alice": token},
             control_client=publisher,
             session_id="game-1",
             player_names=["Alice", "Bob"],
         )
         time.sleep(0.01)
 
-    assert publisher.publications[0]["request_id"] == 11
+    assert publisher.publications[0]["server_request_id"] == 11
 
 
 def test_background_snapshot_evaluations_are_serialized(tmp_path) -> None:
@@ -723,17 +1054,14 @@ def test_background_snapshot_evaluations_are_serialized(tmp_path) -> None:
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
     diagnostics.publish_current_legal_actions([{"id": 3}])
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=0,
     )
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=1,
@@ -766,11 +1094,8 @@ def test_run_shutdown_waits_for_the_snapshot_worker_before_deleting_store(
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
     diagnostics.publish_current_legal_actions([{"id": 3}])
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=0,
@@ -796,7 +1121,7 @@ def test_run_shutdown_waits_for_the_snapshot_worker_before_deleting_store(
     assert not temporary_path.exists()
 
 
-def test_snapshot_polling_publishes_an_explicit_failure_before_terminating(
+def test_unexpected_snapshot_defect_publishes_unavailable_without_typed_failure(
     tmp_path,
 ) -> None:
     adapter = _FailingSnapshotAdapter()
@@ -814,40 +1139,43 @@ def test_snapshot_polling_publishes_an_explicit_failure_before_terminating(
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
     diagnostics.publish_current_legal_actions([{"id": 3}])
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
-    request = {
-        "identity": "alice",
-        "request_id": 12,
-        "target_boundary": 0,
-        "evidence_boundary": 0,
-        "perspective_player": 0,
-        "actor_player": 0,
-    }
+    request = _snapshot_transport_request(
+        server_request_id=12,
+        client_request_id=72,
+    )
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=0,
     )
     adapter.fail = True
-    with pytest.raises(LiveHSMFatalError, match="exact solver defect"):
-        diagnostics.resolve_pending_snapshots()
+    diagnostics.resolve_pending_snapshots()
     publisher = _RecordingSnapshotPublisher()
 
-    with pytest.raises(LiveHSMFatalError, match="exact solver defect"):
-        service_hsm_snapshot_requests(
-            [request],
-            diagnostics=diagnostics,
-            bearer_tokens={"alice": token},
-            control_client=publisher,
-            session_id="game-1",
-            player_names=["Alice", "Bob"],
-        )
+    service_hsm_snapshot_requests(
+        [request],
+        diagnostics=diagnostics,
+        control_client=publisher,
+        session_id="game-1",
+        player_names=["Alice", "Bob"],
+    )
 
-    assert publisher.failure_publications == [
-        {"request_id": 12, "error": "Exact HSM evaluation failed."}
+    assert publisher.failure_publications == []
+    assert publisher.unavailable_publications == [
+        {
+            "protocol_version": 1,
+            "server_request_id": 12,
+            "client_request_id": 72,
+            "archive_generation_id": 7,
+            "target_boundary": 0,
+            "evidence_boundary": 0,
+            "perspective_player": 0,
+            "semantic_profile_id": 1,
+            "authority_legal_projection_digest": _authority_projection(3).digest,
+            "reason_code": "diagnostics_unavailable",
+            "error": "HSM diagnostics are unavailable.",
+        }
     ]
 
 
@@ -868,19 +1196,12 @@ def test_typed_snapshot_failure_is_published_without_terminating_live_authority(
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
     diagnostics.publish_current_legal_actions([{"id": 3}])
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
-    request = {
-        "identity": "alice",
-        "request_id": 14,
-        "target_boundary": 0,
-        "evidence_boundary": 0,
-        "perspective_player": 0,
-        "actor_player": 0,
-    }
+    request = _snapshot_transport_request(
+        server_request_id=14,
+        client_request_id=74,
+    )
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=0,
@@ -891,7 +1212,6 @@ def test_typed_snapshot_failure_is_published_without_terminating_live_authority(
     service_hsm_snapshot_requests(
         [request],
         diagnostics=diagnostics,
-        bearer_tokens={"alice": token},
         control_client=publisher,
         session_id="game-1",
         player_names=["Alice", "Bob"],
@@ -901,12 +1221,15 @@ def test_typed_snapshot_failure_is_published_without_terminating_live_authority(
     assert publisher.failure_publications[0]["failure"]["category"] == (
         "semantic_program_unsatisfiable"
     )
-    assert diagnostics.request_snapshot(
-        bearer_token=token,
-        target_boundary=0,
-        evidence_boundary=0,
-        perspective_player=0,
-    ).status == "failed"
+    assert (
+        diagnostics.request_snapshot(
+            identity="alice",
+            target_boundary=0,
+            evidence_boundary=0,
+            perspective_player=0,
+        ).status
+        == "failed"
+    )
 
 
 def test_run_store_retains_completed_artifacts_and_scavenges_abandoned_stores(
@@ -965,7 +1288,7 @@ def test_run_store_retains_completed_artifacts_and_scavenges_abandoned_stores(
     assert (retention_root / "run-1" / "association_provenance.jsonl").is_file()
 
 
-def test_run_identifier_cannot_escape_retention_or_bearer_paths(tmp_path) -> None:
+def test_run_identifier_cannot_escape_retention_paths(tmp_path) -> None:
     retention_root = tmp_path / "retained"
     diagnostics = LiveHSMRunDiagnostics(
         run_id="..",
@@ -976,14 +1299,14 @@ def test_run_identifier_cannot_escape_retention_or_bearer_paths(tmp_path) -> Non
         adapter=_RecordingLiveAdapter(),
     )
 
-    link = diagnostics.mint_bearer_links("https://play.example")["alice"]
-
-    assert [path.parent for path in retention_root.iterdir()] == [retention_root]
+    retained_paths = list(retention_root.iterdir())
+    assert [path.parent for path in retained_paths] == [retention_root]
     assert not (tmp_path / "semantic_configuration.jsonl").exists()
-    assert "/../" not in link
+    assert retained_paths[0].name not in {"", ".", ".."}
+    diagnostics.close()
 
 
-def test_fatal_hsm_defect_clears_current_availability_and_terminates_requests(
+def test_disabled_diagnostics_resolve_later_requests_as_unavailable(
     tmp_path,
 ) -> None:
     adapter = _FailingSnapshotAdapter()
@@ -1008,31 +1331,31 @@ def test_fatal_hsm_defect_clears_current_availability_and_terminates_requests(
         },
         legal_actions=[{"id": 3}],
     )
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=1,
         perspective_player=1,
     )
     adapter.fail = True
 
-    with pytest.raises(LiveHSMFatalError, match="exact solver defect"):
-        diagnostics.resolve_pending_snapshots()
+    diagnostics.resolve_pending_snapshots()
 
-    assert not diagnostics.diagnostic_available
-    with pytest.raises(LiveHSMFatalError, match="exact solver defect"):
-        diagnostics.request_snapshot(
-            bearer_token=token,
-            target_boundary=0,
-            evidence_boundary=1,
-            perspective_player=1,
-        )
+    response = diagnostics.request_snapshot(
+        identity="alice",
+        archive_generation_id=7,
+        target_boundary=0,
+        evidence_boundary=1,
+        perspective_player=1,
+        semantic_profile_id=1,
+        authority_legal_projection=_authority_projection(3),
+    )
+    assert response.status == "unavailable"
 
 
-def test_replacement_game_keeps_bearer_identity_but_updates_its_seat(tmp_path) -> None:
+def test_replacement_game_keeps_authorized_identity_but_updates_its_seat(
+    tmp_path,
+) -> None:
     diagnostics = LiveHSMRunDiagnostics(
         run_id="run-1",
         participant_capabilities={"alice": "own_perspective"},
@@ -1051,27 +1374,24 @@ def test_replacement_game_keeps_bearer_identity_but_updates_its_seat(tmp_path) -
         legal_actions=[{"id": 3}],
     )
     assert len(diagnostics.action_time_records) == 1
-    first_link = diagnostics.mint_bearer_links("https://play.example")["alice"]
     diagnostics.start_game(
         generation_id=8,
         source_id="attempt-2",
         deck_order=[(0, 0)] * 50,
         roster_player_to_seat={"alice": 1, "bob": 0},
     )
-    second_link = diagnostics.mint_bearer_links("https://play.example")["alice"]
-    token = second_link.rsplit("/", 1)[1]
+    diagnostics.publish_current_legal_actions([{"id": 3}])
 
-    assert second_link == first_link
     assert diagnostics.action_time_records == ()
     with pytest.raises(PermissionError, match="own perspective"):
         diagnostics.request_snapshot(
-            bearer_token=token,
+            identity="alice",
             target_boundary=0,
             evidence_boundary=0,
             perspective_player=0,
         )
     response = diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=1,
@@ -1097,11 +1417,8 @@ def test_replacement_generation_discards_an_old_inflight_snapshot(tmp_path) -> N
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
     diagnostics.publish_current_legal_actions([{"id": 3}])
-    token = diagnostics.mint_bearer_links("https://play.example")["alice"].rsplit(
-        "/", 1
-    )[1]
     diagnostics.request_snapshot(
-        bearer_token=token,
+        identity="alice",
         target_boundary=0,
         evidence_boundary=0,
         perspective_player=0,
@@ -1119,6 +1436,4 @@ def test_replacement_generation_discards_an_old_inflight_snapshot(tmp_path) -> N
     adapter.snapshot_release.set()
     diagnostics.close()
 
-    assert not (
-        retention_root / "run-1" / "diagnostic_snapshots.jsonl"
-    ).exists()
+    assert not (retention_root / "run-1" / "diagnostic_snapshots.jsonl").exists()
