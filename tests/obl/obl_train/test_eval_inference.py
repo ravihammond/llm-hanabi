@@ -61,9 +61,7 @@ def test_live_obl_adapter_matches_eval_action_with_committed_fixture() -> None:
         hidden_state=hidden_state,
     )
     legal_indices = np.where(np.asarray(legal_moves[agent_id]) == 1)[0].tolist()
-    legal_labels = [
-        inference.canonical_action_label(index) for index in legal_indices
-    ]
+    legal_labels = [inference.canonical_action_label(index) for index in legal_indices]
 
     action = adapter.choose_action(
         {
@@ -119,6 +117,19 @@ def test_model_folder_defaults_to_seed_zero_checkpoint(
         "config_path": config_path,
         "checkpoint_path": seed_zero_checkpoint,
     }
+
+
+def test_checkpoint_resolution_selects_requested_model_seed(tmp_path: Path) -> None:
+    """Model Seed selects one exact checkpoint from the saved-eval folder."""
+
+    from obl.obl_train.eval_inference import resolve_checkpoint_path
+
+    seed_zero = tmp_path / "IPPO_2P_seed_0.safetensors"
+    seed_one = tmp_path / "IPPO_2P_seed_1.safetensors"
+    seed_zero.write_bytes(b"")
+    seed_one.write_bytes(b"")
+
+    assert resolve_checkpoint_path(tmp_path, model_seed=1) == seed_one
 
 
 def test_live_obl_adapter_translates_eval_slot_to_hanabi_live_action() -> None:

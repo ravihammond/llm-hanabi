@@ -270,11 +270,19 @@ class ObserverReplayProjection:
     grounded_excluded_identity_mask: jnp.ndarray
 
 
-def _observer_replay_projection(
+def project_observer_replay(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
 ) -> ObserverReplayProjection:
-    """Build the sole privacy boundary between archive truth and semantics."""
+    """Build the sole privacy boundary between archive truth and semantics.
+
+    Args:
+        archive: Authority-neutral physical history for one Archive Generation.
+        request: Complete observer-relative evaluation coordinate.
+
+    Returns:
+        The privacy-safe replay projection consumed by semantic stages.
+    """
 
     full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
     transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
@@ -1480,7 +1488,7 @@ class ArchiveReplaySpine:
         def evaluate_semantics(
             _: None,
         ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-            projection = _observer_replay_projection(archive, request)
+            projection = project_observer_replay(archive, request)
             compilation = compile_chronological_knowledge(projection, request)
             multi_root = compile_multi_root_semantics(
                 projection,
