@@ -150,9 +150,9 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
     assert jax_history.provenance.authority == "jaxmarl"
     assert live_history.provenance.authority == "hanabi_live"
 
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
-        jnp.asarray([0, 5, 10])
-    ].set(True)
+    legal = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray([0, 5, 10])].set(True)
+    )
     profile = semantic_profile_from_config({})
     jax_result = jaxmarl.evaluate(
         jax_history,
@@ -170,7 +170,36 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
         legal_action_mask=legal,
         semantic_profile=profile,
     )
+    live_outcome = live.evaluate_full_diagnostic(
+        live_history,
+        target_boundary=2,
+        evidence_boundary=2,
+        perspective_player=0,
+        legal_action_mask=legal,
+        semantic_profile=profile,
+    )
     h_group.assert_hsm_results_equal(jax_result, live_result)
+    assert bool(live_outcome.success_valid)
+    assert int(live_outcome.success.diagnoses.count) == 1
+    h_group.assert_hsm_results_equal(live_result, live_outcome.success.result)
+    selected_outcome = live.evaluate_selected_action(
+        live_history,
+        target_boundary=2,
+        evidence_boundary=2,
+        perspective_player=0,
+        legal_action_mask=legal,
+        selected_action_id=5,
+        semantic_profile=profile,
+    )
+    assert bool(selected_outcome.success_valid)
+    assert not bool(selected_outcome.failure_valid)
+    assert int(selected_outcome.success.selected_action_id) == 5
+    assert bool(selected_outcome.success.final_follow) == bool(
+        live_result.action_classification.final_follow_mask[5]
+    )
+    assert bool(selected_outcome.success.final_violation) == bool(
+        live_result.action_classification.final_violation_mask[5]
+    )
 
 
 def test_jaxmarl_action_normalization_composes_with_jit() -> None:
@@ -242,9 +271,11 @@ def test_legal_actions_share_canonical_geometry_for_every_topology(
     far_target = num_players - 1
     color_action = 2 * hand_size + (num_players - 2) * 5 + 3
     rank_action = 2 * hand_size + (num_players - 1) * 5 + 1
-    authority_mask = jnp.zeros((action_count,), dtype=jnp.bool_).at[
-        jnp.asarray([hand_size + hand_size - 1, color_action, rank_action])
-    ].set(True)
+    authority_mask = (
+        jnp.zeros((action_count,), dtype=jnp.bool_)
+        .at[jnp.asarray([hand_size + hand_size - 1, color_action, rank_action])]
+        .set(True)
+    )
     live_actions = [
         {"type": 0, "target": hand_size - 1, "value": 0},
         # JAXMARL color 3 is Hanabi.live suit 4.

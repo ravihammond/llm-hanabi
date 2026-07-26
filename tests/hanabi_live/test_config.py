@@ -661,6 +661,84 @@ def test_config_resolves_run_scoped_hsm_debug_capabilities() -> None:
         "identity": "hsm_debug_spectator",
         "capability": "switchable",
     }
+    assert resolved["hsm_semantic_profile_id"] == 1
+
+
+def test_config_resolves_physical_truth_as_an_independent_debug_grant() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 1},
+            "hsm_debug_spectator": True,
+            "hsm_debug_spectator_physical_truth": True,
+            "players": [
+                {
+                    "human": {
+                        "hsm_debug": "switchable",
+                        "hsm_physical_truth": True,
+                    }
+                },
+                {"human": {"hsm_debug": "switchable"}},
+            ],
+        }
+    )
+
+    assert resolved["roster_players"][0]["hsm_physical_truth_grant"] is True
+    assert resolved["roster_players"][1].get("hsm_physical_truth_grant", False) is False
+    assert resolved["hsm_debug_spectator"] == {
+        "identity": "hsm_debug_spectator",
+        "capability": "switchable",
+        "physical_truth_grant": True,
+    }
+    assert resolved["hsm_semantic_profile_id"] == 1
+
+
+@pytest.mark.parametrize(
+    ("config_update", "expected"),
+    [
+        (
+            {"hsm_debug_spectator_physical_truth": "yes"},
+            "hsm_debug_spectator_physical_truth must be a boolean",
+        ),
+        (
+            {"hsm_debug_spectator_physical_truth": True},
+            "requires hsm_debug_spectator",
+        ),
+        (
+            {
+                "players": [
+                    {"human": {"hsm_debug": "switchable"}},
+                    {"human": {"hsm_physical_truth": "yes"}},
+                ]
+            },
+            "hsm_physical_truth must be a boolean",
+        ),
+        (
+            {
+                "players": [
+                    {"human": {"hsm_debug": "switchable"}},
+                    {"human": {"hsm_physical_truth": True}},
+                ]
+            },
+            "hsm_physical_truth requires hsm_debug",
+        ),
+    ],
+)
+def test_config_rejects_invalid_or_unbound_physical_truth_grants(
+    config_update, expected
+) -> None:
+    config = {
+        "mode": "single_game",
+        "game": {"seed": 1},
+        "players": [
+            {"human": {"hsm_debug": "switchable"}},
+            {"human": {"hsm_debug": "switchable"}},
+        ],
+        **config_update,
+    }
+
+    with pytest.raises(ConfigError, match=expected):
+        resolve_play_config(config)
 
 
 def test_config_rejects_hsm_debug_authority_for_bots_or_unknown_capabilities() -> None:
@@ -725,6 +803,20 @@ def test_config_rejects_hsm_debug_for_six_player_live_variants() -> None:
                     "random",
                     "random",
                     "random",
+                    "random",
+                ],
+            }
+        )
+
+
+def test_config_rejects_hsm_debug_in_pregame_table_mode() -> None:
+    with pytest.raises(ConfigError, match="only supported in single_game"):
+        resolve_play_config(
+            {
+                "mode": "pregame_table",
+                "game": {"seed": 1},
+                "players": [
+                    {"human": {"hsm_debug": "own_perspective"}},
                     "random",
                 ],
             }

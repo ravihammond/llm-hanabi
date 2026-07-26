@@ -1,415 +1,374 @@
-"""Browser presentation adapter for complete observer-relative HSM results."""
+"""Publish canonical, privacy-safe HSM diagnostics to Hanabi.live."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import dataclasses
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
-from hanabi_live.hsm_diagnostics import LiveHSMFatalError
+from hanabi_live.control_api import ControlApiError
+from hanabi_live.hsm_diagnostics import (
+    HSM_PROTOCOL_VERSION,
+    AuthorityLegalActionProjection,
+    DiagnosticCorrelationError,
+    DiagnosticNotFoundError,
+    DiagnosticSnapshotKey,
+    DiagnosticUnavailableError,
+    StaleDiagnosticRequestError,
+)
 from obl.obl_train.conventions.h_group.contract import (
-    ActionTimeClassificationRecord,
-    Classifier,
-    EvidenceFlag,
-    FocusedMeaning,
-    HSMResult,
-    ObligationKind,
+    HSMEvaluationFailure,
+    HSMEvaluationFailureCategory,
+    HSMEvaluationPhase,
+    HSMInvariantDefect,
+    HSMSemanticCoordinateKind,
+)
+from obl.obl_train.conventions.h_group.semantics import (
+    MaterializedHSMFullDiagnostic,
 )
 
-_RULE_NAMES = {
-    Classifier.FOCUSED_CLUE: "Focused Clue",
-    Classifier.PLAY_RESPONSE: "Play Response",
-    Classifier.PROMPT_RESPONSE: "Prompt Response",
-    Classifier.FINESSE_RESPONSE: "Finesse Response",
-    Classifier.GOOD_TOUCH: "Good Touch",
-    Classifier.SAVE_PRINCIPLE: "Save Principle",
-    Classifier.MCVP: "MCVP",
-    Classifier.EARLY_GAME: "Early Game",
-    Classifier.TRASH_BEFORE_CHOP: "Trash Before Chop",
-}
-_FOCUSED_MEANING_NAMES = {
-    FocusedMeaning.PLAY: "Play",
-    FocusedMeaning.FIVE_SAVE: "5 Save",
-    FocusedMeaning.TWO_SAVE: "2 Save",
-    FocusedMeaning.CRITICAL_SAVE: "Critical Save",
-}
-_EVIDENCE_NAMES = {
-    EvidenceFlag.TEMPO: "Tempo",
-    EvidenceFlag.PLAY_READY: "Play Ready",
-    EvidenceFlag.PLAY_WAITING: "Play Waiting",
-    EvidenceFlag.SAVE_PRINCIPLE_APPLIED: "Save Principle Applied",
-    EvidenceFlag.KNOWN_TRASH_DISCARD: "Known Trash Discard",
-    EvidenceFlag.CHOP_DISCARD: "Chop Discard",
-}
+
+@dataclasses.dataclass(frozen=True)
+class HSMSnapshotResponseIdentity:
+    """Server-derived identity of one semantic response."""
+
+    protocol_version: int
+    server_request_id: int
+    client_request_id: int
+    archive_generation_id: int
+    target_boundary: int
+    evidence_boundary: int
+    perspective_player: int
+    actor_player: int
+    semantic_profile_id: int
+    authority_legal_projection_digest: str
+
+    @classmethod
+    def from_request(
+        cls,
+        request: Mapping[str, Any],
+        projection: AuthorityLegalActionProjection,
+    ) -> "HSMSnapshotResponseIdentity":
+        """Parse the complete server-owned identity from a polled request."""
+
+        return cls(
+            protocol_version=HSM_PROTOCOL_VERSION,
+            server_request_id=_strict_int(request, "server_request_id", minimum=1),
+            client_request_id=_strict_int(request, "client_request_id", minimum=1),
+            archive_generation_id=_strict_int(
+                request, "archive_generation_id", minimum=1
+            ),
+            target_boundary=_strict_int(request, "target_boundary", minimum=0),
+            evidence_boundary=_strict_int(request, "evidence_boundary", minimum=0),
+            perspective_player=_strict_int(request, "perspective_player", minimum=0),
+            actor_player=_strict_int(request, "actor_player", minimum=-1),
+            semantic_profile_id=_strict_int(request, "semantic_profile_id", minimum=1),
+            authority_legal_projection_digest=projection.digest,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class HSMSnapshotTransportRequest:
+    """One strictly parsed, server-authorized semantic request."""
+
+    identity: str
+    response_identity: HSMSnapshotResponseIdentity
+    legal_projection: AuthorityLegalActionProjection
+
+    @classmethod
+    def from_request(
+        cls,
+        request: Mapping[str, Any],
+    ) -> "HSMSnapshotTransportRequest":
+        """Parse all correlation fields before starting HSM work."""
+
+        identity = request.get("identity")
+        if not isinstance(identity, str) or not identity:
+            raise DiagnosticCorrelationError(
+                "HSM request identity must be a non-empty string"
+            )
+        projection = AuthorityLegalActionProjection.from_transport(
+            request.get("authority_legal_projection")
+        )
+        return cls(
+            identity=identity,
+            response_identity=HSMSnapshotResponseIdentity.from_request(
+                request, projection
+            ),
+            legal_projection=projection,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class HSMPhysicalTruthResponseIdentity:
+    """Exact correlation for the separately authorized truth response."""
+
+    protocol_version: int
+    server_request_id: int
+    client_request_id: int
+    archive_generation_id: int
+    target_boundary: int
+    perspective_player: int
+
+    @classmethod
+    def from_request(
+        cls,
+        request: Mapping[str, Any],
+    ) -> "HSMPhysicalTruthResponseIdentity":
+        """Strictly parse a Physical Truth request identity."""
+
+        return cls(
+            protocol_version=HSM_PROTOCOL_VERSION,
+            server_request_id=_strict_int(request, "server_request_id", minimum=1),
+            client_request_id=_strict_int(request, "client_request_id", minimum=1),
+            archive_generation_id=_strict_int(
+                request, "archive_generation_id", minimum=1
+            ),
+            target_boundary=_strict_int(request, "target_boundary", minimum=0),
+            perspective_player=_strict_int(request, "perspective_player", minimum=0),
+        )
 
 
 def serialize_hsm_snapshot(
-    result: HSMResult,
-    *,
-    actor_player: int,
-    player_names: Sequence[str],
-    action_time_record: ActionTimeClassificationRecord | None,
-    physical_truth: Any | None,
-    legal_action_mask: Sequence[bool] | None = None,
-) -> dict[str, Any]:
-    """Translate the numeric HSM contract without recomputing semantics."""
+    result: MaterializedHSMFullDiagnostic,
+) -> dict[str, object]:
+    """Return the canonical snake_case semantic DTO without reinterpretation."""
 
-    perspective = int(result.perspective_player)
-    cards = _serialize_cards(result, perspective, player_names)
-    classification = result.action_classification
-    valid = np.asarray(classification.action_valid, dtype=bool)
-    legal = (
-        valid.copy()
-        if legal_action_mask is None
-        else np.asarray(legal_action_mask, dtype=bool)
-    )
-    # Canonical NOOP is structurally valid but is never a player decision.
-    legal &= np.arange(legal.shape[0]) < int(np.count_nonzero(valid)) - 1
-    follow = np.asarray(classification.final_follow_mask, dtype=bool)
-    violation = np.asarray(classification.final_violation_mask, dtype=bool)
-    focused_meanings = np.asarray(classification.focused_meaning_mask, dtype=bool)
-    semantic_evidence = np.asarray(classification.semantic_evidence_mask, dtype=bool)
-    legal_actions = []
-    for action_id in np.flatnonzero(legal):
-        action = int(action_id)
-        state = (
-            "follow"
-            if follow[action]
-            else "violation" if violation[action] else "neutral"
-        )
-        legal_actions.append(
-            {
-                "actionID": action,
-                **_action_presentation(
-                    action,
-                    action_count=int(np.count_nonzero(valid)),
-                    actor_player=actor_player,
-                    player_names=player_names,
-                ),
-                "classification": state,
-                "focusedMeanings": [
-                    _FOCUSED_MEANING_NAMES[FocusedMeaning(index)]
-                    for index in np.flatnonzero(focused_meanings[action])
-                ],
-                "semanticEvidence": [
-                    _EVIDENCE_NAMES[EvidenceFlag(index)]
-                    for index in np.flatnonzero(semantic_evidence[action])
-                ],
-            }
-        )
+    return result.to_payload()
 
-    rule_follow = np.asarray(classification.rule_follow_mask, dtype=bool)
-    rule_violation = np.asarray(classification.rule_violation_mask, dtype=bool)
-    rule_rows = [
-        {
-            "rule": _RULE_NAMES[Classifier(index)],
-            "follow": [int(value) for value in np.flatnonzero(rule_follow[index])],
-            "violation": [
-                int(value) for value in np.flatnonzero(rule_violation[index])
-            ],
-        }
-        for index in range(rule_follow.shape[0])
-    ]
-    mistaken = result.mistaken_actions
-    mistaken_actions = [
-        {
-            "transitionIndex": int(mistaken.transition_index[row]),
-            "historicalActor": int(mistaken.historical_actor[row]),
-            "actionID": int(mistaken.action_id[row]),
-            "violatingRules": [
-                _RULE_NAMES[Classifier(classifier_id)]
-                for classifier_id in np.flatnonzero(
-                    np.asarray(mistaken.rule_violation_mask[row], dtype=bool)
-                )
-            ],
-        }
-        for row in np.flatnonzero(np.asarray(mistaken.valid, dtype=bool))
-    ]
-    solver = result.solver_diagnostics
-    capacity = result.capacity_diagnostics
-    target = int(result.target_boundary)
-    evidence = int(result.evidence_boundary)
-    perspective_name = player_names[perspective]
-    classification_visible = (
-        bool(classification.available) and perspective == actor_player
-    )
-    diagnostic = (
-        "action classification unavailable outside an actual actor decision boundary"
-        if not classification_visible
-        else _classification_summary(follow, violation)
-    )
-    snapshot = {
-        "generationID": int(result.generation_id),
-        "targetBoundary": target,
-        "evidenceBoundary": evidence,
-        "perspectivePlayer": perspective,
-        "actorPlayer": actor_player,
-        "cards": cards,
-        "legalActions": legal_actions if classification_visible else [],
-        "ruleRows": rule_rows if classification_visible else [],
-        "mistakenActions": mistaken_actions,
-        "solver": {
-            "interpretations": int(solver.retained_interpretation_count),
-            "decisions": int(solver.decision_count),
-            "propagations": int(solver.propagation_count),
-            "knowledgeQueries": int(solver.exact_knowledge_query_count),
-        },
-        "capacity": {
-            "transitions": f"{int(capacity.transition_count)} / {int(capacity.transition_capacity)}",
-            "cards": f"{int(capacity.card_count)} / {int(capacity.card_capacity)}",
-            "connections": f"{int(capacity.connection_count)} / {int(capacity.connection_capacity)}",
-            "obligations": f"{int(capacity.obligation_count)} / {int(capacity.obligation_capacity)}",
-        },
-        "actionTimeClassification": _record_summary(action_time_record),
-        "diagnosticInterpretation": diagnostic,
-        "plainText": (
-            f"[hsm] perspective={perspective_name} target={target} evidence={evidence} "
-            f"actor={actor_player} interpretations="
-            f"{int(solver.retained_interpretation_count)} mistaken_actions="
-            f"{int(mistaken.count)}"
-        ),
+
+def serialize_hsm_failure(failure: HSMEvaluationFailure) -> dict[str, Any]:
+    """Return one canonical typed failure with fixed-shape padding removed."""
+
+    category = HSMEvaluationFailureCategory(int(failure.category))
+    payload: dict[str, Any] = {
+        "category": category.name.lower(),
+        "phase": HSMEvaluationPhase(int(failure.phase)).name.lower(),
+        "topology_id": int(failure.topology_id),
+        "capacity_manifest_id": _digest_id(failure.capacity_manifest_id),
+        "semantic_program_id": _digest_id(failure.semantic_program_id),
+        "semantic_profile_id": int(failure.semantic_profile_id),
+        "legal_action_projection": [
+            bool(value) for value in np.asarray(failure.legal_action_mask, dtype=bool)
+        ],
     }
-    if physical_truth is not None:
-        snapshot["physicalTruth"] = {
-            "generationID": int(physical_truth.generation_id),
-            "targetBoundary": int(physical_truth.target_boundary),
-            "cards": [
-                {"stableCardID": int(card_id), "identity": int(identity)}
-                for card_ids, identities in zip(
-                    physical_truth.hand_card_ids,
-                    physical_truth.hand_identities,
-                    strict=True,
-                )
-                for card_id, identity in zip(card_ids, identities, strict=True)
-                if int(card_id) >= 0
+    if category in {
+        HSMEvaluationFailureCategory.OBSERVER_EVIDENCE_UNSATISFIABLE,
+        HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE,
+    }:
+        core = failure.unsatisfiable_core
+        rows = _active_rows(core.valid, int(core.count), "unsatisfiable core")
+        payload["unsatisfiable_core"] = {
+            "subset_minimal": bool(core.subset_minimal),
+            "coordinate_kind": [
+                HSMSemanticCoordinateKind(int(core.coordinate_kind[row])).name.lower()
+                for row in rows
             ],
+            "transition_index": [int(core.transition_index[row]) for row in rows],
+            "rule_index": [int(core.rule_index[row]) for row in rows],
+            "subject_index": [int(core.subject_index[row]) for row in rows],
+            "evidence_boundary": [int(core.evidence_boundary[row]) for row in rows],
+            "provenance_id": [int(core.provenance_id[row]) for row in rows],
         }
-    return snapshot
+    else:
+        report = failure.invariant_failure
+        rows = _active_rows(report.valid, int(report.count), "invariant failure")
+        payload["invariant_failure"] = {
+            "primary_defect": HSMInvariantDefect(
+                int(report.primary_defect)
+            ).name.lower(),
+            "defect": [
+                HSMInvariantDefect(int(report.defect[row])).name.lower() for row in rows
+            ],
+            "transition_index": [int(report.transition_index[row]) for row in rows],
+            "rule_index": [int(report.rule_index[row]) for row in rows],
+            "subject_index": [int(report.subject_index[row]) for row in rows],
+            "evidence_boundary": [int(report.evidence_boundary[row]) for row in rows],
+            "provenance_id": [int(report.provenance_id[row]) for row in rows],
+        }
+    return payload
 
 
 def service_hsm_snapshot_requests(
     requests: Sequence[dict[str, Any]],
     *,
     diagnostics: Any,
-    bearer_tokens: dict[str, str],
     control_client: Any,
     session_id: str,
     player_names: Sequence[str],
 ) -> None:
-    """Resolve server-authorized browser requests and publish completed views."""
+    """Resolve authorized requests and publish canonical semantic DTOs."""
 
-    fatal_error: LiveHSMFatalError | None = None
+    del player_names
     for request in requests:
-        identity = str(request["identity"])
-        token = bearer_tokens.get(identity)
-        if token is None:
-            continue
-        try:
+        transport = HSMSnapshotTransportRequest.from_request(request)
+        identity = transport.response_identity
+        response = diagnostics.request_snapshot(
+            identity=transport.identity,
+            archive_generation_id=identity.archive_generation_id,
+            target_boundary=identity.target_boundary,
+            evidence_boundary=identity.evidence_boundary,
+            perspective_player=identity.perspective_player,
+            semantic_profile_id=identity.semantic_profile_id,
+            authority_legal_projection=transport.legal_projection,
+        )
+        if response.status == "pending":
+            diagnostics.schedule_pending_snapshots()
             response = diagnostics.request_snapshot(
-                bearer_token=token,
-                target_boundary=int(request["target_boundary"]),
-                evidence_boundary=int(request["evidence_boundary"]),
-                perspective_player=int(request["perspective_player"]),
+                identity=transport.identity,
+                archive_generation_id=identity.archive_generation_id,
+                target_boundary=identity.target_boundary,
+                evidence_boundary=identity.evidence_boundary,
+                perspective_player=identity.perspective_player,
+                semantic_profile_id=identity.semantic_profile_id,
+                authority_legal_projection=transport.legal_projection,
             )
-            if response.status == "pending":
-                diagnostics.schedule_pending_snapshots()
-                response = diagnostics.request_snapshot(
-                    bearer_token=token,
-                    target_boundary=int(request["target_boundary"]),
-                    evidence_boundary=int(request["evidence_boundary"]),
-                    perspective_player=int(request["perspective_player"]),
-                )
-        except LiveHSMFatalError as exc:
-            control_client.publish_hsm_snapshot_failure(
+        if response.status == "unavailable":
+            _publish_with_retry_policy(
+                control_client.publish_hsm_snapshot_unavailable,
                 session_id,
-                request_id=int(request["request_id"]),
-                error="Exact HSM evaluation failed.",
+                **dataclasses.asdict(identity),
+                reason_code="diagnostics_unavailable",
+                error="HSM diagnostics are unavailable.",
             )
-            fatal_error = exc
+            continue
+        _require_response_identity(response.key, identity)
+        derived_actor = -1 if response.actor_player is None else response.actor_player
+        if identity.actor_player != derived_actor:
+            raise DiagnosticCorrelationError(
+                "Hanabi.live actor does not match the active HSM Archive Generation"
+            )
+        if response.status == "failed" and response.failure is not None:
+            _publish_with_retry_policy(
+                control_client.publish_hsm_snapshot_failure,
+                session_id,
+                **dataclasses.asdict(identity),
+                error="HSM diagnostics unavailable.",
+                failure=serialize_hsm_failure(response.failure),
+            )
             continue
         if response.status != "ready" or response.result is None:
             continue
-        physical_truth = None
-        if bool(request.get("physical_truth")):
-            physical_truth = diagnostics.request_physical_truth(
-                bearer_token=token,
-                target_boundary=int(request["target_boundary"]),
-                perspective_player=int(request["perspective_player"]),
-            )
-        snapshot = serialize_hsm_snapshot(
-            response.result,
-            actor_player=int(request["actor_player"]),
-            player_names=player_names,
-            action_time_record=response.action_time_record,
-            physical_truth=physical_truth,
-            legal_action_mask=response.legal_action_mask,
-        )
-        control_client.publish_hsm_snapshot(
+        _publish_with_retry_policy(
+            control_client.publish_hsm_snapshot,
             session_id,
-            request_id=int(request["request_id"]),
-            snapshot=snapshot,
+            **dataclasses.asdict(identity),
+            snapshot=serialize_hsm_snapshot(response.result),
         )
-    if fatal_error is not None:
-        raise fatal_error
 
 
-def _serialize_cards(
-    result: HSMResult, perspective: int, player_names: Sequence[str]
-) -> list[dict[str, Any]]:
-    notes = result.card_notes
-    cards = []
-    for slot in np.flatnonzero(np.asarray(notes.valid, dtype=bool)):
-        stable_card_id = int(notes.stable_card_id[slot])
-        labels = []
-        ready = int(notes.ready_play_identity_mask[slot]) != 0
-        waiting = int(notes.waiting_play_identity_mask[slot]) != 0
-        prompt = int(notes.prompt_identity_mask[slot]) != 0
-        finesse = int(notes.finesse_identity_mask[slot]) != 0
-        good_touch = int(notes.good_touch_identity_mask[slot]) != 0
-        trash = int(notes.trash_identity_mask[slot]) != 0
-        if ready:
-            labels.append("Play Ready")
-        elif waiting:
-            labels.append("Play Waiting")
-        elif int(notes.play_identity_mask[slot]) != 0:
-            labels.append("Play")
-        saves = []
-        for mask_name, label in (
-            ("five_save_identity_mask", "5 Save"),
-            ("two_save_identity_mask", "2 Save"),
-            ("critical_save_identity_mask", "Critical Save"),
-        ):
-            if int(getattr(notes, mask_name)[slot]) != 0:
-                saves.append(label)
-                labels.append(label)
-        if prompt:
-            labels.append("Prompt")
-        if finesse:
-            labels.append("Finesse")
-        if good_touch:
-            labels.append("Good Touch")
-        if trash:
-            labels.append("Trash")
-        play = "ready" if ready else "waiting" if waiting else "none"
-        connections = _connections_for_card(result, stable_card_id)
-        obligations = _obligations_for_card(result, stable_card_id, player_names)
-        summary_labels = []
-        if ready:
-            summary_labels.append("Ready Play")
-        elif waiting:
-            summary_labels.append("Waiting Play")
-        summary_labels.extend(saves)
-        if prompt:
-            summary_labels.append("Prompt")
-        if finesse:
-            summary_labels.append("Finesse")
-        if trash:
-            summary_labels.append("Trash")
-        cards.append(
-            {
-                "stableCardID": stable_card_id,
-                "player": perspective,
-                "slot": int(slot),
-                "summary": " · ".join(summary_labels) or "No HSM note",
-                "notes": labels,
-                "play": play,
-                "saves": saves,
-                "trash": trash,
-                "connections": connections,
-                "obligations": obligations,
-            }
-        )
-    return cards
-
-
-def _connections_for_card(result: HSMResult, stable_card_id: int) -> list[str]:
-    values = []
-    connections = result.play_connections
-    for row in np.flatnonzero(np.asarray(connections.valid, dtype=bool)):
-        if int(connections.focus_card_id[row]) != stable_card_id:
-            continue
-        count = int(connections.prerequisite_count[row])
-        path = [
-            str(int(value))
-            for value in np.asarray(connections.prerequisite_card_ids[row])[:count]
-        ]
-        values.append(" → ".join([*path, str(stable_card_id)]))
-    return values
-
-
-def _obligations_for_card(
-    result: HSMResult, stable_card_id: int, player_names: Sequence[str]
-) -> list[str]:
-    values = []
-    obligations = result.obligations
-    for row in np.flatnonzero(np.asarray(obligations.valid, dtype=bool)):
-        if int(obligations.focus_card_id[row]) != stable_card_id:
-            continue
-        owner = int(obligations.owner_player[row])
-        kind = ObligationKind(int(obligations.kind[row])).name.title()
-        count = int(obligations.candidate_count[row])
-        candidates = [
-            str(int(value))
-            for value in np.asarray(obligations.candidate_card_ids[row])[:count]
-        ]
-        values.append(
-            f"{kind} {player_names[owner]} candidates {', '.join(candidates)}"
-        )
-    return values
-
-
-def _classification_summary(follow: np.ndarray, violation: np.ndarray) -> str:
-    return (
-        f"{int(np.count_nonzero(follow))} follow, "
-        f"{int(np.count_nonzero(violation))} violation; remaining legal actions neutral"
-    )
-
-
-def _action_presentation(
-    action_id: int,
+def service_hsm_physical_truth_requests(
+    requests: Sequence[dict[str, Any]],
     *,
-    action_count: int,
-    actor_player: int,
-    player_names: Sequence[str],
-) -> dict[str, Any]:
-    num_players = len(player_names)
-    # The canonical standard-Hanabi action axis is discard slots, play slots,
-    # ten clue values per other player, then the acting-player NOOP.
-    hand_size = (action_count - 1 - 10 * (num_players - 1)) // 2
-    if action_id < hand_size:
-        return {
-            "label": f"Discard slot {action_id}",
-            "kind": "discard",
-            "slot": action_id,
+    diagnostics: Any,
+    control_client: Any,
+    session_id: str,
+) -> None:
+    """Resolve the separately authorized Physical Truth publication path."""
+
+    for request in requests:
+        response_identity = HSMPhysicalTruthResponseIdentity.from_request(request)
+        identity = request.get("identity")
+        if not isinstance(identity, str) or not identity:
+            raise DiagnosticCorrelationError(
+                "Physical Truth identity must be a non-empty string"
+            )
+        try:
+            truth = diagnostics.request_physical_truth(
+                identity=identity,
+                archive_generation_id=response_identity.archive_generation_id,
+                target_boundary=response_identity.target_boundary,
+                perspective_player=response_identity.perspective_player,
+            )
+        except (
+            DiagnosticNotFoundError,
+            DiagnosticUnavailableError,
+            PermissionError,
+            ValueError,
+            DiagnosticCorrelationError,
+            StaleDiagnosticRequestError,
+        ):
+            _publish_with_retry_policy(
+                control_client.publish_hsm_physical_truth_failure,
+                session_id,
+                **dataclasses.asdict(response_identity),
+                error="Physical Truth is unavailable for this request.",
+            )
+            continue
+        if (
+            truth.generation_id != response_identity.archive_generation_id
+            or truth.target_boundary != response_identity.target_boundary
+        ):
+            raise DiagnosticCorrelationError(
+                "Physical Truth response coordinate does not match its request"
+            )
+        overlay = {
+            "cards": [
+                {"stableCardID": int(card_id), "identity": int(card_identity)}
+                for card_ids, identities in zip(
+                    truth.hand_card_ids, truth.hand_identities, strict=True
+                )
+                for card_id, card_identity in zip(card_ids, identities, strict=True)
+                if int(card_id) >= 0
+            ]
         }
-    if action_id < 2 * hand_size:
-        slot = action_id - hand_size
-        return {"label": f"Play slot {slot}", "kind": "play", "slot": slot}
-    clue_index = action_id - 2 * hand_size
-    color_axis = 5 * (num_players - 1)
-    clue_kind = "color" if clue_index < color_axis else "rank"
-    if clue_kind == "rank":
-        clue_index -= color_axis
-    relative_player, value = divmod(clue_index, 5)
-    target = (actor_player + relative_player + 1) % num_players
-    clue_value = ("red", "yellow", "green", "white", "blue")[value]
-    if clue_kind == "rank":
-        clue_value = str(value + 1)
-    return {
-        "label": f"Clue {player_names[target]} {clue_value}",
-        "kind": f"clue_{clue_kind}",
-        "targetPlayer": target,
-        "clueValue": value,
-    }
+        _publish_with_retry_policy(
+            control_client.publish_hsm_physical_truth,
+            session_id,
+            **dataclasses.asdict(response_identity),
+            overlay=overlay,
+        )
 
 
-def _record_summary(record: ActionTimeClassificationRecord | None) -> str | None:
-    if record is None:
-        return None
-    state = (
-        "follow"
-        if bool(record.final_follow)
-        else "violation" if bool(record.final_violation) else "neutral"
-    )
-    return f"{state} (recorded action {int(record.selected_action_id)})"
+def _strict_int(value: Mapping[str, Any], field: str, *, minimum: int) -> int:
+    raw = value.get(field)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
+        raise DiagnosticCorrelationError(
+            f"HSM transport field {field!r} is not a valid integer"
+        )
+    return raw
+
+
+def _require_response_identity(
+    key: DiagnosticSnapshotKey,
+    identity: HSMSnapshotResponseIdentity,
+) -> None:
+    if (
+        key.generation_id != identity.archive_generation_id
+        or key.target_boundary != identity.target_boundary
+        or key.evidence_boundary != identity.evidence_boundary
+        or key.perspective_player != identity.perspective_player
+        or key.semantic_profile_id != identity.semantic_profile_id
+        or key.legal_action_projection_digest
+        != identity.authority_legal_projection_digest
+    ):
+        raise DiagnosticCorrelationError(
+            "HSM cached response identity does not match its transport request"
+        )
+
+
+def _publish_with_retry_policy(publisher: Any, session_id: str, **payload: Any) -> None:
+    try:
+        publisher(session_id, **payload)
+    except ControlApiError as exc:
+        if exc.retryable:
+            return
+        if exc.status_code == 409 and "superseded" in str(exc).lower():
+            return
+        raise
+
+
+def _digest_id(value: Any) -> str:
+    raw = bytes(np.asarray(value, dtype=np.uint8).tolist())
+    if len(raw) != 32:
+        raise DiagnosticCorrelationError("HSM digest must contain exactly 32 bytes")
+    return f"sha256:{raw.hex()}"
+
+
+def _active_rows(valid: Any, count: int, label: str) -> list[int]:
+    rows = [int(row) for row in np.flatnonzero(np.asarray(valid, dtype=bool))]
+    if count != len(rows):
+        raise DiagnosticCorrelationError(f"{label} count does not match valid rows")
+    return rows

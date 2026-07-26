@@ -77,10 +77,15 @@ players:
   - human:
       location: local
       hsm_debug: own_perspective
+      hsm_physical_truth: false
   - human:
       location: remote
       hsm_debug: switchable
 hsm_debug_spectator: true
+hsm_debug_spectator_physical_truth: false
+hsm:
+  HSM_SEMANTIC_PROFILE: level-1
+  HSM_ENABLE_MCVP: false
 ```
 
 `hsm_debug` accepts `none` (the default), `own_perspective`, or `switchable`.
@@ -88,6 +93,20 @@ The optional `hsm_debug_spectator` is a dedicated seatless, switchable,
 read-only identity. The live diagnostic authority mints opaque bearer links only
 for these resolved stable identities; debug access never grants action, restart,
 chat-as-player, research-control, or Grounded Repair authority.
+
+Physical Truth is not part of an HSM snapshot and is never implied by
+`switchable` access. It uses a separate request and publication path and requires
+an explicit per-human `hsm_physical_truth: true` or
+`hsm_debug_spectator_physical_truth: true` grant. A Physical Truth grant also
+requires that identity to have HSM Debug access.
+
+HSM Debug is supported only in `single_game` mode and for two through five
+players. The optional `hsm` mapping selects the immutable semantic profile used
+for the whole run. The supported profile is `level-1`; `HSM_ENABLE_MCVP`
+chooses its MCVP-enabled variant. Hanabi.live assigns every game and restart a
+positive Archive Generation ID, and browser requests are accepted only when
+their generation, boundaries, perspective, semantic profile, actor, and
+authority-owned legal-action projection all match the active game.
 
 Full-fidelity diagnostic data uses a temporary per-run store by default. An
 explicit, separate retention directory may preserve it without changing Saved
