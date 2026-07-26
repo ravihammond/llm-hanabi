@@ -15,7 +15,6 @@ from .contract import (
     NUM_EVIDENCE_FLAGS,
     NUM_FOCUSED_MEANINGS,
     ActionTimeClassificationRecord,
-    ExactStatus,
     HSMEvaluationFailure,
     HSMResult,
 )
@@ -67,14 +66,11 @@ class HSMEvaluationMetricTotals:
         rule_violation_count: Per-classifier selected violation counts.
         focused_meaning_count: Selected focused-meaning evidence counts.
         semantic_evidence_count: Selected semantic-evidence flag counts.
-        exact_trusted_count: Decisions completed Exact Trusted.
-        exact_relaxed_count: Decisions completed Exact Relaxed.
-        relaxed_source_count: Relaxed sources across decisions.
+        mistaken_action_count: Universally proven historical mistakes observed.
         retained_interpretation_count: Exact interpretations retained.
         solver_decision_count: Finite-domain solver decision work.
         propagation_count: Solver propagation work.
         exact_knowledge_query_count: Exact knowledge-query work.
-        minimum_relaxed_source_count: Proven minimum relaxation totals.
         within_proven_capacity_count: Results within every proven capacity.
         transition_count: Archive transitions represented by results.
         card_count: Stable Cards represented by results.
@@ -94,14 +90,11 @@ class HSMEvaluationMetricTotals:
     rule_violation_count: jnp.ndarray
     focused_meaning_count: jnp.ndarray
     semantic_evidence_count: jnp.ndarray
-    exact_trusted_count: jnp.ndarray
-    exact_relaxed_count: jnp.ndarray
-    relaxed_source_count: jnp.ndarray
+    mistaken_action_count: jnp.ndarray
     retained_interpretation_count: jnp.ndarray
     solver_decision_count: jnp.ndarray
     propagation_count: jnp.ndarray
     exact_knowledge_query_count: jnp.ndarray
-    minimum_relaxed_source_count: jnp.ndarray
     within_proven_capacity_count: jnp.ndarray
     transition_count: jnp.ndarray
     card_count: jnp.ndarray
@@ -126,14 +119,11 @@ class HSMEvaluationMetricRates:
         rule_violation_rate: Per-classifier violations per decision.
         focused_meaning_rate: Focused meanings per decision.
         semantic_evidence_rate: Semantic evidence flags per decision.
-        exact_trusted_rate: Exact Trusted results per decision.
-        exact_relaxed_rate: Exact Relaxed results per decision.
-        relaxed_sources_per_decision: Relaxed source average.
+        mistaken_actions_per_decision: Historical Mistaken Action average.
         retained_interpretations_per_decision: Retained interpretation average.
         solver_decisions_per_decision: Solver decision average.
         propagations_per_decision: Propagation average.
         exact_knowledge_queries_per_decision: Knowledge-query average.
-        minimum_relaxed_sources_per_decision: Proven relaxation average.
         within_proven_capacity_rate: Capacity-proof success rate.
         transitions_per_decision: Archive transition usage average.
         cards_per_decision: Stable Card usage average.
@@ -153,14 +143,11 @@ class HSMEvaluationMetricRates:
     rule_violation_rate: jnp.ndarray
     focused_meaning_rate: jnp.ndarray
     semantic_evidence_rate: jnp.ndarray
-    exact_trusted_rate: jnp.ndarray
-    exact_relaxed_rate: jnp.ndarray
-    relaxed_sources_per_decision: jnp.ndarray
+    mistaken_actions_per_decision: jnp.ndarray
     retained_interpretations_per_decision: jnp.ndarray
     solver_decisions_per_decision: jnp.ndarray
     propagations_per_decision: jnp.ndarray
     exact_knowledge_queries_per_decision: jnp.ndarray
-    minimum_relaxed_sources_per_decision: jnp.ndarray
     within_proven_capacity_rate: jnp.ndarray
     transitions_per_decision: jnp.ndarray
     cards_per_decision: jnp.ndarray
@@ -294,16 +281,10 @@ def evaluation_metric_delta(
         focused_meaning_count=classification.focused_meaning_mask[action_id].astype(
             jnp.int32
         ),
-        semantic_evidence_count=classification.semantic_evidence_mask[
-            action_id
-        ].astype(jnp.int32),
-        exact_trusted_count=(
-            result.exact_status == int(ExactStatus.EXACT_TRUSTED)
-        ).astype(jnp.int32),
-        exact_relaxed_count=(
-            result.exact_status == int(ExactStatus.EXACT_RELAXED)
-        ).astype(jnp.int32),
-        relaxed_source_count=result.relaxed_sources.count.astype(jnp.int32),
+        semantic_evidence_count=classification.semantic_evidence_mask[action_id].astype(
+            jnp.int32
+        ),
+        mistaken_action_count=result.mistaken_actions.count.astype(jnp.int32),
         retained_interpretation_count=(
             diagnostics.retained_interpretation_count.astype(jnp.int32)
         ),
@@ -311,9 +292,6 @@ def evaluation_metric_delta(
         propagation_count=diagnostics.propagation_count.astype(jnp.int32),
         exact_knowledge_query_count=(
             diagnostics.exact_knowledge_query_count.astype(jnp.int32)
-        ),
-        minimum_relaxed_source_count=(
-            diagnostics.minimum_relaxed_source_count.astype(jnp.int32)
         ),
         within_proven_capacity_count=(
             capacities.within_proven_capacity.astype(jnp.int32)
@@ -346,14 +324,11 @@ def empty_evaluation_metric_totals() -> HSMEvaluationMetricTotals:
         rule_violation_count=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.int32),
         focused_meaning_count=jnp.zeros((NUM_FOCUSED_MEANINGS,), dtype=jnp.int32),
         semantic_evidence_count=jnp.zeros((NUM_EVIDENCE_FLAGS,), dtype=jnp.int32),
-        exact_trusted_count=scalar,
-        exact_relaxed_count=scalar,
-        relaxed_source_count=scalar,
+        mistaken_action_count=scalar,
         retained_interpretation_count=scalar,
         solver_decision_count=scalar,
         propagation_count=scalar,
         exact_knowledge_query_count=scalar,
-        minimum_relaxed_source_count=scalar,
         within_proven_capacity_count=scalar,
         transition_count=scalar,
         card_count=scalar,
@@ -435,18 +410,13 @@ def evaluation_metric_rates(
         rule_violation_rate=divide(totals.rule_violation_count),
         focused_meaning_rate=divide(totals.focused_meaning_count),
         semantic_evidence_rate=divide(totals.semantic_evidence_count),
-        exact_trusted_rate=divide(totals.exact_trusted_count),
-        exact_relaxed_rate=divide(totals.exact_relaxed_count),
-        relaxed_sources_per_decision=divide(totals.relaxed_source_count),
+        mistaken_actions_per_decision=divide(totals.mistaken_action_count),
         retained_interpretations_per_decision=divide(
             totals.retained_interpretation_count
         ),
         solver_decisions_per_decision=divide(totals.solver_decision_count),
         propagations_per_decision=divide(totals.propagation_count),
         exact_knowledge_queries_per_decision=divide(totals.exact_knowledge_query_count),
-        minimum_relaxed_sources_per_decision=divide(
-            totals.minimum_relaxed_source_count
-        ),
         within_proven_capacity_rate=divide(totals.within_proven_capacity_count),
         transitions_per_decision=divide(totals.transition_count),
         cards_per_decision=divide(totals.card_count),
@@ -479,8 +449,7 @@ def log_evaluation_decision(
         f"[hsm][{workflow}][decision] generation={{}} boundary={{}} perspective={{}} "
         "profile={} action={} follow={} violation={} rule_follow={} "
         "rule_violation={} focused_meanings={} semantic_evidence={} "
-        "exact_status={} relaxed_source_count={} relaxed_source_valid={} "
-        "relaxed_source_transitions={} solver={} capacity={}",
+        "mistaken_actions={} solver={} capacity={}",
         selected.generation_id,
         selected.target_boundary,
         selected.perspective_player,
@@ -492,10 +461,7 @@ def log_evaluation_decision(
         selected.rule_violation_mask,
         classification.focused_meaning_mask[action_id],
         classification.semantic_evidence_mask[action_id],
-        selected.exact_status,
-        result.relaxed_sources.count,
-        result.relaxed_sources.valid,
-        result.relaxed_sources.source_transition_index,
+        result.mistaken_actions,
         result.solver_diagnostics,
         result.capacity_diagnostics,
     )
@@ -594,7 +560,7 @@ def evaluate_jaxmarl_diagnostic_decision(
     )
     boundary = archive.transition_count.astype(jnp.int16)
     perspective = archive.current_player[boundary].astype(jnp.int8)
-    outcome = api.evaluate_hsm(
+    outcome = api.evaluate_full_diagnostic(
         implementation,
         archive,
         target_boundary=boundary,
@@ -604,7 +570,6 @@ def evaluate_jaxmarl_diagnostic_decision(
         noop_action_id=(action_count - 1).astype(jnp.int8),
         legal_action_mask=legal_action_mask,
         semantic_profile=semantic_profile,
-        output_mode=api.FullDiagnosticMode(),
     )
     cached_result = require_full_diagnostic_success(
         outcome,
@@ -711,6 +676,7 @@ def observe_jaxmarl_diagnostic_decision(
             selected_action_id=selected_action_id,
             semantic_profile=semantic_profile,
         )
+
         def publish_success(_: None) -> JAXMARLHSMEvaluationState:
             if workflow is not None:
                 log_evaluation_decision(decision, workflow=workflow)

@@ -11,7 +11,6 @@ from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
-    ExactStatus,
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.outcomes import full_diagnostic_outcome
@@ -126,13 +125,7 @@ def test_evaluation_decision_reuses_one_complete_pre_action_result() -> None:
         decision.selected_action.rule_violation_mask,
         decision.cached_result.action_classification.rule_violation_mask[:, 10],
     )
-    assert int(decision.selected_action.exact_status) == int(
-        decision.cached_result.exact_status
-    )
     assert int(decision.metric_delta.decision_count) == 1
-    assert int(decision.metric_delta.minimum_relaxed_source_count) == int(
-        decision.cached_result.solver_diagnostics.minimum_relaxed_source_count
-    )
     assert int(decision.metric_delta.within_proven_capacity_count) == int(
         decision.cached_result.capacity_diagnostics.within_proven_capacity
     )
@@ -306,7 +299,6 @@ def test_compiled_hsm_failure_stops_without_metrics_or_archive_advance() -> None
             result = empty_hsm_result(
                 generation_id=archive.generation_id,
                 request=request,
-                exact_status=ExactStatus.EXACT_TRUSTED,
             )
             result = result.replace(
                 solver_diagnostics=result.solver_diagnostics.replace(
@@ -392,6 +384,3 @@ def test_evaluation_metric_rates_publish_explicit_decision_denominators() -> Non
         totals.rule_violation_count / rates.decision_denominator,
     )
     assert float(rates.within_proven_capacity_rate) == 1.0
-    assert float(rates.minimum_relaxed_sources_per_decision) == float(
-        totals.minimum_relaxed_source_count / rates.decision_denominator
-    )

@@ -210,7 +210,7 @@ def run_willflame_comparison(
         )
 
     request = scenario.request
-    outcome = api.evaluate_hsm(
+    outcome = api.evaluate_full_diagnostic(
         implementation,
         archive,
         target_boundary=request.target_boundary,
@@ -220,7 +220,6 @@ def run_willflame_comparison(
         noop_action_id=request.noop_action_id,
         legal_action_mask=request.legal_action_mask,
         semantic_profile=request.semantic_profile,
-        output_mode=api.FullDiagnosticMode(),
     )
     hsm_result = require_full_diagnostic_success(
         outcome,

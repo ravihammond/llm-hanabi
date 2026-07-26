@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from .contract import (
-    ExactStatus,
+    ConventionApplications,
     FullDiagnosticMode,
     HSMDiagnoses,
     HSMConsensusProjection,
@@ -21,6 +21,7 @@ from .contract import (
     HSMFullDiagnosticPayload,
     HSMInvariantDefect,
     HSMInvariantFailure,
+    HSMPhysicalGuard,
     HSMResult,
     HSMSemanticCoordinateKind,
     HSMSelectedActionOutcome,
@@ -31,8 +32,6 @@ from .contract import (
     MAX_DIAGNOSES,
     MAX_DIAGNOSIS_GUARD_CLAUSES,
     MAX_DIAGNOSTIC_OUTPUTS,
-    MAX_TRANSITIONS,
-    RelaxedSources,
     MAX_INVARIANT_FAILURES,
     MAX_UNSATISFIABLE_CORE_ROWS,
     SelectedActionMode,
@@ -419,7 +418,7 @@ def _evaluation_failure(
         perspective_player=result.perspective_player,
         topology_id=topology_id,
         capacity_manifest_id=manifest_id,
-        semantic_program_id=request.semantic_profile.profile_id,
+        semantic_program_id=result.semantic_program_id,
         semantic_profile_id=result.semantic_profile_id,
         legal_action_mask=request.legal_action_mask,
         unsatisfiable_core=_unsatisfiable_core(result, request, category),
@@ -444,45 +443,84 @@ def empty_full_diagnostic_computation(
     diagnoses = HSMDiagnoses(
         count=jnp.asarray(0, dtype=jnp.int32),
         valid=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.bool_),
-        semantic_output_active=jnp.zeros(
-            (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-            dtype=jnp.bool_,
-        ),
-        semantic_output_identity_mask=jnp.zeros(
-            (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
-            dtype=jnp.uint32,
-        ),
-        guard_clause_count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int32),
-        guard_clause_valid=jnp.zeros(
-            (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
-            dtype=jnp.bool_,
-        ),
-        guard_decision_domain=jnp.zeros(
-            (
-                MAX_DIAGNOSES,
-                MAX_DIAGNOSIS_GUARD_CLAUSES,
-                MAX_TRANSITIONS,
-            ),
-            dtype=jnp.uint32,
-        ),
-        guard_identity_domain=jnp.zeros(
-            (
-                MAX_DIAGNOSES,
-                MAX_DIAGNOSIS_GUARD_CLAUSES,
-                MAX_CARDS,
-            ),
-            dtype=jnp.uint32,
-        ),
-        relaxed_sources=RelaxedSources(
+        convention_applications=ConventionApplications(
             count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int16),
-            valid=jnp.zeros(
-                (MAX_DIAGNOSES, MAX_TRANSITIONS),
-                dtype=jnp.bool_,
+            valid=jnp.zeros((MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), dtype=jnp.bool_),
+            applicable=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), dtype=jnp.bool_
             ),
             source_transition_index=jnp.full(
-                (MAX_DIAGNOSES, MAX_TRANSITIONS),
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int16
+            ),
+            historical_actor=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int8
+            ),
+            outer_observer=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int8
+            ),
+            rule_id=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int16
+            ),
+            meaning_id=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int16
+            ),
+            subject_kind=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), dtype=jnp.uint8
+            ),
+            subject_id=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int16
+            ),
+            provenance_id=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS), -1, dtype=jnp.int32
+            ),
+        ),
+        physical_guard=HSMPhysicalGuard(
+            count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int32),
+            valid=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES), dtype=jnp.bool_
+            ),
+            application_valid=jnp.zeros(
+                (
+                    MAX_DIAGNOSES,
+                    MAX_DIAGNOSIS_GUARD_CLAUSES,
+                    MAX_DIAGNOSTIC_OUTPUTS,
+                ),
+                dtype=jnp.bool_,
+            ),
+            application_applicable=jnp.zeros(
+                (
+                    MAX_DIAGNOSES,
+                    MAX_DIAGNOSIS_GUARD_CLAUSES,
+                    MAX_DIAGNOSTIC_OUTPUTS,
+                ),
+                dtype=jnp.bool_,
+            ),
+            card_valid=jnp.zeros(
+                (
+                    MAX_DIAGNOSES,
+                    MAX_DIAGNOSIS_GUARD_CLAUSES,
+                    MAX_CARDS,
+                ),
+                dtype=jnp.bool_,
+            ),
+            identity_domain_mask=jnp.zeros(
+                (
+                    MAX_DIAGNOSES,
+                    MAX_DIAGNOSIS_GUARD_CLAUSES,
+                    MAX_CARDS,
+                ),
+                dtype=jnp.uint32,
+            ),
+            physical_feasibility_proven=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES), dtype=jnp.bool_
+            ),
+            evidence_boundary=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
                 -1,
                 dtype=jnp.int16,
+            ),
+            semantic_profile_id=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES), dtype=jnp.uint32
             ),
         ),
         card_notes=add_diagnosis_axis(result.card_notes),
@@ -534,7 +572,6 @@ def full_diagnostic_outcome(
     padding = empty_hsm_result(
         generation_id=result.generation_id,
         request=request,
-        exact_status=result.exact_status,
     )
     published_result = jax.tree_util.tree_map(
         lambda value, padded: jnp.where(success_valid, value, padded),
@@ -616,9 +653,10 @@ def selected_action_outcome(
         target_boundary=result.target_boundary,
         evidence_boundary=result.evidence_boundary,
         perspective_player=result.perspective_player,
+        semantic_program_id=result.semantic_program_id,
         semantic_profile_id=result.semantic_profile_id,
-        exact_status=result.exact_status,
         selected_action_id=selected_action_id,
+        mistaken_actions=result.mistaken_actions,
         final_follow=(success_valid & classification.final_follow_mask[safe_action_id]),
         final_violation=(
             success_valid & classification.final_violation_mask[safe_action_id]
@@ -670,7 +708,6 @@ def structural_preflight_failure_outcome(
     result = empty_hsm_result(
         generation_id=generation_id,
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     result = result.replace(
         capacity_diagnostics=result.capacity_diagnostics.replace(

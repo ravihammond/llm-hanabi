@@ -19,21 +19,44 @@ import jax.numpy as jnp
 from flax import struct
 
 from .contract import (
+    ConventionApplications,
+    HSMDiagnoses,
+    HSMConsensusProjection,
+    HSMEvaluationFailure,
+    HSMEvaluationRequest,
+    HSMFullDiagnosticPayload,
+    HSMInvariantFailure,
+    HSMPhysicalGuard,
+    HSMSelectedActionProjection,
+    HSMUnsatisfiableCore,
     MAX_ACTIONS,
     MAX_CARDS,
     MAX_DIAGNOSES,
     MAX_DIAGNOSIS_GUARD_CLAUSES,
+    MAX_DIAGNOSTIC_OUTPUTS,
     MAX_HAND_SIZE,
+    MAX_INVARIANT_FAILURES,
+    MAX_UNSATISFIABLE_CORE_ROWS,
     NUM_CLASSIFIERS,
     NUM_EVIDENCE_FLAGS,
     NUM_FOCUSED_MEANINGS,
     NUM_IDENTITIES,
+    empty_hsm_result,
+)
+from .config import SemanticProfile
+from .identity import (
+    CANONICAL_SEMANTIC_PROGRAM_ID,
+    canonical_semantic_program_digest,
 )
 
 MANIFEST_SCHEMA_VERSION = 2
 MANIFEST_DIGEST_ALGORITHM = "sha256"
 UNREACHABLE_HISTORY_SUPERSET_TRANSITIONS = 108
 UNREACHABLE_HISTORY_SUPERSET_BOUNDARIES = 109
+# Work Arena width is a static XLA shape, not an unbounded runtime knob.  This
+# reviewed ceiling makes every compiled lane array part of capacity generation
+# and prevents an executable from allocating storage outside its manifest.
+MAX_ACTIVE_WORK_WINDOW = 32
 
 
 class OutputMode(str, Enum):
@@ -72,6 +95,11 @@ class SchedulerShape:
     def __post_init__(self) -> None:
         if self.active_work_window <= 0:
             raise ValueError("active-work window must be positive")
+        if self.active_work_window > MAX_ACTIVE_WORK_WINDOW:
+            raise ValueError(
+                "active-work window exceeds the reviewed static ceiling "
+                f"of {MAX_ACTIVE_WORK_WINDOW}"
+            )
 
 
 @dataclass(frozen=True)
@@ -127,6 +155,7 @@ class LoopDomain(IntEnum):
     EVIDENCE_FLAGS = 12
     PLAY_PREREQUISITES = 13
     CARD_NOTE_KINDS = 14
+    LICENSE_CONTRIBUTIONS = 15
 
 
 class CompilerEmissionSite(IntEnum):
@@ -137,7 +166,7 @@ class CompilerEmissionSite(IntEnum):
     CONNECTION_WITNESS_DECISION = 2
     UNIQUE_OWNER_DECISION = 3
     REPLAY_PROGRESS_DECISION = 4
-    SOURCE_TRUST_DECISION = 5
+    SOURCE_APPLICABILITY_DECISION = 5
     DECISION_GUARD = 6
     KNOWLEDGE_FRAME = 7
     ONTIC_IDENTITY_RESTRICTION = 8
@@ -174,7 +203,7 @@ class PropagatorSite(IntEnum):
     WITNESS_OWNER = 7
     REPLAY_PROGRESS = 8
     ACTION_LICENSE = 9
-    SOURCE_TRUST_PROVENANCE = 10
+    SOURCE_PROVENANCE = 10
     EVIDENCE_AVAILABILITY = 11
     OUTPUT_AGGREGATION = 12
 
@@ -357,7 +386,17 @@ class CorrectnessCapacities:
     trail_entries: int
     query_rows: int
     continuation_frames: int
-    active_work_items: int
+    work_arena_active: int
+    work_arena_base_depth: int
+    work_arena_depth: int
+    work_arena_decision_domains: int
+    work_arena_guard_status: int
+    work_arena_consistent: int
+    work_arena_cursor: int
+    work_arena_trail_domain: int
+    work_arena_peak_active: int
+    work_arena_fork_count: int
+    work_arena_backpressure_count: int
     solver_rows: int
     guard_rows: int
     symbolic_diagnosis_guards: int
@@ -383,7 +422,17 @@ REQUIRED_CORRECTNESS_STRUCTURES = (
     "trail_entries",
     "query_rows",
     "continuation_frames",
-    "active_work_items",
+    "work_arena_active",
+    "work_arena_base_depth",
+    "work_arena_depth",
+    "work_arena_decision_domains",
+    "work_arena_guard_status",
+    "work_arena_consistent",
+    "work_arena_cursor",
+    "work_arena_trail_domain",
+    "work_arena_peak_active",
+    "work_arena_fork_count",
+    "work_arena_backpressure_count",
     "solver_rows",
     "guard_rows",
     "symbolic_diagnosis_guards",
@@ -477,6 +526,45 @@ class SolverStorage:
     aggregation_rows: jnp.ndarray
 
 
+@struct.dataclass
+class CorrectnessStorage:
+    """Actually allocated non-program correctness and publication storage.
+
+    The output leaf is the real full-diagnostic or selected-action contract
+    type, and ``failure`` is the real typed-failure contract.  The remaining
+    leaves are fixed-shape internal correctness arenas.  Byte accounting is
+    measured from this pytree; no theoretical search-space cardinality is
+    misreported as allocated memory.
+    """
+
+    formula_valid: jnp.ndarray
+    formula_edges: jnp.ndarray
+    provenance_edges: jnp.ndarray
+    dependency_edges: jnp.ndarray
+    slice_rows: jnp.ndarray
+    propagation_rows: jnp.ndarray
+    mutable_state_cells: jnp.ndarray
+    trail_entries: jnp.ndarray
+    query_rows: jnp.ndarray
+    continuation_frames: jnp.ndarray
+    work_arena_active: jnp.ndarray
+    work_arena_base_depth: jnp.ndarray
+    work_arena_depth: jnp.ndarray
+    work_arena_decision_domains: jnp.ndarray
+    work_arena_guard_status: jnp.ndarray
+    work_arena_consistent: jnp.ndarray
+    work_arena_cursor: jnp.ndarray
+    work_arena_trail_domain: jnp.ndarray
+    work_arena_peak_active: jnp.ndarray
+    work_arena_fork_count: jnp.ndarray
+    work_arena_backpressure_count: jnp.ndarray
+    output: object
+    failure: HSMEvaluationFailure
+    success_valid: jnp.ndarray
+    failure_valid: jnp.ndarray
+    capacity_exceeded: jnp.ndarray
+
+
 COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.LATENT_IDENTITY_DECISION,
@@ -504,7 +592,7 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
         (LoopDomain.TRANSITIONS, LoopDomain.HAND_SLOTS),
     ),
     CompilerManifestEntry(
-        CompilerEmissionSite.SOURCE_TRUST_DECISION,
+        CompilerEmissionSite.SOURCE_APPLICABILITY_DECISION,
         ProgramTable.DECISIONS,
         (LoopDomain.TRANSITIONS,),
     ),
@@ -536,7 +624,7 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.COUNTERFACTUAL_CLUE_IDENTITY_RESTRICTION,
         ProgramTable.IDENTITY_RESTRICTIONS,
-        (LoopDomain.ACTIONS, LoopDomain.HAND_SLOTS),
+        (LoopDomain.TRANSITIONS, LoopDomain.ACTIONS, LoopDomain.HAND_SLOTS),
     ),
     CompilerManifestEntry(
         CompilerEmissionSite.EXACT_KNOWLEDGE_QUERY,
@@ -590,7 +678,12 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.ACTION_LICENSE,
         ProgramTable.ACTION_LICENSES,
-        (LoopDomain.ACTIONS, LoopDomain.CLASSIFIERS),
+        (
+            LoopDomain.TRANSITIONS,
+            LoopDomain.ACTIONS,
+            LoopDomain.CLASSIFIERS,
+            LoopDomain.LICENSE_CONTRIBUTIONS,
+        ),
     ),
     CompilerManifestEntry(
         CompilerEmissionSite.CONVENTION_SOURCE,
@@ -616,7 +709,7 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.ACTION_OUTPUT_CONTRIBUTION,
         ProgramTable.OUTPUT_CONTRIBUTIONS,
-        (LoopDomain.ACTIONS, LoopDomain.CLASSIFIERS),
+        (LoopDomain.TRANSITIONS, LoopDomain.ACTIONS, LoopDomain.CLASSIFIERS),
     ),
     CompilerManifestEntry(
         CompilerEmissionSite.CARD_OUTPUT_CONTRIBUTION,
@@ -675,7 +768,7 @@ PROPAGATOR_MANIFEST: tuple[PropagatorManifestEntry, ...] = (
         PropagatorSite.ACTION_LICENSE, (ProgramTable.ACTION_LICENSES,), 1, 1
     ),
     PropagatorManifestEntry(
-        PropagatorSite.SOURCE_TRUST_PROVENANCE,
+        PropagatorSite.SOURCE_PROVENANCE,
         (ProgramTable.SOURCES, ProgramTable.PROVENANCE),
         1,
         1,
@@ -693,74 +786,6 @@ PROPAGATOR_MANIFEST: tuple[PropagatorManifestEntry, ...] = (
 
 
 _DTYPE_SIZES = {"bool": 1, "uint8": 1, "int8": 1, "int16": 2, "uint32": 4, "int32": 4}
-
-# Per-row fixed-shape leaves. Multipliers account for bounded child arrays.
-_PROGRAM_ROW_LAYOUT: dict[ProgramTable, tuple[tuple[str, int], ...]] = {
-    ProgramTable.DECISIONS: (("bool", 1), ("uint8", 2), ("uint32", 1), ("int32", 1)),
-    ProgramTable.GUARDS: (("bool", 1), ("int32", 2), ("uint32", 1)),
-    ProgramTable.KNOWLEDGE_FRAMES: (
-        ("bool", 1),
-        ("uint8", 1),
-        ("int16", 1),
-        ("int8", 1),
-        ("int32", 1),
-    ),
-    ProgramTable.IDENTITY_RESTRICTIONS: (
-        ("bool", 1),
-        ("int32", 5),
-        ("uint32", 1),
-    ),
-    ProgramTable.KNOWLEDGE_QUERIES: (
-        ("bool", 1),
-        ("uint8", 1),
-        ("int32", 5),
-        ("uint32", 1),
-    ),
-    ProgramTable.CARDINALITIES: (
-        ("bool", 1),
-        ("int32", 4 + MAX_CARDS),
-        ("uint8", 2),
-        ("uint32", 1),
-    ),
-    ProgramTable.FOCUSED_INTERPRETATIONS: (
-        ("bool", 1),
-        ("int32", 7),
-        ("uint8", 1),
-    ),
-    ProgramTable.PLAY_CONNECTIONS: (
-        ("bool", 1),
-        ("int32", 7),
-        ("uint32", 1),
-    ),
-    ProgramTable.PLAY_PREREQUISITES: (
-        ("bool", 1),
-        ("int32", 7),
-        ("uint8", 1),
-        ("uint32", 1),
-    ),
-    ProgramTable.WITNESSES: (
-        ("bool", 1),
-        ("int32", 7),
-        ("uint8", 1),
-        ("uint32", 1),
-    ),
-    ProgramTable.OBLIGATIONS: (("bool", 1), ("int32", 8), ("uint8", 1)),
-    ProgramTable.PROGRESS: (("bool", 1), ("int32", 5), ("uint8", 1)),
-    ProgramTable.ACTION_LICENSES: (
-        ("bool", 2),
-        ("int32", 5),
-        ("uint8", 1),
-    ),
-    ProgramTable.SOURCES: (("bool", 2), ("int16", 2), ("int32", 2)),
-    ProgramTable.EVIDENCE_AVAILABILITY: (("bool", 2), ("int32", 4)),
-    ProgramTable.PROVENANCE: (("bool", 1), ("int32", 6 + 4), ("int16", 1)),
-    ProgramTable.OUTPUT_CONTRIBUTIONS: (
-        ("bool", 2),
-        ("uint8", 1),
-        ("int32", 6),
-        ("uint32", 1),
-    ),
-}
 
 
 def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
@@ -780,6 +805,10 @@ def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
         LoopDomain.EVIDENCE_FLAGS: NUM_EVIDENCE_FLAGS,
         LoopDomain.PLAY_PREREQUISITES: 4,
         LoopDomain.CARD_NOTE_KINDS: 12,
+        # One Follow clause, one focus-only Violation clause, and at most one
+        # side-card Violation clause per hand slot. Each clause is internally
+        # conjunctive; these bounded rows form the rule's DNF.
+        LoopDomain.LICENSE_CONTRIBUTIONS: topology.hand_size + 2,
     }
 
 
@@ -846,11 +875,17 @@ def _correctness_capacities(
     diagnoses = source_assignments if diagnostic else 0
     materialized_diagnoses = MAX_DIAGNOSES if diagnostic else 0
     guard_clauses_per_diagnosis = MAX_DIAGNOSIS_GUARD_CLAUSES if diagnostic else 0
-    full_signatures = diagnoses
-    symbolic_diagnosis_guards = diagnoses * max(solver.decision_domains, 1)
+    # ``diagnoses`` is the mathematical worst case.  Device storage is the
+    # separately reviewed all-or-nothing publication bound from ADR-0013.
+    # Never report the mathematical search space as though an array of that
+    # size were allocated.
+    full_signatures = materialized_diagnoses
+    symbolic_diagnosis_guards = (
+        materialized_diagnoses * guard_clauses_per_diagnosis * MAX_CARDS
+    )
     consensus_rows = table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS] if diagnostic else 0
     diagnostic_payload_rows = (
-        diagnoses
+        materialized_diagnoses
         * (
             table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS]
             + table_rows[ProgramTable.PLAY_CONNECTIONS]
@@ -876,7 +911,19 @@ def _correctness_capacities(
         trail_entries=solver.trail_entries,
         query_rows=query_rows,
         continuation_frames=continuation_frames,
-        active_work_items=solver.propagation_queue_slots,
+        work_arena_active=MAX_ACTIVE_WORK_WINDOW,
+        work_arena_base_depth=MAX_ACTIVE_WORK_WINDOW,
+        work_arena_depth=MAX_ACTIVE_WORK_WINDOW,
+        work_arena_decision_domains=(MAX_ACTIVE_WORK_WINDOW * solver.decision_domains),
+        work_arena_guard_status=(
+            MAX_ACTIVE_WORK_WINDOW * table_rows[ProgramTable.GUARDS]
+        ),
+        work_arena_consistent=MAX_ACTIVE_WORK_WINDOW,
+        work_arena_cursor=MAX_ACTIVE_WORK_WINDOW * solver.decision_domains,
+        work_arena_trail_domain=(MAX_ACTIVE_WORK_WINDOW * solver.decision_domains),
+        work_arena_peak_active=1,
+        work_arena_fork_count=1,
+        work_arena_backpressure_count=1,
         solver_rows=sum(
             (
                 solver.decision_domains,
@@ -957,6 +1004,61 @@ def _capacity_proofs(
                 correctness.continuation_frames,
             ),
             CapacityProof(
+                "work_arena.active",
+                "reviewed_static_active_work_window_ceiling",
+                correctness.work_arena_active,
+            ),
+            CapacityProof(
+                "work_arena.base_depth",
+                "reviewed_static_active_work_window_ceiling",
+                correctness.work_arena_base_depth,
+            ),
+            CapacityProof(
+                "work_arena.depth",
+                "reviewed_static_active_work_window_ceiling",
+                correctness.work_arena_depth,
+            ),
+            CapacityProof(
+                "work_arena.decision_domains",
+                "reviewed_static_active_work_window_ceiling * decision_domains",
+                correctness.work_arena_decision_domains,
+            ),
+            CapacityProof(
+                "work_arena.guard_status",
+                "reviewed_static_active_work_window_ceiling * guard_rows",
+                correctness.work_arena_guard_status,
+            ),
+            CapacityProof(
+                "work_arena.consistent",
+                "reviewed_static_active_work_window_ceiling",
+                correctness.work_arena_consistent,
+            ),
+            CapacityProof(
+                "work_arena.cursor",
+                "reviewed_static_active_work_window_ceiling * decision_domains",
+                correctness.work_arena_cursor,
+            ),
+            CapacityProof(
+                "work_arena.trail_domain",
+                "reviewed_static_active_work_window_ceiling * decision_domains",
+                correctness.work_arena_trail_domain,
+            ),
+            CapacityProof(
+                "work_arena.peak_active",
+                "one_saturating_scheduler_measurement",
+                correctness.work_arena_peak_active,
+            ),
+            CapacityProof(
+                "work_arena.fork_count",
+                "one_saturating_scheduler_measurement",
+                correctness.work_arena_fork_count,
+            ),
+            CapacityProof(
+                "work_arena.backpressure_count",
+                "one_saturating_scheduler_measurement",
+                correctness.work_arena_backpressure_count,
+            ),
+            CapacityProof(
                 "diagnoses",
                 "binary_convention_source_applicability_assignments",
                 correctness.diagnoses,
@@ -995,13 +1097,17 @@ def _account(elements: dict[str, int]) -> ByteAccounting:
     return ByteAccounting(by_dtype=by_dtype, total=sum(item.bytes for item in by_dtype))
 
 
-def _program_bytes(compiler: CompilerCapacityManifest) -> ByteAccounting:
-    elements: dict[str, int] = {"int32": len(ProgramTable)}
-    for table in ProgramTable:
-        rows = compiler.table_rows[table]
-        for dtype, multiplier in _PROGRAM_ROW_LAYOUT[table]:
-            elements[dtype] = elements.get(dtype, 0) + rows * multiplier
-    return _account(elements)
+def _program_bytes(manifest: CapacityManifest) -> ByteAccounting:
+    """Measure the actual maximum compiled-program pytree.
+
+    The import is intentionally local: ``program`` depends on the manifest
+    schema, while byte generation happens only after this module is fully
+    imported and a provisional manifest exists.
+    """
+
+    from .program import maximum_constraint_program
+
+    return account_pytree_bytes(maximum_constraint_program(manifest))
 
 
 def _solver_bytes(solver: SolverCapacityManifest) -> ByteAccounting:
@@ -1029,39 +1135,362 @@ def _cache_bytes(caches: CacheCapacities) -> ByteAccounting:
     return _account({"bool": rows, "int32": rows * 2, "uint32": rows})
 
 
+def _accounting_request(topology: TopologyShape) -> HSMEvaluationRequest:
+    """Construct one canonical request solely for fixed-shape allocation."""
+
+    return HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(topology.action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(topology.action_count - 1, dtype=jnp.int8),
+        legal_action_mask=(
+            jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < topology.action_count
+        ),
+        semantic_profile=SemanticProfile(
+            mcvp_enabled=jnp.asarray(False, dtype=jnp.bool_)
+        ),
+    )
+
+
+def _accounting_full_payload(
+    topology: TopologyShape,
+) -> HSMFullDiagnosticPayload:
+    """Allocate the actual bounded full-diagnostic public payload."""
+
+    request = _accounting_request(topology)
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(1, dtype=jnp.uint32),
+        request=request,
+    )
+
+    def add_diagnosis_axis(tree):
+        return jax.tree_util.tree_map(
+            lambda value: jnp.broadcast_to(
+                value,
+                (MAX_DIAGNOSES,) + value.shape,
+            ),
+            tree,
+        )
+
+    diagnoses = HSMDiagnoses(
+        count=jnp.asarray(0, dtype=jnp.int32),
+        valid=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.bool_),
+        convention_applications=ConventionApplications(
+            count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int16),
+            valid=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                dtype=jnp.bool_,
+            ),
+            applicable=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                dtype=jnp.bool_,
+            ),
+            source_transition_index=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                -1,
+                dtype=jnp.int16,
+            ),
+            historical_actor=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                -1,
+                dtype=jnp.int8,
+            ),
+            outer_observer=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                -1,
+                dtype=jnp.int8,
+            ),
+            rule_id=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                -1,
+                dtype=jnp.int16,
+            ),
+            meaning_id=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                -1,
+                dtype=jnp.int16,
+            ),
+            subject_kind=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                dtype=jnp.uint8,
+            ),
+            subject_id=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                -1,
+                dtype=jnp.int16,
+            ),
+            provenance_id=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSTIC_OUTPUTS),
+                -1,
+                dtype=jnp.int32,
+            ),
+        ),
+        physical_guard=HSMPhysicalGuard(
+            count=jnp.zeros((MAX_DIAGNOSES,), dtype=jnp.int32),
+            valid=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
+                dtype=jnp.bool_,
+            ),
+            application_valid=jnp.zeros(
+                (
+                    MAX_DIAGNOSES,
+                    MAX_DIAGNOSIS_GUARD_CLAUSES,
+                    MAX_DIAGNOSTIC_OUTPUTS,
+                ),
+                dtype=jnp.bool_,
+            ),
+            application_applicable=jnp.zeros(
+                (
+                    MAX_DIAGNOSES,
+                    MAX_DIAGNOSIS_GUARD_CLAUSES,
+                    MAX_DIAGNOSTIC_OUTPUTS,
+                ),
+                dtype=jnp.bool_,
+            ),
+            card_valid=jnp.zeros(
+                (
+                    MAX_DIAGNOSES,
+                    MAX_DIAGNOSIS_GUARD_CLAUSES,
+                    MAX_CARDS,
+                ),
+                dtype=jnp.bool_,
+            ),
+            identity_domain_mask=jnp.zeros(
+                (
+                    MAX_DIAGNOSES,
+                    MAX_DIAGNOSIS_GUARD_CLAUSES,
+                    MAX_CARDS,
+                ),
+                dtype=jnp.uint32,
+            ),
+            physical_feasibility_proven=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
+                dtype=jnp.bool_,
+            ),
+            evidence_boundary=jnp.full(
+                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
+                -1,
+                dtype=jnp.int16,
+            ),
+            semantic_profile_id=jnp.zeros(
+                (MAX_DIAGNOSES, MAX_DIAGNOSIS_GUARD_CLAUSES),
+                dtype=jnp.uint32,
+            ),
+        ),
+        card_notes=add_diagnosis_axis(result.card_notes),
+        play_connections=add_diagnosis_axis(result.play_connections),
+        obligations=add_diagnosis_axis(result.obligations),
+        action_classification=add_diagnosis_axis(result.action_classification),
+    )
+    return HSMFullDiagnosticPayload(
+        result=result,
+        diagnoses=diagnoses,
+        consensus=HSMConsensusProjection(
+            card_notes=result.card_notes,
+            play_connections=result.play_connections,
+            obligations=result.obligations,
+            action_classification=result.action_classification,
+        ),
+    )
+
+
+def _accounting_selected_projection(
+    topology: TopologyShape,
+) -> HSMSelectedActionProjection:
+    """Allocate the actual selected-action public projection."""
+
+    request = _accounting_request(topology)
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(1, dtype=jnp.uint32),
+        request=request,
+    )
+    return HSMSelectedActionProjection(
+        generation_id=result.generation_id,
+        target_boundary=result.target_boundary,
+        evidence_boundary=result.evidence_boundary,
+        perspective_player=result.perspective_player,
+        semantic_program_id=result.semantic_program_id,
+        semantic_profile_id=result.semantic_profile_id,
+        selected_action_id=jnp.asarray(0, dtype=jnp.int8),
+        mistaken_actions=result.mistaken_actions,
+        final_follow=jnp.asarray(False, dtype=jnp.bool_),
+        final_violation=jnp.asarray(False, dtype=jnp.bool_),
+        rule_follow_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
+        rule_violation_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
+    )
+
+
+def _accounting_failure(topology: TopologyShape) -> HSMEvaluationFailure:
+    """Allocate the actual shared typed-failure public payload."""
+
+    request = _accounting_request(topology)
+    int16_padding = jnp.full(
+        (MAX_UNSATISFIABLE_CORE_ROWS,),
+        -1,
+        dtype=jnp.int16,
+    )
+    invariant_padding = jnp.full(
+        (MAX_INVARIANT_FAILURES,),
+        -1,
+        dtype=jnp.int16,
+    )
+    return HSMEvaluationFailure(
+        category=jnp.asarray(0, dtype=jnp.uint8),
+        phase=jnp.asarray(0, dtype=jnp.uint8),
+        generation_id=jnp.asarray(1, dtype=jnp.uint32),
+        target_boundary=request.target_boundary,
+        evidence_boundary=request.evidence_boundary,
+        perspective_player=request.perspective_player,
+        topology_id=jnp.asarray(topology.num_players, dtype=jnp.uint8),
+        capacity_manifest_id=jnp.zeros((32,), dtype=jnp.uint8),
+        semantic_program_id=canonical_semantic_program_digest(),
+        semantic_profile_id=request.semantic_profile.profile_id,
+        legal_action_mask=request.legal_action_mask,
+        unsatisfiable_core=HSMUnsatisfiableCore(
+            count=jnp.asarray(0, dtype=jnp.int16),
+            valid=jnp.zeros(
+                (MAX_UNSATISFIABLE_CORE_ROWS,),
+                dtype=jnp.bool_,
+            ),
+            coordinate_kind=jnp.zeros(
+                (MAX_UNSATISFIABLE_CORE_ROWS,),
+                dtype=jnp.uint8,
+            ),
+            transition_index=int16_padding,
+            rule_index=int16_padding,
+            subject_index=int16_padding,
+            evidence_boundary=int16_padding,
+            provenance_id=jnp.full(
+                (MAX_UNSATISFIABLE_CORE_ROWS,),
+                -1,
+                dtype=jnp.int32,
+            ),
+            subset_minimal=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+        invariant_failure=HSMInvariantFailure(
+            primary_defect=jnp.asarray(0, dtype=jnp.uint8),
+            count=jnp.asarray(0, dtype=jnp.int16),
+            valid=jnp.zeros((MAX_INVARIANT_FAILURES,), dtype=jnp.bool_),
+            defect=jnp.zeros((MAX_INVARIANT_FAILURES,), dtype=jnp.uint8),
+            transition_index=invariant_padding,
+            rule_index=invariant_padding,
+            subject_index=invariant_padding,
+            evidence_boundary=invariant_padding,
+            provenance_id=jnp.full(
+                (MAX_INVARIANT_FAILURES,),
+                -1,
+                dtype=jnp.int32,
+            ),
+        ),
+    )
+
+
+def allocate_correctness_storage(
+    topology: TopologyShape,
+    output_mode: OutputMode,
+    correctness: CorrectnessCapacities,
+) -> CorrectnessStorage:
+    """Allocate the exact pytree measured as non-program correctness storage."""
+
+    output = (
+        _accounting_full_payload(topology)
+        if output_mode is OutputMode.FULL_DIAGNOSTIC
+        else _accounting_selected_projection(topology)
+    )
+    return CorrectnessStorage(
+        formula_valid=jnp.zeros((correctness.formula_rows,), dtype=jnp.bool_),
+        formula_edges=jnp.zeros((correctness.formula_edges,), dtype=jnp.int32),
+        provenance_edges=jnp.zeros(
+            (correctness.provenance_edges,),
+            dtype=jnp.int32,
+        ),
+        dependency_edges=jnp.zeros(
+            (correctness.dependency_edges,),
+            dtype=jnp.int32,
+        ),
+        slice_rows=jnp.zeros((correctness.slice_rows,), dtype=jnp.int32),
+        propagation_rows=jnp.zeros(
+            (correctness.propagation_rows,),
+            dtype=jnp.bool_,
+        ),
+        mutable_state_cells=jnp.zeros(
+            (correctness.mutable_state_cells,),
+            dtype=jnp.uint32,
+        ),
+        trail_entries=jnp.zeros(
+            (correctness.trail_entries,),
+            dtype=jnp.int32,
+        ),
+        query_rows=jnp.zeros((correctness.query_rows,), dtype=jnp.int32),
+        continuation_frames=jnp.zeros(
+            (correctness.continuation_frames,),
+            dtype=jnp.int32,
+        ),
+        work_arena_active=jnp.zeros(
+            (correctness.work_arena_active,),
+            dtype=jnp.bool_,
+        ),
+        work_arena_base_depth=jnp.zeros(
+            (correctness.work_arena_base_depth,),
+            dtype=jnp.int32,
+        ),
+        work_arena_depth=jnp.zeros(
+            (correctness.work_arena_depth,),
+            dtype=jnp.int32,
+        ),
+        work_arena_decision_domains=jnp.zeros(
+            (
+                MAX_ACTIVE_WORK_WINDOW,
+                correctness.work_arena_decision_domains // MAX_ACTIVE_WORK_WINDOW,
+            ),
+            dtype=jnp.uint32,
+        ),
+        work_arena_guard_status=jnp.zeros(
+            (
+                MAX_ACTIVE_WORK_WINDOW,
+                correctness.work_arena_guard_status // MAX_ACTIVE_WORK_WINDOW,
+            ),
+            dtype=jnp.int8,
+        ),
+        work_arena_consistent=jnp.zeros(
+            (correctness.work_arena_consistent,),
+            dtype=jnp.bool_,
+        ),
+        work_arena_cursor=jnp.zeros(
+            (
+                MAX_ACTIVE_WORK_WINDOW,
+                correctness.work_arena_cursor // MAX_ACTIVE_WORK_WINDOW,
+            ),
+            dtype=jnp.int8,
+        ),
+        work_arena_trail_domain=jnp.zeros(
+            (
+                MAX_ACTIVE_WORK_WINDOW,
+                correctness.work_arena_trail_domain // MAX_ACTIVE_WORK_WINDOW,
+            ),
+            dtype=jnp.uint32,
+        ),
+        work_arena_peak_active=jnp.asarray(0, dtype=jnp.int32),
+        work_arena_fork_count=jnp.asarray(0, dtype=jnp.int32),
+        work_arena_backpressure_count=jnp.asarray(0, dtype=jnp.int32),
+        output=output,
+        failure=_accounting_failure(topology),
+        success_valid=jnp.asarray(False, dtype=jnp.bool_),
+        failure_valid=jnp.asarray(False, dtype=jnp.bool_),
+        capacity_exceeded=jnp.asarray(False, dtype=jnp.bool_),
+    )
+
+
 def _correctness_bytes(
+    topology: TopologyShape,
+    output_mode: OutputMode,
     correctness: CorrectnessCapacities,
 ) -> ByteAccounting:
-    """Account for every declared non-program correctness structure."""
+    """Measure actual fixed-shape correctness and public outcome pytrees."""
 
-    return _account(
-        {
-            "bool": (
-                correctness.formula_rows
-                + correctness.propagation_rows
-                + correctness.consensus_rows
-            ),
-            "uint32": correctness.symbolic_diagnosis_guards,
-            "int32": (
-                correctness.formula_edges
-                + correctness.provenance_edges
-                + correctness.dependency_edges
-                + correctness.slice_rows
-                + correctness.mutable_state_cells
-                + correctness.trail_entries
-                + correctness.query_rows
-                + correctness.continuation_frames
-                + correctness.active_work_items
-                + correctness.full_signatures
-                + correctness.diagnoses
-                + correctness.materialized_diagnoses
-                + correctness.guard_clauses_per_diagnosis
-                + correctness.diagnostic_payload_rows
-                + correctness.result_rows
-                + correctness.core_rows
-                + correctness.invariant_rows
-            ),
-        }
+    return account_pytree_bytes(
+        allocate_correctness_storage(topology, output_mode, correctness)
     )
 
 
@@ -1154,14 +1583,19 @@ def _generate_manifest(
         correctness=correctness,
         proofs=_capacity_proofs(topology, compiler, solver, correctness),
         dtype_ranges=_REQUIRED_DTYPE_RANGES,
-        program_bytes=_program_bytes(compiler),
+        program_bytes=_account({}),
         solver_bytes=_solver_bytes(solver),
-        correctness_bytes=_correctness_bytes(correctness),
+        correctness_bytes=_correctness_bytes(
+            topology,
+            output_mode,
+            correctness,
+        ),
         caches=caches,
         cache_bytes=_cache_bytes(caches),
         fixed_device_feasible=(max(correctness.__dict__.values()) <= 2_147_483_647),
         manifest_id="",
     )
+    manifest = replace(manifest, program_bytes=_program_bytes(manifest))
     validate_manifest_registry(COMPILER_MANIFEST, PROPAGATOR_MANIFEST, manifest)
     return _with_manifest_identity(manifest)
 
@@ -1246,14 +1680,19 @@ def generate_shared_capacity_manifest() -> CapacityManifest:
         correctness=correctness,
         proofs=_capacity_proofs(topology, compiler, solver, correctness),
         dtype_ranges=_REQUIRED_DTYPE_RANGES,
-        program_bytes=_program_bytes(compiler),
+        program_bytes=_account({}),
         solver_bytes=_solver_bytes(solver),
-        correctness_bytes=_correctness_bytes(correctness),
+        correctness_bytes=_correctness_bytes(
+            topology,
+            OutputMode.SELECTED_ACTION,
+            correctness,
+        ),
         caches=CacheCapacities(),
         cache_bytes=_cache_bytes(CacheCapacities()),
         fixed_device_feasible=(max(correctness.__dict__.values()) <= 2_147_483_647),
         manifest_id="",
     )
+    manifest = replace(manifest, program_bytes=_program_bytes(manifest))
     return _with_manifest_identity(manifest)
 
 
@@ -1285,7 +1724,7 @@ def generate_unreachable_history_superset_capacity_manifest() -> CapacityManifes
 def build_static_executable_key(
     manifest: CapacityManifest,
     *,
-    semantic_program_id: str,
+    semantic_program_id: str = CANONICAL_SEMANTIC_PROGRAM_ID,
     workload: WorkloadShape,
     scheduler: SchedulerShape,
     instrumentation_mode: InstrumentationMode,
@@ -1306,8 +1745,10 @@ def build_static_executable_key(
         ValueError: If a supplied identity or mode is invalid.
     """
 
-    if not semantic_program_id:
-        raise ValueError("semantic_program_id must be non-empty")
+    if semantic_program_id != CANONICAL_SEMANTIC_PROGRAM_ID:
+        raise ValueError(
+            "semantic_program_id must be the canonical SHA-256 program identity"
+        )
     if not isinstance(instrumentation_mode, InstrumentationMode):
         raise ValueError("instrumentation_mode must be generated")
     return StaticExecutableKey(

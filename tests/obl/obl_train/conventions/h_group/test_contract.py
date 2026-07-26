@@ -25,7 +25,6 @@ from obl.obl_train.conventions.h_group.contract import (
     CanonicalTransition,
     Classifier,
     EvidenceFlag,
-    ExactStatus,
     FocusedMeaning,
     GroundedRepair,
     HSMEvaluationRequest,
@@ -90,7 +89,6 @@ def test_empty_result_exposes_the_complete_fixed_shape_contract() -> None:
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=_request(),
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
 
     assert isinstance(result, HSMResult)
@@ -134,7 +132,6 @@ def test_empty_result_exposes_the_complete_fixed_shape_contract() -> None:
         MAX_ACTIONS,
         NUM_EVIDENCE_FLAGS,
     )
-    assert result.relaxed_sources.valid.shape == (MAX_TRANSITIONS,)
     assert len(jax.tree_util.tree_leaves(result)) > 0
     assert all(
         "workflow" not in field.name and "delayed" not in field.name
@@ -148,7 +145,6 @@ def test_final_masks_are_disjoint_non_complementary_and_noop_neutral() -> None:
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=_request(),
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     classification = result.action_classification.replace(
         available=jnp.asarray(True, dtype=jnp.bool_),
@@ -175,7 +171,6 @@ def test_result_validation_rejects_overlapping_final_masks() -> None:
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=_request(),
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     classification = result.action_classification.replace(
         final_follow_mask=result.action_classification.final_follow_mask.at[0].set(
@@ -200,7 +195,6 @@ def test_result_validation_rejects_capacity_overflow() -> None:
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     capacity = result.capacity_diagnostics.replace(
         within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_),
@@ -218,7 +212,6 @@ def test_result_validation_rejects_per_rule_noop_classification() -> None:
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     classification = result.action_classification.replace(
         available=jnp.asarray(True, dtype=jnp.bool_),
@@ -241,7 +234,6 @@ def test_result_validation_rejects_rows_when_classification_is_unavailable() -> 
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     classification = result.action_classification.replace(
         rule_violation_mask=result.action_classification.rule_violation_mask.at[
@@ -274,7 +266,6 @@ def test_result_validation_rejects_per_rule_rows_outside_the_action_projection(
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     classification = result.action_classification.replace(
         available=jnp.asarray(True, dtype=jnp.bool_),

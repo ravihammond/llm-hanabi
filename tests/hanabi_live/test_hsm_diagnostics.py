@@ -19,7 +19,6 @@ from hanabi_live.hsm_inspector import service_hsm_snapshot_requests
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
-    ExactStatus,
     HSMEvaluationRequest,
     empty_hsm_result,
 )
@@ -78,7 +77,6 @@ class _RecordingLiveAdapter:
         result = empty_hsm_result(
             generation_id=history.archive.generation_id,
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
         return result.replace(
             action_classification=result.action_classification.replace(

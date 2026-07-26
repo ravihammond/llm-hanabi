@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import fields
-
 from flax import struct
 import jax
 import jax.numpy as jnp
@@ -13,6 +11,7 @@ from .archive import CardZone, ObserverReplayProjection
 from .focused_clues import select_focus_slot
 from .contract import (
     MAX_ACTIONS,
+    MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_CONNECTIONS,
     MAX_DIAGNOSTIC_OUTPUTS,
@@ -26,35 +25,46 @@ from .contract import (
     ActionKind,
     CardNotes,
     Classifier,
+    ConventionApplications,
     EvidenceFlag,
-    ExactStatus,
     FocusedMeaning,
+    HSMApplicationMeaning,
+    HSMApplicationRule,
+    HSMApplicationSubjectKind,
     HSMEvaluationRequest,
     HSMFullDiagnosticComputation,
+    HSMPhysicalGuard,
     HSMDiagnoses,
     HSMConsensusProjection,
     HSMResult,
-    RelaxedSources,
+    MistakenActions,
     ObligationKind,
     empty_hsm_result,
 )
 from .manifests import ProgramTable, generate_shared_capacity_manifest
 from .program import (
+    ActionLicenseTable,
     CardinalityTable,
     DecisionKind,
     GuardedTemporalConstraintProgram,
     KnowledgeFrameTable,
     KnowledgeFrameKind,
     LicenseKind,
+    OutputContributionTable,
     OutputKind,
+    ProgressState,
+    WitnessKind,
+    compiled_program_invariant_defect as _program_invariant_defect,
     empty_constraint_program,
     validate_constraint_program,
 )
 from .solver import (
+    MultiRootExactSummary,
     SolverState,
     initialize_solver_state,
     solve_knowledge_frame,
     solve_knowledge_queries,
+    solve_exact_multi_root,
     solve_exact_program,
     solve_exact_selected_program,
     validate_query_dependencies,
@@ -65,7 +75,7 @@ _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _SHARED_MANIFEST = generate_shared_capacity_manifest()
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
-_AGGREGATE_RESTRICTION_CAPACITY = MAX_CARDS + MAX_CONNECTIONS * (MAX_CARDS + 1)
+_LICENSE_CONTRIBUTION_COUNT = MAX_HAND_SIZE + 2
 
 
 def _representative_identity(
@@ -224,11 +234,12 @@ def _literal_identity_masks_for_observer(
 
 
 @jit
-def _historical_unambiguous_ready_play_cards(
+def _historical_unambiguous_ready_play_source_transition(
     archive: ObserverReplayProjection,
     boundary: jnp.ndarray,
+    disabled_source_transitions: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Return cards whose earlier focus was ready Play without a Save peer."""
+    """Return one active ready-Play source transition for every Stable Card."""
 
     transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
     past_clue = (transition_axis < boundary) & (
@@ -328,12 +339,41 @@ def _historical_unambiguous_ready_play_cards(
     )
     critical_save = focus_on_chop & critical & (focus_rank != 4) & ~ready
     supported = (
-        past_clue & unambiguously_ready & ~(five_save | two_save | critical_save)
+        past_clue
+        & ~disabled_source_transitions
+        & unambiguously_ready
+        & ~(five_save | two_save | critical_save)
     )
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
-    return jnp.any(
-        supported[:, None] & (archive.focus_card_id[:, None] == card_axis[None, :]),
+    matching_source = supported[:, None] & (
+        archive.focus_card_id[:, None] == card_axis[None, :]
+    )
+    source = jnp.min(
+        jnp.where(
+            matching_source,
+            transition_axis[:, None],
+            jnp.asarray(MAX_TRANSITIONS, dtype=jnp.int16),
+        ),
         axis=0,
+    )
+    return jnp.where(source < MAX_TRANSITIONS, source, jnp.int16(-1))
+
+
+@jit
+def _historical_unambiguous_ready_play_cards(
+    archive: ObserverReplayProjection,
+    boundary: jnp.ndarray,
+    disabled_source_transitions: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return cards whose earlier focus was ready Play without a Save peer."""
+
+    return (
+        _historical_unambiguous_ready_play_source_transition(
+            archive,
+            boundary,
+            disabled_source_transitions,
+        )
+        >= 0
     )
 
 
@@ -342,14 +382,20 @@ def _project_historical_card_notes(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     card_notes: CardNotes,
+    disabled_source_transitions: jnp.ndarray,
+    semantic_actor: jnp.ndarray,
 ) -> CardNotes:
     """Replay accepted focused meanings onto the observer's current hand."""
 
     transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
     past = transition_axis < request.target_boundary
-    clue = past & (
-        (archive.transition_action_kind == int(ActionKind.REVEAL_COLOR))
-        | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
+    clue = (
+        past
+        & ~disabled_source_transitions
+        & (
+            (archive.transition_action_kind == int(ActionKind.REVEAL_COLOR))
+            | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
+        )
     )
     targets = jnp.clip(archive.transition_target_player, 0, MAX_PLAYERS - 1)
     hands = archive.hand_card_ids[transition_axis, targets]
@@ -440,7 +486,7 @@ def _project_historical_card_notes(
     current_cards = card_notes.stable_card_id
     applies = (
         clue[:, None]
-        & (archive.transition_target_player[:, None] == request.perspective_player)
+        & (archive.transition_target_player[:, None] == semantic_actor)
         & (archive.focus_card_id[:, None] == current_cards[None, :])
         & card_notes.valid[None, :]
     )
@@ -464,7 +510,7 @@ def _project_historical_card_notes(
     trash_bits |= _known_duplicate_trash_identity_mask(
         archive,
         request.target_boundary,
-        request.perspective_player,
+        semantic_actor,
         card_notes.candidate_identity_mask,
     )
     return card_notes.replace(
@@ -485,17 +531,18 @@ def _project_candidate_clues(
     request: HSMEvaluationRequest,
     result: HSMResult,
     program: GuardedTemporalConstraintProgram,
+    roots: CompiledSemanticRootIndex,
+    disabled_source_transitions: jnp.ndarray,
 ) -> HSMResult:
     """Classify physically legal focused clues at the selected boundary."""
 
     action_axis = jnp.arange(request.legal_action_mask.shape[0], dtype=jnp.int32)
+    acting_player = archive.current_player[request.target_boundary]
     hand_size = archive.hand_size.astype(jnp.int32)
     clue_start = 2 * hand_size
     color_span = 5 * (archive.num_players.astype(jnp.int32) - 1)
     clue_end = request.noop_action_id.astype(jnp.int32)
-    owns_decision = (
-        archive.current_player[request.target_boundary] == request.perspective_player
-    ) & ~archive.terminal[request.target_boundary]
+    owns_decision = ~archive.terminal[request.target_boundary]
     clue_valid = (
         (action_axis >= clue_start)
         & (action_axis < clue_end)
@@ -511,7 +558,7 @@ def _project_candidate_clues(
     )
     recipient_offset = clue_local // 5 + 1
     recipient = (
-        request.perspective_player.astype(jnp.int32) + recipient_offset
+        acting_player.astype(jnp.int32) + recipient_offset
     ) % archive.num_players.astype(jnp.int32)
     clue_value = clue_local % 5
 
@@ -564,20 +611,43 @@ def _project_candidate_clues(
     card_in_hand = archive.card_zone[request.target_boundary] == int(CardZone.HAND)
     card_owner = archive.card_owner_seat[request.target_boundary]
     unambiguous_ready_play = _historical_unambiguous_ready_play_cards(
-        archive, request.target_boundary
+        archive,
+        request.target_boundary,
+        disabled_source_transitions,
     )
     actor_literal_masks = _literal_identity_masks_for_observer(
-        archive, request.target_boundary, request.perspective_player
+        archive, request.target_boundary, acting_player
+    )
+    note_cards = jnp.clip(result.card_notes.stable_card_id, 0, MAX_CARDS - 1)
+    semantic_ready_mask_by_card = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
+        .at[jnp.where(result.card_notes.valid, note_cards, MAX_CARDS),]
+        .set(
+            jnp.where(
+                result.card_notes.valid,
+                result.card_notes.ready_play_identity_mask,
+                jnp.uint32(0),
+            ),
+            mode="drop",
+        )
     )
     prerequisite_identity_bits = jnp.left_shift(
         jnp.uint32(1), prerequisite_identity.astype(jnp.uint32)
     )
-    # Other hands are visible to the actor. A prerequisite in the actor's own
-    # hand is usable only when public clue information fixes its exact identity;
-    # physical self-card truth must never license a waiting Play.
-    prerequisite_observable = (
-        card_owner[None, None, :] != request.perspective_player
-    ) | (actor_literal_masks[None, None, :] == prerequisite_identity_bits[:, :, None])
+    # Other hands are physically visible to the actor. A prerequisite in the
+    # actor's own hand is usable only when literal evidence or an earlier
+    # canonical ready-Play meaning fixes the needed identity. The latter comes
+    # from actor-relative Card Notes, never from the outer observer's singleton
+    # physical domain.
+    actor_knows_prerequisite = (
+        actor_literal_masks[None, None, :] == prerequisite_identity_bits[:, :, None]
+    ) | (
+        semantic_ready_mask_by_card[None, None, :]
+        == prerequisite_identity_bits[:, :, None]
+    )
+    prerequisite_observable = (card_owner[None, None, :] != acting_player) | (
+        actor_knows_prerequisite
+    )
     prerequisite_matches = (
         previously_touched_by_card[None, None, :]
         & card_in_hand[None, None, :]
@@ -610,7 +680,7 @@ def _project_candidate_clues(
     # A Finesse belongs to the player who acts immediately after the clue giver,
     # before the more distant recipient can act on the focused Play clue.
     finesse_owner = jnp.broadcast_to(
-        (request.perspective_player + 1) % archive.num_players, recipient.shape
+        (acting_player + 1) % archive.num_players, recipient.shape
     )
     finesse_hand = archive.hand_card_ids[request.target_boundary, finesse_owner]
     safe_finesse_hand = jnp.clip(finesse_hand, 0, MAX_CARDS - 1)
@@ -628,7 +698,7 @@ def _project_candidate_clues(
         (prerequisite_axis[None, :] == 0)
         & prerequisite_needed
         & (prompt_owner_count_by_prerequisite == 0)
-        & (finesse_owner[:, None] != request.perspective_player)
+        & (finesse_owner[:, None] != acting_player)
         & (finesse_card[:, None] >= 0)
         & ~previously_touched_by_card[safe_finesse_card][:, None]
         & (
@@ -660,7 +730,7 @@ def _project_candidate_clues(
     visible_identity = _representative_identity(archive, visible_safe)
     visible_to_actor = (visible_hands >= 0) & (
         jnp.arange(archive.hand_card_ids.shape[1], dtype=jnp.int8)[:, None]
-        != request.perspective_player
+        != acting_player
     )
     matching_visible = visible_to_actor[None, :, :] & (
         visible_identity[None, :, :] == focus_identity[:, None, None]
@@ -753,17 +823,19 @@ def _project_candidate_clues(
     false_branch_domains = jnp.where(
         branch_decision, jnp.uint32(1), root_state.decision_domains
     )
-    compact_action_index = jnp.cumsum(clue_valid.astype(jnp.int32)) - 1
+    root_guard_ids = roots.clue_guard_id[request.target_boundary]
 
     def solve_candidate_post_clue(args):
-        valid, compact_index, candidate_recipient, candidate_cards, literal_masks = args
-        safe_compact_index = jnp.clip(
-            compact_index, 0, program.guards.valid.shape[0] - 1
-        )
-        decision_id = program.guards.decision_id[safe_compact_index]
+        valid, guard_id, candidate_recipient, candidate_cards, literal_masks = args
+        safe_guard_id = jnp.clip(guard_id, 0, program.guards.valid.shape[0] - 1)
+        decision_id = program.guards.decision_id[safe_guard_id]
         safe_decision_id = jnp.maximum(decision_id, 0)
         decision_domains = false_branch_domains.at[safe_decision_id].set(
-            jnp.where(valid, jnp.uint32(2), false_branch_domains[safe_decision_id])
+            jnp.where(
+                valid & (guard_id >= 0),
+                jnp.uint32(2),
+                false_branch_domains[safe_decision_id],
+            )
         )
         state = root_state.replace(decision_domains=decision_domains)
         frame_id = _knowledge_frame_id(
@@ -777,13 +849,18 @@ def _project_candidate_clues(
             solution = solve_knowledge_frame(program, frame_id, state)
             return solution.identity_domains[candidate_cards]
 
-        return lax.cond(valid, solve, lambda _: literal_masks, operand=None)
+        return lax.cond(
+            valid & (guard_id >= 0),
+            solve,
+            lambda _: literal_masks,
+            operand=None,
+        )
 
     post_clue_identity_mask = lax.map(
         solve_candidate_post_clue,
         (
             clue_valid,
-            compact_action_index,
+            root_guard_ids,
             recipient,
             safe_cards,
             post_clue_literal_mask,
@@ -795,7 +872,9 @@ def _project_candidate_clues(
     # the receiver's own cards, literal knowledge must fix the identity; other
     # hands are physically visible to that receiver.
     supported_ready_card = _historical_unambiguous_ready_play_cards(
-        archive, request.target_boundary
+        archive,
+        request.target_boundary,
+        disabled_source_transitions,
     )
     current_owner = archive.card_owner_seat[request.target_boundary]
     receiver_observes_identity = (
@@ -943,9 +1022,12 @@ def _project_candidate_clues(
         ).astype(jnp.int8),
         focus_identity_mask=jnp.where(
             connection_valid,
-            jnp.left_shift(jnp.uint32(1), focus_identity[connection_actions]),
+            jnp.left_shift(
+                jnp.uint32(1),
+                focus_identity[connection_actions].astype(jnp.uint32),
+            ),
             jnp.uint32(0),
-        ),
+        ).astype(jnp.uint32),
         prerequisite_count=jnp.where(
             connection_valid, selected_prerequisite_count, 0
         ).astype(jnp.int8),
@@ -956,9 +1038,12 @@ def _project_candidate_clues(
         ).astype(jnp.int8),
         prerequisite_identity_masks=jnp.where(
             connection_valid[:, None] & selected_prerequisite_valid,
-            jnp.left_shift(jnp.uint32(1), selected_prerequisite_identity),
+            jnp.left_shift(
+                jnp.uint32(1),
+                selected_prerequisite_identity.astype(jnp.uint32),
+            ),
             jnp.uint32(0),
-        ),
+        ).astype(jnp.uint32),
     )
     selected_prompt = prompt_connection[connection_actions] & connection_valid
     selected_finesse = finesse_connection[connection_actions] & connection_valid
@@ -1015,9 +1100,12 @@ def _project_candidate_clues(
         ).astype(jnp.int8),
         focus_identity_mask=jnp.where(
             selected_obligation,
-            jnp.left_shift(jnp.uint32(1), focus_identity[connection_actions]),
+            jnp.left_shift(
+                jnp.uint32(1),
+                focus_identity[connection_actions].astype(jnp.uint32),
+            ),
             jnp.uint32(0),
-        ),
+        ).astype(jnp.uint32),
         candidate_count=jnp.where(selected_obligation, candidate_count, 0).astype(
             jnp.int8
         ),
@@ -1029,9 +1117,12 @@ def _project_candidate_clues(
         ).astype(jnp.int8),
         candidate_identity_masks=jnp.where(
             selected_obligation[:, None] & candidate_valid,
-            jnp.left_shift(jnp.uint32(1), selected_prerequisite_identity[:, :1]),
+            jnp.left_shift(
+                jnp.uint32(1),
+                selected_prerequisite_identity[:, :1].astype(jnp.uint32),
+            ),
             jnp.uint32(0),
-        ),
+        ).astype(jnp.uint32),
     )
     capacity = result.capacity_diagnostics.replace(
         connection_count=connection_count.astype(jnp.int8),
@@ -1050,6 +1141,7 @@ def _project_play_responses(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     result: HSMResult,
+    semantic_actor: jnp.ndarray,
 ) -> HSMResult:
     """Classify legal plays supported by an established ready Play meaning."""
 
@@ -1057,9 +1149,7 @@ def _project_play_responses(
     action_ids = archive.hand_size.astype(jnp.int32) + slot_axis
     action_in_topology = slot_axis < archive.hand_size
     safe_action_ids = jnp.clip(action_ids, 0, request.legal_action_mask.shape[0] - 1)
-    current_hand = archive.hand_card_ids[
-        request.target_boundary, request.perspective_player
-    ]
+    current_hand = archive.hand_card_ids[request.target_boundary, semantic_actor]
     connections = result.play_connections
     connection_focus = connections.focus_card_id
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
@@ -1122,6 +1212,7 @@ def _project_discards(
     result: HSMResult,
     program: GuardedTemporalConstraintProgram,
     solver_state: SolverState,
+    semantic_actor: jnp.ndarray,
 ) -> HSMResult:
     """Classify known-Trash and ordinary chop discard targets."""
 
@@ -1139,7 +1230,7 @@ def _project_discards(
     trash_identity_mask |= _known_duplicate_trash_identity_mask(
         archive,
         request.target_boundary,
-        request.perspective_player,
+        semantic_actor,
         candidate_masks,
     )
     known_trash = _known_trash(
@@ -1302,6 +1393,8 @@ def _project_historical_connections(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     result: HSMResult,
+    disabled_source_transitions: jnp.ndarray,
+    semantic_actor: jnp.ndarray,
 ) -> HSMResult:
     """Replay source-time Play paths and derive their current physical support."""
 
@@ -1461,7 +1554,11 @@ def _project_historical_connections(
         identity_color = identity_axis // 5
         identity_rank = identity_axis % 5
         identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
-        prior_ready_card = _historical_unambiguous_ready_play_cards(archive, source)
+        prior_ready_card = _historical_unambiguous_ready_play_cards(
+            archive,
+            source,
+            disabled_source_transitions,
+        )
         receiver_observes_identity = (owner[None, :] != recipient) | (
             recipient_masks[None, :] == identity_bits[:, None]
         )
@@ -1664,6 +1761,10 @@ def _project_historical_connections(
         source_active_candidate_index,
         source_current_prerequisite,
     ) = lax.map(source_facts, transition_axis)
+    source_enabled = ~disabled_source_transitions
+    source_valid &= source_enabled
+    source_established &= source_enabled
+    source_obligation_valid &= source_enabled
     # Non-stacking is judged at each later source boundary. Keeping the
     # historical check separate from current support prevents a later loss of
     # the first connector from retroactively legalizing the second clue.
@@ -1753,9 +1854,12 @@ def _project_historical_connections(
         ).astype(jnp.int8),
         prerequisite_identity_masks=jnp.where(
             appended_valid[:, None] & selected_prerequisite_valid,
-            jnp.left_shift(jnp.uint32(1), selected_prerequisite_identities),
+            jnp.left_shift(
+                jnp.uint32(1),
+                selected_prerequisite_identities.astype(jnp.uint32),
+            ),
             result.play_connections.prerequisite_identity_masks,
-        ),
+        ).astype(jnp.uint32),
     )
     obligation_source_indices = jnp.nonzero(
         source_obligation_valid, size=MAX_CONNECTIONS, fill_value=0
@@ -1826,9 +1930,12 @@ def _project_historical_connections(
         ).astype(jnp.int8),
         focus_identity_mask=jnp.where(
             appended_obligation_valid,
-            jnp.left_shift(jnp.uint32(1), source_identity[selected_obligation_source]),
+            jnp.left_shift(
+                jnp.uint32(1),
+                source_identity[selected_obligation_source].astype(jnp.uint32),
+            ),
             result.obligations.focus_identity_mask,
-        ),
+        ).astype(jnp.uint32),
         candidate_count=jnp.where(
             appended_obligation_valid,
             selected_obligation_candidate_count,
@@ -1854,9 +1961,12 @@ def _project_historical_connections(
                 jnp.arange(MAX_HAND_SIZE)[None, :]
                 < selected_obligation_candidate_count[:, None]
             ),
-            jnp.left_shift(jnp.uint32(1), selected_obligation_identity)[:, None],
+            jnp.left_shift(
+                jnp.uint32(1),
+                selected_obligation_identity.astype(jnp.uint32),
+            )[:, None],
             result.obligations.candidate_identity_masks,
-        ),
+        ).astype(jnp.uint32),
     )
     total_connection_count = existing_count + source_count
     total_obligation_count = existing_obligation_count + obligation_count
@@ -1870,9 +1980,7 @@ def _project_historical_connections(
         connection_count=total_connection_count.astype(jnp.int8),
         obligation_count=total_obligation_count.astype(jnp.int8),
     )
-    current_hand = archive.hand_card_ids[
-        request.target_boundary, request.perspective_player
-    ]
+    current_hand = archive.hand_card_ids[request.target_boundary, semantic_actor]
     connection_focus = connections.focus_card_id
     focus_matches_slot = valid[:, None] & (
         connection_focus[:, None] == current_hand[None, :]
@@ -1941,6 +2049,7 @@ def _project_obligation_responses(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     result: HSMResult,
+    semantic_actor: jnp.ndarray,
 ) -> HSMResult:
     """Classify current Prompt and Finesse candidates without action priority."""
 
@@ -1949,13 +2058,11 @@ def _project_obligation_responses(
         result.obligations.current_candidate_index, 0, MAX_HAND_SIZE - 1
     )
     candidate = result.obligations.candidate_card_ids[obligation_axis, current_index]
-    current_hand = archive.hand_card_ids[
-        request.target_boundary, request.perspective_player
-    ]
+    current_hand = archive.hand_card_ids[request.target_boundary, semantic_actor]
     candidate_slot = jnp.argmax(current_hand[None, :] == candidate[:, None], axis=1)
     owned = (
         result.obligations.valid
-        & (result.obligations.owner_player == request.perspective_player)
+        & (result.obligations.owner_player == semantic_actor)
         & jnp.any(current_hand[None, :] == candidate[:, None], axis=1)
     )
     action_id = archive.hand_size.astype(jnp.int32) + candidate_slot
@@ -2018,6 +2125,7 @@ class ChronologicalKnowledgeCompilation:
 
     Attributes:
         program: Fixed-shape guarded temporal constraints for the request.
+        roots: Coordinate index into compiler-owned counterfactual clue guards.
         solver_state: Query-resolved exact solver state shared by projections.
         hand_valid: Valid slots in the selected observer's current hand.
         hand_card_ids: Stable Card IDs occupying those hand slots.
@@ -2025,10 +2133,79 @@ class ChronologicalKnowledgeCompilation:
     """
 
     program: GuardedTemporalConstraintProgram
+    roots: "CompiledSemanticRootIndex"
     solver_state: SolverState
     hand_valid: jnp.ndarray
     hand_card_ids: jnp.ndarray
     candidate_identity_masks: jnp.ndarray
+
+
+@struct.dataclass
+class CompiledSemanticRootIndex:
+    """Coordinate-only index into one chronological guarded program.
+
+    This structure owns no convention rules. It records which ordinary
+    compiler-emitted counterfactual clue guard belongs to each Replay Boundary
+    and Canonical Action, while preserving the historical actor/action
+    coordinate needed by the Mistaken fixed point.
+
+    Attributes:
+        valid: Replay Boundaries represented by the compilation.
+        outer_observer: Unchanged possible-world observer for every root.
+        root_boundary: Replay Boundary selected by each row.
+        historical_actor: Acting Roster Player at each represented boundary.
+        accepted_action_id: Accepted action for historical roots, otherwise -1.
+        clue_guard_id: Guard row for each compiled boundary/action clue branch.
+        license_start: First packed Action License row owned by each root.
+        license_count: Number of packed Action License rows owned by each root.
+        hand_valid: Valid historical-actor hand slots at each root.
+        hand_card_ids: Stable Cards held by the historical actor at each root.
+        candidate_identity_masks: Historical actor knowledge at each root.
+    """
+
+    valid: jnp.ndarray
+    outer_observer: jnp.ndarray
+    root_boundary: jnp.ndarray
+    historical_actor: jnp.ndarray
+    accepted_action_id: jnp.ndarray
+    clue_guard_id: jnp.ndarray
+    license_start: jnp.ndarray
+    license_count: jnp.ndarray
+    hand_valid: jnp.ndarray
+    hand_card_ids: jnp.ndarray
+    candidate_identity_masks: jnp.ndarray
+
+
+@struct.dataclass
+class CompiledMultiRootSemantics:
+    """One compiler-owned semantic program shared by every replay root.
+
+    The chronological program and semantic rows are compiled once.  Root
+    coordinates then select compact row ranges and the source-transition mask
+    used by a fused diagnosis-free exact pass.  ``outer_observer`` remains the
+    scalar stored by ``roots``; it is never replaced with a historical actor.
+
+    Attributes:
+        program: Shared guarded temporal constraint program.
+        roots: Boundary/actor/action coordinates into the shared program.
+        root_legal_action_mask: Historical singleton accepted actions plus the
+            authority-provided current-root legal actions.
+        root_source_transition_mask: Convention sources chronologically
+            available to each root before Mistaken Action disabling.
+    """
+
+    program: GuardedTemporalConstraintProgram
+    roots: CompiledSemanticRootIndex
+    root_legal_action_mask: jnp.ndarray
+    root_source_transition_mask: jnp.ndarray
+
+
+def compiled_program_invariant_defect(
+    compilation: ChronologicalKnowledgeCompilation | CompiledMultiRootSemantics,
+) -> jnp.ndarray:
+    """Return the JAX-safe typed structural defect for one compilation."""
+
+    return _program_invariant_defect(compilation.program)
 
 
 def _clue_identity_mask(clue_value: jnp.ndarray, is_color: jnp.ndarray) -> jnp.ndarray:
@@ -2212,7 +2389,7 @@ def _compile_copy_cardinalities(
     )
     frame_id = _knowledge_frame_id(
         boundary,
-        jnp.asarray(0, dtype=jnp.int32),
+        request.perspective_player,
         projection.num_players,
         KnowledgeFrameKind.ONTIC,
     )
@@ -2237,7 +2414,7 @@ def _compile_copy_cardinalities(
 def _compile_guarded_program(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
-) -> GuardedTemporalConstraintProgram:
+) -> tuple[GuardedTemporalConstraintProgram, CompiledSemanticRootIndex]:
     """Compile temporal Knowledge Frames and identity constraints."""
 
     program = empty_constraint_program(_SHARED_MANIFEST)
@@ -2352,21 +2529,49 @@ def _compile_guarded_program(
     action_axis = jnp.arange(request.legal_action_mask.shape[0], dtype=jnp.int32)
     clue_start = 2 * hand_size
     clue_end = request.noop_action_id.astype(jnp.int32)
-    owns_decision = (
-        archive.current_player[request.target_boundary] == request.perspective_player
-    ) & ~archive.terminal[request.target_boundary]
-    candidate_action_valid = (
-        (action_axis >= clue_start)
-        & (action_axis < clue_end)
-        & request.legal_action_mask
-        & owns_decision
+    clue_action = (action_axis >= clue_start) & (action_axis < clue_end)
+
+    # Compile the accepted clue branch at every historical root together with
+    # every authority-legal clue at the requested current root. All roots share
+    # the already compiled chronological Knowledge Frames; the index below only
+    # locates their ordinary compiler-owned branch Guards.
+    boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int32)
+    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int32)
+    accepted_action_ids = jax.vmap(
+        lambda transition: _accepted_transition_action_id(archive, transition)
+    )(transition_axis)
+    accepted_action_ids = jnp.concatenate(
+        (accepted_action_ids, jnp.asarray([-1], dtype=jnp.int8))
     )
-    candidate_action_count = jnp.sum(candidate_action_valid, dtype=jnp.int32)
-    candidate_actions = jnp.nonzero(
-        candidate_action_valid,
-        size=request.legal_action_mask.shape[0],
+    transition_is_clue = (
+        archive.transition_action_kind == int(ActionKind.REVEAL_COLOR)
+    ) | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
+    transition_is_clue = jnp.concatenate(
+        (transition_is_clue, jnp.asarray([False], dtype=jnp.bool_))
+    )
+    historical_root_action = (
+        (boundary_axis[:, None] < request.target_boundary)
+        & transition_is_clue[:, None]
+        & (action_axis[None, :] == accepted_action_ids[:, None])
+    )
+    current_root_action = (
+        (boundary_axis[:, None] == request.target_boundary)
+        & clue_action[None, :]
+        & request.legal_action_mask[None, :]
+        & ~archive.terminal[request.target_boundary]
+    )
+    root_action_valid = historical_root_action | current_root_action
+    candidate_action_count = jnp.sum(root_action_valid, dtype=jnp.int32)
+    guard_capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.GUARDS]
+    packed_root_actions = jnp.nonzero(
+        root_action_valid.reshape(-1),
+        size=guard_capacity,
         fill_value=0,
     )[0]
+    candidate_boundaries = packed_root_actions // MAX_ACTIONS
+    candidate_actions = packed_root_actions % MAX_ACTIONS
+    candidate_axis = jnp.arange(guard_capacity, dtype=jnp.int32)
+    candidate_valid = candidate_axis < candidate_action_count
     decision_count = identity_decision_count + candidate_action_count
     decision_valid = decision_axis < decision_count
     decision_cards = jnp.clip(decision_axis, 0, MAX_CARDS - 1)
@@ -2393,7 +2598,6 @@ def _compile_guarded_program(
         ),
     )
 
-    guard_capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.GUARDS]
     guard_axis = jnp.arange(guard_capacity, dtype=jnp.int32)
     guard_valid = guard_axis < candidate_action_count
     guards = program.guards.replace(
@@ -2402,16 +2606,31 @@ def _compile_guarded_program(
         decision_id=jnp.where(guard_valid, identity_decision_count + guard_axis, -1),
         allowed_value_mask=jnp.where(guard_valid, jnp.uint32(2), jnp.uint32(0)),
     )
+    clue_guard_id = (
+        jnp.full(
+            (MAX_BOUNDARIES, MAX_ACTIONS),
+            -1,
+            dtype=jnp.int32,
+        )
+        .at[
+            jnp.where(candidate_valid, candidate_boundaries, MAX_BOUNDARIES),
+            jnp.where(candidate_valid, candidate_actions, MAX_ACTIONS),
+        ]
+        .set(jnp.where(candidate_valid, candidate_axis, -1), mode="drop")
+    )
 
     # Canonical clue actions group colors, then ranks, in relative-recipient
-    # order. Each legal clue gets an independent guard over one recipient frame.
-    candidate_opportunity_count = request.legal_action_mask.shape[0] * MAX_HAND_SIZE
+    # order. Each compiled root/action owns one independent Guard over its
+    # recipient's Counterfactual Post-Clue frame.
+    candidate_opportunity_count = guard_capacity * MAX_HAND_SIZE
     candidate_opportunity_axis = jnp.arange(
         candidate_opportunity_count, dtype=jnp.int32
     )
     candidate_index = candidate_opportunity_axis // MAX_HAND_SIZE
     candidate_slot = candidate_opportunity_axis % MAX_HAND_SIZE
     packed_action = candidate_actions[candidate_index]
+    packed_boundary = candidate_boundaries[candidate_index]
+    acting_player = archive.current_player[packed_boundary]
     color_span = 5 * (archive.num_players.astype(jnp.int32) - 1)
     color_action = packed_action < clue_start + color_span
     clue_local = jnp.where(
@@ -2421,26 +2640,27 @@ def _compile_guarded_program(
     )
     recipient_offset = clue_local // 5 + 1
     candidate_recipient = (
-        request.perspective_player.astype(jnp.int32) + recipient_offset
+        acting_player.astype(jnp.int32) + recipient_offset
     ) % archive.num_players.astype(jnp.int32)
     candidate_clue_value = clue_local % 5
     candidate_card = archive.hand_card_ids[
-        request.target_boundary,
+        packed_boundary,
         candidate_recipient,
         candidate_slot,
     ]
     candidate_opportunity_valid = (
-        (candidate_index < candidate_action_count)
+        candidate_valid[candidate_index]
         & (candidate_slot < hand_size)
         & (candidate_card >= 0)
     )
     candidate_restriction_count = jnp.sum(candidate_opportunity_valid, dtype=jnp.int32)
     packed_candidates = jnp.nonzero(
         candidate_opportunity_valid,
-        size=candidate_opportunity_count,
+        size=restriction_capacity,
         fill_value=0,
     )[0]
     packed_candidate_index = candidate_index[packed_candidates]
+    packed_candidate_boundary = packed_boundary[packed_candidates]
     packed_candidate_card = candidate_card[packed_candidates]
     packed_candidate_recipient = candidate_recipient[packed_candidates]
     packed_candidate_value = candidate_clue_value[packed_candidates]
@@ -2471,12 +2691,12 @@ def _compile_guarded_program(
         candidate_negative,
     )
     candidate_frame = _knowledge_frame_id(
-        request.target_boundary,
+        packed_candidate_boundary,
         packed_candidate_recipient,
         archive.num_players,
         KnowledgeFrameKind.COUNTERFACTUAL_POST_CLUE,
     )
-    append_axis = jnp.arange(candidate_opportunity_count, dtype=jnp.int32)
+    append_axis = jnp.arange(restriction_capacity, dtype=jnp.int32)
     append_valid = append_axis < candidate_restriction_count
     append_rows = restriction_count + append_axis
     restrictions = restrictions.replace(
@@ -2497,12 +2717,46 @@ def _compile_guarded_program(
     )
 
     cardinalities = _compile_copy_cardinalities(program, archive, request)
-    return program.replace(
-        decisions=decisions,
-        guards=guards,
-        knowledge_frames=frames,
-        identity_restrictions=restrictions,
-        cardinalities=cardinalities,
+    root_index = CompiledSemanticRootIndex(
+        valid=boundary_axis <= request.target_boundary,
+        outer_observer=request.perspective_player,
+        root_boundary=boundary_axis.astype(jnp.int16),
+        historical_actor=jnp.where(
+            boundary_axis <= request.target_boundary,
+            archive.current_player[boundary_axis],
+            jnp.asarray(-1, dtype=jnp.int8),
+        ),
+        accepted_action_id=jnp.where(
+            boundary_axis < request.target_boundary,
+            accepted_action_ids,
+            jnp.asarray(-1, dtype=jnp.int8),
+        ),
+        clue_guard_id=clue_guard_id,
+        license_start=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.int32),
+        license_count=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.int32),
+        hand_valid=jnp.zeros(
+            (MAX_BOUNDARIES, MAX_HAND_SIZE),
+            dtype=jnp.bool_,
+        ),
+        hand_card_ids=jnp.full(
+            (MAX_BOUNDARIES, MAX_HAND_SIZE),
+            -1,
+            dtype=jnp.int8,
+        ),
+        candidate_identity_masks=jnp.zeros(
+            (MAX_BOUNDARIES, MAX_HAND_SIZE),
+            dtype=jnp.uint32,
+        ),
+    )
+    return (
+        program.replace(
+            decisions=decisions,
+            guards=guards,
+            knowledge_frames=frames,
+            identity_restrictions=restrictions,
+            cardinalities=cardinalities,
+        ),
+        root_index,
     )
 
 
@@ -2525,14 +2779,13 @@ def compile_chronological_knowledge(
     """
 
     archive = projection
-    hand_card_ids = archive.hand_card_ids[
-        request.target_boundary, request.perspective_player
-    ]
+    semantic_actor = archive.current_player[request.target_boundary]
+    hand_card_ids = archive.hand_card_ids[request.target_boundary, semantic_actor]
     hand_valid = hand_card_ids >= 0
-    program = _compile_guarded_program(archive, request)
+    program, roots = _compile_guarded_program(archive, request)
     current_frame_id = _knowledge_frame_id(
         request.target_boundary,
-        request.perspective_player,
+        semantic_actor,
         archive.num_players,
         KnowledgeFrameKind.CURRENT_ACTOR,
     )
@@ -2549,8 +2802,92 @@ def compile_chronological_knowledge(
     candidate_masks = jnp.where(
         hand_valid, candidate_masks, jnp.asarray(0, dtype=jnp.uint32)
     )
+
+    def project_root_hand(
+        coordinate: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
+    ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        root_valid, root_boundary, root_actor = coordinate
+
+        def project_valid(_: None) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+            root_hand_card_ids = archive.hand_card_ids[root_boundary, root_actor]
+            root_hand_valid = root_hand_card_ids >= 0
+            same_as_current = (root_boundary == request.target_boundary) & (
+                root_actor == semantic_actor
+            )
+
+            def reuse_current(
+                _: None,
+            ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+                return hand_valid, hand_card_ids, candidate_masks
+
+            def solve_historical(
+                _: None,
+            ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+                root_frame_id = _knowledge_frame_id(
+                    root_boundary,
+                    root_actor,
+                    archive.num_players,
+                    KnowledgeFrameKind.CURRENT_ACTOR,
+                )
+                root_solution = solve_knowledge_frame(
+                    program,
+                    root_frame_id,
+                    solver_state,
+                )
+                safe_root_cards = jnp.maximum(root_hand_card_ids, 0)
+                root_candidate_masks = root_solution.identity_domains[safe_root_cards]
+                return (
+                    root_hand_valid,
+                    root_hand_card_ids,
+                    jnp.where(
+                        root_hand_valid,
+                        root_candidate_masks,
+                        jnp.asarray(0, dtype=jnp.uint32),
+                    ),
+                )
+
+            return lax.cond(
+                same_as_current,
+                reuse_current,
+                solve_historical,
+                operand=None,
+            )
+
+        def project_invalid(
+            _: None,
+        ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+            return (
+                jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_),
+                jnp.full((MAX_HAND_SIZE,), -1, dtype=jnp.int8),
+                jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32),
+            )
+
+        return lax.cond(
+            root_valid,
+            project_valid,
+            project_invalid,
+            operand=None,
+        )
+
+    # A scalar map is intentional. Batching the branch with ``vmap`` executes
+    # copy-feasibility matching for all padded MAX_BOUNDARIES rows, even though
+    # only the valid root prefix can contribute semantic history.
+    root_hand_valid, root_hand_card_ids, root_candidate_masks = lax.map(
+        project_root_hand,
+        (
+            roots.valid,
+            roots.root_boundary,
+            roots.historical_actor,
+        ),
+    )
+    roots = roots.replace(
+        hand_valid=root_hand_valid,
+        hand_card_ids=root_hand_card_ids,
+        candidate_identity_masks=root_candidate_masks,
+    )
     return ChronologicalKnowledgeCompilation(
         program=program,
+        roots=roots,
         solver_state=solver_state,
         hand_valid=hand_valid,
         hand_card_ids=hand_card_ids,
@@ -2558,68 +2895,1133 @@ def compile_chronological_knowledge(
     )
 
 
-def _truncate_program_table(table, capacity: int):
-    """Return canonical empty storage with a smaller static leading capacity."""
-
-    updates = {"count": jnp.asarray(0, dtype=jnp.int32)}
-    for field in fields(table):
-        value = getattr(table, field.name)
-        if field.name == "count" or not hasattr(value, "ndim") or value.ndim == 0:
-            continue
-        updates[field.name] = value[:capacity]
-    return table.replace(**updates)
-
-
-def _empty_aggregate_program(
+def compile_multi_root_semantics(
+    projection: ObserverReplayProjection,
+    compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
-) -> GuardedTemporalConstraintProgram:
-    """Build the compact exact program used only for final result reducers."""
+) -> CompiledMultiRootSemantics:
+    """Build the fixed root/action/source index for semantic row compilation.
 
-    program = empty_constraint_program(_SHARED_MANIFEST)
-    frames = _truncate_program_table(program.knowledge_frames, 1).replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=jnp.ones((1,), dtype=jnp.bool_),
-        kind=jnp.full((1,), int(KnowledgeFrameKind.CURRENT_ACTOR), dtype=jnp.uint8),
-        boundary=request.target_boundary.reshape((1,)),
-        observer_player=request.perspective_player.reshape((1,)),
+    Historical roots expose exactly their accepted Canonical Action.  The
+    requested current root alone carries the authority-provided legal-action
+    mask.  Neither operation changes the scalar outer observer recorded during
+    chronological compilation.
+    """
+
+    roots = compilation.roots
+    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
+    historical_root = roots.valid & (roots.root_boundary < request.target_boundary)
+    current_root = roots.valid & (roots.root_boundary == request.target_boundary)
+    historical_legal = historical_root[:, None] & (
+        action_axis[None, :] == roots.accepted_action_id[:, None]
     )
-    return program.replace(
-        decisions=_truncate_program_table(program.decisions, MAX_TRANSITIONS),
-        guards=_truncate_program_table(program.guards, 1),
-        knowledge_frames=frames,
-        identity_restrictions=_truncate_program_table(
-            program.identity_restrictions, _AGGREGATE_RESTRICTION_CAPACITY
+    current_legal = current_root[:, None] & request.legal_action_mask[None, :]
+    root_legal_action_mask = historical_legal | current_legal
+
+    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    root_source_transition_mask = roots.valid[:, None] & (
+        transition_axis[None, :] < roots.root_boundary[:, None]
+    )
+
+    opportunity_shape = (
+        _LICENSE_CONTRIBUTION_COUNT,
+        NUM_CLASSIFIERS,
+        MAX_ACTIONS,
+    )
+    empty_opportunities = ActionLicenseOpportunities(
+        valid=jnp.zeros(opportunity_shape, dtype=jnp.bool_),
+        positive=jnp.zeros(opportunity_shape, dtype=jnp.bool_),
+        kind=jnp.zeros(opportunity_shape, dtype=jnp.uint8),
+        decision_id=jnp.full(opportunity_shape, -1, dtype=jnp.int32),
+        guard_id=jnp.full(opportunity_shape, -1, dtype=jnp.int32),
+        source_transition_index=jnp.full(
+            opportunity_shape,
+            -1,
+            dtype=jnp.int16,
         ),
-        knowledge_queries=_truncate_program_table(program.knowledge_queries, 1),
-        cardinalities=_truncate_program_table(program.cardinalities, 1),
-        focused_interpretations=_truncate_program_table(
-            program.focused_interpretations, 1
+        required_source_count=jnp.zeros(
+            opportunity_shape,
+            dtype=jnp.int32,
         ),
-        play_connections=_truncate_program_table(program.play_connections, 1),
-        play_prerequisites=_truncate_program_table(program.play_prerequisites, 1),
-        witnesses=_truncate_program_table(program.witnesses, 1),
-        obligations=_truncate_program_table(program.obligations, 1),
-        progress=_truncate_program_table(program.progress, 1),
-        action_licenses=_truncate_program_table(
-            program.action_licenses, program.action_licenses.valid.size
+        required_source_transition_indices=jnp.full(
+            opportunity_shape + (MAX_HAND_SIZE,),
+            -1,
+            dtype=jnp.int16,
         ),
-        sources=_truncate_program_table(program.sources, program.sources.valid.size),
-        evidence_availability=_truncate_program_table(program.evidence_availability, 1),
-        provenance=_truncate_program_table(program.provenance, 1),
-        output_contributions=_truncate_program_table(
-            program.output_contributions,
-            program.output_contributions.valid.size,
+        physical_predicate_count=jnp.zeros(opportunity_shape, dtype=jnp.int32),
+        physical_card_ids=jnp.full(
+            opportunity_shape + (MAX_HAND_SIZE,),
+            -1,
+            dtype=jnp.int32,
         ),
+        physical_identity_masks=jnp.zeros(
+            opportunity_shape + (MAX_HAND_SIZE,),
+            dtype=jnp.uint32,
+        ),
+    )
+    disabled_none = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
+
+    def compile_root(root_id: jnp.ndarray) -> ActionLicenseOpportunities:
+        root_boundary = roots.root_boundary[root_id]
+        root_actor = roots.historical_actor[root_id]
+        root_valid = (
+            roots.valid[root_id]
+            & (root_boundary <= request.target_boundary)
+            & (root_actor >= 0)
+            & jnp.any(root_legal_action_mask[root_id])
+        )
+
+        def compile_valid(_: None) -> ActionLicenseOpportunities:
+            root_request = request.replace(
+                target_boundary=root_boundary,
+                legal_action_mask=root_legal_action_mask[root_id],
+            )
+            root_compilation = compilation.replace(
+                hand_valid=roots.hand_valid[root_id],
+                hand_card_ids=roots.hand_card_ids[root_id],
+                candidate_identity_masks=roots.candidate_identity_masks[root_id],
+            )
+            base = _project_base_knowledge(
+                projection,
+                root_request,
+                root_compilation,
+                disabled_none,
+                root_actor,
+            )
+            return _compile_action_license_opportunities(
+                projection,
+                root_request,
+                base,
+                root_actor,
+            )
+
+        return lax.cond(
+            root_valid,
+            compile_valid,
+            lambda _: empty_opportunities,
+            operand=None,
+        )
+
+    root_opportunities = lax.map(
+        compile_root,
+        jnp.arange(MAX_BOUNDARIES, dtype=jnp.int32),
+    )
+
+    source_capacity = compilation.program.sources.valid.size
+    source_transition_valid = (transition_axis < request.target_boundary) & (
+        (projection.transition_action_kind == int(ActionKind.REVEAL_COLOR))
+        | (projection.transition_action_kind == int(ActionKind.REVEAL_RANK))
+    )
+    source_count = jnp.sum(source_transition_valid, dtype=jnp.int32)
+    source_transition_indices = jnp.nonzero(
+        source_transition_valid,
+        size=source_capacity,
+        fill_value=0,
+    )[0]
+    source_axis = jnp.arange(source_capacity, dtype=jnp.int32)
+    source_valid = source_axis < source_count
+    sources = compilation.program.sources.replace(
+        count=source_count,
+        valid=source_valid,
+        literal=jnp.zeros_like(compilation.program.sources.literal),
+        source_transition_index=jnp.where(
+            source_valid,
+            source_transition_indices,
+            0,
+        ).astype(jnp.int16),
+        available_from_boundary=jnp.where(
+            source_valid,
+            source_transition_indices + 1,
+            0,
+        ).astype(jnp.int16),
+    )
+    source_by_transition = (
+        jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int32)
+        .at[jnp.where(source_valid, source_transition_indices, MAX_TRANSITIONS)]
+        .set(source_axis, mode="drop")
+    )
+
+    license_capacity = compilation.program.action_licenses.valid.size
+    root_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
+    classifier_axis = jnp.arange(NUM_CLASSIFIERS, dtype=jnp.int8)
+    root_ids = jnp.broadcast_to(
+        root_axis[:, None, None, None],
+        root_opportunities.valid.shape,
+    )
+    classifiers = jnp.broadcast_to(
+        classifier_axis[None, None, :, None],
+        root_opportunities.valid.shape,
+    )
+    actions = jnp.broadcast_to(
+        action_axis[None, None, None, :],
+        root_opportunities.valid.shape,
+    )
+    opportunity_source_transition = root_opportunities.source_transition_index.reshape(
+        -1
+    )
+    safe_opportunity_source = jnp.clip(
+        opportunity_source_transition,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    opportunity_source_id = source_by_transition[safe_opportunity_source]
+    source_dependency_resolved = (opportunity_source_transition < 0) | (
+        (opportunity_source_transition < MAX_TRANSITIONS) & (opportunity_source_id >= 0)
+    )
+    opportunity_required_count = root_opportunities.required_source_count.reshape(-1)
+    opportunity_required_transition = (
+        root_opportunities.required_source_transition_indices.reshape(
+            -1,
+            MAX_HAND_SIZE,
+        )
+    )
+    required_slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    required_slot = required_slot_axis[None, :] < opportunity_required_count[:, None]
+    safe_required_transition = jnp.clip(
+        opportunity_required_transition,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    opportunity_required_source_ids = source_by_transition[safe_required_transition]
+    required_dependencies_resolved = (
+        (opportunity_required_count >= 0)
+        & (opportunity_required_count <= MAX_HAND_SIZE)
+        & jnp.all(
+            ~required_slot
+            | (
+                (opportunity_required_transition >= 0)
+                & (opportunity_required_transition < MAX_TRANSITIONS)
+                & (opportunity_required_source_ids >= 0)
+            ),
+            axis=1,
+        )
+    )
+    flat_valid = (
+        root_opportunities.valid.reshape(-1)
+        & source_dependency_resolved
+        & required_dependencies_resolved
+    )
+    license_count = jnp.sum(flat_valid, dtype=jnp.int32)
+    packed = jnp.nonzero(
+        flat_valid,
+        size=license_capacity,
+        fill_value=0,
+    )[0]
+    license_axis = jnp.arange(license_capacity, dtype=jnp.int32)
+    license_valid = license_axis < license_count
+    packed_root_id = root_ids.reshape(-1)[packed]
+    packed_source_transition = opportunity_source_transition[packed]
+    packed_source_id = opportunity_source_id[packed]
+    licenses = compilation.program.action_licenses.replace(
+        count=license_count,
+        valid=license_valid,
+        positive=jnp.where(
+            license_valid,
+            root_opportunities.positive.reshape(-1)[packed],
+            False,
+        ),
+        root_boundary=jnp.where(
+            license_valid,
+            roots.root_boundary[packed_root_id],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        action_id=jnp.where(
+            license_valid,
+            actions.reshape(-1)[packed],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ).astype(jnp.int8),
+        classifier_id=jnp.where(
+            license_valid,
+            classifiers.reshape(-1)[packed],
+            jnp.asarray(-1, dtype=jnp.int8),
+        ),
+        decision_id=jnp.where(
+            license_valid,
+            root_opportunities.decision_id.reshape(-1)[packed],
+            -1,
+        ),
+        guard_id=jnp.where(
+            license_valid,
+            root_opportunities.guard_id.reshape(-1)[packed],
+            -1,
+        ),
+        source_id=jnp.where(
+            license_valid & (packed_source_transition >= 0),
+            packed_source_id,
+            -1,
+        ),
+        required_source_count=jnp.where(
+            license_valid,
+            opportunity_required_count[packed],
+            0,
+        ),
+        required_source_ids=jnp.where(
+            license_valid[:, None]
+            & (required_slot_axis[None, :] < opportunity_required_count[packed, None]),
+            opportunity_required_source_ids[packed],
+            -1,
+        ),
+        physical_predicate_count=jnp.where(
+            license_valid,
+            root_opportunities.physical_predicate_count.reshape(-1)[packed],
+            0,
+        ),
+        physical_card_ids=jnp.where(
+            license_valid[:, None],
+            root_opportunities.physical_card_ids.reshape(
+                -1,
+                MAX_HAND_SIZE,
+            )[packed],
+            -1,
+        ),
+        physical_identity_masks=jnp.where(
+            license_valid[:, None],
+            root_opportunities.physical_identity_masks.reshape(
+                -1,
+                MAX_HAND_SIZE,
+            )[packed],
+            jnp.uint32(0),
+        ),
+        kind=jnp.where(
+            license_valid,
+            root_opportunities.kind.reshape(-1)[packed],
+            jnp.uint8(0),
+        ),
+    )
+    resolved_opportunity_valid = flat_valid.reshape(root_opportunities.valid.shape)
+    license_count_by_root = jnp.sum(
+        resolved_opportunity_valid,
+        axis=(1, 2, 3),
+        dtype=jnp.int32,
+    )
+    license_end = jnp.cumsum(license_count_by_root, dtype=jnp.int32)
+    roots = roots.replace(
+        license_start=license_end - license_count_by_root,
+        license_count=license_count_by_root,
+    )
+    program = compilation.program.replace(
+        action_licenses=licenses,
+        sources=sources,
+    )
+    return CompiledMultiRootSemantics(
+        program=program,
+        roots=roots,
+        root_legal_action_mask=root_legal_action_mask,
+        root_source_transition_mask=root_source_transition_mask,
+    )
+
+
+def _response_license_source_values(
+    *,
+    archive,
+    request,
+    result,
+    semantic_actor,
+    connection_source_values,
+    obligation_source_values,
+    missing_value,
+) -> jnp.ndarray:
+    """Return the unique source value for every response classifier/action."""
+
+    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int32)
+    selected_play_slot = action_axis - archive.hand_size.astype(jnp.int32)
+    selected_is_play = (selected_play_slot >= 0) & (
+        selected_play_slot < archive.hand_size.astype(jnp.int32)
+    )
+    selected_action_card = archive.hand_card_ids[
+        request.target_boundary,
+        semantic_actor,
+        jnp.clip(selected_play_slot, 0, MAX_HAND_SIZE - 1),
+    ]
+    connection_support = (
+        selected_is_play[:, None]
+        & result.play_connections.valid[None, :]
+        & (connection_source_values[None, :] >= 0)
+        & (
+            result.play_connections.focus_card_id[None, :]
+            == selected_action_card[:, None]
+        )
+    )
+    candidate_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    obligation_candidate_valid = (
+        candidate_axis[None, :] < result.obligations.candidate_count[:, None]
+    )
+    obligation_support = (
+        selected_is_play[:, None]
+        & result.obligations.valid[None, :]
+        & (obligation_source_values[None, :] >= 0)
+        & jnp.any(
+            obligation_candidate_valid[None, :, :]
+            & (
+                result.obligations.candidate_card_ids[None, :, :]
+                == selected_action_card[:, None, None]
+            ),
+            axis=2,
+        )
+    )
+    prompt_support = obligation_support & (
+        result.obligations.kind[None, :] == int(ObligationKind.PROMPT)
+    )
+    finesse_support = obligation_support & (
+        result.obligations.kind[None, :] == int(ObligationKind.FINESSE)
+    )
+    response_support = jnp.stack(
+        (
+            connection_support,
+            prompt_support,
+            finesse_support,
+        )
+    )
+    response_source_values = jnp.stack(
+        (
+            jnp.broadcast_to(connection_source_values, connection_support.shape),
+            jnp.broadcast_to(obligation_source_values, prompt_support.shape),
+            jnp.broadcast_to(obligation_source_values, finesse_support.shape),
+        )
+    )
+    response_support_count = jnp.sum(response_support, axis=2, dtype=jnp.int32)
+    response_source_value = jnp.min(
+        jnp.where(response_support, response_source_values, missing_value),
+        axis=2,
+    )
+    unique_source = jnp.where(
+        response_support_count == 1,
+        response_source_value,
+        -1,
+    )
+    dense = jnp.full(
+        (NUM_CLASSIFIERS, MAX_ACTIONS),
+        -1,
+        dtype=unique_source.dtype,
+    )
+    dense = dense.at[int(Classifier.PLAY_RESPONSE)].set(unique_source[0])
+    dense = dense.at[int(Classifier.PROMPT_RESPONSE)].set(unique_source[1])
+    return dense.at[int(Classifier.FINESSE_RESPONSE)].set(unique_source[2])
+
+
+@struct.dataclass
+class ActionLicenseOpportunities:
+    """Dense canonical Follow/Violation rows before fixed-prefix packing.
+
+    The leading axis contains bounded assertion/retraction contributions,
+    followed by classifier and Canonical Action. Current-root and
+    historical-root compilation both consume this exact carrier.
+    """
+
+    valid: jnp.ndarray
+    positive: jnp.ndarray
+    kind: jnp.ndarray
+    decision_id: jnp.ndarray
+    guard_id: jnp.ndarray
+    source_transition_index: jnp.ndarray
+    required_source_count: jnp.ndarray
+    required_source_transition_indices: jnp.ndarray
+    physical_predicate_count: jnp.ndarray
+    physical_card_ids: jnp.ndarray
+    physical_identity_masks: jnp.ndarray
+
+
+def _compile_action_license_opportunities(
+    archive: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+    acting_player: jnp.ndarray,
+) -> ActionLicenseOpportunities:
+    """Compile exact action licenses for one semantic root.
+
+    The selected outer observer determines the surviving physical domains, but
+    the historical actor interprets the action in each such world. Ordinary
+    projected rule rows and hindsight physical predicates are emitted through
+    this one canonical compiler.
+    """
+
+    transition = request.target_boundary.astype(jnp.int32)
+    action_id = _accepted_transition_action_id(archive, transition)
+    kind = archive.transition_action_kind[transition]
+    clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
+        kind == int(ActionKind.REVEAL_RANK)
+    )
+    hindsight_visible = transition < request.evidence_boundary
+    focus_card = archive.focus_card_id[transition].astype(jnp.int32)
+    safe_focus_card = jnp.clip(focus_card, 0, MAX_CARDS - 1)
+    domain = archive.card_identity_mask[safe_focus_card]
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
+    colors = identity_axis // 5
+    ranks = identity_axis % 5
+    fireworks = archive.fireworks[transition]
+    ready = fireworks[colors] == ranks
+
+    hand = archive.hand_card_ids[
+        transition,
+        archive.transition_target_player[transition].astype(jnp.int32),
+    ]
+    safe_hand = jnp.clip(hand, 0, MAX_CARDS - 1)
+    prior_touch = jnp.any(
+        archive.touched_card_mask
+        & (
+            jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)[:, None]
+            < transition.astype(jnp.int16)
+        ),
+        axis=0,
+    )
+    slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    chop_slot = jnp.min(
+        jnp.where((hand >= 0) & ~prior_touch[safe_hand], slot_axis, MAX_HAND_SIZE)
+    )
+    focus_slot = archive.card_slot[transition, safe_focus_card].astype(jnp.int32)
+    focus_on_chop = focus_slot == chop_slot
+    clue_value = archive.transition_clue_value[transition].astype(jnp.int32)
+    is_color = archive.transition_clue_is_color[transition]
+    remaining_copies = _COPY_COUNTS[identity_axis] - archive.discard_counts[
+        transition, identity_axis
+    ].astype(jnp.uint8)
+    critical = remaining_copies == 1
+    five_save = focus_on_chop & ~is_color & (clue_value == 4) & (ranks == 4) & ~ready
+    critical_save = focus_on_chop & critical & (ranks != 4) & ~ready
+    visible_hands = archive.hand_card_ids[transition]
+    visible_safe = jnp.clip(visible_hands, 0, MAX_CARDS - 1)
+    visible_domains = archive.card_identity_mask[visible_safe]
+    visible_to_actor = (visible_hands >= 0) & (
+        jnp.arange(MAX_PLAYERS, dtype=jnp.int8)[:, None] != acting_player
+    )
+    matching_visible = visible_to_actor[None, :, :] & (
+        visible_domains[None, :, :] == identity_bits[:, None, None]
+    )
+    visible_focus_copies = jnp.sum(matching_visible, axis=(1, 2))
+    visible_previously_touched = prior_touch[visible_safe] & (visible_hands >= 0)
+    visible_chop_slot = jnp.min(
+        jnp.where(
+            (visible_hands >= 0) & ~visible_previously_touched,
+            slot_axis[None, :],
+            MAX_HAND_SIZE,
+        ),
+        axis=1,
+    )
+    visible_chop_card = jnp.take_along_axis(
+        visible_hands,
+        jnp.clip(visible_chop_slot, 0, MAX_HAND_SIZE - 1)[:, None],
+        axis=1,
+    )[:, 0]
+    every_visible_copy_is_chop = jnp.all(
+        ~matching_visible
+        | (visible_hands[None, :, :] == visible_chop_card[None, :, None]),
+        axis=(1, 2),
+    )
+    ordinary_two_eligible = (visible_focus_copies == 1) | (
+        (visible_focus_copies == 2) & every_visible_copy_is_chop
+    )
+    two_save = (
+        focus_on_chop
+        & ~is_color
+        & (clue_value == 1)
+        & (ranks == 1)
+        & ~critical
+        & (fireworks[colors] < 1)
+        & ordinary_two_eligible
+    )
+    connection_is_current_focus = (
+        result.play_connections.valid
+        & (result.play_connections.source_transition_index == transition)
+        & (result.play_connections.focus_card_id == focus_card)
+    )
+    waiting_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            connection_is_current_focus,
+            result.play_connections.focus_identity_mask,
+            jnp.uint32(0),
+        )
+    )
+    waiting_play = (waiting_identity_mask & identity_bits) != 0
+    peer_meaning = ready | waiting_play | five_save | two_save | critical_save
+    follow_domain = domain & jnp.bitwise_or.reduce(
+        jnp.where(peer_meaning, identity_bits, jnp.uint32(0))
+    )
+    violation_domain = domain & ~follow_domain
+
+    recipient = archive.transition_target_player[transition].astype(jnp.int32)
+    literal_recipient_masks = _literal_identity_masks_for_observer(
+        archive,
+        transition,
+        recipient.astype(jnp.int8),
+    )
+    trash_identity_mask = _trash_identity_mask(fireworks)
+    known_trash = (
+        (hand >= 0)
+        & (literal_recipient_masks[safe_hand] != 0)
+        & ((literal_recipient_masks[safe_hand] & ~trash_identity_mask) == 0)
+    )
+    recipient_has_known_trash = jnp.any(known_trash)
+    protected_play = ready & (visible_focus_copies == 1)
+    save_identity = (
+        focus_on_chop
+        & ~recipient_has_known_trash
+        & (five_save | two_save | critical_save | protected_play)
+    )
+    save_domain = domain & jnp.bitwise_or.reduce(
+        jnp.where(save_identity, identity_bits, jnp.uint32(0))
+    )
+    focus_not_save_domain = follow_domain & ~save_domain
+
+    touched_now = (hand >= 0) & archive.touched_card_mask[transition, safe_hand]
+    newly_touched = touched_now & ~prior_touch[safe_hand]
+    side_new = newly_touched & (hand != focus_card)
+    hand_domains = archive.card_identity_mask[safe_hand]
+    ready_source_by_card = _historical_unambiguous_ready_play_source_transition(
+        archive,
+        request.target_boundary,
+        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
+    )
+    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
+    card_domains = archive.card_identity_mask
+    card_in_hand = archive.card_zone[transition] == int(CardZone.HAND)
+    card_owner = archive.card_owner_seat[transition]
+    recipient_observes_identity = (
+        card_owner[None, :] != recipient.astype(jnp.int8)
+    ) | (literal_recipient_masks[None, :] == identity_bits[:, None])
+    supported_identity_available = jnp.any(
+        (ready_source_by_card[None, :] >= 0)
+        & card_in_hand[None, :]
+        & recipient_observes_identity
+        & ((card_domains[None, :] & identity_bits[:, None]) != 0)
+        & (card_axis[None, :] != focus_card),
+        axis=1,
+    )
+    needed_lower = (
+        (colors[:, None] == colors[None, :])
+        & (ranks[None, :] >= fireworks[colors][:, None])
+        & (ranks[None, :] < ranks[:, None])
+    )
+    future_supported_identity = jnp.all(
+        supported_identity_available[None, :] | ~needed_lower,
+        axis=1,
+    )
+    future_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            future_supported_identity,
+            identity_bits,
+            jnp.uint32(0),
+        )
+    )
+    side_supported_identity_mask = trash_identity_mask | future_identity_mask
+    side_supported_masks = hand_domains & side_supported_identity_mask
+    side_unsupported_masks = hand_domains & ~side_supported_identity_mask
+
+    active = (
+        clue
+        & hindsight_visible
+        & (focus_card >= 0)
+        & (action_id >= 0)
+        & (acting_player == archive.transition_actor[transition])
+    )
+    rule_override = jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
+    safe_action = jnp.clip(action_id, 0, MAX_ACTIONS - 1)
+    rule_override = rule_override.at[int(Classifier.FOCUSED_CLUE), safe_action].set(
+        active
+    )
+    follow_predicate = jnp.zeros_like(rule_override, dtype=jnp.uint32)
+    violation_predicate = jnp.zeros_like(rule_override, dtype=jnp.uint32)
+    follow_predicate = follow_predicate.at[
+        int(Classifier.FOCUSED_CLUE), safe_action
+    ].set(jnp.where(active, follow_domain, jnp.uint32(0)))
+    violation_predicate = violation_predicate.at[
+        int(Classifier.FOCUSED_CLUE), safe_action
+    ].set(jnp.where(active, violation_domain, jnp.uint32(0)))
+    classification = result.action_classification
+    follow_valid = jnp.where(
+        rule_override,
+        follow_predicate != 0,
+        classification.rule_follow_mask,
+    )
+    violation_valid = jnp.where(
+        rule_override,
+        violation_predicate != 0,
+        classification.rule_violation_mask,
+    )
+    valid = (
+        jnp.zeros(
+            (_LICENSE_CONTRIBUTION_COUNT,) + follow_valid.shape,
+            dtype=jnp.bool_,
+        )
+        .at[0]
+        .set(follow_valid)
+        .at[1]
+        .set(violation_valid)
+    )
+    physical_predicate_count = (
+        jnp.zeros(valid.shape, dtype=jnp.int32)
+        .at[0]
+        .set(rule_override & (follow_predicate != 0))
+        .at[1]
+        .set(rule_override & (violation_predicate != 0))
+    )
+    physical_card_ids = jnp.full(
+        valid.shape + (MAX_HAND_SIZE,),
+        -1,
+        dtype=jnp.int32,
+    )
+    physical_card_ids = physical_card_ids.at[0, :, :, 0].set(
+        jnp.where(rule_override, focus_card, -1)
+    )
+    physical_card_ids = physical_card_ids.at[1, :, :, 0].set(
+        jnp.where(rule_override, focus_card, -1)
+    )
+    physical_identity_masks = jnp.zeros(
+        valid.shape + (MAX_HAND_SIZE,),
+        dtype=jnp.uint32,
+    )
+    physical_identity_masks = physical_identity_masks.at[0, :, :, 0].set(
+        follow_predicate
+    )
+    physical_identity_masks = physical_identity_masks.at[1, :, :, 0].set(
+        violation_predicate
+    )
+    side_count = jnp.sum(side_new, dtype=jnp.int32)
+    side_positions = jnp.cumsum(side_new.astype(jnp.int32))
+    follow_clause_card_ids = (
+        jnp.full((MAX_HAND_SIZE,), -1, dtype=jnp.int32)
+        .at[0]
+        .set(focus_card)
+        .at[jnp.where(side_new, side_positions, MAX_HAND_SIZE)]
+        .set(hand, mode="drop")
+    )
+    follow_clause_identity_masks = (
+        jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32)
+        .at[0]
+        .set(follow_domain)
+        .at[jnp.where(side_new, side_positions, MAX_HAND_SIZE)]
+        .set(side_supported_masks, mode="drop")
+    )
+    every_side_has_supported_identity = jnp.all(~side_new | (side_supported_masks != 0))
+    good_touch_clause_valid = (
+        jnp.zeros((_LICENSE_CONTRIBUTION_COUNT,), dtype=jnp.bool_)
+        .at[0]
+        .set(active & (follow_domain != 0) & every_side_has_supported_identity)
+        .at[1]
+        .set(active & (violation_domain != 0))
+        .at[2 + slot_axis]
+        .set(
+            active
+            & side_new
+            & (focus_not_save_domain != 0)
+            & (side_unsupported_masks != 0)
+        )
+    )
+    good_touch_predicate_count = (
+        jnp.zeros((_LICENSE_CONTRIBUTION_COUNT,), dtype=jnp.int32)
+        .at[0]
+        .set(1 + side_count)
+        .at[1]
+        .set(1)
+        .at[2 + slot_axis]
+        .set(2)
+    )
+    good_touch_card_ids = jnp.full(
+        (_LICENSE_CONTRIBUTION_COUNT, MAX_HAND_SIZE),
+        -1,
+        dtype=jnp.int32,
+    )
+    good_touch_card_ids = good_touch_card_ids.at[0].set(follow_clause_card_ids)
+    good_touch_card_ids = good_touch_card_ids.at[1, 0].set(focus_card)
+    good_touch_card_ids = good_touch_card_ids.at[2 + slot_axis, 0].set(focus_card)
+    good_touch_card_ids = good_touch_card_ids.at[2 + slot_axis, 1].set(hand)
+    good_touch_identity_masks = jnp.zeros(
+        (_LICENSE_CONTRIBUTION_COUNT, MAX_HAND_SIZE),
+        dtype=jnp.uint32,
+    )
+    good_touch_identity_masks = good_touch_identity_masks.at[0].set(
+        follow_clause_identity_masks
+    )
+    good_touch_identity_masks = good_touch_identity_masks.at[1, 0].set(violation_domain)
+    good_touch_identity_masks = good_touch_identity_masks.at[2 + slot_axis, 0].set(
+        focus_not_save_domain
+    )
+    good_touch_identity_masks = good_touch_identity_masks.at[2 + slot_axis, 1].set(
+        side_unsupported_masks
+    )
+    good_touch_classifier = int(Classifier.GOOD_TOUCH)
+    valid = valid.at[:, good_touch_classifier, safe_action].set(
+        jnp.where(
+            active,
+            good_touch_clause_valid,
+            valid[:, good_touch_classifier, safe_action],
+        )
+    )
+    physical_predicate_count = physical_predicate_count.at[
+        :, good_touch_classifier, safe_action
+    ].set(
+        jnp.where(
+            active,
+            jnp.where(good_touch_clause_valid, good_touch_predicate_count, 0),
+            physical_predicate_count[:, good_touch_classifier, safe_action],
+        )
+    )
+    physical_card_ids = physical_card_ids.at[:, good_touch_classifier, safe_action].set(
+        jnp.where(
+            active & good_touch_clause_valid[:, None],
+            good_touch_card_ids,
+            physical_card_ids[:, good_touch_classifier, safe_action],
+        )
+    )
+    physical_identity_masks = physical_identity_masks.at[
+        :, good_touch_classifier, safe_action
+    ].set(
+        jnp.where(
+            active & good_touch_clause_valid[:, None],
+            good_touch_identity_masks,
+            physical_identity_masks[:, good_touch_classifier, safe_action],
+        )
+    )
+    response_source_transition = _response_license_source_values(
+        archive=archive,
+        request=request,
+        result=result,
+        semantic_actor=acting_player,
+        connection_source_values=result.play_connections.source_transition_index,
+        obligation_source_values=result.obligations.source_transition_index,
+        missing_value=MAX_TRANSITIONS,
+    ).astype(jnp.int16)
+    focused_play = classification.focused_meaning_mask[:, int(FocusedMeaning.PLAY)]
+    connection_action_ids = jnp.nonzero(
+        focused_play,
+        size=result.play_connections.valid.size,
+        fill_value=0,
+    )[0]
+    connection_axis = jnp.arange(
+        result.play_connections.valid.size,
+        dtype=jnp.int32,
+    )
+    current_connection = (
+        result.play_connections.valid
+        & (result.play_connections.source_transition_index == request.target_boundary)
+        & (connection_axis < jnp.sum(focused_play, dtype=jnp.int32))
+    )
+    prerequisite_axis = jnp.arange(
+        result.play_connections.prerequisite_card_ids.shape[1],
+        dtype=jnp.int32,
+    )
+    prerequisite_valid = current_connection[:, None] & (
+        prerequisite_axis[None, :] < result.play_connections.prerequisite_count[:, None]
+    )
+    prerequisite_cards = jnp.clip(
+        result.play_connections.prerequisite_card_ids,
+        0,
+        MAX_CARDS - 1,
+    )
+    prerequisite_sources = ready_source_by_card[prerequisite_cards]
+    every_prerequisite_has_source = jnp.all(
+        ~prerequisite_valid | (prerequisite_sources >= 0),
+        axis=1,
+    )
+    connection_dependency_count = jnp.where(
+        current_connection
+        & (result.play_connections.prerequisite_count > 0)
+        & every_prerequisite_has_source,
+        result.play_connections.prerequisite_count,
+        0,
+    ).astype(jnp.int32)
+    # The public connection carrier uses a MAX_CARDS-wide storage matrix, but
+    # a Hanabi Play path has at most four lower-rank prerequisites. Action
+    # Licenses therefore retain only their MAX_HAND_SIZE bounded prefix.
+    connection_dependencies = jnp.where(
+        prerequisite_valid & every_prerequisite_has_source[:, None],
+        prerequisite_sources,
+        jnp.int16(-1),
+    )[:, :MAX_HAND_SIZE]
+    dependency_actions = jnp.where(
+        current_connection,
+        connection_action_ids,
+        MAX_ACTIONS,
+    )
+    action_dependency_count = (
+        jnp.zeros((MAX_ACTIONS,), dtype=jnp.int32)
+        .at[dependency_actions]
+        .set(connection_dependency_count, mode="drop")
+    )
+    action_dependencies = (
+        jnp.full(
+            (MAX_ACTIONS, MAX_HAND_SIZE),
+            -1,
+            dtype=jnp.int16,
+        )
+        .at[dependency_actions]
+        .set(connection_dependencies, mode="drop")
+    )
+    waiting_play = classification.semantic_evidence_mask[
+        :, int(EvidenceFlag.PLAY_WAITING)
+    ]
+    dependent_waiting = waiting_play & (action_dependency_count > 0)
+
+    source_transition_index = jnp.broadcast_to(
+        response_source_transition[None, :, :],
+        valid.shape,
+    )
+    source_transition_index = source_transition_index.at[
+        0, int(Classifier.FOCUSED_CLUE)
+    ].set(
+        jnp.where(
+            dependent_waiting,
+            jnp.int16(-1),
+            source_transition_index[0, int(Classifier.FOCUSED_CLUE)],
+        )
+    )
+    required_source_count = jnp.zeros(valid.shape, dtype=jnp.int32)
+    required_source_count = required_source_count.at[
+        0, int(Classifier.FOCUSED_CLUE)
+    ].set(jnp.where(dependent_waiting, action_dependency_count, 0))
+    required_source_count = required_source_count.at[
+        3, int(Classifier.FOCUSED_CLUE)
+    ].set(jnp.where(dependent_waiting, action_dependency_count, 0))
+    required_source_transition_indices = jnp.full(
+        valid.shape + (MAX_HAND_SIZE,),
+        -1,
+        dtype=jnp.int16,
+    )
+    required_dependencies = jnp.where(
+        dependent_waiting[:, None],
+        action_dependencies,
+        jnp.int16(-1),
+    )
+    required_source_transition_indices = required_source_transition_indices.at[
+        0, int(Classifier.FOCUSED_CLUE)
+    ].set(required_dependencies)
+    required_source_transition_indices = required_source_transition_indices.at[
+        3, int(Classifier.FOCUSED_CLUE)
+    ].set(required_dependencies)
+    # A waiting interpretation occupies exactly the physical worlds covered by
+    # its Follow row. Assert a root-local Violation over those same worlds and
+    # retract it only while every prerequisite Source remains active. This is
+    # separate from the ordinary Violation row, which can cover other physical
+    # identities at the same root.
+    fallback_violation = dependent_waiting & follow_valid[int(Classifier.FOCUSED_CLUE)]
+    valid = valid.at[2, int(Classifier.FOCUSED_CLUE)].set(fallback_violation)
+    valid = valid.at[3, int(Classifier.FOCUSED_CLUE)].set(fallback_violation)
+    positive = valid.at[3, int(Classifier.FOCUSED_CLUE)].set(False)
+    source_transition_index = source_transition_index.at[
+        2:4, int(Classifier.FOCUSED_CLUE)
+    ].set(jnp.int16(-1))
+    physical_predicate_count = physical_predicate_count.at[
+        2, int(Classifier.FOCUSED_CLUE)
+    ].set(
+        jnp.where(
+            fallback_violation,
+            physical_predicate_count[0, int(Classifier.FOCUSED_CLUE)],
+            0,
+        )
+    )
+    physical_predicate_count = physical_predicate_count.at[
+        3, int(Classifier.FOCUSED_CLUE)
+    ].set(
+        jnp.where(
+            fallback_violation,
+            physical_predicate_count[0, int(Classifier.FOCUSED_CLUE)],
+            0,
+        )
+    )
+    physical_card_ids = physical_card_ids.at[2, int(Classifier.FOCUSED_CLUE)].set(
+        jnp.where(
+            fallback_violation[:, None],
+            physical_card_ids[0, int(Classifier.FOCUSED_CLUE)],
+            -1,
+        )
+    )
+    physical_card_ids = physical_card_ids.at[3, int(Classifier.FOCUSED_CLUE)].set(
+        jnp.where(
+            fallback_violation[:, None],
+            physical_card_ids[0, int(Classifier.FOCUSED_CLUE)],
+            -1,
+        )
+    )
+    physical_identity_masks = physical_identity_masks.at[
+        2, int(Classifier.FOCUSED_CLUE)
+    ].set(
+        jnp.where(
+            fallback_violation[:, None],
+            physical_identity_masks[0, int(Classifier.FOCUSED_CLUE)],
+            jnp.uint32(0),
+        )
+    )
+    physical_identity_masks = physical_identity_masks.at[
+        3, int(Classifier.FOCUSED_CLUE)
+    ].set(
+        jnp.where(
+            fallback_violation[:, None],
+            physical_identity_masks[0, int(Classifier.FOCUSED_CLUE)],
+            jnp.uint32(0),
+        )
+    )
+    reference_padding = jnp.full(valid.shape, -1, dtype=jnp.int32)
+    return ActionLicenseOpportunities(
+        valid=valid,
+        positive=positive,
+        kind=jnp.broadcast_to(
+            jnp.asarray(
+                (int(LicenseKind.FOLLOW),)
+                + (int(LicenseKind.VIOLATION),) * (_LICENSE_CONTRIBUTION_COUNT - 1),
+                dtype=jnp.uint8,
+            )[:, None, None],
+            valid.shape,
+        ),
+        decision_id=reference_padding,
+        guard_id=reference_padding,
+        source_transition_index=source_transition_index,
+        required_source_count=required_source_count,
+        required_source_transition_indices=required_source_transition_indices,
+        physical_predicate_count=physical_predicate_count,
+        physical_card_ids=physical_card_ids,
+        physical_identity_masks=physical_identity_masks,
+    )
+
+
+def _compact_action_licenses(
+    licenses: ActionLicenseTable,
+    selected_rows: jnp.ndarray,
+) -> ActionLicenseTable:
+    """Pack selected canonical Action License rows into one valid prefix."""
+
+    capacity = licenses.valid.shape[0]
+    count = jnp.sum(selected_rows, dtype=jnp.int32)
+    packed = jnp.nonzero(selected_rows, size=capacity, fill_value=0)[0]
+    axis = jnp.arange(capacity, dtype=jnp.int32)
+    valid = axis < count
+    return licenses.replace(
+        count=count,
+        valid=valid,
+        positive=jnp.where(valid, licenses.positive[packed], False),
+        root_boundary=jnp.where(
+            valid,
+            licenses.root_boundary[packed],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        action_id=jnp.where(valid, licenses.action_id[packed], -1),
+        classifier_id=jnp.where(valid, licenses.classifier_id[packed], -1),
+        decision_id=jnp.where(valid, licenses.decision_id[packed], -1),
+        guard_id=jnp.where(valid, licenses.guard_id[packed], -1),
+        source_id=jnp.where(valid, licenses.source_id[packed], -1),
+        required_source_count=jnp.where(
+            valid,
+            licenses.required_source_count[packed],
+            0,
+        ),
+        required_source_ids=jnp.where(
+            valid[:, None],
+            licenses.required_source_ids[packed],
+            -1,
+        ),
+        physical_predicate_count=jnp.where(
+            valid,
+            licenses.physical_predicate_count[packed],
+            0,
+        ),
+        physical_card_ids=jnp.where(
+            valid[:, None],
+            licenses.physical_card_ids[packed],
+            -1,
+        ),
+        physical_identity_masks=jnp.where(
+            valid[:, None],
+            licenses.physical_identity_masks[packed],
+            jnp.uint32(0),
+        ),
+        kind=jnp.where(valid, licenses.kind[packed], 0).astype(jnp.uint8),
+    )
+
+
+def _compact_public_application_axis(
+    outputs: OutputContributionTable,
+    diagnosis_application_active: jnp.ndarray,
+    diagnosis_valid: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Map sparse internal output rows onto the frozen public application axis.
+
+    The generated program owns a topology-sized Output Contribution table whose
+    padding can be much wider than the public diagnostic declaration axis.
+    Only compiler-declared Convention Applications belong in the public
+    contract.  This function packs those rows in canonical internal row order,
+    preserves each diagnosis' correlated Boolean assignment, and reports
+    overflow rather than silently truncating declarations.
+
+    Args:
+        outputs: Internal compiler-owned Output Contribution table.
+        diagnosis_application_active: Exact application assignments on the
+            internal output row axis.
+        diagnosis_valid: Valid exact diagnosis rows.
+
+    Returns:
+        Packed internal row IDs, public validity, correlated applicability, and
+        a scalar sticky public-capacity overflow flag.
+
+    Raises:
+        ValueError: If the exact application matrix is not aligned with the
+            compiler-owned internal output table.
+    """
+
+    if diagnosis_application_active.ndim != 2 or (
+        diagnosis_application_active.shape[1] != outputs.valid.shape[0]
+    ):
+        raise ValueError(
+            "exact application assignments must align with internal output rows"
+        )
+    if diagnosis_valid.shape != (diagnosis_application_active.shape[0],):
+        raise ValueError("diagnosis validity must align with exact diagnosis rows")
+
+    declared = (
+        outputs.valid
+        & (outputs.application_rule_id > 0)
+        & (outputs.source_transition_index >= 0)
+        & (outputs.source_id >= 0)
+    )
+    declared_count = jnp.sum(declared, dtype=jnp.int32)
+    packed_rows = jnp.nonzero(
+        declared,
+        size=MAX_DIAGNOSTIC_OUTPUTS,
+        fill_value=0,
+    )[0]
+    public_axis = jnp.arange(MAX_DIAGNOSTIC_OUTPUTS, dtype=jnp.int32)
+    public_row_valid = public_axis < declared_count
+    application_valid = diagnosis_valid[:, None] & public_row_valid[None, :]
+    application_active = (
+        application_valid & diagnosis_application_active[:, packed_rows]
+    )
+    return (
+        packed_rows,
+        application_valid,
+        application_active,
+        declared_count > MAX_DIAGNOSTIC_OUTPUTS,
+    )
+
+
+def _mask_invalid_projected_rows(tree, padding, row_valid):
+    """Replace every invalid projected carrier row with canonical padding.
+
+    Projection can make a connection or obligation invalid even though its
+    base semantic carrier was valid. Replacing only the validity bit and
+    identity masks would leave source, provenance, focus, count, and child
+    metadata behind on an invalid row. The host contract correctly rejects
+    that state, so all row-owned fields must be selected from the empty
+    carrier together.
+    """
+
+    return jax.tree_util.tree_map(
+        lambda value, empty: jnp.where(
+            row_valid.reshape((row_valid.size,) + (1,) * (value.ndim - 1)),
+            value,
+            empty,
+        ),
+        tree,
+        padding,
     )
 
 
 def _aggregate_projected_action_semantics(
-    program: GuardedTemporalConstraintProgram,
+    compiled: CompiledMultiRootSemantics,
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     result: HSMResult,
     *,
     materialize_diagnoses: bool,
+    disabled_source_transitions: jnp.ndarray,
+    selected_action_id: jnp.ndarray | None = None,
 ) -> HSMFullDiagnosticComputation | HSMResult:
     """Run projected action meaning through the shared exact reducers.
 
@@ -2629,49 +4031,32 @@ def _aggregate_projected_action_semantics(
     hypothetical clue combinations a second time.
     """
 
-    represented_decision_count = program.decisions.count
+    program = compiled.program
+    represented_decision_count = program.decisions.count.astype(jnp.int32)
     represented_query_count = program.knowledge_queries.count
-    program = _empty_aggregate_program(request)
+    acting_player = archive.current_player[request.target_boundary]
+    exact_frame_id = _knowledge_frame_id(
+        request.target_boundary,
+        request.perspective_player,
+        archive.num_players,
+        KnowledgeFrameKind.ONTIC,
+    )
     classification = result.action_classification
-    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int32)
-    past_clue = (transition_axis < request.target_boundary) & (
-        (archive.transition_action_kind == int(ActionKind.REVEAL_COLOR))
-        | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
-    )
-    referenced_source_transition = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
-    safe_connection_transitions = jnp.clip(
-        result.play_connections.source_transition_index,
-        0,
-        MAX_TRANSITIONS - 1,
-    )
-    referenced_source_transition = referenced_source_transition.at[
-        safe_connection_transitions
-    ].max(
-        result.play_connections.valid
-        & (result.play_connections.source_transition_index >= 0),
-        mode="drop",
-    )
-    safe_obligation_transitions = jnp.clip(
-        result.obligations.source_transition_index,
-        0,
-        MAX_TRANSITIONS - 1,
-    )
-    referenced_source_transition = referenced_source_transition.at[
-        safe_obligation_transitions
-    ].max(
-        result.obligations.valid & (result.obligations.source_transition_index >= 0),
-        mode="drop",
-    )
-    semantic_source = past_clue & referenced_source_transition
     source_capacity = program.sources.valid.size
-    source_count = jnp.sum(semantic_source, dtype=jnp.int32)
-    source_transition_indices = jnp.nonzero(
-        semantic_source,
-        size=source_capacity,
-        fill_value=0,
-    )[0]
     source_axis = jnp.arange(source_capacity, dtype=jnp.int32)
-    source_valid = source_axis < source_count
+    source_valid = program.sources.valid
+    source_transition_indices = program.sources.source_transition_index
+    safe_source_transitions = jnp.clip(
+        source_transition_indices,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    source_disabled = (
+        source_valid
+        & ~program.sources.literal
+        & (source_transition_indices >= 0)
+        & disabled_source_transitions[safe_source_transitions]
+    )
     source_by_transition = (
         jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int32)
         .at[jnp.where(source_valid, source_transition_indices, MAX_TRANSITIONS)]
@@ -2680,67 +4065,529 @@ def _aggregate_projected_action_semantics(
             mode="drop",
         )
     )
-    initial_decision_count = program.decisions.count
-    trust_decision_ids = initial_decision_count + source_axis
-    decisions = program.decisions.replace(
-        count=initial_decision_count + source_count,
-        valid=program.decisions.valid.at[trust_decision_ids].set(
-            source_valid, mode="drop"
-        ),
-        kind=program.decisions.kind.at[trust_decision_ids].set(
-            jnp.where(source_valid, int(DecisionKind.SOURCE_TRUST), 0), mode="drop"
-        ),
-        domain_size=program.decisions.domain_size.at[trust_decision_ids].set(
-            jnp.where(source_valid, 2, 0), mode="drop"
-        ),
-        domain_mask=program.decisions.domain_mask.at[trust_decision_ids].set(
-            jnp.where(source_valid, jnp.uint32(3), jnp.uint32(0)), mode="drop"
-        ),
-        source_id=program.decisions.source_id.at[trust_decision_ids].set(
-            jnp.where(source_valid, source_axis, -1), mode="drop"
-        ),
+    decisions = program.decisions
+    identity_decision_count = jnp.sum(
+        decisions.valid & (decisions.kind == int(DecisionKind.IDENTITY)),
+        dtype=jnp.int32,
     )
     sources = program.sources.replace(
-        count=source_count,
-        valid=source_valid,
-        literal=jnp.zeros_like(program.sources.literal),
-        source_transition_index=jnp.where(
-            source_valid, source_transition_indices, 0
-        ).astype(jnp.int16),
         available_from_boundary=jnp.where(
-            source_valid, source_transition_indices + 1, 0
+            source_disabled,
+            request.target_boundary + jnp.int16(1),
+            program.sources.available_from_boundary,
         ).astype(jnp.int16),
-        trust_decision_id=jnp.where(source_valid, trust_decision_ids, -1),
     )
-    contribution_shape = NUM_CLASSIFIERS * MAX_ACTIONS
-    asserted = jnp.concatenate(
-        (
-            classification.rule_follow_mask.reshape(-1),
-            classification.rule_violation_mask.reshape(-1),
+    licenses = _compact_action_licenses(
+        compiled.program.action_licenses,
+        compiled.program.action_licenses.valid
+        & (compiled.program.action_licenses.root_boundary == request.target_boundary),
+    )
+    safe_connection_sources = jnp.clip(
+        result.play_connections.source_transition_index,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    connection_source_ids = jnp.where(
+        result.play_connections.source_transition_index >= 0,
+        source_by_transition[safe_connection_sources],
+        -1,
+    )
+    safe_obligation_sources = jnp.clip(
+        result.obligations.source_transition_index,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    obligation_source_ids = jnp.where(
+        result.obligations.source_transition_index >= 0,
+        source_by_transition[safe_obligation_sources],
+        -1,
+    )
+    roots = compiled.roots
+    safe_connection_actions = jnp.clip(
+        roots.accepted_action_id[safe_connection_sources].astype(jnp.int32),
+        0,
+        MAX_ACTIONS - 1,
+    )
+    historical_connection_guard_ids = roots.clue_guard_id[
+        safe_connection_sources,
+        safe_connection_actions,
+    ]
+    current_connection = result.play_connections.valid & (
+        result.play_connections.source_transition_index == request.target_boundary
+    )
+    # Current-root relationships have already survived the exact
+    # counterfactual post-clue projection in ``_project_base_knowledge``.
+    # Reusing that projection's clue guard here would turn one canonical
+    # relationship package into an independent optional branch and create a
+    # Cartesian product with historical interpretations. Historical
+    # relationships still retain their owning clue guard.
+    connection_guard_ids = jnp.where(
+        current_connection,
+        -1,
+        jnp.where(
+            (result.play_connections.source_transition_index >= 0)
+            & (
+                result.play_connections.source_transition_index
+                < request.target_boundary
+            ),
+            historical_connection_guard_ids,
+            -1,
+        ),
+    )
+    safe_obligation_actions = jnp.clip(
+        roots.accepted_action_id[safe_obligation_sources].astype(jnp.int32),
+        0,
+        MAX_ACTIONS - 1,
+    )
+    historical_obligation_guard_ids = roots.clue_guard_id[
+        safe_obligation_sources,
+        safe_obligation_actions,
+    ]
+    obligation_connection_match = (
+        result.obligations.valid[:, None]
+        & current_connection[None, :]
+        & (
+            result.obligations.source_transition_index[:, None]
+            == result.play_connections.source_transition_index[None, :]
+        )
+        & (
+            result.obligations.focus_card_id[:, None]
+            == result.play_connections.focus_card_id[None, :]
         )
     )
-    license_capacity = program.action_licenses.valid.shape[0]
-    license_count = jnp.sum(asserted, dtype=jnp.int32)
-    selected = jnp.nonzero(asserted, size=license_capacity, fill_value=0)[0]
-    selected_local = selected % contribution_shape
-    license_axis = jnp.arange(license_capacity, dtype=jnp.int32)
-    license_valid = license_axis < license_count
-    licenses = program.action_licenses.replace(
-        count=license_count,
-        valid=license_valid,
-        positive=license_valid,
-        action_id=jnp.where(license_valid, selected_local % MAX_ACTIONS, -1),
-        classifier_id=jnp.where(license_valid, selected_local // MAX_ACTIONS, -1),
-        kind=jnp.where(
-            license_valid,
+    current_obligation = jnp.any(obligation_connection_match, axis=1)
+    matched_connection = jnp.argmax(obligation_connection_match, axis=1)
+    current_obligation_guard_ids = connection_guard_ids[matched_connection]
+    obligation_guard_ids = jnp.where(
+        current_obligation,
+        current_obligation_guard_ids,
+        jnp.where(
+            (result.obligations.source_transition_index >= 0)
+            & (result.obligations.source_transition_index < request.target_boundary),
+            historical_obligation_guard_ids,
+            -1,
+        ),
+    )
+    # Current-root meanings and evidence were already produced by the exact
+    # counterfactual projection with the corresponding clue guard enabled.
+    # Reattaching that free guard to the public output rows would manufacture a
+    # second optional semantic axis after the canonical action was classified.
+    action_guard_ids = jnp.full((MAX_ACTIONS,), -1, dtype=jnp.int32)
+
+    # Historical source-derived relationship rows share the exact clue guard
+    # that owns their convention application.  The complete focus and ordered
+    # prerequisite package is therefore checked as one physical proposition
+    # whenever that branch is true; individual output components cannot drift
+    # into a Cartesian union.
+    connection_storage = program.play_connections
+    prerequisite_storage = program.play_prerequisites
+    result_prerequisite_width = result.play_connections.prerequisite_card_ids.shape[1]
+    result_prerequisite_axis = jnp.arange(
+        result_prerequisite_width,
+        dtype=jnp.int32,
+    )
+    result_prerequisite_slot = (
+        result_prerequisite_axis[None, :]
+        < result.play_connections.prerequisite_count[:, None]
+    )
+    prerequisite_package_well_formed = jnp.all(
+        ~result_prerequisite_slot
+        | (
+            (result.play_connections.prerequisite_card_ids >= 0)
+            & (result.play_connections.prerequisite_card_ids < identity_decision_count)
+            & (result.play_connections.prerequisite_identity_masks != 0)
+        ),
+        axis=1,
+    )
+    historical_connection_opportunity = (
+        result.play_connections.valid
+        & (connection_source_ids >= 0)
+        & (connection_guard_ids >= 0)
+        & (result.play_connections.focus_card_id >= 0)
+        & (result.play_connections.focus_card_id < identity_decision_count)
+        & (result.play_connections.focus_identity_mask != 0)
+        & (result.play_connections.prerequisite_count <= result_prerequisite_width)
+        & prerequisite_package_well_formed
+    )
+    typed_connection_count = jnp.sum(
+        historical_connection_opportunity,
+        dtype=jnp.int32,
+    )
+    packed_result_connections = jnp.nonzero(
+        historical_connection_opportunity,
+        size=connection_storage.valid.size,
+        fill_value=0,
+    )[0]
+    typed_connection_axis = jnp.arange(
+        connection_storage.valid.size,
+        dtype=jnp.int32,
+    )
+    preliminary_connection_valid = typed_connection_axis < typed_connection_count
+    result_connection_to_typed = (
+        jnp.full(
+            (result.play_connections.valid.size,),
+            -1,
+            dtype=jnp.int32,
+        )
+        .at[
             jnp.where(
-                selected < contribution_shape,
-                int(LicenseKind.FOLLOW),
-                int(LicenseKind.VIOLATION),
+                preliminary_connection_valid,
+                packed_result_connections,
+                result.play_connections.valid.size,
+            )
+        ]
+        .set(
+            jnp.where(
+                preliminary_connection_valid,
+                typed_connection_axis,
+                -1,
             ),
+            mode="drop",
+        )
+    )
+    prerequisite_opportunity = (
+        historical_connection_opportunity[:, None] & result_prerequisite_slot
+    )
+    typed_prerequisite_count = jnp.sum(
+        prerequisite_opportunity,
+        dtype=jnp.int32,
+    )
+    packed_result_prerequisites = jnp.nonzero(
+        prerequisite_opportunity.reshape(-1),
+        size=prerequisite_storage.valid.size,
+        fill_value=0,
+    )[0]
+    packed_prerequisite_connection = (
+        packed_result_prerequisites // result_prerequisite_width
+    )
+    packed_prerequisite_order = packed_result_prerequisites % result_prerequisite_width
+    typed_prerequisite_axis = jnp.arange(
+        prerequisite_storage.valid.size,
+        dtype=jnp.int32,
+    )
+    preliminary_prerequisite_valid = typed_prerequisite_axis < typed_prerequisite_count
+    decision_capacity = jnp.asarray(decisions.valid.size, dtype=jnp.int32)
+    required_typed_decisions = (
+        represented_decision_count + typed_connection_count + typed_prerequisite_count
+    )
+    typed_relations_within_capacity = (
+        (typed_connection_count <= connection_storage.valid.size)
+        & (typed_prerequisite_count <= prerequisite_storage.valid.size)
+        & (required_typed_decisions <= decision_capacity)
+    )
+    typed_connection_valid = (
+        preliminary_connection_valid & typed_relations_within_capacity
+    )
+    typed_prerequisite_valid = (
+        preliminary_prerequisite_valid & typed_relations_within_capacity
+    )
+    typed_connection_count = jnp.where(
+        typed_relations_within_capacity,
+        typed_connection_count,
+        0,
+    )
+    typed_prerequisite_count = jnp.where(
+        typed_relations_within_capacity,
+        typed_prerequisite_count,
+        0,
+    )
+    packed_connection_prerequisite_count = result.play_connections.prerequisite_count[
+        packed_result_connections
+    ].astype(jnp.int32)
+    connection_prerequisite_end = jnp.cumsum(
+        packed_connection_prerequisite_count,
+        dtype=jnp.int32,
+    )
+    connection_prerequisite_start = (
+        connection_prerequisite_end - packed_connection_prerequisite_count
+    )
+    progress_decision_ids = (represented_decision_count + typed_connection_axis).astype(
+        jnp.int32
+    )
+    witness_decision_ids = (
+        represented_decision_count + typed_connection_count + typed_prerequisite_axis
+    ).astype(jnp.int32)
+    typed_connections = connection_storage.replace(
+        count=typed_connection_count,
+        valid=typed_connection_valid,
+        source_id=jnp.where(
+            typed_connection_valid,
+            connection_source_ids[packed_result_connections],
+            -1,
+        ).astype(jnp.int32),
+        focus_card_id=jnp.where(
+            typed_connection_valid,
+            result.play_connections.focus_card_id[packed_result_connections],
+            -1,
+        ).astype(jnp.int32),
+        identity_decision_id=jnp.where(
+            typed_connection_valid,
+            result.play_connections.focus_card_id[packed_result_connections],
+            -1,
+        ).astype(jnp.int32),
+        prerequisite_start=jnp.where(
+            typed_connection_valid,
+            connection_prerequisite_start,
+            -1,
+        ).astype(jnp.int32),
+        prerequisite_count=jnp.where(
+            typed_connection_valid,
+            packed_connection_prerequisite_count,
+            0,
+        ).astype(jnp.int32),
+        progress_decision_id=jnp.where(
+            typed_connection_valid,
+            progress_decision_ids,
+            -1,
+        ).astype(jnp.int32),
+        guard_id=jnp.where(
+            typed_connection_valid,
+            connection_guard_ids[packed_result_connections],
+            -1,
+        ).astype(jnp.int32),
+        focus_identity_mask=jnp.where(
+            typed_connection_valid,
+            result.play_connections.focus_identity_mask[packed_result_connections],
+            jnp.uint32(0),
+        ),
+    )
+    typed_prerequisite_cards = result.play_connections.prerequisite_card_ids[
+        packed_prerequisite_connection,
+        packed_prerequisite_order,
+    ]
+    typed_prerequisites = prerequisite_storage.replace(
+        count=typed_prerequisite_count,
+        valid=typed_prerequisite_valid,
+        connection_id=jnp.where(
+            typed_prerequisite_valid,
+            result_connection_to_typed[packed_prerequisite_connection],
+            -1,
+        ).astype(jnp.int32),
+        order=jnp.where(
+            typed_prerequisite_valid,
+            packed_prerequisite_order,
+            0,
+        ).astype(jnp.int32),
+        card_id=jnp.where(
+            typed_prerequisite_valid,
+            typed_prerequisite_cards,
+            -1,
+        ).astype(jnp.int32),
+        identity_decision_id=jnp.where(
+            typed_prerequisite_valid,
+            typed_prerequisite_cards,
+            -1,
+        ).astype(jnp.int32),
+        witness_decision_id=jnp.where(
+            typed_prerequisite_valid,
+            witness_decision_ids,
+            -1,
+        ).astype(jnp.int32),
+        guard_id=jnp.where(
+            typed_prerequisite_valid,
+            connection_guard_ids[packed_prerequisite_connection],
+            -1,
+        ).astype(jnp.int32),
+        source_id=jnp.where(
+            typed_prerequisite_valid,
+            connection_source_ids[packed_prerequisite_connection],
+            -1,
+        ).astype(jnp.int32),
+        kind=jnp.where(
+            typed_prerequisite_valid,
+            int(WitnessKind.PROMPT),
             0,
         ).astype(jnp.uint8),
+        identity_mask=jnp.where(
+            typed_prerequisite_valid,
+            result.play_connections.prerequisite_identity_masks[
+                packed_prerequisite_connection,
+                packed_prerequisite_order,
+            ],
+            jnp.uint32(0),
+        ),
     )
+    progress_state = jnp.where(
+        packed_connection_prerequisite_count == 0,
+        int(ProgressState.READY),
+        int(ProgressState.WAITING),
+    ).astype(jnp.uint32)
+    progress_rows = jnp.where(
+        typed_connection_valid,
+        progress_decision_ids,
+        decision_capacity,
+    )
+    decisions = decisions.replace(
+        count=jnp.where(
+            typed_relations_within_capacity,
+            required_typed_decisions,
+            represented_decision_count,
+        ),
+        valid=decisions.valid.at[progress_rows].set(
+            typed_connection_valid,
+            mode="drop",
+        ),
+        kind=decisions.kind.at[progress_rows].set(
+            jnp.where(
+                typed_connection_valid,
+                int(DecisionKind.PROGRESS),
+                0,
+            ).astype(jnp.uint8),
+            mode="drop",
+        ),
+        domain_size=decisions.domain_size.at[progress_rows].set(
+            jnp.where(typed_connection_valid, len(ProgressState), 0).astype(jnp.uint8),
+            mode="drop",
+        ),
+        domain_mask=decisions.domain_mask.at[progress_rows].set(
+            jnp.where(
+                typed_connection_valid,
+                jnp.left_shift(jnp.uint32(1), progress_state),
+                jnp.uint32(0),
+            ),
+            mode="drop",
+        ),
+    )
+    witness_rows = jnp.where(
+        typed_prerequisite_valid,
+        witness_decision_ids,
+        decision_capacity,
+    )
+    decisions = decisions.replace(
+        valid=decisions.valid.at[witness_rows].set(
+            typed_prerequisite_valid,
+            mode="drop",
+        ),
+        kind=decisions.kind.at[witness_rows].set(
+            jnp.where(
+                typed_prerequisite_valid,
+                int(DecisionKind.WITNESS),
+                0,
+            ).astype(jnp.uint8),
+            mode="drop",
+        ),
+        domain_size=decisions.domain_size.at[witness_rows].set(
+            jnp.where(typed_prerequisite_valid, 2, 0).astype(jnp.uint8),
+            mode="drop",
+        ),
+        domain_mask=decisions.domain_mask.at[witness_rows].set(
+            jnp.where(
+                typed_prerequisite_valid,
+                jnp.uint32(1),
+                jnp.uint32(0),
+            ),
+            mode="drop",
+        ),
+    )
+    represented_decision_count = decisions.count
+    program = program.replace(
+        decisions=decisions,
+        play_connections=typed_connections,
+        play_prerequisites=typed_prerequisites,
+    )
+    license_capacity = licenses.valid.shape[0]
+    license_count = licenses.count
+
+    if not materialize_diagnoses:
+        if selected_action_id is None:
+            raise ValueError("selected aggregation requires one Canonical Action ID")
+        selected_license_valid = licenses.valid & (
+            licenses.action_id == selected_action_id
+        )
+        selected_licenses = _compact_action_licenses(
+            licenses,
+            selected_license_valid,
+        )
+        selected_license_count = selected_licenses.count
+        exact_program = program.replace(
+            decisions=decisions,
+            action_licenses=selected_licenses,
+            sources=sources,
+        )
+        exact = solve_exact_selected_program(
+            exact_program,
+            frame_id=exact_frame_id,
+            selected_action_id=selected_action_id,
+        )
+        safe_selected_action = jnp.clip(selected_action_id, 0, MAX_ACTIONS - 1)
+        selected_rule_follow = (
+            jnp.zeros_like(classification.rule_follow_mask)
+            .at[:, safe_selected_action]
+            .set(exact.rule_follow_mask)
+        )
+        selected_rule_violation = (
+            jnp.zeros_like(classification.rule_violation_mask)
+            .at[:, safe_selected_action]
+            .set(exact.rule_violation_mask)
+        )
+        selected_final_follow = (
+            jnp.zeros_like(classification.final_follow_mask)
+            .at[safe_selected_action]
+            .set(exact.final_follow)
+        )
+        selected_final_violation = (
+            jnp.zeros_like(classification.final_violation_mask)
+            .at[safe_selected_action]
+            .set(exact.final_violation)
+        )
+        selected_classification = classification.replace(
+            rule_follow_mask=selected_rule_follow,
+            rule_violation_mask=selected_rule_violation,
+            final_follow_mask=selected_final_follow,
+            final_violation_mask=selected_final_violation,
+            focused_meaning_mask=jnp.zeros_like(classification.focused_meaning_mask),
+            semantic_evidence_mask=jnp.zeros_like(
+                classification.semantic_evidence_mask
+            ),
+        )
+        solver_diagnostics = result.solver_diagnostics.replace(
+            retained_interpretation_count=exact.retained_interpretation_count,
+            decision_count=exact.decision_count,
+            propagation_count=exact.propagation_count,
+            exact_knowledge_query_count=represented_query_count,
+        )
+        exact_capacity_proven = (
+            selected_license_count <= license_capacity
+        ) & typed_relations_within_capacity
+        capacity_diagnostics = result.capacity_diagnostics.replace(
+            within_proven_capacity=(
+                result.capacity_diagnostics.within_proven_capacity
+                & exact_capacity_proven
+            )
+        )
+        mistaken = exact.satisfiable & exact.universal_final_violation
+        transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+        mistaken_row = transition_axis == request.target_boundary
+        mistaken_actions = result.mistaken_actions.replace(
+            count=jnp.where(mistaken, 1, 0).astype(jnp.int16),
+            valid=mistaken & mistaken_row,
+            transition_index=jnp.where(
+                mistaken & mistaken_row,
+                transition_axis,
+                jnp.asarray(-1, dtype=jnp.int16),
+            ),
+            historical_actor=jnp.where(
+                mistaken & mistaken_row,
+                acting_player,
+                jnp.asarray(-1, dtype=jnp.int8),
+            ),
+            action_id=jnp.where(
+                mistaken & mistaken_row,
+                selected_action_id,
+                jnp.asarray(-1, dtype=jnp.int8),
+            ),
+            rule_violation_mask=jnp.where(
+                (mistaken & mistaken_row)[:, None],
+                exact.universal_rule_violation_mask[None, :],
+                False,
+            ),
+        )
+        return result.replace(
+            action_classification=selected_classification,
+            mistaken_actions=mistaken_actions,
+            solver_diagnostics=solver_diagnostics,
+            capacity_diagnostics=capacity_diagnostics,
+        )
 
     note_masks = jnp.stack(
         (
@@ -2871,189 +4718,173 @@ def _aggregate_projected_action_semantics(
             jnp.zeros(classification.semantic_evidence_mask.size, dtype=jnp.uint32),
         )
     ).astype(jnp.uint32)
-    safe_connection_sources = jnp.clip(
-        result.play_connections.source_transition_index,
-        0,
-        MAX_TRANSITIONS - 1,
-    )
-    connection_source_ids = jnp.where(
-        result.play_connections.source_transition_index >= 0,
-        source_by_transition[safe_connection_sources],
-        -1,
-    )
-    safe_obligation_sources = jnp.clip(
-        result.obligations.source_transition_index,
-        0,
-        MAX_TRANSITIONS - 1,
-    )
-    obligation_source_ids = jnp.where(
-        result.obligations.source_transition_index >= 0,
-        source_by_transition[safe_obligation_sources],
-        -1,
-    )
-    prerequisite_axis = jnp.arange(
-        result.play_connections.prerequisite_identity_masks.shape[1],
-        dtype=jnp.int32,
-    )
-    focus_claim_valid = result.play_connections.valid & (connection_source_ids >= 0)
-    prerequisite_claim_valid = focus_claim_valid[:, None] & (
-        prerequisite_axis[None, :] < result.play_connections.prerequisite_count[:, None]
-    )
-    claim_valid = jnp.concatenate(
-        (focus_claim_valid, prerequisite_claim_valid.reshape(-1))
-    )
-    claim_card_ids = jnp.concatenate(
+    output_source_transition_opportunities = jnp.concatenate(
         (
-            result.play_connections.focus_card_id,
-            result.play_connections.prerequisite_card_ids.reshape(-1),
-        )
-    ).astype(jnp.int32)
-    claim_identity_masks = jnp.concatenate(
-        (
-            result.play_connections.focus_identity_mask,
-            result.play_connections.prerequisite_identity_masks.reshape(-1),
-        )
-    ).astype(jnp.uint32)
-    claim_source_ids = jnp.concatenate(
-        (
-            connection_source_ids,
+            jnp.full(note_masks.size, -1, dtype=jnp.int16),
+            result.play_connections.source_transition_index,
             jnp.broadcast_to(
-                connection_source_ids[:, None],
+                result.play_connections.source_transition_index[:, None],
                 result.play_connections.prerequisite_identity_masks.shape,
             ).reshape(-1),
+            result.obligations.source_transition_index,
+            jnp.broadcast_to(
+                result.obligations.source_transition_index[:, None],
+                result.obligations.candidate_identity_masks.shape,
+            ).reshape(-1),
+            jnp.full(classification.focused_meaning_mask.size, -1, dtype=jnp.int16),
+            jnp.full(classification.semantic_evidence_mask.size, -1, dtype=jnp.int16),
         )
     )
-    safe_claim_cards = jnp.clip(claim_card_ids, 0, MAX_CARDS - 1)
-    referenced_cards = (
-        jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-        .at[safe_claim_cards]
-        .max(claim_valid, mode="drop")
-    )
-    base_card_count = jnp.sum(referenced_cards, dtype=jnp.int32)
-    base_card_ids = jnp.nonzero(referenced_cards, size=MAX_CARDS, fill_value=0)[0]
-    base_card_valid = jnp.arange(MAX_CARDS, dtype=jnp.int32) < base_card_count
-    restriction_opportunity_valid = jnp.concatenate((base_card_valid, claim_valid))
-    restriction_card_opportunities = jnp.concatenate((base_card_ids, claim_card_ids))
-    restriction_source_opportunities = jnp.concatenate(
-        (jnp.full((MAX_CARDS,), -1, dtype=jnp.int32), claim_source_ids)
-    )
-    restriction_mask_opportunities = jnp.concatenate(
+    output_rule_opportunities = jnp.concatenate(
         (
-            jnp.full((MAX_CARDS,), _FULL_IDENTITY_MASK, dtype=jnp.uint32),
-            claim_identity_masks,
-        )
-    )
-    restriction_capacity = program.identity_restrictions.valid.size
-    restriction_count = jnp.sum(restriction_opportunity_valid, dtype=jnp.int32)
-    packed_restrictions = jnp.nonzero(
-        restriction_opportunity_valid,
-        size=restriction_capacity,
-        fill_value=0,
-    )[0]
-    restriction_axis = jnp.arange(restriction_capacity, dtype=jnp.int32)
-    restriction_valid = restriction_axis < restriction_count
-    restrictions = program.identity_restrictions.replace(
-        count=restriction_count,
-        valid=restriction_valid,
-        frame_id=jnp.where(restriction_valid, 0, -1),
-        card_id=jnp.where(
-            restriction_valid,
-            restriction_card_opportunities[packed_restrictions],
-            -1,
-        ),
-        source_id=jnp.where(
-            restriction_valid,
-            restriction_source_opportunities[packed_restrictions],
-            -1,
-        ),
-        allowed_identity_mask=jnp.where(
-            restriction_valid,
-            restriction_mask_opportunities[packed_restrictions],
-            jnp.uint32(0),
-        ),
-    )
-    selected_license_classifier = jnp.where(
-        license_valid, selected_local // MAX_ACTIONS, -1
-    )
-    selected_license_action = jnp.where(license_valid, selected_local % MAX_ACTIONS, -1)
-    selected_play_slot = selected_license_action - archive.hand_size.astype(jnp.int32)
-    selected_is_play = (selected_play_slot >= 0) & (
-        selected_play_slot < archive.hand_size.astype(jnp.int32)
-    )
-    selected_action_card = archive.hand_card_ids[
-        request.target_boundary,
-        request.perspective_player,
-        jnp.clip(selected_play_slot, 0, MAX_HAND_SIZE - 1),
-    ]
-    connection_support = (
-        selected_is_play[:, None]
-        & result.play_connections.valid[None, :]
-        & (connection_source_ids[None, :] >= 0)
-        & (
-            result.play_connections.focus_card_id[None, :]
-            == selected_action_card[:, None]
-        )
-    )
-    candidate_axis_for_support = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
-    obligation_candidate_valid = (
-        candidate_axis_for_support[None, :]
-        < result.obligations.candidate_count[:, None]
-    )
-    obligation_support = (
-        selected_is_play[:, None]
-        & result.obligations.valid[None, :]
-        & (obligation_source_ids[None, :] >= 0)
-        & jnp.any(
-            obligation_candidate_valid[None, :, :]
-            & (
-                result.obligations.candidate_card_ids[None, :, :]
-                == selected_action_card[:, None, None]
+            jnp.full(
+                note_masks.size,
+                int(HSMApplicationRule.CARD_NOTE),
+                dtype=jnp.int16,
             ),
-            axis=2,
-        )
-    )
-    prompt_support = obligation_support & (
-        result.obligations.kind[None, :] == int(ObligationKind.PROMPT)
-    )
-    finesse_support = obligation_support & (
-        result.obligations.kind[None, :] == int(ObligationKind.FINESSE)
-    )
-    response_support = jnp.where(
-        selected_license_classifier[:, None] == int(Classifier.PLAY_RESPONSE),
-        connection_support,
-        jnp.where(
-            selected_license_classifier[:, None] == int(Classifier.PROMPT_RESPONSE),
-            prompt_support,
-            jnp.where(
-                selected_license_classifier[:, None]
-                == int(Classifier.FINESSE_RESPONSE),
-                finesse_support,
-                False,
+            jnp.full(
+                result.play_connections.focus_identity_mask.size,
+                int(HSMApplicationRule.PLAY_CONNECTION),
+                dtype=jnp.int16,
             ),
-        ),
-    )
-    response_source_ids = jnp.where(
-        selected_license_classifier[:, None] == int(Classifier.PLAY_RESPONSE),
-        connection_source_ids[None, :],
-        obligation_source_ids[None, :],
-    )
-    response_support_count = jnp.sum(response_support, axis=1, dtype=jnp.int32)
-    response_source_id = jnp.min(
-        jnp.where(response_support, response_source_ids, source_capacity), axis=1
-    )
-    source_dependent_response = (
-        (selected_license_classifier == int(Classifier.PLAY_RESPONSE))
-        | (selected_license_classifier == int(Classifier.PROMPT_RESPONSE))
-        | (selected_license_classifier == int(Classifier.FINESSE_RESPONSE))
-    )
-    licenses = licenses.replace(
-        source_id=jnp.where(
-            license_valid & source_dependent_response & (response_support_count == 1),
-            response_source_id,
-            -1,
+            jnp.full(
+                result.play_connections.prerequisite_identity_masks.size,
+                int(HSMApplicationRule.PLAY_CONNECTION),
+                dtype=jnp.int16,
+            ),
+            jnp.full(
+                result.obligations.focus_identity_mask.size,
+                int(HSMApplicationRule.CONNECTION_OBLIGATION),
+                dtype=jnp.int16,
+            ),
+            jnp.full(
+                result.obligations.candidate_identity_masks.size,
+                int(HSMApplicationRule.CONNECTION_OBLIGATION),
+                dtype=jnp.int16,
+            ),
+            jnp.full(
+                classification.focused_meaning_mask.size,
+                int(HSMApplicationRule.FOCUSED_ACTION_MEANING),
+                dtype=jnp.int16,
+            ),
+            jnp.full(
+                classification.semantic_evidence_mask.size,
+                int(HSMApplicationRule.ACTION_SEMANTIC_EVIDENCE),
+                dtype=jnp.int16,
+            ),
         )
     )
-
+    output_meaning_opportunities = jnp.concatenate(
+        (
+            (note_fields.reshape(-1) + int(HSMApplicationMeaning.PLAY_NOTE)).astype(
+                jnp.int16
+            ),
+            jnp.full(
+                result.play_connections.focus_identity_mask.size,
+                int(HSMApplicationMeaning.CONNECTION_FOCUS),
+                dtype=jnp.int16,
+            ),
+            jnp.full(
+                result.play_connections.prerequisite_identity_masks.size,
+                int(HSMApplicationMeaning.CONNECTION_PREREQUISITE),
+                dtype=jnp.int16,
+            ),
+            jnp.full(
+                result.obligations.focus_identity_mask.size,
+                int(HSMApplicationMeaning.OBLIGATION_FOCUS),
+                dtype=jnp.int16,
+            ),
+            jnp.full(
+                result.obligations.candidate_identity_masks.size,
+                int(HSMApplicationMeaning.OBLIGATION_CANDIDATE),
+                dtype=jnp.int16,
+            ),
+            (
+                focused_fields.reshape(-1) + int(HSMApplicationMeaning.FOCUSED_PLAY)
+            ).astype(jnp.int16),
+            (
+                evidence_fields.reshape(-1) + int(HSMApplicationMeaning.EVIDENCE_TEMPO)
+            ).astype(jnp.int16),
+        )
+    )
+    output_subject_kind_opportunities = jnp.concatenate(
+        (
+            jnp.full(
+                note_masks.size,
+                int(HSMApplicationSubjectKind.STABLE_CARD),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                result.play_connections.focus_identity_mask.size,
+                int(HSMApplicationSubjectKind.STABLE_CARD),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                result.play_connections.prerequisite_identity_masks.size,
+                int(HSMApplicationSubjectKind.STABLE_CARD),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                result.obligations.focus_identity_mask.size,
+                int(HSMApplicationSubjectKind.STABLE_CARD),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                result.obligations.candidate_identity_masks.size,
+                int(HSMApplicationSubjectKind.STABLE_CARD),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                classification.focused_meaning_mask.size,
+                int(HSMApplicationSubjectKind.CANONICAL_ACTION),
+                dtype=jnp.uint8,
+            ),
+            jnp.full(
+                classification.semantic_evidence_mask.size,
+                int(HSMApplicationSubjectKind.CANONICAL_ACTION),
+                dtype=jnp.uint8,
+            ),
+        )
+    )
+    output_subject_opportunities = jnp.concatenate(
+        (
+            result.card_notes.stable_card_id[note_slots].reshape(-1),
+            result.play_connections.focus_card_id,
+            result.play_connections.prerequisite_card_ids.reshape(-1),
+            result.obligations.focus_card_id,
+            result.obligations.candidate_card_ids.reshape(-1),
+            focused_actions.astype(jnp.int16).reshape(-1),
+            evidence_actions.astype(jnp.int16).reshape(-1),
+        )
+    )
+    output_physical_card_opportunities = jnp.concatenate(
+        (
+            result.card_notes.stable_card_id[note_slots].reshape(-1),
+            result.play_connections.focus_card_id,
+            result.play_connections.prerequisite_card_ids.reshape(-1),
+            result.obligations.focus_card_id,
+            result.obligations.candidate_card_ids.reshape(-1),
+            jnp.full(classification.focused_meaning_mask.size, -1, dtype=jnp.int16),
+            jnp.full(classification.semantic_evidence_mask.size, -1, dtype=jnp.int16),
+        )
+    )
+    output_provenance_opportunities = jnp.concatenate(
+        (
+            jnp.full(note_masks.size, -1, dtype=jnp.int32),
+            result.play_connections.provenance_id,
+            jnp.broadcast_to(
+                result.play_connections.provenance_id[:, None],
+                result.play_connections.prerequisite_identity_masks.shape,
+            ).reshape(-1),
+            result.obligations.provenance_id,
+            jnp.broadcast_to(
+                result.obligations.provenance_id[:, None],
+                result.obligations.candidate_identity_masks.shape,
+            ).reshape(-1),
+            jnp.full(classification.focused_meaning_mask.size, -1, dtype=jnp.int32),
+            jnp.full(classification.semantic_evidence_mask.size, -1, dtype=jnp.int32),
+        )
+    )
     output_source_opportunities = jnp.concatenate(
         (
             jnp.full(note_masks.size, -1, dtype=jnp.int32),
@@ -3071,6 +4902,39 @@ def _aggregate_projected_action_semantics(
             jnp.full(classification.semantic_evidence_mask.size, -1, dtype=jnp.int32),
         )
     )
+    output_guard_opportunities = jnp.concatenate(
+        (
+            jnp.full(note_masks.size, -1, dtype=jnp.int32),
+            connection_guard_ids,
+            jnp.broadcast_to(
+                connection_guard_ids[:, None],
+                result.play_connections.prerequisite_identity_masks.shape,
+            ).reshape(-1),
+            obligation_guard_ids,
+            jnp.broadcast_to(
+                obligation_guard_ids[:, None],
+                result.obligations.candidate_identity_masks.shape,
+            ).reshape(-1),
+            jnp.broadcast_to(
+                action_guard_ids[:, None],
+                classification.focused_meaning_mask.shape,
+            ).reshape(-1),
+            jnp.broadcast_to(
+                action_guard_ids[:, None],
+                classification.semantic_evidence_mask.shape,
+            ).reshape(-1),
+        )
+    )
+    safe_output_source_transitions = jnp.clip(
+        output_source_transition_opportunities,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    output_historical_actor_opportunities = jnp.where(
+        output_source_transition_opportunities >= 0,
+        archive.transition_actor[safe_output_source_transitions],
+        -1,
+    ).astype(jnp.int8)
     output_capacity = program.output_contributions.valid.size
     output_count = jnp.sum(output_valid_opportunities, dtype=jnp.int32)
     packed_output_ids = jnp.nonzero(
@@ -3096,30 +4960,102 @@ def _aggregate_projected_action_semantics(
         identity_mask=jnp.where(
             output_valid, output_mask_opportunities[packed_output_ids], jnp.uint32(0)
         ).astype(jnp.uint32),
+        physical_card_id=jnp.where(
+            output_valid,
+            output_physical_card_opportunities[packed_output_ids],
+            -1,
+        ).astype(jnp.int32),
+        identity_decision_id=jnp.where(
+            output_valid
+            & (output_physical_card_opportunities[packed_output_ids] >= 0)
+            & (
+                output_physical_card_opportunities[packed_output_ids]
+                < identity_decision_count
+            ),
+            output_physical_card_opportunities[packed_output_ids],
+            -1,
+        ).astype(jnp.int32),
+        guard_id=jnp.where(
+            output_valid,
+            output_guard_opportunities[packed_output_ids],
+            -1,
+        ).astype(jnp.int32),
         source_id=jnp.where(
             output_valid, output_source_opportunities[packed_output_ids], -1
         ),
+        application_provenance_id=jnp.where(
+            output_valid,
+            output_provenance_opportunities[packed_output_ids],
+            -1,
+        ),
+        source_transition_index=jnp.where(
+            output_valid,
+            output_source_transition_opportunities[packed_output_ids],
+            -1,
+        ).astype(jnp.int16),
+        historical_actor=jnp.where(
+            output_valid,
+            output_historical_actor_opportunities[packed_output_ids],
+            -1,
+        ).astype(jnp.int8),
+        outer_observer=jnp.where(
+            output_valid,
+            archive.perspective_player,
+            -1,
+        ).astype(jnp.int8),
+        application_rule_id=jnp.where(
+            output_valid,
+            output_rule_opportunities[packed_output_ids],
+            -1,
+        ).astype(jnp.int16),
+        application_meaning_id=jnp.where(
+            output_valid,
+            output_meaning_opportunities[packed_output_ids],
+            -1,
+        ).astype(jnp.int16),
+        application_subject_kind=jnp.where(
+            output_valid,
+            output_subject_kind_opportunities[packed_output_ids],
+            0,
+        ).astype(jnp.uint8),
+        application_subject_id=jnp.where(
+            output_valid,
+            output_subject_opportunities[packed_output_ids],
+            -1,
+        ).astype(jnp.int16),
     )
     exact_program = program.replace(
         decisions=decisions,
         action_licenses=licenses,
         sources=sources,
-        identity_restrictions=restrictions,
         output_contributions=outputs,
     )
-    if materialize_diagnoses:
-        exact = solve_exact_program(
-            exact_program,
-            frame_id=jnp.asarray(0, dtype=jnp.int32),
-        )
-    else:
-        exact = solve_exact_selected_program(
-            exact_program,
-            frame_id=jnp.asarray(0, dtype=jnp.int32),
-        )
+    exact = solve_exact_program(
+        exact_program,
+        frame_id=exact_frame_id,
+    )
+    # HSMResult retains every diagnosis-supported semantic row. Unanimous rows
+    # are published separately through HSMConsensusProjection; classification
+    # keeps its explicit universal-Follow/existential-Violation reducers.
+    diagnosis_output_active = (
+        exact.diagnoses.valid[:, None] & exact.diagnoses.application_active
+    )
+    aggregate_output_active = jnp.any(diagnosis_output_active, axis=0)
+    aggregate_output_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            diagnosis_output_active,
+            exact.diagnoses.output_identity_mask,
+            jnp.uint32(0),
+        ),
+        axis=0,
+    )
     exact_output_kind = outputs.kind
     exact_output_target = jnp.maximum(outputs.target_index, 0)
     exact_output_auxiliary = jnp.maximum(outputs.auxiliary_index, 0)
+    signature_padding = empty_hsm_result(
+        generation_id=result.generation_id,
+        request=request,
+    )
 
     def project_signature(
         rule_follow_mask,
@@ -3194,11 +5130,18 @@ def _aggregate_projected_action_semantics(
             ]
             .set(signature_output_identity_mask, mode="drop")
         )
+        connection_valid = result.play_connections.valid & (
+            projected_connection_masks[:, 0] != 0
+        )
         connections = result.play_connections.replace(
-            valid=result.play_connections.valid
-            & (projected_connection_masks[:, 0] != 0),
+            valid=connection_valid,
             focus_identity_mask=projected_connection_masks[:, 0],
             prerequisite_identity_masks=projected_connection_masks[:, 1:],
+        )
+        connections = _mask_invalid_projected_rows(
+            connections,
+            signature_padding.play_connections,
+            connection_valid,
         )
         obligation_output = signature_output_active & (
             exact_output_kind == int(OutputKind.OBLIGATION)
@@ -3225,10 +5168,18 @@ def _aggregate_projected_action_semantics(
             ]
             .set(signature_output_identity_mask, mode="drop")
         )
+        obligation_valid = result.obligations.valid & (
+            projected_obligation_masks[:, 0] != 0
+        )
         obligations = result.obligations.replace(
-            valid=result.obligations.valid & (projected_obligation_masks[:, 0] != 0),
+            valid=obligation_valid,
             focus_identity_mask=projected_obligation_masks[:, 0],
             candidate_identity_masks=projected_obligation_masks[:, 1:],
+        )
+        obligations = _mask_invalid_projected_rows(
+            obligations,
+            signature_padding.obligations,
+            obligation_valid,
         )
         focused_meanings = (
             jnp.zeros_like(classification.focused_meaning_mask)
@@ -3263,26 +5214,19 @@ def _aggregate_projected_action_semantics(
         exact.rule_violation_mask,
         exact.final_follow_mask,
         exact.final_violation_mask,
-        exact.output_active,
-        exact.output_identity_mask,
-    )
-    relaxed_sources = result.relaxed_sources.replace(
-        count=jnp.sum(exact.relaxed_source_valid, dtype=jnp.int16),
-        valid=exact.relaxed_source_valid,
-        source_transition_index=exact.relaxed_source_transition_index,
+        aggregate_output_active,
+        aggregate_output_identity_mask,
     )
     solver_diagnostics = result.solver_diagnostics.replace(
         retained_interpretation_count=exact.retained_interpretation_count,
-        decision_count=represented_decision_count + source_count,
+        decision_count=represented_decision_count,
         propagation_count=exact.propagation_count,
         exact_knowledge_query_count=represented_query_count,
-        minimum_relaxed_source_count=exact.minimum_relaxed_source_count,
     )
     exact_capacity_proven = (
-        (initial_decision_count + source_count <= decisions.valid.size)
-        & (license_count <= license_capacity)
+        (license_count <= license_capacity)
         & (output_count <= output_capacity)
-        & (restriction_count <= restriction_capacity)
+        & typed_relations_within_capacity
     )
     capacity_diagnostics = result.capacity_diagnostics.replace(
         within_proven_capacity=(
@@ -3290,18 +5234,13 @@ def _aggregate_projected_action_semantics(
         )
     )
     projected_result = result.replace(
-        exact_status=exact.exact_status,
         card_notes=notes,
         play_connections=connections,
         obligations=obligations,
         action_classification=exact_classification,
-        relaxed_sources=relaxed_sources,
         solver_diagnostics=solver_diagnostics,
         capacity_diagnostics=capacity_diagnostics,
     )
-    if not materialize_diagnoses:
-        return projected_result
-
     (
         diagnosis_notes,
         diagnosis_connections,
@@ -3312,7 +5251,7 @@ def _aggregate_projected_action_semantics(
         exact.diagnoses.rule_violation_mask,
         exact.diagnoses.final_follow_mask,
         exact.diagnoses.final_violation_mask,
-        exact.diagnoses.output_active,
+        exact.diagnoses.application_active,
         exact.diagnoses.output_identity_mask,
     )
     (
@@ -3329,11 +5268,7 @@ def _aggregate_projected_action_semantics(
         exact.consensus_output_identity_mask,
     )
     diagnosis_valid = exact.diagnoses.valid
-    diagnosis_padding = empty_hsm_result(
-        generation_id=result.generation_id,
-        request=request,
-        exact_status=exact.exact_status,
-    )
+    diagnosis_padding = signature_padding
 
     def mask_diagnosis_tree(tree, padding):
         return jax.tree_util.tree_map(
@@ -3364,34 +5299,96 @@ def _aggregate_projected_action_semantics(
         diagnosis_classification,
         diagnosis_padding.action_classification,
     )
-    relaxed_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
-    diagnosis_relaxed_sources = RelaxedSources(
-        count=jnp.sum(
-            exact.diagnoses.relaxed_source_valid,
-            axis=1,
-            dtype=jnp.int16,
-        ),
-        valid=exact.diagnoses.relaxed_source_valid,
+    (
+        public_application_rows,
+        application_valid,
+        application_active,
+        application_capacity_exceeded,
+    ) = _compact_public_application_axis(
+        outputs,
+        exact.diagnoses.application_active,
+        diagnosis_valid,
+    )
+    convention_applications = ConventionApplications(
+        count=jnp.sum(application_valid, axis=1, dtype=jnp.int16),
+        valid=application_valid,
+        applicable=application_active,
         source_transition_index=jnp.where(
-            exact.diagnoses.relaxed_source_valid,
-            relaxed_axis[None, :],
+            application_valid,
+            outputs.source_transition_index[public_application_rows][None, :],
             jnp.asarray(-1, dtype=jnp.int16),
         ),
+        historical_actor=jnp.where(
+            application_valid,
+            outputs.historical_actor[public_application_rows][None, :],
+            jnp.asarray(-1, dtype=jnp.int8),
+        ),
+        outer_observer=jnp.where(
+            application_valid,
+            outputs.outer_observer[public_application_rows][None, :],
+            jnp.asarray(-1, dtype=jnp.int8),
+        ),
+        rule_id=jnp.where(
+            application_valid,
+            outputs.application_rule_id[public_application_rows][None, :],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        meaning_id=jnp.where(
+            application_valid,
+            outputs.application_meaning_id[public_application_rows][None, :],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        subject_kind=jnp.where(
+            application_valid,
+            outputs.application_subject_kind[public_application_rows][None, :],
+            jnp.asarray(0, dtype=jnp.uint8),
+        ),
+        subject_id=jnp.where(
+            application_valid,
+            outputs.application_subject_id[public_application_rows][None, :],
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        provenance_id=jnp.where(
+            application_valid,
+            outputs.application_provenance_id[public_application_rows][None, :],
+            jnp.asarray(-1, dtype=jnp.int32),
+        ),
     )
-    if exact.diagnoses.output_active.shape[1] != MAX_DIAGNOSTIC_OUTPUTS:
-        raise ValueError(
-            "compact semantic output axis violates the public diagnosis schema"
-        )
+    clause_valid = diagnosis_valid[:, None] & exact.diagnoses.guard_clause_valid
+    clause_application_valid = clause_valid[:, :, None] & application_valid[:, None, :]
+    clause_card_valid = clause_valid[:, :, None] & (
+        exact.diagnoses.guard_identity_domain != 0
+    )
+    physical_guard = HSMPhysicalGuard(
+        count=exact.diagnoses.guard_clause_count,
+        valid=clause_valid,
+        application_valid=clause_application_valid,
+        application_applicable=(
+            clause_application_valid & application_active[:, None, :]
+        ),
+        card_valid=clause_card_valid,
+        identity_domain_mask=jnp.where(
+            clause_card_valid,
+            exact.diagnoses.guard_identity_domain,
+            jnp.uint32(0),
+        ),
+        physical_feasibility_proven=clause_valid,
+        evidence_boundary=jnp.where(
+            clause_valid,
+            request.evidence_boundary,
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        semantic_profile_id=jnp.where(
+            clause_valid,
+            request.semantic_profile.profile_id,
+            jnp.asarray(0, dtype=jnp.uint32),
+        ),
+    )
     diagnoses = HSMDiagnoses(
         count=exact.diagnoses.count,
         valid=diagnosis_valid,
-        semantic_output_active=exact.diagnoses.output_active,
-        semantic_output_identity_mask=exact.diagnoses.output_identity_mask,
-        guard_clause_count=exact.diagnoses.guard_clause_count,
-        guard_clause_valid=exact.diagnoses.guard_clause_valid,
-        guard_decision_domain=exact.diagnoses.guard_decision_domain,
-        guard_identity_domain=exact.diagnoses.guard_identity_domain,
-        relaxed_sources=diagnosis_relaxed_sources,
+        convention_applications=convention_applications,
+        physical_guard=physical_guard,
         card_notes=diagnosis_notes,
         play_connections=diagnosis_connections,
         obligations=diagnosis_obligations,
@@ -3407,34 +5404,37 @@ def _aggregate_projected_action_semantics(
         result=projected_result,
         diagnoses=diagnoses,
         consensus=consensus,
-        capacity_exceeded=exact.diagnoses.capacity_exceeded,
+        capacity_exceeded=(
+            exact.diagnoses.capacity_exceeded | application_capacity_exceeded
+        ),
     )
 
 
-def _project_compiled_knowledge(
+def _project_base_knowledge(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
-    *,
-    materialize_diagnoses: bool,
-) -> HSMFullDiagnosticComputation | HSMResult:
-    """Project compiled knowledge through one statically selected executable.
+    disabled_source_transitions: jnp.ndarray,
+    semantic_actor: jnp.ndarray,
+) -> HSMResult:
+    """Project one coordinate after applying shared Mistaken Actions.
 
     Args:
         projection: Privacy-safe replay view for the evaluation coordinate.
         request: Target/evidence boundaries and selected observer perspective.
         compilation: Transient program and observer-facing hand projection.
-        materialize_diagnoses: Whether to compile full diagnostic storage.
+        disabled_source_transitions: Historical actions whose convention-derived
+            semantics have been disabled by universal violation proofs.
+        semantic_actor: Roster Player whose convention meaning is projected.
 
     Returns:
-        Full computation or diagnosis-free aggregate selected at trace time.
+        The projected pre-solver result.
     """
 
     archive = projection
     result = empty_hsm_result(
         generation_id=archive.generation_id,
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     card_notes = result.card_notes.replace(
         valid=compilation.hand_valid,
@@ -3445,13 +5445,15 @@ def _project_compiled_knowledge(
         ),
         candidate_identity_mask=compilation.candidate_identity_masks,
     )
-    card_notes = _project_historical_card_notes(archive, request, card_notes)
+    card_notes = _project_historical_card_notes(
+        archive,
+        request,
+        card_notes,
+        disabled_source_transitions,
+        semantic_actor,
+    )
     classification = result.action_classification.replace(
-        available=(
-            archive.current_player[request.target_boundary]
-            == request.perspective_player
-        )
-        & ~archive.terminal[request.target_boundary]
+        available=~archive.terminal[request.target_boundary]
     )
     card_count = jnp.sum(
         (archive.card_birth_boundary >= 0)
@@ -3467,31 +5469,230 @@ def _project_compiled_knowledge(
         action_classification=classification,
         capacity_diagnostics=capacity,
     )
-    result = _project_candidate_clues(archive, request, result, compilation.program)
-    result = _project_historical_connections(archive, request, result)
-    result = _project_play_responses(archive, request, result)
-    result = _project_obligation_responses(archive, request, result)
+    result = _project_candidate_clues(
+        archive,
+        request,
+        result,
+        compilation.program,
+        compilation.roots,
+        disabled_source_transitions,
+    )
+    result = _project_historical_connections(
+        archive,
+        request,
+        result,
+        disabled_source_transitions,
+        semantic_actor,
+    )
+    result = _project_play_responses(archive, request, result, semantic_actor)
+    result = _project_obligation_responses(archive, request, result, semantic_actor)
     result = _project_discards(
         archive,
         request,
         result,
         compilation.program,
         compilation.solver_state,
+        semantic_actor,
     )
     result = _apply_evidence_grounding(archive, request, result)
-    return _aggregate_projected_action_semantics(
-        compilation.program,
-        archive,
+    return result
+
+
+def _accepted_transition_action_id(
+    archive: ObserverReplayProjection,
+    transition_index: jnp.ndarray,
+) -> jnp.ndarray:
+    """Invert one accepted Canonical Transition into its action-space ID."""
+
+    kind = archive.transition_action_kind[transition_index]
+    actor = archive.transition_actor[transition_index].astype(jnp.int32)
+    card_id = archive.transition_card_id[transition_index]
+    safe_card_id = jnp.clip(card_id, 0, MAX_CARDS - 1)
+    slot = archive.card_slot[transition_index, safe_card_id].astype(jnp.int32)
+    hand_size = archive.hand_size.astype(jnp.int32)
+    num_players = archive.num_players.astype(jnp.int32)
+    is_discard = kind == int(ActionKind.DISCARD)
+    is_play = kind == int(ActionKind.PLAY)
+    is_color = kind == int(ActionKind.REVEAL_COLOR)
+    is_rank = kind == int(ActionKind.REVEAL_RANK)
+    target = archive.transition_target_player[transition_index].astype(jnp.int32)
+    relative_target = jnp.mod(target - actor - 1, num_players)
+    clue_value = archive.transition_clue_value[transition_index].astype(jnp.int32)
+    clue_start = 2 * hand_size
+    color_span = (num_players - 1) * 5
+    clue_action = (
+        clue_start
+        + relative_target * 5
+        + clue_value
+        + jnp.where(is_rank, color_span, 0)
+    )
+    action_id = jnp.where(
+        is_discard,
+        slot,
+        jnp.where(is_play, hand_size + slot, clue_action),
+    )
+    valid = (
+        (is_discard | is_play | is_color | is_rank)
+        & (action_id >= 0)
+        & (action_id < archive.hand_size * 2 + (archive.num_players - 1) * 10)
+    )
+    return jnp.where(valid, action_id, -1).astype(jnp.int8)
+
+
+def _prove_mistaken_actions(
+    request: HSMEvaluationRequest,
+    compiled: CompiledMultiRootSemantics,
+    summary: MultiRootExactSummary,
+    initial: MistakenActions,
+) -> MistakenActions:
+    """Apply one fused multi-root universal-violation proof pass.
+
+    Exact solving occurs before this reducer and returns one compact row per
+    historical root.  All newly universal violations are therefore admitted
+    simultaneously; no transition loop may compile or solve semantics.  A
+    caller repeats the fused pass with the updated source-disable mask until
+    this monotone table stops changing.
+    """
+
+    roots = compiled.roots
+    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    historical_root = (
+        summary.root_valid[:MAX_TRANSITIONS]
+        & roots.valid[:MAX_TRANSITIONS]
+        & (roots.root_boundary[:MAX_TRANSITIONS] < request.target_boundary)
+        & (roots.accepted_action_id[:MAX_TRANSITIONS] >= 0)
+    )
+    proven = (
+        historical_root
+        & summary.satisfiable[:MAX_TRANSITIONS]
+        & summary.universal_final_violation[:MAX_TRANSITIONS]
+    )
+    valid = initial.valid | proven
+    return initial.replace(
+        count=jnp.sum(valid, dtype=jnp.int16),
+        valid=valid,
+        transition_index=jnp.where(
+            valid,
+            transition_axis,
+            jnp.int16(-1),
+        ),
+        historical_actor=jnp.where(
+            proven,
+            roots.historical_actor[:MAX_TRANSITIONS],
+            initial.historical_actor,
+        ),
+        action_id=jnp.where(
+            proven,
+            roots.accepted_action_id[:MAX_TRANSITIONS],
+            initial.action_id,
+        ),
+        rule_violation_mask=jnp.where(
+            proven[:, None],
+            summary.universal_rule_violation_mask[:MAX_TRANSITIONS],
+            initial.rule_violation_mask,
+        ),
+    )
+
+
+def _resolve_mistaken_actions(
+    request: HSMEvaluationRequest,
+    compiled: CompiledMultiRootSemantics,
+    initial: MistakenActions,
+) -> MistakenActions:
+    """Run the monotone Mistaken Action fixed point over one compiled program.
+
+    Every pass performs one shared diagnosis-free exact traversal. All
+    universally violating historical roots discovered by that traversal are
+    admitted simultaneously, and their convention Sources are disabled for
+    the next pass. At most one new transition can be required per historical
+    root, so ``target_boundary`` is a sufficient static iteration bound.
+    """
+
+    def should_continue(state) -> jnp.ndarray:
+        iteration, _, changed = state
+        return changed & (iteration < request.target_boundary)
+
+    def solve_pass(state):
+        iteration, mistaken, _ = state
+        summary = solve_exact_multi_root(
+            compiled.program,
+            outer_observer=compiled.roots.outer_observer,
+            root_valid=compiled.roots.valid,
+            root_boundary=compiled.roots.root_boundary,
+            root_actor=compiled.roots.historical_actor,
+            root_legal_action_mask=compiled.root_legal_action_mask,
+            root_source_transition_mask=compiled.root_source_transition_mask,
+            disabled_source_transitions=mistaken.valid,
+        )
+        updated = _prove_mistaken_actions(
+            request,
+            compiled,
+            summary,
+            mistaken,
+        )
+        changed = jnp.any(updated.valid != mistaken.valid)
+        return iteration + jnp.int16(1), updated, changed
+
+    _, resolved, _ = lax.while_loop(
+        should_continue,
+        solve_pass,
+        (
+            jnp.asarray(0, dtype=jnp.int16),
+            initial,
+            jnp.asarray(True, dtype=jnp.bool_),
+        ),
+    )
+    return resolved
+
+
+def _project_compiled_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    *,
+    materialize_diagnoses: bool,
+    selected_action_id: jnp.ndarray | None = None,
+) -> HSMFullDiagnosticComputation | HSMResult:
+    """Project compiled knowledge through one statically selected executable."""
+
+    seed_result = empty_hsm_result(
+        generation_id=projection.generation_id,
+        request=request,
+    )
+    mistaken_actions = _resolve_mistaken_actions(
+        request,
+        multi_root,
+        seed_result.mistaken_actions,
+    )
+    result = _project_base_knowledge(
+        projection,
+        request,
+        compilation,
+        mistaken_actions.valid,
+        projection.current_player[request.target_boundary],
+    )
+    aggregate = _aggregate_projected_action_semantics(
+        multi_root,
+        projection,
         request,
         result,
         materialize_diagnoses=materialize_diagnoses,
+        disabled_source_transitions=mistaken_actions.valid,
+        selected_action_id=selected_action_id,
     )
+    if isinstance(aggregate, HSMFullDiagnosticComputation):
+        return aggregate.replace(
+            result=aggregate.result.replace(mistaken_actions=mistaken_actions)
+        )
+    return aggregate.replace(mistaken_actions=mistaken_actions)
 
 
 def project_compiled_full_diagnostic(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
 ) -> HSMFullDiagnosticComputation:
     """Project every correlated full-diagnostic row and universal consensus."""
 
@@ -3499,7 +5700,9 @@ def project_compiled_full_diagnostic(
         projection,
         request,
         compilation,
+        multi_root,
         materialize_diagnoses=True,
+        selected_action_id=None,
     )
     assert isinstance(computation, HSMFullDiagnosticComputation)
     return computation
@@ -3509,14 +5712,18 @@ def project_compiled_knowledge(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    selected_action_id: jnp.ndarray,
 ) -> HSMResult:
-    """Project only the aggregate result used by selected-action consumers."""
+    """Project one selected action through the diagnosis-free executable."""
 
     result = _project_compiled_knowledge(
         projection,
         request,
         compilation,
+        multi_root,
         materialize_diagnoses=False,
+        selected_action_id=selected_action_id,
     )
     assert isinstance(result, HSMResult)
     return result

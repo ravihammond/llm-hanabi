@@ -12,10 +12,8 @@ from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_DIAGNOSES,
     MAX_DIAGNOSIS_GUARD_CLAUSES,
-    MAX_DIAGNOSTIC_OUTPUTS,
     MAX_HAND_SIZE,
     MAX_TRANSITIONS,
-    ExactStatus,
     HSMEvaluationPhase,
     HSMEvaluationFailureCategory,
     HSMInvariantDefect,
@@ -51,9 +49,14 @@ def _single_diagnosis_computation(result):
         diagnoses=computation.diagnoses.replace(
             count=jnp.asarray(1, dtype=jnp.int32),
             valid=computation.diagnoses.valid.at[0].set(True),
-            guard_clause_count=computation.diagnoses.guard_clause_count.at[0].set(1),
-            guard_clause_valid=computation.diagnoses.guard_clause_valid.at[0, 0].set(
-                True
+            physical_guard=computation.diagnoses.physical_guard.replace(
+                count=computation.diagnoses.physical_guard.count.at[0].set(1),
+                valid=computation.diagnoses.physical_guard.valid.at[0, 0].set(True),
+                physical_feasibility_proven=(
+                    computation.diagnoses.physical_guard.physical_feasibility_proven.at[
+                        0, 0
+                    ].set(True)
+                ),
             ),
         )
     )
@@ -107,21 +110,24 @@ def test_boundary_zero_exposes_complete_full_and_selected_action_outcomes() -> N
         9,
         MAX_ACTIONS,
     )
-    assert diagnoses.semantic_output_active.shape == (
+    assert diagnoses.convention_applications.valid.shape == (
         MAX_DIAGNOSES,
-        MAX_DIAGNOSTIC_OUTPUTS,
+        MAX_TRANSITIONS,
     )
-    assert diagnoses.guard_clause_valid.shape == (
+    assert diagnoses.physical_guard.valid.shape == (
         MAX_DIAGNOSES,
         MAX_DIAGNOSIS_GUARD_CLAUSES,
     )
-    assert diagnoses.guard_decision_domain.shape == (
+    assert diagnoses.physical_guard.application_valid.shape == (
         MAX_DIAGNOSES,
         MAX_DIAGNOSIS_GUARD_CLAUSES,
         MAX_TRANSITIONS,
     )
-    assert int(diagnoses.guard_clause_count[0]) >= 1
-    assert bool(diagnoses.guard_clause_valid[0, 0])
+    assert int(diagnoses.physical_guard.count[0]) >= 1
+    assert bool(diagnoses.physical_guard.valid[0, 0])
+    assert bool(diagnoses.physical_guard.physical_feasibility_proven[0, 0])
+    assert not hasattr(diagnoses, "guard_decision_domain")
+    assert not hasattr(diagnoses, "guard_identity_domain")
 
     assert isinstance(selected, h_group.HSMSelectedActionOutcome)
     assert bool(selected.success_valid) is True
@@ -172,7 +178,6 @@ def test_overlapping_classification_rows_publish_a_typed_failure() -> None:
             result = empty_hsm_result(
                 generation_id=archive["generation_id"],
                 request=request,
-                exact_status=ExactStatus.EXACT_TRUSTED,
             )
             classification = result.action_classification.replace(
                 available=jnp.asarray(True, dtype=jnp.bool_),
@@ -283,7 +288,6 @@ def test_zero_diagnoses_publish_an_unsatisfiable_failure() -> None:
             result = empty_hsm_result(
                 generation_id=archive["generation_id"],
                 request=request,
-                exact_status=ExactStatus.EXACT_TRUSTED,
             )
             result = result.replace(
                 solver_diagnostics=result.solver_diagnostics.replace(
@@ -338,12 +342,10 @@ def test_missing_diagnosis_rows_for_a_retained_interpretation_is_typed() -> None
     result = empty_hsm_result(
         generation_id=jnp.asarray(159, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     ).replace(
         solver_diagnostics=empty_hsm_result(
             generation_id=jnp.asarray(159, dtype=jnp.uint32),
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         ).solver_diagnostics.replace(
             retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32)
         )
@@ -381,7 +383,6 @@ def test_diagnosis_capacity_overflow_is_typed_and_publishes_no_partial_rows() ->
     result = empty_hsm_result(
         generation_id=jnp.asarray(159, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     computation = empty_full_diagnostic_computation(result)
     diagnoses = computation.diagnoses.replace(
@@ -436,7 +437,6 @@ def test_structural_report_retains_every_overlapping_rule_coordinate() -> None:
     result = empty_hsm_result(
         generation_id=jnp.asarray(159, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     classification = result.action_classification.replace(
         available=jnp.asarray(True, dtype=jnp.bool_),
@@ -490,12 +490,10 @@ def test_failure_preserves_legal_projection_and_never_invents_manifest_identity(
     result = empty_hsm_result(
         generation_id=jnp.asarray(159, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     ).replace(
         solver_diagnostics=empty_hsm_result(
             generation_id=jnp.asarray(159, dtype=jnp.uint32),
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         ).solver_diagnostics.replace(
             retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32)
         )
@@ -526,7 +524,6 @@ def test_impossible_observer_card_domain_publishes_a_privacy_safe_core() -> None
     result = empty_hsm_result(
         generation_id=jnp.asarray(159, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     result = result.replace(
         card_notes=result.card_notes.replace(
@@ -573,7 +570,6 @@ def test_observer_core_uses_lexicographically_first_stable_card_coordinate() -> 
     result = empty_hsm_result(
         generation_id=jnp.asarray(159, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     result = result.replace(
         card_notes=result.card_notes.replace(
@@ -610,7 +606,6 @@ def test_failure_payload_agrees_across_jit_vmap_scan_and_batch_positions() -> No
         result = empty_hsm_result(
             generation_id=generation_id,
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
         result = result.replace(
             card_notes=result.card_notes.replace(
@@ -667,7 +662,6 @@ def test_universal_violation_remains_a_satisfiable_success() -> None:
     result = empty_hsm_result(
         generation_id=jnp.asarray(159, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
     result = result.replace(
         action_classification=result.action_classification.replace(
@@ -706,7 +700,6 @@ def test_selected_action_failure_publishes_no_partial_classification() -> None:
             result = empty_hsm_result(
                 generation_id=archive["generation_id"],
                 request=request,
-                exact_status=ExactStatus.EXACT_TRUSTED,
             )
             classification = result.action_classification.replace(
                 available=jnp.asarray(True, dtype=jnp.bool_),

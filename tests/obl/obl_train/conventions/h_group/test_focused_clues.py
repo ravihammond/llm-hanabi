@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import pytest
 
@@ -12,16 +13,21 @@ from obl.obl_train.conventions.h_group.outcomes import (
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_CARDS,
+    MAX_DIAGNOSES,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
     Classifier,
     EvidenceFlag,
     FocusedMeaning,
     GroundedRepair,
+    HSMApplicationRule,
+    HSMApplicationSubjectKind,
+    HSMEvaluationRequest,
     ObligationKind,
     BoundaryZeroGame,
     CanonicalTransition,
     ActionKind,
+    empty_hsm_result,
 )
 
 _public_evaluate_hsm = h_group.evaluate_hsm
@@ -316,28 +322,145 @@ def test_public_full_diagnostic_preserves_correlated_waiting_play_rows() -> None
         semantic_profile=h_group.semantic_profile_from_config({}),
         output_mode=h_group.FullDiagnosticMode(),
     )
-
     assert bool(outcome.success_valid)
     diagnoses = outcome.success.diagnoses
     assert int(diagnoses.count) == 2
-    trusted = int(jnp.argmin(diagnoses.relaxed_sources.count[:2]))
-    untrusted = 1 - trusted
+    connection_counts = jnp.sum(diagnoses.play_connections.valid[:2], axis=1)
+    connected = int(jnp.argmax(connection_counts))
+    alternative = 1 - connected
 
-    assert int(jnp.sum(diagnoses.play_connections.valid[trusted])) == 2
-    assert int(jnp.sum(diagnoses.play_connections.valid[untrusted])) == 1
-    assert int(jnp.sum(diagnoses.obligations.valid[trusted])) == 1
-    assert int(jnp.sum(diagnoses.obligations.valid[untrusted])) == 1
-    assert bool(diagnoses.action_classification.final_follow_mask[trusted, 26])
-    assert bool(diagnoses.action_classification.final_follow_mask[untrusted, 26])
-    assert not bool(
-        jnp.array_equal(
-            diagnoses.semantic_output_active[trusted],
-            diagnoses.semantic_output_active[untrusted],
+    assert int(jnp.sum(diagnoses.play_connections.valid[connected])) == 2
+    assert int(jnp.sum(diagnoses.play_connections.valid[alternative])) == 1
+    assert int(jnp.sum(diagnoses.obligations.valid[connected])) == 1
+    assert int(jnp.sum(diagnoses.obligations.valid[alternative])) == 1
+    assert bool(diagnoses.action_classification.final_follow_mask[connected, 26])
+    assert bool(diagnoses.action_classification.final_follow_mask[alternative, 26])
+    applications = diagnoses.convention_applications
+    differing_application = (
+        applications.valid[connected]
+        & applications.valid[alternative]
+        & (applications.applicable[connected] != applications.applicable[alternative])
+    )
+    assert bool(jnp.any(differing_application))
+    source_row = int(jnp.argmax(differing_application))
+    assert int(applications.source_transition_index[connected, source_row]) >= 0
+    assert int(applications.historical_actor[connected, source_row]) >= 0
+    assert int(applications.outer_observer[connected, source_row]) == 2
+    assert int(applications.rule_id[connected, source_row]) > 0
+    assert int(applications.meaning_id[connected, source_row]) > 0
+    assert int(applications.rule_id[connected, source_row]) in {
+        int(HSMApplicationRule.PLAY_CONNECTION),
+        int(HSMApplicationRule.CONNECTION_OBLIGATION),
+    }
+    assert int(applications.subject_kind[connected, source_row]) == int(
+        HSMApplicationSubjectKind.STABLE_CARD
+    )
+    assert int(applications.subject_id[connected, source_row]) >= 0
+    assert int(applications.provenance_id[connected, source_row]) >= 0
+
+    physical_guard = diagnoses.physical_guard
+    assert bool(physical_guard.valid[connected, 0])
+    assert bool(physical_guard.physical_feasibility_proven[connected, 0])
+    assert bool(physical_guard.application_valid[connected, 0, source_row])
+    assert bool(
+        physical_guard.application_applicable[connected, 0, source_row]
+    ) == bool(applications.applicable[connected, source_row])
+    assert int(physical_guard.evidence_boundary[connected, 0]) == 2
+    assert int(physical_guard.semantic_profile_id[connected, 0]) != 0
+
+    # Physical feasibility is an opaque proof tied to the canonical program.
+    # No public independent per-card masks can falsely imply a Cartesian world.
+    assert not hasattr(diagnoses, "guard_decision_domain")
+    assert not hasattr(diagnoses, "guard_identity_domain")
+    assert not hasattr(diagnoses, "semantic_output_active")
+    assert not hasattr(diagnoses, "semantic_output_identity_mask")
+
+    host_projection = h_group.materialize_full_diagnostic(outcome.success)
+    assert host_projection.generation_id == 130
+    assert host_projection.target_boundary == 2
+    assert host_projection.evidence_boundary == 2
+    assert host_projection.perspective_player == 2
+    assert host_projection.semantic_profile_id != 0
+    assert any(
+        classification.action_id == 26 and classification.follow
+        for classification in host_projection.aggregate_action_classifications
+    )
+    assert len(host_projection.diagnoses) == 2
+    assert all(diagnosis.applications for diagnosis in host_projection.diagnoses)
+    rich_diagnosis = max(
+        host_projection.diagnoses,
+        key=lambda diagnosis: len(diagnosis.play_connections),
+    )
+    assert rich_diagnosis.card_beliefs
+    assert all(
+        belief.candidate_identity_mask != 0 for belief in rich_diagnosis.card_beliefs
+    )
+    assert all(
+        reason.identity_mask != 0
+        for belief in rich_diagnosis.card_beliefs
+        for reason in belief.reason_identity_masks
+    )
+    assert rich_diagnosis.play_connections
+    connection = next(
+        connection
+        for connection in rich_diagnosis.play_connections
+        if connection.prerequisites
+    )
+    assert connection.source_transition >= 0
+    assert connection.available_from_boundary > connection.source_transition
+    assert connection.provenance_id >= 0
+    assert connection.focus_card_id >= 0
+    assert connection.focus_identity_mask != 0
+    assert all(
+        prerequisite.stable_card_id >= 0 and prerequisite.identity_mask != 0
+        for prerequisite in connection.prerequisites
+    )
+    assert rich_diagnosis.connection_obligations
+    obligation = rich_diagnosis.connection_obligations[0]
+    assert obligation.owner_player >= 0
+    assert obligation.source_transition >= 0
+    assert obligation.available_from_boundary > obligation.source_transition
+    assert obligation.provenance_id >= 0
+    assert obligation.focus_identity_mask != 0
+    assert obligation.candidates
+    assert 0 <= obligation.current_candidate_index < len(obligation.candidates)
+
+    reverse_order = jnp.arange(MAX_DIAGNOSES).at[0].set(1).at[1].set(0)
+    permuted_diagnoses = jax.tree_util.tree_map(
+        lambda value: (
+            value[reverse_order]
+            if hasattr(value, "ndim")
+            and value.ndim > 0
+            and value.shape[0] == MAX_DIAGNOSES
+            else value
+        ),
+        outcome.success.diagnoses,
+    )
+    permuted_payload = outcome.success.replace(diagnoses=permuted_diagnoses)
+    branch_reordered = h_group.materialize_full_diagnostic(permuted_payload)
+    assert branch_reordered == host_projection
+    assert branch_reordered.to_json_bytes() == host_projection.to_json_bytes()
+    rendered = host_projection.to_json_bytes()
+    assert b"numeric-" not in rendered
+    assert b"formula_id" not in rendered
+    assert all(
+        application.applicable for application in host_projection.consensus.applications
+    )
+    assert all(
+        classification.follow or classification.violation
+        for classification in host_projection.consensus.classifications
+    )
+    numeric_consensus = outcome.success.consensus.action_classification
+    assert bool(
+        jnp.any(
+            numeric_consensus.action_valid[:, None]
+            & ~numeric_consensus.rule_follow_mask.T
+            & ~numeric_consensus.rule_violation_mask.T
         )
     )
     assert (
-        diagnoses.card_notes.valid[trusted].tolist()
-        == diagnoses.card_notes.valid[untrusted].tolist()
+        diagnoses.card_notes.valid[connected].tolist()
+        == diagnoses.card_notes.valid[alternative].tolist()
     )
 
     consensus = outcome.success.consensus
@@ -348,11 +471,36 @@ def test_public_full_diagnostic_preserves_correlated_waiting_play_rows() -> None
     assert jnp.all(
         jnp.where(
             consensus.play_connections.valid,
-            diagnoses.play_connections.valid[trusted]
-            & diagnoses.play_connections.valid[untrusted],
+            diagnoses.play_connections.valid[connected]
+            & diagnoses.play_connections.valid[alternative],
             True,
         )
     )
+
+    selected = _public_evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.SelectedActionMode(),
+        selected_action_id=jnp.asarray(26, dtype=jnp.int8),
+    )
+    assert bool(selected.success_valid)
+    assert selected.success.rule_follow_mask.shape == (9,)
+    assert bool(selected.success.final_follow) == bool(
+        outcome.success.result.action_classification.final_follow_mask[26]
+    )
+    assert bool(selected.success.final_violation) == bool(
+        outcome.success.result.action_classification.final_violation_mask[26]
+    )
+    # A malformed sparse selected license table would be rejected before this
+    # public success; the compact selected executable preserves prefix validity.
+    assert int(selected.success.selected_action_id) == 26
 
 
 def test_waiting_play_is_independent_of_actor_hidden_card_truth() -> None:
@@ -966,6 +1114,333 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 10])
     assert not bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 10])
     assert bool(classification.final_violation_mask[10])
+
+
+def test_universal_mistaken_clue_disables_its_source_semantics() -> None:
+    """A universally violating historical clue is disabled without preference."""
+
+    game = _game(
+        (10, 11, 12, 13, 14, 0, 2, 5, 6, 7, 0, 15, 16, 17, 18),
+        num_players=3,
+    )
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(134, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _color_clue(1, 0),
+    )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    assert int(result.mistaken_actions.count) == 1
+    assert bool(result.mistaken_actions.valid[0])
+    assert int(result.mistaken_actions.transition_index[0]) == 0
+    assert not bool(
+        jnp.any(
+            result.play_connections.valid
+            & (result.play_connections.source_transition_index == 0)
+        )
+    )
+    assert not bool(
+        jnp.any(
+            result.obligations.valid & (result.obligations.source_transition_index == 0)
+        )
+    )
+
+
+def test_ambiguous_hindsight_violation_is_not_a_universal_mistake() -> None:
+    """Observer-compatible Follow and Violation worlds remain distinct diagnoses."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(137, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (
+                10,
+                11,
+                12,
+                13,
+                14,
+                0,
+                5,
+                6,
+                7,
+                8,
+            ),
+            num_players=2,
+        ),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _color_clue(1, 0),
+    )
+
+    # At Boundary 0 the actor is player 0, while the selected outer observer is
+    # player 1. Evidence after the clue proves that Stable Card 5 is red without
+    # revealing its rank. The historical actor sees that card in each surviving
+    # world: playable-red and unsupported-red worlds therefore give different
+    # convention classifications for the same accepted action.
+    clue_legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
+    hindsight = _public_evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=clue_legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+
+    assert bool(hindsight.success_valid)
+    diagnoses = hindsight.success.diagnoses
+    valid = diagnoses.valid
+    follow = diagnoses.action_classification.final_follow_mask[:, 10]
+    violation = diagnoses.action_classification.final_violation_mask[:, 10]
+    assert int(diagnoses.count) >= 2
+    assert bool(jnp.any(valid & follow & ~violation))
+    assert bool(jnp.any(valid & violation & ~follow))
+    assert not bool(jnp.any(valid & follow & violation))
+
+    # The exact selected-action projection keeps the existential safety warning,
+    # while the later historical proof correctly refuses to promote it to a
+    # universal Mistaken Action.
+    selected = _public_evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=clue_legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.SelectedActionMode(),
+        selected_action_id=jnp.asarray(10, dtype=jnp.int8),
+    )
+    assert bool(selected.success_valid)
+    assert not bool(selected.success.final_follow)
+    assert bool(selected.success.final_violation)
+
+    next_action_legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+    after_clue = _public_evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=next_action_legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+    assert bool(after_clue.success_valid)
+    assert not bool(after_clue.success.result.mistaken_actions.valid[0])
+
+
+def test_following_historical_source_survives_beside_a_mistaken_clue() -> None:
+    """A genuine earlier source is not disabled with a later mistaken clue."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(135, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (10, 11, 12, 13, 14, 0, 1, 2, 3, 4, 20, 21, 22, 23, 24),
+            num_players=3,
+        ),
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(2, 4))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[26].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    assert int(result.mistaken_actions.count) == 1
+    assert not bool(result.mistaken_actions.valid[0])
+    assert bool(result.mistaken_actions.valid[1])
+    assert bool(
+        jnp.any(
+            result.play_connections.valid
+            & (result.play_connections.source_transition_index == 0)
+        )
+    )
+    assert not bool(
+        jnp.any(
+            result.play_connections.valid
+            & (result.play_connections.source_transition_index == 1)
+        )
+    )
+    assert not bool(
+        jnp.any(
+            result.obligations.valid & (result.obligations.source_transition_index == 1)
+        )
+    )
+
+
+def test_mistaken_actions_cascade_without_ranking_genuine_alternatives() -> None:
+    """A disabled source exposes a second mistake while an unrelated clue survives."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(136, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (
+                10,
+                11,
+                12,
+                13,
+                14,
+                0,
+                2,
+                5,
+                6,
+                7,
+                1,
+                0,
+                17,
+                18,
+                19,
+            ),
+            num_players=3,
+        ),
+    )
+    # The first clue focuses a ready red 1 but violates Good Touch because it
+    # also touches an unsupported red 3. Before that source is disabled, it can
+    # appear to supply the red-1 prerequisite for the second rank-2 clue.
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _color_clue(1, 0),
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(2, 1))
+    # This independent rank-1 Play clue is genuinely following and must survive
+    # the fixed-point removal of the first two actions' derived semantics.
+    archive = h_group.record_transition(implementation, archive, _clue(0, 0))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+    arguments = dict(
+        target_boundary=jnp.asarray(3, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    full = _public_evaluate_hsm(
+        implementation,
+        archive,
+        **arguments,
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+    selected = _public_evaluate_hsm(
+        implementation,
+        archive,
+        **arguments,
+        output_mode=h_group.SelectedActionMode(),
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+    )
+
+    assert bool(full.success_valid)
+    assert bool(selected.success_valid)
+    full_mistakes = full.success.result.mistaken_actions
+    selected_mistakes = selected.success.mistaken_actions
+    assert int(full_mistakes.count) == 2
+    assert tuple(bool(value) for value in full_mistakes.valid[:3]) == (
+        True,
+        True,
+        False,
+    )
+    assert all(
+        bool(jnp.array_equal(full_value, selected_value))
+        for full_value, selected_value in zip(
+            jax.tree_util.tree_leaves(full_mistakes),
+            jax.tree_util.tree_leaves(selected_mistakes),
+            strict=True,
+        )
+    )
+
+    result = full.success.result
+    disabled_source = (result.play_connections.source_transition_index == 0) | (
+        result.play_connections.source_transition_index == 1
+    )
+    assert not bool(jnp.any(result.play_connections.valid & disabled_source))
+    assert not bool(
+        jnp.any(
+            result.obligations.valid
+            & (
+                (result.obligations.source_transition_index == 0)
+                | (result.obligations.source_transition_index == 1)
+            )
+        )
+    )
+    assert bool(
+        jnp.any(
+            result.play_connections.valid
+            & (result.play_connections.source_transition_index == 2)
+        )
+    )
+    applications = full.success.diagnoses.convention_applications
+    assert not bool(
+        jnp.any(
+            applications.valid
+            & (
+                (applications.source_transition_index == 0)
+                | (applications.source_transition_index == 1)
+            )
+        )
+    )
+
+    # Mistaken Actions are one shared result table, never part of a diagnosis
+    # signature or a preferred/ranked explanation axis.
+    assert not hasattr(full.success.diagnoses, "mistaken_actions")
+    host = h_group.materialize_full_diagnostic(full.success)
+    cleared_mistakes = empty_hsm_result(
+        generation_id=full.success.result.generation_id,
+        request=HSMEvaluationRequest(**arguments),
+    ).mistaken_actions
+    without_shared_table = h_group.materialize_full_diagnostic(
+        full.success.replace(
+            result=full.success.result.replace(mistaken_actions=cleared_mistakes)
+        )
+    )
+    assert without_shared_table.mistaken_actions == ()
+    assert tuple(diagnosis.label for diagnosis in host.diagnoses) == tuple(
+        diagnosis.label for diagnosis in without_shared_table.diagnoses
+    )
 
 
 def test_hindsight_evidence_narrows_latent_meaning_without_rewriting_knowledge() -> (

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import product
 
 import jax
 import jax.numpy as jnp
@@ -12,9 +13,17 @@ import pytest
 from obl.obl_train.conventions.h_group import (
     manifests as h_group_manifests,
     program as h_group_program,
+    solver as h_group_solver,
 )
-from obl.obl_train.conventions.h_group.contract import ExactStatus
+from obl.obl_train.conventions.h_group.contract import (
+    MAX_ACTIONS,
+    MAX_CARDS,
+    MAX_DIAGNOSTIC_OUTPUTS,
+    MAX_TRANSITIONS,
+)
 from obl.obl_train.conventions.h_group.solver import (
+    _has_verified_frame_candidate,
+    _solve_exact_program,
     GuardStatus,
     empty_residual_merge_cache,
     enforce_copy_feasibility,
@@ -34,17 +43,94 @@ from obl.obl_train.conventions.h_group.solver import (
 )
 
 
-def test_every_positive_active_work_window_preserves_the_exact_outcome() -> None:
-    """Scheduler fullness backpressures resumable DFS work without dropping it."""
+def _branching_scheduler_program():
+    """Return a three-level exact tree with compiler-owned guarded licenses."""
 
-    program = h_group_program.empty_constraint_program(
-        replace(
-            h_group_manifests.generate_capacity_manifest(2),
-            compiler=h_group_manifests.CompilerCapacityManifest(
-                table_rows=(1,) * len(h_group_manifests.ProgramTable)
-            ),
-        )
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    table_rows[h_group_manifests.ProgramTable.DECISIONS] = 3
+    table_rows[h_group_manifests.ProgramTable.GUARDS] = 3
+    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 3
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
     )
+    program = h_group_program.empty_constraint_program(manifest)
+    decisions = program.decisions.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=program.decisions.valid.at[:3].set(True),
+        kind=program.decisions.kind.at[:3].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[:3].set(2),
+        domain_mask=program.decisions.domain_mask.at[:3].set(jnp.uint32(3)),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=program.guards.valid.at[:3].set(True),
+        decision_id=program.guards.decision_id.at[:3].set(
+            jnp.arange(3, dtype=jnp.int32)
+        ),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:3].set(jnp.uint32(2)),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[:3].set(True),
+        positive=program.action_licenses.positive.at[:3].set(True),
+        action_id=program.action_licenses.action_id.at[:3].set(0),
+        classifier_id=program.action_licenses.classifier_id.at[:3].set(0),
+        guard_id=program.action_licenses.guard_id.at[:3].set(
+            jnp.arange(3, dtype=jnp.int32)
+        ),
+        kind=program.action_licenses.kind.at[:3].set(
+            h_group_program.LicenseKind.FOLLOW
+        ),
+    )
+    return program.replace(
+        decisions=decisions,
+        guards=guards,
+        action_licenses=licenses,
+    )
+
+
+def _unordered_exact_diagnoses(table) -> tuple[tuple[object, ...], ...]:
+    """Return host-order-independent exact signatures and physical clauses."""
+
+    host = jax.device_get(table)
+    rows = []
+    for diagnosis_id in range(host.valid.shape[0]):
+        if not bool(host.valid[diagnosis_id]):
+            continue
+        clauses = []
+        for clause_id in range(host.guard_clause_valid.shape[1]):
+            if not bool(host.guard_clause_valid[diagnosis_id, clause_id]):
+                continue
+            clauses.append(
+                (
+                    tuple(host.guard_decision_domain[diagnosis_id, clause_id].tolist()),
+                    tuple(host.guard_identity_domain[diagnosis_id, clause_id].tolist()),
+                )
+            )
+        assert len(clauses) == int(host.guard_clause_count[diagnosis_id])
+        rows.append(
+            (
+                tuple(host.rule_follow_mask[diagnosis_id].reshape(-1).tolist()),
+                tuple(host.rule_violation_mask[diagnosis_id].reshape(-1).tolist()),
+                tuple(host.final_follow_mask[diagnosis_id].tolist()),
+                tuple(host.final_violation_mask[diagnosis_id].tolist()),
+                tuple(host.application_active[diagnosis_id].tolist()),
+                tuple(host.output_identity_mask[diagnosis_id].tolist()),
+                int(host.signature_hash[diagnosis_id]),
+                tuple(sorted(clauses)),
+            )
+        )
+    assert len(rows) == int(host.count)
+    return tuple(sorted(rows))
+
+
+def test_every_positive_active_work_window_preserves_the_exact_outcome() -> None:
+    """Multiple lanes change work order, never exact semantic output."""
+
+    program = _branching_scheduler_program()
 
     single = jax.device_get(
         solve_exact_program(
@@ -57,16 +143,60 @@ def test_every_positive_active_work_window_preserves_the_exact_outcome() -> None
     wider = solve_exact_program(
         program,
         frame_id=jnp.asarray(0, dtype=jnp.int32),
-        active_work_window=7,
+        active_work_window=3,
     )
 
-    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, single, wider))
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            single.replace(
+                diagnoses=wider.diagnoses,
+                scheduler=wider.scheduler,
+            ),
+            wider,
+        )
+    )
+    assert _unordered_exact_diagnoses(single.diagnoses) == (
+        _unordered_exact_diagnoses(wider.diagnoses)
+    )
+    assert int(wider.scheduler.peak_active) > 1
+    assert int(wider.scheduler.fork_count) > 0
+    assert int(single.scheduler.backpressure_count) > 0
     with pytest.raises(ValueError, match="active-work window"):
         solve_exact_program(
             program,
             frame_id=jnp.asarray(0, dtype=jnp.int32),
             active_work_window=0,
         )
+    with pytest.raises(ValueError, match="reviewed static ceiling"):
+        solve_exact_program(
+            program,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+            active_work_window=h_group_manifests.MAX_ACTIVE_WORK_WINDOW + 1,
+        )
+    jax.clear_caches()
+
+
+def test_full_residual_cache_falls_back_to_exact_uncached_execution() -> None:
+    """A full collision-safe cache never drops a new exact residual."""
+
+    program = _branching_scheduler_program()
+    uncached = _solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        active_work_window=2,
+        merge_cache_capacity=0,
+        materialize_diagnoses=False,
+    )
+    full_cache = _solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        active_work_window=2,
+        merge_cache_capacity=1,
+        materialize_diagnoses=False,
+    )
+
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, uncached, full_cache))
     jax.clear_caches()
 
 
@@ -188,51 +318,97 @@ def test_final_follow_is_universal_across_diagnoses_not_rule_rows() -> None:
     jax.clear_caches()
 
 
-def test_source_applicability_is_part_of_the_exact_diagnosis_signature() -> None:
-    """Equal projections do not merge distinct source-application assignments."""
+def test_compiler_output_declarations_define_distinct_application_fields() -> None:
+    """Named applications remain distinct when source and physics are shared."""
 
-    program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
-    )
-    decisions = program.decisions.replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=program.decisions.valid.at[0].set(True),
-        kind=program.decisions.kind.at[0].set(
-            h_group_program.DecisionKind.SOURCE_TRUST
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    table_rows[h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS] = 2
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
         ),
-        domain_size=program.decisions.domain_size.at[0].set(2),
-        domain_mask=program.decisions.domain_mask.at[0].set(3),
-        source_id=program.decisions.source_id.at[0].set(0),
     )
+    program = h_group_program.empty_constraint_program(manifest)
     sources = program.sources.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.sources.valid.at[0].set(True),
+        literal=program.sources.literal.at[0].set(True),
         source_transition_index=program.sources.source_transition_index.at[0].set(4),
-        trust_decision_id=program.sources.trust_decision_id.at[0].set(0),
+        available_from_boundary=program.sources.available_from_boundary.at[0].set(0),
     )
+    outputs = program.output_contributions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.output_contributions.valid.at[:2].set(True),
+        positive=program.output_contributions.positive.at[:2].set(True),
+        kind=program.output_contributions.kind.at[:2].set(
+            h_group_program.OutputKind.FOCUSED_MEANING
+        ),
+        target_index=program.output_contributions.target_index.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        auxiliary_index=program.output_contributions.auxiliary_index.at[:2].set(0),
+        source_id=program.output_contributions.source_id.at[:2].set(0),
+        application_rule_id=(
+            program.output_contributions.application_rule_id.at[:2].set(
+                jnp.asarray((11, 12), dtype=jnp.int16)
+            )
+        ),
+        application_meaning_id=(
+            program.output_contributions.application_meaning_id.at[:2].set(
+                jnp.asarray((21, 22), dtype=jnp.int16)
+            )
+        ),
+        application_subject_kind=(
+            program.output_contributions.application_subject_kind.at[:2].set(
+                jnp.asarray((1, 2), dtype=jnp.uint8)
+            )
+        ),
+        application_subject_id=(
+            program.output_contributions.application_subject_id.at[:2].set(
+                jnp.asarray((31, 32), dtype=jnp.int16)
+            )
+        ),
+    )
+    program = program.replace(sources=sources, output_contributions=outputs)
 
     result = solve_exact_program(
-        program.replace(decisions=decisions, sources=sources),
+        program,
         frame_id=jnp.asarray(0, dtype=jnp.int32),
     )
 
-    assert int(result.retained_interpretation_count) == 2
-    assert int(result.diagnoses.count) == 2
-    assert sorted(
-        bool(value) for value in result.diagnoses.source_applicable[:2, 0].tolist()
-    ) == [False, True]
-    assert not bool(jnp.any(result.diagnoses.rule_follow_mask))
-    assert not bool(jnp.any(result.diagnoses.rule_violation_mask))
-    assert not bool(jnp.any(result.diagnoses.output_active))
+    assert int(result.diagnoses.count) == 1
+    assert result.diagnoses.application_active[0, :2].tolist() == [True, True]
+    assert program.output_contributions.application_rule_id[:2].tolist() == [11, 12]
+    assert program.output_contributions.application_meaning_id[:2].tolist() == [
+        21,
+        22,
+    ]
+    assert program.output_contributions.application_subject_kind[:2].tolist() == [
+        1,
+        2,
+    ]
+    assert program.output_contributions.application_subject_id[:2].tolist() == [
+        31,
+        32,
+    ]
+    assert not hasattr(
+        program.output_contributions,
+        "generic_source_application",
+    )
     jax.clear_caches()
 
 
-def _correlated_three_value_program():
+def _correlated_three_value_program(*, table_rows: tuple[int, ...] | None = None):
     """Build two semantic signatures across three exact physical residuals."""
 
-    program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
-    )
+    manifest = h_group_manifests.generate_capacity_manifest(2)
+    if table_rows is not None:
+        manifest = replace(
+            manifest,
+            compiler=h_group_manifests.CompilerCapacityManifest(table_rows=table_rows),
+        )
+    program = h_group_program.empty_constraint_program(manifest)
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
@@ -274,6 +450,592 @@ def _correlated_three_value_program():
     )
 
 
+def _mixed_physical_predicate_program(
+    *,
+    reverse_query_rows: bool,
+) -> h_group_program.GuardedTemporalConstraintProgram:
+    """Build one genuine five-card conjunctive physical-predicate program."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    table_rows[h_group_manifests.ProgramTable.DECISIONS] = 3
+    table_rows[h_group_manifests.ProgramTable.GUARDS] = 1
+    table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_FRAMES] = 1
+    table_rows[h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS] = 5
+    table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES] = 2
+    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 2
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    compiled = h_group_program.empty_constraint_program(manifest)
+    decisions = compiled.decisions.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=compiled.decisions.valid.at[:3].set(True),
+        kind=compiled.decisions.kind.at[:3].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=compiled.decisions.domain_size.at[:3].set(2),
+        domain_mask=compiled.decisions.domain_mask.at[:3].set(3),
+    )
+    guards = compiled.guards.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=compiled.guards.valid.at[0].set(True),
+        decision_id=compiled.guards.decision_id.at[0].set(0),
+        allowed_value_mask=compiled.guards.allowed_value_mask.at[0].set(2),
+    )
+    frames = compiled.knowledge_frames.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=compiled.knowledge_frames.valid.at[0].set(True),
+        kind=compiled.knowledge_frames.kind.at[0].set(
+            h_group_program.KnowledgeFrameKind.ONTIC
+        ),
+        boundary=compiled.knowledge_frames.boundary.at[0].set(0),
+        observer_player=compiled.knowledge_frames.observer_player.at[0].set(0),
+    )
+    restrictions = compiled.identity_restrictions.replace(
+        count=jnp.asarray(5, dtype=jnp.int32),
+        valid=compiled.identity_restrictions.valid.at[:5].set(True),
+        frame_id=compiled.identity_restrictions.frame_id.at[:5].set(0),
+        card_id=compiled.identity_restrictions.card_id.at[:5].set(
+            jnp.arange(5, dtype=jnp.int32)
+        ),
+        allowed_identity_mask=(
+            compiled.identity_restrictions.allowed_identity_mask.at[:5].set(
+                jnp.asarray((3, 7, 1, 1, 2), dtype=jnp.uint32)
+            )
+        ),
+    )
+    query_rows = (
+        (
+            h_group_program.KnowledgeQueryKind.POSSIBLE,
+            1,
+            1,
+        ),
+        (
+            h_group_program.KnowledgeQueryKind.KNOWN,
+            2,
+            1,
+        ),
+    )
+    if reverse_query_rows:
+        query_rows = tuple(reversed(query_rows))
+    queries = compiled.knowledge_queries.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=compiled.knowledge_queries.valid.at[:2].set(True),
+        kind=compiled.knowledge_queries.kind.at[:2].set(
+            jnp.asarray([row[0] for row in query_rows], dtype=jnp.uint8)
+        ),
+        frame_id=compiled.knowledge_queries.frame_id.at[:2].set(0),
+        card_id=compiled.knowledge_queries.card_id.at[:2].set(0),
+        result_decision_id=compiled.knowledge_queries.result_decision_id.at[:2].set(
+            jnp.asarray([row[1] for row in query_rows], dtype=jnp.int32)
+        ),
+        identity_mask=compiled.knowledge_queries.identity_mask.at[:2].set(
+            jnp.asarray([row[2] for row in query_rows], dtype=jnp.uint32)
+        ),
+    )
+    licenses = compiled.action_licenses.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=compiled.action_licenses.valid.at[:2].set(True),
+        positive=compiled.action_licenses.positive.at[:2].set(True),
+        root_boundary=compiled.action_licenses.root_boundary.at[:2].set(0),
+        action_id=compiled.action_licenses.action_id.at[:2].set(0),
+        classifier_id=compiled.action_licenses.classifier_id.at[:2].set(0),
+        guard_id=compiled.action_licenses.guard_id.at[:2].set(0),
+        physical_predicate_count=(
+            compiled.action_licenses.physical_predicate_count.at[:2].set(5)
+        ),
+        physical_card_ids=compiled.action_licenses.physical_card_ids.at[:2].set(
+            jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), (2, 5))
+        ),
+        physical_identity_masks=(
+            compiled.action_licenses.physical_identity_masks.at[:2].set(
+                jnp.asarray(
+                    (
+                        (1, 3, 1, 1, 2),
+                        (2, 3, 1, 1, 2),
+                    ),
+                    dtype=jnp.uint32,
+                )
+            )
+        ),
+        kind=compiled.action_licenses.kind.at[:2].set(
+            jnp.asarray(
+                (
+                    h_group_program.LicenseKind.FOLLOW,
+                    h_group_program.LicenseKind.VIOLATION,
+                ),
+                dtype=jnp.uint8,
+            )
+        ),
+    )
+    result = compiled.replace(
+        decisions=decisions,
+        guards=guards,
+        knowledge_frames=frames,
+        identity_restrictions=restrictions,
+        knowledge_queries=queries,
+        action_licenses=licenses,
+    )
+    h_group_program.validate_constraint_program(result, manifest)
+    return result
+
+
+def _bounded_joint_assignments(
+    compiled: h_group_program.GuardedTemporalConstraintProgram,
+    state,
+    solution,
+) -> list[tuple[int, ...]]:
+    """Return every verified assignment for one deliberately tiny frame."""
+
+    host_solution = jax.device_get(solution)
+    cards = [
+        card_id for card_id, valid in enumerate(host_solution.card_valid) if bool(valid)
+    ]
+    identity_domains = [
+        [
+            identity
+            for identity in range(25)
+            if int(host_solution.identity_domains[card_id]) & (1 << identity)
+        ]
+        for card_id in cards
+    ]
+    verified: list[tuple[int, ...]] = []
+    for identities in product(*identity_domains):
+        candidate = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
+        for card_id, identity in zip(cards, identities, strict=True):
+            candidate = candidate.at[card_id].set(identity)
+        if bool(
+            verify_candidate(
+                compiled,
+                jnp.asarray(0, dtype=jnp.int32),
+                candidate,
+                state,
+            )
+        ):
+            assignment = [-1] * MAX_CARDS
+            for card_id, identity in zip(cards, identities, strict=True):
+                assignment[card_id] = identity
+            verified.append(tuple(assignment))
+    return verified
+
+
+def _has_bounded_joint_witness(
+    compiled: h_group_program.GuardedTemporalConstraintProgram,
+    state,
+    solution,
+) -> bool:
+    """Return whether the bounded exhaustive oracle finds a joint witness."""
+
+    return bool(_bounded_joint_assignments(compiled, state, solution))
+
+
+def _separate_assumption_refutation_signatures(
+    compiled: h_group_program.GuardedTemporalConstraintProgram,
+) -> set[tuple[bool, bool, bool, bool]]:
+    """Evaluate compiler predicates with a private two-sided reference adapter."""
+
+    signatures: set[tuple[bool, bool, bool, bool]] = set()
+    licenses = jax.device_get(compiled.action_licenses)
+    valid_rows = [
+        row_id
+        for row_id in range(int(licenses.count))
+        if bool(licenses.valid[row_id]) and int(licenses.action_id[row_id]) == 0
+    ]
+    predicates = {
+        (
+            int(licenses.physical_card_ids[row_id, predicate_id]),
+            int(licenses.physical_identity_masks[row_id, predicate_id]),
+        )
+        for row_id in valid_rows
+        for predicate_id in range(int(licenses.physical_predicate_count[row_id]))
+    }
+
+    for branch_domain in (1, 2):
+        state = narrow_decision(
+            initialize_solver_state(compiled),
+            compiled,
+            jnp.asarray(0, dtype=jnp.int32),
+            jnp.asarray(branch_domain, dtype=jnp.uint32),
+        )
+        state = solve_knowledge_queries(compiled, state)
+        base = solve_knowledge_frame(
+            compiled,
+            jnp.asarray(0, dtype=jnp.int32),
+            state,
+        )
+        base_domains = jax.device_get(base.identity_domains)
+        assignments = _bounded_joint_assignments(compiled, state, base)
+
+        # This is the deliberately separate assumption/refutation reference
+        # permitted by PRD #157. Both sides are solved from the compiler's own
+        # physical predicates, never from a duplicated convention rule.
+        for card_id, predicate in predicates:
+            base_domain = int(base_domains[card_id])
+            assumed = solve_knowledge_frame(
+                compiled,
+                jnp.asarray(0, dtype=jnp.int32),
+                state,
+                assumed_card_id=jnp.asarray(card_id, dtype=jnp.int32),
+                assumed_identity_mask=jnp.asarray(predicate, dtype=jnp.uint32),
+            )
+            refuted = solve_knowledge_frame(
+                compiled,
+                jnp.asarray(0, dtype=jnp.int32),
+                state,
+                assumed_card_id=jnp.asarray(card_id, dtype=jnp.int32),
+                assumed_identity_mask=jnp.asarray(
+                    base_domain & ~predicate,
+                    dtype=jnp.uint32,
+                ),
+            )
+            expected_assumed = any(
+                (1 << assignment[card_id]) & predicate for assignment in assignments
+            )
+            expected_refuted = any(
+                not ((1 << assignment[card_id]) & predicate)
+                for assignment in assignments
+            )
+            assert (
+                _has_bounded_joint_witness(compiled, state, assumed) == expected_assumed
+            )
+            assert (
+                _has_bounded_joint_witness(compiled, state, refuted) == expected_refuted
+            )
+
+        for assignment in assignments:
+            follow = False
+            violation = False
+            for row_id in valid_rows:
+                guard_id = int(licenses.guard_id[row_id])
+                guard_active = guard_id < 0 or (
+                    int(state.guard_status[guard_id]) == int(GuardStatus.TRUE)
+                )
+                predicate_count = int(licenses.physical_predicate_count[row_id])
+                physical_active = all(
+                    (
+                        (
+                            1
+                            << assignment[
+                                int(licenses.physical_card_ids[row_id, predicate_id])
+                            ]
+                        )
+                        & int(licenses.physical_identity_masks[row_id, predicate_id])
+                    )
+                    != 0
+                    for predicate_id in range(predicate_count)
+                )
+                if not guard_active or not physical_active:
+                    continue
+                if int(licenses.kind[row_id]) == int(
+                    h_group_program.LicenseKind.FOLLOW
+                ):
+                    follow = bool(licenses.positive[row_id])
+                elif int(licenses.kind[row_id]) == int(
+                    h_group_program.LicenseKind.VIOLATION
+                ):
+                    violation = bool(licenses.positive[row_id])
+            final_violation = violation
+            final_follow = follow and not final_violation
+            signatures.add((follow, violation, final_follow, final_violation))
+    return signatures
+
+
+def test_branch_and_propagate_witness_matches_bounded_exhaustive_oracle() -> None:
+    """Exact witness search matches brute force across every physical row family."""
+
+    restriction_only = _three_card_program()
+    relations = restriction_only.play_connections.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=restriction_only.play_connections.valid.at[0].set(True),
+        focus_card_id=restriction_only.play_connections.focus_card_id.at[0].set(1),
+        focus_identity_mask=(
+            restriction_only.play_connections.focus_identity_mask.at[0].set(1)
+        ),
+    )
+    restriction_and_relation = restriction_only.replace(play_connections=relations)
+
+    pairwise_xor = _three_card_program()
+    xor_restrictions = pairwise_xor.identity_restrictions.replace(
+        allowed_identity_mask=(
+            pairwise_xor.identity_restrictions.allowed_identity_mask.at[:3].set(3)
+        )
+    )
+    xor_cardinalities = pairwise_xor.cardinalities.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=pairwise_xor.cardinalities.valid.at[:3].set(True),
+        frame_id=pairwise_xor.cardinalities.frame_id.at[:3].set(0),
+        member_count=pairwise_xor.cardinalities.member_count.at[:3].set(2),
+        member_card_ids=pairwise_xor.cardinalities.member_card_ids.at[:3, :2].set(
+            jnp.asarray(((0, 1), (1, 2), (0, 2)), dtype=jnp.int32)
+        ),
+        minimum_count=pairwise_xor.cardinalities.minimum_count.at[:3].set(1),
+        maximum_count=pairwise_xor.cardinalities.maximum_count.at[:3].set(1),
+        identity_mask=pairwise_xor.cardinalities.identity_mask.at[:3].set(1),
+    )
+    jointly_impossible = pairwise_xor.replace(
+        identity_restrictions=xor_restrictions,
+        cardinalities=xor_cardinalities,
+    )
+
+    backtracking = _three_card_program()
+    backtracking_restrictions = backtracking.identity_restrictions.replace(
+        allowed_identity_mask=(
+            backtracking.identity_restrictions.allowed_identity_mask.at[:3].set(3)
+        )
+    )
+    backtracking_cardinalities = backtracking.cardinalities.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=backtracking.cardinalities.valid.at[:3].set(True),
+        frame_id=backtracking.cardinalities.frame_id.at[:3].set(0),
+        member_count=backtracking.cardinalities.member_count.at[:3].set(2),
+        member_card_ids=backtracking.cardinalities.member_card_ids.at[:3, :2].set(
+            jnp.asarray(((0, 1), (1, 2), (0, 2)), dtype=jnp.int32)
+        ),
+        minimum_count=backtracking.cardinalities.minimum_count.at[:3].set(
+            jnp.asarray((1, 1, 0), dtype=jnp.uint8)
+        ),
+        maximum_count=backtracking.cardinalities.maximum_count.at[:3].set(1),
+        identity_mask=backtracking.cardinalities.identity_mask.at[:3].set(1),
+    )
+    first_choice_rejected = backtracking.replace(
+        identity_restrictions=backtracking_restrictions,
+        cardinalities=backtracking_cardinalities,
+    )
+
+    for case_name, compiled, expected in (
+        ("restriction-only", restriction_only, True),
+        ("typed-relation", restriction_and_relation, True),
+        # Card 0's lowest bit makes Cards 0 and 2 jointly exceed the third
+        # upper bound; the sibling bit is feasible, so success proves that the
+        # parent cursor survives rejection and is revisited exactly once.
+        ("backtracking", first_choice_rejected, True),
+        ("jointly-impossible", jointly_impossible, False),
+    ):
+        state = initialize_solver_state(compiled)
+        solution = solve_knowledge_frame(
+            compiled,
+            jnp.asarray(0, dtype=jnp.int32),
+            state,
+        )
+        branch_and_propagate = bool(
+            _has_verified_frame_candidate(
+                compiled,
+                jnp.asarray(0, dtype=jnp.int32),
+                state,
+                solution,
+            )
+        )
+        exhaustive = _has_bounded_joint_witness(compiled, state, solution)
+
+        assert branch_and_propagate == exhaustive == expected, (
+            case_name,
+            branch_and_propagate,
+            exhaustive,
+            expected,
+            solution.identity_domains[:3].tolist(),
+        )
+
+
+def test_production_jaxprs_exclude_complete_assignment_leaf_enumeration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Full, selected, and multi-root traces use propagated witness search."""
+
+    def forbidden_complete_assignment_verifier(*_args, **_kwargs):
+        raise AssertionError(
+            "old complete-assignment verifier entered production trace"
+        )
+
+    jax.clear_caches()
+    monkeypatch.setattr(
+        h_group_solver,
+        "_verify_candidate_with_state",
+        forbidden_complete_assignment_verifier,
+    )
+    compiled = _mixed_physical_predicate_program(reverse_query_rows=False)
+    root_valid = jnp.asarray((True,), dtype=jnp.bool_)
+    root_boundary = jnp.asarray((0,), dtype=jnp.int16)
+    root_actor = jnp.asarray((0,), dtype=jnp.int8)
+    root_legal = jnp.zeros((1, MAX_ACTIONS), dtype=jnp.bool_).at[0, 0].set(True)
+    root_sources = jnp.zeros((1, MAX_TRANSITIONS), dtype=jnp.bool_)
+    disabled_sources = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
+
+    # Successful JAXPR construction is the structural assertion: replacing
+    # the former leaf verifier with a tracing sentinel would fail immediately
+    # if any production executable still inlined the old assignment DFS.
+    full_jaxpr = jax.make_jaxpr(
+        lambda value: _solve_exact_program(
+            value,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+        )
+    )(compiled)
+    selected_jaxpr = jax.make_jaxpr(
+        lambda value: h_group_solver._enumerate_selected_program(
+            value,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+            selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+            reverse_values=False,
+            most_constrained_first=True,
+            enable_relevance_pruning=True,
+            active_work_window=1,
+        )
+    )(compiled)
+    multi_root_jaxpr = jax.make_jaxpr(
+        lambda value: h_group_solver._enumerate_multi_root_program(
+            value,
+            outer_observer=jnp.asarray(0, dtype=jnp.int8),
+            root_valid=root_valid,
+            root_boundary=root_boundary,
+            root_actor=root_actor,
+            root_legal_action_mask=root_legal,
+            root_source_transition_mask=root_sources,
+            disabled_source_transitions=disabled_sources,
+            reverse_values=False,
+            most_constrained_first=True,
+            enable_relevance_pruning=True,
+            active_work_window=1,
+        )
+    )(compiled)
+
+    def nested_equations(value):
+        """Yield equations from every nested JAXPR parameter."""
+
+        if hasattr(value, "jaxpr"):
+            yield from nested_equations(value.jaxpr)
+            return
+        if hasattr(value, "eqns"):
+            for equation in value.eqns:
+                yield equation
+                yield from nested_equations(equation.params)
+            return
+        if isinstance(value, dict):
+            for nested in value.values():
+                yield from nested_equations(nested)
+            return
+        if isinstance(value, (tuple, list)):
+            for nested in value:
+                yield from nested_equations(nested)
+
+    for trace_name, trace in (
+        ("full", full_jaxpr),
+        ("selected", selected_jaxpr),
+        ("multi-root", multi_root_jaxpr),
+    ):
+        for equation in nested_equations(trace):
+            if equation.primitive.name != "while":
+                continue
+            constant_count = int(equation.params.get("body_nconsts", 0)) + int(
+                equation.params.get("cond_nconsts", 0)
+            )
+            carry = equation.invars[constant_count:]
+            int8_card_vectors = [
+                variable
+                for variable in carry
+                if getattr(variable.aval, "shape", None) == (MAX_CARDS,)
+                and getattr(variable.aval, "dtype", None) == jnp.dtype(jnp.int8)
+            ]
+            assert len(int8_card_vectors) < 2, (
+                trace_name,
+                "complete-assignment cursor loop re-entered the production trace",
+            )
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("reverse_query_rows", (False, True))
+def test_fused_physical_diagnoses_match_separate_two_sided_reference(
+    reverse_query_rows: bool,
+) -> None:
+    """Fused full/selected results equal a private assumption/refutation oracle."""
+
+    compiled = _mixed_physical_predicate_program(reverse_query_rows=reverse_query_rows)
+    licenses = compiled.action_licenses
+    assert licenses.physical_predicate_count[:2].tolist() == [5, 5]
+    all_true_domains = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
+        .at[:5]
+        .set(jnp.asarray((1, 2, 1, 1, 2), dtype=jnp.uint32))
+    )
+    one_false_domains = all_true_domains.at[1].set(4)
+    assert h_group_solver._physical_predicate_conjunction_holds(
+        licenses.physical_predicate_count[:2],
+        licenses.physical_card_ids[:2],
+        licenses.physical_identity_masks[:2],
+        all_true_domains,
+    ).tolist() == [True, False]
+    assert h_group_solver._physical_predicate_conjunction_holds(
+        licenses.physical_predicate_count[:2],
+        licenses.physical_card_ids[:2],
+        licenses.physical_identity_masks[:2],
+        one_false_domains,
+    ).tolist() == [False, False]
+    semantic_program = h_group_solver._compile_exact_semantic_program(compiled)
+    assert int(semantic_program.count) == 10
+
+    separate = _separate_assumption_refutation_signatures(compiled)
+    forward = solve_exact_program(
+        compiled,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+    reverse = solve_exact_program(
+        compiled,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        reverse_values=True,
+    )
+    selected = solve_exact_selected_program(
+        compiled,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    fused_signatures = {
+        (
+            bool(forward.diagnoses.rule_follow_mask[row_id, 0, 0]),
+            bool(forward.diagnoses.rule_violation_mask[row_id, 0, 0]),
+            bool(forward.diagnoses.final_follow_mask[row_id, 0]),
+            bool(forward.diagnoses.final_violation_mask[row_id, 0]),
+        )
+        for row_id in range(int(forward.diagnoses.count))
+    }
+    assert fused_signatures == separate
+    assert fused_signatures == {
+        (False, False, False, False),
+        (True, False, True, False),
+        (False, True, False, True),
+    }
+    assert _unordered_exact_diagnoses(forward.diagnoses) == (
+        _unordered_exact_diagnoses(reverse.diagnoses)
+    )
+
+    expected_follow = all(row[0] for row in separate)
+    expected_violation = any(row[1] for row in separate)
+    expected_universal_violation = all(row[1] for row in separate)
+    expected_final_follow = all(row[2] for row in separate)
+    expected_final_violation = any(row[3] for row in separate)
+    expected_universal_final_violation = all(row[3] for row in separate)
+    assert bool(forward.rule_follow_mask[0, 0]) == expected_follow
+    assert bool(forward.rule_violation_mask[0, 0]) == expected_violation
+    assert bool(forward.final_follow_mask[0]) == expected_final_follow
+    assert bool(forward.final_violation_mask[0]) == expected_final_violation
+    assert bool(selected.rule_follow_mask[0]) == expected_follow
+    assert bool(selected.rule_violation_mask[0]) == expected_violation
+    assert bool(selected.universal_rule_violation_mask[0]) == (
+        expected_universal_violation
+    )
+    assert bool(selected.final_follow) == expected_final_follow
+    assert bool(selected.final_violation) == expected_final_violation
+    assert bool(selected.universal_final_violation) == (
+        expected_universal_final_violation
+    )
+
+    follow_row = int(jnp.argmax(forward.diagnoses.rule_follow_mask[:, 0, 0]))
+    violation_row = int(jnp.argmax(forward.diagnoses.rule_violation_mask[:, 0, 0]))
+    assert int(forward.diagnoses.signature_hash[follow_row]) == int(
+        forward.diagnoses.signature_hash[violation_row]
+    )
+    jax.clear_caches()
+
+
 def test_exact_solver_materializes_correlated_diagnoses_and_exact_dnf_guards() -> None:
     """Equal signatures widen one exact guard; incompatible semantics stay split."""
 
@@ -302,28 +1064,205 @@ def test_exact_solver_materializes_correlated_diagnoses_and_exact_dnf_guards() -
     assert not bool(forward.consensus_rule_follow_mask[0, 0])
     assert not bool(forward.consensus_rule_violation_mask[0, 0])
     assert bool(forward.final_violation_mask[0])
-    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, forward, reverse))
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            forward.replace(diagnoses=reverse.diagnoses),
+            reverse,
+        )
+    )
+    assert _unordered_exact_diagnoses(forward.diagnoses) == (
+        _unordered_exact_diagnoses(reverse.diagnoses)
+    )
+    jax.clear_caches()
+
+
+def test_physical_only_branch_does_not_duplicate_a_public_guard_clause() -> None:
+    """A semantic don't-care cannot duplicate one exact physical clause."""
+
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(jnp.uint32(3)),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.guards.valid.at[:2].set(True),
+        decision_id=program.guards.decision_id.at[:2].set(0),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(
+            jnp.asarray((1, 2), dtype=jnp.uint32)
+        ),
+    )
+    restrictions = program.identity_restrictions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.identity_restrictions.valid.at[:2].set(True),
+        frame_id=program.identity_restrictions.frame_id.at[:2].set(0),
+        card_id=program.identity_restrictions.card_id.at[:2].set(0),
+        guard_id=program.identity_restrictions.guard_id.at[:2].set(
+            jnp.arange(2, dtype=jnp.int32)
+        ),
+        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
+            :2
+        ].set(jnp.uint32((1 << 25) - 1)),
+    )
+
+    solved = solve_exact_program(
+        program.replace(
+            decisions=decisions,
+            guards=guards,
+            identity_restrictions=restrictions,
+        ),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+    )
+
+    assert int(solved.diagnoses.count) == 1
+    assert int(solved.diagnoses.guard_clause_count[0]) == 1
+    assert int(solved.diagnoses.guard_decision_domain[0, 0, 0]) == 3
+    jax.clear_caches()
+
+
+def test_independent_physical_only_branches_reach_one_order_independent_clause() -> (
+    None
+):
+    """Bounded clause reduction combines an independent two-branch product."""
+
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
+    decisions = program.decisions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.decisions.valid.at[:2].set(True),
+        kind=program.decisions.kind.at[:2].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[:2].set(2),
+        domain_mask=program.decisions.domain_mask.at[:2].set(jnp.uint32(3)),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(4, dtype=jnp.int32),
+        valid=program.guards.valid.at[:4].set(True),
+        decision_id=program.guards.decision_id.at[:4].set(
+            jnp.asarray((0, 0, 1, 1), dtype=jnp.int32)
+        ),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:4].set(
+            jnp.asarray((1, 2, 1, 2), dtype=jnp.uint32)
+        ),
+    )
+    restrictions = program.identity_restrictions.replace(
+        count=jnp.asarray(4, dtype=jnp.int32),
+        valid=program.identity_restrictions.valid.at[:4].set(True),
+        frame_id=program.identity_restrictions.frame_id.at[:4].set(0),
+        card_id=program.identity_restrictions.card_id.at[:4].set(
+            jnp.asarray((0, 0, 1, 1), dtype=jnp.int32)
+        ),
+        guard_id=program.identity_restrictions.guard_id.at[:4].set(
+            jnp.arange(4, dtype=jnp.int32)
+        ),
+        allowed_identity_mask=(
+            program.identity_restrictions.allowed_identity_mask.at[:4].set(
+                jnp.uint32((1 << 25) - 1)
+            )
+        ),
+    )
+    program = program.replace(
+        decisions=decisions,
+        guards=guards,
+        identity_restrictions=restrictions,
+    )
+
+    forward = solve_exact_program(program, frame_id=jnp.asarray(0))
+    reverse = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0),
+        reverse_values=True,
+    )
+
+    assert int(forward.diagnoses.count) == 1
+    assert int(forward.diagnoses.guard_clause_count[0]) == 1
+    assert forward.diagnoses.guard_decision_domain[0, 0, :2].tolist() == [3, 3]
+    assert _unordered_exact_diagnoses(forward.diagnoses) == (
+        _unordered_exact_diagnoses(reverse.diagnoses)
+    )
     jax.clear_caches()
 
 
 def test_selected_exact_executable_has_parity_without_diagnosis_storage() -> None:
-    """Selected semantics match full aggregation and omit diagnostic structures."""
+    """Selected solve slices unrelated actions and owns no full-signature arrays."""
 
-    program = _correlated_three_value_program()
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    table_rows[h_group_manifests.ProgramTable.DECISIONS] = 2
+    table_rows[h_group_manifests.ProgramTable.GUARDS] = 3
+    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 3
+    program = _correlated_three_value_program(table_rows=tuple(table_rows))
+    decisions = program.decisions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.decisions.valid.at[1].set(True),
+        kind=program.decisions.kind.at[1].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[1].set(2),
+        domain_mask=program.decisions.domain_mask.at[1].set(3),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=program.guards.valid.at[2].set(True),
+        decision_id=program.guards.decision_id.at[2].set(1),
+        allowed_value_mask=program.guards.allowed_value_mask.at[2].set(1),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[2].set(True),
+        positive=program.action_licenses.positive.at[2].set(True),
+        action_id=program.action_licenses.action_id.at[2].set(1),
+        classifier_id=program.action_licenses.classifier_id.at[2].set(2),
+        guard_id=program.action_licenses.guard_id.at[2].set(2),
+        kind=program.action_licenses.kind.at[2].set(h_group_program.LicenseKind.FOLLOW),
+    )
+    program = program.replace(
+        decisions=decisions,
+        guards=guards,
+        action_licenses=licenses,
+    )
     full = solve_exact_program(program, frame_id=jnp.asarray(0))
-    selected = solve_exact_selected_program(program, frame_id=jnp.asarray(0))
+    selected = solve_exact_selected_program(
+        program,
+        frame_id=jnp.asarray(0),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+    )
 
     assert not hasattr(selected, "diagnoses")
-    assert not hasattr(selected, "consensus_output_active")
-    for field in (
-        "rule_follow_mask",
-        "rule_violation_mask",
-        "final_follow_mask",
-        "final_violation_mask",
-        "output_active",
-        "output_identity_mask",
-    ):
-        assert jnp.array_equal(getattr(selected, field), getattr(full, field))
+    assert not hasattr(selected, "output_active")
+    assert not hasattr(selected, "output_identity_mask")
+    assert selected.rule_follow_mask.shape == (9,)
+    assert selected.rule_violation_mask.shape == (9,)
+    assert selected.final_follow.shape == ()
+    assert selected.final_violation.shape == ()
+    assert jnp.array_equal(selected.rule_follow_mask, full.rule_follow_mask[:, 0])
+    assert jnp.array_equal(
+        selected.rule_violation_mask,
+        full.rule_violation_mask[:, 0],
+    )
+    assert bool(selected.final_follow) == bool(full.final_follow_mask[0])
+    assert bool(selected.final_violation) == bool(full.final_violation_mask[0])
+    assert int(selected.decision_count) == 1
+    assert int(full.decision_count) == 2
+
+    selected_jaxpr = jax.make_jaxpr(
+        lambda compiled_program, action_id: solve_exact_selected_program(
+            compiled_program,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+            selected_action_id=action_id,
+        )
+    )(program, jnp.asarray(0, dtype=jnp.int32))
+    output_shapes = {
+        tuple(variable.aval.shape)
+        for variable in selected_jaxpr.jaxpr.outvars
+        if hasattr(variable.aval, "shape")
+    }
+    assert (9,) in output_shapes
+    assert (MAX_ACTIONS,) not in output_shapes
+    assert (MAX_DIAGNOSTIC_OUTPUTS,) not in output_shapes
     jax.clear_caches()
 
 
@@ -491,155 +1430,6 @@ def test_exact_relevance_pruning_collapses_only_semantic_dont_cares() -> None:
     jax.clear_caches()
 
 
-def test_trusted_and_untrusted_compatible_signatures_are_both_retained() -> None:
-    """Source trust is diagnosis provenance, never an explanation ranking."""
-
-    program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
-    )
-    decisions = program.decisions.replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=program.decisions.valid.at[0].set(True),
-        kind=program.decisions.kind.at[0].set(
-            h_group_program.DecisionKind.SOURCE_TRUST
-        ),
-        domain_size=program.decisions.domain_size.at[0].set(2),
-        domain_mask=program.decisions.domain_mask.at[0].set(3),
-        source_id=program.decisions.source_id.at[0].set(0),
-    )
-    sources = program.sources.replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=program.sources.valid.at[0].set(True),
-        literal=program.sources.literal.at[0].set(False),
-        source_transition_index=program.sources.source_transition_index.at[0].set(4),
-        trust_decision_id=program.sources.trust_decision_id.at[0].set(0),
-    )
-    licenses = program.action_licenses.replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=program.action_licenses.valid.at[0].set(True),
-        positive=program.action_licenses.positive.at[0].set(True),
-        action_id=program.action_licenses.action_id.at[0].set(0),
-        classifier_id=program.action_licenses.classifier_id.at[0].set(0),
-        source_id=program.action_licenses.source_id.at[0].set(0),
-        kind=program.action_licenses.kind.at[0].set(h_group_program.LicenseKind.FOLLOW),
-    )
-
-    result = solve_exact_program(
-        program.replace(
-            decisions=decisions,
-            sources=sources,
-            action_licenses=licenses,
-        ),
-        frame_id=jnp.asarray(0, dtype=jnp.int32),
-    )
-
-    assert bool(result.satisfiable)
-    assert int(result.exact_status) == ExactStatus.EXACT_RELAXED
-    assert int(result.minimum_relaxed_source_count) == 0
-    assert int(result.retained_interpretation_count) == 2
-    assert int(result.diagnoses.count) == 2
-    trusted = int(jnp.argmax(result.diagnoses.rule_follow_mask[:, 0, 0]))
-    untrusted = 1 - trusted
-    assert not bool(result.diagnoses.relaxed_source_valid[trusted, 4])
-    assert bool(result.diagnoses.relaxed_source_valid[untrusted, 4])
-    assert result.relaxed_source_transition_index[
-        result.relaxed_source_valid
-    ].tolist() == [4]
-    jax.clear_caches()
-
-
-def test_source_cost_never_removes_a_compatible_interpretation() -> None:
-    """Minimum-cost and higher-cost source worlds all widen exact diagnoses."""
-
-    program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
-    )
-    decisions = program.decisions.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.decisions.valid.at[:2].set(True),
-        kind=program.decisions.kind.at[:2].set(
-            h_group_program.DecisionKind.SOURCE_TRUST
-        ),
-        domain_size=program.decisions.domain_size.at[:2].set(2),
-        domain_mask=program.decisions.domain_mask.at[:2].set(3),
-        source_id=program.decisions.source_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-    )
-    sources = program.sources.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.sources.valid.at[:2].set(True),
-        source_transition_index=program.sources.source_transition_index.at[:2].set(
-            jnp.asarray((2, 5), dtype=jnp.int16)
-        ),
-        trust_decision_id=program.sources.trust_decision_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-    )
-    restrictions = program.identity_restrictions.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.identity_restrictions.valid.at[:2].set(True),
-        frame_id=program.identity_restrictions.frame_id.at[:2].set(0),
-        card_id=program.identity_restrictions.card_id.at[:2].set(0),
-        source_id=program.identity_restrictions.source_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
-            :2
-        ].set(jnp.asarray((1, 2), dtype=jnp.uint32)),
-    )
-    licenses = program.action_licenses.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.action_licenses.valid.at[:2].set(True),
-        positive=program.action_licenses.positive.at[:2].set(True),
-        action_id=program.action_licenses.action_id.at[:2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        classifier_id=program.action_licenses.classifier_id.at[:2].set(0),
-        source_id=program.action_licenses.source_id.at[:2].set(0),
-        kind=program.action_licenses.kind.at[:2].set(
-            jnp.asarray(
-                (
-                    h_group_program.LicenseKind.FOLLOW,
-                    h_group_program.LicenseKind.VIOLATION,
-                ),
-                dtype=jnp.uint8,
-            )
-        ),
-    )
-    program = program.replace(
-        decisions=decisions,
-        sources=sources,
-        identity_restrictions=restrictions,
-        action_licenses=licenses,
-    )
-
-    forward = solve_exact_program(program, frame_id=jnp.asarray(0))
-    reverse = solve_exact_program(
-        program,
-        frame_id=jnp.asarray(0),
-        reverse_values=True,
-        most_constrained_first=True,
-    )
-
-    assert int(forward.minimum_relaxed_source_count) == 1
-    assert int(forward.retained_interpretation_count) >= 3
-    assert int(forward.diagnoses.count) == 2
-    inactive = ~jnp.any(
-        forward.diagnoses.rule_follow_mask | forward.diagnoses.rule_violation_mask,
-        axis=(1, 2),
-    )
-    inactive_index = int(jnp.argmax(inactive))
-    assert int(forward.diagnoses.guard_clause_count[inactive_index]) == 2
-    assert not bool(forward.final_follow_mask[0])
-    assert bool(forward.final_violation_mask[1])
-    assert forward.relaxed_source_transition_index[
-        forward.relaxed_source_valid
-    ].tolist() == [2, 5]
-    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, forward, reverse))
-    jax.clear_caches()
-
-
 def _three_card_program():
     manifest = h_group_manifests.generate_capacity_manifest(2)
     program = h_group_program.empty_constraint_program(manifest)
@@ -655,6 +1445,47 @@ def _three_card_program():
         ].set(jnp.asarray((1, 3, 3), dtype=jnp.uint32)),
     )
     return program.replace(identity_restrictions=restrictions)
+
+
+def test_physical_domains_are_not_an_independent_cartesian_guard() -> None:
+    """Per-card support masks include combinations rejected by exact copy counts."""
+
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
+    one_copy_identity = 4
+    shared_mask = jnp.uint32((1 << 0) | (1 << one_copy_identity))
+    restrictions = program.identity_restrictions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.identity_restrictions.valid.at[:2].set(True),
+        frame_id=program.identity_restrictions.frame_id.at[:2].set(0),
+        card_id=program.identity_restrictions.card_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
+            :2
+        ].set(shared_mask),
+    )
+    program = program.replace(identity_restrictions=restrictions)
+
+    solved = solve_exact_program(program, frame_id=jnp.asarray(0, dtype=jnp.int32))
+    clause_domains = solved.diagnoses.guard_identity_domain[0, 0]
+    one_copy_bit = jnp.uint32(1 << one_copy_identity)
+    assert bool(clause_domains[0] & one_copy_bit)
+    assert bool(clause_domains[1] & one_copy_bit)
+
+    impossible_cartesian_assignment = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
+    impossible_cartesian_assignment = impossible_cartesian_assignment.at[:2].set(
+        one_copy_identity
+    )
+    assert not bool(
+        verify_candidate(
+            program,
+            jnp.asarray(0, dtype=jnp.int32),
+            impossible_cartesian_assignment,
+        )
+    )
+    jax.clear_caches()
 
 
 def test_exact_upper_cardinality_forces_non_membership() -> None:
@@ -775,6 +1606,73 @@ def test_exact_query_uses_complete_relational_frame(
     assert int(state.decision_domains[0]) == expected_domain
 
 
+def test_exact_query_rejects_jointly_impossible_nonempty_marginals() -> None:
+    """Query answers require a joint witness, not only supported card domains."""
+
+    program = _three_card_program()
+    restrictions = program.identity_restrictions.replace(
+        count=jnp.asarray(4, dtype=jnp.int32),
+        valid=program.identity_restrictions.valid.at[:4].set(True),
+        frame_id=program.identity_restrictions.frame_id.at[:4].set(0),
+        card_id=program.identity_restrictions.card_id.at[:4].set(
+            jnp.arange(4, dtype=jnp.int32)
+        ),
+        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
+            :4
+        ].set(jnp.asarray((3, 3, 3, 4), dtype=jnp.uint32)),
+    )
+    # Pairwise exclusive-or over three binary cards is globally impossible:
+    # A != B and B != C imply A == C, contradicting A != C.  Bounds
+    # propagation nevertheless leaves every individual domain non-empty.
+    cardinalities = program.cardinalities.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=program.cardinalities.valid.at[:3].set(True),
+        frame_id=program.cardinalities.frame_id.at[:3].set(0),
+        member_count=program.cardinalities.member_count.at[:3].set(2),
+        member_card_ids=program.cardinalities.member_card_ids.at[:3, :2].set(
+            jnp.asarray(((0, 1), (1, 2), (0, 2)), dtype=jnp.int32)
+        ),
+        minimum_count=program.cardinalities.minimum_count.at[:3].set(1),
+        maximum_count=program.cardinalities.maximum_count.at[:3].set(1),
+        identity_mask=program.cardinalities.identity_mask.at[:3].set(1),
+    )
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(3),
+    )
+    queries = program.knowledge_queries.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.knowledge_queries.valid.at[0].set(True),
+        kind=program.knowledge_queries.kind.at[0].set(
+            h_group_program.KnowledgeQueryKind.POSSIBLE
+        ),
+        frame_id=program.knowledge_queries.frame_id.at[0].set(0),
+        card_id=program.knowledge_queries.card_id.at[0].set(3),
+        result_decision_id=program.knowledge_queries.result_decision_id.at[0].set(0),
+        identity_mask=program.knowledge_queries.identity_mask.at[0].set(4),
+    )
+    program = program.replace(
+        identity_restrictions=restrictions,
+        cardinalities=cardinalities,
+        decisions=decisions,
+        knowledge_queries=queries,
+    )
+
+    marginal = solve_knowledge_frame(
+        program,
+        jnp.asarray(0, dtype=jnp.int32),
+        initialize_solver_state(program),
+        assumed_card_id=jnp.asarray(3, dtype=jnp.int32),
+        assumed_identity_mask=jnp.asarray(4, dtype=jnp.uint32),
+    )
+    state = solve_knowledge_queries(program, initialize_solver_state(program))
+
+    assert bool(marginal.satisfiable)
+    assert int(state.decision_domains[0]) == 1
+
+
 def test_exact_query_rejects_a_conflicting_singleton_result() -> None:
     """Required exact work cannot trust a pre-narrowed incorrect answer."""
 
@@ -878,6 +1776,53 @@ def test_query_dependency_cycle_is_an_invariant_defect() -> None:
                 decisions=decisions, guards=guards, knowledge_queries=queries
             )
         )
+
+
+def test_exact_query_dependencies_must_precede_their_consumers() -> None:
+    """Acyclic query rows use one canonical dependency-first evaluation order."""
+
+    program = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_capacity_manifest(2)
+    )
+    decisions = program.decisions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.decisions.valid.at[:2].set(True),
+        domain_size=program.decisions.domain_size.at[:2].set(2),
+        domain_mask=program.decisions.domain_mask.at[:2].set(3),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.guards.valid.at[0].set(True),
+        decision_id=program.guards.decision_id.at[0].set(1),
+        allowed_value_mask=program.guards.allowed_value_mask.at[0].set(2),
+    )
+    queries = program.knowledge_queries.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.knowledge_queries.valid.at[:2].set(True),
+        kind=program.knowledge_queries.kind.at[:2].set(
+            h_group_program.KnowledgeQueryKind.POSSIBLE
+        ),
+        frame_id=program.knowledge_queries.frame_id.at[:2].set(0),
+        card_id=program.knowledge_queries.card_id.at[:2].set(0),
+        result_decision_id=program.knowledge_queries.result_decision_id.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int32)
+        ),
+        guard_id=program.knowledge_queries.guard_id.at[0].set(0),
+        identity_mask=program.knowledge_queries.identity_mask.at[:2].set(1),
+    )
+    forward_dependency = program.replace(
+        decisions=decisions,
+        guards=guards,
+        knowledge_queries=queries,
+    )
+
+    with pytest.raises(ValueError, match="dependencies must precede"):
+        validate_query_dependencies(forward_dependency)
+    assert int(
+        h_group_program.compiled_program_invariant_defect(forward_dependency)
+    ) == int(
+        h_group_program.CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE
+    )
 
 
 def test_query_dependency_cycle_through_frame_constraints_is_a_defect() -> None:
@@ -1182,7 +2127,6 @@ def test_residual_cache_requires_hash_and_exact_future_state_equality() -> None:
         cache,
         residual_hash=jnp.asarray(7, dtype=jnp.uint32),
         decision_domains=state.decision_domains,
-        source_cost=jnp.asarray(1, dtype=jnp.int16),
     )
     collision_domains = state.decision_domains.at[0].set(1)
 
@@ -1190,19 +2134,16 @@ def test_residual_cache_requires_hash_and_exact_future_state_equality() -> None:
         cache,
         residual_hash=jnp.asarray(7, dtype=jnp.uint32),
         decision_domains=state.decision_domains,
-        source_cost=jnp.asarray(1, dtype=jnp.int16),
     )
     collision_hit = residual_cache_lookup(
         cache,
         residual_hash=jnp.asarray(7, dtype=jnp.uint32),
         decision_domains=collision_domains,
-        source_cost=jnp.asarray(1, dtype=jnp.int16),
     )
     full = residual_cache_store(
         cache,
         residual_hash=jnp.asarray(9, dtype=jnp.uint32),
         decision_domains=collision_domains,
-        source_cost=jnp.asarray(2, dtype=jnp.int16),
     )
 
     assert bool(exact_hit)

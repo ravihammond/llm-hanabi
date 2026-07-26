@@ -7,10 +7,12 @@ from enum import IntEnum
 from typing import Any
 
 import jax.numpy as jnp
+from jax import lax
 from flax import struct
 
 from .contract import (
     MAX_CARDS,
+    MAX_HAND_SIZE,
     MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
     NUM_FOCUSED_MEANINGS,
@@ -21,6 +23,14 @@ from .manifests import CapacityManifest, ProgramTable
 NULL_ROW_ID = -1
 
 
+class CompiledProgramInvariantDefect(IntEnum):
+    """JAX-safe structural validation result for a compiled program."""
+
+    VALID = 0
+    QUERY_DEPENDENCY_CYCLE = 1
+    MALFORMED_COMPILED_STRUCTURE = 2
+
+
 class DecisionKind(IntEnum):
     """Shared finite decision-domain kinds."""
 
@@ -29,7 +39,6 @@ class DecisionKind(IntEnum):
     WITNESS = 2
     OWNER = 3
     PROGRESS = 4
-    SOURCE_TRUST = 5
 
 
 class KnowledgeFrameKind(IntEnum):
@@ -408,28 +417,47 @@ class ActionLicenseTable:
         count: Length of the valid row prefix.
         valid: Explicit row-validity prefix.
         positive: Whether this contribution asserts rather than retracts.
+        root_boundary: Replay Boundary whose semantic root owns the row.
         action_id: Canonical Action ID being licensed.
         classifier_id: HSM Classification Row receiving the license.
-        decision_id: Referenced licensing Decision row.
+        decision_id: Optional licensing Decision row. Root-local physical
+            predicates may be unconditional.
         guard_id: Optional activating Guard row.
-        source_id: Owning Source row.
+        source_id: Optional owning convention Source row. Root-local
+            counterfactual actions have no accepted source transition.
+        required_source_count: Number of conjunctive prerequisite Sources.
+        required_source_ids: Complete fixed-arity Source conjunction. Every
+            referenced Source must be active for the license contribution to
+            apply; padding uses the null sentinel.
+        physical_predicate_count: Number of conjunctive physical predicates.
+        physical_card_ids: Stable Cards owning the physical predicates. Every
+            declared predicate must hold for the contribution to apply;
+            padding uses the null sentinel.
+        physical_identity_masks: Allowed identities for each declared physical
+            predicate. Padding uses the empty mask.
         kind: Numeric follow or violation license kind.
     """
 
     count: jnp.ndarray
     valid: jnp.ndarray
     positive: jnp.ndarray
+    root_boundary: jnp.ndarray
     action_id: jnp.ndarray
     classifier_id: jnp.ndarray
     decision_id: jnp.ndarray
     guard_id: jnp.ndarray
     source_id: jnp.ndarray
+    required_source_count: jnp.ndarray
+    required_source_ids: jnp.ndarray
+    physical_predicate_count: jnp.ndarray
+    physical_card_ids: jnp.ndarray
+    physical_identity_masks: jnp.ndarray
     kind: jnp.ndarray
 
 
 @struct.dataclass
 class SourceTable:
-    """Boundary-aware literal and convention sources with Trust decisions.
+    """Boundary-aware literal and convention sources.
 
     Attributes:
         count: Length of the valid row prefix.
@@ -437,8 +465,9 @@ class SourceTable:
         literal: Whether the source records immutable literal history.
         source_transition_index: Emitting Canonical Transition index.
         available_from_boundary: First Replay Boundary containing the source.
-        trust_decision_id: Source Trust Decision row.
-        provenance_id: Supporting Provenance row.
+        provenance_id: Optional supporting Provenance row. Raw accepted
+            transition Sources are self-identifying through
+            ``source_transition_index``.
     """
 
     count: jnp.ndarray
@@ -446,7 +475,6 @@ class SourceTable:
     literal: jnp.ndarray
     source_transition_index: jnp.ndarray
     available_from_boundary: jnp.ndarray
-    trust_decision_id: jnp.ndarray
     provenance_id: jnp.ndarray
 
 
@@ -513,11 +541,23 @@ class OutputContributionTable:
         kind: Numeric output reducer destination.
         target_index: Primary fixed-result axis index.
         identity_decision_id: Optional contributing Identity Decision row.
+        physical_card_id: Optional Stable Card whose exact physical assignment
+            controls this contribution's identity-valued semantic application.
         guard_id: Optional activating Guard row.
-        provenance_id: Supporting Provenance row.
-        source_id: Owning Source row.
+        provenance_id: Optional supporting Provenance row. Root-local physical
+            contributions need no derived provenance.
+        source_id: Optional owning Source row. Root-local physical
+            contributions are not convention-source dependent.
         auxiliary_index: Secondary fixed-result axis index.
         identity_mask: Contributed Physical Card Identity mask.
+        source_transition_index: Canonical Transition that declared the application.
+        historical_actor: Actor at the originating transition.
+        outer_observer: Observer whose convention meaning is compiled.
+        application_rule_id: Stable compiler-declared application rule.
+        application_meaning_id: Stable compiler-declared application meaning.
+        application_subject_kind: Stable kind of the semantic subject.
+        application_subject_id: Stable identifier of the semantic subject.
+        application_provenance_id: Stable result-level semantic provenance row.
     """
 
     count: jnp.ndarray
@@ -526,11 +566,20 @@ class OutputContributionTable:
     kind: jnp.ndarray
     target_index: jnp.ndarray
     identity_decision_id: jnp.ndarray
+    physical_card_id: jnp.ndarray
     guard_id: jnp.ndarray
     provenance_id: jnp.ndarray
     source_id: jnp.ndarray
     auxiliary_index: jnp.ndarray
     identity_mask: jnp.ndarray
+    source_transition_index: jnp.ndarray
+    historical_actor: jnp.ndarray
+    outer_observer: jnp.ndarray
+    application_rule_id: jnp.ndarray
+    application_meaning_id: jnp.ndarray
+    application_subject_kind: jnp.ndarray
+    application_subject_id: jnp.ndarray
+    application_provenance_id: jnp.ndarray
 
 
 @struct.dataclass
@@ -722,11 +771,28 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
     licenses = ActionLicenseTable(
         **_base(capacity),
         positive=jnp.zeros(capacity, jnp.bool_),
+        root_boundary=jnp.full(capacity, -1, jnp.int16),
         action_id=_refs(capacity),
         classifier_id=_refs(capacity),
         decision_id=_refs(capacity),
         guard_id=_refs(capacity),
         source_id=_refs(capacity),
+        required_source_count=jnp.zeros(capacity, jnp.int32),
+        required_source_ids=jnp.full(
+            (capacity, MAX_HAND_SIZE),
+            NULL_ROW_ID,
+            jnp.int32,
+        ),
+        physical_predicate_count=jnp.zeros(capacity, jnp.int32),
+        physical_card_ids=jnp.full(
+            (capacity, MAX_HAND_SIZE),
+            NULL_ROW_ID,
+            jnp.int32,
+        ),
+        physical_identity_masks=jnp.zeros(
+            (capacity, MAX_HAND_SIZE),
+            jnp.uint32,
+        ),
         kind=jnp.zeros(capacity, jnp.uint8),
     )
     capacity = capacities[ProgramTable.SOURCES]
@@ -735,7 +801,6 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         literal=jnp.zeros(capacity, jnp.bool_),
         source_transition_index=jnp.zeros(capacity, jnp.int16),
         available_from_boundary=jnp.zeros(capacity, jnp.int16),
-        trust_decision_id=_refs(capacity),
         provenance_id=_refs(capacity),
     )
     capacity = capacities[ProgramTable.EVIDENCE_AVAILABILITY]
@@ -766,11 +831,20 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         kind=jnp.zeros(capacity, jnp.uint8),
         target_index=_refs(capacity),
         identity_decision_id=_refs(capacity),
+        physical_card_id=_refs(capacity),
         guard_id=_refs(capacity),
         provenance_id=_refs(capacity),
         source_id=_refs(capacity),
         auxiliary_index=_refs(capacity),
         identity_mask=jnp.zeros(capacity, jnp.uint32),
+        source_transition_index=jnp.full((capacity,), -1, dtype=jnp.int16),
+        historical_actor=jnp.full((capacity,), -1, dtype=jnp.int8),
+        outer_observer=jnp.full((capacity,), -1, dtype=jnp.int8),
+        application_rule_id=jnp.full((capacity,), -1, dtype=jnp.int16),
+        application_meaning_id=jnp.full((capacity,), -1, dtype=jnp.int16),
+        application_subject_kind=jnp.zeros((capacity,), dtype=jnp.uint8),
+        application_subject_id=jnp.full((capacity,), -1, dtype=jnp.int16),
+        application_provenance_id=jnp.full((capacity,), -1, dtype=jnp.int32),
     )
     return GuardedTemporalConstraintProgram(
         decisions,
@@ -932,6 +1006,26 @@ def maximum_constraint_program(
             ),
             witness_count=jnp.ones(program.obligations.valid.shape, dtype=jnp.int32),
         ),
+        action_licenses=program.action_licenses.replace(
+            source_id=jnp.full_like(program.action_licenses.source_id, NULL_ROW_ID),
+            required_source_count=jnp.zeros_like(
+                program.action_licenses.required_source_count,
+            ),
+            required_source_ids=jnp.full_like(
+                program.action_licenses.required_source_ids,
+                NULL_ROW_ID,
+            ),
+            physical_predicate_count=jnp.zeros_like(
+                program.action_licenses.physical_predicate_count,
+            ),
+            physical_card_ids=jnp.full_like(
+                program.action_licenses.physical_card_ids,
+                NULL_ROW_ID,
+            ),
+            physical_identity_masks=jnp.zeros_like(
+                program.action_licenses.physical_identity_masks,
+            ),
+        ),
         sources=program.sources.replace(
             source_transition_index=jnp.arange(source_count, dtype=jnp.int32).astype(
                 jnp.int16
@@ -1024,6 +1118,297 @@ def _validate_nonempty_mask(
         raise ValueError(f"{label} is empty or exceeds its declared axis")
 
 
+def compiled_program_invariant_defect(
+    program: GuardedTemporalConstraintProgram,
+) -> jnp.ndarray:
+    """Return a typed structural defect without exceptions or tracer coercion.
+
+    The report is a scalar ``uint8`` and can run under ``jax.jit``. It validates
+    dynamic count/prefix structure, solver-critical references and Decision
+    domains, then detects exact-query dependency cycles.
+    """
+
+    counts: dict[str, jnp.ndarray] = {}
+    malformed = jnp.asarray(False, dtype=jnp.bool_)
+    for name in _TABLE_NAMES:
+        table = getattr(program, name)
+        count = table.count.astype(jnp.int32)
+        capacity = table.valid.shape[0]
+        counts[name] = count
+        expected = jnp.arange(capacity, dtype=jnp.int32) < count
+        malformed |= (count < 0) | (count > capacity) | jnp.any(table.valid != expected)
+
+    reference_specs = (
+        ("guards", "decision_id", "decisions", True),
+        ("identity_restrictions", "frame_id", "knowledge_frames", True),
+        ("identity_restrictions", "guard_id", "guards", False),
+        ("identity_restrictions", "evidence_id", "evidence_availability", False),
+        ("identity_restrictions", "source_id", "sources", False),
+        ("knowledge_queries", "frame_id", "knowledge_frames", True),
+        ("knowledge_queries", "result_decision_id", "decisions", True),
+        ("knowledge_queries", "guard_id", "guards", False),
+        ("knowledge_queries", "source_id", "sources", False),
+        ("cardinalities", "frame_id", "knowledge_frames", True),
+        ("cardinalities", "guard_id", "guards", False),
+        ("cardinalities", "source_id", "sources", False),
+        ("focused_interpretations", "source_id", "sources", True),
+        ("focused_interpretations", "meaning_decision_id", "decisions", True),
+        ("focused_interpretations", "guard_id", "guards", False),
+        ("focused_interpretations", "provenance_id", "provenance", True),
+        ("play_connections", "source_id", "sources", True),
+        ("play_connections", "identity_decision_id", "decisions", True),
+        ("play_connections", "progress_decision_id", "decisions", True),
+        ("play_connections", "guard_id", "guards", False),
+        ("play_prerequisites", "connection_id", "play_connections", True),
+        ("play_prerequisites", "identity_decision_id", "decisions", True),
+        ("play_prerequisites", "witness_decision_id", "decisions", True),
+        ("play_prerequisites", "guard_id", "guards", False),
+        ("play_prerequisites", "source_id", "sources", True),
+        ("witnesses", "source_id", "sources", True),
+        ("witnesses", "connection_id", "play_connections", True),
+        ("witnesses", "owner_decision_id", "decisions", True),
+        ("witnesses", "identity_decision_id", "decisions", True),
+        ("witnesses", "guard_id", "guards", False),
+        ("witnesses", "provenance_id", "provenance", True),
+        ("obligations", "source_id", "sources", True),
+        ("obligations", "connection_id", "play_connections", True),
+        ("obligations", "owner_decision_id", "decisions", True),
+        ("obligations", "progress_decision_id", "decisions", True),
+        ("obligations", "guard_id", "guards", False),
+        ("obligations", "provenance_id", "provenance", True),
+        ("progress", "connection_id", "play_connections", True),
+        ("progress", "progress_decision_id", "decisions", True),
+        ("progress", "active_witness_id", "witnesses", False),
+        ("progress", "guard_id", "guards", False),
+        ("action_licenses", "decision_id", "decisions", False),
+        ("action_licenses", "guard_id", "guards", False),
+        ("action_licenses", "source_id", "sources", False),
+        ("sources", "provenance_id", "provenance", False),
+        ("evidence_availability", "source_id", "sources", True),
+        ("evidence_availability", "frame_id", "knowledge_frames", True),
+        ("evidence_availability", "guard_id", "guards", False),
+        ("evidence_availability", "provenance_id", "provenance", True),
+        ("provenance", "source_id", "sources", True),
+        ("provenance", "guard_id", "guards", False),
+        ("provenance", "inherited_decision_id", "decisions", False),
+        ("provenance", "evidence_id", "evidence_availability", False),
+        ("provenance", "output_row_id", "output_contributions", True),
+        ("output_contributions", "identity_decision_id", "decisions", False),
+        ("output_contributions", "guard_id", "guards", False),
+        ("output_contributions", "provenance_id", "provenance", False),
+        ("output_contributions", "source_id", "sources", False),
+    )
+    for table_name, field_name, target_name, required in reference_specs:
+        table = getattr(program, table_name)
+        values = getattr(table, field_name).astype(jnp.int32)
+        active = jnp.arange(values.shape[0], dtype=jnp.int32) < counts[table_name]
+        valid_reference = (values >= 0) & (values < counts[target_name])
+        if not required:
+            valid_reference |= values == NULL_ROW_ID
+        malformed |= jnp.any(active & ~valid_reference)
+
+    licenses = program.action_licenses
+    license_active = (
+        jnp.arange(licenses.valid.shape[0], dtype=jnp.int32) < counts["action_licenses"]
+    )
+    malformed |= jnp.any(
+        license_active
+        & ((licenses.root_boundary < 0) | (licenses.root_boundary > MAX_TRANSITIONS))
+    )
+    safe_license_sources = jnp.clip(
+        licenses.source_id,
+        0,
+        program.sources.valid.shape[0] - 1,
+    )
+    sourced_license = license_active & (licenses.source_id >= 0)
+    malformed |= jnp.any(
+        sourced_license
+        & (
+            program.sources.source_transition_index[safe_license_sources]
+            >= licenses.root_boundary
+        )
+    )
+    required_source_count = licenses.required_source_count.astype(jnp.int32)
+    required_slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    required_slot = required_slot_axis[None, :] < required_source_count[:, None]
+    required_source_ids = licenses.required_source_ids.astype(jnp.int32)
+    safe_required_sources = jnp.clip(
+        required_source_ids,
+        0,
+        program.sources.valid.shape[0] - 1,
+    )
+    malformed |= jnp.any(
+        license_active
+        & ((required_source_count < 0) | (required_source_count > MAX_HAND_SIZE))
+    )
+    malformed |= jnp.any(
+        license_active[:, None]
+        & required_slot
+        & ((required_source_ids < 0) | (required_source_ids >= counts["sources"]))
+    )
+    malformed |= jnp.any(
+        license_active[:, None] & ~required_slot & (required_source_ids != NULL_ROW_ID)
+    )
+    malformed |= jnp.any(
+        license_active[:, None]
+        & required_slot
+        & (
+            program.sources.source_transition_index[safe_required_sources]
+            >= licenses.root_boundary[:, None]
+        )
+    )
+    physical_predicate_count = licenses.physical_predicate_count.astype(jnp.int32)
+    physical_slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    physical_slot = physical_slot_axis[None, :] < physical_predicate_count[:, None]
+    physical_card_ids = licenses.physical_card_ids.astype(jnp.int32)
+    physical_identity_masks = licenses.physical_identity_masks.astype(jnp.uint32)
+    declared_identity_mask = jnp.uint32((1 << NUM_IDENTITIES) - 1)
+    malformed |= jnp.any(
+        license_active
+        & ((physical_predicate_count < 0) | (physical_predicate_count > MAX_HAND_SIZE))
+    )
+    malformed |= jnp.any(
+        license_active[:, None]
+        & physical_slot
+        & (
+            (physical_card_ids < 0)
+            | (physical_card_ids >= MAX_CARDS)
+            | (physical_identity_masks == 0)
+            | ((physical_identity_masks & ~declared_identity_mask) != 0)
+        )
+    )
+    malformed |= jnp.any(
+        license_active[:, None]
+        & ~physical_slot
+        & (
+            (physical_card_ids != NULL_ROW_ID)
+            | (physical_identity_masks != jnp.uint32(0))
+        )
+    )
+    physical_pair_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    duplicate_physical_card = (
+        physical_slot[:, :, None]
+        & physical_slot[:, None, :]
+        & (physical_pair_axis[:, None] < physical_pair_axis[None, :])[None, :, :]
+        & (physical_card_ids[:, :, None] == physical_card_ids[:, None, :])
+    )
+    malformed |= jnp.any(license_active[:, None, None] & duplicate_physical_card)
+
+    decisions = program.decisions
+    decision_active = (
+        jnp.arange(decisions.valid.shape[0], dtype=jnp.int32) < counts["decisions"]
+    )
+    domain_size = decisions.domain_size.astype(jnp.int32)
+    shift = jnp.clip(domain_size, 0, 31).astype(jnp.uint32)
+    declared_bits = jnp.where(
+        domain_size == 32,
+        jnp.uint32(0xFFFFFFFF),
+        jnp.left_shift(jnp.uint32(1), shift) - jnp.uint32(1),
+    )
+    malformed |= jnp.any(
+        decision_active
+        & (
+            (domain_size < 1)
+            | (domain_size > 32)
+            | (decisions.domain_mask == 0)
+            | ((decisions.domain_mask & ~declared_bits) != 0)
+        )
+    )
+
+    queries = program.knowledge_queries
+    query_axis = jnp.arange(queries.valid.shape[0], dtype=jnp.int32)
+    query_valid = query_axis < counts["knowledge_queries"]
+    safe_guard = jnp.clip(queries.guard_id, 0, program.guards.valid.shape[0] - 1)
+    guard_decision = jnp.where(
+        queries.guard_id >= 0,
+        program.guards.decision_id[safe_guard],
+        NULL_ROW_ID,
+    )
+    decision_capacity = decisions.valid.shape[0]
+    decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
+    safe_result_decision = jnp.clip(
+        queries.result_decision_id,
+        0,
+        decision_capacity - 1,
+    )
+    producer_row = jnp.where(
+        query_valid,
+        safe_result_decision,
+        decision_capacity,
+    )
+    producer_count = (
+        jnp.zeros((decision_capacity,), dtype=jnp.int32)
+        .at[producer_row]
+        .add(query_valid.astype(jnp.int32), mode="drop")
+    )
+    malformed |= jnp.any(producer_count > 1)
+    query_produced = producer_count == 1
+    producer_query_id = (
+        jnp.full((decision_capacity,), NULL_ROW_ID, dtype=jnp.int32)
+        .at[producer_row]
+        .set(query_axis, mode="drop")
+    )
+    safe_guard_decision = jnp.clip(guard_decision, 0, decision_capacity - 1)
+    guard_producer_query_id = producer_query_id[safe_guard_decision]
+    forward_query_dependency = (
+        query_valid & (guard_decision >= 0) & (guard_producer_query_id >= query_axis)
+    )
+    next_decision = (
+        jnp.full((decision_capacity,), NULL_ROW_ID, dtype=jnp.int32)
+        .at[producer_row]
+        .set(
+            jnp.where(
+                query_valid
+                & (guard_decision >= 0)
+                & query_produced[safe_guard_decision],
+                guard_decision,
+                NULL_ROW_ID,
+            ),
+            mode="drop",
+        )
+    )
+
+    def advance_query_dependency(
+        _: jnp.ndarray,
+        cursor: jnp.ndarray,
+    ) -> jnp.ndarray:
+        safe_cursor = jnp.clip(cursor, 0, decision_capacity - 1)
+        return jnp.where(
+            cursor >= 0,
+            next_decision[safe_cursor],
+            NULL_ROW_ID,
+        )
+
+    # Each query result Decision has at most one producer and each query has at
+    # most one direct guard Decision. The resulting dependency graph is
+    # therefore a functional graph. Advancing every live cursor D times leaves
+    # only cursors trapped in cycles, using O(D) memory rather than the former
+    # O(Q²) dense transitive-closure matrix.
+    remaining = lax.fori_loop(
+        0,
+        decision_capacity,
+        advance_query_dependency,
+        jnp.where(query_produced, decision_axis, NULL_ROW_ID),
+    )
+    cycle = jnp.any(remaining >= 0)
+    malformed |= jnp.any(forward_query_dependency) & ~cycle
+    return jnp.where(
+        malformed,
+        jnp.asarray(
+            CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE,
+            dtype=jnp.uint8,
+        ),
+        jnp.where(
+            cycle,
+            jnp.asarray(
+                CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE,
+                dtype=jnp.uint8,
+            ),
+            jnp.asarray(CompiledProgramInvariantDefect.VALID, dtype=jnp.uint8),
+        ),
+    )
+
+
 def validate_constraint_program(
     program: GuardedTemporalConstraintProgram, manifest: CapacityManifest
 ) -> None:
@@ -1107,11 +1492,10 @@ def validate_constraint_program(
         ("progress", "progress_decision_id", "decisions", True),
         ("progress", "active_witness_id", "witnesses", False),
         ("progress", "guard_id", "guards", False),
-        ("action_licenses", "decision_id", "decisions", True),
+        ("action_licenses", "decision_id", "decisions", False),
         ("action_licenses", "guard_id", "guards", False),
-        ("action_licenses", "source_id", "sources", True),
-        ("sources", "trust_decision_id", "decisions", True),
-        ("sources", "provenance_id", "provenance", True),
+        ("action_licenses", "source_id", "sources", False),
+        ("sources", "provenance_id", "provenance", False),
         ("evidence_availability", "source_id", "sources", True),
         ("evidence_availability", "frame_id", "knowledge_frames", True),
         ("evidence_availability", "guard_id", "guards", False),
@@ -1123,8 +1507,8 @@ def validate_constraint_program(
         ("provenance", "output_row_id", "output_contributions", True),
         ("output_contributions", "identity_decision_id", "decisions", False),
         ("output_contributions", "guard_id", "guards", False),
-        ("output_contributions", "provenance_id", "provenance", True),
-        ("output_contributions", "source_id", "sources", True),
+        ("output_contributions", "provenance_id", "provenance", False),
+        ("output_contributions", "source_id", "sources", False),
     )
     for table_name, field_name, target_name, required in reference_specs:
         table = getattr(program, table_name)
@@ -1288,6 +1672,7 @@ def validate_constraint_program(
 
     licenses = program.action_licenses
     if counts["action_licenses"]:
+        root_boundaries = licenses.root_boundary[: counts["action_licenses"]]
         if bool(
             jnp.any(
                 licenses.action_id[: counts["action_licenses"]]
@@ -1299,6 +1684,121 @@ def validate_constraint_program(
             )
         ):
             raise ValueError("action license range exceeds the selected topology")
+        if bool(jnp.any((root_boundaries < 0) | (root_boundaries > MAX_TRANSITIONS))):
+            raise ValueError("action license root exceeds the Replay Boundary axis")
+        source_ids = licenses.source_id[: counts["action_licenses"]]
+        sourced = source_ids >= 0
+        safe_sources = jnp.clip(
+            source_ids,
+            0,
+            program.sources.valid.shape[0] - 1,
+        )
+        if bool(
+            jnp.any(
+                sourced
+                & (
+                    program.sources.source_transition_index[safe_sources]
+                    >= root_boundaries
+                )
+            )
+        ):
+            raise ValueError("action license source must precede its semantic root")
+        required_counts = licenses.required_source_count[
+            : counts["action_licenses"]
+        ].astype(jnp.int32)
+        if bool(
+            jnp.any(
+                (required_counts < 0)
+                | (required_counts > licenses.required_source_ids.shape[1])
+            )
+        ):
+            raise ValueError("action license required Source count exceeds fixed arity")
+        required_axis = jnp.arange(
+            licenses.required_source_ids.shape[1],
+            dtype=jnp.int32,
+        )
+        required_slots = required_axis[None, :] < required_counts[:, None]
+        required_ids = licenses.required_source_ids[: counts["action_licenses"]]
+        if bool(
+            jnp.any(
+                required_slots & ((required_ids < 0) | (required_ids >= source_count))
+            )
+        ):
+            raise ValueError("action license contains a dangling required Source")
+        if bool(jnp.any(~required_slots & (required_ids != NULL_ROW_ID))):
+            raise ValueError(
+                "action license required Source padding must use the sentinel"
+            )
+        safe_required_sources = jnp.clip(
+            required_ids,
+            0,
+            program.sources.valid.shape[0] - 1,
+        )
+        if bool(
+            jnp.any(
+                required_slots
+                & (
+                    program.sources.source_transition_index[safe_required_sources]
+                    >= root_boundaries[:, None]
+                )
+            )
+        ):
+            raise ValueError(
+                "action license required Sources must precede its semantic root"
+            )
+        physical_counts = licenses.physical_predicate_count[
+            : counts["action_licenses"]
+        ].astype(jnp.int32)
+        if bool(
+            jnp.any(
+                (physical_counts < 0)
+                | (physical_counts > licenses.physical_card_ids.shape[1])
+            )
+        ):
+            raise ValueError(
+                "action license physical predicate count exceeds fixed arity"
+            )
+        physical_axis = jnp.arange(
+            licenses.physical_card_ids.shape[1],
+            dtype=jnp.int32,
+        )
+        physical_slots = physical_axis[None, :] < physical_counts[:, None]
+        physical_cards = licenses.physical_card_ids[: counts["action_licenses"]]
+        physical_masks = licenses.physical_identity_masks[
+            : counts["action_licenses"]
+        ].astype(jnp.uint32)
+        declared_identity_mask = jnp.uint32((1 << NUM_IDENTITIES) - 1)
+        if bool(
+            jnp.any(
+                physical_slots
+                & (
+                    (physical_cards < 0)
+                    | (physical_cards >= MAX_CARDS)
+                    | (physical_masks == 0)
+                    | ((physical_masks & ~declared_identity_mask) != 0)
+                )
+            )
+        ):
+            raise ValueError("action license contains an invalid physical predicate")
+        if bool(
+            jnp.any(
+                ~physical_slots
+                & ((physical_cards != NULL_ROW_ID) | (physical_masks != jnp.uint32(0)))
+            )
+        ):
+            raise ValueError(
+                "action license physical predicate padding must be canonical"
+            )
+        duplicate_physical_card = (
+            physical_slots[:, :, None]
+            & physical_slots[:, None, :]
+            & (physical_axis[:, None] < physical_axis[None, :])[None, :, :]
+            & (physical_cards[:, :, None] == physical_cards[:, None, :])
+        )
+        if bool(jnp.any(duplicate_physical_card)):
+            raise ValueError(
+                "action license physical predicates must use distinct Stable Cards"
+            )
 
     outputs = program.output_contributions
     result_row_output_kinds = {
@@ -1316,6 +1816,9 @@ def validate_constraint_program(
         target_index = int(outputs.target_index[row])
         if target_index < 0 or target_index >= target_limit:
             raise ValueError("output target is outside its fixed result axis")
+        physical_card_id = int(outputs.physical_card_id[row])
+        if physical_card_id < -1 or physical_card_id >= MAX_CARDS:
+            raise ValueError("output physical card is outside the Stable Card axis")
 
     provenance = program.provenance
     for row in range(counts["provenance"]):
