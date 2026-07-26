@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+import gzip
+import inspect
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
+import jax
 import jax.numpy as jnp
 import pytest
 
+from obl.obl_train.conventions.h_group import archive as hsm_archive
+from obl.obl_train.conventions.h_group import compiler as hsm_compiler
+from obl.obl_train.conventions.h_group import profile as hsm_profile
+from obl.obl_train.conventions.h_group import (
+    profile_instrumentation as hsm_profile_instrumentation,
+)
 from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from obl.obl_train.conventions.h_group.contract import (
     ExactStatus,
@@ -25,7 +37,13 @@ from obl.obl_train.conventions.h_group.profile import (
     run_profile,
 )
 from obl.obl_train.conventions.h_group.profile_instrumentation import (
+    HSMProfileCounter,
     InstrumentedArchiveReplaySpine,
+    collect_profile_trace,
+    empty_device_measurement_recorder,
+    materialize_device_work,
+    parse_profile_trace,
+    unavailable_stage_measurements,
 )
 from obl.obl_train.conventions.h_group.manifests import InstrumentationMode
 
@@ -74,6 +92,7 @@ class _CountingProfileImplementation(ArchiveReplaySpine):
 
     def __init__(self) -> None:
         super().__init__()
+        self.archives = []
         self.requests = []
         self.transition_counts = []
 
@@ -87,6 +106,7 @@ class _CountingProfileImplementation(ArchiveReplaySpine):
     ):
         assert isinstance(output_mode, FullDiagnosticMode)
         assert selected_action_id is None
+        self.archives.append(archive)
         self.requests.append(request)
         self.transition_counts.append(int(archive.transition_count))
         result = empty_hsm_result(
@@ -123,8 +143,8 @@ def test_runner_traverses_then_evaluates_exactly_once_at_requested_boundary() ->
 
 
 @pytest.mark.jax
-def test_runner_evaluates_from_next_roster_player_not_actor_seat() -> None:
-    """A shuffled Seat Order selects the Roster Player as HSM perspective."""
+def test_runner_evaluates_from_next_actor_seat_and_reports_roster_player() -> None:
+    """A shuffled Seat Order never substitutes a Roster Player for a Seat ID."""
 
     implementation = _CountingProfileImplementation()
 
@@ -134,7 +154,7 @@ def test_runner_evaluates_from_next_roster_player_not_actor_seat() -> None:
     )
 
     assert run.success
-    assert int(implementation.requests[0].perspective_player) == 1
+    assert int(implementation.requests[0].perspective_player) == 0
     assert "Acting Roster Player: 1" in run.report
 
 
@@ -195,9 +215,12 @@ def test_command_uses_the_prd_interface_and_rejects_invalid_presets() -> None:
     with pytest.raises(SystemExit):
         parse_profile_args(())
     with pytest.raises(SystemExit):
-        parse_profile_args(("--turn", "1", "--preset-actions", "5,6"))
-    with pytest.raises(SystemExit):
-        parse_profile_args(("--turn", "0", "--preset-actions", ""))
+        parse_profile_args(("--replay-boundary", "1", "--preset-actions", "5,6"))
+    boundary_zero = parse_profile_args(("--turn", "0", "--preset-actions", ""))
+    assert boundary_zero.replay_boundary == 0
+    assert boundary_zero.preset_action_ids == ()
+    alias = parse_profile_args(("--replay-boundary", "1", "--manual-actions"))
+    assert alias.replay_boundary == 1
 
 
 @pytest.mark.jax
@@ -321,6 +344,157 @@ def test_measurement_counter_saturates_and_renders_an_overflow_lower_bound() -> 
     assert counter.add(1).render() == f">= {UINT32_MAX}"
 
 
+@pytest.mark.jax
+def test_device_measurement_counter_saturates_with_sticky_overflow() -> None:
+    """The compiled recorder cannot wrap or forget an earlier overflow."""
+
+    def record_work():
+        recorder = empty_device_measurement_recorder()
+        recorder = recorder.add(HSMProfileCounter.EVALUATION_INVOCATIONS, 1)
+        recorder = recorder.add(
+            HSMProfileCounter.COMPILER_ROWS_EMITTED,
+            UINT32_MAX - 1,
+        )
+        recorder = recorder.add(HSMProfileCounter.COMPILER_ROWS_EMITTED, 5)
+        return recorder.add(HSMProfileCounter.COMPILER_ROWS_EMITTED, 0)
+
+    recorder = jax.jit(record_work)()
+    jax.block_until_ready(recorder)
+    work = materialize_device_work(recorder)
+
+    assert work.compiler_rows_emitted is not None
+    assert work.compiler_rows_emitted.value == UINT32_MAX
+    assert work.compiler_rows_emitted.overflowed
+    assert work.compiler_rows_emitted.render() == f">= {UINT32_MAX}"
+
+
+def test_unavailable_profile_stage_topology_is_stable(tmp_path) -> None:
+    """Trace scopes stay truthful even when the backend supplies no durations."""
+
+    spans = parse_profile_trace(tmp_path)
+
+    assert tuple((span.name, span.parent) for span in spans) == (
+        ("hsm_evaluation", None),
+        ("request_archive_projection", "hsm_evaluation"),
+        ("semantic_compilation", "hsm_evaluation"),
+        ("backwards_slicing", "hsm_evaluation"),
+        ("propagation_canonicalization", "hsm_evaluation"),
+        ("exact_solving", "hsm_evaluation"),
+        ("result_projection", "hsm_evaluation"),
+    )
+    assert all(span.elapsed_seconds is None for span in spans)
+
+
+def test_profile_trace_parser_uses_real_named_scope_envelopes(tmp_path) -> None:
+    """Backend trace events become stage durations without summing overlap."""
+
+    trace = {
+        "traceEvents": [
+            {
+                "ph": "X",
+                "name": "hsm_evaluation",
+                "pid": 1,
+                "tid": 2,
+                "ts": 100.0,
+                "dur": 1_000.0,
+            },
+            {
+                "ph": "X",
+                "name": "hsm_evaluation/semantic_compilation/row",
+                "pid": 1,
+                "tid": 2,
+                "ts": 200.0,
+                "dur": 400.0,
+            },
+            {
+                "ph": "X",
+                "name": "hsm_evaluation/exact_solving/branch",
+                "pid": 1,
+                "tid": 2,
+                "ts": 700.0,
+                "dur": 200.0,
+            },
+        ]
+    }
+    trace_path = tmp_path / "perfetto_trace.json.gz"
+    with gzip.open(trace_path, mode="wt", encoding="utf-8") as stream:
+        json.dump(trace, stream)
+
+    spans = {span.name: span for span in parse_profile_trace(tmp_path)}
+
+    assert spans["hsm_evaluation"].elapsed_seconds == 0.001
+    assert spans["semantic_compilation"].elapsed_seconds == 0.0004
+    assert spans["exact_solving"].elapsed_seconds == 0.0002
+    assert spans["backwards_slicing"].elapsed_seconds is None
+
+
+def test_profile_trace_setup_failure_is_observational(monkeypatch) -> None:
+    """Unavailable trace infrastructure cannot prevent the HSM body from running."""
+
+    def fail_to_create_trace_directory(*args, **kwargs):
+        del args, kwargs
+        raise OSError("trace storage unavailable")
+
+    monkeypatch.setattr(
+        hsm_profile_instrumentation.tempfile,
+        "TemporaryDirectory",
+        fail_to_create_trace_directory,
+    )
+    body_ran = False
+
+    with collect_profile_trace() as capture:
+        body_ran = True
+
+    assert body_ran
+    assert all(span.elapsed_seconds is None for span in capture.measurements)
+
+
+def test_profile_dispatch_lowers_compiles_dispatches_and_synchronizes_once() -> None:
+    """The profiling runner owns exactly one executable call and one final wait."""
+
+    events = []
+    device_result = object()
+
+    class _Executable:
+        def __call__(self, archive, legal_action_mask):
+            events.append(("dispatch", archive, legal_action_mask))
+            return device_result
+
+    class _Lowered:
+        def compile(self):
+            events.append(("compile",))
+            return _Executable()
+
+    class _Operation:
+        def lower(self, archive, legal_action_mask):
+            events.append(("lower", archive, legal_action_mask))
+            return _Lowered()
+
+    now = iter(range(0, 6_000_000, 1_000_000))
+    trace_capture = SimpleNamespace(measurements=unavailable_stage_measurements())
+    dispatched = hsm_profile._compile_dispatch_and_synchronize_profiled(
+        _Operation(),
+        "archive",
+        "legal",
+        clock_ns=lambda: next(now),
+        synchronize=lambda result: events.append(("synchronize", result)),
+        trace_collector=lambda: nullcontext(trace_capture),
+    )
+
+    assert events == [
+        ("lower", "archive", "legal"),
+        ("compile",),
+        ("dispatch", "archive", "legal"),
+        ("synchronize", device_result),
+    ]
+    assert dispatched.device_result is device_result
+    assert dispatched.lowering_seconds == 0.001
+    assert dispatched.compilation_seconds == 0.001
+    assert dispatched.evaluation_seconds == 0.001
+    assert dispatched.synchronization_seconds == 0.001
+    assert dispatched.stage_measurements == trace_capture.measurements
+
+
 def test_instrumentation_is_selected_as_a_separate_hsm_implementation() -> None:
     """Ordinary implementations carry no dormant profiling mode or counters."""
 
@@ -333,6 +507,125 @@ def test_instrumentation_is_selected_as_a_separate_hsm_implementation() -> None:
         InstrumentedArchiveReplaySpine(detail=True).instrumentation_mode
         is InstrumentationMode.DETAILED
     )
+
+
+@pytest.mark.jax
+def test_default_report_preserves_every_prd_work_distinction_in_order() -> None:
+    """The compact report never collapses unlike compiler and solver work."""
+
+    run = run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        implementation=_CountingProfileImplementation(),
+    )
+
+    expected_rows = (
+        "Compiler Rows Emitted: n/a",
+        "Compiler Rows Retained: n/a",
+        "Slice Roots: n/a",
+        "Backwards-Sliced Items: n/a",
+        "Propagation-Settled Queries: n/a",
+        "Propagation-Executed Queries: n/a",
+        "Exact Queries: n/a",
+        "Witness Results: n/a",
+        "Exhaustion Results: n/a",
+        "Branches: n/a",
+        "Impossible Children: n/a",
+        "Semantic Don't-Cares: n/a",
+        "Residual Merges: n/a",
+        "Diagnosis Merges: n/a",
+        "Correctness Capacity Pressure: n/a",
+        "Backpressure Events: n/a",
+        "Cache Hits: n/a",
+        "Cache Misses: n/a",
+        "Cache Fallbacks: n/a",
+        "Retained Diagnoses: n/a",
+        "Mistaken Actions: n/a",
+    )
+    report_rows = run.report.splitlines()
+    positions = [report_rows.index(row) for row in expected_rows]
+    assert positions == sorted(positions)
+
+
+@pytest.mark.jax
+def test_explicit_ordinary_stages_match_the_public_full_diagnostic() -> None:
+    """Reusable semantic stages preserve the ordinary backend byte-for-byte."""
+
+    class _StageParityImplementation(ArchiveReplaySpine):
+        public_outcome = None
+        staged_outcome = None
+
+        def evaluate_hsm(
+            self,
+            archive,
+            request,
+            *,
+            output_mode,
+            selected_action_id,
+        ):
+            assert isinstance(output_mode, FullDiagnosticMode)
+            assert selected_action_id is None
+            self.public_outcome = super().evaluate_hsm(
+                archive,
+                request,
+                output_mode=output_mode,
+                selected_action_id=selected_action_id,
+            )
+            projection = hsm_archive.project_observer_replay(archive, request)
+            compilation = hsm_compiler.compile_chronological_knowledge(
+                projection, request
+            )
+            result = hsm_compiler.project_compiled_knowledge(
+                projection, request, compilation
+            )
+            self.staged_outcome = full_diagnostic_outcome(result, request)
+            return self.public_outcome
+
+    implementation = _StageParityImplementation()
+
+    run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        implementation=implementation,
+    )
+
+    public_leaves = jax.tree_util.tree_leaves(implementation.public_outcome)
+    staged_leaves = jax.tree_util.tree_leaves(implementation.staged_outcome)
+    assert len(public_leaves) == len(staged_leaves)
+    assert all(
+        bool(jnp.array_equal(public, staged))
+        for public, staged in zip(public_leaves, staged_leaves, strict=True)
+    )
+
+
+@pytest.mark.jax
+def test_ordinary_lowered_hlo_has_no_profile_recorder() -> None:
+    """Ordinary full diagnostics contain no dormant profiling state or branches."""
+
+    capture = _CountingProfileImplementation()
+    run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        implementation=capture,
+    )
+    archive = capture.archives[0]
+    request = capture.requests[0]
+
+    ordinary_implementation = ArchiveReplaySpine()
+    ordinary_operation = jax.jit(
+        lambda current_archive, current_request: (
+            ordinary_implementation.evaluate_hsm(
+                current_archive,
+                current_request,
+                output_mode=FullDiagnosticMode(),
+                selected_action_id=None,
+            )
+        )
+    )
+    ordinary_hlo = ordinary_operation.lower(archive, request).as_text()
+
+    ordinary_parameters = inspect.signature(ArchiveReplaySpine.evaluate_hsm).parameters
+    assert "instrumentation_mode" not in ordinary_parameters
+    assert "profile_instrumentation" not in ordinary_hlo
+    assert "device_measurement_recorder" not in ordinary_hlo.lower()
+    assert "tensor<26xui32>" not in ordinary_hlo
 
 
 @pytest.mark.jax
@@ -379,7 +672,7 @@ def test_typed_hsm_failure_reports_provenance_without_partial_diagnoses() -> Non
     assert "Unsatisfiable Core Entries: 1" in run.report
     assert "Core Row 1:" in run.report
     assert "\nWORK\n" in run.report
-    assert "Propagation Steps: n/a" in run.report
+    assert "Propagation-Executed Queries: n/a" in run.report
     assert "Diagnoses:" not in run.report
     assert "identity" not in run.report.lower()
 
@@ -460,15 +753,25 @@ def test_success_report_has_stable_golden_text_and_row_order() -> None:
         "Slowest HSM Stage: n/a\n"
         "\n"
         "WORK\n"
-        "Sliced Items: n/a\n"
-        "Propagation Steps: n/a\n"
+        "Compiler Rows Emitted: n/a\n"
+        "Compiler Rows Retained: n/a\n"
+        "Slice Roots: n/a\n"
+        "Backwards-Sliced Items: n/a\n"
+        "Propagation-Settled Queries: n/a\n"
+        "Propagation-Executed Queries: n/a\n"
         "Exact Queries: n/a\n"
+        "Witness Results: n/a\n"
+        "Exhaustion Results: n/a\n"
         "Branches: n/a\n"
-        "Pruned Branches: n/a\n"
-        "Merged Diagnoses: n/a\n"
-        "Diagnoses: n/a\n"
-        "Mistaken Actions: n/a\n"
+        "Impossible Children: n/a\n"
+        "Semantic Don't-Cares: n/a\n"
+        "Residual Merges: n/a\n"
+        "Diagnosis Merges: n/a\n"
+        "Correctness Capacity Pressure: n/a\n"
+        "Backpressure Events: n/a\n"
         "Cache Hits: n/a\n"
         "Cache Misses: n/a\n"
-        "Capacity Pressure: n/a\n"
+        "Cache Fallbacks: n/a\n"
+        "Retained Diagnoses: n/a\n"
+        "Mistaken Actions: n/a\n"
     )

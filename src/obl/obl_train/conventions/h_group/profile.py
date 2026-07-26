@@ -19,14 +19,20 @@ from . import api, profile_instrumentation as _profile_instrumentation
 from .config import semantic_profile_from_config
 from .contract import (
     FullDiagnosticMode,
+    HSMEvaluationRequest,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
 )
 from .evaluation import evaluation_generation_id
 from .profile_instrumentation import (
+    HSMProfileStageName,
+    HSMStageMeasurement,
     HSMWorkMeasurements,
     InstrumentedArchiveReplaySpine,
     MeasurementCounter,
+    collect_profile_trace,
+    materialize_profiled_evaluation,
+    unavailable_stage_measurements,
     unavailable_work_measurements,
 )
 from .workflow_adapters import JAXMARLHSMAdapter
@@ -113,6 +119,19 @@ class ProfileRun:
     report: str
 
 
+@dataclass(frozen=True)
+class _ProfiledDispatch:
+    """One compiled profiling dispatch and its additive host timings."""
+
+    device_result: Any
+    lowering_seconds: float
+    compilation_seconds: float
+    evaluation_seconds: float
+    synchronization_seconds: float
+    synchronized_ns: int
+    stage_measurements: tuple[HSMStageMeasurement, ...]
+
+
 def _seconds(start_ns: int, end_ns: int) -> float:
     return (end_ns - start_ns) / 1_000_000_000
 
@@ -177,6 +196,27 @@ def _select_traversal_action(
             return action, runtime_key
 
 
+def _full_diagnostic_request(
+    legal_action_mask: Any,
+    *,
+    replay_boundary: int,
+    perspective_player: int,
+    action_count: int,
+    profile: Any,
+) -> HSMEvaluationRequest:
+    """Build the runner's sole equal-boundary full-diagnostic request."""
+
+    return HSMEvaluationRequest(
+        target_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
+        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+        action_count=jnp.asarray(action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+        legal_action_mask=legal_action_mask,
+        semantic_profile=profile,
+    )
+
+
 def _evaluate_full_diagnostic(
     hsm: api.HSMImplementation[Any],
     archive: Any,
@@ -187,29 +227,89 @@ def _evaluate_full_diagnostic(
     action_count: int,
     profile: Any,
 ) -> Any:
-    """Evaluate the runner's sole equal-boundary full-diagnostic request."""
+    """Evaluate the ordinary runner's equal-boundary full diagnostic."""
 
-    return api.evaluate_hsm(
-        hsm,
+    request = _full_diagnostic_request(
+        legal_action_mask,
+        replay_boundary=replay_boundary,
+        perspective_player=perspective_player,
+        action_count=action_count,
+        profile=profile,
+    )
+    return hsm.evaluate_hsm(
         archive,
-        target_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
-        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
-        action_count=jnp.asarray(action_count, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-        legal_action_mask=legal_action_mask,
-        semantic_profile=profile,
+        request,
         output_mode=FullDiagnosticMode(),
+        selected_action_id=None,
+    )
+
+
+def _evaluate_profiled_full_diagnostic(
+    hsm: InstrumentedArchiveReplaySpine,
+    archive: Any,
+    legal_action_mask: Any,
+    *,
+    replay_boundary: int,
+    perspective_player: int,
+    action_count: int,
+    profile: Any,
+) -> Any:
+    """Evaluate the separately compiled profiling-only full diagnostic."""
+
+    request = _full_diagnostic_request(
+        legal_action_mask,
+        replay_boundary=replay_boundary,
+        perspective_player=perspective_player,
+        action_count=action_count,
+        profile=profile,
+    )
+    return hsm.evaluate_profiled_full_diagnostic(
+        archive,
+        request,
+    )
+
+
+def _compile_dispatch_and_synchronize_profiled(
+    operation: Any,
+    archive: Any,
+    legal_action_mask: Any,
+    *,
+    clock_ns: Callable[[], int],
+    synchronize: Callable[[Any], Any] = jax.block_until_ready,
+    trace_collector: Callable[[], Any] = collect_profile_trace,
+) -> _ProfiledDispatch:
+    """Lower, compile, dispatch, and synchronize one profiled evaluation once."""
+
+    lowering_started = clock_ns()
+    lowered = operation.lower(archive, legal_action_mask)
+    lowering_finished = clock_ns()
+    executable = lowered.compile()
+    compilation_finished = clock_ns()
+    with trace_collector() as trace_capture:
+        evaluation_started = clock_ns()
+        device_result = executable(archive, legal_action_mask)
+        evaluation_finished = clock_ns()
+        synchronize(device_result)
+        synchronized = clock_ns()
+    return _ProfiledDispatch(
+        device_result=device_result,
+        lowering_seconds=_seconds(lowering_started, lowering_finished),
+        compilation_seconds=_seconds(lowering_finished, compilation_finished),
+        evaluation_seconds=_seconds(evaluation_started, evaluation_finished),
+        synchronization_seconds=_seconds(evaluation_finished, synchronized),
+        synchronized_ns=synchronized,
+        stage_measurements=trace_capture.measurements,
     )
 
 
 def _format_success_report(
     config: ProfileConfig,
     *,
-    perspective_player: int,
+    acting_roster_player: int,
     timings: dict[str, float],
     report_materialization_seconds: float,
     work: HSMWorkMeasurements,
+    stage_measurements: tuple[HSMStageMeasurement, ...],
     cache_state: str,
 ) -> str:
     def measurement(counter: MeasurementCounter | None) -> str:
@@ -232,6 +332,25 @@ def _format_success_report(
         sum(duration for _, duration in available_phases)
         + report_materialization_seconds
     )
+    stage_by_name = {stage.name: stage.elapsed_seconds for stage in stage_measurements}
+
+    def stage_duration(stage: HSMProfileStageName) -> str:
+        elapsed = stage_by_name.get(stage.value)
+        return "n/a" if elapsed is None else f"{elapsed:.3f} s"
+
+    available_stages = [
+        (stage, stage_by_name.get(stage.value))
+        for stage in HSMProfileStageName
+        if stage_by_name.get(stage.value) is not None
+    ]
+    if available_stages:
+        slowest_stage, slowest_stage_seconds = max(
+            available_stages,
+            key=lambda item: item[1],
+        )
+        slowest_hsm_stage = f"{slowest_stage.value} ({slowest_stage_seconds:.3f} s)"
+    else:
+        slowest_hsm_stage = "n/a"
     rows = [
         "HSM ONE-BOUNDARY PROFILE",
         "Result: OK",
@@ -242,7 +361,7 @@ def _format_success_report(
         f"Game Index: {config.game_index}",
         f"Game Seed: {config.game_seed}",
         f"Replay Boundary: {config.replay_boundary}",
-        f"Acting Roster Player: {perspective_player}",
+        f"Acting Roster Player: {acting_roster_player}",
         f"Traversal Source: {resolve_traversal_source(config).value}",
         f"Instrumentation Mode: {'detailed' if config.detail else 'counters'}",
         "",
@@ -267,26 +386,57 @@ def _format_success_report(
         f"Additive Total: {additive_total:.3f} s",
         f"Slowest Run Phase: {slowest_label} ({slowest_seconds:.3f} s)",
         "HSM attribution may overlap and does not sum to elapsed time.",
-        "Stable Projection: n/a",
-        "Compilation: n/a",
-        "Backwards Slicing: n/a",
-        "Propagation/Canonicalization: n/a",
-        "Exact Solving: n/a",
-        "Result Projection: n/a",
-        "Slowest HSM Stage: n/a",
+        (
+            "Stable Projection: "
+            f"{stage_duration(HSMProfileStageName.REQUEST_ARCHIVE_PROJECTION)}"
+        ),
+        ("Compilation: " f"{stage_duration(HSMProfileStageName.SEMANTIC_COMPILATION)}"),
+        (
+            "Backwards Slicing: "
+            f"{stage_duration(HSMProfileStageName.BACKWARDS_SLICING)}"
+        ),
+        (
+            "Propagation/Canonicalization: "
+            f"{stage_duration(HSMProfileStageName.PROPAGATION_CANONICALIZATION)}"
+        ),
+        f"Exact Solving: {stage_duration(HSMProfileStageName.EXACT_SOLVING)}",
+        (
+            "Result Projection: "
+            f"{stage_duration(HSMProfileStageName.RESULT_PROJECTION)}"
+        ),
+        f"Slowest HSM Stage: {slowest_hsm_stage}",
         "",
         "WORK",
-        f"Sliced Items: {measurement(work.sliced_items)}",
-        f"Propagation Steps: {measurement(work.propagation_steps)}",
+        f"Compiler Rows Emitted: {measurement(work.compiler_rows_emitted)}",
+        f"Compiler Rows Retained: {measurement(work.compiler_rows_retained)}",
+        f"Slice Roots: {measurement(work.slice_roots)}",
+        f"Backwards-Sliced Items: {measurement(work.backwards_sliced_items)}",
+        (
+            "Propagation-Settled Queries: "
+            f"{measurement(work.propagation_settled_queries)}"
+        ),
+        (
+            "Propagation-Executed Queries: "
+            f"{measurement(work.propagation_executed_queries)}"
+        ),
         f"Exact Queries: {measurement(work.exact_queries)}",
+        f"Witness Results: {measurement(work.witness_results)}",
+        f"Exhaustion Results: {measurement(work.exhaustion_results)}",
         f"Branches: {measurement(work.branches)}",
-        f"Pruned Branches: {measurement(work.pruned_branches)}",
-        f"Merged Diagnoses: {measurement(work.merged_diagnoses)}",
-        f"Diagnoses: {measurement(work.diagnoses)}",
-        f"Mistaken Actions: {measurement(work.mistaken_actions)}",
+        f"Impossible Children: {measurement(work.impossible_children)}",
+        f"Semantic Don't-Cares: {measurement(work.semantic_dont_cares)}",
+        f"Residual Merges: {measurement(work.residual_merges)}",
+        f"Diagnosis Merges: {measurement(work.diagnosis_merges)}",
+        (
+            "Correctness Capacity Pressure: "
+            f"{measurement(work.correctness_capacity_pressure)}"
+        ),
+        f"Backpressure Events: {measurement(work.backpressure_events)}",
         f"Cache Hits: {measurement(work.cache_hits)}",
         f"Cache Misses: {measurement(work.cache_misses)}",
-        f"Capacity Pressure: {measurement(work.capacity_pressure)}",
+        f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+        f"Retained Diagnoses: {measurement(work.retained_diagnoses)}",
+        f"Mistaken Actions: {measurement(work.mistaken_actions)}",
     ]
     if config.detail:
         rows.extend(
@@ -296,9 +446,18 @@ def _format_success_report(
                 f"Card Capacity: {measurement(work.card_capacity)}",
                 f"Connection Capacity: {measurement(work.connection_capacity)}",
                 f"Obligation Capacity: {measurement(work.obligation_capacity)}",
-                "Child Span Stable Projection: n/a",
-                "Child Span Semantic Compilation: n/a",
-                "Child Span Exact Solver: n/a",
+                (
+                    "Child Span Stable Projection: "
+                    f"{stage_duration(HSMProfileStageName.REQUEST_ARCHIVE_PROJECTION)}"
+                ),
+                (
+                    "Child Span Semantic Compilation: "
+                    f"{stage_duration(HSMProfileStageName.SEMANTIC_COMPILATION)}"
+                ),
+                (
+                    "Child Span Exact Solver: "
+                    f"{stage_duration(HSMProfileStageName.EXACT_SOLVING)}"
+                ),
             )
         )
     return "\n".join(rows) + "\n"
@@ -412,14 +571,36 @@ def _format_hsm_failure_report(
             "",
             "WORK",
             f"Evaluation Invocations: {work.evaluation_invocations.render()}",
-            f"Sliced Items: {measurement(work.sliced_items)}",
-            f"Propagation Steps: {measurement(work.propagation_steps)}",
+            f"Compiler Rows Emitted: {measurement(work.compiler_rows_emitted)}",
+            f"Compiler Rows Retained: {measurement(work.compiler_rows_retained)}",
+            f"Slice Roots: {measurement(work.slice_roots)}",
+            f"Backwards-Sliced Items: {measurement(work.backwards_sliced_items)}",
+            (
+                "Propagation-Settled Queries: "
+                f"{measurement(work.propagation_settled_queries)}"
+            ),
+            (
+                "Propagation-Executed Queries: "
+                f"{measurement(work.propagation_executed_queries)}"
+            ),
             f"Exact Queries: {measurement(work.exact_queries)}",
+            f"Witness Results: {measurement(work.witness_results)}",
+            f"Exhaustion Results: {measurement(work.exhaustion_results)}",
             f"Branches: {measurement(work.branches)}",
-            f"Pruned Branches: {measurement(work.pruned_branches)}",
+            f"Impossible Children: {measurement(work.impossible_children)}",
+            f"Semantic Don't-Cares: {measurement(work.semantic_dont_cares)}",
+            f"Residual Merges: {measurement(work.residual_merges)}",
+            f"Diagnosis Merges: {measurement(work.diagnosis_merges)}",
+            (
+                "Correctness Capacity Pressure: "
+                f"{measurement(work.correctness_capacity_pressure)}"
+            ),
+            f"Backpressure Events: {measurement(work.backpressure_events)}",
             f"Cache Hits: {measurement(work.cache_hits)}",
             f"Cache Misses: {measurement(work.cache_misses)}",
-            f"Capacity Pressure: {measurement(work.capacity_pressure)}",
+            f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+            f"Retained Diagnoses: {measurement(work.retained_diagnoses)}",
+            f"Mistaken Actions: {measurement(work.mistaken_actions)}",
         )
     )
     report = "\n".join(rows) + "\n"
@@ -468,8 +649,8 @@ def run_profile(
     game_key = key_from_game_seed(config.game_seed)
     observations, state = env.reset(game_key)
     jax.block_until_ready(state)
-    instrumented = implementation is None
     hsm = implementation or InstrumentedArchiveReplaySpine(detail=config.detail)
+    instrumented = isinstance(hsm, InstrumentedArchiveReplaySpine)
     adapter = JAXMARLHSMAdapter(hsm)
     archive = adapter.initialize_archive_from_state(
         generation_id=evaluation_generation_id(game_key),
@@ -562,7 +743,9 @@ def run_profile(
             return ProfileRun(success=False, report=report)
     traversal_finished = clock_ns()
 
-    _, perspective_player, authority_agent = _current_authority_agent(env, state)
+    perspective_seat, acting_roster_player, authority_agent = _current_authority_agent(
+        env, state
+    )
     authority_legal = env.get_legal_moves(state)[authority_agent].astype(jnp.bool_)
     legal_action_mask = adapter.project_legal_actions_archive(archive, authority_legal)
     action_count = authority_legal.shape[0]
@@ -572,26 +755,29 @@ def run_profile(
     cache_state = "unknown"
     if instrumented:
         evaluation_operation = jax.jit(
-            lambda current_archive, current_legal: _evaluate_full_diagnostic(
+            lambda current_archive, current_legal: _evaluate_profiled_full_diagnostic(
                 hsm,
                 current_archive,
                 current_legal,
                 replay_boundary=config.replay_boundary,
-                perspective_player=perspective_player,
+                perspective_player=perspective_seat,
                 action_count=action_count,
                 profile=profile,
             )
         )
-        lowering_started = clock_ns()
-        lowered = evaluation_operation.lower(archive, legal_action_mask)
-        lowering_finished = clock_ns()
-        executable = lowered.compile()
-        compilation_finished = clock_ns()
-        lowering_seconds = _seconds(lowering_started, lowering_finished)
-        compilation_seconds = _seconds(lowering_finished, compilation_finished)
+        dispatched = _compile_dispatch_and_synchronize_profiled(
+            evaluation_operation,
+            archive,
+            legal_action_mask,
+            clock_ns=clock_ns,
+        )
+        device_result = dispatched.device_result
+        lowering_seconds = dispatched.lowering_seconds
+        compilation_seconds = dispatched.compilation_seconds
         cache_state = "unknown"
-        evaluation_started = clock_ns()
-        outcome = executable(archive, legal_action_mask)
+        evaluation_seconds = dispatched.evaluation_seconds
+        synchronization_seconds = dispatched.synchronization_seconds
+        synchronized = dispatched.synchronized_ns
     else:
         evaluation_started = clock_ns()
         outcome = _evaluate_full_diagnostic(
@@ -599,48 +785,54 @@ def run_profile(
             archive,
             legal_action_mask,
             replay_boundary=config.replay_boundary,
-            perspective_player=perspective_player,
+            perspective_player=perspective_seat,
             action_count=action_count,
             profile=profile,
         )
-    evaluation_finished = clock_ns()
-    jax.block_until_ready(outcome)
-    synchronized = clock_ns()
+        evaluation_finished = clock_ns()
+        jax.block_until_ready(outcome)
+        synchronized = clock_ns()
+        evaluation_seconds = _seconds(evaluation_started, evaluation_finished)
+        synchronization_seconds = _seconds(evaluation_finished, synchronized)
+    materialization_started = synchronized
+    if instrumented:
+        profiled_evaluation = materialize_profiled_evaluation(
+            device_result,
+            spans=dispatched.stage_measurements,
+        )
+        outcome = profiled_evaluation.outcome
+        work = profiled_evaluation.work
+        stage_measurements = profiled_evaluation.spans
+    else:
+        work = unavailable_work_measurements(evaluation_invocations=1)
+        stage_measurements = unavailable_stage_measurements()
     if not bool(outcome.success_valid):
-        if isinstance(hsm, InstrumentedArchiveReplaySpine):
-            failed_work = hsm.materialize_work(outcome)
-        else:
-            failed_work = unavailable_work_measurements(evaluation_invocations=1)
         failure_timings = {
             "startup": _seconds(started, startup_finished),
             "preparation": _seconds(startup_finished, preparation_finished),
             "traversal": _seconds(preparation_finished, traversal_finished),
             "lowering": None if lowering_seconds < 0 else lowering_seconds,
             "compilation": (None if compilation_seconds < 0 else compilation_seconds),
-            "evaluation": _seconds(evaluation_started, evaluation_finished),
-            "synchronization": _seconds(evaluation_finished, synchronized),
+            "evaluation": evaluation_seconds,
+            "synchronization": synchronization_seconds,
         }
         _format_hsm_failure_report(
             config,
             outcome=outcome,
             timings=failure_timings,
-            work=failed_work,
+            work=work,
         )
         materialization_finished = clock_ns()
         failure_timings["materialization"] = _seconds(
-            synchronized, materialization_finished
+            materialization_started, materialization_finished
         )
         report = _format_hsm_failure_report(
             config,
             outcome=outcome,
             timings=failure_timings,
-            work=failed_work,
+            work=work,
         )
         return ProfileRun(success=False, report=report)
-    if isinstance(hsm, InstrumentedArchiveReplaySpine):
-        work = hsm.materialize_work(outcome)
-    else:
-        work = unavailable_work_measurements(evaluation_invocations=1)
 
     timings = {
         "startup": _seconds(started, startup_finished),
@@ -648,27 +840,28 @@ def run_profile(
         "traversal": _seconds(preparation_finished, traversal_finished),
         "lowering": lowering_seconds,
         "compilation": compilation_seconds,
-        "evaluation": _seconds(evaluation_started, evaluation_finished),
-        "synchronization": _seconds(evaluation_finished, synchronized),
+        "evaluation": evaluation_seconds,
+        "synchronization": synchronization_seconds,
     }
-    materialization_started = synchronized
     _format_success_report(
         config,
-        perspective_player=perspective_player,
+        acting_roster_player=acting_roster_player,
         timings=timings,
         report_materialization_seconds=0.0,
         work=work,
+        stage_measurements=stage_measurements,
         cache_state=cache_state,
     )
     materialization_finished = clock_ns()
     report = _format_success_report(
         config,
-        perspective_player=perspective_player,
+        acting_roster_player=acting_roster_player,
         timings=timings,
         report_materialization_seconds=_seconds(
             materialization_started, materialization_finished
         ),
         work=work,
+        stage_measurements=stage_measurements,
         cache_state=cache_state,
     )
     return ProfileRun(success=True, report=report)
@@ -746,12 +939,10 @@ def parse_profile_args(
     except ValueError as error:
         parser.error(str(error))
     if resolve_traversal_source(config) is TraversalSource.PRESET and (
-        config.replay_boundary == 0
-        or len(config.preset_action_ids or ()) != config.replay_boundary
+        len(config.preset_action_ids or ()) != config.replay_boundary
     ):
         parser.error(
-            "preset Canonical Action IDs must be omitted at Boundary 0 and otherwise "
-            "have exactly Replay Boundary entries"
+            "preset Canonical Action IDs must have exactly Replay Boundary entries"
         )
     return config
 

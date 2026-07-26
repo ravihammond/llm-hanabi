@@ -1,15 +1,281 @@
-"""Profiling-only HSM implementation and saturating measurements."""
+"""Profiling-only HSM implementation and device measurement contract."""
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from enum import Enum, IntEnum
+import gzip
+import json
+import math
+from pathlib import Path
+import tempfile
+from typing import Any, Iterator, Protocol
+
+import jax
+import jax.numpy as jnp
+from flax import struct
 
 from .archive import ArchiveReplaySpine
-from .contract import FullDiagnosticMode, HSMFullDiagnosticOutcome
+from .contract import HSMFullDiagnosticOutcome
 from .manifests import InstrumentationMode
 
 UINT32_MAX = (1 << 32) - 1
+_EVALUATION_SPAN = "hsm_evaluation"
+
+
+class HSMProfileStageName(str, Enum):
+    """Stable semantic-stage vocabulary for profiling-only executables."""
+
+    REQUEST_ARCHIVE_PROJECTION = "request_archive_projection"
+    SEMANTIC_COMPILATION = "semantic_compilation"
+    BACKWARDS_SLICING = "backwards_slicing"
+    PROPAGATION_CANONICALIZATION = "propagation_canonicalization"
+    EXACT_SOLVING = "exact_solving"
+    RESULT_PROJECTION = "result_projection"
+
+
+HSM_PROFILE_STAGE_ORDER = tuple(HSMProfileStageName)
+
+
+class HSMProfileCounter(IntEnum):
+    """Stable device-counter coordinates for one profiled HSM evaluation."""
+
+    EVALUATION_INVOCATIONS = 0
+    COMPILER_ROWS_EMITTED = 1
+    COMPILER_ROWS_RETAINED = 2
+    SLICE_ROOTS = 3
+    BACKWARDS_SLICED_ITEMS = 4
+    PROPAGATION_SETTLED_QUERIES = 5
+    PROPAGATION_EXECUTED_QUERIES = 6
+    EXACT_QUERIES = 7
+    WITNESS_RESULTS = 8
+    EXHAUSTION_RESULTS = 9
+    BRANCHES = 10
+    IMPOSSIBLE_CHILDREN = 11
+    SEMANTIC_DONT_CARES = 12
+    RESIDUAL_MERGES = 13
+    DIAGNOSIS_MERGES = 14
+    CORRECTNESS_CAPACITY_PRESSURE = 15
+    BACKPRESSURE_EVENTS = 16
+    CACHE_HITS = 17
+    CACHE_MISSES = 18
+    CACHE_FALLBACKS = 19
+    RETAINED_DIAGNOSES = 20
+    MISTAKEN_ACTIONS = 21
+    TRANSITION_CAPACITY = 22
+    CARD_CAPACITY = 23
+    CONNECTION_CAPACITY = 24
+    OBLIGATION_CAPACITY = 25
+
+
+_COUNTER_COUNT = len(HSMProfileCounter)
+
+
+@dataclass(frozen=True)
+class HSMStageMeasurement:
+    """One real profile trace span with an optional device duration.
+
+    The compiled profiling path places the named span around the actual stage
+    call. JAX does not expose portable per-scope device durations through the
+    executable result, so elapsed time remains unavailable unless a backend
+    trace reader supplies it. Host time is never substituted.
+
+    Attributes:
+        name: Stable machine-readable span name.
+        parent: Parent trace span, or ``None`` for the evaluation root.
+        elapsed_seconds: Device duration, or ``None`` when unavailable.
+    """
+
+    name: str
+    parent: str | None
+    elapsed_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.elapsed_seconds is not None and self.elapsed_seconds < 0:
+            raise ValueError("stage duration must be non-negative")
+
+
+def unavailable_stage_measurements() -> tuple[HSMStageMeasurement, ...]:
+    """Return the real trace topology with honestly unavailable durations."""
+
+    return (
+        HSMStageMeasurement(name=_EVALUATION_SPAN, parent=None),
+        *(
+            HSMStageMeasurement(name=stage.value, parent=_EVALUATION_SPAN)
+            for stage in HSM_PROFILE_STAGE_ORDER
+        ),
+    )
+
+
+def _trace_event_text(event: dict[str, Any]) -> str:
+    """Return searchable trace metadata without publishing it."""
+
+    return " ".join(
+        (
+            str(event.get("name", "")),
+            str(event.get("cat", "")),
+            json.dumps(event.get("args", {}), sort_keys=True, default=str),
+        )
+    )
+
+
+def _trace_event_interval(
+    event: dict[str, Any],
+) -> tuple[tuple[Any, Any], float, float] | None:
+    """Return one complete Chrome-trace interval in microseconds."""
+
+    if event.get("ph") != "X":
+        return None
+    try:
+        started = float(event["ts"])
+        duration = float(event["dur"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(started) or not math.isfinite(duration) or duration < 0:
+        return None
+    return (
+        (event.get("pid"), event.get("tid")),
+        started,
+        started + duration,
+    )
+
+
+def _trace_documents(directory: Path) -> Iterator[dict[str, Any]]:
+    """Yield readable Chrome/Perfetto JSON documents from one private trace."""
+
+    candidates = (
+        *directory.rglob("*.json.gz"),
+        *directory.rglob("*.trace.json"),
+        *directory.rglob("*.json"),
+    )
+    for path in candidates:
+        try:
+            if path.suffix == ".gz":
+                with gzip.open(path, mode="rt", encoding="utf-8") as stream:
+                    document = json.load(stream)
+            else:
+                with path.open(encoding="utf-8") as stream:
+                    document = json.load(stream)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if isinstance(document, dict):
+            yield document
+
+
+def parse_profile_trace(directory: Path) -> tuple[HSMStageMeasurement, ...]:
+    """Extract real named-scope envelopes from a Chrome/Perfetto trace.
+
+    Chrome trace timestamps and durations are expressed in microseconds. When a
+    backend emits several operations carrying the same JAX named scope, the
+    reported duration is the enclosing interval on the track with the longest
+    envelope; overlapping device tracks are never summed. If the backend does
+    not preserve usable named-scope events, the stable rows remain ``n/a``.
+    """
+
+    intervals_by_scope: dict[
+        str,
+        dict[tuple[Any, Any], list[tuple[float, float]]],
+    ] = {
+        _EVALUATION_SPAN: {},
+        **{stage.value: {} for stage in HSM_PROFILE_STAGE_ORDER},
+    }
+    for document in _trace_documents(directory):
+        events = document.get("traceEvents", ())
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            interval = _trace_event_interval(event)
+            if interval is None:
+                continue
+            track, started, finished = interval
+            metadata = _trace_event_text(event)
+            for scope in intervals_by_scope:
+                if scope in metadata:
+                    intervals_by_scope[scope].setdefault(track, []).append(
+                        (started, finished)
+                    )
+
+    durations: dict[str, float | None] = {}
+    for scope, tracks in intervals_by_scope.items():
+        track_envelopes = [
+            max(finished for _, finished in intervals)
+            - min(started for started, _ in intervals)
+            for intervals in tracks.values()
+            if intervals
+        ]
+        durations[scope] = max(track_envelopes) / 1_000_000 if track_envelopes else None
+    return (
+        HSMStageMeasurement(
+            name=_EVALUATION_SPAN,
+            parent=None,
+            elapsed_seconds=durations[_EVALUATION_SPAN],
+        ),
+        *(
+            HSMStageMeasurement(
+                name=stage.value,
+                parent=_EVALUATION_SPAN,
+                elapsed_seconds=durations[stage.value],
+            )
+            for stage in HSM_PROFILE_STAGE_ORDER
+        ),
+    )
+
+
+@dataclass
+class ProfileTraceCapture:
+    """Best-effort private trace whose measurements populate on context exit."""
+
+    measurements: tuple[HSMStageMeasurement, ...]
+
+
+@contextmanager
+def collect_profile_trace() -> Iterator[ProfileTraceCapture]:
+    """Collect one private JAX trace without changing evaluation semantics."""
+
+    capture = ProfileTraceCapture(measurements=unavailable_stage_measurements())
+    temporary_directory: tempfile.TemporaryDirectory[str] | None = None
+    try:
+        temporary_directory = tempfile.TemporaryDirectory(prefix="hsm-profile-")
+        raw_directory = temporary_directory.name
+        directory = Path(raw_directory)
+        directory.chmod(0o700)
+        trace_context = jax.profiler.trace(
+            str(directory),
+            create_perfetto_trace=True,
+        )
+        trace_context.__enter__()
+    except Exception:
+        # Filesystem and profiler support are both observational dependencies.
+        # If either is unavailable, run the canonical HSM exactly once and keep
+        # every backend-derived stage duration honestly unavailable.
+        if temporary_directory is not None:
+            try:
+                temporary_directory.cleanup()
+            except Exception:
+                pass
+        yield capture
+        return
+
+    try:
+        yield capture
+    finally:
+        try:
+            trace_context.__exit__(None, None, None)
+        except Exception:
+            # Trace publication is observational and must never replace the
+            # canonical HSM outcome with a profiler transport error.
+            pass
+        try:
+            capture.measurements = parse_profile_trace(directory)
+        except Exception:
+            capture.measurements = unavailable_stage_measurements()
+        try:
+            temporary_directory.cleanup()
+        except Exception:
+            pass
 
 
 @dataclass(frozen=True)
@@ -41,22 +307,106 @@ class MeasurementCounter:
         return f"{prefix}{self.value}"
 
 
+@struct.dataclass
+class DeviceMeasurementRecorder:
+    """Fixed-shape recorder carried only by the profiled executable.
+
+    ``add`` is called by profiling-specialized compiler and solver operations
+    at the point where the named work occurs. The ordinary executable never
+    constructs this PyTree and therefore cannot retain dormant counter state.
+
+    Attributes:
+        values: Saturating unsigned 32-bit values.
+        overflowed: Sticky overflow flags.
+        available: Whether the corresponding operation site emitted a value.
+    """
+
+    values: jnp.ndarray
+    overflowed: jnp.ndarray
+    available: jnp.ndarray
+
+    def add(
+        self,
+        counter: HSMProfileCounter,
+        increment: jnp.ndarray | int,
+    ) -> "DeviceMeasurementRecorder":
+        """Add one non-negative operation-site increment with saturation."""
+
+        index = int(counter)
+        current = self.values[index]
+        addition = jnp.asarray(increment, dtype=jnp.uint32)
+        room = jnp.asarray(UINT32_MAX, dtype=jnp.uint32) - current
+        overflow = addition > room
+        value = jnp.where(
+            overflow,
+            jnp.asarray(UINT32_MAX, dtype=jnp.uint32),
+            current + addition,
+        )
+        return self.replace(
+            values=self.values.at[index].set(value),
+            overflowed=self.overflowed.at[index].set(self.overflowed[index] | overflow),
+            available=self.available.at[index].set(True),
+        )
+
+
+def empty_device_measurement_recorder() -> DeviceMeasurementRecorder:
+    """Allocate the profile-only device recorder."""
+
+    return DeviceMeasurementRecorder(
+        values=jnp.zeros((_COUNTER_COUNT,), dtype=jnp.uint32),
+        overflowed=jnp.zeros((_COUNTER_COUNT,), dtype=jnp.bool_),
+        available=jnp.zeros((_COUNTER_COUNT,), dtype=jnp.bool_),
+    )
+
+
+@struct.dataclass
+class ProfiledFullDiagnosticDeviceResult:
+    """One-dispatch device result from the profiling-only executable."""
+
+    outcome: HSMFullDiagnosticOutcome
+    recorder: DeviceMeasurementRecorder
+
+
+class FullDiagnosticProfileStageAdapter(Protocol):
+    """Internal seam implemented by the canonical profiled stage composition."""
+
+    def evaluate(
+        self,
+        archive: Any,
+        request: Any,
+        recorder: DeviceMeasurementRecorder,
+        *,
+        detail: bool,
+    ) -> ProfiledFullDiagnosticDeviceResult:
+        """Run the six real canonical stages and thread operation-site counts."""
+
+
 @dataclass(frozen=True)
 class HSMWorkMeasurements:
-    """Stable compact work attribution materialized from a complete outcome."""
+    """Stable profiling-only work attribution for one exact evaluation."""
 
     evaluation_invocations: MeasurementCounter
-    sliced_items: MeasurementCounter | None
-    propagation_steps: MeasurementCounter | None
+    compiler_rows_emitted: MeasurementCounter | None
+    compiler_rows_retained: MeasurementCounter | None
+    slice_roots: MeasurementCounter | None
+    backwards_sliced_items: MeasurementCounter | None
+    propagation_settled_queries: MeasurementCounter | None
+    propagation_executed_queries: MeasurementCounter | None
     exact_queries: MeasurementCounter | None
+    witness_results: MeasurementCounter | None
+    exhaustion_results: MeasurementCounter | None
     branches: MeasurementCounter | None
-    pruned_branches: MeasurementCounter | None
-    merged_diagnoses: MeasurementCounter | None
-    diagnoses: MeasurementCounter | None
+    impossible_children: MeasurementCounter | None
+    semantic_dont_cares: MeasurementCounter | None
+    residual_merges: MeasurementCounter | None
+    diagnosis_merges: MeasurementCounter | None
+    correctness_capacity_pressure: MeasurementCounter | None
+    backpressure_events: MeasurementCounter | None
+    cache_fallbacks: MeasurementCounter | None
+    retained_diagnoses: MeasurementCounter | None
     mistaken_actions: MeasurementCounter | None
     cache_hits: MeasurementCounter | None
     cache_misses: MeasurementCounter | None
-    capacity_pressure: MeasurementCounter | None
     transition_capacity: MeasurementCounter | None
     card_capacity: MeasurementCounter | None
     connection_capacity: MeasurementCounter | None
@@ -73,6 +423,15 @@ class HSMWorkMeasurements:
         )
 
 
+@dataclass(frozen=True)
+class ProfiledFullDiagnosticEvaluation:
+    """Host materialization of one synchronized profiled device result."""
+
+    outcome: HSMFullDiagnosticOutcome
+    spans: tuple[HSMStageMeasurement, ...]
+    work: HSMWorkMeasurements
+
+
 def _counter(value: Any) -> MeasurementCounter:
     numeric = int(value)
     if numeric <= UINT32_MAX:
@@ -80,86 +439,124 @@ def _counter(value: Any) -> MeasurementCounter:
     return MeasurementCounter(UINT32_MAX, overflowed=True)
 
 
+def _materialize_counter(
+    recorder: DeviceMeasurementRecorder,
+    counter: HSMProfileCounter,
+) -> MeasurementCounter | None:
+    index = int(counter)
+    if not bool(recorder.available[index]):
+        return None
+    return MeasurementCounter(
+        value=int(recorder.values[index]),
+        overflowed=bool(recorder.overflowed[index]),
+    )
+
+
+def materialize_device_work(
+    recorder: DeviceMeasurementRecorder,
+) -> HSMWorkMeasurements:
+    """Materialize already-synchronized device counters without proxies."""
+
+    def available(counter: HSMProfileCounter) -> MeasurementCounter | None:
+        return _materialize_counter(recorder, counter)
+
+    invocation = available(HSMProfileCounter.EVALUATION_INVOCATIONS)
+    if invocation is None:
+        raise ValueError("profiled executable omitted its invocation counter")
+    return HSMWorkMeasurements(
+        evaluation_invocations=invocation,
+        compiler_rows_emitted=available(HSMProfileCounter.COMPILER_ROWS_EMITTED),
+        compiler_rows_retained=available(HSMProfileCounter.COMPILER_ROWS_RETAINED),
+        slice_roots=available(HSMProfileCounter.SLICE_ROOTS),
+        backwards_sliced_items=available(HSMProfileCounter.BACKWARDS_SLICED_ITEMS),
+        propagation_settled_queries=available(
+            HSMProfileCounter.PROPAGATION_SETTLED_QUERIES
+        ),
+        propagation_executed_queries=available(
+            HSMProfileCounter.PROPAGATION_EXECUTED_QUERIES
+        ),
+        exact_queries=available(HSMProfileCounter.EXACT_QUERIES),
+        witness_results=available(HSMProfileCounter.WITNESS_RESULTS),
+        exhaustion_results=available(HSMProfileCounter.EXHAUSTION_RESULTS),
+        branches=available(HSMProfileCounter.BRANCHES),
+        impossible_children=available(HSMProfileCounter.IMPOSSIBLE_CHILDREN),
+        semantic_dont_cares=available(HSMProfileCounter.SEMANTIC_DONT_CARES),
+        residual_merges=available(HSMProfileCounter.RESIDUAL_MERGES),
+        diagnosis_merges=available(HSMProfileCounter.DIAGNOSIS_MERGES),
+        correctness_capacity_pressure=available(
+            HSMProfileCounter.CORRECTNESS_CAPACITY_PRESSURE
+        ),
+        backpressure_events=available(HSMProfileCounter.BACKPRESSURE_EVENTS),
+        cache_fallbacks=available(HSMProfileCounter.CACHE_FALLBACKS),
+        retained_diagnoses=available(HSMProfileCounter.RETAINED_DIAGNOSES),
+        mistaken_actions=available(HSMProfileCounter.MISTAKEN_ACTIONS),
+        cache_hits=available(HSMProfileCounter.CACHE_HITS),
+        cache_misses=available(HSMProfileCounter.CACHE_MISSES),
+        transition_capacity=available(HSMProfileCounter.TRANSITION_CAPACITY),
+        card_capacity=available(HSMProfileCounter.CARD_CAPACITY),
+        connection_capacity=available(HSMProfileCounter.CONNECTION_CAPACITY),
+        obligation_capacity=available(HSMProfileCounter.OBLIGATION_CAPACITY),
+    )
+
+
+def materialize_profiled_evaluation(
+    result: ProfiledFullDiagnosticDeviceResult,
+    *,
+    spans: tuple[HSMStageMeasurement, ...] | None = None,
+) -> ProfiledFullDiagnosticEvaluation:
+    """Materialize one result after the runner's sole device synchronization."""
+
+    return ProfiledFullDiagnosticEvaluation(
+        outcome=result.outcome,
+        spans=unavailable_stage_measurements() if spans is None else spans,
+        work=materialize_device_work(result.recorder),
+    )
+
+
 class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
     """Separately selected full-diagnostic implementation for profiling only."""
 
-    def __init__(self, *, detail: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        detail: bool = False,
+        stage_adapter: FullDiagnosticProfileStageAdapter | None = None,
+    ) -> None:
         super().__init__()
         self.instrumentation_mode = (
             InstrumentationMode.DETAILED if detail else InstrumentationMode.COUNTERS
         )
-        self._evaluation_invocations = MeasurementCounter()
+        self.detail = detail
+        if stage_adapter is None:
+            from .profile_stages import CanonicalFullDiagnosticProfileStages
 
-    def evaluate_hsm(
-        self,
-        archive,
-        request,
-        *,
-        output_mode,
-        selected_action_id,
-    ):
-        """Evaluate through the canonical semantics while counting this invocation."""
+            stage_adapter = CanonicalFullDiagnosticProfileStages()
+        self._stage_adapter = stage_adapter
 
-        if not isinstance(output_mode, FullDiagnosticMode):
-            raise TypeError("instrumented profiling supports full-diagnostic mode only")
-        if selected_action_id is not None:
-            raise ValueError("instrumented full diagnostics accept no selected action")
-        self._evaluation_invocations = self._evaluation_invocations.add(1)
-        return super().evaluate_hsm(
-            archive,
-            request,
-            output_mode=output_mode,
-            selected_action_id=selected_action_id,
+    def evaluate_hsm(self, *args: Any, **kwargs: Any) -> Any:
+        """Reject accidental use of the ordinary executable on this adapter."""
+
+        del args, kwargs
+        raise TypeError(
+            "profile implementation requires evaluate_profiled_full_diagnostic"
         )
 
-    def materialize_work(
-        self, outcome: HSMFullDiagnosticOutcome
-    ) -> HSMWorkMeasurements:
-        """Materialize privacy-safe counters after final device synchronization."""
+    def evaluate_profiled_full_diagnostic(
+        self,
+        archive: Any,
+        request: Any,
+    ) -> ProfiledFullDiagnosticDeviceResult:
+        """Run one profile-only device computation without synchronizing."""
 
-        if not bool(outcome.success_valid):
-            return HSMWorkMeasurements(
-                evaluation_invocations=self._evaluation_invocations,
-                sliced_items=None,
-                propagation_steps=None,
-                exact_queries=None,
-                branches=None,
-                pruned_branches=None,
-                merged_diagnoses=None,
-                diagnoses=None,
-                mistaken_actions=None,
-                cache_hits=None,
-                cache_misses=None,
-                capacity_pressure=None,
-                transition_capacity=None,
-                card_capacity=None,
-                connection_capacity=None,
-                obligation_capacity=None,
-            )
-
-        payload = outcome.success
-        result = payload.result
-        solver = result.solver_diagnostics
-        capacity = result.capacity_diagnostics
-        return HSMWorkMeasurements(
-            evaluation_invocations=self._evaluation_invocations,
-            sliced_items=_counter(capacity.transition_count),
-            propagation_steps=_counter(solver.propagation_count),
-            exact_queries=_counter(solver.exact_knowledge_query_count),
-            branches=_counter(solver.decision_count),
-            pruned_branches=None,
-            merged_diagnoses=None,
-            diagnoses=_counter(payload.diagnoses.count),
-            mistaken_actions=_counter(result.relaxed_sources.count),
-            cache_hits=None,
-            cache_misses=None,
-            capacity_pressure=_counter(
-                0 if bool(capacity.within_proven_capacity) else 1
-            ),
-            transition_capacity=_counter(capacity.transition_capacity),
-            card_capacity=_counter(capacity.card_capacity),
-            connection_capacity=_counter(capacity.connection_capacity),
-            obligation_capacity=_counter(capacity.obligation_capacity),
+        recorder = empty_device_measurement_recorder().add(
+            HSMProfileCounter.EVALUATION_INVOCATIONS,
+            1,
+        )
+        return self._stage_adapter.evaluate(
+            archive,
+            request,
+            recorder,
+            detail=self.detail,
         )
 
 
@@ -168,19 +565,37 @@ def unavailable_work_measurements(
 ) -> HSMWorkMeasurements:
     """Return a shaped unavailable snapshot for injected implementations."""
 
+    return _unavailable_work_measurements(_counter(evaluation_invocations))
+
+
+def _unavailable_work_measurements(
+    evaluation_invocations: MeasurementCounter,
+) -> HSMWorkMeasurements:
+    """Build one honestly unavailable work snapshot."""
+
     return HSMWorkMeasurements(
-        evaluation_invocations=_counter(evaluation_invocations),
-        sliced_items=None,
-        propagation_steps=None,
+        evaluation_invocations=evaluation_invocations,
+        compiler_rows_emitted=None,
+        compiler_rows_retained=None,
+        slice_roots=None,
+        backwards_sliced_items=None,
+        propagation_settled_queries=None,
+        propagation_executed_queries=None,
         exact_queries=None,
+        witness_results=None,
+        exhaustion_results=None,
         branches=None,
-        pruned_branches=None,
-        merged_diagnoses=None,
-        diagnoses=None,
+        impossible_children=None,
+        semantic_dont_cares=None,
+        residual_merges=None,
+        diagnosis_merges=None,
+        correctness_capacity_pressure=None,
+        backpressure_events=None,
+        cache_fallbacks=None,
+        retained_diagnoses=None,
         mistaken_actions=None,
         cache_hits=None,
         cache_misses=None,
-        capacity_pressure=None,
         transition_capacity=None,
         card_capacity=None,
         connection_capacity=None,
