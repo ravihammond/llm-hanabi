@@ -24,7 +24,6 @@ from obl.obl_train.conventions.h_group.contract import (
     ActionTimeClassificationRecord,
     Classifier,
     EvidenceFlag,
-    ExactStatus,
     FocusedMeaning,
     HSMEvaluationFailure,
     HSMEvaluationFailureCategory,

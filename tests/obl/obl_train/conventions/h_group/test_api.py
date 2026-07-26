@@ -19,7 +19,6 @@ from obl.obl_train.conventions.h_group.contract import (
     ActionKind,
     BoundaryZeroGame,
     CanonicalTransition,
-    ExactStatus,
     GroundedRepair,
     empty_hsm_result,
 )
@@ -66,7 +65,6 @@ class _RecordingImplementation:
         result = empty_hsm_result(
             generation_id=archive["generation_id"],
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
         return full_diagnostic_outcome(result, request)
 

@@ -12,7 +12,6 @@ import jax.numpy as jnp
 from hanabi_live.layout import jaxmarl_color_from_hanabi_live_suit
 
 from . import api
-from .outcomes import require_full_diagnostic_success
 from .archive import ArchiveReplaySpine, HSMArchiveState
 from .config import SemanticProfile
 from .contract import (
@@ -30,8 +29,8 @@ from .contract import (
     HSMFullDiagnosticOutcome,
     HSMResult,
     HSMSelectedActionOutcome,
-    SelectedActionMode,
 )
+from .outcomes import require_full_diagnostic_success
 
 
 @dataclass(frozen=True)
@@ -244,7 +243,7 @@ class _AuthorityAdapter:
             ),
         )
 
-    def evaluate(
+    def evaluate_full_diagnostic(
         self,
         history: NormalizedHSMHistory,
         *,
@@ -253,8 +252,8 @@ class _AuthorityAdapter:
         perspective_player: int,
         legal_action_mask: jnp.ndarray,
         semantic_profile: SemanticProfile,
-    ) -> HSMResult:
-        """Evaluate the normalized archive through the sole HSM operation.
+    ) -> HSMFullDiagnosticOutcome:
+        """Evaluate and preserve one complete correlated diagnostic outcome.
 
         Args:
             history: Normalized history to evaluate.
@@ -265,10 +264,90 @@ class _AuthorityAdapter:
             semantic_profile: Convention profile used by the HSM.
 
         Returns:
-            Complete HSM result for the requested coordinate.
+            Complete correlated success-or-typed-failure outcome.
 
         Raises:
             ValueError: If the legal-action projection is malformed.
+        """
+
+        num_players = int(history.archive.num_players)
+        hand_size = int(history.archive.hand_size)
+        action_count = canonical_action_count(num_players, hand_size)
+        legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
+        return api.evaluate_full_diagnostic(
+            self._implementation,
+            history.archive,
+            target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
+            evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
+            perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+            action_count=jnp.asarray(action_count, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile,
+        )
+
+    def evaluate_selected_action(
+        self,
+        history: NormalizedHSMHistory,
+        *,
+        target_boundary: int,
+        evidence_boundary: int,
+        perspective_player: int,
+        legal_action_mask: jnp.ndarray,
+        semantic_profile: SemanticProfile,
+        selected_action_id: int,
+    ) -> HSMSelectedActionOutcome:
+        """Evaluate one authority-legal action without constructing diagnoses.
+
+        Args:
+            history: Normalized history to evaluate.
+            target_boundary: Replay boundary whose meaning is requested.
+            evidence_boundary: Equal or later boundary supplying evidence.
+            perspective_player: Outer observer for the exact possible worlds.
+            legal_action_mask: Authority legal actions on the canonical axis.
+            semantic_profile: Convention profile used by the HSM.
+            selected_action_id: Authority-legal Canonical Action ID to project.
+
+        Returns:
+            Diagnosis-free selected-action success-or-typed-failure outcome.
+
+        Raises:
+            ValueError: If the legal-action projection or action is malformed.
+        """
+
+        num_players = int(history.archive.num_players)
+        hand_size = int(history.archive.hand_size)
+        action_count = canonical_action_count(num_players, hand_size)
+        legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
+        return api.evaluate_selected_action(
+            self._implementation,
+            history.archive,
+            target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
+            evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
+            perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+            action_count=jnp.asarray(action_count, dtype=jnp.int8),
+            noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile,
+            selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
+        )
+
+    def evaluate(
+        self,
+        history: NormalizedHSMHistory,
+        *,
+        target_boundary: int,
+        evidence_boundary: int,
+        perspective_player: int,
+        legal_action_mask: jnp.ndarray,
+        semantic_profile: SemanticProfile,
+    ) -> HSMResult:
+        """Return the aggregate compatibility view of a full diagnostic.
+
+        New diagnostic and transport consumers must call
+        :meth:`evaluate_full_diagnostic` so diagnoses, Physical Guards,
+        consensus, and typed failures cannot be discarded. This compatibility
+        view remains only for existing aggregate-only callers.
         """
 
         outcome = self.evaluate_full_diagnostic(
@@ -282,91 +361,6 @@ class _AuthorityAdapter:
         return require_full_diagnostic_success(
             outcome,
             consumer="authority workflow evaluation",
-        )
-
-    def evaluate_full_diagnostic(
-        self,
-        history: NormalizedHSMHistory,
-        *,
-        target_boundary: int,
-        evidence_boundary: int,
-        perspective_player: int,
-        legal_action_mask: jnp.ndarray,
-        semantic_profile: SemanticProfile,
-    ) -> HSMFullDiagnosticOutcome:
-        """Evaluate without discarding diagnoses, consensus, or typed failure.
-
-        Args:
-            history: Normalized history to evaluate.
-            target_boundary: Replay boundary whose meaning is requested.
-            evidence_boundary: Equal or later boundary supplying evidence.
-            perspective_player: Observer seat for the result.
-            legal_action_mask: Authority legal actions on the canonical axis.
-            semantic_profile: Convention profile used by the HSM.
-
-        Returns:
-            Complete full-diagnostic success or typed failure.
-        """
-
-        num_players = int(history.archive.num_players)
-        hand_size = int(history.archive.hand_size)
-        action_count = canonical_action_count(num_players, hand_size)
-        legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
-        return api.evaluate_hsm(
-            self._implementation,
-            history.archive,
-            target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
-            evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
-            perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
-            action_count=jnp.asarray(action_count, dtype=jnp.int8),
-            noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-            legal_action_mask=legal,
-            semantic_profile=semantic_profile,
-            output_mode=api.FullDiagnosticMode(),
-        )
-
-    def evaluate_selected_action(
-        self,
-        history: NormalizedHSMHistory,
-        *,
-        target_boundary: int,
-        evidence_boundary: int,
-        perspective_player: int,
-        legal_action_mask: jnp.ndarray,
-        selected_action_id: int,
-        semantic_profile: SemanticProfile,
-    ) -> HSMSelectedActionOutcome:
-        """Evaluate only one authority-selected pre-transition action.
-
-        Args:
-            history: Normalized history to evaluate.
-            target_boundary: Current pre-transition Replay Boundary.
-            evidence_boundary: Equal action-time evidence boundary.
-            perspective_player: Acting player at the boundary.
-            legal_action_mask: Authority legal actions on the canonical axis.
-            selected_action_id: Accepted Canonical Action ID.
-            semantic_profile: Convention profile used by the HSM.
-
-        Returns:
-            Exact selected-action success or coordinate-local typed failure.
-        """
-
-        num_players = int(history.archive.num_players)
-        hand_size = int(history.archive.hand_size)
-        action_count = canonical_action_count(num_players, hand_size)
-        legal = _fixed_legal_mask(legal_action_mask, action_count=action_count)
-        return api.evaluate_hsm(
-            self._implementation,
-            history.archive,
-            target_boundary=jnp.asarray(target_boundary, dtype=jnp.int16),
-            evidence_boundary=jnp.asarray(evidence_boundary, dtype=jnp.int16),
-            perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
-            action_count=jnp.asarray(action_count, dtype=jnp.int8),
-            noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-            legal_action_mask=legal,
-            semantic_profile=semantic_profile,
-            output_mode=SelectedActionMode(),
-            selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
         )
 
     def admit_grounded_repair(

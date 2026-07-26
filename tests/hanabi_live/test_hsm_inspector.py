@@ -8,7 +8,6 @@ from obl.obl_train.conventions.h_group.config import semantic_profile_from_confi
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     EvidenceFlag,
-    ExactStatus,
     FocusedMeaning,
     HSMEvaluationRequest,
     ObligationKind,
@@ -30,7 +29,6 @@ def test_hsm_snapshot_serializer_exposes_complete_browser_contract() -> None:
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_RELAXED,
     )
     result = result.replace(
         card_notes=result.card_notes.replace(
@@ -211,7 +209,6 @@ def test_hsm_snapshot_serializer_does_not_classify_a_terminal_boundary() -> None
     result = empty_hsm_result(
         generation_id=jnp.asarray(7, dtype=jnp.uint32),
         request=request,
-        exact_status=ExactStatus.EXACT_TRUSTED,
     )
 
     snapshot = serialize_hsm_snapshot(

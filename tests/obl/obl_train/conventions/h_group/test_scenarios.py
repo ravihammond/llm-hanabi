@@ -15,7 +15,6 @@ from obl.obl_train.conventions.h_group.contract import (
     ActionKind,
     BoundaryZeroGame,
     CanonicalTransition,
-    ExactStatus,
     HSMEvaluationRequest,
     empty_hsm_result,
 )
@@ -89,7 +88,6 @@ class _ScenarioImplementation:
         result = empty_hsm_result(
             generation_id=archive["generation_id"],
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         )
         return full_diagnostic_outcome(result, request)
 
@@ -106,7 +104,6 @@ def _scenario() -> ChronologicalScenario:
         expected_result=empty_hsm_result(
             generation_id=jnp.asarray(41, dtype=jnp.uint32),
             request=request,
-            exact_status=ExactStatus.EXACT_TRUSTED,
         ),
     )
 
@@ -144,7 +141,10 @@ def test_scenario_comparison_rejects_a_result_leaf_with_the_wrong_dtype() -> Non
 
     scenario = _scenario()
     expected = scenario.expected_result.replace(
-        exact_status=jnp.asarray(ExactStatus.EXACT_TRUSTED, dtype=jnp.int16)
+        semantic_profile_id=jnp.asarray(
+            scenario.expected_result.semantic_profile_id,
+            dtype=jnp.int16,
+        )
     )
 
     with pytest.raises(AssertionError, match="dtype"):

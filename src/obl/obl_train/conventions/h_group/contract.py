@@ -13,6 +13,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from .config import SemanticProfile
+from .identity import canonical_semantic_program_digest
 
 MAX_PLAYERS = 5
 MAX_HAND_SIZE = 5
@@ -23,6 +24,10 @@ MAX_TRANSITIONS = 89
 MAX_BOUNDARIES = MAX_TRANSITIONS + 1
 MAX_CONNECTIONS = MAX_CARDS
 MAX_OBLIGATIONS = MAX_CARDS
+MAX_DIAGNOSES = 32
+MAX_DIAGNOSIS_GUARD_CLAUSES = 32
+# Frozen shared compiler declaration axis used by the compact semantic reducer.
+MAX_DIAGNOSTIC_OUTPUTS = 2124
 NUM_CLASSIFIERS = 9
 NUM_FOCUSED_MEANINGS = 4
 NUM_EVIDENCE_FLAGS = 6
@@ -87,19 +92,59 @@ class EvidenceFlag(IntEnum):
     CHOP_DISCARD = 5
 
 
+class HSMApplicationRule(IntEnum):
+    """Stable rule identities for numeric Convention Application declarations."""
+
+    CARD_NOTE = 1
+    PLAY_CONNECTION = 2
+    CONNECTION_OBLIGATION = 3
+    FOCUSED_ACTION_MEANING = 4
+    ACTION_SEMANTIC_EVIDENCE = 5
+
+
+class HSMApplicationMeaning(IntEnum):
+    """Stable meaning identities for numeric Convention Applications."""
+
+    PLAY_NOTE = 1
+    READY_PLAY_NOTE = 2
+    WAITING_PLAY_NOTE = 3
+    FIVE_SAVE_NOTE = 4
+    TWO_SAVE_NOTE = 5
+    CRITICAL_SAVE_NOTE = 6
+    PROMPT_NOTE = 7
+    FINESSE_NOTE = 8
+    GOOD_TOUCH_NOTE = 9
+    CONNECTION_FOCUS = 16
+    CONNECTION_PREREQUISITE = 17
+    OBLIGATION_FOCUS = 18
+    OBLIGATION_CANDIDATE = 19
+    FOCUSED_PLAY = 32
+    FOCUSED_FIVE_SAVE = 33
+    FOCUSED_TWO_SAVE = 34
+    FOCUSED_CRITICAL_SAVE = 35
+    EVIDENCE_TEMPO = 48
+    EVIDENCE_PLAY_READY = 49
+    EVIDENCE_PLAY_WAITING = 50
+    EVIDENCE_SAVE_PRINCIPLE_APPLIED = 51
+    EVIDENCE_KNOWN_TRASH_DISCARD = 52
+    EVIDENCE_CHOP_DISCARD = 53
+
+
+class HSMApplicationSubjectKind(IntEnum):
+    """Stable subject kinds for numeric Convention Applications."""
+
+    STABLE_CARD = 1
+    PLAY_CONNECTION = 2
+    CONNECTION_OBLIGATION = 3
+    CANONICAL_ACTION = 4
+
+
 class ObligationKind(IntEnum):
     """Kinds of bounded replay-derived obligation projections."""
 
     NONE = 0
     PROMPT = 1
     FINESSE = 2
-
-
-class ExactStatus(IntEnum):
-    """The only statuses a successfully published HSM Result may carry."""
-
-    EXACT_TRUSTED = 1
-    EXACT_RELAXED = 2
 
 
 class HSMEvaluationFailureCategory(IntEnum):
@@ -146,12 +191,13 @@ class HSMInvariantDefect(IntEnum):
     CAPACITY_MANIFEST_MISMATCH = 10
     MALFORMED_COMPILED_STRUCTURE = 11
     QUERY_DEPENDENCY_CYCLE = 12
+    DIAGNOSIS_SET_EMPTY = 13
 
 
 # One row is retained for every observable defect coordinate, rather than one
 # row per defect kind. The ordering matches HSMInvariantDefect precedence.
 MAX_INVARIANT_FAILURES = (
-    1
+    2
     + MAX_ACTIONS
     + NUM_CLASSIFIERS * MAX_ACTIONS
     + MAX_ACTIONS
@@ -370,18 +416,24 @@ class ActionClassification:
 
 
 @struct.dataclass
-class RelaxedSources:
-    """Exact minimum-relaxation source information.
+class MistakenActions:
+    """Historical actions proven violating in every compatible world.
 
     Attributes:
-        count: Number of relaxed convention sources.
-        valid: Valid relaxed-source rows.
-        source_transition_index: Canonical Transition that emitted each source.
+        count: Number of universally proven mistaken transitions.
+        valid: Dense Canonical Transition validity mask.
+        transition_index: Canonical Transition identity for every valid row.
+        historical_actor: Acting player at each mistaken transition.
+        action_id: Accepted Canonical Action ID at the pre-action boundary.
+        rule_violation_mask: Universally true rule-level violation proof rows.
     """
 
     count: jnp.ndarray
     valid: jnp.ndarray
-    source_transition_index: jnp.ndarray
+    transition_index: jnp.ndarray
+    historical_actor: jnp.ndarray
+    action_id: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
 
 
 @struct.dataclass
@@ -393,14 +445,12 @@ class SolverDiagnostics:
         decision_count: Finite-domain decisions represented by the solve.
         propagation_count: Propagation work performed.
         exact_knowledge_query_count: Exact POSSIBLE/KNOWN queries performed.
-        minimum_relaxed_source_count: Proven minimum source relaxation count.
     """
 
     retained_interpretation_count: jnp.ndarray
     decision_count: jnp.ndarray
     propagation_count: jnp.ndarray
     exact_knowledge_query_count: jnp.ndarray
-    minimum_relaxed_source_count: jnp.ndarray
 
 
 @struct.dataclass
@@ -439,13 +489,13 @@ class HSMResult:
         target_boundary: Replay Boundary whose meaning was interpreted.
         evidence_boundary: Boundary supplying grounded evidence.
         perspective_player: Player perspective used for replay projection.
+        semantic_program_id: Fixed 256-bit canonical rule-program identity.
         semantic_profile_id: Stable identity of the semantic configuration.
-        exact_status: Exact Trusted or Exact Relaxed completion status.
         card_notes: Observer-relative current-hand semantic notes.
         play_connections: Complete bounded Play paths.
         obligations: Complete bounded Prompt/Finesse obligations.
         action_classification: Final, per-rule, meaning, and evidence axes.
-        relaxed_sources: Exact minimum-relaxation source details.
+        mistaken_actions: Universally proven historical Mistaken Actions.
         solver_diagnostics: Exact-solver completion diagnostics.
         capacity_diagnostics: Frozen-capacity usage diagnostics.
     """
@@ -454,28 +504,94 @@ class HSMResult:
     target_boundary: jnp.ndarray
     evidence_boundary: jnp.ndarray
     perspective_player: jnp.ndarray
+    semantic_program_id: jnp.ndarray
     semantic_profile_id: jnp.ndarray
-    exact_status: jnp.ndarray
     card_notes: CardNotes
     play_connections: PlayConnections
     obligations: Obligations
     action_classification: ActionClassification
-    relaxed_sources: RelaxedSources
+    mistaken_actions: MistakenActions
     solver_diagnostics: SolverDiagnostics
     capacity_diagnostics: CapacityDiagnostics
+
+
+@struct.dataclass
+class ConventionApplications:
+    """Compiler-declared Convention Application assignments by diagnosis.
+
+    Attributes:
+        count: Number of valid application declarations in each diagnosis.
+        valid: Valid declaration rows on the shared application axis.
+        applicable: Exact Boolean assignment for every declaration.
+        source_transition_index: Originating Canonical Transition.
+        historical_actor: Actor at the originating transition.
+        outer_observer: Observer whose convention meaning is compiled.
+        rule_id: Stable compiler-declared rule identity.
+        meaning_id: Stable compiler-declared meaning identity.
+        subject_kind: Stable kind of the affected semantic subject.
+        subject_id: Stable identifier of the affected semantic subject.
+        provenance_id: Stable result-level semantic provenance row.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    applicable: jnp.ndarray
+    source_transition_index: jnp.ndarray
+    historical_actor: jnp.ndarray
+    outer_observer: jnp.ndarray
+    rule_id: jnp.ndarray
+    meaning_id: jnp.ndarray
+    subject_kind: jnp.ndarray
+    subject_id: jnp.ndarray
+    provenance_id: jnp.ndarray
+
+
+@struct.dataclass
+class HSMPhysicalGuard:
+    """Exact symbolic-cell guards tied to canonical program evidence.
+
+    Each valid clause is the conjunction of the canonical physical program,
+    its Convention Application assignment, and the per-card identity domains
+    carried here.  The domains are not independent Cartesian products.  They
+    are an internal numeric-to-host seam: browser transport publishes only a
+    SHA-256 commitment derived from the complete clause.
+
+    Attributes:
+        count: Number of valid clauses for every diagnosis.
+        valid: Valid clause rows.
+        application_valid: Application conjuncts represented by each clause.
+        application_applicable: Exact Boolean value of every conjunct.
+        card_valid: Stable Card rows constrained by the symbolic cell.
+        identity_domain_mask: Exact residual identity domain for each card row.
+        physical_feasibility_proven: Exact physical verifier accepted the clause.
+        evidence_boundary: Canonical evidence coordinate interpreting the clause.
+        semantic_profile_id: Stable semantic configuration interpreting the clause.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    application_valid: jnp.ndarray
+    application_applicable: jnp.ndarray
+    card_valid: jnp.ndarray
+    identity_domain_mask: jnp.ndarray
+    physical_feasibility_proven: jnp.ndarray
+    evidence_boundary: jnp.ndarray
+    semantic_profile_id: jnp.ndarray
 
 
 @struct.dataclass
 class HSMDiagnoses:
     """Fixed-shape complete diagnoses materialized by full-diagnostic mode.
 
-    The current chronological implementation has one canonical exact semantic
-    interpretation. The leading validity axis makes that interpretation
-    explicit, so reduction padding can never be mistaken for an empty success.
+    Every semantic field has the same leading diagnosis axis. Equal complete
+    compiler-declared signatures share one row and accumulate exact Physical
+    Guard clauses; incompatible meanings never get unioned into a mixed row.
 
     Attributes:
         count: Number of valid HSM Diagnosis rows.
         valid: Validity mask for padded HSM Diagnosis rows.
+        convention_applications: Convention Application assignments.
+        physical_guard: Exact application clauses with opaque physical proof.
         card_notes: Correlated card notes for each valid interpretation.
         play_connections: Correlated Play Connections.
         obligations: Correlated Connection Obligations.
@@ -484,6 +600,8 @@ class HSMDiagnoses:
 
     count: jnp.ndarray
     valid: jnp.ndarray
+    convention_applications: ConventionApplications
+    physical_guard: HSMPhysicalGuard
     card_notes: CardNotes
     play_connections: PlayConnections
     obligations: Obligations
@@ -523,6 +641,23 @@ class HSMFullDiagnosticPayload:
 
 
 @struct.dataclass
+class HSMFullDiagnosticComputation:
+    """Internal complete candidate before publication policy is applied.
+
+    Attributes:
+        result: Aggregate public HSM result.
+        diagnoses: Every correlated compiler-declared semantic signature.
+        consensus: Claims shared by every materialized diagnosis.
+        capacity_exceeded: Whether exact diagnosis/guard materialization overflowed.
+    """
+
+    result: HSMResult
+    diagnoses: HSMDiagnoses
+    consensus: HSMConsensusProjection
+    capacity_exceeded: jnp.ndarray
+
+
+@struct.dataclass
 class HSMSelectedActionProjection:
     """Successful exact projection for one selected Canonical Action ID.
 
@@ -532,8 +667,9 @@ class HSMSelectedActionProjection:
         evidence_boundary: Replay Boundary supplying Observer-Legal Evidence.
         perspective_player: Selected outer observer.
         semantic_profile_id: Stable semantic-profile identity.
-        exact_status: Exact completion status.
+        semantic_program_id: Fixed 256-bit canonical rule-program identity.
         selected_action_id: Projected Canonical Action ID.
+        mistaken_actions: Universally proven historical Mistaken Actions.
         final_follow: Aggregate Follow for the selected action.
         final_violation: Aggregate Violation for the selected action.
         rule_follow_mask: Per-row Follow classifications.
@@ -544,9 +680,10 @@ class HSMSelectedActionProjection:
     target_boundary: jnp.ndarray
     evidence_boundary: jnp.ndarray
     perspective_player: jnp.ndarray
+    semantic_program_id: jnp.ndarray
     semantic_profile_id: jnp.ndarray
-    exact_status: jnp.ndarray
     selected_action_id: jnp.ndarray
+    mistaken_actions: MistakenActions
     final_follow: jnp.ndarray
     final_violation: jnp.ndarray
     rule_follow_mask: jnp.ndarray
@@ -697,7 +834,6 @@ class ActionTimeClassificationRecord:
         evidence_boundary: Equal action-time evidence boundary.
         perspective_player: Acting player whose result was selected.
         semantic_profile_id: Stable semantic profile used for classification.
-        exact_status: Exact Trusted or Exact Relaxed completion status.
         selected_action_id: Canonical Action ID selected at the boundary.
         final_follow: Final following classification for the selected action.
         final_violation: Final violating classification for the selected action.
@@ -710,7 +846,6 @@ class ActionTimeClassificationRecord:
     evidence_boundary: jnp.ndarray
     perspective_player: jnp.ndarray
     semantic_profile_id: jnp.ndarray
-    exact_status: jnp.ndarray
     selected_action_id: jnp.ndarray
     final_follow: jnp.ndarray
     final_violation: jnp.ndarray
@@ -722,7 +857,6 @@ def empty_hsm_result(
     *,
     generation_id: jnp.ndarray,
     request: HSMEvaluationRequest,
-    exact_status: ExactStatus | jnp.ndarray,
 ) -> HSMResult:
     """Construct a canonically padded result for implementations and fixtures.
 
@@ -732,8 +866,6 @@ def empty_hsm_result(
     Args:
         generation_id: Nonzero Archive Generation ID.
         request: Evaluation coordinates and legal-action projection.
-        exact_status: Exact completion status supplied by an implementation.
-
     Returns:
         A complete fixed-shape HSM Result with no semantic rows populated.
     """
@@ -758,8 +890,8 @@ def empty_hsm_result(
         target_boundary=request.target_boundary,
         evidence_boundary=request.evidence_boundary,
         perspective_player=request.perspective_player,
+        semantic_program_id=canonical_semantic_program_digest(),
         semantic_profile_id=request.semantic_profile.profile_id,
-        exact_status=jnp.asarray(exact_status, dtype=jnp.uint8),
         card_notes=CardNotes(
             valid=hand_bool,
             stable_card_id=hand_ids,
@@ -820,17 +952,21 @@ def empty_hsm_result(
                 (MAX_ACTIONS, NUM_EVIDENCE_FLAGS), dtype=jnp.bool_
             ),
         ),
-        relaxed_sources=RelaxedSources(
+        mistaken_actions=MistakenActions(
             count=jnp.asarray(0, dtype=jnp.int16),
             valid=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
-            source_transition_index=jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int16),
+            transition_index=jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int16),
+            historical_actor=jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8),
+            action_id=jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8),
+            rule_violation_mask=jnp.zeros(
+                (MAX_TRANSITIONS, NUM_CLASSIFIERS), dtype=jnp.bool_
+            ),
         ),
         solver_diagnostics=SolverDiagnostics(
             retained_interpretation_count=jnp.asarray(1, dtype=jnp.int32),
             decision_count=jnp.asarray(0, dtype=jnp.int32),
             propagation_count=jnp.asarray(0, dtype=jnp.int32),
             exact_knowledge_query_count=jnp.asarray(0, dtype=jnp.int32),
-            minimum_relaxed_source_count=jnp.asarray(0, dtype=jnp.int16),
         ),
         capacity_diagnostics=CapacityDiagnostics(
             within_proven_capacity=jnp.asarray(True, dtype=jnp.bool_),
