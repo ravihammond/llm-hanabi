@@ -19,6 +19,7 @@ from hanabi_live.hsm_diagnostics import (
     StaleDiagnosticRequestError,
 )
 from obl.obl_train.conventions.h_group.contract import (
+    ActionTimeClassificationRecord,
     HSMEvaluationFailure,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
@@ -133,10 +134,38 @@ class HSMPhysicalTruthResponseIdentity:
 
 def serialize_hsm_snapshot(
     result: MaterializedHSMFullDiagnostic,
+    action_time_record: ActionTimeClassificationRecord | None = None,
 ) -> dict[str, object]:
     """Return the canonical snake_case semantic DTO without reinterpretation."""
 
-    return result.to_payload()
+    payload = result.to_payload()
+    payload["action_time_classification"] = (
+        None
+        if action_time_record is None
+        else {
+            "generation_id": int(action_time_record.generation_id),
+            "target_boundary": int(action_time_record.target_boundary),
+            "evidence_boundary": int(action_time_record.evidence_boundary),
+            "perspective_player": int(action_time_record.perspective_player),
+            "semantic_profile_id": int(action_time_record.semantic_profile_id),
+            "selected_action_id": int(action_time_record.selected_action_id),
+            "final_follow": bool(action_time_record.final_follow),
+            "final_violation": bool(action_time_record.final_violation),
+            "rule_follow": [
+                bool(value)
+                for value in np.asarray(
+                    action_time_record.rule_follow_mask, dtype=bool
+                )
+            ],
+            "rule_violation": [
+                bool(value)
+                for value in np.asarray(
+                    action_time_record.rule_violation_mask, dtype=bool
+                )
+            ],
+        }
+    )
+    return payload
 
 
 def serialize_hsm_failure(failure: HSMEvaluationFailure) -> dict[str, Any]:
@@ -255,7 +284,10 @@ def service_hsm_snapshot_requests(
             control_client.publish_hsm_snapshot,
             session_id,
             **dataclasses.asdict(identity),
-            snapshot=serialize_hsm_snapshot(response.result),
+            snapshot=serialize_hsm_snapshot(
+                response.result,
+                response.action_time_record,
+            ),
         )
 
 

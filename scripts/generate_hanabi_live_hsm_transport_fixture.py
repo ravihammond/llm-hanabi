@@ -75,7 +75,21 @@ def _snapshot() -> dict[str, object]:
             semantic_values=(),
         ),
     )
-    return diagnostic.to_payload()
+    return {
+        **diagnostic.to_payload(),
+        "action_time_classification": {
+            "generation_id": 7,
+            "target_boundary": 0,
+            "evidence_boundary": 0,
+            "perspective_player": 0,
+            "semantic_profile_id": 3,
+            "selected_action_id": 3,
+            "final_follow": True,
+            "final_violation": False,
+            "rule_follow": [True],
+            "rule_violation": [False],
+        },
+    }
 
 
 def render_fixture() -> str:
