@@ -373,6 +373,50 @@ def test_accepted_action_captures_the_pre_action_result_before_advancing(
     assert diagnostics.action_time_records == (record,)
 
 
+def test_switched_perspective_retains_the_immutable_action_time_result(
+    tmp_path,
+) -> None:
+    diagnostics = LiveHSMRunDiagnostics(
+        run_id="run-1",
+        participant_capabilities={"alice": "switchable"},
+        semantic_profile=semantic_profile_from_config({}),
+        temporary_root=tmp_path,
+        adapter=_RecordingLiveAdapter(),
+    )
+    diagnostics.start_game(
+        generation_id=7,
+        source_id="game-1",
+        deck_order=[(0, 0)] * 50,
+        roster_player_to_seat={"alice": 0, "bob": 1},
+    )
+    captured = diagnostics.accept_action(
+        event={
+            "type": "action_applied",
+            "turn_index": 0,
+            "action": {"id": 3},
+        },
+        legal_actions=[{"id": 3}, {"id": 4}],
+    )
+
+    diagnostics.request_snapshot(
+        identity="alice",
+        target_boundary=0,
+        evidence_boundary=1,
+        perspective_player=1,
+    )
+    diagnostics.resolve_pending_snapshots()
+    ready = diagnostics.request_snapshot(
+        identity="alice",
+        target_boundary=0,
+        evidence_boundary=1,
+        perspective_player=1,
+    )
+
+    assert ready.status == "ready"
+    assert ready.action_time_record is captured
+    assert int(ready.action_time_record.perspective_player) == 0
+
+
 def test_diagnostic_authority_uses_only_resolved_stable_identity_capabilities() -> None:
     resolved = resolve_play_config(
         {
@@ -605,15 +649,24 @@ def test_normal_live_publication_includes_correlated_diagnoses(tmp_path) -> None
         deck_order=[(0, 0)] * 50,
         roster_player_to_seat={"alice": 0, "bob": 1},
     )
-    diagnostics.publish_current_legal_actions([{"id": 3}])
+    diagnostics.accept_action(
+        event={
+            "type": "action_applied",
+            "turn_index": 0,
+            "action": {"id": 3},
+        },
+        legal_actions=[{"id": 3}, {"id": 4}],
+    )
     request = _snapshot_transport_request(
         server_request_id=13,
         client_request_id=91,
+        evidence_boundary=1,
+        legal_action_ids=(3, 4),
     )
     diagnostics.request_snapshot(
         identity="alice",
         target_boundary=0,
-        evidence_boundary=0,
+        evidence_boundary=1,
         perspective_player=0,
     )
     diagnostics.resolve_pending_snapshots()
@@ -630,6 +683,32 @@ def test_normal_live_publication_includes_correlated_diagnoses(tmp_path) -> None
     assert publisher.publications[0]["snapshot"]["diagnoses"][0]["label"].startswith(
         "hsm-diagnosis:"
     )
+    action_time = publisher.publications[0]["snapshot"][
+        "action_time_classification"
+    ]
+    assert {
+        key: action_time[key]
+        for key in (
+            "generation_id",
+            "target_boundary",
+            "evidence_boundary",
+            "perspective_player",
+            "semantic_profile_id",
+            "selected_action_id",
+            "final_follow",
+            "final_violation",
+        )
+    } == {
+        "generation_id": 7,
+        "target_boundary": 0,
+        "evidence_boundary": 0,
+        "perspective_player": 0,
+        "semantic_profile_id": 1,
+        "selected_action_id": 3,
+        "final_follow": True,
+        "final_violation": False,
+    }
+    assert len(action_time["rule_follow"]) == len(action_time["rule_violation"])
 
 
 def test_live_publication_preserves_the_exact_server_response_identity(

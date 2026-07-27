@@ -1003,7 +1003,6 @@ class LiveHSMRunDiagnostics:
                 int(record.generation_id) == key.generation_id
                 and int(record.target_boundary) == key.target_boundary
                 and int(record.evidence_boundary) == key.target_boundary
-                and int(record.perspective_player) == key.perspective_player
                 and int(record.semantic_profile_id) == key.semantic_profile_id
             ):
                 return record
