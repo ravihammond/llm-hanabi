@@ -3,6 +3,12 @@ import {spawnSync, type SpawnSyncOptionsWithStringEncoding} from 'node:child_pro
 export const DEFAULT_GIT_TIMEOUT_MS = 300_000;
 const PROCESS_GROUP_GRACE_MS = 1_000;
 const MAX_GIT_OUTPUT_BYTES = 10 * 1024 * 1024;
+const GITHUB_HTTPS_CREDENTIAL_ARGS = [
+  '-c',
+  'credential.https://github.com.helper=',
+  '-c',
+  'credential.https://github.com.helper=!gh auth git-credential',
+] as const;
 
 const BOUNDED_GIT_RUNNER = String.raw`
 const {spawn} = require("node:child_process");
@@ -119,6 +125,9 @@ export function runGitProcess(
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new Error(`Git timeout must be a positive integer; received ${timeoutMs}.`);
   }
+  // Clear inherited GitHub helpers before delegating credentials to the
+  // already-required GitHub CLI without placing its token in process arguments.
+  const processArgs = [...GITHUB_HTTPS_CREDENTIAL_ARGS, ...args];
   const stdio = options.stdio ?? 'pipe';
   const spawnOptions: SpawnSyncOptionsWithStringEncoding = {
     encoding: 'utf8',
@@ -141,11 +150,11 @@ export function runGitProcess(
       String(timeoutMs),
       String(MAX_GIT_OUTPUT_BYTES),
       String(PROCESS_GROUP_GRACE_MS),
-      ...args,
+      ...processArgs,
     ],
     spawnOptions,
   );
-  const command = renderedCommand(args);
+  const command = renderedCommand(processArgs);
   if (result.error !== undefined) {
     const code = (result.error as NodeJS.ErrnoException).code;
     const reason =

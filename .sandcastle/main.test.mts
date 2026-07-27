@@ -372,7 +372,12 @@ process.exit(1);
     gitPath,
     `#!/usr/bin/env node
 const {appendFileSync, existsSync, mkdirSync} = require('node:fs');
-const args = process.argv.slice(2);
+const processArgs = process.argv.slice(2);
+let commandIndex = 0;
+while (processArgs[commandIndex] === '-c') {
+  commandIndex += 2;
+}
+const args = processArgs.slice(commandIndex);
 const cwd = process.cwd();
 const parentBase = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const parentResult = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';

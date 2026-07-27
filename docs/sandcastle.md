@@ -63,6 +63,18 @@ Those operations change transport authority. They need a future, explicit
 workflow rather than a hand-edited manifest. A manifest cannot make an
 otherwise unauthorized inventory change valid.
 
+## GitHub HTTPS authentication
+
+Committed public submodule URLs remain HTTPS for anonymous checkout and fresh
+verification. Sandcastle keeps host Git non-interactive and authenticates
+GitHub HTTPS operations through `gh auth git-credential`. Set `GH_TOKEN` before
+starting Sandcastle, or authenticate the host GitHub CLI with `gh auth login`.
+
+The host Git runner clears other credential helpers only for
+`https://github.com` before invoking `gh`. It does not write the token to Git
+arguments or repository configuration, and it does not affect SSH or
+non-GitHub remotes.
+
 ## Timeouts and concurrent runs
 
 `--git-timeout <seconds>` sets the deadline for each Git, bundle, push, clone,

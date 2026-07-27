@@ -21,6 +21,21 @@ function processExists(pid: number): boolean {
   }
 }
 
+test('host Git processes use gh for GitHub HTTPS credentials', () => {
+  const configuredHelpers = gitOutput(process.cwd(), [
+    'config',
+    '--null',
+    '--get-all',
+    'credential.https://github.com.helper',
+  ]).split('\0');
+
+  assert.deepEqual(configuredHelpers.slice(-3), [
+    '',
+    '!gh auth git-credential',
+    '',
+  ]);
+});
+
 test('bounded Git runner terminates a sleeping process and reports deadline context', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'sandcastle-git-timeout-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));

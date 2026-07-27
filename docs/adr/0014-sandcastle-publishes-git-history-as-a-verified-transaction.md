@@ -18,6 +18,15 @@ other submodule metadata. Supporting one of those operations in the future
 requires a separate, explicit authority workflow rather than weakening this
 comparison.
 
+Public submodule URLs remain HTTPS so anonymous checkouts and fresh
+verification clones do not require developer SSH credentials. Host Git
+processes authenticate `https://github.com` through the GitHub CLI credential
+protocol. They clear inherited helpers for that URL before selecting
+`gh auth git-credential`, allowing `GH_TOKEN` or the existing `gh` keyring
+authentication to supply credentials without putting a token in arguments or
+repository configuration. The helper is URL-scoped, so SSH and non-GitHub
+remotes are unaffected.
+
 Changed nested objects are exported into durable, repository-local handoff
 storage before their sandbox disappears. The exporter validates the entire
 recursive inventory before creating an artifact. The consumer independently
