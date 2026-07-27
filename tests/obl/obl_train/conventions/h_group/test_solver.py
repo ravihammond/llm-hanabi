@@ -625,14 +625,55 @@ def _oracle_assignment_holds(
             GuardStatus.TRUE
         )
 
+    frame_id = 0
+    frame_boundary = int(program.knowledge_frames.boundary[frame_id])
+
+    def source_holds(source_id: int) -> bool:
+        return source_id < 0 or (
+            bool(program.sources.valid[source_id])
+            and int(program.sources.available_from_boundary[source_id])
+            <= frame_boundary
+        )
+
+    def evidence_holds(evidence_id: int) -> bool:
+        if evidence_id < 0:
+            return True
+        evidence = program.evidence_availability
+        return (
+            bool(evidence.valid[evidence_id])
+            and bool(evidence.available[evidence_id])
+            and int(evidence.frame_id[evidence_id]) == frame_id
+            and guard_holds(int(evidence.guard_id[evidence_id]))
+            and source_holds(int(evidence.source_id[evidence_id]))
+        )
+
+    provenance_holds: list[bool] = [False] * len(program.provenance.valid)
+    for row_id in range(int(program.provenance.count)):
+        parents = program.provenance.parent_ids[row_id]
+        provenance_holds[row_id] = (
+            bool(program.provenance.valid[row_id])
+            and int(program.provenance.boundary[row_id]) <= frame_boundary
+            and all(
+                provenance_holds[int(parents[parent])]
+                for parent in range(int(program.provenance.parent_count[row_id]))
+            )
+            and guard_holds(int(program.provenance.guard_id[row_id]))
+            and source_holds(int(program.provenance.source_id[row_id]))
+            and evidence_holds(int(program.provenance.evidence_id[row_id]))
+        )
+
     restrictions = program.identity_restrictions
     valid_cards: set[int] = set()
     for row_id in range(int(restrictions.count)):
         if not bool(restrictions.valid[row_id]):
             continue
-        if int(restrictions.frame_id[row_id]) != 0:
+        if int(restrictions.frame_id[row_id]) != frame_id:
             continue
         if not guard_holds(int(restrictions.guard_id[row_id])):
+            continue
+        if not source_holds(int(restrictions.source_id[row_id])):
+            continue
+        if not evidence_holds(int(restrictions.evidence_id[row_id])):
             continue
         card_id = int(restrictions.card_id[row_id])
         identity = assignment[card_id]
@@ -656,30 +697,66 @@ def _oracle_assignment_holds(
         return False
 
     relation_specs = (
-        (program.play_connections, "focus_card_id", "focus_identity_mask"),
-        (program.play_prerequisites, "card_id", "identity_mask"),
-        (program.witnesses, "card_id", "identity_mask"),
+        (
+            program.play_connections,
+            "focus_card_id",
+            "focus_identity_mask",
+            "identity_decision_id",
+            None,
+        ),
+        (
+            program.play_prerequisites,
+            "card_id",
+            "identity_mask",
+            "identity_decision_id",
+            None,
+        ),
+        (
+            program.witnesses,
+            "card_id",
+            "identity_mask",
+            "identity_decision_id",
+            "provenance_id",
+        ),
     )
-    for table, card_field, mask_field in relation_specs:
+    for (
+        table,
+        card_field,
+        mask_field,
+        decision_field,
+        provenance_field,
+    ) in relation_specs:
         for row_id in range(int(table.count)):
             if not bool(table.valid[row_id]):
                 continue
             if not guard_holds(int(table.guard_id[row_id])):
                 continue
+            if not source_holds(int(table.source_id[row_id])):
+                continue
             card_id = int(getattr(table, card_field)[row_id])
+            if card_id not in valid_cards:
+                continue
+            if provenance_field is not None:
+                provenance_id = int(getattr(table, provenance_field)[row_id])
+                if provenance_id >= 0 and not provenance_holds[provenance_id]:
+                    continue
+            decision_id = int(getattr(table, decision_field)[row_id])
+            allowed_mask = int(getattr(table, mask_field)[row_id])
+            if decision_id >= 0:
+                allowed_mask &= int(host_state.decision_domains[decision_id])
             identity = assignment[card_id]
-            if identity < 0 or not (
-                (1 << identity) & int(getattr(table, mask_field)[row_id])
-            ):
+            if identity < 0 or not ((1 << identity) & allowed_mask):
                 return False
 
     cardinalities = program.cardinalities
     for row_id in range(int(cardinalities.count)):
         if not bool(cardinalities.valid[row_id]):
             continue
-        if int(cardinalities.frame_id[row_id]) != 0:
+        if int(cardinalities.frame_id[row_id]) != frame_id:
             continue
         if not guard_holds(int(cardinalities.guard_id[row_id])):
+            continue
+        if not source_holds(int(cardinalities.source_id[row_id])):
             continue
         count = sum(
             bool(
@@ -694,7 +771,7 @@ def _oracle_assignment_holds(
             <= int(cardinalities.maximum_count[row_id])
         ):
             return False
-    return True
+    return bool(host_state.consistent)
 
 
 def _has_bounded_joint_witness(
@@ -1546,6 +1623,33 @@ def test_physical_domains_are_not_an_independent_cartesian_guard() -> None:
         impossible_cartesian_assignment,
     )
     jax.clear_caches()
+
+
+def test_bounded_oracle_ignores_relations_from_unavailable_sources() -> None:
+    """The test oracle applies the same boundary gating as compiler statements."""
+
+    program = _three_card_program()
+    sources = program.sources.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.sources.valid.at[0].set(True),
+        available_from_boundary=program.sources.available_from_boundary.at[0].set(1),
+    )
+    connections = program.play_connections.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.play_connections.valid.at[0].set(True),
+        focus_card_id=program.play_connections.focus_card_id.at[0].set(1),
+        focus_identity_mask=program.play_connections.focus_identity_mask.at[0].set(1),
+        source_id=program.play_connections.source_id.at[0].set(0),
+    )
+    program = program.replace(sources=sources, play_connections=connections)
+    assignment = [-1] * MAX_CARDS
+    assignment[:3] = [0, 1, 1]
+
+    assert _oracle_assignment_holds(
+        program,
+        initialize_solver_state(program),
+        assignment,
+    )
 
 
 def test_exact_upper_cardinality_forces_non_membership() -> None:

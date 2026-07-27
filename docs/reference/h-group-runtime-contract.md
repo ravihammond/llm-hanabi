@@ -2,9 +2,11 @@
 
 The canonical H-Group Semantic Model (HSM) is an authority-neutral deep
 module. Its public Python surface is `obl.obl_train.conventions.h_group`. Training,
-evaluation, and live diagnostics must use the same `evaluate_hsm` operation
-and the same `HSMResult`; workflow-specific semantic evaluators and result
-types are not part of the contract.
+evaluation, and live diagnostics use the same `evaluate_hsm` compiler-and-solver
+operation in one of two static output modes. Full-diagnostic mode returns a
+complete `HSMFullDiagnosticOutcome`; selected-action mode returns a
+diagnosis-free `HSMSelectedActionOutcome`. Workflow-specific semantic evaluators
+and result types are not part of the contract.
 
 ## Configuration identity
 
@@ -100,9 +102,10 @@ An implementation supplies four operations through `HSMImplementation`:
 1. initialize an Archive Generation from a Boundary-0 physical game;
 2. record an accepted, turn-advancing, non-NOOP Canonical Transition;
 3. admit an authority-validated Grounded Repair; and
-4. evaluate an archive at a target Replay Boundary, an equal-or-later evidence
-   Replay Boundary, one perspective player, one legal-action mask, and one
-   semantic profile.
+4. evaluate an archive in full-diagnostic or selected-action mode at a target
+   Replay Boundary, an equal-or-later evidence Replay Boundary, one perspective
+   player, one legal-action mask, and one semantic profile, returning the
+   corresponding mutually exclusive success-or-typed-failure outcome.
 
 `ArchiveReplaySpine` implements Boundary-0 initialization, deterministic
 accepted-transition replay, generation-scoped boundary lookup, dense Grounded
