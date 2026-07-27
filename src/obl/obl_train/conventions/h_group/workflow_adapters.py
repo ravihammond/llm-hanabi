@@ -27,10 +27,8 @@ from .contract import (
     CanonicalTransition,
     GroundedRepair,
     HSMFullDiagnosticOutcome,
-    HSMResult,
     HSMSelectedActionOutcome,
 )
-from .outcomes import require_full_diagnostic_success
 
 
 @dataclass(frozen=True)
@@ -330,37 +328,6 @@ class _AuthorityAdapter:
             legal_action_mask=legal,
             semantic_profile=semantic_profile,
             selected_action_id=jnp.asarray(selected_action_id, dtype=jnp.int8),
-        )
-
-    def evaluate(
-        self,
-        history: NormalizedHSMHistory,
-        *,
-        target_boundary: int,
-        evidence_boundary: int,
-        perspective_player: int,
-        legal_action_mask: jnp.ndarray,
-        semantic_profile: SemanticProfile,
-    ) -> HSMResult:
-        """Return the aggregate compatibility view of a full diagnostic.
-
-        New diagnostic and transport consumers must call
-        :meth:`evaluate_full_diagnostic` so diagnoses, Physical Guards,
-        consensus, and typed failures cannot be discarded. This compatibility
-        view remains only for existing aggregate-only callers.
-        """
-
-        outcome = self.evaluate_full_diagnostic(
-            history,
-            target_boundary=target_boundary,
-            evidence_boundary=evidence_boundary,
-            perspective_player=perspective_player,
-            legal_action_mask=legal_action_mask,
-            semantic_profile=semantic_profile,
-        )
-        return require_full_diagnostic_success(
-            outcome,
-            consumer="authority workflow evaluation",
         )
 
     def admit_grounded_repair(

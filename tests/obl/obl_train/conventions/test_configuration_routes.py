@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 import importlib
+import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,12 +37,13 @@ def test_canonical_package_exposes_no_removed_or_solver_helper_surface() -> None
     """The cutover leaves no compatibility or broad solver helper interface."""
 
     assert not (TRAIN_SRC / "hsm").exists()
-    assert "ProductionHSMIPPOWrapper" not in h_group.__all__
-    assert "ProductionHSMIPPOState" not in h_group.__all__
+    assert not any(name.startswith("Production") for name in h_group.__all__)
     assert "HSMResultCacheIdentity" not in h_group.__all__
     assert not hasattr(h_group, "HSMResultCacheIdentity")
     assert "solve_exact_program" not in h_group.__all__
     assert "query_cache_lookup" not in h_group.__all__
+    assert not hasattr(h_group.JAXMARLHSMAdapter, "evaluate")
+    assert not hasattr(h_group.HanabiLiveHSMAdapter, "evaluate")
 
 
 def test_legacy_h_group_flat_preserves_the_flat_verifier_bundle() -> None:
@@ -187,6 +189,7 @@ def test_h_group_contract_documents_final_cutover_and_cpu_gate() -> None:
     """Operator documentation must describe the post-cutover contract."""
 
     contract = (REPO_ROOT / "docs" / "reference" / "h-group-runtime-contract.md").read_text()
+    normalized_contract = " ".join(contract.split())
 
     assert "remains unavailable until" not in contract
     assert "runtime deliberately rejects canonical `h-group` before cutover" not in contract
@@ -194,6 +197,53 @@ def test_h_group_contract_documents_final_cutover_and_cpu_gate() -> None:
     assert "tests/obl/obl_train/conventions/h_group/test_api.py" in contract
     assert "at most one explicitly relevant H-Group test file" in contract
     assert "CPU" in contract
+    assert "HSM Diagnosis" in contract
+    assert "HSM Consensus Projection" in contract
+    assert "selected-action mode" in contract
+    assert "full-diagnostic mode" in contract
+    assert "typed HSM failure" in contract
+    assert "HSM ONE-BOUNDARY PROFILE" in contract
+    assert "no diagnosis selector" in normalized_contract
+
+
+def test_repository_has_no_obsolete_canonical_hsm_contract_surface() -> None:
+    """Release-facing HSM files contain only the replacement contract."""
+
+    obsolete_plan = REPO_ROOT / "agent-docs" / "wayfinder" / "hsm-plan.md"
+    assert not obsolete_plan.exists()
+    scoped_paths = [
+        REPO_ROOT / "src" / "obl" / "obl_train" / "conventions" / "h_group",
+        REPO_ROOT / "tests" / "obl" / "obl_train" / "conventions" / "h_group",
+        REPO_ROOT / "docs" / "reference" / "h-group-runtime-contract.md",
+        REPO_ROOT / "docs" / "reference" / "hsm-semantic-compiler-test-migration.md",
+    ]
+    forbidden_patterns = {
+        "obsolete aggregate result contract": re.compile("aggregate-" + "only"),
+        "compatibility-era result type": re.compile("HSM" + "TurnResult"),
+        "obsolete relaxation model": re.compile("minimum-" + "source relaxation"),
+        "release-status naming": re.compile(r"\bproduction\b", re.IGNORECASE),
+        "relaxed source mask": re.compile("relaxed_" + "source_event_mask"),
+        "standalone candidate verifier": re.compile("verify_" + "candidate"),
+        "trusted/relaxed status": re.compile("exact " + "trusted/relaxed"),
+    }
+    violations: list[str] = []
+    for scoped_path in scoped_paths:
+        paths = (
+            [scoped_path]
+            if scoped_path.is_file()
+            else [
+                path
+                for path in scoped_path.rglob("*")
+                if path.is_file() and path.suffix in {".md", ".py"}
+            ]
+        )
+        for path in paths:
+            text = path.read_text()
+            for surface, pattern in forbidden_patterns.items():
+                if pattern.search(text):
+                    violations.append(f"{path.relative_to(REPO_ROOT)}: {surface}")
+
+    assert violations == []
 
 
 def test_repository_agent_guidance_uses_canonical_h_group_test_scope() -> None:
@@ -208,7 +258,7 @@ def test_repository_agent_guidance_uses_canonical_h_group_test_scope() -> None:
     for path in guidance_paths:
         guidance = path.read_text()
         assert "tests/obl/obl_train/conventions/h_group" in guidance
-        assert "tests/obl/obl_train/hsm" not in guidance
+        assert "tests/obl/obl_train/" + "hsm" not in guidance
 
 
 def _contains_mixed_h_group(value: object) -> bool:

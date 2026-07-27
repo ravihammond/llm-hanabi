@@ -154,16 +154,8 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
         jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray([0, 5, 10])].set(True)
     )
     profile = semantic_profile_from_config({})
-    jax_result = jaxmarl.evaluate(
+    jax_outcome = jaxmarl.evaluate_full_diagnostic(
         jax_history,
-        target_boundary=2,
-        evidence_boundary=2,
-        perspective_player=0,
-        legal_action_mask=legal,
-        semantic_profile=profile,
-    )
-    live_result = live.evaluate(
-        live_history,
         target_boundary=2,
         evidence_boundary=2,
         perspective_player=0,
@@ -178,10 +170,13 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
         legal_action_mask=legal,
         semantic_profile=profile,
     )
-    h_group.assert_hsm_results_equal(jax_result, live_result)
+    assert bool(jax_outcome.success_valid)
     assert bool(live_outcome.success_valid)
+    h_group.assert_hsm_results_equal(
+        jax_outcome.success.result,
+        live_outcome.success.result,
+    )
     assert int(live_outcome.success.diagnoses.count) == 1
-    h_group.assert_hsm_results_equal(live_result, live_outcome.success.result)
     selected_outcome = live.evaluate_selected_action(
         live_history,
         target_boundary=2,
@@ -195,10 +190,10 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
     assert not bool(selected_outcome.failure_valid)
     assert int(selected_outcome.success.selected_action_id) == 5
     assert bool(selected_outcome.success.final_follow) == bool(
-        live_result.action_classification.final_follow_mask[5]
+        live_outcome.success.result.action_classification.final_follow_mask[5]
     )
     assert bool(selected_outcome.success.final_violation) == bool(
-        live_result.action_classification.final_violation_mask[5]
+        live_outcome.success.result.action_classification.final_violation_mask[5]
     )
 
 

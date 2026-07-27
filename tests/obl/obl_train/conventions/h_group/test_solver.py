@@ -20,6 +20,7 @@ from obl.obl_train.conventions.h_group.contract import (
     MAX_CARDS,
     MAX_DIAGNOSTIC_OUTPUTS,
     MAX_TRANSITIONS,
+    STANDARD_IDENTITY_COPY_COUNTS,
 )
 from obl.obl_train.conventions.h_group.solver import (
     _has_verified_frame_candidate,
@@ -39,7 +40,6 @@ from obl.obl_train.conventions.h_group.solver import (
     solve_knowledge_frame,
     solve_knowledge_queries,
     validate_query_dependencies,
-    verify_candidate,
 )
 
 
@@ -602,22 +602,99 @@ def _bounded_joint_assignments(
     ]
     verified: list[tuple[int, ...]] = []
     for identities in product(*identity_domains):
-        candidate = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
+        candidate = [-1] * MAX_CARDS
         for card_id, identity in zip(cards, identities, strict=True):
-            candidate = candidate.at[card_id].set(identity)
-        if bool(
-            verify_candidate(
-                compiled,
-                jnp.asarray(0, dtype=jnp.int32),
-                candidate,
-                state,
-            )
-        ):
-            assignment = [-1] * MAX_CARDS
-            for card_id, identity in zip(cards, identities, strict=True):
-                assignment[card_id] = identity
-            verified.append(tuple(assignment))
+            candidate[card_id] = identity
+        if _oracle_assignment_holds(compiled, state, candidate):
+            verified.append(tuple(candidate))
     return verified
+
+
+def _oracle_assignment_holds(
+    compiled: h_group_program.GuardedTemporalConstraintProgram,
+    state,
+    assignment: list[int],
+) -> bool:
+    """Check one tiny physical world directly from compiler-owned statements."""
+
+    program = jax.device_get(compiled)
+    host_state = jax.device_get(state)
+
+    def guard_holds(guard_id: int) -> bool:
+        return guard_id < 0 or int(host_state.guard_status[guard_id]) == int(
+            GuardStatus.TRUE
+        )
+
+    restrictions = program.identity_restrictions
+    valid_cards: set[int] = set()
+    for row_id in range(int(restrictions.count)):
+        if not bool(restrictions.valid[row_id]):
+            continue
+        if int(restrictions.frame_id[row_id]) != 0:
+            continue
+        if not guard_holds(int(restrictions.guard_id[row_id])):
+            continue
+        card_id = int(restrictions.card_id[row_id])
+        identity = assignment[card_id]
+        valid_cards.add(card_id)
+        if identity < 0 or not (
+            (1 << identity) & int(restrictions.allowed_identity_mask[row_id])
+        ):
+            return False
+
+    copy_counts = [0] * len(STANDARD_IDENTITY_COPY_COUNTS)
+    for card_id in valid_cards:
+        copy_counts[assignment[card_id]] += 1
+    if any(
+        actual > limit
+        for actual, limit in zip(
+            copy_counts,
+            STANDARD_IDENTITY_COPY_COUNTS,
+            strict=True,
+        )
+    ):
+        return False
+
+    relation_specs = (
+        (program.play_connections, "focus_card_id", "focus_identity_mask"),
+        (program.play_prerequisites, "card_id", "identity_mask"),
+        (program.witnesses, "card_id", "identity_mask"),
+    )
+    for table, card_field, mask_field in relation_specs:
+        for row_id in range(int(table.count)):
+            if not bool(table.valid[row_id]):
+                continue
+            if not guard_holds(int(table.guard_id[row_id])):
+                continue
+            card_id = int(getattr(table, card_field)[row_id])
+            identity = assignment[card_id]
+            if identity < 0 or not (
+                (1 << identity) & int(getattr(table, mask_field)[row_id])
+            ):
+                return False
+
+    cardinalities = program.cardinalities
+    for row_id in range(int(cardinalities.count)):
+        if not bool(cardinalities.valid[row_id]):
+            continue
+        if int(cardinalities.frame_id[row_id]) != 0:
+            continue
+        if not guard_holds(int(cardinalities.guard_id[row_id])):
+            continue
+        count = sum(
+            bool(
+                (1 << assignment[int(cardinalities.member_card_ids[row_id, member])])
+                & int(cardinalities.identity_mask[row_id])
+            )
+            for member in range(int(cardinalities.member_count[row_id]))
+        )
+        if not (
+            int(cardinalities.minimum_count[row_id])
+            <= count
+            <= int(cardinalities.maximum_count[row_id])
+        ):
+            return False
+    return True
 
 
 def _has_bounded_joint_witness(
@@ -837,22 +914,10 @@ def test_branch_and_propagate_witness_matches_bounded_exhaustive_oracle() -> Non
         )
 
 
-def test_production_jaxprs_exclude_complete_assignment_leaf_enumeration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_runtime_jaxprs_exclude_complete_assignment_leaf_enumeration() -> None:
     """Full, selected, and multi-root traces use propagated witness search."""
 
-    def forbidden_complete_assignment_verifier(*_args, **_kwargs):
-        raise AssertionError(
-            "old complete-assignment verifier entered production trace"
-        )
-
     jax.clear_caches()
-    monkeypatch.setattr(
-        h_group_solver,
-        "_verify_candidate_with_state",
-        forbidden_complete_assignment_verifier,
-    )
     compiled = _mixed_physical_predicate_program(reverse_query_rows=False)
     root_valid = jnp.asarray((True,), dtype=jnp.bool_)
     root_boundary = jnp.asarray((0,), dtype=jnp.int16)
@@ -861,9 +926,8 @@ def test_production_jaxprs_exclude_complete_assignment_leaf_enumeration(
     root_sources = jnp.zeros((1, MAX_TRANSITIONS), dtype=jnp.bool_)
     disabled_sources = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
 
-    # Successful JAXPR construction is the structural assertion: replacing
-    # the former leaf verifier with a tracing sentinel would fail immediately
-    # if any production executable still inlined the old assignment DFS.
+    # The JAXPR carry shape directly proves that no complete-assignment cursor
+    # was retained in any runtime executable.
     full_jaxpr = jax.make_jaxpr(
         lambda value: _solve_exact_program(
             value,
@@ -937,7 +1001,7 @@ def test_production_jaxprs_exclude_complete_assignment_leaf_enumeration(
             ]
             assert len(int8_card_vectors) < 2, (
                 trace_name,
-                "complete-assignment cursor loop re-entered the production trace",
+                "complete-assignment cursor loop re-entered the runtime trace",
             )
     jax.clear_caches()
 
@@ -1474,16 +1538,12 @@ def test_physical_domains_are_not_an_independent_cartesian_guard() -> None:
     assert bool(clause_domains[0] & one_copy_bit)
     assert bool(clause_domains[1] & one_copy_bit)
 
-    impossible_cartesian_assignment = jnp.full((MAX_CARDS,), -1, dtype=jnp.int8)
-    impossible_cartesian_assignment = impossible_cartesian_assignment.at[:2].set(
-        one_copy_identity
-    )
-    assert not bool(
-        verify_candidate(
-            program,
-            jnp.asarray(0, dtype=jnp.int32),
-            impossible_cartesian_assignment,
-        )
+    impossible_cartesian_assignment = [-1] * MAX_CARDS
+    impossible_cartesian_assignment[:2] = [one_copy_identity, one_copy_identity]
+    assert not _oracle_assignment_holds(
+        program,
+        initialize_solver_state(program),
+        impossible_cartesian_assignment,
     )
     jax.clear_caches()
 
@@ -1884,99 +1944,6 @@ def test_query_dependency_cycle_through_frame_constraints_is_a_defect() -> None:
                 identity_restrictions=restrictions,
             )
         )
-
-
-def test_candidate_verification_independently_rechecks_joint_constraints() -> None:
-    """A completed assignment is checked against raw cardinality rows."""
-
-    program = _three_card_program()
-    restrictions = program.identity_restrictions.replace(
-        count=jnp.asarray(2, dtype=jnp.int32),
-        valid=program.identity_restrictions.valid.at[2].set(False),
-        allowed_identity_mask=program.identity_restrictions.allowed_identity_mask.at[
-            :2
-        ].set(3),
-    )
-    cardinalities = program.cardinalities.replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=program.cardinalities.valid.at[0].set(True),
-        frame_id=program.cardinalities.frame_id.at[0].set(0),
-        member_count=program.cardinalities.member_count.at[0].set(2),
-        member_card_ids=program.cardinalities.member_card_ids.at[0, :2].set(
-            jnp.asarray((0, 1), dtype=jnp.int32)
-        ),
-        minimum_count=program.cardinalities.minimum_count.at[0].set(1),
-        maximum_count=program.cardinalities.maximum_count.at[0].set(1),
-        identity_mask=program.cardinalities.identity_mask.at[0].set(1),
-    )
-    program = program.replace(
-        identity_restrictions=restrictions,
-        cardinalities=cardinalities,
-    )
-    satisfying = (
-        jnp.full((50,), -1, dtype=jnp.int8)
-        .at[:2]
-        .set(jnp.asarray((0, 1), dtype=jnp.int8))
-    )
-    violating = satisfying.at[1].set(0)
-
-    assert bool(verify_candidate(program, jnp.asarray(0, dtype=jnp.int32), satisfying))
-    assert not bool(
-        verify_candidate(program, jnp.asarray(0, dtype=jnp.int32), violating)
-    )
-
-
-def test_candidate_verification_rejects_an_incorrect_query_answer() -> None:
-    """Candidate verification independently rechecks exact query decisions."""
-
-    program = _three_card_program()
-    decisions = program.decisions.replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=program.decisions.valid.at[0].set(True),
-        domain_size=program.decisions.domain_size.at[0].set(2),
-        domain_mask=program.decisions.domain_mask.at[0].set(3),
-    )
-    queries = program.knowledge_queries.replace(
-        count=jnp.asarray(1, dtype=jnp.int32),
-        valid=program.knowledge_queries.valid.at[0].set(True),
-        kind=program.knowledge_queries.kind.at[0].set(
-            h_group_program.KnowledgeQueryKind.POSSIBLE
-        ),
-        frame_id=program.knowledge_queries.frame_id.at[0].set(0),
-        card_id=program.knowledge_queries.card_id.at[0].set(0),
-        result_decision_id=program.knowledge_queries.result_decision_id.at[0].set(0),
-        identity_mask=program.knowledge_queries.identity_mask.at[0].set(1),
-    )
-    program = program.replace(decisions=decisions, knowledge_queries=queries)
-    incorrect_state = narrow_decision(
-        initialize_solver_state(program),
-        program,
-        jnp.asarray(0),
-        jnp.asarray(1),
-    )
-    candidate = (
-        jnp.full((50,), -1, dtype=jnp.int8)
-        .at[:3]
-        .set(jnp.asarray((0, 1, 1), dtype=jnp.int8))
-    )
-    correct_state = solve_knowledge_queries(program, initialize_solver_state(program))
-
-    assert not bool(
-        verify_candidate(
-            program,
-            jnp.asarray(0, dtype=jnp.int32),
-            candidate,
-            incorrect_state,
-        )
-    )
-    assert bool(
-        verify_candidate(
-            program,
-            jnp.asarray(0, dtype=jnp.int32),
-            candidate,
-            correct_state,
-        )
-    )
 
 
 def test_copy_solver_composes_with_jit_vmap_scan_and_while_loop() -> None:
