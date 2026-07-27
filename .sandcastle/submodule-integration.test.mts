@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,7 +15,7 @@ import {
 } from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
 
 import {
   authoritativeSubmoduleUrl,
@@ -79,6 +81,232 @@ function writeHandoff(
     JSON.stringify({version: 1, branch, entries: [entry]}, null, 2) + '\n',
     'utf8',
   );
+}
+
+interface SingleHandoffFixture {
+  readonly branch: string;
+  readonly remote: string;
+  readonly resultSha: string;
+  readonly superproject: string;
+}
+
+function createSingleHandoffFixture(
+  t: TestContext,
+  name: string,
+): SingleHandoffFixture {
+  const originalAllowedProtocols = process.env.GIT_ALLOW_PROTOCOL;
+  process.env.GIT_ALLOW_PROTOCOL = 'file';
+  t.after(() => {
+    if (originalAllowedProtocols === undefined) {
+      delete process.env.GIT_ALLOW_PROTOCOL;
+    } else {
+      process.env.GIT_ALLOW_PROTOCOL = originalAllowedProtocols;
+    }
+  });
+
+  const root = mkdtempSync(path.join(tmpdir(), `sandcastle-${name}-`));
+  t.after(() =>
+    rmSync(root, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    }),
+  );
+  const remote = path.join(root, 'nested.git');
+  const work = path.join(root, 'work');
+  const superproject = path.join(root, 'superproject');
+  const durableRepo = path.join(
+    superproject,
+    '.sandcastle',
+    'submodule-handoffs',
+    'repositories',
+    'vendor%2Fexample.git',
+  );
+  const branch = `sandcastle/${name}`;
+  const durableRef = `refs/sandcastle/handoffs/${name}`;
+
+  mkdirSync(remote);
+  git(remote, 'init', '--bare', '--initial-branch=main');
+  git(root, 'clone', remote, work);
+  git(work, 'config', 'user.name', 'Sandcastle Test');
+  git(work, 'config', 'user.email', 'sandcastle@example.test');
+  const baseSha = commitFile(work, 'base.txt', 'base\n', 'nested base');
+  git(work, 'push', 'origin', 'main');
+  const resultSha = commitFile(
+    work,
+    'result.txt',
+    'result\n',
+    'nested result',
+  );
+
+  mkdirSync(superproject);
+  git(superproject, 'init', '--initial-branch=main');
+  git(superproject, 'config', 'user.name', 'Sandcastle Test');
+  git(superproject, 'config', 'user.email', 'sandcastle@example.test');
+  git(
+    superproject,
+    '-c',
+    'protocol.file.allow=always',
+    'submodule',
+    'add',
+    remote,
+    'vendor/example',
+  );
+  git(superproject, 'commit', '-am', 'add nested repository');
+  git(superproject, 'switch', '-c', branch);
+  git(
+    superproject,
+    'update-index',
+    '--cacheinfo',
+    `160000,${resultSha},vendor/example`,
+  );
+  git(superproject, 'commit', '-m', 'record nested result');
+  git(superproject, 'switch', 'main');
+
+  mkdirSync(path.dirname(durableRepo), {recursive: true});
+  git(path.dirname(durableRepo), 'init', '--bare', durableRepo);
+  git(
+    superproject,
+    '--git-dir',
+    durableRepo,
+    'fetch',
+    work,
+    `${resultSha}:${durableRef}`,
+  );
+  writeHandoff(superproject, name, branch, {
+    path: 'vendor/example',
+    configuredUrl: remote,
+    rawUrl: remote,
+    baseSha,
+    resultSha,
+    durableRepo,
+    durableRef,
+  });
+
+  return {branch, remote, resultSha, superproject};
+}
+
+type CleanupRaceMode = 'maintenance-if-enabled' | 'post-verification';
+
+function installCleanupRaceGit(t: TestContext, mode: CleanupRaceMode): void {
+  const wrapperRoot = mkdtempSync(
+    path.join(tmpdir(), 'sandcastle-cleanup-race-git-'),
+  );
+  const wrapperPath = path.join(wrapperRoot, 'git');
+  const logPath = path.join(wrapperRoot, 'verification-roots.log');
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], {
+    encoding: 'utf8',
+  }).trim();
+  const previousEnvironment = {
+    path: process.env.PATH,
+    realGit: process.env.SANDCASTLE_TEST_REAL_GIT,
+    raceLog: process.env.SANDCASTLE_TEST_CLEANUP_RACE_LOG,
+    raceMode: process.env.SANDCASTLE_TEST_CLEANUP_RACE_MODE,
+  };
+
+  writeFileSync(
+    wrapperPath,
+    `#!/usr/bin/env node
+const {appendFileSync} = require('node:fs');
+const {spawn, spawnSync} = require('node:child_process');
+const path = require('node:path');
+
+const processArgs = process.argv.slice(2);
+let commandIndex = 0;
+while (processArgs[commandIndex] === '-c') commandIndex += 2;
+const args = processArgs.slice(commandIndex);
+const cwd = process.cwd();
+const result = spawnSync(process.env.SANDCASTLE_TEST_REAL_GIT, processArgs, {
+  cwd,
+  encoding: 'utf8',
+  env: process.env,
+});
+if (result.stdout) process.stdout.write(result.stdout);
+if (result.stderr) process.stderr.write(result.stderr);
+
+const isVerification = cwd.includes('sandcastle-submodule-reachability-');
+const maintenanceWouldStart =
+  process.env.SANDCASTLE_TEST_CLEANUP_RACE_MODE === 'maintenance-if-enabled' &&
+  args[0] === 'fetch' &&
+  !args.includes('--no-auto-maintenance');
+const verificationJustFinished =
+  process.env.SANDCASTLE_TEST_CLEANUP_RACE_MODE === 'post-verification' &&
+  args[0] === 'rev-parse' &&
+  args[1] === 'refs/sandcastle/verified';
+if (
+  result.status === 0 &&
+  isVerification &&
+  (maintenanceWouldStart || verificationJustFinished)
+) {
+  appendFileSync(process.env.SANDCASTLE_TEST_CLEANUP_RACE_LOG, cwd + '\\n');
+  const writerSource = [
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    'const root = process.argv[1];',
+    'const deadline = Date.now() + Number(process.argv[2]);',
+    "const rotating = process.argv[3] === 'rotating';",
+    'let index = 0;',
+    'while (Date.now() < deadline) {',
+    '  try {',
+    "    const slot = rotating ? index % 4 : index;",
+    "    fs.writeFileSync(path.join(root, '.maintenance-race-' + slot), 'race\\\\n');",
+    '    index += 1;',
+    '  } catch {}',
+    '}',
+  ].join('\\n');
+  const durationMs = maintenanceWouldStart ? 500 : 150;
+  const writer = spawn(
+    process.execPath,
+    [
+      '-e',
+      writerSource,
+      cwd,
+      String(durationMs),
+      verificationJustFinished ? 'rotating' : 'unique',
+    ],
+    {detached: true, stdio: 'ignore'},
+  );
+  writer.unref();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+}
+process.exit(result.status ?? 1);
+`,
+    'utf8',
+  );
+  chmodSync(wrapperPath, 0o755);
+  writeFileSync(logPath, '', 'utf8');
+  process.env.PATH = `${wrapperRoot}${path.delimiter}${process.env.PATH ?? ''}`;
+  process.env.SANDCASTLE_TEST_REAL_GIT = realGit;
+  process.env.SANDCASTLE_TEST_CLEANUP_RACE_LOG = logPath;
+  process.env.SANDCASTLE_TEST_CLEANUP_RACE_MODE = mode;
+
+  t.after(() => {
+    const verificationRoots = existsSync(logPath)
+      ? readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean)
+      : [];
+    if (verificationRoots.length > 0) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+    }
+    for (const verificationRoot of verificationRoots) {
+      rmSync(verificationRoot, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
+    }
+    for (const [key, value] of [
+      ['PATH', previousEnvironment.path],
+      ['SANDCASTLE_TEST_REAL_GIT', previousEnvironment.realGit],
+      ['SANDCASTLE_TEST_CLEANUP_RACE_LOG', previousEnvironment.raceLog],
+      ['SANDCASTLE_TEST_CLEANUP_RACE_MODE', previousEnvironment.raceMode],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(wrapperRoot, {recursive: true, force: true});
+  });
 }
 
 test('recursive path identities distinguish ambiguous slash composition and duplicate child names', () => {
@@ -180,6 +408,42 @@ test('handoff contract validates recursive v2 identity with exporter-compatible 
         handoffId: '../../unscoped-artifact',
       }),
     /valid handoffId/,
+  );
+});
+
+test('submodule verification suppresses background maintenance before cleanup', (t) => {
+  const fixture = createSingleHandoffFixture(t, 'no-background-maintenance');
+  installCleanupRaceGit(t, 'maintenance-if-enabled');
+
+  const {instructions: [integration]} = integrateSubmoduleHandoffs({
+    repositoryRoot: fixture.superproject,
+    branches: [fixture.branch],
+    baseRef: 'main',
+    integrationId: 'no-background-maintenance',
+  });
+
+  assert.equal(integration.resultSha, fixture.resultSha);
+  assert.equal(
+    git(fixture.remote, 'rev-parse', integration.remoteRef),
+    fixture.resultSha,
+  );
+});
+
+test('submodule verification retries cleanup around a short-lived writer', (t) => {
+  const fixture = createSingleHandoffFixture(t, 'retry-verification-cleanup');
+  installCleanupRaceGit(t, 'post-verification');
+
+  const {instructions: [integration]} = integrateSubmoduleHandoffs({
+    repositoryRoot: fixture.superproject,
+    branches: [fixture.branch],
+    baseRef: 'main',
+    integrationId: 'retry-verification-cleanup',
+  });
+
+  assert.equal(integration.resultSha, fixture.resultSha);
+  assert.equal(
+    git(fixture.remote, 'rev-parse', integration.remoteRef),
+    fixture.resultSha,
   );
 });
 

@@ -726,6 +726,7 @@ function verifyRemoteCommit(remoteUrl: string, remoteRef: string, sha: string) {
     const verificationRef = 'refs/sandcastle/verified';
     git(verificationRoot, [
       'fetch',
+      '--no-auto-maintenance',
       '--no-tags',
       remoteUrl,
       `${remoteRef}:${verificationRef}`,
@@ -736,7 +737,12 @@ function verifyRemoteCommit(remoteUrl: string, remoteRef: string, sha: string) {
       );
     }
   } finally {
-    rmSync(verificationRoot, {recursive: true, force: true});
+    rmSync(verificationRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 }
 
