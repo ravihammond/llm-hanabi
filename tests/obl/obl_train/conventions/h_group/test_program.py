@@ -269,7 +269,7 @@ def test_action_license_rejects_malformed_physical_conjunctions(
     )
 
 
-def test_production_capacity_invariant_trace_never_materializes_query_squared() -> None:
+def test_runtime_capacity_invariant_trace_never_materializes_query_squared() -> None:
     """Structural validation stays linear-memory at the reviewed 2p capacity."""
 
     program = _one_decision_program()

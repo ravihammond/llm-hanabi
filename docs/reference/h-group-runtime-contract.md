@@ -2,9 +2,11 @@
 
 The canonical H-Group Semantic Model (HSM) is an authority-neutral deep
 module. Its public Python surface is `obl.obl_train.conventions.h_group`. Training,
-evaluation, and live diagnostics must use the same `evaluate_hsm` operation
-and the same `HSMResult`; workflow-specific semantic evaluators and result
-types are not part of the contract.
+evaluation, and live diagnostics use the same `evaluate_hsm` compiler-and-solver
+operation in one of two static output modes. Full-diagnostic mode returns a
+complete `HSMFullDiagnosticOutcome`; selected-action mode returns a
+diagnosis-free `HSMSelectedActionOutcome`. Workflow-specific semantic evaluators
+and result types are not part of the contract.
 
 ## Configuration identity
 
@@ -57,11 +59,21 @@ HSM Classification Rows, four focused meanings, and six HSM Semantic Evidence
 flags.
 
 An `HSMResult` contains observer-relative card notes, complete bounded Play
-connections, Prompt/Finesse obligations, final and per-rule follow/violation
-masks, focused meanings, evidence, exact trusted/relaxed status, relaxed
-sources, and solver/capacity diagnostics. Final follow and violation masks are
+Connections, Connection Obligations, final and per-rule follow/violation
+masks, focused meanings, HSM Semantic Evidence, universally proven Mistaken
+Actions, and solver/capacity diagnostics. Final follow and violation masks are
 disjoint but not complementary. Neutral legal actions are valid output, and
 acting-player NOOP is always neutral.
+
+Full-diagnostic mode adds every correlated HSM Diagnosis, its exact symbolic
+Physical Guard, compiler-declared Convention Application assignments, and an
+explicit HSM Consensus Projection. Physically distinct worlds are merged only
+when their complete required semantic signature is equal; incompatible card
+beliefs, connections, obligations, and classifications remain in separate
+diagnoses. Selected-action mode projects exactly one authority-selected action
+through the same compiler and solver without constructing or storing diagnosis
+tables. Its Follow and Violation values must equal that action's projection
+from full-diagnostic mode.
 
 All compiled-path fields are numeric JAX arrays in registered pytrees. Literal
 clue knowledge remains in the Observer Replay Projection and is not duplicated
@@ -90,9 +102,10 @@ An implementation supplies four operations through `HSMImplementation`:
 1. initialize an Archive Generation from a Boundary-0 physical game;
 2. record an accepted, turn-advancing, non-NOOP Canonical Transition;
 3. admit an authority-validated Grounded Repair; and
-4. evaluate an archive at a target Replay Boundary, an equal-or-later evidence
-   Replay Boundary, one perspective player, one legal-action mask, and one
-   semantic profile.
+4. evaluate an archive in full-diagnostic or selected-action mode at a target
+   Replay Boundary, an equal-or-later evidence Replay Boundary, one perspective
+   player, one legal-action mask, and one semantic profile, returning the
+   corresponding mutually exclusive success-or-typed-failure outcome.
 
 `ArchiveReplaySpine` implements Boundary-0 initialization, deterministic
 accepted-transition replay, generation-scoped boundary lookup, dense Grounded
@@ -106,11 +119,61 @@ The exact solver monotonically propagates finite decisions, three-valued guards,
 typed identity relations, and general cardinalities. It enforces standard-deck
 copy feasibility by retaining only card--Identity edges that participate in a
 complete capacitated matching, and answers `POSSIBLE`/`KNOWN` by exact
-assumption/refutation subsolves in the owning Knowledge Frame. Candidate
-verification independently rechecks the compiled constraints, while optional
-query-cache hits require exact-key equality and a disabled or full cache falls
-back to uncached work. Level-1 rule output and canonical routing use this same
-public operation boundary.
+assumption/refutation subsolves in the owning Knowledge Frame. Exact
+branch-and-propagate witness search checks all-singleton leaves from raw
+compiler rows. Optional query-cache hits require exact-key equality, and a
+disabled or full cache falls back to uncached work. Level-1 rule output and
+canonical routing use this same public operation boundary.
+
+Every evaluation returns exactly one complete success or one typed HSM failure.
+Observer-evidence and semantic-program contradictions carry a deterministic
+subset-minimal privacy-safe HSM Unsatisfiable Core. Structural defects carry a
+complete canonical HSM Invariant Failure. No failure path publishes partial
+diagnoses, classifications, action-time records, metrics, costs, rewards, or
+advanced transitions.
+
+## One-boundary profiling
+
+`uv run hsm-one-boundary-profile` runs a reproducible One-Boundary HSM
+Profiling Run. Run Seed, Game Index, Replay Boundary, and traversal source
+identify the run. Policy, preset, and manual traversal use only the authority
+legal-action mask and perform no earlier HSM evaluation. At the requested
+boundary the runner performs exactly one synchronized equal-boundary
+full-diagnostic evaluation for the next actor.
+
+The stable report is headed `HSM ONE-BOUNDARY PROFILE` and separates `RUN`,
+`TIMING`, and `WORK`. Its nested attribution covers archive projection,
+semantic compilation, backwards slicing, propagation/canonicalization, exact
+solving, and result projection. Detail mode expands those same measurements.
+Counter overflow is labelled rather than wrapped, and typed failures retain
+completed privacy-safe measurements.
+
+## Live diagnostics
+
+Hanabi.live receives the same correlated full-diagnostic payload through the
+normal research command and server publication path. The unified debugger
+renders all diagnosis-labelled alternatives simultaneously with no diagnosis
+selector, ranking, or truncation. It keeps immutable `Used at action time`
+classification separate from `Current hindsight interpretation`; loading and
+failure clear stale semantic indicators. The Physical Truth Overlay is a
+separately authorized display-only layer and never enters HSM evaluation,
+classification, reward, cost, payload identity, or cache identity.
+
+## Generated manifests
+
+Capacity manifests are topology-specific for two through five players and
+output-mode-specific for full-diagnostic and selected-action executables. They
+cover every compiler emission site, solver propagator site, fixed-shape result,
+failure/core storage row, dtype range, and byte count. Active-work windows and
+optional caches affect measured work only; materialized diagnosis and Physical
+Guard bounds are correctness-bearing and identify a distinct executable.
+
+Regenerate both checked-in artifacts with:
+
+```console
+uv run python scripts/generate_hsm_capacity_manifests.py
+git diff --exit-code -- docs/reference/hsm-capacity-manifests.json docs/reference/hsm-capacity-manifest-coverage.json
+```
 
 `ChronologicalScenario` is the normative behavioral format. It contains a
 Boundary-0 game, a fixed-shape chronological transition sequence, one declared

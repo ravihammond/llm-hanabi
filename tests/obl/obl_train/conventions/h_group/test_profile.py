@@ -147,7 +147,7 @@ def test_runner_traverses_then_evaluates_exactly_once_at_requested_boundary() ->
     request = implementation.requests[0]
     assert int(request.target_boundary) == 1
     assert int(request.evidence_boundary) == 1
-    assert int(request.perspective_player) == 0
+    assert int(request.perspective_player) == 1
     assert bool(request.legal_action_mask[5])
     assert run.report.startswith("HSM ONE-BOUNDARY PROFILE\n")
     assert [

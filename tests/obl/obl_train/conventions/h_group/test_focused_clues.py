@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import product
+
 import jax
 import jax.numpy as jnp
 import pytest
@@ -142,6 +144,29 @@ def _discard(card_id: int) -> CanonicalTransition:
         clue_value=jnp.asarray(-1, dtype=jnp.int8),
         clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
     )
+
+
+def _bounded_color_clue_hindsight_oracle() -> dict[tuple[bool, bool, bool], int]:
+    """Enumerate the red focus's worlds and historical actor views.
+
+    The later color clue leaves five joint physical ranks. In every world the
+    historical actor sees that exact rank: rank one supports the Play
+    application and Follow, while ranks two through five support Violation.
+    The returned masks retain which physical worlds form each minimum semantic
+    partition without entering runtime code.
+    """
+
+    partitions: dict[tuple[bool, bool, bool], int] = {}
+    for physical_rank, side_identity in product(range(5), (5, 6)):
+        historical_actor_view = (physical_rank, side_identity)
+        play_applicable = historical_actor_view[0] == 0
+        signature = (
+            play_applicable,
+            play_applicable,
+            not play_applicable,
+        )
+        partitions[signature] = partitions.get(signature, 0) | (1 << physical_rank)
+    return partitions
 
 
 def test_immediate_play_clue_is_classified_and_projected() -> None:
@@ -1222,6 +1247,49 @@ def test_ambiguous_hindsight_violation_is_not_a_universal_mistake() -> None:
     assert bool(jnp.any(valid & violation & ~follow))
     assert not bool(jnp.any(valid & follow & violation))
 
+    oracle_partition = _bounded_color_clue_hindsight_oracle()
+    host = h_group.materialize_full_diagnostic(hindsight.success)
+    canonical_partition: set[tuple[bool, bool, bool]] = set()
+    for diagnosis in host.diagnoses:
+        play_application = any(
+            application.meaning == "focused-play"
+            and application.subject_kind == "canonical-action"
+            and application.subject_id == 10
+            and application.historical_actor == 0
+            and application.outer_observer == 1
+            and application.applicable
+            for application in diagnosis.applications
+        )
+        classification = next(
+            row
+            for row in diagnosis.classifications
+            if row.action_id == 10 and row.classifier == "hierarchy-resolved"
+        )
+        canonical_partition.add(
+            (
+                play_application,
+                classification.follow,
+                classification.violation,
+            )
+        )
+        focus_beliefs = tuple(
+            belief for belief in diagnosis.card_beliefs if belief.stable_card_id == 5
+        )
+        assert bool(focus_beliefs) == play_application
+
+    assert canonical_partition == set(oracle_partition)
+    assert len(host.diagnoses) == len(oracle_partition)
+    assert not any(
+        row.action_id == 10 and row.classifier == "hierarchy-resolved"
+        for row in host.consensus.classifications
+    )
+    assert not any(
+        application.meaning == "focused-play"
+        and application.subject_kind == "canonical-action"
+        and application.subject_id == 10
+        for application in host.consensus.applications
+    )
+
     # The exact selected-action projection keeps the existential safety warning,
     # while the later historical proof correctly refuses to promote it to a
     # universal Mistaken Action.
@@ -1257,6 +1325,15 @@ def test_ambiguous_hindsight_violation_is_not_a_universal_mistake() -> None:
     )
     assert bool(after_clue.success_valid)
     assert not bool(after_clue.success.result.mistaken_actions.valid[0])
+
+
+def test_bounded_hindsight_oracle_preserves_the_minimum_semantic_partition() -> None:
+    """Five physical ranks collapse only into Follow and Violation meanings."""
+
+    assert _bounded_color_clue_hindsight_oracle() == {
+        (True, True, False): 0b00001,
+        (False, False, True): 0b11110,
+    }
 
 
 def test_following_historical_source_survives_beside_a_mistaken_clue() -> None:
