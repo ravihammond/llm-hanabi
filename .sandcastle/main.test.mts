@@ -449,6 +449,10 @@ if (
 if (args[0] === 'ls-tree') {
   process.exit(0);
 }
+if (args[0] === 'status' && args[1] === '--porcelain') {
+  process.stdout.write(process.env.MAIN_MOCK_GIT_STATUS ?? '');
+  process.exit(0);
+}
 if (args[0] === 'rev-parse' && args[1] === '--git-common-dir') {
   process.stdout.write('.git\\n');
   process.exit(0);
@@ -922,6 +926,22 @@ test('production CLI rejects unsupported smoke mode', (t) => {
   assert.match(result.stderr, /unknown option '--smoke'/);
 });
 
+test('production CLI refuses to start with uncommitted changes', (t) => {
+  const {events, hostCalls, result} = runMainCli(t, [], {
+    env: {
+      MAIN_MOCK_GIT_STATUS: ' M src/example.ts\n?? notes.txt\n',
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Repository must be clean before running Sandcastle/);
+  assert.deepEqual(events, []);
+  assert.deepEqual(
+    hostCalls.map((call) => [call.command, ...call.args]),
+    [['git', 'status', '--porcelain']],
+  );
+});
+
 test('production CLI rejects non-positive numeric options', (t) => {
   const prd = runMainCli(t, ['--prd', '0']).result;
   const iterations = runMainCli(t, ['--iterations', '0']).result;
@@ -1111,6 +1131,7 @@ test('production CLI gives the planner filtered issues and structured output', (
   assert.equal(planner.options.output.hasSchema, true);
   assert.equal(planner.options.preserveOnFailure, true);
   assert.equal(planner.options.promptFile, sandcastleFile('plan-prompt.md'));
+  assert.equal(planner.options.promptArgs.PARALLEL_WORKERS, '1');
   assert.match(planner.options.promptArgs.PRD_CONTEXT, /#50/);
   assert.match(planner.options.promptArgs.ELIGIBLE_ISSUES, /#51/);
   assert.match(planner.options.promptArgs.ELIGIBLE_ISSUES, /#54/);
@@ -1177,6 +1198,28 @@ test('production CLI runs one planner cycle by default', (t) => {
   );
 });
 
+test('production CLI defaults planned work to one issue', (t) => {
+  const {events, result} = runMainCli(t, ['--iterations', '1'], {
+    env: {
+      MAIN_MOCK_PLAN_ISSUES: JSON.stringify([
+        {number: 7},
+        {number: 8},
+      ]),
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    events
+      .filter(
+        (event) =>
+          event.type === 'sandboxRun' && event.options.name === 'implement',
+      )
+      .map((event) => event.options.promptArgs.ISSUE_NUMBER),
+    ['7'],
+  );
+});
+
 test('production CLI rebuilds the Sandcastle image before planner work when the image is stale', (t) => {
   const fakeDocker = createFakeDocker(t);
   const fakeSandcastle = createFakeSandcastle(t);
@@ -1237,7 +1280,7 @@ test('production CLI rebuilds the Sandcastle image before planner work when the 
   );
   assert.deepEqual(
     readJsonl(sequencePath).map((event) => event.type),
-    ['dockerCli', 'sandcastleCli', 'run'],
+    ['hostCli', 'dockerCli', 'sandcastleCli', 'run'],
   );
 });
 
@@ -1384,7 +1427,7 @@ test('production CLI streams implement and review output with --stdout', (t) => 
   );
 });
 
-test('production CLI works planned issues serially and merges completed branches', (t) => {
+test('production CLI works the first planned issue and merges its completed branch', (t) => {
   const { events, result } = runMainCli(t, ['--iterations', '1'], {
     env: {
       MAIN_MOCK_IMPLEMENT_COMMITS: '1',
@@ -1405,7 +1448,7 @@ test('production CLI works planned issues serially and merges completed branches
           ? `${event.options.name}:${event.options.promptArgs.ISSUE_NUMBER}`
           : event.options.name,
       ),
-    ['implement:7', 'review:7', 'implement:8', 'review:8', 'merge'],
+    ['implement:7', 'review:7', 'merge'],
   );
 
   const merge = events.find(
@@ -1426,8 +1469,8 @@ test('production CLI works planned issues serially and merges completed branches
   assert.ok(events.some((event) => event.type === 'mergeSandboxClose'));
   assert.ok(events.some((event) => event.type === 'mergeWorktreeClose'));
   assert.deepEqual(merge.options.promptArgs, {
-    BRANCHES: '- sandcastle/issue-7\n- sandcastle/issue-8',
-    ISSUES: '- #7: Fix auth\n- #8: Add cache',
+    BRANCHES: '- sandcastle/issue-7',
+    ISSUES: '- #7: Fix auth',
     SUBMODULES: '(none)',
   });
 });
@@ -1771,7 +1814,7 @@ test('production CLI verifies and deletes an issue branch after merging it', (t)
   );
 });
 
-test('production CLI works planned issues in bounded parallel worker slots and merges in planner order', (t) => {
+test('production CLI limits planned issues to parallel worker count and merges in planner order', (t) => {
   const { events, result } = runMainCli(
     t,
     ['--iterations', '1', '--parallel-workers', '2'],
@@ -1790,14 +1833,16 @@ test('production CLI works planned issues in bounded parallel worker slots and m
   );
 
   assert.equal(result.status, 0, result.stderr);
+  const planner = events.find(
+    (event) => event.type === 'run' && event.options.name === 'planner',
+  );
+  assert.equal(planner?.options.promptArgs.PARALLEL_WORKERS, '2');
   const pipelineEvents = events
     .filter((event) => event.type === 'sandboxRun')
     .map((event) => `${event.options.name}:${event.options.promptArgs.ISSUE_NUMBER}`);
-  assert.deepEqual(pipelineEvents.slice(0, 2), ['implement:7', 'implement:8']);
-  assert.equal(
-    pipelineEvents.indexOf('implement:9') > pipelineEvents.indexOf('review:7') ||
-      pipelineEvents.indexOf('implement:9') > pipelineEvents.indexOf('review:8'),
-    true,
+  assert.deepEqual(
+    pipelineEvents.filter((event) => event.startsWith('implement:')),
+    ['implement:7', 'implement:8'],
   );
 
   const merge = events.find(
@@ -1805,9 +1850,8 @@ test('production CLI works planned issues in bounded parallel worker slots and m
   );
   assert.ok(merge);
   assert.deepEqual(merge.options.promptArgs, {
-    BRANCHES:
-      '- sandcastle/issue-7\n- sandcastle/issue-8\n- sandcastle/issue-9',
-    ISSUES: '- #7: Fix auth\n- #8: Add cache\n- #9: Tighten logs',
+    BRANCHES: '- sandcastle/issue-7\n- sandcastle/issue-8',
+    ISSUES: '- #7: Fix auth\n- #8: Add cache',
     SUBMODULES: '(none)',
   });
 });
@@ -1947,6 +1991,8 @@ test('planSchema accepts planner-selected issue numbers without metadata', async
 test('planner prompt requests issue numbers without generated metadata', () => {
   const prompt = readFileSync(sandcastleFile('plan-prompt.md'), 'utf8');
 
+  assert.match(prompt, /at most \{\{PARALLEL_WORKERS\}\} issue/);
+  assert.match(prompt, /Select no more than that many candidates/);
   assert.match(prompt, /{"issues": \[\s*{"number": 42},\s*{"number": 43}/);
   assert.doesNotMatch(prompt, /"title":/);
   assert.doesNotMatch(prompt, /"branch":/);

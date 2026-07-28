@@ -25,9 +25,10 @@ do.
 
 # Task
 
-Select every candidate that can be worked safely in parallel. Leave out a
-candidate that overlaps files or modules with one you already selected; it will
-be picked up on a later planning cycle.
+The host can run at most {{PARALLEL_WORKERS}} issue implementation/review pipelines in this planning cycle.
+Select no more than that many candidates that can be worked safely in parallel.
+When enough mutually compatible candidates are available, select exactly that many in priority order.
+Leave out a candidate that overlaps files or modules with one you already selected; it will be picked up on a later planning cycle.
 
 # Output
 

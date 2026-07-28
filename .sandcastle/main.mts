@@ -323,6 +323,7 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
       agent: codexAgent(),
       promptFile: promptPath('plan-prompt.md'),
       promptArgs: {
+        PARALLEL_WORKERS: String(options.parallelWorkers),
         PRD_CONTEXT: prdContext,
         ELIGIBLE_ISSUES: formatEligibleIssues(eligibleIssues),
       },
@@ -339,7 +340,7 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
   }
 
   const candidates = new Map(eligibleIssues.map((issue) => [issue.number, issue]));
-  return plan.output.issues.map(({ number }) => {
+  const plannedIssues = plan.output.issues.map(({ number }) => {
     const candidate = candidates.get(number);
     if (candidate === undefined) {
       throw new Error(`Planner selected ineligible issue #${number}.`);
@@ -350,6 +351,7 @@ async function planIssues(options: Options): Promise<readonly PlannedIssue[]> {
       branch: `sandcastle/issue-${number}`,
     };
   });
+  return plannedIssues.slice(0, options.parallelWorkers);
 }
 
 async function implementAndReviewIssue(
@@ -647,10 +649,14 @@ async function mergeIssuesUnderLock(
 }
 
 async function main() {
-  await ensureSandcastleImage();
-
   const options = parseOptions();
   process.env.SANDCASTLE_GIT_TIMEOUT_MS = String(options.gitTimeout * 1000);
+  if (gitOutput(process.cwd(), ['status', '--porcelain'])) {
+    throw new Error('Repository must be clean before running Sandcastle.');
+  }
+
+  await ensureSandcastleImage();
+
   const cycleLimit =
     options.issue === undefined ? (options.iterations ?? 1) : 1;
 
