@@ -26,10 +26,16 @@ from obl.obl_train.conventions.h_group.solver import (
     _has_verified_frame_candidate,
     _solve_exact_program,
     GuardStatus,
+    cardinality_cache_lookup,
+    cardinality_cache_store,
+    empty_cardinality_cache,
+    empty_knowledge_frame_cache,
     empty_residual_merge_cache,
     enforce_copy_feasibility,
     empty_knowledge_query_cache,
     initialize_solver_state,
+    knowledge_frame_cache_lookup,
+    knowledge_frame_cache_store,
     narrow_decision,
     query_cache_lookup,
     query_cache_store,
@@ -2390,6 +2396,268 @@ def test_query_cache_uses_exact_keys_and_full_cache_falls_back() -> None:
     assert bool(exact_hit) and bool(exact_answer)
     assert not bool(context_hit)
     assert not bool(full_hit)
+
+
+def test_knowledge_frame_cache_requires_complete_exact_key_equality() -> None:
+    """Frame hashes shortlist; every context and assumption field is authoritative."""
+
+    program = _three_card_program()
+    state = initialize_solver_state(program)
+    solution = solve_knowledge_frame(program, jnp.asarray(0), state)
+    assumed_domains = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32).at[0].set(3)
+    cache = empty_knowledge_frame_cache(program, capacity=1)
+    cache = knowledge_frame_cache_store(
+        cache,
+        frame_hash=jnp.asarray(7, dtype=jnp.uint32),
+        program_identity=jnp.asarray(11, dtype=jnp.uint32),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        assumed_card_id=jnp.asarray(-1, dtype=jnp.int32),
+        assumed_identity_mask=jnp.asarray((1 << 25) - 1, dtype=jnp.uint32),
+        assumed_identity_domains=assumed_domains,
+        solution=solution,
+    )
+
+    exact_hit, exact_solution, _ = knowledge_frame_cache_lookup(
+        cache,
+        frame_hash=jnp.asarray(7, dtype=jnp.uint32),
+        program_identity=jnp.asarray(11, dtype=jnp.uint32),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        assumed_card_id=jnp.asarray(-1, dtype=jnp.int32),
+        assumed_identity_mask=jnp.asarray((1 << 25) - 1, dtype=jnp.uint32),
+        assumed_identity_domains=assumed_domains,
+    )
+    collision_hit, _, _ = knowledge_frame_cache_lookup(
+        cache,
+        frame_hash=jnp.asarray(7, dtype=jnp.uint32),
+        program_identity=jnp.asarray(11, dtype=jnp.uint32),
+        frame_id=jnp.asarray(1, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        assumed_card_id=jnp.asarray(-1, dtype=jnp.int32),
+        assumed_identity_mask=jnp.asarray((1 << 25) - 1, dtype=jnp.uint32),
+        assumed_identity_domains=assumed_domains,
+    )
+    different_program_hit, _, _ = knowledge_frame_cache_lookup(
+        cache,
+        frame_hash=jnp.asarray(7, dtype=jnp.uint32),
+        program_identity=jnp.asarray(12, dtype=jnp.uint32),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        assumed_card_id=jnp.asarray(-1, dtype=jnp.int32),
+        assumed_identity_mask=jnp.asarray((1 << 25) - 1, dtype=jnp.uint32),
+        assumed_identity_domains=assumed_domains,
+    )
+    different_context_hit, _, _ = knowledge_frame_cache_lookup(
+        cache,
+        frame_hash=jnp.asarray(7, dtype=jnp.uint32),
+        program_identity=jnp.asarray(11, dtype=jnp.uint32),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=state.decision_domains.at[0].set(1),
+        assumed_card_id=jnp.asarray(-1, dtype=jnp.int32),
+        assumed_identity_mask=jnp.asarray((1 << 25) - 1, dtype=jnp.uint32),
+        assumed_identity_domains=assumed_domains,
+    )
+    different_assumption_hit, _, _ = knowledge_frame_cache_lookup(
+        cache,
+        frame_hash=jnp.asarray(7, dtype=jnp.uint32),
+        program_identity=jnp.asarray(11, dtype=jnp.uint32),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        assumed_card_id=jnp.asarray(-1, dtype=jnp.int32),
+        assumed_identity_mask=jnp.asarray((1 << 25) - 1, dtype=jnp.uint32),
+        assumed_identity_domains=assumed_domains.at[0].set(1),
+    )
+    full = knowledge_frame_cache_store(
+        cache,
+        frame_hash=jnp.asarray(9, dtype=jnp.uint32),
+        program_identity=jnp.asarray(11, dtype=jnp.uint32),
+        frame_id=jnp.asarray(1, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        assumed_card_id=jnp.asarray(-1, dtype=jnp.int32),
+        assumed_identity_mask=jnp.asarray((1 << 25) - 1, dtype=jnp.uint32),
+        assumed_identity_domains=assumed_domains,
+        solution=solution,
+    )
+
+    assert bool(exact_hit)
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, exact_solution, solution)
+    )
+    assert not bool(collision_hit)
+    assert not bool(different_program_hit)
+    assert not bool(different_context_hit)
+    assert not bool(different_assumption_hit)
+    assert int(jnp.sum(full.valid)) == 1
+
+
+def test_cardinality_cache_requires_complete_row_context_and_domains() -> None:
+    """Cardinality reuse never crosses a frame, context, input, or program."""
+
+    program = _three_card_program()
+    state = initialize_solver_state(program)
+    domains = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32).at[:3].set(
+        jnp.asarray((3, 3, 3), dtype=jnp.uint32)
+    )
+    propagated = domains.at[0].set(1)
+    cache = empty_cardinality_cache(program, capacity=1)
+    cache = cardinality_cache_store(
+        cache,
+        cardinality_hash=jnp.asarray(5, dtype=jnp.uint32),
+        program_identity=jnp.asarray(13, dtype=jnp.uint32),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        input_identity_domains=domains,
+        output_identity_domains=propagated,
+        consistent=jnp.asarray(True),
+        propagation_passes=jnp.asarray(2, dtype=jnp.int32),
+    )
+
+    hit, output, consistent, passes = cardinality_cache_lookup(
+        cache,
+        cardinality_hash=jnp.asarray(5, dtype=jnp.uint32),
+        program_identity=jnp.asarray(13, dtype=jnp.uint32),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        input_identity_domains=domains,
+    )
+    collision_hit, _, _, _ = cardinality_cache_lookup(
+        cache,
+        cardinality_hash=jnp.asarray(5, dtype=jnp.uint32),
+        program_identity=jnp.asarray(13, dtype=jnp.uint32),
+        frame_id=jnp.asarray(1, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        input_identity_domains=domains,
+    )
+    changed_input_hit, _, _, _ = cardinality_cache_lookup(
+        cache,
+        cardinality_hash=jnp.asarray(5, dtype=jnp.uint32),
+        program_identity=jnp.asarray(13, dtype=jnp.uint32),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        input_identity_domains=domains.at[0].set(1),
+    )
+    full = cardinality_cache_store(
+        cache,
+        cardinality_hash=jnp.asarray(9, dtype=jnp.uint32),
+        program_identity=jnp.asarray(13, dtype=jnp.uint32),
+        frame_id=jnp.asarray(1, dtype=jnp.int32),
+        decision_domains=state.decision_domains,
+        input_identity_domains=domains,
+        output_identity_domains=domains,
+        consistent=jnp.asarray(False),
+        propagation_passes=jnp.asarray(1, dtype=jnp.int32),
+    )
+
+    assert bool(hit)
+    assert jnp.array_equal(output, propagated)
+    assert bool(consistent)
+    assert int(passes) == 2
+    assert not bool(collision_hit)
+    assert not bool(changed_input_hit)
+    assert int(jnp.sum(full.valid)) == 1
+
+
+def test_repeated_frame_request_reuses_complete_answer_and_counts_work() -> None:
+    """One exact repeat avoids the stored frame's cardinality propagation."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+    state = initialize_solver_state(program)
+    work = h_group_solver.empty_knowledge_work_cache(program, capacity=1)
+
+    first, work = h_group_solver._solve_knowledge_frame_cached(
+        program,
+        jnp.asarray(0, dtype=jnp.int32),
+        state,
+        work,
+    )
+    second, work = h_group_solver._solve_knowledge_frame_cached(
+        program,
+        jnp.asarray(0, dtype=jnp.int32),
+        state,
+        work,
+    )
+    uncached = solve_knowledge_frame(program, jnp.asarray(0), state)
+
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, first, uncached))
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, second, uncached))
+    assert int(work.frame_solve_requests) == 2
+    assert int(work.frame_cache_hits) == 1
+    assert int(work.frame_cache_misses) == 1
+    assert int(work.frame_cache_fallbacks) == 0
+    assert int(work.cardinality_passes_avoided) == 1
+    assert int(work.cardinality_propagation_passes) == 1
+
+
+def test_shared_solvers_reuse_frames_and_preserve_uncached_results() -> None:
+    """Full and selected solves share exact frame reuse and fallback semantics."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+
+    full_uncached = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        knowledge_cache_capacity=0,
+    )
+    full_cached = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        knowledge_cache_capacity=1,
+    )
+    selected_uncached = solve_exact_selected_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+        knowledge_cache_capacity=0,
+    )
+    selected_cached = solve_exact_selected_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+        knowledge_cache_capacity=1,
+    )
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            full_uncached.replace(scheduler=full_cached.scheduler),
+            full_cached,
+        )
+    )
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            selected_uncached.replace(scheduler=selected_cached.scheduler),
+            selected_cached,
+        )
+    )
+    for scheduler in (full_cached.scheduler, selected_cached.scheduler):
+        assert int(scheduler.knowledge_frame_solve_requests) == 2
+        assert int(scheduler.knowledge_frame_cache_hits) == 1
+        assert int(scheduler.knowledge_frame_cache_misses) == 1
+        assert int(scheduler.knowledge_frame_cache_fallbacks) == 0
+        assert int(scheduler.cardinality_passes_avoided) == 1
+        assert int(scheduler.cardinality_propagation_passes) == 1
+    for scheduler in (full_uncached.scheduler, selected_uncached.scheduler):
+        assert int(scheduler.knowledge_frame_cache_hits) == 0
+        assert int(scheduler.knowledge_frame_cache_fallbacks) == 2
+        assert int(scheduler.cardinality_passes_avoided) == 0
+        assert int(scheduler.cardinality_propagation_passes) == 2
+    jax.clear_caches()
 
 
 def test_residual_cache_requires_hash_and_exact_future_state_equality() -> None:

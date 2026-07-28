@@ -401,6 +401,42 @@ def _format_success_report(
         f"Cache Hits: {measurement(work.cache_hits)}",
         f"Cache Misses: {measurement(work.cache_misses)}",
         f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+        (
+            "Knowledge Frame Solve Requests: "
+            f"{measurement(work.knowledge_frame_solve_requests)}"
+        ),
+        (
+            "Knowledge Frame Cache Hits: "
+            f"{measurement(work.knowledge_frame_cache_hits)}"
+        ),
+        (
+            "Knowledge Frame Cache Misses: "
+            f"{measurement(work.knowledge_frame_cache_misses)}"
+        ),
+        (
+            "Knowledge Frame Cache Fallbacks: "
+            f"{measurement(work.knowledge_frame_cache_fallbacks)}"
+        ),
+        (
+            "Knowledge Query Cache Hits: "
+            f"{measurement(work.knowledge_query_cache_hits)}"
+        ),
+        (
+            "Knowledge Query Cache Misses: "
+            f"{measurement(work.knowledge_query_cache_misses)}"
+        ),
+        (
+            "Knowledge Query Cache Fallbacks: "
+            f"{measurement(work.knowledge_query_cache_fallbacks)}"
+        ),
+        (
+            "Cardinality Passes Avoided: "
+            f"{measurement(work.cardinality_passes_avoided)}"
+        ),
+        (
+            "Cardinality Propagation Passes: "
+            f"{measurement(work.cardinality_propagation_passes)}"
+        ),
         f"Completed Branches: {measurement(work.completed_branches)}",
         (
             "Distinct Guards Added After Reuse: "
@@ -580,6 +616,42 @@ def _format_hsm_failure_report(
             f"Cache Hits: {measurement(work.cache_hits)}",
             f"Cache Misses: {measurement(work.cache_misses)}",
             f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+            (
+                "Knowledge Frame Solve Requests: "
+                f"{measurement(work.knowledge_frame_solve_requests)}"
+            ),
+            (
+                "Knowledge Frame Cache Hits: "
+                f"{measurement(work.knowledge_frame_cache_hits)}"
+            ),
+            (
+                "Knowledge Frame Cache Misses: "
+                f"{measurement(work.knowledge_frame_cache_misses)}"
+            ),
+            (
+                "Knowledge Frame Cache Fallbacks: "
+                f"{measurement(work.knowledge_frame_cache_fallbacks)}"
+            ),
+            (
+                "Knowledge Query Cache Hits: "
+                f"{measurement(work.knowledge_query_cache_hits)}"
+            ),
+            (
+                "Knowledge Query Cache Misses: "
+                f"{measurement(work.knowledge_query_cache_misses)}"
+            ),
+            (
+                "Knowledge Query Cache Fallbacks: "
+                f"{measurement(work.knowledge_query_cache_fallbacks)}"
+            ),
+            (
+                "Cardinality Passes Avoided: "
+                f"{measurement(work.cardinality_passes_avoided)}"
+            ),
+            (
+                "Cardinality Propagation Passes: "
+                f"{measurement(work.cardinality_propagation_passes)}"
+            ),
             f"Completed Branches: {measurement(work.completed_branches)}",
             (
                 "Distinct Guards Added After Reuse: "

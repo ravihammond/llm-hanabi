@@ -4939,6 +4939,33 @@ def _aggregate_projected_action_semantics(
             ),
             cache_miss_count=exact.scheduler.cache_miss_count,
             cache_fallback_count=exact.scheduler.cache_fallback_count,
+            knowledge_frame_solve_request_count=(
+                exact.scheduler.knowledge_frame_solve_requests
+            ),
+            knowledge_frame_cache_hit_count=(
+                exact.scheduler.knowledge_frame_cache_hits
+            ),
+            knowledge_frame_cache_miss_count=(
+                exact.scheduler.knowledge_frame_cache_misses
+            ),
+            knowledge_frame_cache_fallback_count=(
+                exact.scheduler.knowledge_frame_cache_fallbacks
+            ),
+            knowledge_query_cache_hit_count=(
+                exact.scheduler.knowledge_query_cache_hits
+            ),
+            knowledge_query_cache_miss_count=(
+                exact.scheduler.knowledge_query_cache_misses
+            ),
+            knowledge_query_cache_fallback_count=(
+                exact.scheduler.knowledge_query_cache_fallbacks
+            ),
+            cardinality_pass_avoided_count=(
+                exact.scheduler.cardinality_passes_avoided
+            ),
+            cardinality_propagation_pass_count=(
+                exact.scheduler.cardinality_propagation_passes
+            ),
             branch_release_count=exact.scheduler.branch_release_count,
             peak_active_lane_count=exact.scheduler.peak_active,
             backpressure_count=exact.scheduler.backpressure_count,
@@ -5629,6 +5656,29 @@ def _aggregate_projected_action_semantics(
         distinct_guard_reuse_count=exact.scheduler.distinct_guard_reuse_count,
         cache_miss_count=exact.scheduler.cache_miss_count,
         cache_fallback_count=exact.scheduler.cache_fallback_count,
+        knowledge_frame_solve_request_count=(
+            exact.scheduler.knowledge_frame_solve_requests
+        ),
+        knowledge_frame_cache_hit_count=exact.scheduler.knowledge_frame_cache_hits,
+        knowledge_frame_cache_miss_count=(
+            exact.scheduler.knowledge_frame_cache_misses
+        ),
+        knowledge_frame_cache_fallback_count=(
+            exact.scheduler.knowledge_frame_cache_fallbacks
+        ),
+        knowledge_query_cache_hit_count=exact.scheduler.knowledge_query_cache_hits,
+        knowledge_query_cache_miss_count=(
+            exact.scheduler.knowledge_query_cache_misses
+        ),
+        knowledge_query_cache_fallback_count=(
+            exact.scheduler.knowledge_query_cache_fallbacks
+        ),
+        cardinality_pass_avoided_count=(
+            exact.scheduler.cardinality_passes_avoided
+        ),
+        cardinality_propagation_pass_count=(
+            exact.scheduler.cardinality_propagation_passes
+        ),
         branch_release_count=exact.scheduler.branch_release_count,
         peak_active_lane_count=exact.scheduler.peak_active,
         backpressure_count=exact.scheduler.backpressure_count,
