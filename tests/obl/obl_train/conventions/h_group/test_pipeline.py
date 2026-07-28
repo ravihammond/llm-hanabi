@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 from obl.obl_train.conventions import h_group
@@ -15,6 +16,9 @@ from obl.obl_train.conventions.h_group.pipeline import (
 )
 from obl.obl_train.conventions.h_group.profile_instrumentation import (
     InstrumentedArchiveReplaySpine,
+)
+from obl.obl_train.conventions.h_group.outcomes import (
+    structural_preflight_failure_outcome,
 )
 from obl.obl_train.conventions.h_group.program import CompiledProgramInvariantDefect
 
@@ -119,11 +123,13 @@ def test_invalid_stage_output_returns_only_the_canonical_structural_failure() ->
     class _MalformedChronologicalExecutor:
         def __init__(self) -> None:
             self.stages = []
+            self.request = None
 
         def execute(self, stage, operation, *arguments):
-            del operation, arguments
+            del operation
             self.stages.append(stage)
             if stage is HSMExecutionStage.OBSERVER_REPLAY_PROJECTION:
+                self.request = arguments[1]
                 return object()
             return (
                 object(),
@@ -167,3 +173,21 @@ def test_invalid_stage_output_returns_only_the_canonical_structural_failure() ->
         HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE
     )
     assert int(outcome.success.diagnoses.count) == 0
+    expected = structural_preflight_failure_outcome(
+        generation_id=archive.generation_id,
+        request=executor.request,
+        output_mode=h_group.FullDiagnosticMode(),
+        selected_action_id=None,
+        defect=jnp.asarray(
+            int(HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
+            dtype=jnp.uint8,
+        ),
+        topology_id=archive.num_players,
+    )
+    actual_leaves = jax.tree_util.tree_leaves(outcome)
+    expected_leaves = jax.tree_util.tree_leaves(expected)
+    assert len(actual_leaves) == len(expected_leaves)
+    assert all(
+        bool(jnp.array_equal(actual, canonical))
+        for actual, canonical in zip(actual_leaves, expected_leaves, strict=True)
+    )

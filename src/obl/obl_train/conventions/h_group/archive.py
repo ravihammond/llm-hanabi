@@ -468,7 +468,12 @@ class ArchiveReplaySpine:
         *,
         stage_executor: HSMStageExecution | None = None,
     ) -> None:
-        """Initialize the replay spine with the shared stage lifecycle."""
+        """Initialize the replay spine with the shared stage lifecycle.
+
+        Args:
+            stage_executor: Optional executor for canonical full-diagnostic
+                stages. A fresh non-caching executor is created when omitted.
+        """
 
         if stage_executor is None:
             from .pipeline import HSMStageExecutor

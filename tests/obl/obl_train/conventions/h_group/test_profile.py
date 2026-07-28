@@ -21,7 +21,6 @@ from obl.obl_train.conventions.h_group import (
     profile_instrumentation as hsm_profile_instrumentation,
 )
 from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
-from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import (
     FullDiagnosticMode,
     empty_hsm_result,
@@ -395,6 +394,58 @@ def test_supervised_worker_times_out_with_heartbeat_and_complete_diagnostic(
     assert "elapsed=" in output.out
     assert "memory=" in output.out
     assert output.err == ""
+
+
+def test_supervisor_clears_stage_attribution_after_shared_execution(
+    tmp_path, capfd
+) -> None:
+    """Post-HSM work is not attributed to the last completed shared stage."""
+
+    worker = tmp_path / "post_stage_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import time",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'phase', 'phase': 'evaluation'})",
+                *(
+                    "send({'kind': 'stage', "
+                    f"'stage': '{stage.value}', 'phase': '{phase.value}'"
+                    "})"
+                    for stage in HSMExecutionStage
+                    for phase in HSMExecutionPhase
+                ),
+                "send({'kind': 'phase', 'phase': 'synchronization'})",
+                "send({'kind': 'phase', 'phase': 'report_materialization'})",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        timeout_seconds=0.15,
+        heartbeat_interval_seconds=0.03,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    output = capfd.readouterr()
+    report_heartbeat = next(
+        line
+        for line in output.out.splitlines()
+        if "phase=report_materialization" in line
+    )
+    assert "[" not in report_heartbeat
+    assert "Active Phase: report_materialization" in result.report
+    assert "[exact_solving_result_projection:synchronization]" not in result.report
 
 
 def test_supervised_worker_timeout_is_not_delayed_by_sampling_interval(
@@ -1522,8 +1573,7 @@ def test_instrumented_profiler_uses_public_canonical_hsm_operation() -> None:
 
     assert "evaluate_hsm" not in InstrumentedArchiveReplaySpine.__dict__
     assert (
-        InstrumentedArchiveReplaySpine.evaluate_hsm
-        is ArchiveReplaySpine.evaluate_hsm
+        InstrumentedArchiveReplaySpine.evaluate_hsm is ArchiveReplaySpine.evaluate_hsm
     )
 
 
@@ -1595,6 +1645,9 @@ def test_explicit_ordinary_stages_match_the_public_full_diagnostic() -> None:
         output_mode=FullDiagnosticMode(),
         selected_action_id=None,
     )
+    assert bool(compiled_outcome.success_valid)
+    assert int(compiled_outcome.success.diagnoses.count) >= 1
+    assert int(compiled_outcome.success.diagnoses.physical_guard.count[0]) >= 1
     public_leaves = jax.tree_util.tree_leaves(compiled_outcome)
     staged_leaves = jax.tree_util.tree_leaves(eager_outcome)
     assert len(public_leaves) == len(staged_leaves)

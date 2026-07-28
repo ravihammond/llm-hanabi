@@ -28,7 +28,6 @@ from .contract import (
 )
 from .evaluation import evaluation_generation_id
 from .profile_instrumentation import (
-    HSMProfileStageName,
     HSMStageMeasurement,
     HSMWorkMeasurements,
     InstrumentedArchiveReplaySpine,
@@ -47,7 +46,7 @@ from .profile_supervisor import (
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
 )
-from .pipeline import HSMStageEvent, HSMStageTiming
+from .pipeline import HSMExecutionStage, HSMStageEvent, HSMStageTiming
 from .workflow_adapters import JAXMARLHSMAdapter
 
 UINT32_MAX = _profile_instrumentation.UINT32_MAX
@@ -338,13 +337,13 @@ def _format_success_report(
     )
     stage_by_name = {stage.name: stage.elapsed_seconds for stage in stage_measurements}
 
-    def stage_duration(stage: HSMProfileStageName) -> str:
+    def stage_duration(stage: HSMExecutionStage) -> str:
         elapsed = stage_by_name.get(stage.value)
         return "n/a" if elapsed is None else f"{elapsed:.3f} s"
 
     available_stages = [
         (stage, stage_by_name.get(stage.value))
-        for stage in HSMProfileStageName
+        for stage in HSMExecutionStage
         if stage_by_name.get(stage.value) is not None
     ]
     if available_stages:
@@ -397,19 +396,19 @@ def _format_success_report(
         "HSM attribution may overlap and does not sum to elapsed time.",
         (
             "Observer Replay Projection: "
-            f"{stage_duration(HSMProfileStageName.OBSERVER_REPLAY_PROJECTION)}"
+            f"{stage_duration(HSMExecutionStage.OBSERVER_REPLAY_PROJECTION)}"
         ),
         (
             "Chronological Knowledge Compilation: "
-            f"{stage_duration(HSMProfileStageName.CHRONOLOGICAL_KNOWLEDGE_COMPILATION)}"
+            f"{stage_duration(HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION)}"
         ),
         (
             "Multi-Root Semantic Compilation: "
-            f"{stage_duration(HSMProfileStageName.MULTI_ROOT_SEMANTIC_COMPILATION)}"
+            f"{stage_duration(HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION)}"
         ),
         (
             "Exact Solving / Result Projection: "
-            f"{stage_duration(HSMProfileStageName.EXACT_SOLVING_RESULT_PROJECTION)}"
+            f"{stage_duration(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION)}"
         ),
         f"Slowest HSM Stage: {slowest_hsm_stage}",
         *(
@@ -465,19 +464,17 @@ def _format_success_report(
                 f"Obligation Capacity: {measurement(work.obligation_capacity)}",
                 (
                     "Child Span Observer Replay Projection: "
-                    f"{stage_duration(HSMProfileStageName.OBSERVER_REPLAY_PROJECTION)}"
+                    f"{stage_duration(HSMExecutionStage.OBSERVER_REPLAY_PROJECTION)}"
                 ),
                 (
                     "Child Span Chronological Compilation: "
                     + stage_duration(
-                        HSMProfileStageName.CHRONOLOGICAL_KNOWLEDGE_COMPILATION
+                        HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION
                     )
                 ),
                 (
                     "Child Span Exact Solver / Result Projection: "
-                    + stage_duration(
-                        HSMProfileStageName.EXACT_SOLVING_RESULT_PROJECTION
-                    )
+                    + stage_duration(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION)
                 ),
             )
         )
@@ -816,9 +813,7 @@ def run_profile(
         phase_callback(ProfileWorkerPhase.SYNCHRONIZATION)
         jax.block_until_ready(outcome)
         synchronized = clock_ns()
-        lowering_seconds = sum(
-            timing.lowering_seconds for timing in hsm.stage_timings
-        )
+        lowering_seconds = sum(timing.lowering_seconds for timing in hsm.stage_timings)
         compilation_seconds = sum(
             timing.compilation_seconds for timing in hsm.stage_timings
         )

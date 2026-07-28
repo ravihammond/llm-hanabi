@@ -80,6 +80,16 @@ class _ProtocolState:
     stage_events: list[HSMStageEvent] = field(default_factory=list)
 
 
+def _active_phase(state: _ProtocolState) -> str:
+    """Render the active worker phase with live shared-stage attribution."""
+
+    phase = state.phases[-1] if state.phases else ProfileWorkerPhase.STARTUP
+    if phase is not ProfileWorkerPhase.EVALUATION or not state.stage_events:
+        return phase.value
+    active_stage = state.stage_events[-1]
+    return f"{phase.value} [{active_stage.stage.value}:{active_stage.phase.value}]"
+
+
 @dataclass(frozen=True)
 class _TreeSample:
     rss_bytes: int
@@ -602,13 +612,7 @@ def supervise_profile_worker(
                 peak_process_count = max(
                     peak_process_count, current_sample.process_count
                 )
-                active_phase = state.phases[-1].value if state.phases else "startup"
-                if state.stage_events:
-                    active_stage = state.stage_events[-1]
-                    active_phase = (
-                        f"{active_phase} "
-                        f"[{active_stage.stage.value}:{active_stage.phase.value}]"
-                    )
+                active_phase = _active_phase(state)
                 phase_observations.setdefault(
                     active_phase,
                     _PhaseObservation(),
@@ -668,13 +672,7 @@ def supervise_profile_worker(
         captured_stderr = worker_stderr.read()
 
     if resource_reason is not None:
-        active_phase = state.phases[-1].value if state.phases else "startup"
-        if state.stage_events:
-            active_stage = state.stage_events[-1]
-            active_phase = (
-                f"{active_phase} "
-                f"[{active_stage.stage.value}:{active_stage.phase.value}]"
-            )
+        active_phase = _active_phase(state)
         return SupervisedProfileRun(
             success=False,
             report=_resource_failure_report(

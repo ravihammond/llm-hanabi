@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from enum import Enum, IntEnum
+from enum import IntEnum
 import gzip
 import json
 import math
@@ -48,16 +48,7 @@ _PROGRAM_TABLE_NAMES = (
 )
 
 
-class HSMProfileStageName(str, Enum):
-    """Stable shared-stage vocabulary used by profiler observations."""
-
-    OBSERVER_REPLAY_PROJECTION = "observer_replay_projection"
-    CHRONOLOGICAL_KNOWLEDGE_COMPILATION = "chronological_knowledge_compilation"
-    MULTI_ROOT_SEMANTIC_COMPILATION = "multi_root_semantic_compilation"
-    EXACT_SOLVING_RESULT_PROJECTION = "exact_solving_result_projection"
-
-
-HSM_PROFILE_STAGE_ORDER = tuple(HSMProfileStageName)
+HSM_PROFILE_STAGE_ORDER = tuple(HSMExecutionStage)
 
 
 class HSMProfileCounter(IntEnum):
@@ -551,6 +542,13 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
         detail: bool = False,
         stage_observer: Callable[[HSMStageEvent], None] | None = None,
     ) -> None:
+        """Initialize observational instrumentation around the shared executor.
+
+        Args:
+            detail: Whether the host report includes detailed measurements.
+            stage_observer: Optional observer of shared-stage lifecycle events.
+        """
+
         super().__init__(
             stage_executor=HSMStageExecutor(
                 observer=stage_observer,
@@ -585,8 +583,7 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
             counts = [
                 (int(table.count), int(jnp.sum(table.valid, dtype=jnp.uint32)))
                 for table in (
-                    getattr(multi_root.program, name)
-                    for name in _PROGRAM_TABLE_NAMES
+                    getattr(multi_root.program, name) for name in _PROGRAM_TABLE_NAMES
                 )
             ]
             self._compiler_rows_emitted = sum(emitted for emitted, _ in counts)
@@ -628,9 +625,7 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
             work,
             retained_diagnoses=_counter(outcome.success.diagnoses.count),
             mistaken_actions=_counter(result.mistaken_actions.count),
-            correctness_capacity_pressure=_counter(
-                ~capacities.within_proven_capacity
-            ),
+            correctness_capacity_pressure=_counter(~capacities.within_proven_capacity),
             cache_hits=MeasurementCounter(disabled=True),
             cache_misses=MeasurementCounter(disabled=True),
             cache_fallbacks=MeasurementCounter(disabled=True),

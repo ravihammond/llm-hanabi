@@ -39,7 +39,12 @@ class HSMExecutionPhase(str, Enum):
 
 @dataclass(frozen=True)
 class HSMStageEvent:
-    """One observable transition in a shared HSM stage lifecycle."""
+    """One observable transition in a shared HSM stage lifecycle.
+
+    Attributes:
+        stage: Shared HSM stage that is active.
+        phase: Executable lifecycle phase that has just started.
+    """
 
     stage: HSMExecutionStage
     phase: HSMExecutionPhase
@@ -47,7 +52,15 @@ class HSMStageEvent:
 
 @dataclass(frozen=True)
 class HSMStageTiming:
-    """Host-observed executable lifecycle durations for one shared stage."""
+    """Host-observed executable lifecycle durations for one shared stage.
+
+    Attributes:
+        stage: Shared HSM stage measured by this row.
+        lowering_seconds: Host time spent lowering the stage.
+        compilation_seconds: Host time spent compiling the lowered stage.
+        evaluation_seconds: Host time spent dispatching the executable.
+        synchronization_seconds: Host time awaiting complete stage output.
+    """
 
     stage: HSMExecutionStage
     lowering_seconds: float
@@ -67,6 +80,15 @@ class HSMStageExecutor:
         request_observer: Callable[[], None] | None = None,
         clock_ns: Callable[[], int] = perf_counter_ns,
     ) -> None:
+        """Initialize one non-caching shared-stage executor.
+
+        Args:
+            observer: Optional lifecycle-event observer.
+            result_observer: Optional observer of synchronized stage output.
+            request_observer: Optional observer called before each request.
+            clock_ns: Monotonic nanosecond clock used for host timings.
+        """
+
         self._observer = observer or (lambda event: None)
         self._result_observer = result_observer or (lambda stage, result: None)
         self._request_observer = request_observer or (lambda: None)
@@ -92,7 +114,16 @@ class HSMStageExecutor:
         operation: Callable[..., Any],
         *arguments: Any,
     ) -> Any:
-        """Lower, compile, dispatch, and synchronize one stage exactly once."""
+        """Lower, compile, dispatch, and synchronize one stage exactly once.
+
+        Args:
+            stage: Shared HSM stage being executed.
+            operation: JAX operation implementing the stage.
+            *arguments: Complete typed inputs to the stage.
+
+        Returns:
+            The synchronized typed stage output.
+        """
 
         compiled_operation = jax.jit(operation)
         self._publish(stage, HSMExecutionPhase.LOWERING)
@@ -133,7 +164,16 @@ class HSMStageExecution(Protocol):
         operation: Callable[..., Any],
         *arguments: Any,
     ) -> Any:
-        """Execute one named stage and return its synchronized typed output."""
+        """Execute one named stage and return its synchronized typed output.
+
+        Args:
+            stage: Shared HSM stage being executed.
+            operation: Operation implementing the stage.
+            *arguments: Complete typed inputs to the stage.
+
+        Returns:
+            The synchronized typed stage output.
+        """
 
 
 def _project_observer_replay(
@@ -155,9 +195,7 @@ def _compile_chronological_knowledge(
         compiled_program_invariant_defect,
     )
 
-    with jax.named_scope(
-        HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value
-    ):
+    with jax.named_scope(HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
         compilation = compile_chronological_knowledge(projection, request)
         return compilation, compiled_program_invariant_defect(compilation)
 
@@ -186,9 +224,7 @@ def _solve_and_project_full_diagnostic(
     from .compiler import project_compiled_full_diagnostic
     from .outcomes import full_diagnostic_outcome
 
-    with jax.named_scope(
-        HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value
-    ):
+    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
         computation = project_compiled_full_diagnostic(
             projection,
             request,
@@ -204,7 +240,16 @@ def evaluate_full_diagnostic_staged(
     *,
     executor: HSMStageExecution,
 ) -> HSMFullDiagnosticOutcome:
-    """Evaluate one full diagnostic through the canonical four-stage HSM."""
+    """Evaluate one full diagnostic through the canonical four-stage HSM.
+
+    Args:
+        archive: HSM Archive State selected for evaluation.
+        request: Complete observer-relative evaluation coordinate.
+        executor: Lifecycle boundary used to run each shared stage.
+
+    Returns:
+        Complete full-diagnostic success or canonical typed failure.
+    """
 
     from .contract import FullDiagnosticMode, HSMInvariantDefect
     from .outcomes import structural_preflight_failure_outcome
@@ -248,8 +293,7 @@ def evaluate_full_diagnostic_staged(
 
     published_defect = (
         HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE
-        if int(defect)
-        == int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE)
+        if int(defect) == int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE)
         else HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE
     )
     return structural_preflight_failure_outcome(
