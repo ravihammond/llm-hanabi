@@ -196,7 +196,60 @@ def test_full_residual_cache_falls_back_to_exact_uncached_execution() -> None:
         materialize_diagnoses=False,
     )
 
-    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, uncached, full_cache))
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            uncached.replace(scheduler=full_cache.scheduler),
+            full_cache,
+        )
+    )
+    assert int(full_cache.scheduler.cache_fallback_count) > 0
+    jax.clear_caches()
+
+
+def test_completed_residual_reuse_preserves_distinct_physical_guards() -> None:
+    """A reused downstream contribution retains every exact incoming route."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(jnp.uint32(3)),
+    )
+    program = program.replace(decisions=decisions)
+
+    uncached = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        merge_cache_capacity=0,
+    )
+    cached = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        merge_cache_capacity=2,
+    )
+
+    assert int(cached.retained_interpretation_count) == 2
+    assert _unordered_exact_diagnoses(cached.diagnoses) == (
+        _unordered_exact_diagnoses(uncached.diagnoses)
+    )
+    assert int(cached.scheduler.reused_residual_count) == 1
+    assert int(cached.scheduler.distinct_guard_reuse_count) == 1
+    assert int(cached.scheduler.completed_branch_count) == 2
+    assert int(cached.scheduler.cache_miss_count) == 1
+    assert int(cached.scheduler.cache_fallback_count) == 0
+    assert int(cached.scheduler.branch_release_count) == 1
     jax.clear_caches()
 
 

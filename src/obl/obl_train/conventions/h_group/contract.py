@@ -445,12 +445,30 @@ class SolverDiagnostics:
         decision_count: Finite-domain decisions represented by the solve.
         propagation_count: Propagation work performed.
         exact_knowledge_query_count: Exact POSSIBLE/KNOWN queries performed.
+        branch_create_count: Child subtrees admitted to Work Arena lanes.
+        completed_branch_count: Residual branches solved completely.
+        reused_residual_count: Completed residuals reused by later routes.
+        distinct_guard_reuse_count: New Physical Guards retained after reuse.
+        cache_miss_count: Completed residual index misses.
+        cache_fallback_count: Exact recomputations caused by index capacity.
+        branch_release_count: Retired Work Arena branches cleared.
+        peak_active_lane_count: Maximum concurrent active Work Arena lanes.
+        backpressure_count: Splits retained locally while all lanes were active.
     """
 
     retained_interpretation_count: jnp.ndarray
     decision_count: jnp.ndarray
     propagation_count: jnp.ndarray
     exact_knowledge_query_count: jnp.ndarray
+    branch_create_count: jnp.ndarray
+    completed_branch_count: jnp.ndarray
+    reused_residual_count: jnp.ndarray
+    distinct_guard_reuse_count: jnp.ndarray
+    cache_miss_count: jnp.ndarray
+    cache_fallback_count: jnp.ndarray
+    branch_release_count: jnp.ndarray
+    peak_active_lane_count: jnp.ndarray
+    backpressure_count: jnp.ndarray
 
 
 @struct.dataclass
@@ -967,6 +985,15 @@ def empty_hsm_result(
             decision_count=jnp.asarray(0, dtype=jnp.int32),
             propagation_count=jnp.asarray(0, dtype=jnp.int32),
             exact_knowledge_query_count=jnp.asarray(0, dtype=jnp.int32),
+            branch_create_count=jnp.asarray(0, dtype=jnp.int32),
+            completed_branch_count=jnp.asarray(0, dtype=jnp.int32),
+            reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
+            distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
+            cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
+            cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
+            branch_release_count=jnp.asarray(0, dtype=jnp.int32),
+            peak_active_lane_count=jnp.asarray(0, dtype=jnp.int32),
+            backpressure_count=jnp.asarray(0, dtype=jnp.int32),
         ),
         capacity_diagnostics=CapacityDiagnostics(
             within_proven_capacity=jnp.asarray(True, dtype=jnp.bool_),

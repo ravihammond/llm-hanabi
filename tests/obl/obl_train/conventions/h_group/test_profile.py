@@ -1531,6 +1531,10 @@ def test_default_report_preserves_every_prd_work_distinction_in_order() -> None:
         "Cache Hits: n/a",
         "Cache Misses: n/a",
         "Cache Fallbacks: n/a",
+        "Completed Branches: n/a",
+        "Distinct Guards Added After Reuse: n/a",
+        "Branch Releases: n/a",
+        "Peak Active Lanes: n/a",
         "Retained Diagnoses: n/a",
         "Mistaken Actions: n/a",
     )
@@ -1757,6 +1761,10 @@ def test_success_report_has_stable_golden_text_and_row_order() -> None:
         "Cache Hits: n/a\n"
         "Cache Misses: n/a\n"
         "Cache Fallbacks: n/a\n"
+        "Completed Branches: n/a\n"
+        "Distinct Guards Added After Reuse: n/a\n"
+        "Branch Releases: n/a\n"
+        "Peak Active Lanes: n/a\n"
         "Retained Diagnoses: n/a\n"
         "Mistaken Actions: n/a\n"
     )

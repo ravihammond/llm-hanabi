@@ -454,6 +454,10 @@ class HSMWorkMeasurements:
         mistaken_actions: Mistaken Actions proven by the fixed point.
         cache_hits: Exact performance-cache hits.
         cache_misses: Exact performance-cache misses.
+        completed_branches: Residual branches solved completely.
+        distinct_guard_reuses: New Physical Guards retained after residual reuse.
+        branch_releases: Retired Work Arena branches cleared.
+        peak_active_lanes: Maximum simultaneously active Work Arena lanes.
         transition_capacity: Transition capacity allocated for the request.
         card_capacity: Stable Card capacity allocated for the request.
         connection_capacity: Play Connection capacity allocated for the request.
@@ -485,6 +489,10 @@ class HSMWorkMeasurements:
     mistaken_actions: MeasurementCounter | None
     cache_hits: MeasurementCounter | None
     cache_misses: MeasurementCounter | None
+    completed_branches: MeasurementCounter | None
+    distinct_guard_reuses: MeasurementCounter | None
+    branch_releases: MeasurementCounter | None
+    peak_active_lanes: MeasurementCounter | None
     transition_capacity: MeasurementCounter | None
     card_capacity: MeasurementCounter | None
     connection_capacity: MeasurementCounter | None
@@ -566,6 +574,10 @@ def materialize_device_work(
         mistaken_actions=available(HSMProfileCounter.MISTAKEN_ACTIONS),
         cache_hits=available(HSMProfileCounter.CACHE_HITS),
         cache_misses=available(HSMProfileCounter.CACHE_MISSES),
+        completed_branches=None,
+        distinct_guard_reuses=None,
+        branch_releases=None,
+        peak_active_lanes=None,
         transition_capacity=available(HSMProfileCounter.TRANSITION_CAPACITY),
         card_capacity=available(HSMProfileCounter.CARD_CAPACITY),
         connection_capacity=available(HSMProfileCounter.CONNECTION_CAPACITY),
@@ -688,14 +700,22 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
             return work
         result = outcome.success.result
         capacities = result.capacity_diagnostics
+        solver = result.solver_diagnostics
         return replace(
             work,
             retained_diagnoses=_counter(outcome.success.diagnoses.count),
             mistaken_actions=_counter(result.mistaken_actions.count),
             correctness_capacity_pressure=_counter(~capacities.within_proven_capacity),
-            cache_hits=MeasurementCounter(disabled=True),
-            cache_misses=MeasurementCounter(disabled=True),
-            cache_fallbacks=MeasurementCounter(disabled=True),
+            branches=_counter(solver.branch_create_count),
+            residual_merges=_counter(solver.reused_residual_count),
+            backpressure_events=_counter(solver.backpressure_count),
+            cache_hits=_counter(solver.reused_residual_count),
+            cache_misses=_counter(solver.cache_miss_count),
+            cache_fallbacks=_counter(solver.cache_fallback_count),
+            completed_branches=_counter(solver.completed_branch_count),
+            distinct_guard_reuses=_counter(solver.distinct_guard_reuse_count),
+            branch_releases=_counter(solver.branch_release_count),
+            peak_active_lanes=_counter(solver.peak_active_lane_count),
             transition_capacity=_counter(capacities.transition_capacity),
             card_capacity=_counter(capacities.card_capacity),
             connection_capacity=_counter(capacities.connection_capacity),
@@ -742,6 +762,10 @@ def _unavailable_work_measurements(
         mistaken_actions=None,
         cache_hits=None,
         cache_misses=None,
+        completed_branches=None,
+        distinct_guard_reuses=None,
+        branch_releases=None,
+        peak_active_lanes=None,
         transition_capacity=None,
         card_capacity=None,
         connection_capacity=None,

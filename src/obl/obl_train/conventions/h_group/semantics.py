@@ -931,6 +931,15 @@ def _validate_result(payload: HSMFullDiagnosticPayload) -> tuple[int, int, np.nd
         "decision_count",
         "propagation_count",
         "exact_knowledge_query_count",
+        "branch_create_count",
+        "completed_branch_count",
+        "reused_residual_count",
+        "distinct_guard_reuse_count",
+        "cache_miss_count",
+        "cache_fallback_count",
+        "branch_release_count",
+        "peak_active_lane_count",
+        "backpressure_count",
     ):
         value = _scalar(
             getattr(solver, field),
