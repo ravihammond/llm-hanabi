@@ -2147,7 +2147,17 @@ def _complete_copy_assignment(
     identity_domains: jnp.ndarray,
     card_valid: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Build one complete card-to-copy-slot matching when one exists."""
+    """Build one complete card-to-copy-slot matching when one exists.
+
+    Args:
+        identity_domains: Candidate Identity Mask for every Stable Card row.
+        card_valid: Stable Cards that must be assigned to standard-deck copies.
+
+    Returns:
+        A tuple containing the slot-to-card matching with ``-1`` for free copy
+        slots, whether every valid card was matched, and the card-by-slot
+        compatibility matrix.
+    """
 
     slot_bits = jnp.left_shift(
         jnp.asarray(1, dtype=jnp.uint32),
@@ -2207,6 +2217,8 @@ def enforce_copy_feasibility(
     )
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
     safe_matched_cards = jnp.maximum(matching, 0)
+    # Rows and columns are copy slots. An edge i -> j means the card currently
+    # occupying slot i can move to slot j during an alternating-path repair.
     alternating_edges = (
         (matching[:, None] >= 0)
         & compatible[safe_matched_cards]
@@ -2214,6 +2226,8 @@ def enforce_copy_feasibility(
     reachability = alternating_edges | jnp.eye(MAX_CARDS, dtype=jnp.bool_)
 
     def close_reachability(pivot, reachable):
+        """Add every slot path passing through one Floyd-Warshall pivot."""
+
         return reachable | (
             reachable[:, pivot, None] & reachable[pivot, None, :]
         )
@@ -2226,6 +2240,9 @@ def enforce_copy_feasibility(
     )
     free_slots = matching < 0
     reaches_free_slot = jnp.any(reachability & free_slots[None, :], axis=1)
+    # A forced card-to-slot edge can also release that card's currently matched
+    # slot. Indexing the closure by [candidate slot, released slot] detects the
+    # alternating cycle that repairs the displaced assignment.
     matched_card_slot = jnp.argmax(
         matching[:, None] == card_axis[None, :],
         axis=0,

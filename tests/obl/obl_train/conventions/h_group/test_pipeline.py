@@ -21,9 +21,11 @@ from obl.obl_train.conventions.h_group import program as h_group_program
 from obl.obl_train.conventions.h_group.contract import (
     ActionKind,
     CanonicalTransition,
+    HSMEvaluationFailureCategory,
+    HSMEvaluationPhase,
+    HSMInvariantDefect,
     MAX_ACTIONS,
     NUM_IDENTITIES,
-    HSMInvariantDefect,
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.pipeline import (
@@ -796,6 +798,73 @@ def test_owner_exact_knowledge_reuse_preserves_hindsight_public_modes() -> None:
     assert int(diagnostics.knowledge_frame_solve_request_count) == (
         int(diagnostics.knowledge_frame_cache_hit_count)
         + int(diagnostics.knowledge_frame_cache_miss_count)
+    )
+
+
+@pytest.mark.jax
+def test_owner_copy_exhaustion_preserves_public_failure_and_private_core() -> None:
+    """Copy contradiction publishes the same privacy-safe failure in both modes.
+
+    This owner-run scenario executes the real canonical HSM and is deliberately
+    excluded from fast implementation validation.
+    """
+
+    implementation = h_group.ArchiveReplaySpine(stage_executor=HSMStageExecutor())
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(182, dtype=jnp.uint32),
+        boundary_zero_game=h_group.boundary_zero_from_deck_order(
+            _standard_deck_order(),
+            num_players=2,
+        ),
+    )
+    visible_cards = archive.hand_card_ids[0, 1, :2]
+    # Bypass archive admission deliberately: two visible cards with a one-copy
+    # identity isolate downstream copy-feasibility failure publication.
+    contradictory_archive = archive.replace(
+        card_identity=archive.card_identity.at[visible_cards].set(
+            jnp.asarray(4, dtype=jnp.int8)
+        )
+    )
+    arguments = {
+        "target_boundary": jnp.asarray(0, dtype=jnp.int16),
+        "evidence_boundary": jnp.asarray(0, dtype=jnp.int16),
+        "perspective_player": jnp.asarray(0, dtype=jnp.int8),
+        "action_count": jnp.asarray(21, dtype=jnp.int8),
+        "noop_action_id": jnp.asarray(20, dtype=jnp.int8),
+        "legal_action_mask": jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        "semantic_profile": h_group.semantic_profile_from_config({}),
+    }
+
+    full = h_group.evaluate_hsm(
+        implementation,
+        contradictory_archive,
+        output_mode=h_group.FullDiagnosticMode(),
+        **arguments,
+    )
+    selected = h_group.evaluate_hsm(
+        implementation,
+        contradictory_archive,
+        output_mode=h_group.SelectedActionMode(),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int8),
+        **arguments,
+    )
+
+    for outcome in (full, selected):
+        assert not bool(outcome.success_valid)
+        assert bool(outcome.failure_valid)
+        assert int(outcome.failure.category) == int(
+            HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE
+        )
+        assert int(outcome.failure.phase) == int(HSMEvaluationPhase.EXACT_SOLVING)
+        assert not hasattr(outcome.failure.unsatisfiable_core, "identity")
+        assert not hasattr(outcome.failure.unsatisfiable_core, "identity_mask")
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            full.failure.unsatisfiable_core,
+            selected.failure.unsatisfiable_core,
+        )
     )
 
 

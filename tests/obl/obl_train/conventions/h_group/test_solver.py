@@ -2309,6 +2309,8 @@ def test_copy_solver_shares_matching_work_and_matches_exact_oracle() -> None:
     valid = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_).at[:3].set(True)
 
     def expand_mask(mask: int) -> int:
+        """Map fixture-local bits to canonical Physical Card Identity bits."""
+
         return sum(
             identity_bit
             for local_id, identity_bit in enumerate(identity_bits)
@@ -2316,6 +2318,8 @@ def test_copy_solver_shares_matching_work_and_matches_exact_oracle() -> None:
         )
 
     def oracle(pattern: tuple[int, ...]) -> tuple[bool, tuple[int, ...]]:
+        """Enumerate every capacity-valid assignment independently of matching."""
+
         expanded = tuple(expand_mask(mask) for mask in pattern)
         witnesses = tuple(
             assignment
