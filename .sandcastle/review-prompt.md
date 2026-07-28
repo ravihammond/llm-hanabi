@@ -47,7 +47,8 @@ git diff {{BASE_BRANCH}}...HEAD
    - `AGENTS.md`
    - `CONTEXT.md` if present
    - relevant files under `docs/adr/` if present
-   - `docs/standards/python-docstrings.md` if present
+   - Read `.sandcastle/CODING_STANDARDS.md` completely and apply it as mandatory
+     review criteria. Cite the relevant standard when reporting a standards finding.
    - relevant test/style/config files
 3. Read the diff carefully.
 4. Verify the implementation satisfies the issue and linked PRD.

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import path from 'node:path';
 import {test} from 'node:test';
 
@@ -10,6 +10,17 @@ function prompt(name: string) {
 function repositoryFile(name: string) {
   return readFileSync(path.join(process.cwd(), name), 'utf8');
 }
+
+test('review applies the Sandcastle coding standards', () => {
+  assert.equal(
+    existsSync(path.join(process.cwd(), '.sandcastle', 'CODING_STANDARDS.md')),
+    true,
+  );
+
+  const review = prompt('review-prompt.md');
+  assert.match(review, /`\.sandcastle\/CODING_STANDARDS\.md`/);
+  assert.doesNotMatch(review, /docs\/standards\/python-docstrings\.md/);
+});
 
 test('implementation and review keep generic submodule commits local for Sandcastle handoff', () => {
   for (const name of ['implement-prompt.md', 'review-prompt.md']) {
