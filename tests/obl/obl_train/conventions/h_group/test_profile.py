@@ -5,13 +5,16 @@ from __future__ import annotations
 import gzip
 import inspect
 import json
+import os
 import sys
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
+import psutil
 import pytest
 
 from obl.obl_train.conventions.h_group import archive as hsm_archive
@@ -276,6 +279,189 @@ def test_supervised_worker_rejects_out_of_order_phases(tmp_path) -> None:
     assert "out of order" in result.report
 
 
+def test_supervised_worker_times_out_with_heartbeat_and_complete_diagnostic(
+    tmp_path, capsys
+) -> None:
+    """Whole-command timeout stops a worker without publishing its partial result."""
+
+    worker = tmp_path / "timeout_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import sys",
+                "import time",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
+                "'phase': 'compilation'}) + '\\n')",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+    command_started = time.monotonic()
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        timeout_seconds=0.3,
+        heartbeat_interval_seconds=0.05,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+        command_started=command_started,
+    )
+
+    output = capsys.readouterr()
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
+    assert result.report.startswith("HSM PROFILER SUPERVISOR\n")
+    assert "Stop Reason: wall-time ceiling exceeded" in result.report
+    assert "Active Phase: compilation" in result.report
+    assert "Configured Limit: 0.300 s" in result.report
+    assert "Elapsed Time:" in result.report
+    assert "Current Process-Tree Memory:" in result.report
+    assert "Peak Process-Tree Memory:" in result.report
+    assert "Process-Tree Size:" in result.report
+    assert "Worker Exit State:" in result.report
+    assert "Termination Actions:" in result.report
+    assert "Phase History: compilation" in result.report
+    assert result.worker_exit_code != 0
+    assert "phase=compilation" in output.out
+    assert "elapsed=" in output.out
+    assert "memory=" in output.out
+    assert output.err == ""
+
+
+def test_supervised_worker_stops_at_combined_memory_ceiling(tmp_path) -> None:
+    """The default-safe boundary treats worker RSS as a hard combined ceiling."""
+
+    worker = tmp_path / "memory_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import time",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
+                "'phase': 'lowering'}) + '\\n')",
+                "payload = bytearray(8 * 1024 * 1024)",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        memory_limit_bytes=1,
+        timeout_seconds=2.0,
+        heartbeat_interval_seconds=1.0,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
+    assert "Stop Reason: combined-memory ceiling exceeded" in result.report
+    assert "Configured Limit: 1 bytes" in result.report
+    assert "Peak Process-Tree Memory:" in result.report
+    assert "Result: OK" not in result.report
+
+
+def test_supervised_worker_honors_graceful_process_group_exit(tmp_path) -> None:
+    """A cooperative worker exits during the bounded graceful-stop window."""
+
+    worker = tmp_path / "graceful_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import signal",
+                "import sys",
+                "import time",
+                "signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
+                "'phase': 'synchronization'}) + '\\n')",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        timeout_seconds=0.3,
+        heartbeat_interval_seconds=1.0,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.2,
+    )
+
+    assert not result.success
+    assert result.worker_exit_code == 0
+    assert "sent SIGTERM to worker process group" in result.report
+    assert "SIGKILL" not in result.report
+    assert "Worker Exit State: status 0" in result.report
+
+
+def test_supervised_worker_force_stops_and_reaps_descendant_process_tree(
+    tmp_path,
+) -> None:
+    """A descendant cannot escape accounting or a forced supervised stop."""
+
+    worker = tmp_path / "stubborn_tree_worker.py"
+    child_pid_path = tmp_path / "child.pid"
+    child_program = (
+        "import signal,time;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        "time.sleep(60)"
+    )
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "from pathlib import Path",
+                "import signal",
+                "import subprocess",
+                "import sys",
+                "import time",
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+                f"child = subprocess.Popen([sys.executable, '-c', {child_program!r}])",
+                "Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
+                "'phase': 'evaluation'}) + '\\n')",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker), str(child_pid_path)),
+        timeout_seconds=0.5,
+        heartbeat_interval_seconds=1.0,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    child_pid = int(child_pid_path.read_text(encoding="utf-8"))
+    assert not result.success
+    assert "Process-Tree Size: 2" in result.report
+    assert "sent SIGTERM to worker process group" in result.report
+    assert "sent SIGKILL to surviving worker process group" in result.report
+    assert not psutil.pid_exists(child_pid)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+
 def test_worker_config_round_trip_preserves_all_public_argument_meaning() -> None:
     """Cross-process transport preserves traversal precedence and coordinates."""
 
@@ -337,7 +523,16 @@ def test_installed_command_routes_supervised_success_to_stdout(
 
     output = capsys.readouterr()
     assert exit_status == 0
-    assert output.out == "supervised report\n"
+    assert output.out.startswith("supervised report\n")
+    assert "\nSUPERVISION\n" in output.out
+    assert "Memory Ceiling: 8.000 GiB" in output.out
+    assert "Wall-Time Ceiling: 120.000 s" in output.out
+    assert "Heartbeat Interval: 5.000 s" in output.out
+    assert "Sampling Interval: 0.250 s" in output.out
+    assert "Termination Grace: 2.000 s" in output.out
+    assert "Whole-Command Elapsed:" in output.out
+    assert "Peak Process-Tree Memory:" in output.out
+    assert "Peak Process-Tree Size:" in output.out
     assert output.err == ""
 
 
@@ -377,6 +572,63 @@ def test_installed_command_routes_supervised_failure_to_stderr(
     assert exit_status == 1
     assert output.out == ""
     assert output.err == "typed failure\n"
+
+
+def test_installed_command_applies_supervisor_arguments(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Parsed operational limits control the real installed-command supervisor."""
+
+    worker = tmp_path / "limited_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import sys",
+                "import time",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "sys.stderr.write('hidden Physical Card Identity: red five\\n')",
+                "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
+                "'phase': 'startup'}) + '\\n')",
+                "time.sleep(1)",
+            )
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hsm_profile,
+        "_profile_worker_command",
+        lambda config: (sys.executable, str(worker)),
+    )
+
+    exit_status = main(
+        (
+            "--preset-actions",
+            "",
+            "--timeout-seconds",
+            "0.3",
+            "--heartbeat-interval-seconds",
+            "0.05",
+            "--sample-interval-seconds",
+            "0.01",
+            "--termination-grace-seconds",
+            "0.05",
+        )
+    )
+
+    output = capsys.readouterr()
+    assert exit_status == 1
+    assert "HSM PROFILER SUPERVISOR" in output.err
+    assert "wall-time ceiling exceeded" in output.err
+    assert "red five" not in output.err
+    assert "Physical Card Identity" not in output.err
+    assert output.out
+    assert all(
+        line.startswith("HSM PROFILER HEARTBEAT") for line in output.out.splitlines()
+    )
+    assert "Result:" not in output.out
 
 
 def test_profile_coordinates_are_reproducible_and_require_a_traversal_source() -> None:
@@ -563,6 +815,40 @@ def test_command_uses_the_prd_interface_and_rejects_invalid_presets() -> None:
     assert boundary_zero.preset_action_ids == ()
     alias = parse_profile_args(("--replay-boundary", "1", "--manual-actions"))
     assert alias.replay_boundary == 1
+
+
+def test_command_defaults_every_profiler_run_to_safe_observable_limits(
+    capsys,
+) -> None:
+    """The installed command documents and applies every operational default."""
+
+    config = parse_profile_args(("--preset-actions", ""))
+
+    assert config.memory_limit_bytes == 8 * 1024**3
+    assert config.timeout_seconds == 120.0
+    assert config.heartbeat_interval_seconds == 5.0
+    assert config.sample_interval_seconds == 0.25
+    assert config.termination_grace_seconds == 2.0
+    assert not config.timeline
+    assert config.timeline_directory is None
+
+    with pytest.raises(SystemExit) as exit_info:
+        parse_profile_args(("--help",))
+
+    assert exit_info.value.code == 0
+    help_output = capsys.readouterr().out
+    compact_help = " ".join(help_output.split())
+    assert "default: 8 GiB" in compact_help
+    assert "default: 120 seconds" in compact_help
+    assert "default: 5 seconds" in compact_help
+    assert "default: 0.25 seconds" in compact_help
+    assert "default: 2 seconds" in compact_help
+    assert "disabled by default" in compact_help
+    assert "default when enabled: hsm-profiler-timeline" in compact_help
+
+    timeline_config = parse_profile_args(("--preset-actions", "", "--timeline"))
+    assert timeline_config.timeline
+    assert timeline_config.timeline_directory == Path("hsm-profiler-timeline")
 
 
 def test_command_help_uses_hsm_profiler_name(capsys) -> None:
@@ -818,6 +1104,53 @@ def test_profile_trace_setup_failure_is_observational(monkeypatch) -> None:
     assert all(span.elapsed_seconds is None for span in capture.measurements)
 
 
+def test_explicit_profile_timeline_persists_at_requested_location(
+    tmp_path, monkeypatch
+) -> None:
+    """Opt-in timeline collection keeps its privacy-restricted output directory."""
+
+    timeline_directory = tmp_path / "requested-timeline"
+
+    class _TraceContext:
+        def __enter__(self):
+            return None
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            del exc_type, exc_value, traceback
+            trace = {
+                "traceEvents": [
+                    {
+                        "ph": "X",
+                        "name": "hsm_evaluation",
+                        "pid": 1,
+                        "tid": 1,
+                        "ts": 0.0,
+                        "dur": 1000.0,
+                    }
+                ]
+            }
+            with gzip.open(
+                timeline_directory / "perfetto_trace.json.gz",
+                mode="wt",
+                encoding="utf-8",
+            ) as stream:
+                json.dump(trace, stream)
+
+    monkeypatch.setattr(
+        jax.profiler,
+        "trace",
+        lambda path, **kwargs: _TraceContext(),
+    )
+
+    with collect_profile_trace(output_directory=timeline_directory) as capture:
+        pass
+
+    assert timeline_directory.is_dir()
+    assert timeline_directory.stat().st_mode & 0o077 == 0
+    assert (timeline_directory / "perfetto_trace.json.gz").is_file()
+    assert capture.measurements[0].elapsed_seconds == 0.001
+
+
 def test_disabled_device_measurement_is_not_rendered_as_zero() -> None:
     """An uncompiled optional cache remains distinct from zero activity."""
 
@@ -885,6 +1218,51 @@ def test_profile_dispatch_lowers_compiles_dispatches_and_synchronizes_once() -> 
         ProfileWorkerPhase.EVALUATION,
         ProfileWorkerPhase.SYNCHRONIZATION,
     ]
+
+
+def test_profile_dispatch_does_not_create_a_timeline_by_default(monkeypatch) -> None:
+    """Normal dispatch avoids JAX tracing and temporary observational artifacts."""
+
+    trace_directories_created = 0
+
+    def record_trace_directory(*args, **kwargs):
+        nonlocal trace_directories_created
+        del args, kwargs
+        trace_directories_created += 1
+        raise AssertionError("normal dispatch requested timeline storage")
+
+    monkeypatch.setattr(
+        hsm_profile_instrumentation.tempfile,
+        "TemporaryDirectory",
+        record_trace_directory,
+    )
+
+    class _Executable:
+        def __call__(self, archive, legal_action_mask):
+            del archive, legal_action_mask
+            return "result"
+
+    class _Lowered:
+        def compile(self):
+            return _Executable()
+
+    class _Operation:
+        def lower(self, archive, legal_action_mask):
+            del archive, legal_action_mask
+            return _Lowered()
+
+    now = iter(range(0, 6_000_000, 1_000_000))
+    dispatched = hsm_profile._compile_dispatch_and_synchronize_profiled(
+        _Operation(),
+        "archive",
+        "legal",
+        clock_ns=lambda: next(now),
+        synchronize=lambda result: None,
+    )
+
+    assert dispatched.device_result == "result"
+    assert trace_directories_created == 0
+    assert all(span.elapsed_seconds is None for span in dispatched.stage_measurements)
 
 
 def test_instrumentation_is_selected_as_a_separate_hsm_implementation() -> None:
