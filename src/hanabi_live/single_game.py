@@ -751,7 +751,14 @@ def run_persistent_single_game(
     )
     hsm_generation_id = int(created_game.hsm_archive_generation_id)
     if diagnostics is not None and hsm_generation_id < 1:
-        raise ValueError("Hanabi.live omitted the initial HSM Archive Generation ID")
+        # HSM inspection is optional game telemetry. An older Hanabi.live
+        # server cannot provide a safely correlated archive, but it must not
+        # prevent the authoritative game and bot runtimes from starting.
+        diagnostics.disable_after_internal_defect(
+            ValueError("Hanabi.live omitted the initial HSM Archive Generation ID")
+        )
+        diagnostics.close()
+        diagnostics = None
 
     try:
         if willflame_players and willflame_runtime is None:
@@ -980,7 +987,9 @@ def _run_persistent_attempt(
         last_event_count = len(events)
         if hsm_diagnostics is not None:
             try:
-                if not status.get("game_finished"):
+                if status.get("active_game_started") and not status.get(
+                    "game_finished"
+                ):
                     hsm_diagnostics.publish_current_legal_actions(
                         list(status.get("legal_actions") or [])
                     )

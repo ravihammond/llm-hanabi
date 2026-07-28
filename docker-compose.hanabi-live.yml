@@ -28,7 +28,7 @@ services:
       dockerfile: docker/hanabi-live.Dockerfile
       target: server
       args:
-        HANABI_LIVE_COMMIT: 91eca7726d1189338b9405d205c8a15275e18cad
+        HANABI_LIVE_COMMIT: 93bfbf4453b5b91abbb9cfe922e6546c9215911b
     depends_on:
       hanabi-live-db:
         condition: service_healthy

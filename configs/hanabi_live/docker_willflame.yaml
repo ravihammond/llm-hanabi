@@ -1,8 +1,5 @@
 mode: single_game
 players:
-        - human:
-                  location: local
-                  name: Ravi
         - willflame:
                   name: "Willflame 1"
                   level: 1
@@ -12,3 +9,6 @@ players:
         - willflame:
                   name: "Willflame 3"
                   level: 1
+        - human:
+                  location: local
+                  name: Ravi

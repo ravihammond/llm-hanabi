@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from hanabi_live import cli
+from hanabi_live import single_game as single_game_module
 from hanabi_live import timing
 from hanabi_live.bot_protocol import BotFailureError
 from hanabi_live.control_api import CreatedSingleGame
@@ -169,6 +170,132 @@ def test_partial_repository_bot_startup_shuts_down_bridges_already_started(
         )
 
     assert shutdowns == ["roster_player_1"]
+
+
+def test_hsm_boundary_legal_projection_waits_until_single_game_starts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _human_payload()
+    legal_actions = ['{"type":0,"target":0,"value":0}']
+    statuses = [
+        {
+            "hsm_archive_generation_id": 1,
+            "active_game_started": False,
+            "game_finished": False,
+            "canonical_public_events": [],
+            "legal_actions": [],
+            "hsm_snapshot_requests": [],
+            "hsm_physical_truth_requests": [],
+            "restart_request": None,
+        },
+        {
+            "hsm_archive_generation_id": 1,
+            "active_game_started": True,
+            "game_finished": False,
+            "canonical_public_events": [],
+            "current_turn_roster_player_id": "roster_player_1",
+            "legal_actions": legal_actions,
+            "hsm_snapshot_requests": [],
+            "hsm_physical_truth_requests": [],
+            "restart_request": None,
+        },
+    ]
+
+    class FakeDiagnostics:
+        active_generation_id: int | None = None
+
+        def __init__(self) -> None:
+            self.published_legal_actions: list[list[str]] = []
+
+        def start_game(self, *, generation_id: int, **_kwargs: object) -> None:
+            self.active_generation_id = generation_id
+
+        def publish_current_legal_actions(self, actions: list[str]) -> None:
+            self.published_legal_actions.append(actions)
+
+        def close(self) -> None:
+            return None
+
+    class FakeControlClient:
+        def get_session_status(self, game_id: str) -> dict:
+            assert game_id == "single_game_102"
+            if statuses:
+                return statuses.pop(0)
+            raise KeyboardInterrupt
+
+    diagnostics = FakeDiagnostics()
+    monkeypatch.setattr(
+        single_game_module,
+        "_create_hsm_diagnostics",
+        lambda **_kwargs: diagnostics,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        run_persistent_single_game(
+            created_game=CreatedSingleGame(
+                game_id="single_game_102",
+                mode="single_game",
+                game_seed=102,
+                layout_source="payload",
+                seat_order=[1, 0],
+                join_links={"roster_player_0": "http://localhost/join/controller"},
+                table_id=1,
+                hsm_archive_generation_id=1,
+            ),
+            payload=payload,
+            replay_dir=tmp_path,
+            control_client=FakeControlClient(),  # type: ignore[arg-type]
+            poll_interval_seconds=0,
+        )
+
+    assert diagnostics.published_legal_actions == [legal_actions]
+
+
+def test_missing_initial_hsm_generation_disables_only_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _human_payload()
+
+    class FakeDiagnostics:
+        def __init__(self) -> None:
+            self.disabled_errors: list[Exception] = []
+            self.close_count = 0
+
+        def disable_after_internal_defect(self, error: Exception) -> None:
+            self.disabled_errors.append(error)
+
+        def close(self) -> None:
+            self.close_count += 1
+
+    diagnostics = FakeDiagnostics()
+    monkeypatch.setattr(
+        single_game_module,
+        "_create_hsm_diagnostics",
+        lambda **_kwargs: diagnostics,
+    )
+
+    run_persistent_single_game(
+        created_game=CreatedSingleGame(
+            game_id="single_game_102",
+            mode="single_game",
+            game_seed=102,
+            layout_source="payload",
+            seat_order=[1, 0],
+            join_links={"roster_player_0": "http://localhost/join/controller"},
+            table_id=1,
+        ),
+        payload=payload,
+        replay_dir=tmp_path,
+        control_client=object(),  # type: ignore[arg-type]
+        stop_after_ready=True,
+    )
+
+    assert [str(error) for error in diagnostics.disabled_errors] == [
+        "Hanabi.live omitted the initial HSM Archive Generation ID"
+    ]
+    assert diagnostics.close_count == 1
 
 
 def test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt(
@@ -419,16 +546,14 @@ def test_cli_human_only_single_game_stays_persistent_until_ctrl_c(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
-    config_path.write_text(
-        """
+    config_path.write_text("""
 mode: single_game
 game:
   seed: 500
 players:
   - human: local
   - human: local
-""".strip()
-    )
+""".strip())
     lifecycle: list[str] = []
 
     class FakeStack:
@@ -492,7 +617,9 @@ players:
 
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(cli, "resolve_seeded_initial_layout", lambda *_args, **_kwargs: layout)
+    monkeypatch.setattr(
+        cli, "resolve_seeded_initial_layout", lambda *_args, **_kwargs: layout
+    )
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
     monkeypatch.setattr(cli, "run_persistent_single_game", fake_persistent_runner)
     exit_code = cli.main(
