@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -121,16 +122,14 @@ class ProfileConfig:
             raise ValueError("standard Hanabi requires two to five players")
         if self.memory_limit_bytes <= 0:
             raise ValueError("memory limit must be positive")
-        if (
-            min(
-                self.timeout_seconds,
-                self.heartbeat_interval_seconds,
-                self.sample_interval_seconds,
-                self.termination_grace_seconds,
-            )
-            <= 0
-        ):
-            raise ValueError("profiler timing limits must be positive")
+        timing_limits = (
+            self.timeout_seconds,
+            self.heartbeat_interval_seconds,
+            self.sample_interval_seconds,
+            self.termination_grace_seconds,
+        )
+        if not all(math.isfinite(value) and value > 0 for value in timing_limits):
+            raise ValueError("profiler timing limits must be positive and finite")
         if self.timeline_directory is not None and not self.timeline:
             raise ValueError("timeline directory requires --timeline")
 
@@ -916,8 +915,8 @@ def _non_negative(value: str) -> int:
 
 def _positive_float(value: str) -> float:
     parsed = float(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive")
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be positive and finite")
     return parsed
 
 

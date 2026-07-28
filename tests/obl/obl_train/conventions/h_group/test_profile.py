@@ -251,6 +251,51 @@ def test_supervised_worker_routes_manual_input_and_output_through_parent(
     assert captured.err == ""
 
 
+def test_supervised_worker_keeps_supervising_while_manual_input_blocks(
+    tmp_path, capsys
+) -> None:
+    """Manual input cannot suspend heartbeats or the whole-command timeout."""
+
+    worker = tmp_path / "blocked_input_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import time",
+                "protocol_fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "input_fd = int(os.environ['HSM_PROFILER_INPUT_FD'])",
+                "protocol = os.fdopen(protocol_fd, 'w', encoding='utf-8', "
+                "buffering=1)",
+                "responses = os.fdopen(input_fd, 'r', encoding='utf-8')",
+                "protocol.write(json.dumps({'version': 1, "
+                "'kind': 'input_request', 'prompt': 'Action: '}) + '\\n')",
+                "responses.readline()",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+    started = time.monotonic()
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        input_fn=lambda prompt: time.sleep(1.0) or "7",
+        timeout_seconds=0.15,
+        heartbeat_interval_seconds=0.03,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    elapsed = time.monotonic() - started
+    output = capsys.readouterr()
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
+    assert "wall-time ceiling exceeded" in result.report
+    assert "HSM PROFILER HEARTBEAT" in output.out
+    assert elapsed < 0.75
+
+
 def test_supervised_worker_rejects_out_of_order_phases(tmp_path) -> None:
     """Phase transitions are validated without parsing human-readable logs."""
 
@@ -296,6 +341,8 @@ def test_supervised_worker_times_out_with_heartbeat_and_complete_diagnostic(
                 "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
                 "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
                 "'phase': 'compilation'}) + '\\n')",
+                "sys.stderr.write('worker error\\n')",
+                "sys.stderr.flush()",
                 "time.sleep(60)",
             )
         ),
@@ -326,11 +373,38 @@ def test_supervised_worker_times_out_with_heartbeat_and_complete_diagnostic(
     assert "Worker Exit State:" in result.report
     assert "Termination Actions:" in result.report
     assert "Phase History: compilation" in result.report
+    assert "Per-Phase Observations:" in result.report
+    assert "compilation(samples=" in result.report
+    assert "Captured Worker Errors: 13 bytes captured" in result.report
+    assert "worker error" not in result.report
     assert result.worker_exit_code != 0
     assert "phase=compilation" in output.out
     assert "elapsed=" in output.out
     assert "memory=" in output.out
     assert output.err == ""
+
+
+def test_supervised_worker_timeout_is_not_delayed_by_sampling_interval(
+    tmp_path,
+) -> None:
+    """The wall-time ceiling remains hard when sampling is less frequent."""
+
+    worker = tmp_path / "slow_sampling_worker.py"
+    worker.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    started = time.monotonic()
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        timeout_seconds=0.15,
+        heartbeat_interval_seconds=1.0,
+        sample_interval_seconds=2.0,
+        termination_grace_seconds=0.05,
+    )
+
+    elapsed = time.monotonic() - started
+    assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
+    assert "wall-time ceiling exceeded" in result.report
+    assert elapsed < 0.75
 
 
 def test_supervised_worker_stops_at_combined_memory_ceiling(tmp_path) -> None:
@@ -369,6 +443,82 @@ def test_supervised_worker_stops_at_combined_memory_ceiling(tmp_path) -> None:
     assert "Configured Limit: 1 bytes" in result.report
     assert "Peak Process-Tree Memory:" in result.report
     assert "Result: OK" not in result.report
+
+
+def test_supervised_worker_aggregates_descendant_memory_at_the_ceiling(
+    tmp_path,
+) -> None:
+    """Worker and child RSS are added before applying the memory ceiling."""
+
+    worker = tmp_path / "aggregate_memory_worker.py"
+    root_rss_path = tmp_path / "root-rss"
+    child_rss_path = tmp_path / "child-rss"
+    memory_limit_bytes = 50 * 1024**2
+    child_program = "\n".join(
+        (
+            "import signal",
+            "import sys",
+            "import time",
+            "from pathlib import Path",
+            "import psutil",
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+            "payload = []",
+            "process = psutil.Process()",
+            "while process.memory_info().rss < 44 * 1024**2:",
+            "    payload.append(bytearray(1024**2))",
+            "    Path(sys.argv[1]).write_text(",
+            "        str(process.memory_info().rss), encoding='utf-8'",
+            "    )",
+            "    time.sleep(0.02)",
+            "time.sleep(60)",
+        )
+    )
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "from pathlib import Path",
+                "import psutil",
+                "import subprocess",
+                "import sys",
+                "import time",
+                "Path(sys.argv[1]).write_text(",
+                "    str(psutil.Process().memory_info().rss), encoding='utf-8'",
+                ")",
+                f"subprocess.Popen([sys.executable, '-c', {child_program!r}, "
+                "sys.argv[2]])",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
+                "'phase': 'evaluation'}) + '\\n')",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker(
+        (
+            sys.executable,
+            str(worker),
+            str(root_rss_path),
+            str(child_rss_path),
+        ),
+        memory_limit_bytes=memory_limit_bytes,
+        timeout_seconds=3.0,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    root_rss = int(root_rss_path.read_text(encoding="utf-8"))
+    child_rss = int(child_rss_path.read_text(encoding="utf-8"))
+    assert root_rss < memory_limit_bytes
+    assert child_rss < memory_limit_bytes
+    assert root_rss + child_rss > memory_limit_bytes
+    assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
+    assert "combined-memory ceiling exceeded" in result.report
+    assert "Process-Tree Size: 2" in result.report
 
 
 def test_supervised_worker_honors_graceful_process_group_exit(tmp_path) -> None:
@@ -460,6 +610,61 @@ def test_supervised_worker_force_stops_and_reaps_descendant_process_tree(
     assert not psutil.pid_exists(child_pid)
     with pytest.raises(ProcessLookupError):
         os.kill(child_pid, 0)
+
+
+def test_supervised_worker_cleans_up_descendant_after_orderly_result(
+    tmp_path,
+) -> None:
+    """An orderly worker result cannot leave a helper process orphaned."""
+
+    worker = tmp_path / "orderly_orphan_worker.py"
+    child_pid_path = tmp_path / "orderly-child.pid"
+    child_program = (
+        "import signal,time;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        "time.sleep(60)"
+    )
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "from pathlib import Path",
+                "import subprocess",
+                "import sys",
+                "import time",
+                f"child = subprocess.Popen([sys.executable, '-c', {child_program!r}])",
+                "Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
+                "'phase': 'startup'}) + '\\n')",
+                "time.sleep(0.15)",
+                "stream.write(json.dumps({'version': 1, 'kind': 'result', "
+                "'report': 'complete\\n'}) + '\\n')",
+                "stream.write(json.dumps({'version': 1, 'kind': 'exit'}) + '\\n')",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker), str(child_pid_path)),
+        timeout_seconds=2.0,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    child_pid = int(child_pid_path.read_text(encoding="utf-8"))
+    try:
+        assert result.success
+        assert not psutil.pid_exists(child_pid)
+    finally:
+        if psutil.pid_exists(child_pid):
+            child = psutil.Process(child_pid)
+            child.kill()
+            child.wait(timeout=1.0)
 
 
 def test_worker_config_round_trip_preserves_all_public_argument_meaning() -> None:
@@ -592,6 +797,10 @@ def test_installed_command_applies_supervisor_arguments(
                 "sys.stderr.write('hidden Physical Card Identity: red five\\n')",
                 "stream.write(json.dumps({'version': 1, 'kind': 'phase', "
                 "'phase': 'startup'}) + '\\n')",
+                "stream.write(json.dumps({'version': 1, 'kind': 'exception', "
+                "'exception_type': 'RuntimeError', "
+                "'message': 'hidden Physical Card Identity: red five', "
+                "'traceback': 'private traceback: red five'}) + '\\n')",
                 "time.sleep(1)",
             )
         ),
@@ -622,6 +831,9 @@ def test_installed_command_applies_supervisor_arguments(
     assert exit_status == 1
     assert "HSM PROFILER SUPERVISOR" in output.err
     assert "wall-time ceiling exceeded" in output.err
+    assert "Exception Details: RuntimeError; message=" in output.err
+    assert "traceback=" in output.err
+    assert "Captured Worker Errors:" in output.err
     assert "red five" not in output.err
     assert "Physical Card Identity" not in output.err
     assert output.out
@@ -849,6 +1061,21 @@ def test_command_defaults_every_profiler_run_to_safe_observable_limits(
     timeline_config = parse_profile_args(("--preset-actions", "", "--timeline"))
     assert timeline_config.timeline
     assert timeline_config.timeline_directory == Path("hsm-profiler-timeline")
+
+
+@pytest.mark.parametrize("value", ("nan", "inf", "-inf"))
+def test_command_rejects_non_finite_supervision_controls(value) -> None:
+    """Operational timing controls must remain finite to preserve supervision."""
+
+    with pytest.raises(SystemExit):
+        parse_profile_args(
+            (
+                "--preset-actions",
+                "",
+                "--timeout-seconds",
+                value,
+            )
+        )
 
 
 def test_command_help_uses_hsm_profiler_name(capsys) -> None:

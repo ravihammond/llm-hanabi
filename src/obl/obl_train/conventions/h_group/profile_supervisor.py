@@ -72,6 +72,9 @@ class _ProtocolState:
     failure_kind: ProfileWorkerFailureKind | None = None
     orderly_exit: bool = False
     exception_type: str | None = None
+    exception_message_bytes: int = 0
+    exception_traceback_bytes: int = 0
+    input_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,25 @@ class _TreeSample:
     rss_bytes: int
     process_count: int
     processes: tuple[psutil.Process, ...]
+
+
+@dataclass
+class _PhaseObservation:
+    samples: int = 0
+    last_elapsed_seconds: float = 0.0
+    peak_memory_bytes: int = 0
+    peak_process_count: int = 0
+
+    def record(self, *, elapsed_seconds: float, sample: _TreeSample) -> None:
+        """Retain bounded, privacy-safe resource data for one active phase."""
+
+        self.samples += 1
+        self.last_elapsed_seconds = elapsed_seconds
+        self.peak_memory_bytes = max(self.peak_memory_bytes, sample.rss_bytes)
+        self.peak_process_count = max(
+            self.peak_process_count,
+            sample.process_count,
+        )
 
 
 class _ProtocolError(ValueError):
@@ -117,6 +139,38 @@ def _read_protocol(stream: TextIO, messages: queue.Queue[tuple[str, Any]]) -> No
         messages.put(("eof", None))
 
 
+def _read_parent_input(
+    prompt: str,
+    input_fn: Callable[[str], str],
+    messages: queue.Queue[tuple[str, Any]],
+) -> None:
+    """Read terminal input without suspending process-tree supervision."""
+
+    try:
+        response = input_fn(prompt)
+    except (EOFError, KeyboardInterrupt) as error:
+        input_message = {
+            "version": PROTOCOL_VERSION,
+            "kind": "input_error",
+            "message": str(error),
+        }
+    except BaseException as error:
+        messages.put(("input_failure", error))
+        return
+    else:
+        if not isinstance(response, str):
+            messages.put(
+                ("input_failure", _ProtocolError("parent input response is not text"))
+            )
+            return
+        input_message = {
+            "version": PROTOCOL_VERSION,
+            "kind": "input_response",
+            "value": response,
+        }
+    messages.put(("input", input_message))
+
+
 def _process_tree_sample(worker_pid: int) -> _TreeSample:
     """Return one race-safe RSS sample for the worker and descendants."""
 
@@ -147,10 +201,7 @@ def _process_tree_sample(worker_pid: int) -> _TreeSample:
 def _apply_message(
     message: dict[str, Any],
     state: _ProtocolState,
-    *,
-    input_fn: Callable[[str], str],
-    input_stream: TextIO,
-) -> None:
+) -> str | None:
     """Apply one protocol message to the parent-owned terminal state."""
 
     kind = message.get("kind")
@@ -161,37 +212,24 @@ def _apply_message(
             phase = ProfileWorkerPhase(message.get("phase"))
         except ValueError as error:
             raise _ProtocolError("worker emitted an unknown phase") from error
+        # Declaration order defines the protocol's monotonic phase order.
         phase_order = tuple(ProfileWorkerPhase)
         if state.phases and phase_order.index(phase) <= phase_order.index(
             state.phases[-1]
         ):
             raise _ProtocolError("worker phases are out of order")
         state.phases.append(phase)
-        return
+        return None
     if kind == "input_request":
         if state.orderly_exit or state.report is not None:
             raise _ProtocolError("worker requested input after completion")
+        if state.input_pending:
+            raise _ProtocolError("worker repeated an unresolved input request")
         prompt = message.get("prompt")
         if not isinstance(prompt, str):
             raise _ProtocolError("worker input prompt is not text")
-        try:
-            response = input_fn(prompt)
-        except (EOFError, KeyboardInterrupt) as error:
-            input_message = {
-                "version": PROTOCOL_VERSION,
-                "kind": "input_error",
-                "message": str(error),
-            }
-        else:
-            if not isinstance(response, str):
-                raise _ProtocolError("parent input response is not text")
-            input_message = {
-                "version": PROTOCOL_VERSION,
-                "kind": "input_response",
-                "value": response,
-            }
-        input_stream.write(json.dumps(input_message, separators=(",", ":")) + "\n")
-        return
+        state.input_pending = True
+        return prompt
     if kind in {"result", "failure", "exception"}:
         if (
             state.orderly_exit
@@ -204,7 +242,7 @@ def _apply_message(
             if not isinstance(value, str):
                 raise _ProtocolError("worker result report is not text")
             state.report = value
-            return
+            return None
         if kind == "failure":
             try:
                 state.failure_kind = ProfileWorkerFailureKind(
@@ -218,7 +256,7 @@ def _apply_message(
             if not isinstance(value, str):
                 raise _ProtocolError("worker failure report is not text")
             state.report = value
-            return
+            return None
         exception_type = message.get("exception_type")
         exception_message = message.get("message")
         traceback_text = message.get("traceback")
@@ -229,16 +267,30 @@ def _apply_message(
             raise _ProtocolError("worker exception fields must contain text")
         state.failure_kind = ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION
         state.exception_type = exception_type
+        state.exception_message_bytes = len(exception_message.encode("utf-8"))
+        state.exception_traceback_bytes = len(traceback_text.encode("utf-8"))
         state.report = f"{exception_type}: {exception_message}\n{traceback_text}\n"
-        return
+        return None
     if kind == "exit":
         if state.orderly_exit:
             raise _ProtocolError("worker repeated its orderly exit")
         if state.report is None:
             raise _ProtocolError("worker exited before a terminal result")
         state.orderly_exit = True
-        return
+        return None
     raise _ProtocolError("worker emitted an unknown message kind")
+
+
+def _process_group_exists(process_group_id: int) -> bool:
+    """Return whether any process remains in the worker-owned process group."""
+
+    try:
+        os.killpg(process_group_id, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _terminate_process_group(
@@ -251,7 +303,12 @@ def _terminate_process_group(
 
     actions: list[str] = []
     graceful_deadline = time.monotonic() + grace_seconds
-    if process.poll() is None:
+    _, initial_survivors = psutil.wait_procs(list(observed_processes), timeout=0)
+    if (
+        process.poll() is None
+        or initial_survivors
+        or _process_group_exists(process.pid)
+    ):
         try:
             os.killpg(process.pid, signal.SIGTERM)
             actions.append("sent SIGTERM to worker process group")
@@ -268,7 +325,7 @@ def _terminate_process_group(
         pass
     remaining_grace = max(0.0, graceful_deadline - time.monotonic())
     _, survivors = psutil.wait_procs(list(observed_processes), timeout=remaining_grace)
-    if process.poll() is None or survivors:
+    if process.poll() is None or survivors or _process_group_exists(process.pid):
         try:
             os.killpg(process.pid, signal.SIGKILL)
             actions.append("sent SIGKILL to surviving worker process group")
@@ -313,11 +370,32 @@ def _resource_failure_report(
     termination_actions: tuple[str, ...],
     phases: list[ProfileWorkerPhase],
     exception_details: str | None,
+    phase_observations: dict[str, _PhaseObservation],
+    captured_worker_error_bytes: int,
 ) -> str:
     """Render one comprehensive, operational-only supervisor failure."""
 
     phase_history = " -> ".join(phase.value for phase in phases) or "none"
     details = exception_details.strip() if exception_details else "unavailable"
+    observations = "; ".join(
+        (
+            f"{phase}(samples={observation.samples}, "
+            f"last_elapsed={observation.last_elapsed_seconds:.3f}s, "
+            f"peak_memory={observation.peak_memory_bytes}B, "
+            f"peak_processes={observation.peak_process_count})"
+        )
+        for phase, observation in phase_observations.items()
+    )
+    if not observations:
+        observations = "none"
+    captured_errors = (
+        "none"
+        if captured_worker_error_bytes == 0
+        else (
+            f"{captured_worker_error_bytes} bytes captured; content withheld "
+            "by Observer-Legal privacy boundary"
+        )
+    )
     return "\n".join(
         (
             "HSM PROFILER SUPERVISOR",
@@ -340,7 +418,9 @@ def _resource_failure_report(
             f"Worker Exit State: {_exit_state(worker_exit_code)}",
             f"Termination Actions: {'; '.join(termination_actions)}",
             f"Phase History: {phase_history}",
+            f"Per-Phase Observations: {observations}",
             f"Exception Details: {details}",
+            f"Captured Worker Errors: {captured_errors}",
             "",
         )
     )
@@ -394,6 +474,7 @@ def supervise_profile_worker(
     peak_memory_bytes = 0
     peak_process_count = 0
     current_sample = _TreeSample(0, 0, ())
+    phase_observations: dict[str, _PhaseObservation] = {}
     observed: dict[int, psutil.Process] = {}
     termination_actions: tuple[str, ...] = ()
 
@@ -450,17 +531,37 @@ def supervise_profile_worker(
                         break
                     if event == "line":
                         try:
-                            _apply_message(
+                            prompt = _apply_message(
                                 _read_message(payload),
                                 state,
-                                input_fn=input_fn,
-                                input_stream=input_stream,
                             )
+                            if prompt is not None:
+                                threading.Thread(
+                                    target=_read_parent_input,
+                                    args=(prompt, input_fn, messages),
+                                    name="hsm-profiler-input-reader",
+                                    daemon=True,
+                                ).start()
                         except (OSError, TypeError, ValueError) as error:
                             protocol_error = str(error)
                             break
                     elif event == "error":
                         protocol_error = str(payload)
+                        break
+                    elif event == "input":
+                        try:
+                            input_stream.write(
+                                json.dumps(payload, separators=(",", ":")) + "\n"
+                            )
+                        except OSError as error:
+                            protocol_error = str(error)
+                            break
+                        state.input_pending = False
+                    elif event == "input_failure":
+                        protocol_error = (
+                            "parent input failed "
+                            f"({type(payload).__name__}: {payload})"
+                        )
                         break
                     else:
                         protocol_eof = True
@@ -475,6 +576,11 @@ def supervise_profile_worker(
                 peak_process_count = max(
                     peak_process_count, current_sample.process_count
                 )
+                active_phase = state.phases[-1].value if state.phases else "startup"
+                phase_observations.setdefault(
+                    active_phase,
+                    _PhaseObservation(),
+                ).record(elapsed_seconds=elapsed, sample=current_sample)
                 if current_sample.rss_bytes > memory_limit_bytes:
                     resource_reason = "combined-memory ceiling exceeded"
                     breach_elapsed_seconds = elapsed
@@ -489,7 +595,6 @@ def supervise_profile_worker(
                     configured_limit = f"{timeout_seconds:.3f} s"
                     break
                 if now >= next_heartbeat:
-                    active_phase = state.phases[-1].value if state.phases else "startup"
                     print(
                         "HSM PROFILER HEARTBEAT "
                         f"phase={active_phase} elapsed={elapsed:.3f}s "
@@ -501,7 +606,13 @@ def supervise_profile_worker(
                     next_heartbeat = now + heartbeat_interval_seconds
                 if process.poll() is not None and protocol_eof and messages.empty():
                     break
-                time.sleep(sample_interval_seconds)
+                time.sleep(
+                    min(
+                        sample_interval_seconds,
+                        max(0.0, started + timeout_seconds - now),
+                        max(0.0, next_heartbeat - now),
+                    )
+                )
 
             if resource_reason is not None or protocol_error is not None:
                 termination_actions = _terminate_process_group(
@@ -511,6 +622,11 @@ def supervise_profile_worker(
                 )
             else:
                 process.wait()
+                termination_actions = _terminate_process_group(
+                    process,
+                    tuple(observed.values()),
+                    grace_seconds=termination_grace_seconds,
+                )
             reader.join(timeout=termination_grace_seconds)
 
         worker_exit_code = process.returncode
@@ -536,18 +652,25 @@ def supervise_profile_worker(
                 phases=state.phases,
                 exception_details=(
                     (
-                        f"{state.exception_type} "
-                        "(message and traceback withheld by privacy boundary)"
+                        f"{state.exception_type}; "
+                        f"message={state.exception_message_bytes} bytes and "
+                        f"traceback={state.exception_traceback_bytes} bytes captured; "
+                        "content withheld by Observer-Legal privacy boundary"
                     )
                     if state.exception_type is not None
                     else None
                 ),
+                phase_observations=phase_observations,
+                captured_worker_error_bytes=len(captured_stderr.encode("utf-8")),
             ),
             phases=tuple(state.phases),
             worker_exit_code=worker_exit_code,
             failure_kind=ProfileWorkerFailureKind.RESOURCE_LIMIT,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
+            elapsed_seconds=breach_elapsed_seconds,
+            peak_memory_bytes=peak_memory_bytes,
+            peak_process_count=peak_process_count,
         )
     if protocol_error is not None:
         return _malformed_run(
