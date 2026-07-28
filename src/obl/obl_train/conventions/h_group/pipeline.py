@@ -212,6 +212,8 @@ def _compile_chronological_knowledge(
     *,
     capacity_manifest: CapacityManifest,
 ) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
+    """Compile chronological knowledge and its structural defect."""
+
     from .compiler import (
         compile_chronological_knowledge,
         compiled_program_invariant_defect,
@@ -232,6 +234,8 @@ def _compile_boundary_zero_chronological_knowledge(
     *,
     capacity_manifest: CapacityManifest,
 ) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
+    """Compile current-root knowledge and its structural defect at Boundary 0."""
+
     from .compiler import (
         compile_boundary_zero_chronological_knowledge,
         compiled_program_invariant_defect,
@@ -253,6 +257,8 @@ def _compile_multi_root_semantics(
     *,
     capacity_manifest: CapacityManifest,
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
+    """Compile multi-root semantics and its structural defect."""
+
     from .compiler import (
         compile_multi_root_semantics,
         compiled_program_invariant_defect,
@@ -271,6 +277,8 @@ def _compile_boundary_zero_semantics(
     *,
     capacity_manifest: CapacityManifest,
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
+    """Compile Boundary-0 current-root semantics and its structural defect."""
+
     from .compiler import (
         compile_boundary_zero_semantics,
         compiled_program_invariant_defect,
@@ -294,6 +302,8 @@ def _solve_and_project_full_diagnostic(
     *,
     capacity_manifest: CapacityManifest,
 ) -> HSMFullDiagnosticOutcome:
+    """Solve and publish exact full diagnostics."""
+
     from .compiler import project_compiled_full_diagnostic
     from .outcomes import full_diagnostic_outcome
 
@@ -316,6 +326,8 @@ def _solve_and_project_boundary_zero_full_diagnostic(
     *,
     capacity_manifest: CapacityManifest,
 ) -> HSMFullDiagnosticOutcome:
+    """Solve and publish exact Boundary-0 full diagnostics."""
+
     from .compiler import project_boundary_zero_full_diagnostic
     from .outcomes import full_diagnostic_outcome
 
@@ -339,6 +351,8 @@ def _solve_and_project_selected_action(
     *,
     capacity_manifest: CapacityManifest,
 ) -> HSMSelectedActionOutcome:
+    """Solve and publish one exact selected-action projection."""
+
     from .compiler import project_compiled_knowledge
     from .outcomes import selected_action_outcome
 
@@ -363,6 +377,8 @@ def _solve_and_project_boundary_zero_selected_action(
     *,
     capacity_manifest: CapacityManifest,
 ) -> HSMSelectedActionOutcome:
+    """Solve and publish one exact Boundary-0 selected-action projection."""
+
     from .compiler import project_boundary_zero_knowledge
     from .outcomes import selected_action_outcome
 
