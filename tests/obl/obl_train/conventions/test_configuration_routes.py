@@ -215,6 +215,25 @@ def test_h_group_contract_documents_final_cutover_and_cpu_gate() -> None:
     assert "no diagnosis selector" in normalized_contract
 
 
+def test_h_group_contract_documents_boundary_zero_resource_handoff() -> None:
+    """The owner can run and interpret both bounded installed-command cases."""
+
+    contract = (
+        REPO_ROOT / "docs" / "reference" / "h-group-runtime-contract.md"
+    ).read_text()
+
+    assert "HSM_PROFILER_RESOURCE_REGRESSION=1" in contract
+    assert (
+        "test_default_two_player_boundary_zero_installed_command" in contract
+    )
+    assert "test_four_player_boundary_zero_installed_command" in contract
+    assert 'hsm-profiler --preset-actions ""' in contract
+    assert 'hsm-profiler --num-players 4 --preset-actions ""' in contract
+    assert "120 seconds" in contract
+    assert "8 GiB" in contract
+    assert "Future CI scheduling remains undecided" in contract
+
+
 def test_repository_has_no_obsolete_canonical_hsm_contract_surface() -> None:
     """Release-facing HSM files contain only the replacement contract."""
 
