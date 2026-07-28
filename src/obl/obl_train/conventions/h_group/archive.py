@@ -33,8 +33,6 @@ from .contract import (
 )
 from .focused_clues import select_focus_slot
 from .outcomes import (
-    full_diagnostic_outcome,
-    selected_action_outcome,
     structural_preflight_failure_outcome,
 )
 
@@ -1417,23 +1415,14 @@ class ArchiveReplaySpine:
             selected_action_id: Selected Canonical Action ID for projection mode.
 
         Returns:
-            Fixed-shape success-or-failure outcome. Full diagnostics use four
-            separately compiled shared stages; selected-action projection
-            retains its one statically selected executable.
+            Fixed-shape success-or-failure outcome produced by four separately
+            compiled shared stages.
 
         Raises:
             ValueError: If request arrays violate the fixed compiled schema.
         """
 
-        from .compiler import (
-            compile_chronological_knowledge,
-            compile_multi_root_semantics,
-            compiled_program_invariant_defect,
-            project_compiled_full_diagnostic,
-            project_compiled_knowledge,
-        )
         from .manifests import OutputMode, generate_capacity_manifest
-        from .program import CompiledProgramInvariantDefect
 
         if request.legal_action_mask.shape != (MAX_ACTIONS,) or (
             request.legal_action_mask.dtype != jnp.dtype(jnp.bool_)
@@ -1509,69 +1498,6 @@ class ArchiveReplaySpine:
             ),
         ).astype(jnp.uint8)
 
-        def evaluate_semantics(
-            _: None,
-        ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-            projection = project_observer_replay(archive, request)
-            compilation = compile_chronological_knowledge(projection, request)
-            multi_root = compile_multi_root_semantics(
-                projection,
-                compilation,
-                request,
-            )
-            program_defect = compiled_program_invariant_defect(multi_root)
-            program_valid = program_defect == int(CompiledProgramInvariantDefect.VALID)
-            published_defect = jnp.where(
-                program_defect
-                == int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE),
-                int(HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE),
-                int(HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
-            ).astype(jnp.uint8)
-
-            def project_valid_compilation(
-                _: None,
-            ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-                if isinstance(output_mode, FullDiagnosticMode):
-                    computation = project_compiled_full_diagnostic(
-                        projection,
-                        request,
-                        compilation,
-                        multi_root,
-                    )
-                    return full_diagnostic_outcome(computation, request)
-                assert selected_action_id is not None
-                result = project_compiled_knowledge(
-                    projection,
-                    request,
-                    compilation,
-                    multi_root,
-                    selected_action_id,
-                )
-                return selected_action_outcome(result, request, selected_action_id)
-
-            def reject_compilation(
-                _: None,
-            ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-                return structural_preflight_failure_outcome(
-                    generation_id=archive.generation_id,
-                    request=request,
-                    output_mode=output_mode,
-                    selected_action_id=selected_action_id,
-                    defect=published_defect,
-                    topology_id=archive.num_players,
-                )
-
-            if isinstance(program_valid, jax.core.Tracer):
-                return jax.lax.cond(
-                    program_valid,
-                    project_valid_compilation,
-                    reject_compilation,
-                    operand=None,
-                )
-            if not bool(program_valid):
-                return reject_compilation(None)
-            return project_valid_compilation(None)
-
         def reject_preflight(
             _: None,
         ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
@@ -1590,20 +1516,42 @@ class ArchiveReplaySpine:
                     "full diagnostics own four host-orchestrated stage executables "
                     "and cannot be enclosed in one outer JAX transformation"
                 )
-            return jax.lax.cond(
-                preflight_valid,
-                evaluate_semantics,
-                reject_preflight,
-                operand=None,
+            assert selected_action_id is not None
+            result_shape = jax.tree.map(
+                lambda value: jax.ShapeDtypeStruct(value.shape, value.dtype),
+                reject_preflight(None),
+            )
+
+            def evaluate_selected_on_host(
+                host_archive: HSMArchiveState,
+                host_request: HSMEvaluationRequest,
+                host_selected_action_id: jnp.ndarray,
+            ) -> HSMSelectedActionOutcome:
+                outcome = self.evaluate_hsm(
+                    host_archive,
+                    host_request,
+                    output_mode=SelectedActionMode(),
+                    selected_action_id=host_selected_action_id,
+                )
+                assert isinstance(outcome, HSMSelectedActionOutcome)
+                return outcome
+
+            return jax.pure_callback(
+                evaluate_selected_on_host,
+                result_shape,
+                archive,
+                request,
+                selected_action_id,
+                vectorized=False,
             )
         if not bool(preflight_valid):
             return reject_preflight(None)
-        if isinstance(output_mode, FullDiagnosticMode):
-            from .pipeline import evaluate_full_diagnostic_staged
+        from .pipeline import evaluate_hsm_staged
 
-            return evaluate_full_diagnostic_staged(
-                archive,
-                request,
-                executor=self._stage_executor,
-            )
-        return evaluate_semantics(None)
+        return evaluate_hsm_staged(
+            archive,
+            request,
+            output_mode=output_mode,
+            selected_action_id=selected_action_id,
+            executor=self._stage_executor,
+        )

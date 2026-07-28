@@ -1,4 +1,4 @@
-"""Shared executable lifecycle for canonical full-diagnostic HSM stages."""
+"""Shared executable lifecycle for canonical HSM evaluation stages."""
 
 from __future__ import annotations
 
@@ -16,11 +16,17 @@ if TYPE_CHECKING:
         ChronologicalKnowledgeCompilation,
         CompiledMultiRootSemantics,
     )
-    from .contract import HSMEvaluationRequest, HSMFullDiagnosticOutcome
+    from .contract import (
+        FullDiagnosticMode,
+        HSMEvaluationRequest,
+        HSMFullDiagnosticOutcome,
+        HSMSelectedActionOutcome,
+        SelectedActionMode,
+    )
 
 
 class HSMExecutionStage(str, Enum):
-    """Resource-attributable stages of one full-diagnostic evaluation."""
+    """Resource-attributable stages of one canonical HSM evaluation."""
 
     OBSERVER_REPLAY_PROJECTION = "observer_replay_projection"
     CHRONOLOGICAL_KNOWLEDGE_COMPILATION = "chronological_knowledge_compilation"
@@ -234,26 +240,66 @@ def _solve_and_project_full_diagnostic(
         return full_diagnostic_outcome(computation, request)
 
 
-def evaluate_full_diagnostic_staged(
+def _solve_and_project_selected_action(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    selected_action_id: jnp.ndarray,
+) -> HSMSelectedActionOutcome:
+    from .compiler import project_compiled_knowledge
+    from .outcomes import selected_action_outcome
+
+    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
+        result = project_compiled_knowledge(
+            projection,
+            request,
+            compilation,
+            multi_root,
+            selected_action_id,
+        )
+        return selected_action_outcome(result, request, selected_action_id)
+
+
+def evaluate_hsm_staged(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
     *,
+    output_mode: FullDiagnosticMode | SelectedActionMode,
+    selected_action_id: jnp.ndarray | None,
     executor: HSMStageExecution,
-) -> HSMFullDiagnosticOutcome:
-    """Evaluate one full diagnostic through the canonical four-stage HSM.
+) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
+    """Evaluate one static output mode through the canonical four-stage HSM.
 
     Args:
         archive: HSM Archive State selected for evaluation.
         request: Complete observer-relative evaluation coordinate.
+        output_mode: Static full-diagnostic or selected-action output contract.
+        selected_action_id: Canonical Action ID required by selected-action mode.
         executor: Lifecycle boundary used to run each shared stage.
 
     Returns:
-        Complete full-diagnostic success or canonical typed failure.
+        Mode-specific complete success or canonical typed failure.
     """
 
-    from .contract import FullDiagnosticMode, HSMInvariantDefect
+    from .contract import (
+        FullDiagnosticMode,
+        HSMInvariantDefect,
+        SelectedActionMode,
+    )
     from .outcomes import structural_preflight_failure_outcome
     from .program import CompiledProgramInvariantDefect
+
+    if isinstance(output_mode, FullDiagnosticMode):
+        if selected_action_id is not None:
+            raise ValueError(
+                "full-diagnostic mode does not accept a selected action ID"
+            )
+    elif isinstance(output_mode, SelectedActionMode):
+        if selected_action_id is None:
+            raise ValueError("selected-action mode requires a selected action ID")
+    else:
+        raise TypeError("output mode must be a static HSM mode marker")
 
     begin_request = getattr(executor, "begin_request", None)
     if begin_request is not None:
@@ -281,13 +327,24 @@ def evaluate_full_diagnostic_staged(
             request,
         )
         if int(multi_root_defect) == int(CompiledProgramInvariantDefect.VALID):
+            if isinstance(output_mode, FullDiagnosticMode):
+                return executor.execute(
+                    HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
+                    _solve_and_project_full_diagnostic,
+                    projection,
+                    request,
+                    compilation,
+                    multi_root,
+                )
+            assert selected_action_id is not None
             return executor.execute(
                 HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
-                _solve_and_project_full_diagnostic,
+                _solve_and_project_selected_action,
                 projection,
                 request,
                 compilation,
                 multi_root,
+                selected_action_id,
             )
         defect = multi_root_defect
 
@@ -299,8 +356,8 @@ def evaluate_full_diagnostic_staged(
     return structural_preflight_failure_outcome(
         generation_id=archive.generation_id,
         request=request,
-        output_mode=FullDiagnosticMode(),
-        selected_action_id=None,
+        output_mode=output_mode,
+        selected_action_id=selected_action_id,
         defect=jnp.asarray(int(published_defect), dtype=jnp.uint8),
         topology_id=archive.num_players,
     )
