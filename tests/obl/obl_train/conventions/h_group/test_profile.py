@@ -1525,9 +1525,9 @@ def test_explicit_ordinary_stages_match_the_public_full_diagnostic() -> None:
     request = capture.requests[0]
 
     class _EagerStageExecutor:
-        def execute(self, stage, operation, *arguments):
+        def execute(self, stage, operation, *arguments, capacity_manifest):
             del stage
-            return operation(*arguments)
+            return operation(*arguments, capacity_manifest=capacity_manifest)
 
     eager_outcome = ArchiveReplaySpine(
         stage_executor=_EagerStageExecutor()

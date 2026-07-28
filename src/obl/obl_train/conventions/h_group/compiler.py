@@ -41,7 +41,7 @@ from .contract import (
     ObligationKind,
     empty_hsm_result,
 )
-from .manifests import ProgramTable, generate_shared_capacity_manifest
+from .manifests import CapacityManifest, CorrectnessCapacities, ProgramTable
 from .program import (
     ActionLicenseTable,
     CardinalityTable,
@@ -72,7 +72,6 @@ from .solver import (
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
 _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
-_SHARED_MANIFEST = generate_shared_capacity_manifest()
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 _LICENSE_CONTRIBUTION_COUNT = MAX_HAND_SIZE + 2
@@ -2331,10 +2330,11 @@ def _compile_knowledge_frames(
     program: GuardedTemporalConstraintProgram,
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
+    manifest: CapacityManifest,
 ) -> KnowledgeFrameTable:
     """Enumerate every Knowledge Frame through the target boundary."""
 
-    capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.KNOWLEDGE_FRAMES]
+    capacity = manifest.compiler.table_rows[ProgramTable.KNOWLEDGE_FRAMES]
     axis = jnp.arange(capacity, dtype=jnp.int32)
     count = (
         (request.target_boundary.astype(jnp.int32) + 1)
@@ -2358,10 +2358,11 @@ def _compile_copy_cardinalities(
     program: GuardedTemporalConstraintProgram,
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
+    manifest: CapacityManifest,
 ) -> CardinalityTable:
     """Emit evidence-bounded standard-deck copy constraints."""
 
-    capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.CARDINALITIES]
+    capacity = manifest.compiler.table_rows[ProgramTable.CARDINALITIES]
     axis = jnp.arange(capacity, dtype=jnp.int32)
     count = (request.target_boundary.astype(jnp.int32) + 1) * NUM_IDENTITIES
     valid = axis < count
@@ -2414,14 +2415,15 @@ def _compile_copy_cardinalities(
 def _compile_guarded_program(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
+    manifest: CapacityManifest,
 ) -> tuple[GuardedTemporalConstraintProgram, CompiledSemanticRootIndex]:
     """Compile temporal Knowledge Frames and identity constraints."""
 
-    program = empty_constraint_program(_SHARED_MANIFEST)
-    frames = _compile_knowledge_frames(program, archive, request)
+    program = empty_constraint_program(manifest)
+    frames = _compile_knowledge_frames(program, archive, request, manifest)
     frame_capacity = frames.valid.shape[0]
 
-    restriction_capacity = _SHARED_MANIFEST.compiler.table_rows[
+    restriction_capacity = manifest.compiler.table_rows[
         ProgramTable.IDENTITY_RESTRICTIONS
     ]
     # Epistemic frames contain only cards born by their historical boundary.
@@ -2519,7 +2521,7 @@ def _compile_guarded_program(
         ),
     )
 
-    decision_capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.DECISIONS]
+    decision_capacity = manifest.compiler.table_rows[ProgramTable.DECISIONS]
     decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
     born_by_evidence = (archive.card_birth_boundary >= 0) & (
         archive.card_birth_boundary <= request.evidence_boundary
@@ -2562,7 +2564,7 @@ def _compile_guarded_program(
     )
     root_action_valid = historical_root_action | current_root_action
     candidate_action_count = jnp.sum(root_action_valid, dtype=jnp.int32)
-    guard_capacity = _SHARED_MANIFEST.compiler.table_rows[ProgramTable.GUARDS]
+    guard_capacity = manifest.compiler.table_rows[ProgramTable.GUARDS]
     packed_root_actions = jnp.nonzero(
         root_action_valid.reshape(-1),
         size=guard_capacity,
@@ -2716,7 +2718,7 @@ def _compile_guarded_program(
         ),
     )
 
-    cardinalities = _compile_copy_cardinalities(program, archive, request)
+    cardinalities = _compile_copy_cardinalities(program, archive, request, manifest)
     root_index = CompiledSemanticRootIndex(
         valid=boundary_axis <= request.target_boundary,
         outer_observer=request.perspective_player,
@@ -2763,6 +2765,7 @@ def _compile_guarded_program(
 def compile_chronological_knowledge(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
+    manifest: CapacityManifest,
 ) -> ChronologicalKnowledgeCompilation:
     """Compile the selected archive prefix into its observer-facing projection.
 
@@ -2773,6 +2776,7 @@ def compile_chronological_knowledge(
     Args:
         projection: Privacy-safe replay view for the evaluation coordinate.
         request: Target/evidence boundaries and selected observer perspective.
+        manifest: Generated capacities selected for this topology and output mode.
 
     Returns:
         The transient guarded program and current observer projection.
@@ -2782,7 +2786,7 @@ def compile_chronological_knowledge(
     semantic_actor = archive.current_player[request.target_boundary]
     hand_card_ids = archive.hand_card_ids[request.target_boundary, semantic_actor]
     hand_valid = hand_card_ids >= 0
-    program, roots = _compile_guarded_program(archive, request)
+    program, roots = _compile_guarded_program(archive, request, manifest)
     current_frame_id = _knowledge_frame_id(
         request.target_boundary,
         semantic_actor,
@@ -4021,6 +4025,7 @@ def _aggregate_projected_action_semantics(
     *,
     materialize_diagnoses: bool,
     disabled_source_transitions: jnp.ndarray,
+    correctness_capacities: CorrectnessCapacities,
     selected_action_id: jnp.ndarray | None = None,
     exact_solver=solve_exact_program,
 ) -> HSMFullDiagnosticComputation | HSMResult:
@@ -5034,6 +5039,10 @@ def _aggregate_projected_action_semantics(
     exact = exact_solver(
         exact_program,
         frame_id=exact_frame_id,
+        diagnosis_capacity=correctness_capacities.materialized_diagnoses,
+        diagnosis_guard_clause_capacity=(
+            correctness_capacities.guard_clauses_per_diagnosis
+        ),
     )
     # HSMResult retains every diagnosis-supported semantic row. Unanimous rows
     # are published separately through HSMConsensusProjection; classification
@@ -5655,6 +5664,7 @@ def _project_compiled_knowledge(
     multi_root: CompiledMultiRootSemantics,
     *,
     materialize_diagnoses: bool,
+    correctness_capacities: CorrectnessCapacities,
     selected_action_id: jnp.ndarray | None = None,
     exact_solver=solve_exact_program,
     multi_root_solver=solve_exact_multi_root,
@@ -5687,6 +5697,7 @@ def _project_compiled_knowledge(
         disabled_source_transitions=mistaken_actions.valid,
         selected_action_id=selected_action_id,
         exact_solver=exact_solver,
+        correctness_capacities=correctness_capacities,
     )
     if isinstance(aggregate, HSMFullDiagnosticComputation):
         return aggregate.replace(
@@ -5700,6 +5711,7 @@ def project_compiled_full_diagnostic(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
+    manifest: CapacityManifest,
     *,
     exact_solver=solve_exact_program,
     multi_root_solver=solve_exact_multi_root,
@@ -5715,6 +5727,7 @@ def project_compiled_full_diagnostic(
         selected_action_id=None,
         exact_solver=exact_solver,
         multi_root_solver=multi_root_solver,
+        correctness_capacities=manifest.correctness,
     )
     assert isinstance(computation, HSMFullDiagnosticComputation)
     return computation
@@ -5726,6 +5739,7 @@ def project_compiled_knowledge(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
+    manifest: CapacityManifest,
 ) -> HSMResult:
     """Project one selected action through the diagnosis-free executable."""
 
@@ -5736,6 +5750,7 @@ def project_compiled_knowledge(
         multi_root,
         materialize_diagnoses=False,
         selected_action_id=selected_action_id,
+        correctness_capacities=manifest.correctness,
     )
     assert isinstance(result, HSMResult)
     return result
@@ -5743,16 +5758,18 @@ def project_compiled_knowledge(
 
 def validate_chronological_compilation(
     compilation: ChronologicalKnowledgeCompilation,
+    manifest: CapacityManifest,
 ) -> None:
-    """Validate every emitted row against the shared reviewed manifest.
+    """Validate every emitted row against the selected generated manifest.
 
     Args:
         compilation: Transient program and observer-facing hand projection.
+        manifest: Generated capacities used to allocate the program.
 
     Raises:
         ValueError: If any row violates the reviewed structural manifest.
     """
 
-    validate_constraint_program(compilation.program, _SHARED_MANIFEST)
+    validate_constraint_program(compilation.program, manifest)
     validate_query_dependencies(compilation.program)
     NUM_CLASSIFIERS,
