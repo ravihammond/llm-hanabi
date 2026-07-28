@@ -313,7 +313,8 @@ def evaluate_hsm_staged(
         Mode-specific complete success or canonical typed failure.
 
     Raises:
-        ValueError: If the selected-action-ID presence does not match the mode.
+        ValueError: If mode arguments disagree or the Capacity Manifest does
+            not match the request's topology and output mode.
         TypeError: If ``output_mode`` is not a static HSM mode marker.
     """
 

@@ -41,7 +41,7 @@ from .contract import (
     ObligationKind,
     empty_hsm_result,
 )
-from .manifests import CapacityManifest, ProgramTable
+from .manifests import CapacityManifest, CorrectnessCapacities, ProgramTable
 from .program import (
     ActionLicenseTable,
     CardinalityTable,
@@ -4025,8 +4025,7 @@ def _aggregate_projected_action_semantics(
     *,
     materialize_diagnoses: bool,
     disabled_source_transitions: jnp.ndarray,
-    diagnosis_capacity: int,
-    diagnosis_guard_clause_capacity: int,
+    correctness_capacities: CorrectnessCapacities,
     selected_action_id: jnp.ndarray | None = None,
     exact_solver=solve_exact_program,
 ) -> HSMFullDiagnosticComputation | HSMResult:
@@ -5040,8 +5039,10 @@ def _aggregate_projected_action_semantics(
     exact = exact_solver(
         exact_program,
         frame_id=exact_frame_id,
-        diagnosis_capacity=diagnosis_capacity,
-        diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
+        diagnosis_capacity=correctness_capacities.materialized_diagnoses,
+        diagnosis_guard_clause_capacity=(
+            correctness_capacities.guard_clauses_per_diagnosis
+        ),
     )
     # HSMResult retains every diagnosis-supported semantic row. Unanimous rows
     # are published separately through HSMConsensusProjection; classification
@@ -5663,8 +5664,7 @@ def _project_compiled_knowledge(
     multi_root: CompiledMultiRootSemantics,
     *,
     materialize_diagnoses: bool,
-    diagnosis_capacity: int,
-    diagnosis_guard_clause_capacity: int,
+    correctness_capacities: CorrectnessCapacities,
     selected_action_id: jnp.ndarray | None = None,
     exact_solver=solve_exact_program,
     multi_root_solver=solve_exact_multi_root,
@@ -5697,8 +5697,7 @@ def _project_compiled_knowledge(
         disabled_source_transitions=mistaken_actions.valid,
         selected_action_id=selected_action_id,
         exact_solver=exact_solver,
-        diagnosis_capacity=diagnosis_capacity,
-        diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
+        correctness_capacities=correctness_capacities,
     )
     if isinstance(aggregate, HSMFullDiagnosticComputation):
         return aggregate.replace(
@@ -5728,10 +5727,7 @@ def project_compiled_full_diagnostic(
         selected_action_id=None,
         exact_solver=exact_solver,
         multi_root_solver=multi_root_solver,
-        diagnosis_capacity=manifest.correctness.materialized_diagnoses,
-        diagnosis_guard_clause_capacity=(
-            manifest.correctness.guard_clauses_per_diagnosis
-        ),
+        correctness_capacities=manifest.correctness,
     )
     assert isinstance(computation, HSMFullDiagnosticComputation)
     return computation
@@ -5754,10 +5750,7 @@ def project_compiled_knowledge(
         multi_root,
         materialize_diagnoses=False,
         selected_action_id=selected_action_id,
-        diagnosis_capacity=manifest.correctness.materialized_diagnoses,
-        diagnosis_guard_clause_capacity=(
-            manifest.correctness.guard_clauses_per_diagnosis
-        ),
+        correctness_capacities=manifest.correctness,
     )
     assert isinstance(result, HSMResult)
     return result

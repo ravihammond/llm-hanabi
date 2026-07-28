@@ -33,6 +33,8 @@ from obl.obl_train.conventions.h_group.outcomes import (
 )
 from obl.obl_train.conventions.h_group.program import CompiledProgramInvariantDefect
 
+_SUPPORTED_TOPOLOGY_ACTION_COUNTS = ((2, 21), (3, 31), (4, 39), (5, 49))
+
 
 def _standard_deck_order() -> list[tuple[int, int]]:
     deck: list[tuple[int, int]] = []
@@ -138,7 +140,7 @@ def test_each_shared_stage_is_lowered_compiled_dispatched_and_synchronized() -> 
 
 @pytest.mark.parametrize(
     ("num_players", "action_count"),
-    ((2, 21), (3, 31), (4, 39), (5, 49)),
+    _SUPPORTED_TOPOLOGY_ACTION_COUNTS,
 )
 def test_public_full_diagnostic_passes_complete_data_through_four_stages(
     num_players: int,
@@ -208,7 +210,7 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages(
 
 @pytest.mark.parametrize(
     ("num_players", "action_count"),
-    ((2, 21), (3, 31), (4, 39), (5, 49)),
+    _SUPPORTED_TOPOLOGY_ACTION_COUNTS,
 )
 def test_public_selected_action_uses_the_shared_stage_executor(
     monkeypatch: pytest.MonkeyPatch,

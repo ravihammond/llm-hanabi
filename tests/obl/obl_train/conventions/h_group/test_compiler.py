@@ -13,7 +13,7 @@ from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import compiler as hsm_compiler
 from obl.obl_train.conventions.h_group import manifests as h_group_manifests
 from obl.obl_train.conventions.h_group import program as h_group_program
-from obl.obl_train.conventions.h_group.archive import _observer_replay_projection
+from obl.obl_train.conventions.h_group.archive import project_observer_replay
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_BOUNDARIES,
@@ -374,7 +374,7 @@ def test_chronological_compiler_does_not_batch_copy_solver_over_padded_roots() -
         legal_action_mask=jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 21,
         semantic_profile=h_group.semantic_profile_from_config({}),
     )
-    projection = _observer_replay_projection(archive, request)
+    projection = project_observer_replay(archive, request)
     manifest = h_group_manifests.generate_capacity_manifest(2)
     traced = jax.make_jaxpr(
         compile_chronological_knowledge,
