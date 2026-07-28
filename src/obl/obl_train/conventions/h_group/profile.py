@@ -293,6 +293,23 @@ def _knowledge_reuse_report_rows(
             "Cardinality Propagation Passes: "
             f"{measurement(work.cardinality_propagation_passes)}"
         ),
+        f"Matching Requests: {measurement(work.matching_requests)}",
+        (
+            "Complete Matching Traversals: "
+            f"{measurement(work.complete_matching_traversals)}"
+        ),
+        (
+            "Exact Matching Reused Results: "
+            f"{measurement(work.exact_matching_reused_results)}"
+        ),
+        (
+            "Supported Identity Edges: "
+            f"{measurement(work.supported_identity_edges)}"
+        ),
+        (
+            "Matching Avoided Duplicate Work: "
+            f"{measurement(work.matching_avoided_duplicate_work)}"
+        ),
     )
 
 

@@ -463,6 +463,11 @@ class HSMWorkMeasurements:
         knowledge_query_cache_fallbacks: Disabled/full query-cache solves.
         cardinality_passes_avoided: Fixed-point passes skipped by reuse.
         cardinality_propagation_passes: Fixed-point passes actually executed.
+        matching_requests: Base and edge copy-feasibility answers requested.
+        complete_matching_traversals: Complete augmenting traversals executed.
+        exact_matching_reused_results: Edge answers from shared reachability.
+        supported_identity_edges: Card/identity edges with complete witnesses.
+        matching_avoided_duplicate_work: Full edge traversals avoided.
         completed_branches: Residual branches solved completely.
         distinct_guard_reuses: New Physical Guards retained after residual reuse.
         branch_releases: Retired Work Arena branches cleared.
@@ -507,6 +512,11 @@ class HSMWorkMeasurements:
     knowledge_query_cache_fallbacks: MeasurementCounter | None
     cardinality_passes_avoided: MeasurementCounter | None
     cardinality_propagation_passes: MeasurementCounter | None
+    matching_requests: MeasurementCounter | None
+    complete_matching_traversals: MeasurementCounter | None
+    exact_matching_reused_results: MeasurementCounter | None
+    supported_identity_edges: MeasurementCounter | None
+    matching_avoided_duplicate_work: MeasurementCounter | None
     completed_branches: MeasurementCounter | None
     distinct_guard_reuses: MeasurementCounter | None
     branch_releases: MeasurementCounter | None
@@ -601,6 +611,11 @@ def materialize_device_work(
         knowledge_query_cache_fallbacks=None,
         cardinality_passes_avoided=None,
         cardinality_propagation_passes=None,
+        matching_requests=None,
+        complete_matching_traversals=None,
+        exact_matching_reused_results=None,
+        supported_identity_edges=None,
+        matching_avoided_duplicate_work=None,
         completed_branches=None,
         distinct_guard_reuses=None,
         branch_releases=None,
@@ -766,6 +781,19 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
             cardinality_propagation_passes=_counter(
                 solver.cardinality_propagation_pass_count
             ),
+            matching_requests=_counter(solver.matching_request_count),
+            complete_matching_traversals=_counter(
+                solver.complete_matching_traversal_count
+            ),
+            exact_matching_reused_results=_counter(
+                solver.exact_matching_reused_result_count
+            ),
+            supported_identity_edges=_counter(
+                solver.supported_identity_edge_count
+            ),
+            matching_avoided_duplicate_work=_counter(
+                solver.matching_avoided_duplicate_work_count
+            ),
             completed_branches=_counter(solver.completed_branch_count),
             distinct_guard_reuses=_counter(solver.distinct_guard_reuse_count),
             branch_releases=_counter(solver.branch_release_count),
@@ -825,6 +853,11 @@ def _unavailable_work_measurements(
         knowledge_query_cache_fallbacks=None,
         cardinality_passes_avoided=None,
         cardinality_propagation_passes=None,
+        matching_requests=None,
+        complete_matching_traversals=None,
+        exact_matching_reused_results=None,
+        supported_identity_edges=None,
+        matching_avoided_duplicate_work=None,
         completed_branches=None,
         distinct_guard_reuses=None,
         branch_releases=None,

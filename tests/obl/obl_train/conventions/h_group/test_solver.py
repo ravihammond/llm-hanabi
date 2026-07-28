@@ -2296,6 +2296,106 @@ def test_copy_solver_composes_with_jit_vmap_scan_and_while_loop() -> None:
     assert jnp.array_equal(looped, eager)
 
 
+def test_copy_solver_shares_matching_work_and_matches_exact_oracle() -> None:
+    """Every retained edge has a witness while one traversal serves all edges."""
+
+    identity_ids = (1, 4)
+    identity_bits = tuple(1 << identity_id for identity_id in identity_ids)
+    candidate_masks = tuple(
+        mask
+        for mask in range(1, 1 << len(identity_ids))
+    )
+    domain_patterns = tuple(product(candidate_masks, repeat=3))
+    valid = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_).at[:3].set(True)
+
+    def expand_mask(mask: int) -> int:
+        return sum(
+            identity_bit
+            for local_id, identity_bit in enumerate(identity_bits)
+            if mask & (1 << local_id)
+        )
+
+    def oracle(pattern: tuple[int, ...]) -> tuple[bool, tuple[int, ...]]:
+        expanded = tuple(expand_mask(mask) for mask in pattern)
+        witnesses = tuple(
+            assignment
+            for assignment in product(identity_ids, repeat=len(pattern))
+            if all(
+                expanded[card] & (1 << identity)
+                for card, identity in enumerate(assignment)
+            )
+            and all(
+                assignment.count(identity) <= STANDARD_IDENTITY_COPY_COUNTS[identity]
+                for identity in identity_ids
+            )
+        )
+        supported = tuple(
+            sum(
+                1 << identity
+                for identity in identity_ids
+                if any(assignment[card] == identity for assignment in witnesses)
+            )
+            for card in range(len(pattern))
+        )
+        return bool(witnesses), supported
+
+    fully_eligible_domains = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
+        .at[:3]
+        .set(sum(identity_bits))
+    )
+    fully_eligible = enforce_copy_feasibility(fully_eligible_domains, valid)
+    assert int(fully_eligible.matching_requests) == 7
+    assert int(fully_eligible.complete_matching_traversals) == 1
+    assert int(fully_eligible.exact_reused_results) == 6
+    assert int(fully_eligible.supported_edges) == 6
+    assert int(fully_eligible.avoided_duplicate_work) == 6
+
+    domains = jnp.zeros(
+        (len(domain_patterns), MAX_CARDS),
+        dtype=jnp.uint32,
+    ).at[:, :3].set(
+        jnp.asarray(
+            [
+                tuple(expand_mask(mask) for mask in pattern)
+                for pattern in domain_patterns
+            ],
+            dtype=jnp.uint32,
+        )
+    )
+    solutions = jax.vmap(lambda item: enforce_copy_feasibility(item, valid))(domains)
+
+    for index, pattern in enumerate(domain_patterns):
+        expected_satisfiable, expected_domains = oracle(pattern)
+        assert bool(solutions.satisfiable[index]) is expected_satisfiable
+        assert solutions.identity_domains[index, :3].tolist() == list(
+            expected_domains
+        )
+
+    stress_card_count = 20
+    stress_valid = (
+        jnp.arange(MAX_CARDS, dtype=jnp.int32) < stress_card_count
+    )
+    stress_domains = jnp.full(
+        (MAX_CARDS,),
+        jnp.uint32((1 << len(STANDARD_IDENTITY_COPY_COUNTS)) - 1),
+    )
+    stress = enforce_copy_feasibility(stress_domains, stress_valid)
+    naive_traversals = (
+        1 + stress_card_count * len(STANDARD_IDENTITY_COPY_COUNTS)
+    )
+
+    assert int(stress.matching_requests) == naive_traversals
+    assert int(stress.complete_matching_traversals) == 1
+    assert int(stress.exact_reused_results) == naive_traversals - 1
+    assert int(stress.supported_edges) == naive_traversals - 1
+    assert int(stress.avoided_duplicate_work) == naive_traversals - 1
+    assert int(stress.complete_matching_traversals) * 100 < naive_traversals
+    assert stress.identity_domains[stress_card_count:].tolist() == [0] * (
+        MAX_CARDS - stress_card_count
+    )
+
+
 def test_typed_identity_relation_applies_only_when_guard_is_true() -> None:
     """Resolved Play relations narrow identity; unresolved guards infer nothing."""
 
@@ -2632,6 +2732,11 @@ def test_repeated_frame_request_reuses_complete_answer_and_counts_work() -> None
     assert int(work.frame_cache_fallbacks) == 0
     assert int(work.cardinality_passes_avoided) == 1
     assert int(work.cardinality_propagation_passes) == 1
+    assert int(work.matching_requests) == 1
+    assert int(work.complete_matching_traversals) == 1
+    assert int(work.exact_matching_reused_results) == 0
+    assert int(work.supported_identity_edges) == 0
+    assert int(work.matching_avoided_duplicate_work) == 0
 
 
 def test_full_frame_cache_recomputes_distinct_evidence_frame_exactly() -> None:
@@ -2751,11 +2856,18 @@ def test_shared_solvers_reuse_frames_and_preserve_uncached_results() -> None:
         assert int(scheduler.knowledge_frame_cache_fallbacks) == 0
         assert int(scheduler.cardinality_passes_avoided) == 1
         assert int(scheduler.cardinality_propagation_passes) == 1
+        assert int(scheduler.matching_requests) == 1
+        assert int(scheduler.complete_matching_traversals) == 1
+        assert int(scheduler.exact_matching_reused_results) == 0
+        assert int(scheduler.supported_identity_edges) == 0
+        assert int(scheduler.matching_avoided_duplicate_work) == 0
     for scheduler in (full_uncached.scheduler, selected_uncached.scheduler):
         assert int(scheduler.knowledge_frame_cache_hits) == 0
         assert int(scheduler.knowledge_frame_cache_fallbacks) == 2
         assert int(scheduler.cardinality_passes_avoided) == 0
         assert int(scheduler.cardinality_propagation_passes) == 2
+        assert int(scheduler.matching_requests) == 2
+        assert int(scheduler.complete_matching_traversals) == 2
     jax.clear_caches()
 
 

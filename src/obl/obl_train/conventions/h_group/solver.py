@@ -262,6 +262,11 @@ class KnowledgeWorkCounts:
         query_cache_fallbacks: Disabled/full query-cache exact solves.
         cardinality_passes_avoided: Fixed-point passes skipped by exact reuse.
         cardinality_propagation_passes: Fixed-point passes actually executed.
+        matching_requests: Base and edge copy-feasibility answers requested.
+        complete_matching_traversals: Complete augmenting traversals executed.
+        exact_matching_reused_results: Edge answers from shared reachability.
+        supported_identity_edges: Card/identity edges with complete witnesses.
+        matching_avoided_duplicate_work: Full edge traversals avoided.
     """
 
     frame_solve_requests: jnp.ndarray
@@ -273,6 +278,11 @@ class KnowledgeWorkCounts:
     query_cache_fallbacks: jnp.ndarray
     cardinality_passes_avoided: jnp.ndarray
     cardinality_propagation_passes: jnp.ndarray
+    matching_requests: jnp.ndarray
+    complete_matching_traversals: jnp.ndarray
+    exact_matching_reused_results: jnp.ndarray
+    supported_identity_edges: jnp.ndarray
+    matching_avoided_duplicate_work: jnp.ndarray
 
 
 def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
@@ -289,6 +299,11 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
         query_cache_fallbacks=zero,
         cardinality_passes_avoided=zero,
         cardinality_propagation_passes=zero,
+        matching_requests=zero,
+        complete_matching_traversals=zero,
+        exact_matching_reused_results=zero,
+        supported_identity_edges=zero,
+        matching_avoided_duplicate_work=zero,
     )
 
 
@@ -397,11 +412,21 @@ class FrameSolution:
         satisfiable: Whether the frame has at least one complete assignment.
         card_valid: Stable Cards represented in the selected frame.
         identity_domains: Identity edges belonging to complete assignments.
+        matching_requests: Base and eligible-edge feasibility answers requested.
+        complete_matching_traversals: Complete augmenting traversals executed.
+        exact_reused_results: Edge answers derived from shared exact reachability.
+        supported_edges: Eligible card/identity edges retained.
+        avoided_duplicate_work: Full edge-forcing traversals avoided.
     """
 
     satisfiable: jnp.ndarray
     card_valid: jnp.ndarray
     identity_domains: jnp.ndarray
+    matching_requests: jnp.ndarray
+    complete_matching_traversals: jnp.ndarray
+    exact_reused_results: jnp.ndarray
+    supported_edges: jnp.ndarray
+    avoided_duplicate_work: jnp.ndarray
 
 
 @struct.dataclass
@@ -427,6 +452,11 @@ class KnowledgeFrameCache:
         satisfiable: Stored exact frame satisfiability answers.
         card_valid: Stored structural Stable Card validity.
         identity_domains: Stored exact feasible Candidate Identity Masks.
+        matching_requests: Matching requests used by each stored answer.
+        complete_matching_traversals: Complete traversals used by each answer.
+        exact_reused_results: Edge results shared by each stored answer.
+        supported_edges: Feasible edges in each stored answer.
+        avoided_duplicate_work: Duplicate traversals avoided by each answer.
         cardinality_propagation_passes: Passes used to compute each answer.
     """
 
@@ -442,6 +472,11 @@ class KnowledgeFrameCache:
     satisfiable: jnp.ndarray
     card_valid: jnp.ndarray
     identity_domains: jnp.ndarray
+    matching_requests: jnp.ndarray
+    complete_matching_traversals: jnp.ndarray
+    exact_reused_results: jnp.ndarray
+    supported_edges: jnp.ndarray
+    avoided_duplicate_work: jnp.ndarray
     cardinality_propagation_passes: jnp.ndarray
 
 
@@ -489,6 +524,11 @@ class KnowledgeWorkCache:
         query_cache_fallbacks: Disabled/full query-cache exact solves.
         cardinality_passes_avoided: Fixed-point passes skipped by reuse.
         cardinality_propagation_passes: Fixed-point passes actually executed.
+        matching_requests: Base and edge copy-feasibility answers requested.
+        complete_matching_traversals: Complete augmenting traversals executed.
+        exact_matching_reused_results: Edge answers from shared reachability.
+        supported_identity_edges: Card/identity edges with complete witnesses.
+        matching_avoided_duplicate_work: Full edge traversals avoided.
     """
 
     frames: KnowledgeFrameCache
@@ -503,6 +543,11 @@ class KnowledgeWorkCache:
     query_cache_fallbacks: jnp.ndarray
     cardinality_passes_avoided: jnp.ndarray
     cardinality_propagation_passes: jnp.ndarray
+    matching_requests: jnp.ndarray
+    complete_matching_traversals: jnp.ndarray
+    exact_matching_reused_results: jnp.ndarray
+    supported_identity_edges: jnp.ndarray
+    matching_avoided_duplicate_work: jnp.ndarray
 
 
 @struct.dataclass
@@ -622,6 +667,11 @@ class SchedulerDiagnostics:
         knowledge_query_cache_fallbacks: Disabled/full query-cache solves.
         cardinality_passes_avoided: Fixed-point passes skipped by reuse.
         cardinality_propagation_passes: Fixed-point passes actually executed.
+        matching_requests: Base and edge copy-feasibility answers requested.
+        complete_matching_traversals: Complete augmenting traversals executed.
+        exact_matching_reused_results: Edge answers from shared reachability.
+        supported_identity_edges: Card/identity edges with complete witnesses.
+        matching_avoided_duplicate_work: Full edge traversals avoided.
     """
 
     peak_active: jnp.ndarray
@@ -642,6 +692,11 @@ class SchedulerDiagnostics:
     knowledge_query_cache_fallbacks: jnp.ndarray
     cardinality_passes_avoided: jnp.ndarray
     cardinality_propagation_passes: jnp.ndarray
+    matching_requests: jnp.ndarray
+    complete_matching_traversals: jnp.ndarray
+    exact_matching_reused_results: jnp.ndarray
+    supported_identity_edges: jnp.ndarray
+    matching_avoided_duplicate_work: jnp.ndarray
 
 
 @struct.dataclass
@@ -717,6 +772,11 @@ def knowledge_work_counts(work: KnowledgeWorkCache) -> KnowledgeWorkCounts:
         query_cache_fallbacks=work.query_cache_fallbacks,
         cardinality_passes_avoided=work.cardinality_passes_avoided,
         cardinality_propagation_passes=work.cardinality_propagation_passes,
+        matching_requests=work.matching_requests,
+        complete_matching_traversals=work.complete_matching_traversals,
+        exact_matching_reused_results=work.exact_matching_reused_results,
+        supported_identity_edges=work.supported_identity_edges,
+        matching_avoided_duplicate_work=work.matching_avoided_duplicate_work,
     )
 
 
@@ -1202,6 +1262,11 @@ def empty_knowledge_frame_cache(
         satisfiable=jnp.zeros((capacity,), dtype=jnp.bool_),
         card_valid=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.bool_),
         identity_domains=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.uint32),
+        matching_requests=jnp.zeros((capacity,), dtype=jnp.int32),
+        complete_matching_traversals=jnp.zeros((capacity,), dtype=jnp.int32),
+        exact_reused_results=jnp.zeros((capacity,), dtype=jnp.int32),
+        supported_edges=jnp.zeros((capacity,), dtype=jnp.int32),
+        avoided_duplicate_work=jnp.zeros((capacity,), dtype=jnp.int32),
         cardinality_propagation_passes=jnp.zeros(
             (capacity,), dtype=jnp.int32
         ),
@@ -1241,6 +1306,11 @@ def knowledge_frame_cache_lookup(
         satisfiable=jnp.asarray(False),
         card_valid=jnp.zeros((MAX_CARDS,), dtype=jnp.bool_),
         identity_domains=jnp.zeros((MAX_CARDS,), dtype=jnp.uint32),
+        matching_requests=jnp.asarray(0, dtype=jnp.int32),
+        complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32),
+        exact_reused_results=jnp.asarray(0, dtype=jnp.int32),
+        supported_edges=jnp.asarray(0, dtype=jnp.int32),
+        avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
     )
     if cache.valid.shape[0] == 0:
         return jnp.asarray(False), empty_solution, jnp.asarray(0, dtype=jnp.int32)
@@ -1264,6 +1334,11 @@ def knowledge_frame_cache_lookup(
         satisfiable=cache.satisfiable[row],
         card_valid=cache.card_valid[row],
         identity_domains=cache.identity_domains[row],
+        matching_requests=cache.matching_requests[row],
+        complete_matching_traversals=cache.complete_matching_traversals[row],
+        exact_reused_results=cache.exact_reused_results[row],
+        supported_edges=cache.supported_edges[row],
+        avoided_duplicate_work=cache.avoided_duplicate_work[row],
     )
     return (
         hit,
@@ -1340,6 +1415,21 @@ def knowledge_frame_cache_store(
             card_valid=value.card_valid.at[row].set(solution.card_valid),
             identity_domains=value.identity_domains.at[row].set(
                 solution.identity_domains
+            ),
+            matching_requests=value.matching_requests.at[row].set(
+                solution.matching_requests
+            ),
+            complete_matching_traversals=value.complete_matching_traversals.at[
+                row
+            ].set(solution.complete_matching_traversals),
+            exact_reused_results=value.exact_reused_results.at[row].set(
+                solution.exact_reused_results
+            ),
+            supported_edges=value.supported_edges.at[row].set(
+                solution.supported_edges
+            ),
+            avoided_duplicate_work=value.avoided_duplicate_work.at[row].set(
+                solution.avoided_duplicate_work
             ),
             cardinality_propagation_passes=(
                 value.cardinality_propagation_passes.at[row].set(
@@ -1528,6 +1618,11 @@ def empty_knowledge_work_cache(
         query_cache_fallbacks=zero,
         cardinality_passes_avoided=zero,
         cardinality_propagation_passes=zero,
+        matching_requests=zero,
+        complete_matching_traversals=zero,
+        exact_matching_reused_results=zero,
+        supported_identity_edges=zero,
+        matching_avoided_duplicate_work=zero,
     )
 
 
@@ -2048,11 +2143,11 @@ def _augment_matching(
     return match_slot_card, found_slot >= 0
 
 
-def _has_complete_copy_assignment(
+def _complete_copy_assignment(
     identity_domains: jnp.ndarray,
     card_valid: jnp.ndarray,
-) -> jnp.ndarray:
-    """Return whether all valid cards fit standard deck multiplicities."""
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Build one complete card-to-copy-slot matching when one exists."""
 
     slot_bits = jnp.left_shift(
         jnp.asarray(1, dtype=jnp.uint32),
@@ -2071,7 +2166,19 @@ def _has_complete_copy_assignment(
 
         return lax.cond(card_valid[card], augment, lambda value: value, state)
 
-    _, satisfiable = lax.fori_loop(0, MAX_CARDS, match_card, (matching, satisfiable))
+    matching, satisfiable = lax.fori_loop(
+        0, MAX_CARDS, match_card, (matching, satisfiable)
+    )
+    return matching, satisfiable, compatible
+
+
+def _has_complete_copy_assignment(
+    identity_domains: jnp.ndarray,
+    card_valid: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether all valid cards fit standard deck multiplicities."""
+
+    _, satisfiable, _ = _complete_copy_assignment(identity_domains, card_valid)
     return satisfiable
 
 
@@ -2081,9 +2188,11 @@ def enforce_copy_feasibility(
 ) -> FrameSolution:
     """Enforce generalized arc consistency for standard Hanabi copies.
 
-    Each retained card--Identity edge is independently forced and kept only
-    when a complete capacitated matching exists. This detects copy exhaustion,
-    multiplicity conflicts, and Hall sets without relying on scalar counts.
+    One complete matching witnesses satisfiability. Fixed-shape alternating
+    reachability then derives every edge that can participate in any complete
+    matching, sharing the witness instead of rebuilding a matching per edge.
+    This detects copy exhaustion, multiplicity conflicts, and Hall sets without
+    relying on scalar counts.
 
     Args:
         identity_domains: Candidate Identity Mask for every Stable Card row.
@@ -2093,22 +2202,53 @@ def enforce_copy_feasibility(
         Frame feasibility and exactly supported card--Identity edges.
     """
 
-    base_satisfiable = _has_complete_copy_assignment(identity_domains, card_valid)
-    edge_axis = jnp.arange(MAX_CARDS * NUM_IDENTITIES, dtype=jnp.int32)
+    matching, base_satisfiable, compatible = _complete_copy_assignment(
+        identity_domains, card_valid
+    )
+    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
+    safe_matched_cards = jnp.maximum(matching, 0)
+    alternating_edges = (
+        (matching[:, None] >= 0)
+        & compatible[safe_matched_cards]
+    )
+    reachability = alternating_edges | jnp.eye(MAX_CARDS, dtype=jnp.bool_)
 
-    def edge_supported(edge):
-        card = edge // NUM_IDENTITIES
-        identity = edge % NUM_IDENTITIES
-        bit = jnp.left_shift(jnp.uint32(1), identity.astype(jnp.uint32))
-        eligible = card_valid[card] & ((identity_domains[card] & bit) != 0)
-        forced = identity_domains.at[card].set(bit)
-        return lax.cond(
-            eligible,
-            lambda: _has_complete_copy_assignment(forced, card_valid),
-            lambda: jnp.asarray(False, dtype=jnp.bool_),
+    def close_reachability(pivot, reachable):
+        return reachable | (
+            reachable[:, pivot, None] & reachable[pivot, None, :]
         )
 
-    supported = lax.map(edge_supported, edge_axis).reshape((MAX_CARDS, NUM_IDENTITIES))
+    reachability = lax.fori_loop(
+        0,
+        MAX_CARDS,
+        close_reachability,
+        reachability,
+    )
+    free_slots = matching < 0
+    reaches_free_slot = jnp.any(reachability & free_slots[None, :], axis=1)
+    matched_card_slot = jnp.argmax(
+        matching[:, None] == card_axis[None, :],
+        axis=0,
+    ).astype(jnp.int32)
+    reaches_released_slot = jax.vmap(
+        lambda card: reachability[:, matched_card_slot[card]]
+    )(card_axis)
+    supported_slots = (
+        compatible
+        & (
+            free_slots[None, :]
+            | reaches_free_slot[None, :]
+            | reaches_released_slot
+        )
+        & card_valid[:, None]
+        & base_satisfiable
+    )
+    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int8)
+    supported = jnp.any(
+        supported_slots[:, None, :]
+        & (_COPY_SLOT_IDENTITIES[None, None, :] == identity_axis[None, :, None]),
+        axis=2,
+    )
     identity_bits = jnp.left_shift(
         jnp.uint32(1), jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
     )
@@ -2116,10 +2256,19 @@ def enforce_copy_feasibility(
         jnp.where(supported, identity_bits[None, :], jnp.uint32(0)), axis=1
     )
     filtered = jnp.where(card_valid & base_satisfiable, filtered, jnp.uint32(0))
+    eligible = card_valid[:, None] & (
+        (identity_domains[:, None] & identity_bits[None, :]) != 0
+    )
+    eligible_edge_count = jnp.sum(eligible, dtype=jnp.int32)
     return FrameSolution(
         satisfiable=base_satisfiable,
         card_valid=card_valid,
         identity_domains=filtered,
+        matching_requests=jnp.int32(1) + eligible_edge_count,
+        complete_matching_traversals=jnp.asarray(1, dtype=jnp.int32),
+        exact_reused_results=eligible_edge_count,
+        supported_edges=jnp.sum(supported, dtype=jnp.int32),
+        avoided_duplicate_work=eligible_edge_count,
     )
 
 
@@ -2763,6 +2912,26 @@ def _solve_knowledge_frame_cached(
             cardinality_propagation_passes=_saturating_add_count(
                 current.cardinality_propagation_passes,
                 actual_passes,
+            ),
+            matching_requests=_saturating_add_count(
+                current.matching_requests,
+                solution.matching_requests,
+            ),
+            complete_matching_traversals=_saturating_add_count(
+                current.complete_matching_traversals,
+                solution.complete_matching_traversals,
+            ),
+            exact_matching_reused_results=_saturating_add_count(
+                current.exact_matching_reused_results,
+                solution.exact_reused_results,
+            ),
+            supported_identity_edges=_saturating_add_count(
+                current.supported_identity_edges,
+                solution.supported_edges,
+            ),
+            matching_avoided_duplicate_work=_saturating_add_count(
+                current.matching_avoided_duplicate_work,
+                solution.avoided_duplicate_work,
             ),
         )
 
@@ -5053,6 +5222,19 @@ def _enumerate_exact_program(
         cardinality_propagation_passes=(
             completed_index.knowledge_work.cardinality_propagation_passes
         ),
+        matching_requests=completed_index.knowledge_work.matching_requests,
+        complete_matching_traversals=(
+            completed_index.knowledge_work.complete_matching_traversals
+        ),
+        exact_matching_reused_results=(
+            completed_index.knowledge_work.exact_matching_reused_results
+        ),
+        supported_identity_edges=(
+            completed_index.knowledge_work.supported_identity_edges
+        ),
+        matching_avoided_duplicate_work=(
+            completed_index.knowledge_work.matching_avoided_duplicate_work
+        ),
     )
     count = aggregate.count
     follow = aggregate.follow
@@ -5441,6 +5623,11 @@ def _run_decision_work_arena(
                 knowledge_query_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
                 cardinality_passes_avoided=jnp.asarray(0, dtype=jnp.int32),
                 cardinality_propagation_passes=jnp.asarray(0, dtype=jnp.int32),
+                matching_requests=jnp.asarray(0, dtype=jnp.int32),
+                complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32),
+                exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32),
+                supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
+                matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
             ),
         )
 
@@ -5467,6 +5654,11 @@ def _run_decision_work_arena(
                 knowledge_query_cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
                 cardinality_passes_avoided=jnp.asarray(0, dtype=jnp.int32),
                 cardinality_propagation_passes=jnp.asarray(0, dtype=jnp.int32),
+                matching_requests=jnp.asarray(0, dtype=jnp.int32),
+                complete_matching_traversals=jnp.asarray(0, dtype=jnp.int32),
+                exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32),
+                supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
+                matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
             ),
         ),
         enumerate_work_arena,
@@ -6087,6 +6279,19 @@ def _enumerate_selected_program(
         ),
         cardinality_propagation_passes=(
             completed_index.knowledge_work.cardinality_propagation_passes
+        ),
+        matching_requests=completed_index.knowledge_work.matching_requests,
+        complete_matching_traversals=(
+            completed_index.knowledge_work.complete_matching_traversals
+        ),
+        exact_matching_reused_results=(
+            completed_index.knowledge_work.exact_matching_reused_results
+        ),
+        supported_identity_edges=(
+            completed_index.knowledge_work.supported_identity_edges
+        ),
+        matching_avoided_duplicate_work=(
+            completed_index.knowledge_work.matching_avoided_duplicate_work
         ),
     )
     counter_max = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
