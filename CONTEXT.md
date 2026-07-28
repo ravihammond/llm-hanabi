@@ -272,7 +272,7 @@ _Avoid_: Smallest possible core, search trace, structural error
 The non-logical HSM Evaluation Failure payload for malformed compiled structure or exceeded correctness-bearing capacity, distinct from an HSM Unsatisfiable Core.
 _Avoid_: Convention violation, unsatisfiable core, partial result
 
-**One-Boundary HSM Profiling Run**:
+**HSM Profiler Run**:
 A diagnostic game run that advances without HSM evaluation to one selected Replay Boundary, performs exactly one instrumented HSM evaluation there, and reports startup, stage timing, and aggregate work statistics before stopping.
 _Avoid_: Training run, live HSM debugging, warm benchmark
 

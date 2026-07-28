@@ -132,21 +132,20 @@ complete canonical HSM Invariant Failure. No failure path publishes partial
 diagnoses, classifications, action-time records, metrics, costs, rewards, or
 advanced transitions.
 
-## One-boundary profiling
+## HSM profiler
 
-`uv run hsm-one-boundary-profile` runs a reproducible One-Boundary HSM
-Profiling Run. Run Seed, Game Index, Replay Boundary, and traversal source
-identify the run. Policy, preset, and manual traversal use only the authority
-legal-action mask and perform no earlier HSM evaluation. At the requested
-boundary the runner performs exactly one synchronized equal-boundary
-full-diagnostic evaluation for the next actor.
+`uv run hsm-profiler` runs a reproducible HSM Profiler Run. Run Seed, Game
+Index, Replay Boundary, and traversal source identify the run. Policy, preset,
+and manual traversal use only the authority legal-action mask and perform no
+earlier HSM evaluation. At the requested boundary the runner performs exactly
+one synchronized equal-boundary full-diagnostic evaluation for the next actor.
 
-The stable report is headed `HSM ONE-BOUNDARY PROFILE` and separates `RUN`,
-`TIMING`, and `WORK`. Its nested attribution covers archive projection,
-semantic compilation, backwards slicing, propagation/canonicalization, exact
-solving, and result projection. Detail mode expands those same measurements.
-Counter overflow is labelled rather than wrapped, and typed failures retain
-completed privacy-safe measurements.
+The stable report is headed `HSM PROFILER` and separates `RUN`, `TIMING`, and
+`WORK`. Its nested attribution covers archive projection, semantic compilation,
+backwards slicing, propagation/canonicalization, exact solving, and result
+projection. Detail mode expands those same measurements. Counter overflow is
+labelled rather than wrapped, and typed failures retain completed privacy-safe
+measurements.
 
 ## Live diagnostics
 

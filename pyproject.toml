@@ -58,7 +58,7 @@ packages = ["src/hanabi_live", "src/llm_hanabi", "src/rejax", "src/obl", "src/wi
 
 [project.scripts]
 hanabi-live = "hanabi_live.cli:main"
-hsm-one-boundary-profile = "obl.obl_train.conventions.h_group.profile:main"
+hsm-profiler = "obl.obl_train.conventions.h_group.profile:main"
 
 [tool.hatch.metadata]
 allow-direct-references = true

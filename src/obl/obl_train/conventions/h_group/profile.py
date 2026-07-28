@@ -1,4 +1,4 @@
-"""Reproducible one-boundary HSM profiling runner."""
+"""Reproducible HSM profiler."""
 
 from __future__ import annotations
 
@@ -352,7 +352,7 @@ def _format_success_report(
     else:
         slowest_hsm_stage = "n/a"
     rows = [
-        "HSM ONE-BOUNDARY PROFILE",
+        "HSM PROFILER",
         "Result: OK",
         f"Measurements: {'OVERFLOWED' if work.overflowed else 'COMPLETE'}",
         "",
@@ -475,7 +475,7 @@ def _format_failure_report(
         return "n/a" if value is None else f"{value:.3f} s"
 
     rows = (
-        "HSM ONE-BOUNDARY PROFILE",
+        "HSM PROFILER",
         "Result: FAILED",
         "Measurements: COMPLETE",
         f"Failure: {failure}",
@@ -890,11 +890,11 @@ def _preset_actions(value: str) -> tuple[int, ...]:
 def parse_profile_args(
     argv: tuple[str, ...] | list[str] | None = None,
 ) -> ProfileConfig:
-    """Parse the installed one-boundary profiler command."""
+    """Parse the installed HSM profiler command."""
 
     parser = argparse.ArgumentParser(
-        prog="hsm-one-boundary-profile",
-        description="Run one reproducible JAXMARL HSM boundary profile.",
+        prog="hsm-profiler",
+        description="Run the reproducible JAXMARL HSM profiler.",
     )
     parser.add_argument("--run-seed", type=_non_negative, default=0)
     parser.add_argument("--game-index", type=_non_negative, default=0)

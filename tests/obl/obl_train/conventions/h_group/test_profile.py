@@ -1,4 +1,4 @@
-"""Process and runner behavior for one-boundary HSM profiling."""
+"""Process and runner behavior for the HSM profiler."""
 
 from __future__ import annotations
 
@@ -149,7 +149,7 @@ def test_runner_traverses_then_evaluates_exactly_once_at_requested_boundary() ->
     assert int(request.evidence_boundary) == 1
     assert int(request.perspective_player) == 1
     assert bool(request.legal_action_mask[5])
-    assert run.report.startswith("HSM ONE-BOUNDARY PROFILE\n")
+    assert run.report.startswith("HSM PROFILER\n")
     assert [
         line for line in run.report.splitlines() if line in {"RUN", "TIMING", "WORK"}
     ] == ["RUN", "TIMING", "WORK"]
@@ -236,6 +236,17 @@ def test_command_uses_the_prd_interface_and_rejects_invalid_presets() -> None:
     assert alias.replay_boundary == 1
 
 
+def test_command_help_uses_hsm_profiler_name(capsys) -> None:
+    """The installed command exposes only the current public name."""
+
+    with pytest.raises(SystemExit) as exit_info:
+        parse_profile_args(("--help",))
+
+    assert exit_info.value.code == 0
+    help_output = capsys.readouterr().out
+    assert help_output.startswith("usage: hsm-profiler ")
+
+
 @pytest.mark.jax
 def test_command_initialization_failure_exits_unsuccessfully(tmp_path, capsys) -> None:
     """Policy initialization failure still emits a compact process report."""
@@ -244,7 +255,7 @@ def test_command_initialization_failure_exits_unsuccessfully(tmp_path, capsys) -
 
     output = capsys.readouterr().out
     assert exit_status == 1
-    assert output.startswith("HSM ONE-BOUNDARY PROFILE\n")
+    assert output.startswith("HSM PROFILER\n")
     assert "Result: FAILED" in output
     assert "Failure: INITIALIZATION" in output
     assert str(tmp_path) not in output
@@ -764,7 +775,7 @@ def test_success_report_has_stable_golden_text_and_row_order() -> None:
     )
 
     assert run.report == (
-        "HSM ONE-BOUNDARY PROFILE\n"
+        "HSM PROFILER\n"
         "Result: OK\n"
         "Measurements: COMPLETE\n"
         "\n"

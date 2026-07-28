@@ -210,7 +210,8 @@ def test_h_group_contract_documents_final_cutover_and_cpu_gate() -> None:
     assert "HSMFullDiagnosticOutcome" in contract
     assert "HSMSelectedActionOutcome" in contract
     assert "typed HSM failure" in contract
-    assert "HSM ONE-BOUNDARY PROFILE" in contract
+    assert "`uv run hsm-profiler`" in contract
+    assert "HSM PROFILER" in contract
     assert "no diagnosis selector" in normalized_contract
 
 
