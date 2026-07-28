@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import gzip
-import inspect
 import json
 import os
 import sys
@@ -17,9 +16,6 @@ import jax.numpy as jnp
 import psutil
 import pytest
 
-from obl.obl_train.conventions.h_group import archive as hsm_archive
-from obl.obl_train.conventions.h_group import api as hsm_api
-from obl.obl_train.conventions.h_group import compiler as hsm_compiler
 from obl.obl_train.conventions.h_group import profile as hsm_profile
 from obl.obl_train.conventions.h_group import (
     profile_instrumentation as hsm_profile_instrumentation,
@@ -59,6 +55,11 @@ from obl.obl_train.conventions.h_group.profile_supervisor import (
     ProfileWorkerPhase,
     supervise_profile_worker,
 )
+from obl.obl_train.conventions.h_group.pipeline import (
+    HSMExecutionPhase,
+    HSMExecutionStage,
+    HSMStageEvent,
+)
 from obl.obl_train.conventions.h_group.profile_worker import (
     decode_profile_config,
     encode_profile_config,
@@ -83,6 +84,13 @@ def test_supervised_worker_returns_success_after_ordered_protocol(tmp_path) -> N
                 "send({'kind': 'phase', 'phase': 'lowering'})",
                 "send({'kind': 'phase', 'phase': 'compilation'})",
                 "send({'kind': 'phase', 'phase': 'evaluation'})",
+                *(
+                    "send({'kind': 'stage', "
+                    f"'stage': '{stage.value}', 'phase': '{phase.value}'"
+                    "})"
+                    for stage in HSMExecutionStage
+                    for phase in HSMExecutionPhase
+                ),
                 "send({'kind': 'phase', 'phase': 'synchronization'})",
                 "send({'kind': 'phase', 'phase': 'report_materialization'})",
                 "isolated = os.getsid(0) != os.getsid(os.getppid())",
@@ -100,6 +108,11 @@ def test_supervised_worker_returns_success_after_ordered_protocol(tmp_path) -> N
     assert result.success
     assert result.report == "complete report; isolated=True\n"
     assert result.phases == tuple(ProfileWorkerPhase)
+    assert result.stage_events == tuple(
+        HSMStageEvent(stage=stage, phase=phase)
+        for stage in HSMExecutionStage
+        for phase in HSMExecutionPhase
+    )
     assert result.worker_exit_code == 0
 
 
@@ -1241,12 +1254,10 @@ def test_unavailable_profile_stage_topology_is_stable(tmp_path) -> None:
 
     assert tuple((span.name, span.parent) for span in spans) == (
         ("hsm_evaluation", None),
-        ("request_archive_projection", "hsm_evaluation"),
-        ("semantic_compilation", "hsm_evaluation"),
-        ("backwards_slicing", "hsm_evaluation"),
-        ("propagation_canonicalization", "hsm_evaluation"),
-        ("exact_solving", "hsm_evaluation"),
-        ("result_projection", "hsm_evaluation"),
+        ("observer_replay_projection", "hsm_evaluation"),
+        ("chronological_knowledge_compilation", "hsm_evaluation"),
+        ("multi_root_semantic_compilation", "hsm_evaluation"),
+        ("exact_solving_result_projection", "hsm_evaluation"),
     )
     assert all(span.elapsed_seconds is None for span in spans)
 
@@ -1266,7 +1277,7 @@ def test_profile_trace_parser_unions_real_named_scope_intervals(tmp_path) -> Non
             },
             {
                 "ph": "X",
-                "name": "hsm_evaluation/semantic_compilation/row",
+                "name": "hsm_evaluation/chronological_knowledge_compilation/row",
                 "pid": 1,
                 "tid": 2,
                 "ts": 200.0,
@@ -1274,7 +1285,7 @@ def test_profile_trace_parser_unions_real_named_scope_intervals(tmp_path) -> Non
             },
             {
                 "ph": "X",
-                "name": "hsm_evaluation/semantic_compilation/row",
+                "name": "hsm_evaluation/chronological_knowledge_compilation/row",
                 "pid": 1,
                 "tid": 2,
                 "ts": 250.0,
@@ -1282,7 +1293,7 @@ def test_profile_trace_parser_unions_real_named_scope_intervals(tmp_path) -> Non
             },
             {
                 "ph": "X",
-                "name": "hsm_evaluation/semantic_compilation/row",
+                "name": "hsm_evaluation/chronological_knowledge_compilation/row",
                 "pid": 1,
                 "tid": 2,
                 "ts": 500.0,
@@ -1290,7 +1301,7 @@ def test_profile_trace_parser_unions_real_named_scope_intervals(tmp_path) -> Non
             },
             {
                 "ph": "X",
-                "name": "hsm_evaluation/exact_solving/branch",
+                "name": "hsm_evaluation/exact_solving_result_projection/branch",
                 "pid": 1,
                 "tid": 2,
                 "ts": 700.0,
@@ -1305,9 +1316,9 @@ def test_profile_trace_parser_unions_real_named_scope_intervals(tmp_path) -> Non
     spans = {span.name: span for span in parse_profile_trace(tmp_path)}
 
     assert spans["hsm_evaluation"].elapsed_seconds == 0.001
-    assert spans["semantic_compilation"].elapsed_seconds == 0.00025
-    assert spans["exact_solving"].elapsed_seconds == 0.0002
-    assert spans["backwards_slicing"].elapsed_seconds is None
+    assert spans["chronological_knowledge_compilation"].elapsed_seconds == 0.00025
+    assert spans["exact_solving_result_projection"].elapsed_seconds == 0.0002
+    assert spans["multi_root_semantic_compilation"].elapsed_seconds is None
 
 
 def test_profile_trace_setup_failure_is_observational(monkeypatch) -> None:
@@ -1509,31 +1520,11 @@ def test_instrumentation_is_selected_as_a_separate_hsm_implementation() -> None:
 def test_instrumented_profiler_uses_public_canonical_hsm_operation() -> None:
     """Profiling instrumentation remains behind the public HSM operation."""
 
-    profiled_result = object()
-
-    class _ProfileStageAdapter:
-        def evaluate(self, archive, request, recorder, *, detail):
-            del archive, request, recorder, detail
-            return profiled_result
-
-    implementation = InstrumentedArchiveReplaySpine(
-        stage_adapter=_ProfileStageAdapter()
+    assert "evaluate_hsm" not in InstrumentedArchiveReplaySpine.__dict__
+    assert (
+        InstrumentedArchiveReplaySpine.evaluate_hsm
+        is ArchiveReplaySpine.evaluate_hsm
     )
-
-    result = hsm_api.evaluate_hsm(
-        implementation,
-        archive=object(),
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(20, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(19, dtype=jnp.int8),
-        legal_action_mask=jnp.ones((20,), dtype=jnp.bool_),
-        semantic_profile=semantic_profile_from_config({}),
-        output_mode=FullDiagnosticMode(),
-    )
-
-    assert result is profiled_result
 
 
 @pytest.mark.jax
@@ -1575,47 +1566,37 @@ def test_default_report_preserves_every_prd_work_distinction_in_order() -> None:
 
 @pytest.mark.jax
 def test_explicit_ordinary_stages_match_the_public_full_diagnostic() -> None:
-    """Reusable semantic stages preserve the ordinary backend byte-for-byte."""
+    """Compiled boundaries preserve the complete eager outcome tree."""
 
-    class _StageParityImplementation(ArchiveReplaySpine):
-        public_outcome = None
-        staged_outcome = None
-
-        def evaluate_hsm(
-            self,
-            archive,
-            request,
-            *,
-            output_mode,
-            selected_action_id,
-        ):
-            assert isinstance(output_mode, FullDiagnosticMode)
-            assert selected_action_id is None
-            self.public_outcome = super().evaluate_hsm(
-                archive,
-                request,
-                output_mode=output_mode,
-                selected_action_id=selected_action_id,
-            )
-            projection = hsm_archive.project_observer_replay(archive, request)
-            compilation = hsm_compiler.compile_chronological_knowledge(
-                projection, request
-            )
-            result = hsm_compiler.project_compiled_knowledge(
-                projection, request, compilation
-            )
-            self.staged_outcome = full_diagnostic_outcome(result, request)
-            return self.public_outcome
-
-    implementation = _StageParityImplementation()
-
+    capture = _CountingProfileImplementation()
     run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
-        implementation=implementation,
+        implementation=capture,
     )
+    archive = capture.archives[0]
+    request = capture.requests[0]
 
-    public_leaves = jax.tree_util.tree_leaves(implementation.public_outcome)
-    staged_leaves = jax.tree_util.tree_leaves(implementation.staged_outcome)
+    class _EagerStageExecutor:
+        def execute(self, stage, operation, *arguments):
+            del stage
+            return operation(*arguments)
+
+    eager_outcome = ArchiveReplaySpine(
+        stage_executor=_EagerStageExecutor()
+    ).evaluate_hsm(
+        archive,
+        request,
+        output_mode=FullDiagnosticMode(),
+        selected_action_id=None,
+    )
+    compiled_outcome = ArchiveReplaySpine().evaluate_hsm(
+        archive,
+        request,
+        output_mode=FullDiagnosticMode(),
+        selected_action_id=None,
+    )
+    public_leaves = jax.tree_util.tree_leaves(compiled_outcome)
+    staged_leaves = jax.tree_util.tree_leaves(eager_outcome)
     assert len(public_leaves) == len(staged_leaves)
     assert all(
         bool(jnp.array_equal(public, staged))
@@ -1624,8 +1605,8 @@ def test_explicit_ordinary_stages_match_the_public_full_diagnostic() -> None:
 
 
 @pytest.mark.jax
-def test_ordinary_lowered_hlo_has_no_profile_recorder() -> None:
-    """Ordinary full diagnostics contain no dormant profiling state or branches."""
+def test_full_diagnostic_cannot_be_rewrapped_as_one_monolithic_executable() -> None:
+    """The public four-stage lifecycle rejects one outer JAX compilation."""
 
     capture = _CountingProfileImplementation()
     run_profile(
@@ -1646,13 +1627,8 @@ def test_ordinary_lowered_hlo_has_no_profile_recorder() -> None:
             )
         )
     )
-    ordinary_hlo = ordinary_operation.lower(archive, request).as_text()
-
-    ordinary_parameters = inspect.signature(ArchiveReplaySpine.evaluate_hsm).parameters
-    assert "instrumentation_mode" not in ordinary_parameters
-    assert "profile_instrumentation" not in ordinary_hlo
-    assert "device_measurement_recorder" not in ordinary_hlo.lower()
-    assert "tensor<26xui32>" not in ordinary_hlo
+    with pytest.raises(TypeError, match="four host-orchestrated stage executables"):
+        ordinary_operation.lower(archive, request)
 
 
 @pytest.mark.jax
@@ -1722,7 +1698,7 @@ def test_detail_mode_expands_existing_sections_without_changing_evaluation() -> 
     assert "Instrumentation Mode: detailed" in run.report
     assert "Evaluation Invocations: 1" in run.report
     assert "Transition Capacity:" in run.report
-    assert "Child Span Stable Projection:" in run.report
+    assert "Child Span Observer Replay Projection:" in run.report
     assert [
         line for line in run.report.splitlines() if line in {"RUN", "TIMING", "WORK"}
     ] == ["RUN", "TIMING", "WORK"]
@@ -1773,12 +1749,10 @@ def test_success_report_has_stable_golden_text_and_row_order() -> None:
         "Additive Total: 0.006 s\n"
         "Slowest Run Phase: Startup (0.001 s)\n"
         "HSM attribution may overlap and does not sum to elapsed time.\n"
-        "Stable Projection: n/a\n"
-        "Compilation: n/a\n"
-        "Backwards Slicing: n/a\n"
-        "Propagation/Canonicalization: n/a\n"
-        "Exact Solving: n/a\n"
-        "Result Projection: n/a\n"
+        "Observer Replay Projection: n/a\n"
+        "Chronological Knowledge Compilation: n/a\n"
+        "Multi-Root Semantic Compilation: n/a\n"
+        "Exact Solving / Result Projection: n/a\n"
         "Slowest HSM Stage: n/a\n"
         "\n"
         "WORK\n"

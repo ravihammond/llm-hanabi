@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from .profile_protocol import INPUT_FD_ENV, PROTOCOL_FD_ENV, PROTOCOL_VERSION
 from .profile_supervisor import ProfileWorkerFailureKind, ProfileWorkerPhase
+from .pipeline import HSMStageEvent
 
 if TYPE_CHECKING:
     from .profile import ProfileConfig
@@ -104,6 +105,15 @@ class _ProtocolWriter:
     def phase(self, phase: ProfileWorkerPhase) -> None:
         self.send("phase", phase=phase.value)
 
+    def stage(self, event: HSMStageEvent) -> None:
+        """Publish the active shared stage and its executable phase."""
+
+        self.send(
+            "stage",
+            stage=event.stage.value,
+            phase=event.phase.value,
+        )
+
 
 def _request_input(writer: _ProtocolWriter, stream: Any, prompt: str) -> str:
     """Request one manual action response through the parent process."""
@@ -149,6 +159,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                         writer, input_stream, prompt
                     ),
                     phase_callback=writer.phase,
+                    stage_callback=writer.stage,
                 )
             except (OSError, RuntimeError, ValueError) as error:
                 result = ProfileRun(

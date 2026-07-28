@@ -35,7 +35,6 @@ from .profile_instrumentation import (
     MeasurementCounter,
     ProfileTraceCapture,
     collect_profile_trace,
-    materialize_profiled_evaluation,
     unavailable_stage_measurements,
     unavailable_work_measurements,
 )
@@ -48,6 +47,7 @@ from .profile_supervisor import (
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
 )
+from .pipeline import HSMStageEvent, HSMStageTiming
 from .workflow_adapters import JAXMARLHSMAdapter
 
 UINT32_MAX = _profile_instrumentation.UINT32_MAX
@@ -313,6 +313,7 @@ def _format_success_report(
     report_materialization_seconds: float,
     work: HSMWorkMeasurements,
     stage_measurements: tuple[HSMStageMeasurement, ...],
+    shared_stage_timings: tuple[HSMStageTiming, ...],
     cache_state: str,
 ) -> str:
     def measurement(counter: MeasurementCounter | None) -> str:
@@ -395,24 +396,32 @@ def _format_success_report(
         f"Slowest Run Phase: {slowest_label} ({slowest_seconds:.3f} s)",
         "HSM attribution may overlap and does not sum to elapsed time.",
         (
-            "Stable Projection: "
-            f"{stage_duration(HSMProfileStageName.REQUEST_ARCHIVE_PROJECTION)}"
-        ),
-        ("Compilation: " f"{stage_duration(HSMProfileStageName.SEMANTIC_COMPILATION)}"),
-        (
-            "Backwards Slicing: "
-            f"{stage_duration(HSMProfileStageName.BACKWARDS_SLICING)}"
+            "Observer Replay Projection: "
+            f"{stage_duration(HSMProfileStageName.OBSERVER_REPLAY_PROJECTION)}"
         ),
         (
-            "Propagation/Canonicalization: "
-            f"{stage_duration(HSMProfileStageName.PROPAGATION_CANONICALIZATION)}"
+            "Chronological Knowledge Compilation: "
+            f"{stage_duration(HSMProfileStageName.CHRONOLOGICAL_KNOWLEDGE_COMPILATION)}"
         ),
-        f"Exact Solving: {stage_duration(HSMProfileStageName.EXACT_SOLVING)}",
         (
-            "Result Projection: "
-            f"{stage_duration(HSMProfileStageName.RESULT_PROJECTION)}"
+            "Multi-Root Semantic Compilation: "
+            f"{stage_duration(HSMProfileStageName.MULTI_ROOT_SEMANTIC_COMPILATION)}"
+        ),
+        (
+            "Exact Solving / Result Projection: "
+            f"{stage_duration(HSMProfileStageName.EXACT_SOLVING_RESULT_PROJECTION)}"
         ),
         f"Slowest HSM Stage: {slowest_hsm_stage}",
+        *(
+            (
+                f"Shared Stage {timing.stage.value}: "
+                f"lower={timing.lowering_seconds:.3f} s, "
+                f"compile={timing.compilation_seconds:.3f} s, "
+                f"dispatch={timing.evaluation_seconds:.3f} s, "
+                f"sync={timing.synchronization_seconds:.3f} s"
+            )
+            for timing in shared_stage_timings
+        ),
         "",
         "WORK",
         f"Compiler Rows Emitted: {measurement(work.compiler_rows_emitted)}",
@@ -455,16 +464,20 @@ def _format_success_report(
                 f"Connection Capacity: {measurement(work.connection_capacity)}",
                 f"Obligation Capacity: {measurement(work.obligation_capacity)}",
                 (
-                    "Child Span Stable Projection: "
-                    f"{stage_duration(HSMProfileStageName.REQUEST_ARCHIVE_PROJECTION)}"
+                    "Child Span Observer Replay Projection: "
+                    f"{stage_duration(HSMProfileStageName.OBSERVER_REPLAY_PROJECTION)}"
                 ),
                 (
-                    "Child Span Semantic Compilation: "
-                    f"{stage_duration(HSMProfileStageName.SEMANTIC_COMPILATION)}"
+                    "Child Span Chronological Compilation: "
+                    + stage_duration(
+                        HSMProfileStageName.CHRONOLOGICAL_KNOWLEDGE_COMPILATION
+                    )
                 ),
                 (
-                    "Child Span Exact Solver: "
-                    f"{stage_duration(HSMProfileStageName.EXACT_SOLVING)}"
+                    "Child Span Exact Solver / Result Projection: "
+                    + stage_duration(
+                        HSMProfileStageName.EXACT_SOLVING_RESULT_PROJECTION
+                    )
                 ),
             )
         )
@@ -625,6 +638,7 @@ def run_profile(
     policy_loader: Callable[..., Any] | None = None,
     clock_ns: Callable[[], int] = perf_counter_ns,
     phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
+    stage_callback: Callable[[HSMStageEvent], None] = lambda event: None,
 ) -> ProfileRun:
     """Traverse one JAXMARL game and evaluate exactly one Replay Boundary.
 
@@ -638,6 +652,7 @@ def run_profile(
             checkpoint folder, saved-config override, and Model Seed.
         clock_ns: Monotonic host clock used for additive timing attribution.
         phase_callback: Structured observer for worker phase transitions.
+        stage_callback: Observer for the active shared HSM stage lifecycle.
 
     Returns:
         Stable host-facing report and success status.
@@ -661,7 +676,10 @@ def run_profile(
     game_key = key_from_game_seed(config.game_seed)
     observations, state = env.reset(game_key)
     jax.block_until_ready(state)
-    hsm = implementation or InstrumentedArchiveReplaySpine(detail=config.detail)
+    hsm = implementation or InstrumentedArchiveReplaySpine(
+        detail=config.detail,
+        stage_observer=stage_callback,
+    )
     instrumented = isinstance(hsm, InstrumentedArchiveReplaySpine)
     adapter = JAXMARLHSMAdapter(hsm)
     archive = adapter.initialize_archive_from_state(
@@ -775,41 +793,45 @@ def run_profile(
     lowering_seconds = -1.0
     compilation_seconds = -1.0
     cache_state = "unknown"
+    shared_stage_timings: tuple[HSMStageTiming, ...] = ()
     if instrumented:
-        evaluation_operation = jax.jit(
-            lambda current_archive, current_legal: _evaluate_full_diagnostic(
+        trace_context = (
+            collect_profile_trace(output_directory=config.timeline_directory)
+            if config.timeline
+            else nullcontext(
+                ProfileTraceCapture(measurements=unavailable_stage_measurements())
+            )
+        )
+        phase_callback(ProfileWorkerPhase.EVALUATION)
+        with trace_context as trace_capture:
+            outcome = _evaluate_full_diagnostic(
                 hsm,
-                current_archive,
-                current_legal,
+                archive,
+                legal_action_mask,
                 replay_boundary=config.replay_boundary,
                 perspective_player=perspective_seat,
                 action_count=action_count,
                 profile=profile,
             )
+        phase_callback(ProfileWorkerPhase.SYNCHRONIZATION)
+        jax.block_until_ready(outcome)
+        synchronized = clock_ns()
+        lowering_seconds = sum(
+            timing.lowering_seconds for timing in hsm.stage_timings
         )
-        dispatched = _compile_dispatch_and_synchronize_profiled(
-            evaluation_operation,
-            archive,
-            legal_action_mask,
-            clock_ns=clock_ns,
-            trace_collector=(
-                (
-                    lambda: collect_profile_trace(
-                        output_directory=config.timeline_directory
-                    )
-                )
-                if config.timeline
-                else None
-            ),
-            phase_callback=phase_callback,
+        compilation_seconds = sum(
+            timing.compilation_seconds for timing in hsm.stage_timings
         )
-        device_result = dispatched.device_result
-        lowering_seconds = dispatched.lowering_seconds
-        compilation_seconds = dispatched.compilation_seconds
         cache_state = "unknown"
-        evaluation_seconds = dispatched.evaluation_seconds
-        synchronization_seconds = dispatched.synchronization_seconds
-        synchronized = dispatched.synchronized_ns
+        evaluation_seconds = sum(
+            timing.evaluation_seconds for timing in hsm.stage_timings
+        )
+        synchronization_seconds = sum(
+            timing.synchronization_seconds for timing in hsm.stage_timings
+        )
+        shared_stage_timings = hsm.stage_timings
+        work = hsm.work_measurements
+        stage_measurements = trace_capture.measurements
     else:
         phase_callback(ProfileWorkerPhase.EVALUATION)
         evaluation_started = clock_ns()
@@ -830,15 +852,7 @@ def run_profile(
         synchronization_seconds = _seconds(evaluation_finished, synchronized)
     materialization_started = synchronized
     phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
-    if instrumented:
-        profiled_evaluation = materialize_profiled_evaluation(
-            device_result,
-            spans=dispatched.stage_measurements,
-        )
-        outcome = profiled_evaluation.outcome
-        work = profiled_evaluation.work
-        stage_measurements = profiled_evaluation.spans
-    else:
+    if not instrumented:
         work = unavailable_work_measurements(evaluation_invocations=1)
         stage_measurements = unavailable_stage_measurements()
     if not bool(outcome.success_valid):
@@ -889,6 +903,7 @@ def run_profile(
         report_materialization_seconds=0.0,
         work=work,
         stage_measurements=stage_measurements,
+        shared_stage_timings=shared_stage_timings,
         cache_state=cache_state,
     )
     materialization_finished = clock_ns()
@@ -901,6 +916,7 @@ def run_profile(
         ),
         work=work,
         stage_measurements=stage_measurements,
+        shared_stage_timings=shared_stage_timings,
         cache_state=cache_state,
     )
     return ProfileRun(success=True, report=report)
