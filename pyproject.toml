@@ -28,6 +28,7 @@ dependencies = [
     "hydra-core>=1.3.2",
     "omegaconf>=2.3.0",
     "pettingzoo>=1.24.3",
+    "psutil>=5.9",
     "tqdm>=4.66.0",
     "rapidfuzz",
     "attrs>=23.2,<25",

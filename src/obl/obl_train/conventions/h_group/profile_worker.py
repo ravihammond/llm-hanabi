@@ -35,6 +35,17 @@ def encode_profile_config(config: ProfileConfig) -> str:
         "manual": config.manual,
         "detail": config.detail,
         "num_players": config.num_players,
+        "memory_limit_bytes": config.memory_limit_bytes,
+        "timeout_seconds": config.timeout_seconds,
+        "heartbeat_interval_seconds": config.heartbeat_interval_seconds,
+        "sample_interval_seconds": config.sample_interval_seconds,
+        "termination_grace_seconds": config.termination_grace_seconds,
+        "timeline": config.timeline,
+        "timeline_directory": (
+            None
+            if config.timeline_directory is None
+            else str(config.timeline_directory)
+        ),
     }
     encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
     return base64.urlsafe_b64encode(encoded).decode("ascii")
@@ -51,6 +62,7 @@ def decode_profile_config(encoded: str) -> ProfileConfig:
     policy_path = raw.get("policy_path")
     config_path = raw.get("config_path")
     preset_action_ids = raw.get("preset_action_ids")
+    timeline_directory = raw.get("timeline_directory")
     return ProfileConfig(
         run_seed=raw["run_seed"],
         game_index=raw["game_index"],
@@ -66,6 +78,15 @@ def decode_profile_config(encoded: str) -> ProfileConfig:
         manual=raw["manual"],
         detail=raw["detail"],
         num_players=raw["num_players"],
+        memory_limit_bytes=raw["memory_limit_bytes"],
+        timeout_seconds=raw["timeout_seconds"],
+        heartbeat_interval_seconds=raw["heartbeat_interval_seconds"],
+        sample_interval_seconds=raw["sample_interval_seconds"],
+        termination_grace_seconds=raw["termination_grace_seconds"],
+        timeline=raw["timeline"],
+        timeline_directory=(
+            None if timeline_directory is None else Path(timeline_directory)
+        ),
     )
 
 

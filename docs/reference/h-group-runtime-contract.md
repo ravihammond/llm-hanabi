@@ -147,6 +147,23 @@ projection. Detail mode expands those same measurements. Counter overflow is
 labelled rather than wrapped, and typed failures retain completed privacy-safe
 measurements.
 
+Every installed-command run is supervised as one worker process tree. Safe
+defaults cap combined resident memory at 8 GiB and whole-command wall time at
+120 seconds. The parent samples the tree every 0.25 seconds, prints a
+standard-output heartbeat every 5 seconds, requests graceful process-group
+termination on a breach, and force-terminates survivors after a 2-second grace
+period. `--memory-limit-gib`, `--timeout-seconds`,
+`--heartbeat-interval-seconds`, `--sample-interval-seconds`, and
+`--termination-grace-seconds` deliberately override those defaults. Completed
+results and progress use standard output; comprehensive supervised-stop
+diagnostics use standard error and never publish captured partial worker
+output.
+
+JAX/Perfetto timeline collection is disabled by default. `--timeline` enables
+it explicitly, with persistent output in `hsm-profiler-timeline` unless
+`--timeline-directory` selects another location. Normal runs create no
+timeline or temporary trace artifact.
+
 ## Live diagnostics
 
 Hanabi.live receives the same correlated full-diagnostic payload through the

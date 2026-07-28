@@ -248,15 +248,26 @@ class ProfileTraceCapture:
 
 
 @contextmanager
-def collect_profile_trace() -> Iterator[ProfileTraceCapture]:
-    """Collect one private JAX trace without changing evaluation semantics."""
+def collect_profile_trace(
+    *,
+    output_directory: Path | None = None,
+) -> Iterator[ProfileTraceCapture]:
+    """Collect one private JAX trace without changing evaluation semantics.
+
+    Args:
+        output_directory: Explicit persistent timeline location. When omitted,
+            the trace is private temporary measurement storage.
+    """
 
     capture = ProfileTraceCapture(measurements=unavailable_stage_measurements())
     temporary_directory: tempfile.TemporaryDirectory[str] | None = None
     try:
-        temporary_directory = tempfile.TemporaryDirectory(prefix="hsm-profile-")
-        raw_directory = temporary_directory.name
-        directory = Path(raw_directory)
+        if output_directory is None:
+            temporary_directory = tempfile.TemporaryDirectory(prefix="hsm-profile-")
+            directory = Path(temporary_directory.name)
+        else:
+            directory = output_directory
+            directory.mkdir(parents=True, exist_ok=True)
         directory.chmod(0o700)
         trace_context = jax.profiler.trace(
             str(directory),
@@ -288,10 +299,11 @@ def collect_profile_trace() -> Iterator[ProfileTraceCapture]:
             capture.measurements = parse_profile_trace(directory)
         except Exception:
             capture.measurements = unavailable_stage_measurements()
-        try:
-            temporary_directory.cleanup()
-        except Exception:
-            pass
+        if temporary_directory is not None:
+            try:
+                temporary_directory.cleanup()
+            except Exception:
+                pass
 
 
 @dataclass(frozen=True)

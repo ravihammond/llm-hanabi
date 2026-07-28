@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from time import perf_counter_ns
+from time import monotonic, perf_counter_ns
 from typing import Any, Callable
 
 import jax
@@ -31,12 +33,21 @@ from .profile_instrumentation import (
     HSMWorkMeasurements,
     InstrumentedArchiveReplaySpine,
     MeasurementCounter,
+    ProfileTraceCapture,
     collect_profile_trace,
     materialize_profiled_evaluation,
     unavailable_stage_measurements,
     unavailable_work_measurements,
 )
-from .profile_supervisor import ProfileWorkerFailureKind, ProfileWorkerPhase
+from .profile_supervisor import (
+    DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+    DEFAULT_MEMORY_LIMIT_BYTES,
+    DEFAULT_SAMPLE_INTERVAL_SECONDS,
+    DEFAULT_TERMINATION_GRACE_SECONDS,
+    DEFAULT_TIMEOUT_SECONDS,
+    ProfileWorkerFailureKind,
+    ProfileWorkerPhase,
+)
 from .workflow_adapters import JAXMARLHSMAdapter
 
 UINT32_MAX = _profile_instrumentation.UINT32_MAX
@@ -65,6 +76,13 @@ class ProfileConfig:
         manual: Whether to prompt for authority-legal actions.
         detail: Whether the report includes detailed measurements.
         num_players: Number of players in the profiling game.
+        memory_limit_bytes: Combined worker process-tree RSS ceiling.
+        timeout_seconds: Whole-command wall-time ceiling.
+        heartbeat_interval_seconds: Standard-output progress interval.
+        sample_interval_seconds: Process-tree resource sampling interval.
+        termination_grace_seconds: Graceful process-group shutdown allowance.
+        timeline: Whether to collect an explicit JAX/Perfetto timeline.
+        timeline_directory: Requested persistent timeline output directory.
     """
 
     run_seed: int = 0
@@ -77,6 +95,13 @@ class ProfileConfig:
     manual: bool = False
     detail: bool = False
     num_players: int = 2
+    memory_limit_bytes: int = DEFAULT_MEMORY_LIMIT_BYTES
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS
+    sample_interval_seconds: float = DEFAULT_SAMPLE_INTERVAL_SECONDS
+    termination_grace_seconds: float = DEFAULT_TERMINATION_GRACE_SECONDS
+    timeline: bool = False
+    timeline_directory: Path | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -95,6 +120,18 @@ class ProfileConfig:
             raise ValueError("at least one traversal source must be supplied")
         if self.num_players < 2 or self.num_players > 5:
             raise ValueError("standard Hanabi requires two to five players")
+        if self.memory_limit_bytes <= 0:
+            raise ValueError("memory limit must be positive")
+        timing_limits = (
+            self.timeout_seconds,
+            self.heartbeat_interval_seconds,
+            self.sample_interval_seconds,
+            self.termination_grace_seconds,
+        )
+        if not all(math.isfinite(value) and value > 0 for value in timing_limits):
+            raise ValueError("profiler timing limits must be positive and finite")
+        if self.timeline_directory is not None and not self.timeline:
+            raise ValueError("timeline directory requires --timeline")
 
     @property
     def game_seed(self) -> int:
@@ -232,7 +269,7 @@ def _compile_dispatch_and_synchronize_profiled(
     *,
     clock_ns: Callable[[], int],
     synchronize: Callable[[Any], Any] = jax.block_until_ready,
-    trace_collector: Callable[[], Any] = collect_profile_trace,
+    trace_collector: Callable[[], Any] | None = None,
     phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
 ) -> _ProfiledDispatch:
     """Lower, compile, dispatch, and synchronize one profiled evaluation once."""
@@ -244,7 +281,12 @@ def _compile_dispatch_and_synchronize_profiled(
     phase_callback(ProfileWorkerPhase.COMPILATION)
     executable = lowered.compile()
     compilation_finished = clock_ns()
-    with trace_collector() as trace_capture:
+    trace_context = (
+        nullcontext(ProfileTraceCapture(measurements=unavailable_stage_measurements()))
+        if trace_collector is None
+        else trace_collector()
+    )
+    with trace_context as trace_capture:
         phase_callback(ProfileWorkerPhase.EVALUATION)
         evaluation_started = clock_ns()
         device_result = executable(archive, legal_action_mask)
@@ -325,6 +367,11 @@ def _format_success_report(
         f"Acting Roster Player: {acting_roster_player}",
         f"Traversal Source: {resolve_traversal_source(config).value}",
         f"Instrumentation Mode: {'detailed' if config.detail else 'counters'}",
+        (
+            f"Timeline: {config.timeline_directory}"
+            if config.timeline
+            else "Timeline: disabled"
+        ),
         "",
         "TIMING",
         f"Startup: {timings['startup']:.3f} s",
@@ -745,6 +792,15 @@ def run_profile(
             archive,
             legal_action_mask,
             clock_ns=clock_ns,
+            trace_collector=(
+                (
+                    lambda: collect_profile_trace(
+                        output_directory=config.timeline_directory
+                    )
+                )
+                if config.timeline
+                else None
+            ),
             phase_callback=phase_callback,
         )
         device_result = dispatched.device_result
@@ -857,6 +913,13 @@ def _non_negative(value: str) -> int:
     return parsed
 
 
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be positive and finite")
+    return parsed
+
+
 def _preset_actions(value: str) -> tuple[int, ...]:
     """Parse one comma-separated Canonical Action ID sequence."""
 
@@ -905,7 +968,53 @@ def parse_profile_args(
     )
     parser.add_argument("--detail", action="store_true")
     parser.add_argument("--num-players", type=int, choices=range(2, 6), default=2)
+    parser.add_argument(
+        "--memory-limit-gib",
+        type=_positive_float,
+        default=DEFAULT_MEMORY_LIMIT_BYTES / 1024**3,
+        help="combined worker process-tree RSS ceiling (default: 8 GiB)",
+    )
+    parser.add_argument(
+        "--timeout-seconds",
+        type=_positive_float,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help="whole-command wall-time ceiling (default: 120 seconds)",
+    )
+    parser.add_argument(
+        "--heartbeat-interval-seconds",
+        type=_positive_float,
+        default=DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
+        help="standard-output progress interval (default: 5 seconds)",
+    )
+    parser.add_argument(
+        "--sample-interval-seconds",
+        type=_positive_float,
+        default=DEFAULT_SAMPLE_INTERVAL_SECONDS,
+        help="process-tree sampling interval (default: 0.25 seconds)",
+    )
+    parser.add_argument(
+        "--termination-grace-seconds",
+        type=_positive_float,
+        default=DEFAULT_TERMINATION_GRACE_SECONDS,
+        help="grace before force termination (default: 2 seconds)",
+    )
+    parser.add_argument(
+        "--timeline",
+        action="store_true",
+        help="collect a JAX/Perfetto timeline (disabled by default)",
+    )
+    parser.add_argument(
+        "--timeline-directory",
+        type=Path,
+        help=(
+            "persistent timeline directory; requires --timeline "
+            "(default when enabled: hsm-profiler-timeline)"
+        ),
+    )
     args = parser.parse_args(argv)
+    timeline_directory = args.timeline_directory
+    if args.timeline and timeline_directory is None:
+        timeline_directory = Path("hsm-profiler-timeline")
     try:
         config = ProfileConfig(
             run_seed=args.run_seed,
@@ -918,6 +1027,13 @@ def parse_profile_args(
             manual=args.manual,
             detail=args.detail,
             num_players=args.num_players,
+            memory_limit_bytes=int(args.memory_limit_gib * 1024**3),
+            timeout_seconds=args.timeout_seconds,
+            heartbeat_interval_seconds=args.heartbeat_interval_seconds,
+            sample_interval_seconds=args.sample_interval_seconds,
+            termination_grace_seconds=args.termination_grace_seconds,
+            timeline=args.timeline,
+            timeline_directory=timeline_directory,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -943,17 +1059,55 @@ def _profile_worker_command(config: ProfileConfig) -> tuple[str, ...]:
     )
 
 
+def _format_supervision_summary(
+    config: ProfileConfig,
+    result: Any,
+) -> str:
+    """Render successful parent-owned resource measurements."""
+
+    return "\n".join(
+        (
+            "",
+            "SUPERVISION",
+            f"Memory Ceiling: {config.memory_limit_bytes / 1024**3:.3f} GiB",
+            f"Wall-Time Ceiling: {config.timeout_seconds:.3f} s",
+            ("Heartbeat Interval: " f"{config.heartbeat_interval_seconds:.3f} s"),
+            f"Sampling Interval: {config.sample_interval_seconds:.3f} s",
+            f"Termination Grace: {config.termination_grace_seconds:.3f} s",
+            f"Whole-Command Elapsed: {result.elapsed_seconds:.3f} s",
+            (
+                "Peak Process-Tree Memory: "
+                f"{result.peak_memory_bytes} bytes "
+                f"({result.peak_memory_bytes / 1024**3:.3f} GiB)"
+            ),
+            f"Peak Process-Tree Size: {result.peak_process_count}",
+            "",
+        )
+    )
+
+
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     """Run the installed profiler command and return a process exit status."""
 
     from .profile_supervisor import supervise_profile_worker
 
+    command_started = monotonic()
     config = parse_profile_args(argv)
-    result = supervise_profile_worker(_profile_worker_command(config))
-    print(result.worker_stdout, end="", file=sys.stdout)
-    print(result.worker_stderr, end="", file=sys.stderr)
+    result = supervise_profile_worker(
+        _profile_worker_command(config),
+        memory_limit_bytes=config.memory_limit_bytes,
+        timeout_seconds=config.timeout_seconds,
+        heartbeat_interval_seconds=config.heartbeat_interval_seconds,
+        sample_interval_seconds=config.sample_interval_seconds,
+        termination_grace_seconds=config.termination_grace_seconds,
+        command_started=command_started,
+    )
     if result.success:
+        print(result.worker_stdout, end="", file=sys.stdout)
         print(result.report, end="", file=sys.stdout)
+        print(_format_supervision_summary(config, result), end="", file=sys.stdout)
     else:
+        if result.failure_kind is not ProfileWorkerFailureKind.RESOURCE_LIMIT:
+            print(result.worker_stderr, end="", file=sys.stderr)
         print(result.report, end="", file=sys.stderr)
     return 0 if result.success else 1
