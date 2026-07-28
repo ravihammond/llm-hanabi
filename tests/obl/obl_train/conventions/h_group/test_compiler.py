@@ -130,6 +130,11 @@ def test_historical_knowledge_work_is_included_in_public_diagnostics() -> None:
         query_cache_fallbacks=jnp.asarray(13, dtype=jnp.int32),
         cardinality_passes_avoided=jnp.asarray(17, dtype=jnp.int32),
         cardinality_propagation_passes=jnp.asarray(19, dtype=jnp.int32),
+        matching_requests=jnp.asarray(23, dtype=jnp.int32),
+        complete_matching_traversals=jnp.asarray(29, dtype=jnp.int32),
+        exact_matching_reused_results=jnp.asarray(31, dtype=jnp.int32),
+        supported_identity_edges=jnp.asarray(37, dtype=jnp.int32),
+        matching_avoided_duplicate_work=jnp.asarray(41, dtype=jnp.int32),
     )
 
     updated = hsm_compiler._include_mistaken_action_knowledge_work(result, work)
@@ -140,6 +145,11 @@ def test_historical_knowledge_work_is_included_in_public_diagnostics() -> None:
     assert int(diagnostics.knowledge_query_cache_fallback_count) == 13
     assert int(diagnostics.cardinality_pass_avoided_count) == 17
     assert int(diagnostics.cardinality_propagation_pass_count) == 19
+    assert int(diagnostics.matching_request_count) == 23
+    assert int(diagnostics.complete_matching_traversal_count) == 29
+    assert int(diagnostics.exact_matching_reused_result_count) == 31
+    assert int(diagnostics.supported_identity_edge_count) == 37
+    assert int(diagnostics.matching_avoided_duplicate_work_count) == 41
 
 
 def test_internal_output_rows_compact_onto_the_public_application_axis() -> None:

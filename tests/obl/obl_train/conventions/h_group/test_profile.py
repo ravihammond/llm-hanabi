@@ -1540,6 +1540,11 @@ def test_default_report_preserves_every_prd_work_distinction_in_order() -> None:
         "Knowledge Query Cache Fallbacks: n/a",
         "Cardinality Passes Avoided: n/a",
         "Cardinality Propagation Passes: n/a",
+        "Matching Requests: n/a",
+        "Complete Matching Traversals: n/a",
+        "Exact Matching Reused Results: n/a",
+        "Supported Identity Edges: n/a",
+        "Matching Avoided Duplicate Work: n/a",
         "Completed Branches: n/a",
         "Distinct Guards Added After Reuse: n/a",
         "Branch Releases: n/a",
@@ -1770,6 +1775,20 @@ def test_success_report_has_stable_golden_text_and_row_order() -> None:
         "Cache Hits: n/a\n"
         "Cache Misses: n/a\n"
         "Cache Fallbacks: n/a\n"
+        "Knowledge Frame Solve Requests: n/a\n"
+        "Knowledge Frame Cache Hits: n/a\n"
+        "Knowledge Frame Cache Misses: n/a\n"
+        "Knowledge Frame Cache Fallbacks: n/a\n"
+        "Knowledge Query Cache Hits: n/a\n"
+        "Knowledge Query Cache Misses: n/a\n"
+        "Knowledge Query Cache Fallbacks: n/a\n"
+        "Cardinality Passes Avoided: n/a\n"
+        "Cardinality Propagation Passes: n/a\n"
+        "Matching Requests: n/a\n"
+        "Complete Matching Traversals: n/a\n"
+        "Exact Matching Reused Results: n/a\n"
+        "Supported Identity Edges: n/a\n"
+        "Matching Avoided Duplicate Work: n/a\n"
         "Completed Branches: n/a\n"
         "Distinct Guards Added After Reuse: n/a\n"
         "Branch Releases: n/a\n"

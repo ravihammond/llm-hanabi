@@ -460,6 +460,11 @@ class SolverDiagnostics:
         knowledge_query_cache_fallback_count: Disabled/full query-cache solves.
         cardinality_pass_avoided_count: Fixed-point passes skipped by reuse.
         cardinality_propagation_pass_count: Fixed-point passes actually run.
+        matching_request_count: Base and edge feasibility answers requested.
+        complete_matching_traversal_count: Complete matching traversals run.
+        exact_matching_reused_result_count: Edge answers from shared exact work.
+        supported_identity_edge_count: Card/identity edges with full witnesses.
+        matching_avoided_duplicate_work_count: Full edge traversals avoided.
         branch_release_count: Retired Work Arena branches cleared.
         peak_active_lane_count: Maximum concurrent active Work Arena lanes.
         backpressure_count: Splits retained locally while all lanes were active.
@@ -484,6 +489,11 @@ class SolverDiagnostics:
     knowledge_query_cache_fallback_count: jnp.ndarray
     cardinality_pass_avoided_count: jnp.ndarray
     cardinality_propagation_pass_count: jnp.ndarray
+    matching_request_count: jnp.ndarray
+    complete_matching_traversal_count: jnp.ndarray
+    exact_matching_reused_result_count: jnp.ndarray
+    supported_identity_edge_count: jnp.ndarray
+    matching_avoided_duplicate_work_count: jnp.ndarray
     branch_release_count: jnp.ndarray
     peak_active_lane_count: jnp.ndarray
     backpressure_count: jnp.ndarray
@@ -1018,6 +1028,13 @@ def empty_hsm_result(
             knowledge_query_cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
             cardinality_pass_avoided_count=jnp.asarray(0, dtype=jnp.int32),
             cardinality_propagation_pass_count=jnp.asarray(0, dtype=jnp.int32),
+            matching_request_count=jnp.asarray(0, dtype=jnp.int32),
+            complete_matching_traversal_count=jnp.asarray(0, dtype=jnp.int32),
+            exact_matching_reused_result_count=jnp.asarray(0, dtype=jnp.int32),
+            supported_identity_edge_count=jnp.asarray(0, dtype=jnp.int32),
+            matching_avoided_duplicate_work_count=jnp.asarray(
+                0, dtype=jnp.int32
+            ),
             branch_release_count=jnp.asarray(0, dtype=jnp.int32),
             peak_active_lane_count=jnp.asarray(0, dtype=jnp.int32),
             backpressure_count=jnp.asarray(0, dtype=jnp.int32),

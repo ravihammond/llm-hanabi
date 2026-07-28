@@ -6185,6 +6185,13 @@ def _scheduler_knowledge_work_counts(
         cardinality_propagation_passes=(
             scheduler.cardinality_propagation_passes
         ),
+        matching_requests=scheduler.matching_requests,
+        complete_matching_traversals=scheduler.complete_matching_traversals,
+        exact_matching_reused_results=scheduler.exact_matching_reused_results,
+        supported_identity_edges=scheduler.supported_identity_edges,
+        matching_avoided_duplicate_work=(
+            scheduler.matching_avoided_duplicate_work
+        ),
     )
 
 
@@ -6206,6 +6213,17 @@ def _merge_knowledge_work_diagnostics(
         cardinality_propagation_passes=(
             diagnostics.cardinality_propagation_pass_count
         ),
+        matching_requests=diagnostics.matching_request_count,
+        complete_matching_traversals=(
+            diagnostics.complete_matching_traversal_count
+        ),
+        exact_matching_reused_results=(
+            diagnostics.exact_matching_reused_result_count
+        ),
+        supported_identity_edges=diagnostics.supported_identity_edge_count,
+        matching_avoided_duplicate_work=(
+            diagnostics.matching_avoided_duplicate_work_count
+        ),
     )
     totals = add_knowledge_work_counts(current, work)
     return diagnostics.replace(
@@ -6219,6 +6237,13 @@ def _merge_knowledge_work_diagnostics(
         cardinality_pass_avoided_count=totals.cardinality_passes_avoided,
         cardinality_propagation_pass_count=(
             totals.cardinality_propagation_passes
+        ),
+        matching_request_count=totals.matching_requests,
+        complete_matching_traversal_count=totals.complete_matching_traversals,
+        exact_matching_reused_result_count=totals.exact_matching_reused_results,
+        supported_identity_edge_count=totals.supported_identity_edges,
+        matching_avoided_duplicate_work_count=(
+            totals.matching_avoided_duplicate_work
         ),
     )
 
