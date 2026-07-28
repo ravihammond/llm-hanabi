@@ -7,9 +7,7 @@ import json
 import os
 import sys
 import time
-from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -47,7 +45,6 @@ from obl.obl_train.conventions.h_group.profile_instrumentation import (
     empty_device_measurement_recorder,
     materialize_device_work,
     parse_profile_trace,
-    unavailable_stage_measurements,
 )
 from obl.obl_train.conventions.h_group.profile_supervisor import (
     ProfileWorkerFailureKind,
@@ -1453,105 +1450,6 @@ def test_disabled_device_measurement_is_not_rendered_as_zero() -> None:
 
     assert work.cache_hits is not None
     assert work.cache_hits.render() == "disabled"
-
-
-def test_profile_dispatch_lowers_compiles_dispatches_and_synchronizes_once() -> None:
-    """The profiling runner owns exactly one executable call and one final wait."""
-
-    events = []
-    phases = []
-    device_result = object()
-
-    class _Executable:
-        def __call__(self, archive, legal_action_mask):
-            events.append(("dispatch", archive, legal_action_mask))
-            return device_result
-
-    class _Lowered:
-        def compile(self):
-            events.append(("compile",))
-            return _Executable()
-
-    class _Operation:
-        def lower(self, archive, legal_action_mask):
-            events.append(("lower", archive, legal_action_mask))
-            return _Lowered()
-
-    now = iter(range(0, 6_000_000, 1_000_000))
-    trace_capture = SimpleNamespace(measurements=unavailable_stage_measurements())
-    dispatched = hsm_profile._compile_dispatch_and_synchronize_profiled(
-        _Operation(),
-        "archive",
-        "legal",
-        clock_ns=lambda: next(now),
-        synchronize=lambda result: events.append(("synchronize", result)),
-        trace_collector=lambda: nullcontext(trace_capture),
-        phase_callback=phases.append,
-    )
-
-    assert events == [
-        ("lower", "archive", "legal"),
-        ("compile",),
-        ("dispatch", "archive", "legal"),
-        ("synchronize", device_result),
-    ]
-    assert dispatched.device_result is device_result
-    assert dispatched.lowering_seconds == 0.001
-    assert dispatched.compilation_seconds == 0.001
-    assert dispatched.evaluation_seconds == 0.001
-    assert dispatched.synchronization_seconds == 0.001
-    assert dispatched.stage_measurements == trace_capture.measurements
-    assert phases == [
-        ProfileWorkerPhase.LOWERING,
-        ProfileWorkerPhase.COMPILATION,
-        ProfileWorkerPhase.EVALUATION,
-        ProfileWorkerPhase.SYNCHRONIZATION,
-    ]
-
-
-def test_profile_dispatch_does_not_create_a_timeline_by_default(monkeypatch) -> None:
-    """Normal dispatch avoids JAX tracing and temporary observational artifacts."""
-
-    trace_directories_created = 0
-
-    def record_trace_directory(*args, **kwargs):
-        nonlocal trace_directories_created
-        del args, kwargs
-        trace_directories_created += 1
-        raise AssertionError("normal dispatch requested timeline storage")
-
-    monkeypatch.setattr(
-        hsm_profile_instrumentation.tempfile,
-        "TemporaryDirectory",
-        record_trace_directory,
-    )
-
-    class _Executable:
-        def __call__(self, archive, legal_action_mask):
-            del archive, legal_action_mask
-            return "result"
-
-    class _Lowered:
-        def compile(self):
-            return _Executable()
-
-    class _Operation:
-        def lower(self, archive, legal_action_mask):
-            del archive, legal_action_mask
-            return _Lowered()
-
-    now = iter(range(0, 6_000_000, 1_000_000))
-    dispatched = hsm_profile._compile_dispatch_and_synchronize_profiled(
-        _Operation(),
-        "archive",
-        "legal",
-        clock_ns=lambda: next(now),
-        synchronize=lambda result: None,
-    )
-
-    assert dispatched.device_result == "result"
-    assert trace_directories_created == 0
-    assert all(span.elapsed_seconds is None for span in dispatched.stage_measurements)
 
 
 def test_instrumentation_is_selected_as_a_separate_hsm_implementation() -> None:

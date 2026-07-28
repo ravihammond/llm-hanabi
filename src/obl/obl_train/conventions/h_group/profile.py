@@ -158,19 +158,6 @@ class ProfileRun:
     failure_kind: ProfileWorkerFailureKind | None = None
 
 
-@dataclass(frozen=True)
-class _ProfiledDispatch:
-    """One compiled profiling dispatch and its additive host timings."""
-
-    device_result: Any
-    lowering_seconds: float
-    compilation_seconds: float
-    evaluation_seconds: float
-    synchronization_seconds: float
-    synchronized_ns: int
-    stage_measurements: tuple[HSMStageMeasurement, ...]
-
-
 def _seconds(start_ns: int, end_ns: int) -> float:
     return (end_ns - start_ns) / 1_000_000_000
 
@@ -258,49 +245,6 @@ def _evaluate_full_diagnostic(
         legal_action_mask=legal_action_mask,
         semantic_profile=profile,
         output_mode=FullDiagnosticMode(),
-    )
-
-
-def _compile_dispatch_and_synchronize_profiled(
-    operation: Any,
-    archive: Any,
-    legal_action_mask: Any,
-    *,
-    clock_ns: Callable[[], int],
-    synchronize: Callable[[Any], Any] = jax.block_until_ready,
-    trace_collector: Callable[[], Any] | None = None,
-    phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
-) -> _ProfiledDispatch:
-    """Lower, compile, dispatch, and synchronize one profiled evaluation once."""
-
-    phase_callback(ProfileWorkerPhase.LOWERING)
-    lowering_started = clock_ns()
-    lowered = operation.lower(archive, legal_action_mask)
-    lowering_finished = clock_ns()
-    phase_callback(ProfileWorkerPhase.COMPILATION)
-    executable = lowered.compile()
-    compilation_finished = clock_ns()
-    trace_context = (
-        nullcontext(ProfileTraceCapture(measurements=unavailable_stage_measurements()))
-        if trace_collector is None
-        else trace_collector()
-    )
-    with trace_context as trace_capture:
-        phase_callback(ProfileWorkerPhase.EVALUATION)
-        evaluation_started = clock_ns()
-        device_result = executable(archive, legal_action_mask)
-        evaluation_finished = clock_ns()
-        phase_callback(ProfileWorkerPhase.SYNCHRONIZATION)
-        synchronize(device_result)
-        synchronized = clock_ns()
-    return _ProfiledDispatch(
-        device_result=device_result,
-        lowering_seconds=_seconds(lowering_started, lowering_finished),
-        compilation_seconds=_seconds(lowering_finished, compilation_finished),
-        evaluation_seconds=_seconds(evaluation_started, evaluation_finished),
-        synchronization_seconds=_seconds(evaluation_finished, synchronized),
-        synchronized_ns=synchronized,
-        stage_measurements=trace_capture.measurements,
     )
 
 
