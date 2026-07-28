@@ -440,6 +440,9 @@ class HSMWorkMeasurements:
         propagation_settled_queries: Queries settled during propagation.
         propagation_executed_queries: Query propagations actually executed.
         exact_queries: Exact Knowledge Queries performed.
+        solver_decisions: Finite-domain decisions represented by exact solving.
+        completed_interpretations: Exact interpretations aggregated.
+        distinct_physical_guards: Materialized exact Physical Guard clauses.
         witness_results: Exact queries proved by a witness.
         exhaustion_results: Exact queries proved by exhaustive elimination.
         branches: Exact-search branches created.
@@ -489,6 +492,9 @@ class HSMWorkMeasurements:
     propagation_settled_queries: MeasurementCounter | None
     propagation_executed_queries: MeasurementCounter | None
     exact_queries: MeasurementCounter | None
+    solver_decisions: MeasurementCounter | None
+    completed_interpretations: MeasurementCounter | None
+    distinct_physical_guards: MeasurementCounter | None
     witness_results: MeasurementCounter | None
     exhaustion_results: MeasurementCounter | None
     branches: MeasurementCounter | None
@@ -586,6 +592,9 @@ def materialize_device_work(
             HSMProfileCounter.PROPAGATION_EXECUTED_QUERIES
         ),
         exact_queries=available(HSMProfileCounter.EXACT_QUERIES),
+        solver_decisions=None,
+        completed_interpretations=None,
+        distinct_physical_guards=None,
         witness_results=available(HSMProfileCounter.WITNESS_RESULTS),
         exhaustion_results=available(HSMProfileCounter.EXHAUSTION_RESULTS),
         branches=available(HSMProfileCounter.BRANCHES),
@@ -743,12 +752,24 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
         result = outcome.success.result
         capacities = result.capacity_diagnostics
         solver = result.solver_diagnostics
+        diagnosis_count = int(outcome.success.diagnoses.count)
+        physical_guard_counts = outcome.success.diagnoses.physical_guard.count
+        distinct_physical_guards = int(
+            jnp.sum(physical_guard_counts[:diagnosis_count], dtype=jnp.uint32)
+        )
         return replace(
             work,
             retained_diagnoses=_counter(outcome.success.diagnoses.count),
             mistaken_actions=_counter(result.mistaken_actions.count),
             correctness_capacity_pressure=_counter(~capacities.within_proven_capacity),
             branches=_counter(solver.branch_create_count),
+            solver_decisions=_counter(solver.decision_count),
+            completed_interpretations=_counter(
+                solver.retained_interpretation_count
+            ),
+            distinct_physical_guards=_counter(distinct_physical_guards),
+            propagation_executed_queries=_counter(solver.propagation_count),
+            exact_queries=_counter(solver.exact_knowledge_query_count),
             residual_merges=_counter(solver.reused_residual_count),
             backpressure_events=_counter(solver.backpressure_count),
             cache_hits=_counter(solver.reused_residual_count),
@@ -830,6 +851,9 @@ def _unavailable_work_measurements(
         propagation_settled_queries=None,
         propagation_executed_queries=None,
         exact_queries=None,
+        solver_decisions=None,
+        completed_interpretations=None,
+        distinct_physical_guards=None,
         witness_results=None,
         exhaustion_results=None,
         branches=None,

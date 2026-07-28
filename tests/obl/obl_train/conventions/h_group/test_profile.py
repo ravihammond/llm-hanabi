@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import jax
@@ -56,6 +57,7 @@ from obl.obl_train.conventions.h_group.pipeline import (
     HSMExecutionPhase,
     HSMExecutionStage,
     HSMStageEvent,
+    HSMStageTiming,
 )
 from obl.obl_train.conventions.h_group.profile_worker import (
     decode_profile_config,
@@ -207,8 +209,8 @@ def test_supervised_worker_rejects_malformed_protocol_message(tmp_path) -> None:
     assert "malformed JSON" in result.report
 
 
-def test_supervised_worker_preserves_unexpected_exception_details(tmp_path) -> None:
-    """An orderly worker can return an unexpected exception with traceback."""
+def test_supervised_worker_withholds_unexpected_exception_details(tmp_path) -> None:
+    """Unexpected failures retain sizes without exposing private content."""
 
     worker = tmp_path / "exception_worker.py"
     worker.write_text(
@@ -233,8 +235,12 @@ def test_supervised_worker_preserves_unexpected_exception_details(tmp_path) -> N
 
     assert not result.success
     assert result.failure_kind is ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION
-    assert "RuntimeError: boom" in result.report
-    assert "trace details" in result.report
+    assert "Exception Type: RuntimeError" in result.report
+    assert "message=4 bytes" in result.report
+    assert "traceback=13 bytes" in result.report
+    assert "Observer-Legal privacy boundary" in result.report
+    assert "boom" not in result.report
+    assert "trace details" not in result.report
 
 
 def test_supervised_worker_routes_manual_input_and_output_through_parent(
@@ -823,6 +829,19 @@ def test_installed_command_routes_supervised_success_to_stdout(
     assert "Whole-Command Elapsed:" in output.out
     assert "Peak Process-Tree Memory:" in output.out
     assert "Peak Process-Tree Size:" in output.out
+    assert "PHASE RESOURCE OBSERVATIONS" in output.out
+    assert "Phase" in output.out
+    assert "Duration" in output.out
+    assert "Peak Memory" in output.out
+    assert "Peak Processes" in output.out
+    assert "Startup" in output.out
+    assert "Preparation" in output.out
+    assert "Lowering" in output.out
+    assert "JAX / XLA Compilation" in output.out
+    assert "Evaluation" in output.out
+    assert "Synchronization" in output.out
+    assert "Report Materialization" in output.out
+    assert "Slowest Supervised Phase:" in output.out
     assert output.err == ""
 
 
@@ -837,8 +856,10 @@ def test_installed_command_routes_supervised_failure_to_stderr(
             (
                 "import json",
                 "import os",
+                "import sys",
                 "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
                 "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "sys.stderr.write('private Physical Card Identity\\n')",
                 "def send(payload):",
                 "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
                 "send({'kind': 'phase', 'phase': 'startup'})",
@@ -1295,6 +1316,68 @@ def test_measurement_counter_saturates_and_renders_an_overflow_lower_bound() -> 
     assert counter.add(1).render() == f">= {UINT32_MAX}"
 
 
+def test_success_report_attributes_professional_stage_and_solver_measurements() -> None:
+    """Supplied measurements produce nested, denominator-labelled attribution."""
+
+    work = replace(
+        hsm_profile_instrumentation.unavailable_work_measurements(
+            evaluation_invocations=1
+        ),
+        branches=MeasurementCounter(4),
+        completed_branches=MeasurementCounter(3),
+        impossible_children=MeasurementCounter(1),
+        solver_decisions=MeasurementCounter(7),
+        completed_interpretations=MeasurementCounter(3),
+        distinct_physical_guards=MeasurementCounter(2),
+    )
+    report = hsm_profile._format_success_report(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        acting_roster_player=1,
+        timings={
+            "startup": 0.1,
+            "preparation": 0.2,
+            "traversal": 0.3,
+            "lowering": 0.4,
+            "compilation": 0.5,
+            "evaluation": 0.6,
+            "synchronization": 0.7,
+        },
+        report_materialization_seconds=0.8,
+        work=work,
+        stage_measurements=(),
+        shared_stage_timings=(
+            HSMStageTiming(
+                stage=HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
+                lowering_seconds=0.001,
+                compilation_seconds=0.002,
+                evaluation_seconds=0.008,
+                synchronization_seconds=0.004,
+            ),
+        ),
+        cache_state="not reused",
+    )
+
+    assert "JAX / XLA Compilation: 0.500 s" in report
+    assert "SHARED HSM STAGE LIFECYCLE" in report
+    assert "PROGRAM CONSTRUCTION" in report
+    assert "INVARIANTS & MISTAKEN ACTION FIXED POINT" in report
+    assert "BACKWARDS SLICING" in report
+    assert "PROPAGATION & CANONICALIZATION" in report
+    assert "EXACT SOLVER" in report
+    assert "KNOWLEDGE FRAME & CARDINALITY" in report
+    assert "COPY-FEASIBILITY MATCHING" in report
+    assert "COMPLETED-STATE REUSE" in report
+    assert "HSM RESULT PROJECTION" in report
+    assert "Relevant Solver Decisions: 7" in report
+    assert "Completed Interpretations: 3" in report
+    assert "Distinct Physical Guards: 2" in report
+    assert (
+        "Average Branch Time "
+        "(Exact Solver dispatch + synchronization elapsed / 4 Branches): "
+        "3.000 ms"
+    ) in report
+
+
 @pytest.mark.jax
 def test_device_measurement_counter_saturates_with_sticky_overflow() -> None:
     """The compiled recorder cannot wrap or forget an earlier overflow."""
@@ -1513,20 +1596,23 @@ def test_default_report_preserves_every_prd_work_distinction_in_order() -> None:
         "Compiler Rows Retained: n/a",
         "Historical Roots: n/a",
         "Convention Sources: n/a",
+        "Invariant Handling: n/a",
         "Mistaken Action Pass Bound: n/a",
+        "Correctness Capacity Pressure: n/a",
+        "Mistaken Actions: n/a",
         "Slice Roots: n/a",
         "Backwards-Sliced Items: n/a",
         "Propagation-Settled Queries: n/a",
         "Propagation-Executed Queries: n/a",
+        "Semantic Don't-Cares: n/a",
+        "Residual Merges: n/a",
+        "Diagnosis Merges: n/a",
+        "Relevant Solver Decisions: n/a",
         "Exact Queries: n/a",
         "Witness Results: n/a",
         "Exhaustion Results: n/a",
         "Branches: n/a",
         "Impossible Children: n/a",
-        "Semantic Don't-Cares: n/a",
-        "Residual Merges: n/a",
-        "Diagnosis Merges: n/a",
-        "Correctness Capacity Pressure: n/a",
         "Backpressure Events: n/a",
         "Cache Hits: n/a",
         "Cache Misses: n/a",
@@ -1545,12 +1631,14 @@ def test_default_report_preserves_every_prd_work_distinction_in_order() -> None:
         "Exact Matching Reused Results: n/a",
         "Supported Identity Edges: n/a",
         "Matching Avoided Duplicate Work: n/a",
+        "Completed-State Reuse: n/a",
         "Completed Branches: n/a",
         "Distinct Guards Added After Reuse: n/a",
         "Branch Releases: n/a",
         "Peak Active Lanes: n/a",
+        "Completed Interpretations: n/a",
+        "Distinct Physical Guards: n/a",
         "Retained Diagnoses: n/a",
-        "Mistaken Actions: n/a",
     )
     report_rows = run.report.splitlines()
     positions = [report_rows.index(row) for row in expected_rows]
@@ -1700,99 +1788,133 @@ def test_detail_mode_expands_existing_sections_without_changing_evaluation() -> 
     ] == ["RUN", "TIMING", "WORK"]
 
 
-@pytest.mark.jax
 def test_success_report_has_stable_golden_text_and_row_order() -> None:
-    """A fake monotonic clock makes the process report byte-for-byte stable."""
+    """Supplied measurements make the report byte-for-byte stable."""
 
-    class _Clock:
-        def __init__(self) -> None:
-            self.now = -1_000_000
-
-        def __call__(self) -> int:
-            self.now += 1_000_000
-            return self.now
-
-    run = run_profile(
+    report = hsm_profile._format_success_report(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
-        implementation=_CountingProfileImplementation(),
-        clock_ns=_Clock(),
+        acting_roster_player=1,
+        timings={
+            "startup": 0.001,
+            "preparation": 0.001,
+            "traversal": 0.001,
+            "lowering": -1.0,
+            "compilation": -1.0,
+            "evaluation": 0.001,
+            "synchronization": 0.001,
+        },
+        report_materialization_seconds=0.001,
+        work=hsm_profile_instrumentation.unavailable_work_measurements(
+            evaluation_invocations=1
+        ),
+        stage_measurements=(),
+        shared_stage_timings=(),
+        cache_state="unknown",
     )
 
-    assert run.report == (
-        "HSM PROFILER\n"
-        "Result: OK\n"
-        "Measurements: COMPLETE\n"
-        "\n"
-        "RUN\n"
-        "Run Seed: 0\n"
-        "Game Index: 0\n"
-        "Game Seed: 0\n"
-        "Replay Boundary: 0\n"
-        "Acting Roster Player: 1\n"
-        "Traversal Source: preset\n"
-        "Instrumentation Mode: counters\n"
-        "Timeline: disabled\n"
-        "\n"
-        "TIMING\n"
-        "Startup: 0.001 s\n"
-        "Preparation: 0.001 s\n"
-        "Traversal: 0.001 s\n"
-        "Lowering: n/a\n"
-        "Compilation: n/a\n"
-        "Compilation Cache: unknown\n"
-        "Single Evaluation: 0.001 s\n"
-        "Final Synchronization: 0.001 s\n"
-        "Host Report Materialization: 0.001 s\n"
-        "Additive Total: 0.006 s\n"
-        "Slowest Run Phase: Startup (0.001 s)\n"
-        "HSM attribution may overlap and does not sum to elapsed time.\n"
-        "Observer Replay Projection: n/a\n"
-        "Chronological Knowledge Compilation: n/a\n"
-        "Multi-Root Semantic Compilation: n/a\n"
-        "Exact Solving / Result Projection: n/a\n"
-        "Slowest HSM Stage: n/a\n"
-        "\n"
-        "WORK\n"
-        "Compiler Rows Emitted: n/a\n"
-        "Compiler Rows Retained: n/a\n"
-        "Historical Roots: n/a\n"
-        "Convention Sources: n/a\n"
-        "Mistaken Action Pass Bound: n/a\n"
-        "Slice Roots: n/a\n"
-        "Backwards-Sliced Items: n/a\n"
-        "Propagation-Settled Queries: n/a\n"
-        "Propagation-Executed Queries: n/a\n"
-        "Exact Queries: n/a\n"
-        "Witness Results: n/a\n"
-        "Exhaustion Results: n/a\n"
-        "Branches: n/a\n"
-        "Impossible Children: n/a\n"
-        "Semantic Don't-Cares: n/a\n"
-        "Residual Merges: n/a\n"
-        "Diagnosis Merges: n/a\n"
-        "Correctness Capacity Pressure: n/a\n"
-        "Backpressure Events: n/a\n"
-        "Cache Hits: n/a\n"
-        "Cache Misses: n/a\n"
-        "Cache Fallbacks: n/a\n"
-        "Knowledge Frame Solve Requests: n/a\n"
-        "Knowledge Frame Cache Hits: n/a\n"
-        "Knowledge Frame Cache Misses: n/a\n"
-        "Knowledge Frame Cache Fallbacks: n/a\n"
-        "Knowledge Query Cache Hits: n/a\n"
-        "Knowledge Query Cache Misses: n/a\n"
-        "Knowledge Query Cache Fallbacks: n/a\n"
-        "Cardinality Passes Avoided: n/a\n"
-        "Cardinality Propagation Passes: n/a\n"
-        "Matching Requests: n/a\n"
-        "Complete Matching Traversals: n/a\n"
-        "Exact Matching Reused Results: n/a\n"
-        "Supported Identity Edges: n/a\n"
-        "Matching Avoided Duplicate Work: n/a\n"
-        "Completed Branches: n/a\n"
-        "Distinct Guards Added After Reuse: n/a\n"
-        "Branch Releases: n/a\n"
-        "Peak Active Lanes: n/a\n"
-        "Retained Diagnoses: n/a\n"
-        "Mistaken Actions: n/a\n"
-    )
+    assert report == """HSM PROFILER
+Result: OK
+Measurements: COMPLETE
+
+RUN
+Run Seed: 0
+Game Index: 0
+Game Seed: 0
+Replay Boundary: 0
+Acting Roster Player: 1
+Traversal Source: preset
+Instrumentation Mode: counters
+Timeline: disabled
+
+TIMING
+Startup: 0.001 s
+Preparation: 0.001 s
+Traversal: 0.001 s
+Lowering: n/a
+JAX / XLA Compilation: n/a
+JAX / XLA Compilation Cache: unknown
+Single Evaluation: 0.001 s
+Final Synchronization: 0.001 s
+Host Report Materialization: 0.001 s
+Additive Total: 0.006 s
+Slowest Run Phase: Startup (0.001 s)
+HSM attribution may overlap and does not sum to elapsed time.
+Observer Replay Projection: n/a
+Chronological Knowledge Compilation: n/a
+Multi-Root Semantic Compilation: n/a
+Exact Solving / Result Projection: n/a
+Slowest HSM Stage: n/a
+
+SHARED HSM STAGE LIFECYCLE
+Stage                                               Lower     Compile    Dispatch        Sync       Total
+n/a
+
+WORK
+  PROGRAM CONSTRUCTION
+Compiler Rows Emitted: n/a
+Compiler Rows Retained: n/a
+Historical Roots: n/a
+Convention Sources: n/a
+
+  INVARIANTS & MISTAKEN ACTION FIXED POINT
+Invariant Handling: n/a
+Mistaken Action Pass Bound: n/a
+Correctness Capacity Pressure: n/a
+Mistaken Actions: n/a
+
+  BACKWARDS SLICING
+Slice Roots: n/a
+Backwards-Sliced Items: n/a
+
+  PROPAGATION & CANONICALIZATION
+Propagation-Settled Queries: n/a
+Propagation-Executed Queries: n/a
+Semantic Don't-Cares: n/a
+Residual Merges: n/a
+Diagnosis Merges: n/a
+
+  EXACT SOLVER
+Relevant Solver Decisions: n/a
+Exact Queries: n/a
+Witness Results: n/a
+Exhaustion Results: n/a
+Branches: n/a
+Impossible Children: n/a
+Backpressure Events: n/a
+Average Branch Time (Exact Solver dispatch + synchronization elapsed / Branches): n/a
+
+  CACHE BEHAVIOR
+Cache Hits: n/a
+Cache Misses: n/a
+Cache Fallbacks: n/a
+
+  KNOWLEDGE FRAME & CARDINALITY
+Knowledge Frame Solve Requests: n/a
+Knowledge Frame Cache Hits: n/a
+Knowledge Frame Cache Misses: n/a
+Knowledge Frame Cache Fallbacks: n/a
+Knowledge Query Cache Hits: n/a
+Knowledge Query Cache Misses: n/a
+Knowledge Query Cache Fallbacks: n/a
+Cardinality Passes Avoided: n/a
+Cardinality Propagation Passes: n/a
+
+  COPY-FEASIBILITY MATCHING
+Matching Requests: n/a
+Complete Matching Traversals: n/a
+Exact Matching Reused Results: n/a
+Supported Identity Edges: n/a
+Matching Avoided Duplicate Work: n/a
+
+  COMPLETED-STATE REUSE
+Completed-State Reuse: n/a
+Completed Branches: n/a
+Distinct Guards Added After Reuse: n/a
+Branch Releases: n/a
+Peak Active Lanes: n/a
+
+  HSM RESULT PROJECTION
+Completed Interpretations: n/a
+Distinct Physical Guards: n/a
+Retained Diagnoses: n/a
+"""

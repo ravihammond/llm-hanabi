@@ -141,10 +141,16 @@ earlier HSM evaluation. At the requested boundary the runner performs exactly
 one synchronized equal-boundary full-diagnostic evaluation for the next actor.
 
 The stable report is headed `HSM PROFILER` and separates `RUN`, `TIMING`, and
-`WORK`. Its nested attribution covers archive projection, semantic compilation,
-backwards slicing, propagation/canonicalization, exact solving, and result
-projection. Detail mode expands those same measurements. Counter overflow is
-labelled rather than wrapped, and typed failures retain completed privacy-safe
+`WORK`, followed by parent-owned `SUPERVISION` measurements for successful
+installed-command runs. Its nested attribution distinguishes JAX/XLA
+compilation from chronological and multi-root semantic compilation, then covers
+archive projection, invariant and Mistaken Action work, backwards slicing,
+propagation/canonicalization, exact solving, cache and matching behavior,
+completed-state reuse, and result projection. Average branch time uses exact
+solver dispatch-plus-synchronization elapsed time divided by the explicitly
+reported Branches count. Detail mode expands those same measurements. Missing
+backend measurements remain `n/a`; counter overflow is labelled as a lower
+bound rather than wrapped, and typed failures retain completed privacy-safe
 measurements.
 
 Every installed-command run is supervised as one worker process tree. Safe
@@ -158,6 +164,12 @@ period. `--memory-limit-gib`, `--timeout-seconds`,
 results and progress use standard output; comprehensive supervised-stop
 diagnostics use standard error and never publish captured partial worker
 output.
+
+The successful supervision section reports configured memory and wall-time
+ceilings, whole-command elapsed time, peak combined process-tree memory and
+size, and an aligned duration/peak-memory/peak-process table for startup,
+preparation, lowering, JAX/XLA compilation, evaluation, synchronization, and
+report materialization. Unsampled phase resources remain `n/a`.
 
 JAX/Perfetto timeline collection is disabled by default. `--timeline` enables
 it explicitly, with persistent output in `hsm-profiler-timeline` unless

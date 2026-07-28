@@ -293,6 +293,18 @@ def _knowledge_reuse_report_rows(
             "Cardinality Propagation Passes: "
             f"{measurement(work.cardinality_propagation_passes)}"
         ),
+    )
+
+
+def _matching_report_rows(
+    work: HSMWorkMeasurements,
+) -> tuple[str, ...]:
+    """Render stable copy-feasibility matching measurement rows."""
+
+    def measurement(counter: MeasurementCounter | None) -> str:
+        return "n/a" if counter is None else counter.render()
+
+    return (
         f"Matching Requests: {measurement(work.matching_requests)}",
         (
             "Complete Matching Traversals: "
@@ -345,6 +357,14 @@ def _format_success_report(
         + report_materialization_seconds
     )
     stage_by_name = {stage.name: stage.elapsed_seconds for stage in stage_measurements}
+    for timing in shared_stage_timings:
+        stage_by_name.setdefault(
+            timing.stage.value,
+            timing.lowering_seconds
+            + timing.compilation_seconds
+            + timing.evaluation_seconds
+            + timing.synchronization_seconds,
+        )
 
     def stage_duration(stage: HSMExecutionStage) -> str:
         elapsed = stage_by_name.get(stage.value)
@@ -363,6 +383,47 @@ def _format_success_report(
         slowest_hsm_stage = f"{slowest_stage.value} ({slowest_stage_seconds:.3f} s)"
     else:
         slowest_hsm_stage = "n/a"
+    shared_timing_rows = tuple(
+        (
+            f"{timing.stage.value:<45}"
+            f"{timing.lowering_seconds:>10.3f} s"
+            f"{timing.compilation_seconds:>10.3f} s"
+            f"{timing.evaluation_seconds:>10.3f} s"
+            f"{timing.synchronization_seconds:>10.3f} s"
+            f"{sum((timing.lowering_seconds, timing.compilation_seconds, timing.evaluation_seconds, timing.synchronization_seconds)):>10.3f} s"
+        )
+        for timing in shared_stage_timings
+    )
+    exact_timing = next(
+        (
+            timing
+            for timing in shared_stage_timings
+            if timing.stage is HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION
+        ),
+        None,
+    )
+    branches = work.branches
+    if (
+        exact_timing is None
+        or branches is None
+        or branches.disabled
+        or branches.overflowed
+        or branches.value == 0
+    ):
+        average_branch_time = (
+            "Average Branch Time "
+            "(Exact Solver dispatch + synchronization elapsed / Branches): n/a"
+        )
+    else:
+        exact_elapsed = (
+            exact_timing.evaluation_seconds + exact_timing.synchronization_seconds
+        )
+        average_branch_time = (
+            "Average Branch Time "
+            "(Exact Solver dispatch + synchronization elapsed / "
+            f"{branches.value} Branches): "
+            f"{exact_elapsed / branches.value * 1_000:.3f} ms"
+        )
     rows = [
         "HSM PROFILER",
         "Result: OK",
@@ -392,11 +453,11 @@ def _format_success_report(
             else f"Lowering: {timings['lowering']:.3f} s"
         ),
         (
-            "Compilation: n/a"
+            "JAX / XLA Compilation: n/a"
             if timings["compilation"] < 0
-            else f"Compilation: {timings['compilation']:.3f} s"
+            else f"JAX / XLA Compilation: {timings['compilation']:.3f} s"
         ),
-        f"Compilation Cache: {cache_state}",
+        f"JAX / XLA Compilation Cache: {cache_state}",
         f"Single Evaluation: {timings['evaluation']:.3f} s",
         f"Final Synchronization: {timings['synchronization']:.3f} s",
         f"Host Report Materialization: {report_materialization_seconds:.3f} s",
@@ -420,28 +481,38 @@ def _format_success_report(
             f"{stage_duration(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION)}"
         ),
         f"Slowest HSM Stage: {slowest_hsm_stage}",
-        *(
-            (
-                f"Shared Stage {timing.stage.value}: "
-                f"lower={timing.lowering_seconds:.3f} s, "
-                f"compile={timing.compilation_seconds:.3f} s, "
-                f"dispatch={timing.evaluation_seconds:.3f} s, "
-                f"sync={timing.synchronization_seconds:.3f} s"
-            )
-            for timing in shared_stage_timings
+        "",
+        "SHARED HSM STAGE LIFECYCLE",
+        (
+            f"{'Stage':<45}{'Lower':>12}{'Compile':>12}"
+            f"{'Dispatch':>12}{'Sync':>12}{'Total':>12}"
         ),
+        *(shared_timing_rows or ("n/a",)),
         "",
         "WORK",
+        "  PROGRAM CONSTRUCTION",
         f"Compiler Rows Emitted: {measurement(work.compiler_rows_emitted)}",
         f"Compiler Rows Retained: {measurement(work.compiler_rows_retained)}",
         f"Historical Roots: {measurement(work.history_roots)}",
         f"Convention Sources: {measurement(work.convention_sources)}",
+        "",
+        "  INVARIANTS & MISTAKEN ACTION FIXED POINT",
+        "Invariant Handling: n/a",
         (
             "Mistaken Action Pass Bound: "
             f"{measurement(work.mistaken_action_pass_bound)}"
         ),
+        (
+            "Correctness Capacity Pressure: "
+            f"{measurement(work.correctness_capacity_pressure)}"
+        ),
+        f"Mistaken Actions: {measurement(work.mistaken_actions)}",
+        "",
+        "  BACKWARDS SLICING",
         f"Slice Roots: {measurement(work.slice_roots)}",
         f"Backwards-Sliced Items: {measurement(work.backwards_sliced_items)}",
+        "",
+        "  PROPAGATION & CANONICALIZATION",
         (
             "Propagation-Settled Queries: "
             f"{measurement(work.propagation_settled_queries)}"
@@ -450,23 +521,33 @@ def _format_success_report(
             "Propagation-Executed Queries: "
             f"{measurement(work.propagation_executed_queries)}"
         ),
+        f"Semantic Don't-Cares: {measurement(work.semantic_dont_cares)}",
+        f"Residual Merges: {measurement(work.residual_merges)}",
+        f"Diagnosis Merges: {measurement(work.diagnosis_merges)}",
+        "",
+        "  EXACT SOLVER",
+        f"Relevant Solver Decisions: {measurement(work.solver_decisions)}",
         f"Exact Queries: {measurement(work.exact_queries)}",
         f"Witness Results: {measurement(work.witness_results)}",
         f"Exhaustion Results: {measurement(work.exhaustion_results)}",
         f"Branches: {measurement(work.branches)}",
         f"Impossible Children: {measurement(work.impossible_children)}",
-        f"Semantic Don't-Cares: {measurement(work.semantic_dont_cares)}",
-        f"Residual Merges: {measurement(work.residual_merges)}",
-        f"Diagnosis Merges: {measurement(work.diagnosis_merges)}",
-        (
-            "Correctness Capacity Pressure: "
-            f"{measurement(work.correctness_capacity_pressure)}"
-        ),
         f"Backpressure Events: {measurement(work.backpressure_events)}",
+        average_branch_time,
+        "",
+        "  CACHE BEHAVIOR",
         f"Cache Hits: {measurement(work.cache_hits)}",
         f"Cache Misses: {measurement(work.cache_misses)}",
         f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+        "",
+        "  KNOWLEDGE FRAME & CARDINALITY",
         *_knowledge_reuse_report_rows(work),
+        "",
+        "  COPY-FEASIBILITY MATCHING",
+        *_matching_report_rows(work),
+        "",
+        "  COMPLETED-STATE REUSE",
+        f"Completed-State Reuse: {measurement(work.cache_hits)}",
         f"Completed Branches: {measurement(work.completed_branches)}",
         (
             "Distinct Guards Added After Reuse: "
@@ -474,8 +555,17 @@ def _format_success_report(
         ),
         f"Branch Releases: {measurement(work.branch_releases)}",
         f"Peak Active Lanes: {measurement(work.peak_active_lanes)}",
+        "",
+        "  HSM RESULT PROJECTION",
+        (
+            "Completed Interpretations: "
+            f"{measurement(work.completed_interpretations)}"
+        ),
+        (
+            "Distinct Physical Guards: "
+            f"{measurement(work.distinct_physical_guards)}"
+        ),
         f"Retained Diagnoses: {measurement(work.retained_diagnoses)}",
-        f"Mistaken Actions: {measurement(work.mistaken_actions)}",
     ]
     if config.detail:
         rows.extend(
@@ -534,8 +624,8 @@ def _format_failure_report(
         f"Preparation: {timing('preparation')}",
         f"Traversal: {timing('traversal')}",
         f"Lowering: {timing('lowering')}",
-        f"Compilation: {timing('compilation')}",
-        "Compilation Cache: unknown",
+        f"JAX / XLA Compilation: {timing('compilation')}",
+        "JAX / XLA Compilation Cache: unknown",
         f"Single Evaluation: {timing('evaluation')}",
         f"Final Synchronization: {timing('synchronization')}",
         f"Host Report Materialization: {timing('materialization')}",
@@ -631,6 +721,15 @@ def _format_hsm_failure_report(
                 f"{measurement(work.propagation_executed_queries)}"
             ),
             f"Exact Queries: {measurement(work.exact_queries)}",
+            f"Relevant Solver Decisions: {measurement(work.solver_decisions)}",
+            (
+                "Completed Interpretations: "
+                f"{measurement(work.completed_interpretations)}"
+            ),
+            (
+                "Distinct Physical Guards: "
+                f"{measurement(work.distinct_physical_guards)}"
+            ),
             f"Witness Results: {measurement(work.witness_results)}",
             f"Exhaustion Results: {measurement(work.exhaustion_results)}",
             f"Branches: {measurement(work.branches)}",
@@ -647,6 +746,7 @@ def _format_hsm_failure_report(
             f"Cache Misses: {measurement(work.cache_misses)}",
             f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
             *_knowledge_reuse_report_rows(work),
+            *_matching_report_rows(work),
             f"Completed Branches: {measurement(work.completed_branches)}",
             (
                 "Distinct Guards Added After Reuse: "
@@ -1113,6 +1213,52 @@ def _format_supervision_summary(
 ) -> str:
     """Render successful parent-owned resource measurements."""
 
+    observations = {
+        observation.phase: observation for observation in result.phase_observations
+    }
+    labels = (
+        (ProfileWorkerPhase.STARTUP, "Startup"),
+        (ProfileWorkerPhase.PREPARATION, "Preparation"),
+        (ProfileWorkerPhase.LOWERING, "Lowering"),
+        (ProfileWorkerPhase.COMPILATION, "JAX / XLA Compilation"),
+        (ProfileWorkerPhase.EVALUATION, "Evaluation"),
+        (ProfileWorkerPhase.SYNCHRONIZATION, "Synchronization"),
+        (ProfileWorkerPhase.REPORT_MATERIALIZATION, "Report Materialization"),
+    )
+    phase_rows = []
+    for phase, label in labels:
+        observation = observations.get(phase)
+        duration = (
+            "n/a"
+            if observation is None
+            else f"{observation.elapsed_seconds:.3f} s"
+        )
+        peak_memory = (
+            "n/a"
+            if observation is None or observation.sample_count == 0
+            else f"{observation.peak_memory_bytes / 1024**2:.3f} MiB"
+        )
+        peak_processes = (
+            "n/a"
+            if observation is None or observation.sample_count == 0
+            else str(observation.peak_process_count)
+        )
+        phase_rows.append(
+            f"{label:<29}{duration:>12}{peak_memory:>16}{peak_processes:>16}"
+        )
+    available = [
+        (label, observations[phase].elapsed_seconds)
+        for phase, label in labels
+        if phase in observations
+    ]
+    slowest = (
+        "n/a"
+        if not available
+        else (
+            f"{max(available, key=lambda item: item[1])[0]} "
+            f"({max(available, key=lambda item: item[1])[1]:.3f} s)"
+        )
+    )
     return "\n".join(
         (
             "",
@@ -1129,6 +1275,14 @@ def _format_supervision_summary(
                 f"({result.peak_memory_bytes / 1024**3:.3f} GiB)"
             ),
             f"Peak Process-Tree Size: {result.peak_process_count}",
+            "",
+            "PHASE RESOURCE OBSERVATIONS",
+            (
+                f"{'Phase':<29}{'Duration':>12}"
+                f"{'Peak Memory':>16}{'Peak Processes':>16}"
+            ),
+            *phase_rows,
+            f"Slowest Supervised Phase: {slowest}",
             "",
         )
     )
@@ -1155,7 +1309,5 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
         print(result.report, end="", file=sys.stdout)
         print(_format_supervision_summary(config, result), end="", file=sys.stdout)
     else:
-        if result.failure_kind is not ProfileWorkerFailureKind.RESOURCE_LIMIT:
-            print(result.worker_stderr, end="", file=sys.stderr)
         print(result.report, end="", file=sys.stderr)
     return 0 if result.success else 1
