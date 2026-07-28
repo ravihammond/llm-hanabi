@@ -4296,6 +4296,7 @@ def _multi_root_rule_violation(
 
     empty = jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
     end = jnp.minimum(license_start + license_count, licenses.valid.size)
+    transition_count = source_transition_mask.shape[0]
 
     def reduce_license(row_id, reducers):
         asserted, retracted = reducers
@@ -4317,9 +4318,9 @@ def _multi_root_rule_violation(
             jnp.int32
         )
         transition_in_range = (source_transition >= 0) & (
-            source_transition < MAX_TRANSITIONS
+            source_transition < transition_count
         )
-        safe_transition = jnp.clip(source_transition, 0, MAX_TRANSITIONS - 1)
+        safe_transition = jnp.clip(source_transition, 0, transition_count - 1)
         chronological_source = (
             transition_in_range
             & source_transition_mask[safe_transition]
@@ -4344,12 +4345,12 @@ def _multi_root_rule_violation(
             safe_required_source
         ].astype(jnp.int32)
         required_transition_in_range = (required_transition >= 0) & (
-            required_transition < MAX_TRANSITIONS
+            required_transition < transition_count
         )
         safe_required_transition = jnp.clip(
             required_transition,
             0,
-            MAX_TRANSITIONS - 1,
+            transition_count - 1,
         )
         required_chronological_source = program.sources.literal[
             safe_required_source
@@ -5020,7 +5021,12 @@ def solve_exact_multi_root(
         raise ValueError("root actor shape must match root validity")
     if root_legal_action_mask.shape != (root_count, MAX_ACTIONS):
         raise ValueError("root legal-action mask has the wrong shape")
-    if root_source_transition_mask.shape != (root_count, MAX_TRANSITIONS):
+    if (
+        root_source_transition_mask.ndim != 2
+        or root_source_transition_mask.shape[0] != root_count
+        or root_source_transition_mask.shape[1] <= 0
+        or root_source_transition_mask.shape[1] > MAX_TRANSITIONS
+    ):
         raise ValueError("root source-transition mask has the wrong shape")
     if disabled_source_transitions.shape != (MAX_TRANSITIONS,):
         raise ValueError("disabled source-transition mask has the wrong shape")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from dataclasses import fields
 import inspect
+from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -18,6 +19,8 @@ from obl.obl_train.conventions.h_group import manifests as h_group_manifests
 from obl.obl_train.conventions.h_group import pipeline as pipeline_module
 from obl.obl_train.conventions.h_group import program as h_group_program
 from obl.obl_train.conventions.h_group.contract import (
+    ActionKind,
+    CanonicalTransition,
     MAX_ACTIONS,
     NUM_IDENTITIES,
     HSMInvariantDefect,
@@ -71,6 +74,23 @@ def _standard_deck_order() -> list[tuple[int, int]]:
     return deck
 
 
+def _force_general_capacity_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the public operation retain its complete topology history bounds."""
+
+    generated_manifest = h_group_manifests.generate_capacity_manifest
+
+    def generate_general_manifest(num_players: int, **kwargs: Any) -> Any:
+        kwargs.pop("target_boundary", None)
+        kwargs.pop("evidence_boundary", None)
+        return generated_manifest(num_players, **kwargs)
+
+    monkeypatch.setattr(
+        h_group_manifests,
+        "generate_capacity_manifest",
+        generate_general_manifest,
+    )
+
+
 class _RecordingStageExecutor:
     """Return prepared outputs while recording complete stage calls."""
 
@@ -103,11 +123,13 @@ class _MalformedChronologicalExecutor:
     def __init__(self) -> None:
         self.stages: list[HSMExecutionStage] = []
         self.request = None
+        self.capacity_manifest = None
 
     def execute(self, stage, operation, *arguments, capacity_manifest):
         """Return one malformed chronological stage result."""
 
-        del operation, capacity_manifest
+        del operation
+        self.capacity_manifest = capacity_manifest
         self.stages.append(stage)
         if stage is HSMExecutionStage.OBSERVER_REPLAY_PROJECTION:
             self.request = arguments[1]
@@ -175,6 +197,98 @@ def _boundary_zero_archive(
     return implementation, archive
 
 
+def _record_play_transition(implementation: Any, archive: Any) -> Any:
+    """Record the acting player's oldest card through the public archive seam."""
+
+    card_id = archive.hand_card_ids[0, int(archive.current_player[0]), 0]
+    return h_group.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.PLAY, dtype=jnp.uint8),
+            card_id=card_id,
+            target_player=jnp.asarray(-1, dtype=jnp.int8),
+            clue_value=jnp.asarray(-1, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+    )
+
+
+def test_capacity_manifest_specializes_nonzero_short_history_coordinates() -> None:
+    """A short Hindsight request owns target- and evidence-relevant bounds."""
+
+    specialized = h_group_manifests.generate_capacity_manifest(
+        2,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+        target_boundary=1,
+        evidence_boundary=2,
+    )
+    general = h_group_manifests.generate_capacity_manifest(
+        2,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+    )
+
+    assert specialized.history.target_bound == 1
+    assert specialized.history.evidence_bound == 2
+    assert specialized.topology.max_transitions == 2
+    assert specialized.topology.max_boundaries == 3
+    assert specialized.compiler.table_rows[
+        h_group_manifests.ProgramTable.SOURCES
+    ] < general.compiler.table_rows[h_group_manifests.ProgramTable.SOURCES]
+    assert specialized.manifest_id != general.manifest_id
+
+
+@pytest.mark.parametrize(
+    "output_mode",
+    (h_group.FullDiagnosticMode(), h_group.SelectedActionMode()),
+    ids=("full-diagnostic", "selected-action"),
+)
+def test_public_operation_automatically_selects_nonzero_short_history(
+    output_mode: h_group.FullDiagnosticMode | h_group.SelectedActionMode,
+) -> None:
+    """Both public output modes stage one internally selected short-history class."""
+
+    outcome = object()
+    executor = _RecordingStageExecutor(
+        object(),
+        (object(), jnp.asarray(0, dtype=jnp.uint8)),
+        (object(), jnp.asarray(0, dtype=jnp.uint8)),
+        outcome,
+    )
+    implementation, archive = _boundary_zero_archive(executor, generation_id=179)
+    archive = _record_play_transition(implementation, archive)
+    arguments = {
+        "target_boundary": jnp.asarray(1, dtype=jnp.int16),
+        "evidence_boundary": jnp.asarray(1, dtype=jnp.int16),
+        "perspective_player": jnp.asarray(1, dtype=jnp.int8),
+        "action_count": jnp.asarray(21, dtype=jnp.int8),
+        "noop_action_id": jnp.asarray(20, dtype=jnp.int8),
+        "legal_action_mask": jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        "semantic_profile": h_group.semantic_profile_from_config({}),
+        "output_mode": output_mode,
+    }
+    if isinstance(output_mode, h_group.SelectedActionMode):
+        arguments["selected_action_id"] = jnp.asarray(0, dtype=jnp.int8)
+
+    result = h_group.evaluate_hsm(implementation, archive, **arguments)
+
+    assert result is outcome
+    assert [call[1] for call in executor.calls] == [
+        pipeline_module._project_observer_replay,
+        pipeline_module._compile_chronological_knowledge,
+        pipeline_module._compile_multi_root_semantics,
+        (
+            pipeline_module._solve_and_project_full_diagnostic
+            if isinstance(output_mode, h_group.FullDiagnosticMode)
+            else pipeline_module._solve_and_project_selected_action
+        ),
+    ]
+    manifests = [call[3] for call in executor.calls]
+    assert all(manifest.history.target_bound == 1 for manifest in manifests)
+    assert all(manifest.history.evidence_bound == 1 for manifest in manifests)
+    assert all(manifest.topology.max_transitions == 1 for manifest in manifests)
+
+
 def test_boundary_zero_compiler_uses_static_current_boundary_builders() -> None:
     """Boundary 0 omits capacity-wide history builders from its static branch."""
 
@@ -182,6 +296,52 @@ def test_boundary_zero_compiler_uses_static_current_boundary_builders() -> None:
 
     assert "_compile_boundary_zero_knowledge_frames" in calls
     assert "_compile_boundary_zero_copy_cardinalities" in calls
+
+
+def test_short_history_compiler_omits_maximum_history_iteration_axes() -> None:
+    """Static short paths expose bounded history structures and loop inputs."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(
+        2,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+        target_boundary=1,
+        evidence_boundary=2,
+    )
+    general = h_group_manifests.generate_capacity_manifest(
+        2,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+    )
+    chronological = ast.parse(
+        inspect.getsource(compiler_module._compile_guarded_program)
+    )
+    semantics = ast.parse(
+        inspect.getsource(compiler_module._compile_multi_root_semantics)
+    )
+    mistaken = ast.parse(
+        inspect.getsource(compiler_module._resolve_mistaken_actions)
+    )
+    chronological_names = {
+        node.id for node in ast.walk(chronological) if isinstance(node, ast.Name)
+    }
+    semantic_names = {
+        node.id for node in ast.walk(semantics) if isinstance(node, ast.Name)
+    }
+    mistaken_names = {
+        node.id for node in ast.walk(mistaken) if isinstance(node, ast.Name)
+    }
+
+    assert manifest.topology.max_transitions == 2
+    assert manifest.topology.max_boundaries == 3
+    assert manifest.history.target_bound + 1 == 2
+    assert (
+        manifest.compiler.table_rows[h_group_manifests.ProgramTable.SOURCES]
+        < general.compiler.table_rows[h_group_manifests.ProgramTable.SOURCES]
+    )
+    assert "MAX_BOUNDARIES" not in chronological_names
+    assert "transition_work_count" in chronological_names
+    assert "MAX_BOUNDARIES" not in semantic_names
+    assert "source_transition_count" in semantic_names
+    assert "iteration_bound" in mistaken_names
 
 
 def test_boundary_zero_static_builders_emit_only_current_rows() -> None:
@@ -326,16 +486,21 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages(
     expected = h_group_manifests.generate_capacity_manifest(
         num_players,
         output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+        target_boundary=0,
+        evidence_boundary=0,
     )
     assert all(manifest == expected for manifest in manifests)
     program = h_group_program.empty_constraint_program(manifests[0])
     assert program.knowledge_queries.valid.shape == (
         expected.compiler.table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES],
     )
-    if num_players == 2:
-        assert program.knowledge_queries.valid.shape == (72_000,)
-    if num_players == 5:
-        assert program.knowledge_queries.valid.shape == (146_000,)
+    general = h_group_manifests.generate_capacity_manifest(
+        num_players,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+    )
+    assert program.knowledge_queries.valid.shape[0] < general.compiler.table_rows[
+        h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES
+    ]
 
 
 @pytest.mark.parametrize(
@@ -397,6 +562,8 @@ def test_public_selected_action_uses_the_shared_stage_executor(
     expected = h_group_manifests.generate_capacity_manifest(
         num_players,
         output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
+        target_boundary=0,
+        evidence_boundary=0,
     )
     assert all(call[3] == expected for call in executor.calls)
 
@@ -509,10 +676,195 @@ def test_owner_boundary_zero_specialization_matches_general_public_outcome(
     )
 
 
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    ("target_boundary", "evidence_boundary"),
+    ((1, 1), (1, 2)),
+    ids=("historical", "hindsight"),
+)
+@pytest.mark.parametrize(
+    "output_mode",
+    (h_group.FullDiagnosticMode(), h_group.SelectedActionMode()),
+    ids=("full-diagnostic", "selected-action"),
+)
+def test_owner_nonzero_short_history_matches_general_public_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    target_boundary: int,
+    evidence_boundary: int,
+    output_mode: h_group.FullDiagnosticMode | h_group.SelectedActionMode,
+) -> None:
+    """Nonzero short-history classes preserve the complete public success payload.
+
+    This owner-run scenario executes the real canonical HSM and is deliberately
+    excluded from fast implementation validation.
+    """
+
+    implementation = h_group.ArchiveReplaySpine(stage_executor=HSMStageExecutor())
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(179, dtype=jnp.uint32),
+        boundary_zero_game=h_group.boundary_zero_from_deck_order(
+            _standard_deck_order(),
+            num_players=2,
+        ),
+    )
+    archive = _record_play_transition(implementation, archive)
+    archive = _record_play_transition(implementation, archive)
+    arguments = {
+        "target_boundary": jnp.asarray(target_boundary, dtype=jnp.int16),
+        "evidence_boundary": jnp.asarray(evidence_boundary, dtype=jnp.int16),
+        "perspective_player": jnp.asarray(1, dtype=jnp.int8),
+        "action_count": jnp.asarray(21, dtype=jnp.int8),
+        "noop_action_id": jnp.asarray(20, dtype=jnp.int8),
+        "legal_action_mask": jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        "semantic_profile": h_group.semantic_profile_from_config({}),
+        "output_mode": output_mode,
+    }
+    if isinstance(output_mode, h_group.SelectedActionMode):
+        arguments["selected_action_id"] = jnp.asarray(0, dtype=jnp.int8)
+
+    specialized_outcome = h_group.evaluate_hsm(implementation, archive, **arguments)
+    _force_general_capacity_manifest(monkeypatch)
+    general_outcome = h_group.evaluate_hsm(implementation, archive, **arguments)
+
+    assert bool(specialized_outcome.success_valid)
+    assert bool(general_outcome.success_valid)
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            specialized_outcome.success,
+            general_outcome.success,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "output_mode",
+    (h_group.FullDiagnosticMode(), h_group.SelectedActionMode()),
+    ids=("full-diagnostic", "selected-action"),
+)
+def test_nonzero_short_history_matches_general_typed_stage_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    output_mode: h_group.FullDiagnosticMode | h_group.SelectedActionMode,
+) -> None:
+    """Specialized and general capacities preserve typed failure provenance."""
+
+    specialized_executor = _MalformedChronologicalExecutor()
+    specialized, archive = _boundary_zero_archive(
+        specialized_executor,
+        generation_id=179,
+    )
+    archive = _record_play_transition(specialized, archive)
+    general_executor = _MalformedChronologicalExecutor()
+    general = h_group.ArchiveReplaySpine(stage_executor=general_executor)
+    arguments = {
+        "target_boundary": jnp.asarray(1, dtype=jnp.int16),
+        "evidence_boundary": jnp.asarray(1, dtype=jnp.int16),
+        "perspective_player": jnp.asarray(1, dtype=jnp.int8),
+        "action_count": jnp.asarray(21, dtype=jnp.int8),
+        "noop_action_id": jnp.asarray(20, dtype=jnp.int8),
+        "legal_action_mask": jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        "semantic_profile": h_group.semantic_profile_from_config({}),
+        "output_mode": output_mode,
+    }
+    if isinstance(output_mode, h_group.SelectedActionMode):
+        arguments["selected_action_id"] = jnp.asarray(0, dtype=jnp.int8)
+
+    specialized_outcome = h_group.evaluate_hsm(specialized, archive, **arguments)
+    _force_general_capacity_manifest(monkeypatch)
+    general_outcome = h_group.evaluate_hsm(general, archive, **arguments)
+    specialized_failure = specialized_outcome.failure
+    general_failure = general_outcome.failure
+    digest_padding = jnp.zeros_like(specialized_failure.capacity_manifest_id)
+
+    assert bool(specialized_outcome.failure_valid)
+    assert bool(general_outcome.failure_valid)
+    assert not jnp.array_equal(
+        specialized_failure.capacity_manifest_id,
+        general_failure.capacity_manifest_id,
+    )
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            specialized_failure.replace(capacity_manifest_id=digest_padding),
+            general_failure.replace(capacity_manifest_id=digest_padding),
+        )
+    )
+
+
 def test_profiler_instruments_the_shared_backend_without_semantic_composition() -> None:
     """Profiling cannot own an alternate implementation of HSM meaning."""
 
     assert "evaluate_hsm" not in InstrumentedArchiveReplaySpine.__dict__
+
+
+def test_profiler_reports_short_history_work_from_shared_stage_outputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Work counters observe retained roots and Sources instead of capacities."""
+
+    outputs: list[Any] = []
+
+    def execute(self, stage, operation, *arguments, capacity_manifest):
+        del operation, arguments
+        if not outputs:
+            program = h_group_program.empty_constraint_program(capacity_manifest)
+            program = program.replace(
+                sources=program.sources.replace(
+                    count=jnp.asarray(1, dtype=jnp.int32),
+                )
+            )
+            roots = SimpleNamespace(
+                valid=jnp.asarray((True, True), dtype=jnp.bool_),
+                accepted_action_id=jnp.asarray((0, -1), dtype=jnp.int8),
+            )
+            outputs.extend(
+                (
+                    object(),
+                    (object(), jnp.asarray(0, dtype=jnp.uint8)),
+                    (
+                        SimpleNamespace(program=program, roots=roots),
+                        jnp.asarray(0, dtype=jnp.uint8),
+                    ),
+                    SimpleNamespace(success_valid=jnp.asarray(False)),
+                )
+            )
+        output = outputs.pop(0)
+        self._result_observer(stage, output)
+        return output
+
+    monkeypatch.setattr(HSMStageExecutor, "execute", execute)
+    implementation = InstrumentedArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(179, dtype=jnp.uint32),
+        boundary_zero_game=h_group.boundary_zero_from_deck_order(
+            _standard_deck_order(),
+            num_players=2,
+        ),
+    )
+    archive = _record_play_transition(implementation, archive)
+
+    h_group.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+    work = implementation.work_measurements
+
+    assert work.history_roots is not None
+    assert work.history_roots.value == 1
+    assert work.convention_sources is not None
+    assert work.convention_sources.value == 1
+    assert work.mistaken_action_pass_bound is not None
+    assert work.mistaken_action_pass_bound.value == 1
 
 
 def test_invalid_stage_output_returns_only_the_canonical_structural_failure() -> None:
@@ -554,6 +906,12 @@ def test_invalid_stage_output_returns_only_the_canonical_structural_failure() ->
             dtype=jnp.uint8,
         ),
         topology_id=archive.num_players,
+        capacity_manifest=h_group_manifests.generate_capacity_manifest(
+            2,
+            output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+            target_boundary=0,
+            evidence_boundary=0,
+        ),
     )
     actual_leaves = jax.tree_util.tree_leaves(outcome)
     expected_leaves = jax.tree_util.tree_leaves(expected)
@@ -562,6 +920,36 @@ def test_invalid_stage_output_returns_only_the_canonical_structural_failure() ->
         bool(jnp.array_equal(actual, canonical))
         for actual, canonical in zip(actual_leaves, expected_leaves, strict=True)
     )
+
+
+def test_nonzero_short_history_failure_keeps_specialized_capacity_identity() -> None:
+    """A typed stage failure names the exact automatic history class."""
+
+    executor = _MalformedChronologicalExecutor()
+    implementation, archive = _boundary_zero_archive(executor, generation_id=179)
+    archive = _record_play_transition(implementation, archive)
+
+    outcome = h_group.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+
+    assert bool(outcome.failure_valid)
+    assert executor.capacity_manifest.history.target_bound == 1
+    assert executor.capacity_manifest.history.evidence_bound == 1
+    expected_digest = bytes.fromhex(
+        executor.capacity_manifest.manifest_id.rsplit(":", 1)[-1]
+    )
+    assert bytes(outcome.failure.capacity_manifest_id.tolist()) == expected_digest
+    assert int(outcome.success.diagnoses.count) == 0
 
 
 def test_public_output_modes_share_typed_stage_failure_provenance() -> None:

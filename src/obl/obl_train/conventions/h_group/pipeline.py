@@ -315,7 +315,11 @@ def _solve_and_project_full_diagnostic(
             multi_root,
             capacity_manifest,
         )
-        return full_diagnostic_outcome(computation, request)
+        return full_diagnostic_outcome(
+            computation,
+            request,
+            capacity_manifest=capacity_manifest,
+        )
 
 
 def _solve_and_project_boundary_zero_full_diagnostic(
@@ -339,7 +343,11 @@ def _solve_and_project_boundary_zero_full_diagnostic(
             multi_root,
             capacity_manifest,
         )
-        return full_diagnostic_outcome(computation, request)
+        return full_diagnostic_outcome(
+            computation,
+            request,
+            capacity_manifest=capacity_manifest,
+        )
 
 
 def _solve_and_project_selected_action(
@@ -365,7 +373,12 @@ def _solve_and_project_selected_action(
             selected_action_id,
             capacity_manifest,
         )
-        return selected_action_outcome(result, request, selected_action_id)
+        return selected_action_outcome(
+            result,
+            request,
+            selected_action_id,
+            capacity_manifest=capacity_manifest,
+        )
 
 
 def _solve_and_project_boundary_zero_selected_action(
@@ -391,7 +404,12 @@ def _solve_and_project_boundary_zero_selected_action(
             selected_action_id,
             capacity_manifest,
         )
-        return selected_action_outcome(result, request, selected_action_id)
+        return selected_action_outcome(
+            result,
+            request,
+            selected_action_id,
+            capacity_manifest=capacity_manifest,
+        )
 
 
 def evaluate_hsm_staged(
@@ -534,4 +552,5 @@ def evaluate_hsm_staged(
         selected_action_id=selected_action_id,
         defect=jnp.asarray(int(published_defect), dtype=jnp.uint8),
         topology_id=archive.num_players,
+        capacity_manifest=capacity_manifest,
     )
