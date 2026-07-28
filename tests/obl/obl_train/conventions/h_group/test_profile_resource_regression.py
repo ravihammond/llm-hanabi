@@ -1,4 +1,9 @@
-"""Owner-run resource acceptance for installed HSM profiler commands."""
+"""Bound installed HSM profiler commands for owner-run resource acceptance.
+
+The real JAX cases require an explicit environment opt-in and single-node
+selection. Lightweight harness contract tests remain safe for normal targeted
+execution.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +11,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,14 +28,11 @@ SAMPLE_INTERVAL_SECONDS = 0.1
 TERMINATION_GRACE_SECONDS = 2.0
 MAX_CAPTURE_BYTES = 1024 * 1024
 
-pytestmark = (
-    pytest.mark.jax,
-    pytest.mark.skipif(
-        os.environ.get(RESOURCE_OPT_IN) != "1",
-        reason=(
-            "owner-run resource acceptance; set "
-            f"{RESOURCE_OPT_IN}=1 and select exactly one test node"
-        ),
+RESOURCE_SKIP_MARK = pytest.mark.skipif(
+    os.environ.get(RESOURCE_OPT_IN) != "1",
+    reason=(
+        "owner-run resource acceptance; set "
+        f"{RESOURCE_OPT_IN}=1 and select exactly one test node"
     ),
 )
 
@@ -48,7 +51,7 @@ class _CommandObservation:
     """External evidence collected for one installed-command process tree."""
 
     command: tuple[str, ...]
-    returncode: int
+    returncode: int | None
     elapsed_seconds: float
     peak_memory_bytes: int
     peak_process_count: int
@@ -60,7 +63,12 @@ class _CommandObservation:
     stderr: _CapturedStream
 
     def evidence(self) -> str:
-        """Render bounded failure evidence for a pytest assertion."""
+        """Render bounded failure evidence for a pytest assertion.
+
+        Returns:
+            A newline-delimited account of resources, exit state, cleanup, and
+            captured stream tails.
+        """
 
         peak_gib = self.peak_memory_bytes / 1024**3
         orphans = self.orphans_before_cleanup
@@ -103,22 +111,51 @@ def _sample_process_tree(
     root_pid: int,
     observed: dict[tuple[int, float], psutil.Process],
 ) -> tuple[int, int]:
-    """Sample RSS and retain every process identity seen in the tree."""
+    """Sample RSS and retain every process identity seen in the tree.
 
+    The mapping is mutated so a descendant remains attributable to this
+    command after reparenting or creating a nested session.
+
+    Args:
+        root_pid: PID and POSIX session ID assigned to the launched command.
+        observed: PID-reuse-safe identities previously attributed to the tree.
+
+    Returns:
+        The combined resident memory and live process count for this sample.
+    """
+
+    candidates = dict(observed)
     try:
         root = psutil.Process(root_pid)
-        processes = (root, *root.children(recursive=True))
+        current_tree = (root, *root.children(recursive=True))
     except psutil.Error:
-        return 0, 0
+        current_tree = ()
+    for process in current_tree:
+        identity = _process_identity(process)
+        if identity is not None:
+            candidates[identity] = process
+
+    if os.name == "posix":
+        for process in psutil.process_iter():
+            try:
+                if os.getsid(process.pid) == root_pid:
+                    identity = _process_identity(process)
+                    if identity is not None:
+                        candidates[identity] = process
+            except (OSError, psutil.Error):
+                continue
 
     memory_bytes = 0
     process_count = 0
-    for process in processes:
-        identity = _process_identity(process)
-        if identity is None:
-            continue
+    for identity, process in candidates.items():
         observed[identity] = process
         try:
+            if (
+                not process.is_running()
+                or process.status() == psutil.STATUS_ZOMBIE
+                or process.create_time() != identity[1]
+            ):
+                continue
             memory_bytes += process.memory_info().rss
             process_count += 1
         except psutil.Error:
@@ -129,7 +166,15 @@ def _sample_process_tree(
 def _live_process_ids(
     observed: dict[tuple[int, float], psutil.Process],
 ) -> tuple[int, ...]:
-    """Return observed processes whose original identities remain alive."""
+    """Return observed processes whose original identities remain alive.
+
+    Args:
+        observed: Processes keyed by PID and creation time so a reused PID
+            cannot be mistaken for a leaked command descendant.
+
+    Returns:
+        Sorted live, non-zombie PIDs that still match their observed identity.
+    """
 
     live: list[int] = []
     for (pid, create_time), process in observed.items():
@@ -148,10 +193,21 @@ def _live_process_ids(
 def _terminate_process_tree(
     process: subprocess.Popen[bytes],
     observed: dict[tuple[int, float], psutil.Process],
+    *,
+    grace_seconds: float = TERMINATION_GRACE_SECONDS,
 ) -> None:
-    """Terminate the isolated group and any observed detached descendants."""
+    """Terminate the isolated group and any observed detached descendants.
+
+    Args:
+        process: Root command launched into its own POSIX session when
+            supported.
+        observed: PID-reuse-safe identities attributed to the command.
+        grace_seconds: Maximum wait for each graceful or forced cleanup phase.
+    """
 
     if os.name == "posix":
+        # `start_new_session` makes the root PID the process-group ID, so group
+        # signals cannot affect the pytest process that owns this harness.
         try:
             os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -159,7 +215,7 @@ def _terminate_process_tree(
     elif process.poll() is None:
         process.terminate()
 
-    deadline = time.monotonic() + TERMINATION_GRACE_SECONDS
+    deadline = time.monotonic() + grace_seconds
     while process.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
 
@@ -185,12 +241,19 @@ def _terminate_process_tree(
     if killed_descendants:
         psutil.wait_procs(
             killed_descendants,
-            timeout=TERMINATION_GRACE_SECONDS,
+            timeout=grace_seconds,
         )
 
 
 def _capture_stream(path: Path) -> _CapturedStream:
-    """Read a complete small stream or a bounded diagnostic tail."""
+    """Read a complete small stream or a bounded diagnostic tail.
+
+    Args:
+        path: On-disk stream capture to inspect after process cleanup.
+
+    Returns:
+        Decoded stream text, original byte size, and truncation state.
+    """
 
     size_bytes = path.stat().st_size
     with path.open("rb") as stream:
@@ -204,13 +267,28 @@ def _capture_stream(path: Path) -> _CapturedStream:
     )
 
 
-def _observe_installed_command(
+def _observe_command(
     tmp_path: Path,
-    arguments: tuple[str, ...],
+    command: tuple[str, ...],
+    *,
+    memory_limit_bytes: int = MEMORY_LIMIT_BYTES,
+    harness_timeout_seconds: float = HARNESS_TIMEOUT_SECONDS,
+    termination_grace_seconds: float = TERMINATION_GRACE_SECONDS,
 ) -> _CommandObservation:
-    """Launch and independently bound one real installed profiler command."""
+    """Launch and independently bound one subprocess command.
 
-    command = ("uv", "run", "hsm-profiler", *arguments)
+    Args:
+        tmp_path: Directory that owns bounded stdout and stderr captures.
+        command: Complete subprocess argument vector.
+        memory_limit_bytes: Combined resident-memory ceiling for the process
+            tree.
+        harness_timeout_seconds: Independent outer wall-time ceiling.
+        termination_grace_seconds: Maximum wait for each cleanup phase.
+
+    Returns:
+        External resource, exit, stream, and cleanup evidence for the command.
+    """
+
     stdout_path = tmp_path / "stdout.txt"
     stderr_path = tmp_path / "stderr.txt"
     observed: dict[tuple[int, float], psutil.Process] = {}
@@ -239,34 +317,53 @@ def _observe_installed_command(
             peak_memory_bytes = max(peak_memory_bytes, memory_bytes)
             peak_process_count = max(peak_process_count, process_count)
             elapsed_seconds = time.monotonic() - started
-            if memory_bytes >= MEMORY_LIMIT_BYTES:
+            if memory_bytes >= memory_limit_bytes:
                 termination_reason = (
                     "outer combined-memory ceiling reached "
-                    f"({memory_bytes} >= {MEMORY_LIMIT_BYTES} bytes)"
+                    f"({memory_bytes} >= {memory_limit_bytes} bytes)"
                 )
-                _terminate_process_tree(process, observed)
+                _terminate_process_tree(
+                    process,
+                    observed,
+                    grace_seconds=termination_grace_seconds,
+                )
                 break
-            if elapsed_seconds >= HARNESS_TIMEOUT_SECONDS:
+            if elapsed_seconds >= harness_timeout_seconds:
                 termination_reason = (
                     "outer wall-time ceiling reached "
                     f"({elapsed_seconds:.3f} >= "
-                    f"{HARNESS_TIMEOUT_SECONDS:.3f} seconds)"
+                    f"{harness_timeout_seconds:.3f} seconds)"
                 )
-                _terminate_process_tree(process, observed)
+                _terminate_process_tree(
+                    process,
+                    observed,
+                    grace_seconds=termination_grace_seconds,
+                )
                 break
             time.sleep(SAMPLE_INTERVAL_SECONDS)
 
-        returncode = process.wait()
+        try:
+            returncode = process.wait(timeout=termination_grace_seconds)
+        except subprocess.TimeoutExpired:
+            returncode = None
+            if termination_reason is None:
+                termination_reason = (
+                    "outer process-reaping ceiling reached "
+                    f"after {termination_grace_seconds:.3f} seconds"
+                )
 
     elapsed_seconds = time.monotonic() - started
+    _sample_process_tree(process.pid, observed)
     orphans_before_cleanup = tuple(
         pid for pid in _live_process_ids(observed) if pid != process.pid
     )
     if orphans_before_cleanup:
-        _terminate_process_tree(process, observed)
-    survivors_after_cleanup = tuple(
-        pid for pid in _live_process_ids(observed) if pid != process.pid
-    )
+        _terminate_process_tree(
+            process,
+            observed,
+            grace_seconds=termination_grace_seconds,
+        )
+    survivors_after_cleanup = _live_process_ids(observed)
     observed_pids = {identity[0] for identity in observed}
     observed_process_ids = tuple(sorted(observed_pids))
 
@@ -285,8 +382,36 @@ def _observe_installed_command(
     )
 
 
+def _observe_installed_command(
+    tmp_path: Path,
+    arguments: tuple[str, ...],
+) -> _CommandObservation:
+    """Launch the real installed profiler through the bounded harness.
+
+    Args:
+        tmp_path: Directory that owns bounded stdout and stderr captures.
+        arguments: Arguments appended to the installed profiler command.
+
+    Returns:
+        External resource, exit, stream, and cleanup evidence.
+    """
+
+    return _observe_command(
+        tmp_path,
+        ("uv", "run", "hsm-profiler", *arguments),
+    )
+
+
 def _assert_complete_bounded_report(observation: _CommandObservation) -> None:
-    """Require one exact completed report and complete cleanup evidence."""
+    """Require one exact completed report and complete cleanup evidence.
+
+    Args:
+        observation: External command evidence to validate.
+
+    Raises:
+        AssertionError: If execution, resources, cleanup, or report contents
+            violate the final acceptance contract.
+    """
 
     evidence = observation.evidence()
     assert observation.termination_reason is None, evidence
@@ -297,8 +422,6 @@ def _assert_complete_bounded_report(observation: _CommandObservation) -> None:
     assert observation.orphans_before_cleanup == (), evidence
     assert observation.survivors_after_cleanup == (), evidence
     assert not observation.stdout.truncated, evidence
-    assert not observation.stderr.truncated, evidence
-    assert observation.stderr.text == "", evidence
 
     report = observation.stdout.text
     assert report.count("HSM PROFILER\n") == 1, evidence
@@ -322,6 +445,7 @@ def _assert_complete_bounded_report(observation: _CommandObservation) -> None:
         assert literal in report, evidence
 
     timed_phases = (
+        "Lowering",
         "JAX / XLA Compilation",
         "Single Evaluation",
         "Final Synchronization",
@@ -339,10 +463,131 @@ def _assert_complete_bounded_report(observation: _CommandObservation) -> None:
         ), evidence
 
 
+def _completed_observation(
+    *,
+    lowering: str = "0.001 s",
+    stderr: str = "",
+) -> _CommandObservation:
+    """Build completed-report evidence for lightweight harness tests."""
+
+    report = f"""HSM PROFILER
+Result: OK
+Measurements: COMPLETE
+
+Replay Boundary: 0
+Traversal Source: preset
+Historical Roots: 0
+Convention Sources: 0
+Mistaken Action Pass Bound: 0
+Lowering: {lowering}
+JAX / XLA Compilation: 0.001 s
+Single Evaluation: 0.001 s
+Final Synchronization: 0.001 s
+Host Report Materialization: 0.001 s
+Observer Replay Projection: 0.001 s
+Chronological Knowledge Compilation: 0.001 s
+Multi-Root Semantic Compilation: 0.001 s
+Exact Solving / Result Projection: 0.001 s
+SHARED HSM STAGE LIFECYCLE
+WORK
+SUPERVISION
+Whole-Command Elapsed: 0.001 s
+Peak Process-Tree Memory: 1 bytes
+Peak Process-Tree Size: 1
+PHASE RESOURCE OBSERVATIONS
+"""
+    return _CommandObservation(
+        command=("uv", "run", "hsm-profiler"),
+        returncode=0,
+        elapsed_seconds=0.001,
+        peak_memory_bytes=1,
+        peak_process_count=1,
+        observed_process_ids=(1,),
+        termination_reason=None,
+        orphans_before_cleanup=(),
+        survivors_after_cleanup=(),
+        stdout=_CapturedStream(report, len(report.encode()), False),
+        stderr=_CapturedStream(stderr, len(stderr.encode()), False),
+    )
+
+
+def test_completed_report_requires_real_lowering_measurement() -> None:
+    """Require numeric evidence that the installed command crossed lowering."""
+
+    with pytest.raises(AssertionError):
+        _assert_complete_bounded_report(
+            _completed_observation(lowering="n/a"),
+        )
+
+
+def test_completed_report_retains_benign_stderr_as_evidence() -> None:
+    """Accept a complete result when a dependency emits a benign warning."""
+
+    _assert_complete_bounded_report(
+        _completed_observation(stderr="runtime warning\n"),
+    )
+
+
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="session-wide descendant discovery uses POSIX session IDs",
+)
+def test_harness_cleans_up_child_spawned_as_root_exits(tmp_path: Path) -> None:
+    """Find and clean a late child even after its direct parent exits."""
+
+    script = "\n".join(
+        (
+            "import subprocess",
+            "import sys",
+            "subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(30)'])",
+        )
+    )
+
+    observation = _observe_command(
+        tmp_path,
+        (sys.executable, "-c", script),
+        harness_timeout_seconds=1.0,
+        termination_grace_seconds=0.1,
+    )
+
+    assert observation.orphans_before_cleanup
+    assert observation.survivors_after_cleanup == ()
+
+
+def test_harness_never_relies_on_unbounded_process_wait(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Return exit evidence without relying on an unbounded OS wait."""
+
+    original_wait = subprocess.Popen.wait
+
+    def bounded_wait(
+        process: subprocess.Popen[bytes],
+        timeout: float | None = None,
+    ) -> int:
+        if timeout is None:
+            raise AssertionError("the harness requested an unbounded wait")
+        return original_wait(process, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", bounded_wait)
+
+    observation = _observe_command(
+        tmp_path,
+        (sys.executable, "-c", "pass"),
+        termination_grace_seconds=0.1,
+    )
+
+    assert observation.returncode == 0
+
+
+@pytest.mark.jax
+@RESOURCE_SKIP_MARK
 def test_default_two_player_boundary_zero_installed_command(
     tmp_path: Path,
 ) -> None:
-    """The default installed Boundary 0 command meets final resource limits."""
+    """Verify the default installed Boundary 0 command resource limits."""
 
     observation = _observe_installed_command(
         tmp_path,
@@ -352,8 +597,10 @@ def test_default_two_player_boundary_zero_installed_command(
     _assert_complete_bounded_report(observation)
 
 
+@pytest.mark.jax
+@RESOURCE_SKIP_MARK
 def test_four_player_boundary_zero_installed_command(tmp_path: Path) -> None:
-    """The four-player installed command meets final resource limits."""
+    """Verify the four-player installed command resource limits."""
 
     observation = _observe_installed_command(
         tmp_path,

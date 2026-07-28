@@ -216,7 +216,7 @@ def test_h_group_contract_documents_final_cutover_and_cpu_gate() -> None:
 
 
 def test_h_group_contract_documents_boundary_zero_resource_handoff() -> None:
-    """The owner can run and interpret both bounded installed-command cases."""
+    """Verify the owner can run and interpret both installed-command cases."""
 
     contract = (
         REPO_ROOT / "docs" / "reference" / "h-group-runtime-contract.md"
