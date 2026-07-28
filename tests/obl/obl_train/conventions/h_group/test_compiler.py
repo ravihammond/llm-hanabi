@@ -375,7 +375,11 @@ def test_chronological_compiler_does_not_batch_copy_solver_over_padded_roots() -
         semantic_profile=h_group.semantic_profile_from_config({}),
     )
     projection = _observer_replay_projection(archive, request)
-    traced = jax.make_jaxpr(compile_chronological_knowledge)(projection, request)
+    manifest = h_group_manifests.generate_capacity_manifest(2)
+    traced = jax.make_jaxpr(
+        compile_chronological_knowledge,
+        static_argnums=2,
+    )(projection, request, manifest)
 
     forbidden_scratch_shapes = {
         (MAX_BOUNDARIES, MAX_CARDS, MAX_CARDS),

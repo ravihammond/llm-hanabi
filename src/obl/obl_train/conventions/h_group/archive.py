@@ -1552,10 +1552,15 @@ class ArchiveReplaySpine:
             return reject_preflight(None)
         from .pipeline import evaluate_hsm_staged
 
+        capacity_manifest = generate_capacity_manifest(
+            int(archive.num_players),
+            output_mode=manifest_output_mode,
+        )
         return evaluate_hsm_staged(
             archive,
             request,
             output_mode=output_mode,
             selected_action_id=selected_action_id,
             executor=self._stage_executor,
+            capacity_manifest=capacity_manifest,
         )

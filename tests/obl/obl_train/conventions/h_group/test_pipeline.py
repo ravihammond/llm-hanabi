@@ -11,6 +11,8 @@ import pytest
 
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import archive as archive_module
+from obl.obl_train.conventions.h_group import manifests as h_group_manifests
+from obl.obl_train.conventions.h_group import program as h_group_program
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     HSMInvariantDefect,
@@ -44,24 +46,25 @@ class _RecordingStageExecutor:
     """Return prepared outputs while recording complete stage calls."""
 
     def __init__(self, *outputs: Any) -> None:
-        self.calls: list[tuple[HSMExecutionStage, Any, tuple[Any, ...]]] = []
+        self.calls: list[tuple[HSMExecutionStage, Any, tuple[Any, ...], Any]] = []
         self._outputs = iter(outputs)
 
     @property
     def stages(self) -> list[HSMExecutionStage]:
         """Return stages in execution order."""
 
-        return [stage for stage, _, _ in self.calls]
+        return [stage for stage, _, _, _ in self.calls]
 
     def execute(
         self,
         stage: HSMExecutionStage,
         operation: Any,
         *arguments: Any,
+        capacity_manifest: Any = None,
     ) -> Any:
         """Record one stage call and return its prepared output."""
 
-        self.calls.append((stage, operation, arguments))
+        self.calls.append((stage, operation, arguments, capacity_manifest))
         return next(self._outputs)
 
 
@@ -72,10 +75,10 @@ class _MalformedChronologicalExecutor:
         self.stages: list[HSMExecutionStage] = []
         self.request = None
 
-    def execute(self, stage, operation, *arguments):
+    def execute(self, stage, operation, *arguments, capacity_manifest):
         """Return one malformed chronological stage result."""
 
-        del operation
+        del operation, capacity_manifest
         self.stages.append(stage)
         if stage is HSMExecutionStage.OBSERVER_REPLAY_PROJECTION:
             self.request = arguments[1]
@@ -89,8 +92,13 @@ class _MalformedChronologicalExecutor:
         )
 
 
-def _boundary_zero_archive(executor: Any, *, generation_id: int):
-    """Build the standard two-player archive with one supplied executor."""
+def _boundary_zero_archive(
+    executor: Any,
+    *,
+    generation_id: int,
+    num_players: int = 2,
+):
+    """Build a standard archive with one supplied executor."""
 
     implementation = h_group.ArchiveReplaySpine(stage_executor=executor)
     archive = h_group.initialize_archive(
@@ -98,7 +106,7 @@ def _boundary_zero_archive(executor: Any, *, generation_id: int):
         generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
         boundary_zero_game=h_group.boundary_zero_from_deck_order(
             _standard_deck_order(),
-            num_players=2,
+            num_players=num_players,
         ),
     )
     return implementation, archive
@@ -110,9 +118,15 @@ def test_each_shared_stage_is_lowered_compiled_dispatched_and_synchronized() -> 
     events: list[HSMStageEvent] = []
     executor = HSMStageExecutor(observer=events.append)
     value = jnp.asarray(0, dtype=jnp.int32)
+    manifest = h_group_manifests.generate_capacity_manifest(2)
 
     for stage in HSMExecutionStage:
-        value = executor.execute(stage, lambda current: current + 1, value)
+        value = executor.execute(
+            stage,
+            lambda current, *, capacity_manifest: current + 1,
+            value,
+            capacity_manifest=manifest,
+        )
 
     assert int(value) == 4
     assert events == [
@@ -122,7 +136,14 @@ def test_each_shared_stage_is_lowered_compiled_dispatched_and_synchronized() -> 
     ]
 
 
-def test_public_full_diagnostic_passes_complete_data_through_four_stages() -> None:
+@pytest.mark.parametrize(
+    ("num_players", "action_count"),
+    ((2, 21), (3, 31), (4, 39), (5, 49)),
+)
+def test_public_full_diagnostic_passes_complete_data_through_four_stages(
+    num_players: int,
+    action_count: int,
+) -> None:
     """The public operation owns the one canonical four-stage composition."""
 
     projection = object()
@@ -136,7 +157,11 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages() -> No
         (multi_root, jnp.asarray(0, dtype=jnp.uint8)),
         outcome,
     )
-    implementation, archive = _boundary_zero_archive(executor, generation_id=175)
+    implementation, archive = _boundary_zero_archive(
+        executor,
+        generation_id=175,
+        num_players=num_players,
+    )
 
     result = h_group.evaluate_hsm(
         implementation,
@@ -144,8 +169,8 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages() -> No
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
         evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        action_count=jnp.asarray(action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=h_group.semantic_profile_from_config({}),
         output_mode=h_group.FullDiagnosticMode(),
@@ -163,10 +188,32 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages() -> No
         chronological,
         multi_root,
     )
+    manifests = [call[3] for call in executor.calls]
+    expected = h_group_manifests.generate_capacity_manifest(
+        num_players,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+    )
+    assert all(manifest == expected for manifest in manifests)
+    program = h_group_program.empty_constraint_program(manifests[0])
+    assert program.knowledge_queries.valid.shape == (
+        expected.compiler.table_rows[
+            h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES
+        ],
+    )
+    if num_players == 2:
+        assert program.knowledge_queries.valid.shape == (72_000,)
+    if num_players == 5:
+        assert program.knowledge_queries.valid.shape == (146_000,)
 
 
+@pytest.mark.parametrize(
+    ("num_players", "action_count"),
+    ((2, 21), (3, 31), (4, 39), (5, 49)),
+)
 def test_public_selected_action_uses_the_shared_stage_executor(
     monkeypatch: pytest.MonkeyPatch,
+    num_players: int,
+    action_count: int,
 ) -> None:
     """The public selected-action operation has no monolithic semantic route."""
 
@@ -182,7 +229,11 @@ def test_public_selected_action_uses_the_shared_stage_executor(
         (object(), jnp.asarray(0, dtype=jnp.uint8)),
         outcome,
     )
-    implementation, archive = _boundary_zero_archive(executor, generation_id=176)
+    implementation, archive = _boundary_zero_archive(
+        executor,
+        generation_id=176,
+        num_players=num_players,
+    )
     monkeypatch.setattr(
         archive_module,
         "project_observer_replay",
@@ -195,8 +246,8 @@ def test_public_selected_action_uses_the_shared_stage_executor(
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
         evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        action_count=jnp.asarray(action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
         legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
         semantic_profile=h_group.semantic_profile_from_config({}),
         output_mode=h_group.SelectedActionMode(),
@@ -205,6 +256,11 @@ def test_public_selected_action_uses_the_shared_stage_executor(
 
     assert result is outcome
     assert executor.stages == list(HSMExecutionStage)
+    expected = h_group_manifests.generate_capacity_manifest(
+        num_players,
+        output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
+    )
+    assert all(call[3] == expected for call in executor.calls)
 
 
 def test_compiled_selected_action_dispatches_the_shared_host_stages() -> None:

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         HSMSelectedActionOutcome,
         SelectedActionMode,
     )
+    from .manifests import CapacityManifest
 
 
 class HSMExecutionStage(str, Enum):
@@ -119,6 +120,7 @@ class HSMStageExecutor:
         stage: HSMExecutionStage,
         operation: Callable[..., Any],
         *arguments: Any,
+        capacity_manifest: CapacityManifest,
     ) -> Any:
         """Lower, compile, dispatch, and synchronize one stage exactly once.
 
@@ -126,15 +128,22 @@ class HSMStageExecutor:
             stage: Shared HSM stage being executed.
             operation: JAX operation implementing the stage.
             *arguments: Complete typed inputs to the stage.
+            capacity_manifest: Static topology and output-mode capacity identity.
 
         Returns:
             The synchronized typed stage output.
         """
 
-        compiled_operation = jax.jit(operation)
+        compiled_operation = jax.jit(
+            operation,
+            static_argnames=("capacity_manifest",),
+        )
         self._publish(stage, HSMExecutionPhase.LOWERING)
         lowering_started = self._clock_ns()
-        lowered = compiled_operation.lower(*arguments)
+        lowered = compiled_operation.lower(
+            *arguments,
+            capacity_manifest=capacity_manifest,
+        )
         lowering_finished = self._clock_ns()
         self._publish(stage, HSMExecutionPhase.COMPILATION)
         executable = lowered.compile()
@@ -169,6 +178,7 @@ class HSMStageExecution(Protocol):
         stage: HSMExecutionStage,
         operation: Callable[..., Any],
         *arguments: Any,
+        capacity_manifest: CapacityManifest,
     ) -> Any:
         """Execute one named stage and return its synchronized typed output.
 
@@ -176,6 +186,7 @@ class HSMStageExecution(Protocol):
             stage: Shared HSM stage being executed.
             operation: Operation implementing the stage.
             *arguments: Complete typed inputs to the stage.
+            capacity_manifest: Static topology and output-mode capacity identity.
 
         Returns:
             The synchronized typed stage output.
@@ -185,9 +196,12 @@ class HSMStageExecution(Protocol):
 def _project_observer_replay(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
 ) -> ObserverReplayProjection:
     from .archive import project_observer_replay
 
+    del capacity_manifest
     with jax.named_scope(HSMExecutionStage.OBSERVER_REPLAY_PROJECTION.value):
         return project_observer_replay(archive, request)
 
@@ -195,6 +209,8 @@ def _project_observer_replay(
 def _compile_chronological_knowledge(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
 ) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
     from .compiler import (
         compile_chronological_knowledge,
@@ -202,7 +218,11 @@ def _compile_chronological_knowledge(
     )
 
     with jax.named_scope(HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
-        compilation = compile_chronological_knowledge(projection, request)
+        compilation = compile_chronological_knowledge(
+            projection,
+            request,
+            capacity_manifest,
+        )
         return compilation, compiled_program_invariant_defect(compilation)
 
 
@@ -210,6 +230,8 @@ def _compile_multi_root_semantics(
     projection: ObserverReplayProjection,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
     from .compiler import (
         compile_multi_root_semantics,
@@ -217,6 +239,7 @@ def _compile_multi_root_semantics(
     )
 
     with jax.named_scope(HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION.value):
+        del capacity_manifest
         multi_root = compile_multi_root_semantics(projection, compilation, request)
         return multi_root, compiled_program_invariant_defect(multi_root)
 
@@ -226,6 +249,8 @@ def _solve_and_project_full_diagnostic(
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
+    *,
+    capacity_manifest: CapacityManifest,
 ) -> HSMFullDiagnosticOutcome:
     from .compiler import project_compiled_full_diagnostic
     from .outcomes import full_diagnostic_outcome
@@ -236,6 +261,7 @@ def _solve_and_project_full_diagnostic(
             request,
             compilation,
             multi_root,
+            capacity_manifest,
         )
         return full_diagnostic_outcome(computation, request)
 
@@ -246,6 +272,8 @@ def _solve_and_project_selected_action(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
+    *,
+    capacity_manifest: CapacityManifest,
 ) -> HSMSelectedActionOutcome:
     from .compiler import project_compiled_knowledge
     from .outcomes import selected_action_outcome
@@ -257,6 +285,7 @@ def _solve_and_project_selected_action(
             compilation,
             multi_root,
             selected_action_id,
+            capacity_manifest,
         )
         return selected_action_outcome(result, request, selected_action_id)
 
@@ -268,6 +297,7 @@ def evaluate_hsm_staged(
     output_mode: FullDiagnosticMode | SelectedActionMode,
     selected_action_id: jnp.ndarray | None,
     executor: HSMStageExecution,
+    capacity_manifest: CapacityManifest,
 ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
     """Evaluate one static output mode through the canonical four-stage HSM.
 
@@ -277,6 +307,7 @@ def evaluate_hsm_staged(
         output_mode: Static full-diagnostic or selected-action output contract.
         selected_action_id: Canonical Action ID required by selected-action mode.
         executor: Lifecycle boundary used to run each shared stage.
+        capacity_manifest: Automatically selected static capacity identity.
 
     Returns:
         Mode-specific complete success or canonical typed failure.
@@ -291,6 +322,7 @@ def evaluate_hsm_staged(
         HSMInvariantDefect,
         SelectedActionMode,
     )
+    from .manifests import OutputMode
     from .outcomes import structural_preflight_failure_outcome
     from .program import CompiledProgramInvariantDefect
 
@@ -299,11 +331,18 @@ def evaluate_hsm_staged(
             raise ValueError(
                 "full-diagnostic mode does not accept a selected action ID"
             )
+        manifest_output_mode = OutputMode.FULL_DIAGNOSTIC
     elif isinstance(output_mode, SelectedActionMode):
         if selected_action_id is None:
             raise ValueError("selected-action mode requires a selected action ID")
+        manifest_output_mode = OutputMode.SELECTED_ACTION
     else:
         raise TypeError("output mode must be a static HSM mode marker")
+    if (
+        capacity_manifest.topology.num_players != int(archive.num_players)
+        or capacity_manifest.output_mode is not manifest_output_mode
+    ):
+        raise ValueError("capacity manifest does not match the canonical HSM request")
 
     begin_request = getattr(executor, "begin_request", None)
     if begin_request is not None:
@@ -313,12 +352,14 @@ def evaluate_hsm_staged(
         _project_observer_replay,
         archive,
         request,
+        capacity_manifest=capacity_manifest,
     )
     compilation, chronological_defect = executor.execute(
         HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION,
         _compile_chronological_knowledge,
         projection,
         request,
+        capacity_manifest=capacity_manifest,
     )
     if int(chronological_defect) != int(CompiledProgramInvariantDefect.VALID):
         defect = chronological_defect
@@ -329,6 +370,7 @@ def evaluate_hsm_staged(
             projection,
             compilation,
             request,
+            capacity_manifest=capacity_manifest,
         )
         if int(multi_root_defect) == int(CompiledProgramInvariantDefect.VALID):
             if isinstance(output_mode, FullDiagnosticMode):
@@ -339,6 +381,7 @@ def evaluate_hsm_staged(
                     request,
                     compilation,
                     multi_root,
+                    capacity_manifest=capacity_manifest,
                 )
             assert selected_action_id is not None
             return executor.execute(
@@ -349,6 +392,7 @@ def evaluate_hsm_staged(
                 compilation,
                 multi_root,
                 selected_action_id,
+                capacity_manifest=capacity_manifest,
             )
         defect = multi_root_defect
 
