@@ -18,6 +18,7 @@ from typing import Any, Callable, Sequence, TextIO
 import psutil
 
 from .profile_protocol import INPUT_FD_ENV, PROTOCOL_FD_ENV, PROTOCOL_VERSION
+from .pipeline import HSMExecutionPhase, HSMExecutionStage, HSMStageEvent
 
 DEFAULT_MEMORY_LIMIT_BYTES = 8 * 1024**3
 DEFAULT_TIMEOUT_SECONDS = 120.0
@@ -63,6 +64,7 @@ class SupervisedProfileRun:
     elapsed_seconds: float = 0.0
     peak_memory_bytes: int = 0
     peak_process_count: int = 0
+    stage_events: tuple[HSMStageEvent, ...] = ()
 
 
 @dataclass
@@ -75,6 +77,17 @@ class _ProtocolState:
     exception_message_bytes: int = 0
     exception_traceback_bytes: int = 0
     input_pending: bool = False
+    stage_events: list[HSMStageEvent] = field(default_factory=list)
+
+
+def _active_phase(state: _ProtocolState) -> str:
+    """Render the active worker phase with live shared-stage attribution."""
+
+    phase = state.phases[-1] if state.phases else ProfileWorkerPhase.STARTUP
+    if phase is not ProfileWorkerPhase.EVALUATION or not state.stage_events:
+        return phase.value
+    active_stage = state.stage_events[-1]
+    return f"{phase.value} [{active_stage.stage.value}:{active_stage.phase.value}]"
 
 
 @dataclass(frozen=True)
@@ -219,6 +232,27 @@ def _apply_message(
         ):
             raise _ProtocolError("worker phases are out of order")
         state.phases.append(phase)
+        return None
+    if kind == "stage":
+        if state.orderly_exit or state.report is not None:
+            raise _ProtocolError("worker emitted a stage after completion")
+        try:
+            event = HSMStageEvent(
+                stage=HSMExecutionStage(message.get("stage")),
+                phase=HSMExecutionPhase(message.get("phase")),
+            )
+        except ValueError as error:
+            raise _ProtocolError("worker emitted an unknown HSM stage event") from error
+        expected = [
+            HSMStageEvent(stage=stage, phase=phase)
+            for stage in HSMExecutionStage
+            for phase in HSMExecutionPhase
+        ]
+        if len(state.stage_events) >= len(expected) or (
+            event != expected[len(state.stage_events)]
+        ):
+            raise _ProtocolError("worker HSM stage events are out of order")
+        state.stage_events.append(event)
         return None
     if kind == "input_request":
         if state.orderly_exit or state.report is not None:
@@ -433,6 +467,7 @@ def _malformed_run(
     worker_exit_code: int,
     worker_stdout: str = "",
     worker_stderr: str = "",
+    stage_events: list[HSMStageEvent] | None = None,
 ) -> SupervisedProfileRun:
     return SupervisedProfileRun(
         success=False,
@@ -442,6 +477,7 @@ def _malformed_run(
         failure_kind=ProfileWorkerFailureKind.MALFORMED_PROTOCOL,
         worker_stdout=worker_stdout,
         worker_stderr=worker_stderr,
+        stage_events=tuple(stage_events or ()),
     )
 
 
@@ -576,7 +612,7 @@ def supervise_profile_worker(
                 peak_process_count = max(
                     peak_process_count, current_sample.process_count
                 )
-                active_phase = state.phases[-1].value if state.phases else "startup"
+                active_phase = _active_phase(state)
                 phase_observations.setdefault(
                     active_phase,
                     _PhaseObservation(),
@@ -636,7 +672,7 @@ def supervise_profile_worker(
         captured_stderr = worker_stderr.read()
 
     if resource_reason is not None:
-        active_phase = state.phases[-1].value if state.phases else "startup"
+        active_phase = _active_phase(state)
         return SupervisedProfileRun(
             success=False,
             report=_resource_failure_report(
@@ -671,6 +707,7 @@ def supervise_profile_worker(
             elapsed_seconds=breach_elapsed_seconds,
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
+            stage_events=tuple(state.stage_events),
         )
     if protocol_error is not None:
         return _malformed_run(
@@ -679,6 +716,7 @@ def supervise_profile_worker(
             worker_exit_code=worker_exit_code,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
+            stage_events=state.stage_events,
         )
     if worker_exit_code != 0:
         return SupervisedProfileRun(
@@ -692,6 +730,7 @@ def supervise_profile_worker(
             failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXIT,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
+            stage_events=tuple(state.stage_events),
         )
     if not state.orderly_exit:
         return _malformed_run(
@@ -700,6 +739,7 @@ def supervise_profile_worker(
             worker_exit_code=worker_exit_code,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
+            stage_events=state.stage_events,
         )
     if state.report is None:
         return _malformed_run(
@@ -708,6 +748,7 @@ def supervise_profile_worker(
             worker_exit_code=worker_exit_code,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
+            stage_events=state.stage_events,
         )
     return SupervisedProfileRun(
         success=state.failure_kind is None,
@@ -720,4 +761,5 @@ def supervise_profile_worker(
         elapsed_seconds=time.monotonic() - started,
         peak_memory_bytes=peak_memory_bytes,
         peak_process_count=peak_process_count,
+        stage_events=tuple(state.stage_events),
     )

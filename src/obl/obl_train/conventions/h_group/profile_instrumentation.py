@@ -3,39 +3,52 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
-from enum import Enum, IntEnum
+from dataclasses import dataclass, replace
+from enum import IntEnum
 import gzip
 import json
 import math
 from pathlib import Path
 import tempfile
-from typing import Any, Iterator, Protocol
+from typing import Any, Callable, Iterator
 
 import jax
 import jax.numpy as jnp
 from flax import struct
 
 from .archive import ArchiveReplaySpine
-from .contract import FullDiagnosticMode, HSMFullDiagnosticOutcome
 from .manifests import InstrumentationMode
+from .pipeline import (
+    HSMExecutionStage,
+    HSMStageEvent,
+    HSMStageExecutor,
+    HSMStageTiming,
+)
 
 UINT32_MAX = (1 << 32) - 1
 _EVALUATION_SPAN = "hsm_evaluation"
+_PROGRAM_TABLE_NAMES = (
+    "decisions",
+    "guards",
+    "knowledge_frames",
+    "identity_restrictions",
+    "knowledge_queries",
+    "cardinalities",
+    "focused_interpretations",
+    "play_connections",
+    "play_prerequisites",
+    "witnesses",
+    "obligations",
+    "progress",
+    "action_licenses",
+    "sources",
+    "evidence_availability",
+    "provenance",
+    "output_contributions",
+)
 
 
-class HSMProfileStageName(str, Enum):
-    """Stable semantic-stage vocabulary for profiling-only executables."""
-
-    REQUEST_ARCHIVE_PROJECTION = "request_archive_projection"
-    SEMANTIC_COMPILATION = "semantic_compilation"
-    BACKWARDS_SLICING = "backwards_slicing"
-    PROPAGATION_CANONICALIZATION = "propagation_canonicalization"
-    EXACT_SOLVING = "exact_solving"
-    RESULT_PROJECTION = "result_projection"
-
-
-HSM_PROFILE_STAGE_ORDER = tuple(HSMProfileStageName)
+HSM_PROFILE_STAGE_ORDER = tuple(HSMExecutionStage)
 
 
 class HSMProfileCounter(IntEnum):
@@ -409,28 +422,6 @@ def empty_device_measurement_recorder() -> DeviceMeasurementRecorder:
     )
 
 
-@struct.dataclass
-class ProfiledFullDiagnosticDeviceResult:
-    """One-dispatch device result from the profiling-only executable."""
-
-    outcome: HSMFullDiagnosticOutcome
-    recorder: DeviceMeasurementRecorder
-
-
-class FullDiagnosticProfileStageAdapter(Protocol):
-    """Internal seam implemented by the canonical profiled stage composition."""
-
-    def evaluate(
-        self,
-        archive: Any,
-        request: Any,
-        recorder: DeviceMeasurementRecorder,
-        *,
-        detail: bool,
-    ) -> ProfiledFullDiagnosticDeviceResult:
-        """Run the six real canonical stages and thread operation-site counts."""
-
-
 @dataclass(frozen=True)
 class HSMWorkMeasurements:
     """Stable profiling-only work attribution for one exact evaluation."""
@@ -471,15 +462,6 @@ class HSMWorkMeasurements:
             for counter in self.__dict__.values()
             if isinstance(counter, MeasurementCounter)
         )
-
-
-@dataclass(frozen=True)
-class ProfiledFullDiagnosticEvaluation:
-    """Host materialization of one synchronized profiled device result."""
-
-    outcome: HSMFullDiagnosticOutcome
-    spans: tuple[HSMStageMeasurement, ...]
-    work: HSMWorkMeasurements
 
 
 def _counter(value: Any) -> MeasurementCounter:
@@ -551,66 +533,106 @@ def materialize_device_work(
     )
 
 
-def materialize_profiled_evaluation(
-    result: ProfiledFullDiagnosticDeviceResult,
-    *,
-    spans: tuple[HSMStageMeasurement, ...] | None = None,
-) -> ProfiledFullDiagnosticEvaluation:
-    """Materialize one result after the runner's sole device synchronization."""
-
-    return ProfiledFullDiagnosticEvaluation(
-        outcome=result.outcome,
-        spans=unavailable_stage_measurements() if spans is None else spans,
-        work=materialize_device_work(result.recorder),
-    )
-
-
 class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
-    """Instrumented canonical full-diagnostic implementation for profiling."""
+    """Canonical replay spine observed at the shared executable lifecycle."""
 
     def __init__(
         self,
         *,
         detail: bool = False,
-        stage_adapter: FullDiagnosticProfileStageAdapter | None = None,
+        stage_observer: Callable[[HSMStageEvent], None] | None = None,
     ) -> None:
-        super().__init__()
+        """Initialize observational instrumentation around the shared executor.
+
+        Args:
+            detail: Whether the host report includes detailed measurements.
+            stage_observer: Optional observer of shared-stage lifecycle events.
+        """
+
+        super().__init__(
+            stage_executor=HSMStageExecutor(
+                observer=stage_observer,
+                result_observer=self._observe_stage_result,
+                request_observer=self._reset_stage_observations,
+            ),
+        )
         self.instrumentation_mode = (
             InstrumentationMode.DETAILED if detail else InstrumentationMode.COUNTERS
         )
         self.detail = detail
-        if stage_adapter is None:
-            from .profile_stages import CanonicalFullDiagnosticProfileStages
+        self._compiler_rows_emitted: int | None = None
+        self._compiler_rows_retained: int | None = None
+        self._outcome: Any | None = None
 
-            stage_adapter = CanonicalFullDiagnosticProfileStages()
-        self._stage_adapter = stage_adapter
+    def _reset_stage_observations(self) -> None:
+        """Release observational state retained from the preceding request."""
 
-    def evaluate_hsm(
+        self._compiler_rows_emitted = None
+        self._compiler_rows_retained = None
+        self._outcome = None
+
+    def _observe_stage_result(
         self,
-        archive: Any,
-        request: Any,
-        *,
-        output_mode: Any,
-        selected_action_id: Any,
-    ) -> ProfiledFullDiagnosticDeviceResult:
-        """Run one instrumented computation through the canonical operation."""
+        stage: HSMExecutionStage,
+        output: Any,
+    ) -> None:
+        """Collect counters from synchronized shared outputs without composing them."""
 
-        if not isinstance(output_mode, FullDiagnosticMode):
-            raise TypeError("profile instrumentation requires full-diagnostic mode")
-        if selected_action_id is not None:
-            raise ValueError(
-                "profile instrumentation does not accept a selected action ID"
-            )
+        if stage is HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION:
+            multi_root, _ = output
+            counts = [
+                (int(table.count), int(jnp.sum(table.valid, dtype=jnp.uint32)))
+                for table in (
+                    getattr(multi_root.program, name) for name in _PROGRAM_TABLE_NAMES
+                )
+            ]
+            self._compiler_rows_emitted = sum(emitted for emitted, _ in counts)
+            self._compiler_rows_retained = sum(retained for _, retained in counts)
+        elif stage is HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION:
+            self._outcome = output
 
-        recorder = empty_device_measurement_recorder().add(
-            HSMProfileCounter.EVALUATION_INVOCATIONS,
-            1,
+    @property
+    def stage_timings(self) -> tuple[HSMStageTiming, ...]:
+        """Return completed shared-stage lifecycle measurements."""
+
+        return tuple(self._stage_executor.timings)
+
+    @property
+    def work_measurements(self) -> HSMWorkMeasurements:
+        """Materialize observational work counters from shared stage outputs."""
+
+        work = unavailable_work_measurements(evaluation_invocations=1)
+        work = replace(
+            work,
+            compiler_rows_emitted=(
+                None
+                if self._compiler_rows_emitted is None
+                else _counter(self._compiler_rows_emitted)
+            ),
+            compiler_rows_retained=(
+                None
+                if self._compiler_rows_retained is None
+                else _counter(self._compiler_rows_retained)
+            ),
         )
-        return self._stage_adapter.evaluate(
-            archive,
-            request,
-            recorder,
-            detail=self.detail,
+        outcome = self._outcome
+        self._outcome = None
+        if outcome is None or not bool(outcome.success_valid):
+            return work
+        result = outcome.success.result
+        capacities = result.capacity_diagnostics
+        return replace(
+            work,
+            retained_diagnoses=_counter(outcome.success.diagnoses.count),
+            mistaken_actions=_counter(result.mistaken_actions.count),
+            correctness_capacity_pressure=_counter(~capacities.within_proven_capacity),
+            cache_hits=MeasurementCounter(disabled=True),
+            cache_misses=MeasurementCounter(disabled=True),
+            cache_fallbacks=MeasurementCounter(disabled=True),
+            transition_capacity=_counter(capacities.transition_capacity),
+            card_capacity=_counter(capacities.card_capacity),
+            connection_capacity=_counter(capacities.connection_capacity),
+            obligation_capacity=_counter(capacities.obligation_capacity),
         )
 
 

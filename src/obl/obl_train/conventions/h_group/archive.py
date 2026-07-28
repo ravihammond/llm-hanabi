@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import IntEnum
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -36,6 +37,9 @@ from .outcomes import (
     selected_action_outcome,
     structural_preflight_failure_outcome,
 )
+
+if TYPE_CHECKING:
+    from .pipeline import HSMStageExecution
 
 
 class CardZone(IntEnum):
@@ -458,6 +462,24 @@ def project_observer_replay(
 
 class ArchiveReplaySpine:
     """Authority-neutral implementation of physical archive operations."""
+
+    def __init__(
+        self,
+        *,
+        stage_executor: HSMStageExecution | None = None,
+    ) -> None:
+        """Initialize the replay spine with the shared stage lifecycle.
+
+        Args:
+            stage_executor: Optional executor for canonical full-diagnostic
+                stages. A fresh non-caching executor is created when omitted.
+        """
+
+        if stage_executor is None:
+            from .pipeline import HSMStageExecutor
+
+            stage_executor = HSMStageExecutor()
+        self._stage_executor = stage_executor
 
     def initialize_archive(
         self,
@@ -1386,7 +1408,7 @@ class ArchiveReplaySpine:
         output_mode: FullDiagnosticMode | SelectedActionMode,
         selected_action_id: jnp.ndarray | None,
     ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-        """Compile observer-relative chronological knowledge for one request.
+        """Evaluate one request through its static canonical output path.
 
         Args:
             archive: Archive selected for semantic evaluation.
@@ -1395,7 +1417,9 @@ class ArchiveReplaySpine:
             selected_action_id: Selected Canonical Action ID for projection mode.
 
         Returns:
-            Fixed-shape success-or-failure outcome for the selected output mode.
+            Fixed-shape success-or-failure outcome. Full diagnostics use four
+            separately compiled shared stages; selected-action projection
+            retains its one statically selected executable.
 
         Raises:
             ValueError: If request arrays violate the fixed compiled schema.
@@ -1561,6 +1585,11 @@ class ArchiveReplaySpine:
             )
 
         if isinstance(preflight_valid, jax.core.Tracer):
+            if isinstance(output_mode, FullDiagnosticMode):
+                raise TypeError(
+                    "full diagnostics own four host-orchestrated stage executables "
+                    "and cannot be enclosed in one outer JAX transformation"
+                )
             return jax.lax.cond(
                 preflight_valid,
                 evaluate_semantics,
@@ -1569,4 +1598,12 @@ class ArchiveReplaySpine:
             )
         if not bool(preflight_valid):
             return reject_preflight(None)
+        if isinstance(output_mode, FullDiagnosticMode):
+            from .pipeline import evaluate_full_diagnostic_staged
+
+            return evaluate_full_diagnostic_staged(
+                archive,
+                request,
+                executor=self._stage_executor,
+            )
         return evaluate_semantics(None)

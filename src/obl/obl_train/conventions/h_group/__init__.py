@@ -45,6 +45,13 @@ from .evaluation import (
 from .runtime import (
     HGroupRuntime,
 )
+from .pipeline import (
+    HSMExecutionPhase,
+    HSMExecutionStage,
+    HSMStageEvent,
+    HSMStageExecutor,
+    HSMStageTiming,
+)
 from .semantics import (
     CardBelief,
     CardBeliefReason,
@@ -143,6 +150,8 @@ __all__ = [
     "HSMEvaluationRequest",
     "HSMEvaluationMetricTotals",
     "HSMEvaluationMetricRates",
+    "HSMExecutionPhase",
+    "HSMExecutionStage",
     "HSMImplementation",
     "HSMHostContractViolation",
     "HSMNumericEvaluationFailure",
@@ -157,6 +166,9 @@ __all__ = [
     "HSMSemanticCoordinateKind",
     "HSMSelectedActionOutcome",
     "HSMSelectedActionProjection",
+    "HSMStageEvent",
+    "HSMStageExecutor",
+    "HSMStageTiming",
     "HSMUnsatisfiableCore",
     "HGroupRuntime",
     "HGroupWrapperState",

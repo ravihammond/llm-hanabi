@@ -1,0 +1,306 @@
+"""Shared executable lifecycle for canonical full-diagnostic HSM stages."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from time import perf_counter_ns
+from typing import TYPE_CHECKING, Any, Callable, Protocol
+
+import jax
+import jax.numpy as jnp
+
+if TYPE_CHECKING:
+    from .archive import HSMArchiveState, ObserverReplayProjection
+    from .compiler import (
+        ChronologicalKnowledgeCompilation,
+        CompiledMultiRootSemantics,
+    )
+    from .contract import HSMEvaluationRequest, HSMFullDiagnosticOutcome
+
+
+class HSMExecutionStage(str, Enum):
+    """Resource-attributable stages of one full-diagnostic evaluation."""
+
+    OBSERVER_REPLAY_PROJECTION = "observer_replay_projection"
+    CHRONOLOGICAL_KNOWLEDGE_COMPILATION = "chronological_knowledge_compilation"
+    MULTI_ROOT_SEMANTIC_COMPILATION = "multi_root_semantic_compilation"
+    EXACT_SOLVING_RESULT_PROJECTION = "exact_solving_result_projection"
+
+
+class HSMExecutionPhase(str, Enum):
+    """Executable lifecycle phases repeated independently for every stage."""
+
+    LOWERING = "lowering"
+    COMPILATION = "compilation"
+    EVALUATION = "evaluation"
+    SYNCHRONIZATION = "synchronization"
+
+
+@dataclass(frozen=True)
+class HSMStageEvent:
+    """One observable transition in a shared HSM stage lifecycle.
+
+    Attributes:
+        stage: Shared HSM stage that is active.
+        phase: Executable lifecycle phase that has just started.
+    """
+
+    stage: HSMExecutionStage
+    phase: HSMExecutionPhase
+
+
+@dataclass(frozen=True)
+class HSMStageTiming:
+    """Host-observed executable lifecycle durations for one shared stage.
+
+    Attributes:
+        stage: Shared HSM stage measured by this row.
+        lowering_seconds: Host time spent lowering the stage.
+        compilation_seconds: Host time spent compiling the lowered stage.
+        evaluation_seconds: Host time spent dispatching the executable.
+        synchronization_seconds: Host time awaiting complete stage output.
+    """
+
+    stage: HSMExecutionStage
+    lowering_seconds: float
+    compilation_seconds: float
+    evaluation_seconds: float
+    synchronization_seconds: float
+
+
+class HSMStageExecutor:
+    """Build and run one non-cached executable for each requested stage."""
+
+    def __init__(
+        self,
+        *,
+        observer: Callable[[HSMStageEvent], None] | None = None,
+        result_observer: Callable[[HSMExecutionStage, Any], None] | None = None,
+        request_observer: Callable[[], None] | None = None,
+        clock_ns: Callable[[], int] = perf_counter_ns,
+    ) -> None:
+        """Initialize one non-caching shared-stage executor.
+
+        Args:
+            observer: Optional lifecycle-event observer.
+            result_observer: Optional observer of synchronized stage output.
+            request_observer: Optional observer called before each request.
+            clock_ns: Monotonic nanosecond clock used for host timings.
+        """
+
+        self._observer = observer or (lambda event: None)
+        self._result_observer = result_observer or (lambda stage, result: None)
+        self._request_observer = request_observer or (lambda: None)
+        self._clock_ns = clock_ns
+        self.timings: list[HSMStageTiming] = []
+
+    def begin_request(self) -> None:
+        """Release measurements retained from the preceding HSM request."""
+
+        self.timings.clear()
+        self._request_observer()
+
+    def _publish(
+        self,
+        stage: HSMExecutionStage,
+        phase: HSMExecutionPhase,
+    ) -> None:
+        self._observer(HSMStageEvent(stage=stage, phase=phase))
+
+    def execute(
+        self,
+        stage: HSMExecutionStage,
+        operation: Callable[..., Any],
+        *arguments: Any,
+    ) -> Any:
+        """Lower, compile, dispatch, and synchronize one stage exactly once.
+
+        Args:
+            stage: Shared HSM stage being executed.
+            operation: JAX operation implementing the stage.
+            *arguments: Complete typed inputs to the stage.
+
+        Returns:
+            The synchronized typed stage output.
+        """
+
+        compiled_operation = jax.jit(operation)
+        self._publish(stage, HSMExecutionPhase.LOWERING)
+        lowering_started = self._clock_ns()
+        lowered = compiled_operation.lower(*arguments)
+        lowering_finished = self._clock_ns()
+        self._publish(stage, HSMExecutionPhase.COMPILATION)
+        executable = lowered.compile()
+        compilation_finished = self._clock_ns()
+        # Lowering/compiler wrappers can retain substantial host graphs.
+        del lowered, compiled_operation
+        self._publish(stage, HSMExecutionPhase.EVALUATION)
+        result = executable(*arguments)
+        evaluation_finished = self._clock_ns()
+        self._publish(stage, HSMExecutionPhase.SYNCHRONIZATION)
+        jax.block_until_ready(result)
+        synchronized = self._clock_ns()
+        self._result_observer(stage, result)
+        del executable
+        self.timings.append(
+            HSMStageTiming(
+                stage=stage,
+                lowering_seconds=(lowering_finished - lowering_started) / 1e9,
+                compilation_seconds=(compilation_finished - lowering_finished) / 1e9,
+                evaluation_seconds=(evaluation_finished - compilation_finished) / 1e9,
+                synchronization_seconds=(synchronized - evaluation_finished) / 1e9,
+            )
+        )
+        return result
+
+
+class HSMStageExecution(Protocol):
+    """Execution boundary consumed by the canonical stage composition."""
+
+    def execute(
+        self,
+        stage: HSMExecutionStage,
+        operation: Callable[..., Any],
+        *arguments: Any,
+    ) -> Any:
+        """Execute one named stage and return its synchronized typed output.
+
+        Args:
+            stage: Shared HSM stage being executed.
+            operation: Operation implementing the stage.
+            *arguments: Complete typed inputs to the stage.
+
+        Returns:
+            The synchronized typed stage output.
+        """
+
+
+def _project_observer_replay(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+) -> ObserverReplayProjection:
+    from .archive import project_observer_replay
+
+    with jax.named_scope(HSMExecutionStage.OBSERVER_REPLAY_PROJECTION.value):
+        return project_observer_replay(archive, request)
+
+
+def _compile_chronological_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
+    from .compiler import (
+        compile_chronological_knowledge,
+        compiled_program_invariant_defect,
+    )
+
+    with jax.named_scope(HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
+        compilation = compile_chronological_knowledge(projection, request)
+        return compilation, compiled_program_invariant_defect(compilation)
+
+
+def _compile_multi_root_semantics(
+    projection: ObserverReplayProjection,
+    compilation: ChronologicalKnowledgeCompilation,
+    request: HSMEvaluationRequest,
+) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
+    from .compiler import (
+        compile_multi_root_semantics,
+        compiled_program_invariant_defect,
+    )
+
+    with jax.named_scope(HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION.value):
+        multi_root = compile_multi_root_semantics(projection, compilation, request)
+        return multi_root, compiled_program_invariant_defect(multi_root)
+
+
+def _solve_and_project_full_diagnostic(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+) -> HSMFullDiagnosticOutcome:
+    from .compiler import project_compiled_full_diagnostic
+    from .outcomes import full_diagnostic_outcome
+
+    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
+        computation = project_compiled_full_diagnostic(
+            projection,
+            request,
+            compilation,
+            multi_root,
+        )
+        return full_diagnostic_outcome(computation, request)
+
+
+def evaluate_full_diagnostic_staged(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+    *,
+    executor: HSMStageExecution,
+) -> HSMFullDiagnosticOutcome:
+    """Evaluate one full diagnostic through the canonical four-stage HSM.
+
+    Args:
+        archive: HSM Archive State selected for evaluation.
+        request: Complete observer-relative evaluation coordinate.
+        executor: Lifecycle boundary used to run each shared stage.
+
+    Returns:
+        Complete full-diagnostic success or canonical typed failure.
+    """
+
+    from .contract import FullDiagnosticMode, HSMInvariantDefect
+    from .outcomes import structural_preflight_failure_outcome
+    from .program import CompiledProgramInvariantDefect
+
+    begin_request = getattr(executor, "begin_request", None)
+    if begin_request is not None:
+        begin_request()
+    projection = executor.execute(
+        HSMExecutionStage.OBSERVER_REPLAY_PROJECTION,
+        _project_observer_replay,
+        archive,
+        request,
+    )
+    compilation, chronological_defect = executor.execute(
+        HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION,
+        _compile_chronological_knowledge,
+        projection,
+        request,
+    )
+    if int(chronological_defect) != int(CompiledProgramInvariantDefect.VALID):
+        defect = chronological_defect
+    else:
+        multi_root, multi_root_defect = executor.execute(
+            HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION,
+            _compile_multi_root_semantics,
+            projection,
+            compilation,
+            request,
+        )
+        if int(multi_root_defect) == int(CompiledProgramInvariantDefect.VALID):
+            return executor.execute(
+                HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
+                _solve_and_project_full_diagnostic,
+                projection,
+                request,
+                compilation,
+                multi_root,
+            )
+        defect = multi_root_defect
+
+    published_defect = (
+        HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE
+        if int(defect) == int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE)
+        else HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE
+    )
+    return structural_preflight_failure_outcome(
+        generation_id=archive.generation_id,
+        request=request,
+        output_mode=FullDiagnosticMode(),
+        selected_action_id=None,
+        defect=jnp.asarray(int(published_defect), dtype=jnp.uint8),
+        topology_id=archive.num_players,
+    )
