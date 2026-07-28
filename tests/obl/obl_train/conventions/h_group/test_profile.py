@@ -138,6 +138,63 @@ def test_supervised_worker_returns_success_after_ordered_protocol(tmp_path) -> N
     assert result.worker_exit_code == 0
 
 
+def test_supervised_worker_attributes_shared_stage_lifecycle_resources(
+    tmp_path,
+) -> None:
+    """Shared stage events populate every executable lifecycle observation."""
+
+    worker = tmp_path / "shared_stage_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import time",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'phase', 'phase': 'preparation'})",
+                "send({'kind': 'phase', 'phase': 'evaluation'})",
+                *(
+                    (
+                        "send({'kind': 'stage', "
+                        f"'stage': '{stage.value}', 'phase': '{phase.value}'"
+                        "}); time.sleep(0.02)"
+                    )
+                    for stage in HSMExecutionStage
+                    for phase in HSMExecutionPhase
+                ),
+                "send({'kind': 'phase', 'phase': 'synchronization'})",
+                "send({'kind': 'phase', 'phase': 'report_materialization'})",
+                "send({'kind': 'result', 'report': 'complete report\\n'})",
+                "send({'kind': 'exit'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        sample_interval_seconds=0.005,
+    )
+
+    observations = {
+        observation.phase: observation for observation in result.phase_observations
+    }
+    for phase in (
+        ProfileWorkerPhase.LOWERING,
+        ProfileWorkerPhase.COMPILATION,
+        ProfileWorkerPhase.EVALUATION,
+        ProfileWorkerPhase.SYNCHRONIZATION,
+    ):
+        assert observations[phase].elapsed_seconds > 0
+        assert observations[phase].sample_count > 0
+        assert observations[phase].peak_process_count > 0
+
+
 def test_supervised_worker_preserves_typed_hsm_evaluation_failure(tmp_path) -> None:
     """A canonical typed failure remains distinct from a worker crash."""
 
@@ -165,7 +222,11 @@ def test_supervised_worker_preserves_typed_hsm_evaluation_failure(tmp_path) -> N
 
     assert not result.success
     assert result.failure_kind is ProfileWorkerFailureKind.HSM_EVALUATION
-    assert result.report == "typed failure report\n"
+    assert result.report.startswith(
+        "typed failure report\nSUPERVISION FAILURE EVIDENCE\n"
+    )
+    assert "Worker Exit State: status 0" in result.report
+    assert "Captured Worker Errors: none" in result.report
     assert result.worker_exit_code == 0
 
 
@@ -185,7 +246,19 @@ def test_supervised_worker_reports_unexpected_process_exit(tmp_path) -> None:
     assert not result.success
     assert result.failure_kind is ProfileWorkerFailureKind.UNEXPECTED_EXIT
     assert result.worker_exit_code == 7
-    assert "status 7" in result.report
+    assert result.report.startswith("HSM PROFILER SUPERVISOR\nResult: FAILED\n")
+    assert "Failure: unexpected worker exit" in result.report
+    assert "Active Phase: startup" in result.report
+    assert "Elapsed Time:" in result.report
+    assert "Peak Process-Tree Memory:" in result.report
+    assert "Peak Process-Tree Size:" in result.report
+    assert "Worker Exit State: status 7" in result.report
+    assert "Phase Resource Observations:" in result.report
+    assert (
+        "Captured Worker Errors: 16 bytes captured; content withheld "
+        "by Observer-Legal privacy boundary"
+    ) in result.report
+    assert "worker exploded" not in result.report
     assert result.worker_stderr == "worker exploded\n"
 
 
@@ -882,7 +955,11 @@ def test_installed_command_routes_supervised_failure_to_stderr(
     output = capsys.readouterr()
     assert exit_status == 1
     assert output.out == ""
-    assert output.err == "typed failure\n"
+    assert output.err.startswith(
+        "typed failure\nSUPERVISION FAILURE EVIDENCE\n"
+    )
+    assert "Captured Worker Errors: 31 bytes captured" in output.err
+    assert "private Physical Card Identity" not in output.err
 
 
 def test_installed_command_applies_supervisor_arguments(
@@ -1331,7 +1408,12 @@ def test_success_report_attributes_professional_stage_and_solver_measurements() 
         distinct_physical_guards=MeasurementCounter(2),
     )
     report = hsm_profile._format_success_report(
-        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        ProfileConfig(
+            replay_boundary=0,
+            preset_action_ids=(),
+            timeline=True,
+            timeline_directory=Path("requested-timeline"),
+        ),
         acting_roster_player=1,
         timings={
             "startup": 0.1,
@@ -1355,8 +1437,10 @@ def test_success_report_attributes_professional_stage_and_solver_measurements() 
             ),
         ),
         cache_state="not reused",
+        timeline_path=Path("requested-timeline/perfetto_trace.json.gz"),
     )
 
+    assert "Timeline: requested-timeline/perfetto_trace.json.gz" in report
     assert "JAX / XLA Compilation: 0.500 s" in report
     assert "SHARED HSM STAGE LIFECYCLE" in report
     assert "PROGRAM CONSTRUCTION" in report
@@ -1542,6 +1626,7 @@ def test_explicit_profile_timeline_persists_at_requested_location(
     assert timeline_directory.stat().st_mode & 0o077 == 0
     assert (timeline_directory / "perfetto_trace.json.gz").is_file()
     assert capture.measurements[0].elapsed_seconds == 0.001
+    assert capture.timeline_path == timeline_directory / "perfetto_trace.json.gz"
 
 
 def test_disabled_device_measurement_is_not_rendered_as_zero() -> None:

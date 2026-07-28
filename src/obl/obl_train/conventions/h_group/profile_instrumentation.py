@@ -255,9 +255,17 @@ def parse_profile_trace(directory: Path) -> tuple[HSMStageMeasurement, ...]:
 
 @dataclass
 class ProfileTraceCapture:
-    """Best-effort private trace whose measurements populate on context exit."""
+    """Best-effort private trace whose outputs populate on context exit.
+
+    Attributes:
+        measurements: Parsed stage measurements, or unavailable rows when trace
+            collection or parsing fails.
+        timeline_path: Final persistent Perfetto artifact, when one was requested
+            and successfully materialized.
+    """
 
     measurements: tuple[HSMStageMeasurement, ...]
+    timeline_path: Path | None = None
 
 
 @contextmanager
@@ -270,6 +278,10 @@ def collect_profile_trace(
     Args:
         output_directory: Explicit persistent timeline location. When omitted,
             the trace is private temporary measurement storage.
+
+    Yields:
+        Mutable capture populated with parsed measurements and the final
+        persistent artifact path on context exit.
     """
 
     capture = ProfileTraceCapture(measurements=unavailable_stage_measurements())
@@ -312,6 +324,17 @@ def collect_profile_trace(
             capture.measurements = parse_profile_trace(directory)
         except Exception:
             capture.measurements = unavailable_stage_measurements()
+        if output_directory is not None:
+            try:
+                timeline_paths = tuple(directory.rglob("perfetto_trace.json.gz"))
+                if timeline_paths:
+                    capture.timeline_path = max(
+                        timeline_paths,
+                        key=lambda path: path.stat().st_mtime_ns,
+                    )
+            except OSError:
+                # Timeline discovery is observational just like trace parsing.
+                capture.timeline_path = None
         if temporary_directory is not None:
             try:
                 temporary_directory.cleanup()
@@ -754,6 +777,8 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
         solver = result.solver_diagnostics
         diagnosis_count = int(outcome.success.diagnoses.count)
         physical_guard_counts = outcome.success.diagnoses.physical_guard.count
+        # Rows beyond the retained diagnosis count are fixed-shape padding, so
+        # including them would turn storage capacity into reported semantic work.
         distinct_physical_guards = int(
             jnp.sum(physical_guard_counts[:diagnosis_count], dtype=jnp.uint32)
         )

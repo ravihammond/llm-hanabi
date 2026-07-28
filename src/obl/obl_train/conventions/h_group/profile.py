@@ -253,47 +253,50 @@ def _knowledge_reuse_report_rows(
 ) -> tuple[str, ...]:
     """Render the stable exact-knowledge reuse measurement rows."""
 
-    def measurement(counter: MeasurementCounter | None) -> str:
-        return "n/a" if counter is None else counter.render()
-
     return (
         (
             "Knowledge Frame Solve Requests: "
-            f"{measurement(work.knowledge_frame_solve_requests)}"
+            f"{_render_measurement(work.knowledge_frame_solve_requests)}"
         ),
         (
             "Knowledge Frame Cache Hits: "
-            f"{measurement(work.knowledge_frame_cache_hits)}"
+            f"{_render_measurement(work.knowledge_frame_cache_hits)}"
         ),
         (
             "Knowledge Frame Cache Misses: "
-            f"{measurement(work.knowledge_frame_cache_misses)}"
+            f"{_render_measurement(work.knowledge_frame_cache_misses)}"
         ),
         (
             "Knowledge Frame Cache Fallbacks: "
-            f"{measurement(work.knowledge_frame_cache_fallbacks)}"
+            f"{_render_measurement(work.knowledge_frame_cache_fallbacks)}"
         ),
         (
             "Knowledge Query Cache Hits: "
-            f"{measurement(work.knowledge_query_cache_hits)}"
+            f"{_render_measurement(work.knowledge_query_cache_hits)}"
         ),
         (
             "Knowledge Query Cache Misses: "
-            f"{measurement(work.knowledge_query_cache_misses)}"
+            f"{_render_measurement(work.knowledge_query_cache_misses)}"
         ),
         (
             "Knowledge Query Cache Fallbacks: "
-            f"{measurement(work.knowledge_query_cache_fallbacks)}"
+            f"{_render_measurement(work.knowledge_query_cache_fallbacks)}"
         ),
         (
             "Cardinality Passes Avoided: "
-            f"{measurement(work.cardinality_passes_avoided)}"
+            f"{_render_measurement(work.cardinality_passes_avoided)}"
         ),
         (
             "Cardinality Propagation Passes: "
-            f"{measurement(work.cardinality_propagation_passes)}"
+            f"{_render_measurement(work.cardinality_propagation_passes)}"
         ),
     )
+
+
+def _render_measurement(counter: MeasurementCounter | None) -> str:
+    """Render one available, disabled, overflowed, or unavailable counter."""
+
+    return "n/a" if counter is None else counter.render()
 
 
 def _matching_report_rows(
@@ -301,26 +304,23 @@ def _matching_report_rows(
 ) -> tuple[str, ...]:
     """Render stable copy-feasibility matching measurement rows."""
 
-    def measurement(counter: MeasurementCounter | None) -> str:
-        return "n/a" if counter is None else counter.render()
-
     return (
-        f"Matching Requests: {measurement(work.matching_requests)}",
+        f"Matching Requests: {_render_measurement(work.matching_requests)}",
         (
             "Complete Matching Traversals: "
-            f"{measurement(work.complete_matching_traversals)}"
+            f"{_render_measurement(work.complete_matching_traversals)}"
         ),
         (
             "Exact Matching Reused Results: "
-            f"{measurement(work.exact_matching_reused_results)}"
+            f"{_render_measurement(work.exact_matching_reused_results)}"
         ),
         (
             "Supported Identity Edges: "
-            f"{measurement(work.supported_identity_edges)}"
+            f"{_render_measurement(work.supported_identity_edges)}"
         ),
         (
             "Matching Avoided Duplicate Work: "
-            f"{measurement(work.matching_avoided_duplicate_work)}"
+            f"{_render_measurement(work.matching_avoided_duplicate_work)}"
         ),
     )
 
@@ -335,9 +335,24 @@ def _format_success_report(
     stage_measurements: tuple[HSMStageMeasurement, ...],
     shared_stage_timings: tuple[HSMStageTiming, ...],
     cache_state: str,
+    timeline_path: Path | None = None,
 ) -> str:
-    def measurement(counter: MeasurementCounter | None) -> str:
-        return "n/a" if counter is None else counter.render()
+    """Render the stable successful HSM Profiler report.
+
+    Args:
+        config: Run coordinates and requested observational features.
+        acting_roster_player: Roster Player whose turn follows the target boundary.
+        timings: Host durations keyed by stable outer phase name.
+        report_materialization_seconds: Time spent building the host report.
+        work: Exact or explicitly unavailable work measurements.
+        stage_measurements: Optional timeline-derived semantic stage durations.
+        shared_stage_timings: Shared executable lifecycle measurements.
+        cache_state: Human-readable JAX/XLA compilation-cache state.
+        timeline_path: Final persistent trace artifact when collection succeeded.
+
+    Returns:
+        A newline-terminated terminal report.
+    """
 
     phase_rows = (
         ("Startup", "startup"),
@@ -438,7 +453,14 @@ def _format_success_report(
         f"Traversal Source: {resolve_traversal_source(config).value}",
         f"Instrumentation Mode: {'detailed' if config.detail else 'counters'}",
         (
-            f"Timeline: {config.timeline_directory}"
+            (
+                f"Timeline: {timeline_path}"
+                if timeline_path is not None
+                else (
+                    "Timeline: n/a "
+                    f"(requested directory: {config.timeline_directory})"
+                )
+            )
             if config.timeline
             else "Timeline: disabled"
         ),
@@ -491,54 +513,54 @@ def _format_success_report(
         "",
         "WORK",
         "  PROGRAM CONSTRUCTION",
-        f"Compiler Rows Emitted: {measurement(work.compiler_rows_emitted)}",
-        f"Compiler Rows Retained: {measurement(work.compiler_rows_retained)}",
-        f"Historical Roots: {measurement(work.history_roots)}",
-        f"Convention Sources: {measurement(work.convention_sources)}",
+        f"Compiler Rows Emitted: {_render_measurement(work.compiler_rows_emitted)}",
+        f"Compiler Rows Retained: {_render_measurement(work.compiler_rows_retained)}",
+        f"Historical Roots: {_render_measurement(work.history_roots)}",
+        f"Convention Sources: {_render_measurement(work.convention_sources)}",
         "",
         "  INVARIANTS & MISTAKEN ACTION FIXED POINT",
         "Invariant Handling: n/a",
         (
             "Mistaken Action Pass Bound: "
-            f"{measurement(work.mistaken_action_pass_bound)}"
+            f"{_render_measurement(work.mistaken_action_pass_bound)}"
         ),
         (
             "Correctness Capacity Pressure: "
-            f"{measurement(work.correctness_capacity_pressure)}"
+            f"{_render_measurement(work.correctness_capacity_pressure)}"
         ),
-        f"Mistaken Actions: {measurement(work.mistaken_actions)}",
+        f"Mistaken Actions: {_render_measurement(work.mistaken_actions)}",
         "",
         "  BACKWARDS SLICING",
-        f"Slice Roots: {measurement(work.slice_roots)}",
-        f"Backwards-Sliced Items: {measurement(work.backwards_sliced_items)}",
+        f"Slice Roots: {_render_measurement(work.slice_roots)}",
+        f"Backwards-Sliced Items: {_render_measurement(work.backwards_sliced_items)}",
         "",
         "  PROPAGATION & CANONICALIZATION",
         (
             "Propagation-Settled Queries: "
-            f"{measurement(work.propagation_settled_queries)}"
+            f"{_render_measurement(work.propagation_settled_queries)}"
         ),
         (
             "Propagation-Executed Queries: "
-            f"{measurement(work.propagation_executed_queries)}"
+            f"{_render_measurement(work.propagation_executed_queries)}"
         ),
-        f"Semantic Don't-Cares: {measurement(work.semantic_dont_cares)}",
-        f"Residual Merges: {measurement(work.residual_merges)}",
-        f"Diagnosis Merges: {measurement(work.diagnosis_merges)}",
+        f"Semantic Don't-Cares: {_render_measurement(work.semantic_dont_cares)}",
+        f"Residual Merges: {_render_measurement(work.residual_merges)}",
+        f"Diagnosis Merges: {_render_measurement(work.diagnosis_merges)}",
         "",
         "  EXACT SOLVER",
-        f"Relevant Solver Decisions: {measurement(work.solver_decisions)}",
-        f"Exact Queries: {measurement(work.exact_queries)}",
-        f"Witness Results: {measurement(work.witness_results)}",
-        f"Exhaustion Results: {measurement(work.exhaustion_results)}",
-        f"Branches: {measurement(work.branches)}",
-        f"Impossible Children: {measurement(work.impossible_children)}",
-        f"Backpressure Events: {measurement(work.backpressure_events)}",
+        f"Relevant Solver Decisions: {_render_measurement(work.solver_decisions)}",
+        f"Exact Queries: {_render_measurement(work.exact_queries)}",
+        f"Witness Results: {_render_measurement(work.witness_results)}",
+        f"Exhaustion Results: {_render_measurement(work.exhaustion_results)}",
+        f"Branches: {_render_measurement(work.branches)}",
+        f"Impossible Children: {_render_measurement(work.impossible_children)}",
+        f"Backpressure Events: {_render_measurement(work.backpressure_events)}",
         average_branch_time,
         "",
         "  CACHE BEHAVIOR",
-        f"Cache Hits: {measurement(work.cache_hits)}",
-        f"Cache Misses: {measurement(work.cache_misses)}",
-        f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+        f"Cache Hits: {_render_measurement(work.cache_hits)}",
+        f"Cache Misses: {_render_measurement(work.cache_misses)}",
+        f"Cache Fallbacks: {_render_measurement(work.cache_fallbacks)}",
         "",
         "  KNOWLEDGE FRAME & CARDINALITY",
         *_knowledge_reuse_report_rows(work),
@@ -547,34 +569,43 @@ def _format_success_report(
         *_matching_report_rows(work),
         "",
         "  COMPLETED-STATE REUSE",
-        f"Completed-State Reuse: {measurement(work.cache_hits)}",
-        f"Completed Branches: {measurement(work.completed_branches)}",
+        f"Completed-State Reuse: {_render_measurement(work.cache_hits)}",
+        f"Completed Branches: {_render_measurement(work.completed_branches)}",
         (
             "Distinct Guards Added After Reuse: "
-            f"{measurement(work.distinct_guard_reuses)}"
+            f"{_render_measurement(work.distinct_guard_reuses)}"
         ),
-        f"Branch Releases: {measurement(work.branch_releases)}",
-        f"Peak Active Lanes: {measurement(work.peak_active_lanes)}",
+        f"Branch Releases: {_render_measurement(work.branch_releases)}",
+        f"Peak Active Lanes: {_render_measurement(work.peak_active_lanes)}",
         "",
         "  HSM RESULT PROJECTION",
         (
             "Completed Interpretations: "
-            f"{measurement(work.completed_interpretations)}"
+            f"{_render_measurement(work.completed_interpretations)}"
         ),
         (
             "Distinct Physical Guards: "
-            f"{measurement(work.distinct_physical_guards)}"
+            f"{_render_measurement(work.distinct_physical_guards)}"
         ),
-        f"Retained Diagnoses: {measurement(work.retained_diagnoses)}",
+        f"Retained Diagnoses: {_render_measurement(work.retained_diagnoses)}",
     ]
     if config.detail:
         rows.extend(
             (
                 f"Evaluation Invocations: {work.evaluation_invocations.render()}",
-                f"Transition Capacity: {measurement(work.transition_capacity)}",
-                f"Card Capacity: {measurement(work.card_capacity)}",
-                f"Connection Capacity: {measurement(work.connection_capacity)}",
-                f"Obligation Capacity: {measurement(work.obligation_capacity)}",
+                (
+                    "Transition Capacity: "
+                    f"{_render_measurement(work.transition_capacity)}"
+                ),
+                f"Card Capacity: {_render_measurement(work.card_capacity)}",
+                (
+                    "Connection Capacity: "
+                    f"{_render_measurement(work.connection_capacity)}"
+                ),
+                (
+                    "Obligation Capacity: "
+                    f"{_render_measurement(work.obligation_capacity)}"
+                ),
                 (
                     "Child Span Observer Replay Projection: "
                     f"{stage_duration(HSMExecutionStage.OBSERVER_REPLAY_PROJECTION)}"
@@ -601,6 +632,18 @@ def _format_failure_report(
     message: str,
     timings: dict[str, float | None],
 ) -> str:
+    """Render a privacy-safe profiler failure before exact result projection.
+
+    Args:
+        config: Run coordinates and traversal configuration.
+        failure: Stable parent-owned failure label.
+        message: Privacy-safe explanation of the failure.
+        timings: Available host durations keyed by outer phase name.
+
+    Returns:
+        A newline-terminated failure report.
+    """
+
     def timing(name: str) -> str:
         value = timings.get(name)
         return "n/a" if value is None else f"{value:.3f} s"
@@ -640,6 +683,18 @@ def _format_hsm_failure_report(
     timings: dict[str, float | None],
     work: HSMWorkMeasurements,
 ) -> str:
+    """Render a complete typed HSM Evaluation Failure without partial results.
+
+    Args:
+        config: Run coordinates and requested detail mode.
+        outcome: Canonical typed failure outcome.
+        timings: Available host durations keyed by outer phase name.
+        work: Exact or explicitly unavailable work measurements.
+
+    Returns:
+        A newline-terminated typed failure report.
+    """
+
     failure = outcome.failure
     try:
         category = HSMEvaluationFailureCategory(int(failure.category)).name
@@ -694,68 +749,86 @@ def _format_hsm_failure_report(
         if int(core.count):
             rows.append(f"Core Subset-Minimal: {bool(core.subset_minimal)}")
 
-    def measurement(counter: MeasurementCounter | None) -> str:
-        return "n/a" if counter is None else counter.render()
-
     rows.extend(
         (
             "",
             "WORK",
             f"Evaluation Invocations: {work.evaluation_invocations.render()}",
-            f"Compiler Rows Emitted: {measurement(work.compiler_rows_emitted)}",
-            f"Compiler Rows Retained: {measurement(work.compiler_rows_retained)}",
-            f"Historical Roots: {measurement(work.history_roots)}",
-            f"Convention Sources: {measurement(work.convention_sources)}",
+            (
+                "Compiler Rows Emitted: "
+                f"{_render_measurement(work.compiler_rows_emitted)}"
+            ),
+            (
+                "Compiler Rows Retained: "
+                f"{_render_measurement(work.compiler_rows_retained)}"
+            ),
+            f"Historical Roots: {_render_measurement(work.history_roots)}",
+            f"Convention Sources: {_render_measurement(work.convention_sources)}",
             (
                 "Mistaken Action Pass Bound: "
-                f"{measurement(work.mistaken_action_pass_bound)}"
+                f"{_render_measurement(work.mistaken_action_pass_bound)}"
             ),
-            f"Slice Roots: {measurement(work.slice_roots)}",
-            f"Backwards-Sliced Items: {measurement(work.backwards_sliced_items)}",
+            f"Slice Roots: {_render_measurement(work.slice_roots)}",
+            (
+                "Backwards-Sliced Items: "
+                f"{_render_measurement(work.backwards_sliced_items)}"
+            ),
             (
                 "Propagation-Settled Queries: "
-                f"{measurement(work.propagation_settled_queries)}"
+                f"{_render_measurement(work.propagation_settled_queries)}"
             ),
             (
                 "Propagation-Executed Queries: "
-                f"{measurement(work.propagation_executed_queries)}"
+                f"{_render_measurement(work.propagation_executed_queries)}"
             ),
-            f"Exact Queries: {measurement(work.exact_queries)}",
-            f"Relevant Solver Decisions: {measurement(work.solver_decisions)}",
+            f"Exact Queries: {_render_measurement(work.exact_queries)}",
+            (
+                "Relevant Solver Decisions: "
+                f"{_render_measurement(work.solver_decisions)}"
+            ),
             (
                 "Completed Interpretations: "
-                f"{measurement(work.completed_interpretations)}"
+                f"{_render_measurement(work.completed_interpretations)}"
             ),
             (
                 "Distinct Physical Guards: "
-                f"{measurement(work.distinct_physical_guards)}"
+                f"{_render_measurement(work.distinct_physical_guards)}"
             ),
-            f"Witness Results: {measurement(work.witness_results)}",
-            f"Exhaustion Results: {measurement(work.exhaustion_results)}",
-            f"Branches: {measurement(work.branches)}",
-            f"Impossible Children: {measurement(work.impossible_children)}",
-            f"Semantic Don't-Cares: {measurement(work.semantic_dont_cares)}",
-            f"Residual Merges: {measurement(work.residual_merges)}",
-            f"Diagnosis Merges: {measurement(work.diagnosis_merges)}",
+            f"Witness Results: {_render_measurement(work.witness_results)}",
+            f"Exhaustion Results: {_render_measurement(work.exhaustion_results)}",
+            f"Branches: {_render_measurement(work.branches)}",
+            (
+                "Impossible Children: "
+                f"{_render_measurement(work.impossible_children)}"
+            ),
+            (
+                "Semantic Don't-Cares: "
+                f"{_render_measurement(work.semantic_dont_cares)}"
+            ),
+            f"Residual Merges: {_render_measurement(work.residual_merges)}",
+            f"Diagnosis Merges: {_render_measurement(work.diagnosis_merges)}",
             (
                 "Correctness Capacity Pressure: "
-                f"{measurement(work.correctness_capacity_pressure)}"
+                f"{_render_measurement(work.correctness_capacity_pressure)}"
             ),
-            f"Backpressure Events: {measurement(work.backpressure_events)}",
-            f"Cache Hits: {measurement(work.cache_hits)}",
-            f"Cache Misses: {measurement(work.cache_misses)}",
-            f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+            (
+                "Backpressure Events: "
+                f"{_render_measurement(work.backpressure_events)}"
+            ),
+            f"Cache Hits: {_render_measurement(work.cache_hits)}",
+            f"Cache Misses: {_render_measurement(work.cache_misses)}",
+            f"Cache Fallbacks: {_render_measurement(work.cache_fallbacks)}",
             *_knowledge_reuse_report_rows(work),
             *_matching_report_rows(work),
-            f"Completed Branches: {measurement(work.completed_branches)}",
+            f"Completed Branches: {_render_measurement(work.completed_branches)}",
             (
                 "Distinct Guards Added After Reuse: "
-                f"{measurement(work.distinct_guard_reuses)}"
+                f"{_render_measurement(work.distinct_guard_reuses)}"
             ),
-            f"Branch Releases: {measurement(work.branch_releases)}",
-            f"Peak Active Lanes: {measurement(work.peak_active_lanes)}",
-            f"Retained Diagnoses: {measurement(work.retained_diagnoses)}",
-            f"Mistaken Actions: {measurement(work.mistaken_actions)}",
+            f"Branch Releases: {_render_measurement(work.branch_releases)}",
+            f"Peak Active Lanes: {_render_measurement(work.peak_active_lanes)}",
+            f"Retained Diagnoses: {_render_measurement(work.retained_diagnoses)}",
+            f"Mistaken Actions: {_render_measurement(work.mistaken_actions)}",
         )
     )
     report = "\n".join(rows) + "\n"
@@ -928,6 +1001,7 @@ def run_profile(
     compilation_seconds = -1.0
     cache_state = "unknown"
     shared_stage_timings: tuple[HSMStageTiming, ...] = ()
+    timeline_path: Path | None = None
     if instrumented:
         trace_context = (
             collect_profile_trace(output_directory=config.timeline_directory)
@@ -962,6 +1036,7 @@ def run_profile(
             timing.synchronization_seconds for timing in hsm.stage_timings
         )
         shared_stage_timings = hsm.stage_timings
+        timeline_path = trace_capture.timeline_path
         work = hsm.work_measurements
         stage_measurements = trace_capture.measurements
     else:
@@ -1037,6 +1112,7 @@ def run_profile(
         stage_measurements=stage_measurements,
         shared_stage_timings=shared_stage_timings,
         cache_state=cache_state,
+        timeline_path=timeline_path,
     )
     materialization_finished = clock_ns()
     report = _format_success_report(
@@ -1050,6 +1126,7 @@ def run_profile(
         stage_measurements=stage_measurements,
         shared_stage_timings=shared_stage_timings,
         cache_state=cache_state,
+        timeline_path=timeline_path,
     )
     return ProfileRun(success=True, report=report)
 
@@ -1211,7 +1288,15 @@ def _format_supervision_summary(
     config: ProfileConfig,
     result: Any,
 ) -> str:
-    """Render successful parent-owned resource measurements."""
+    """Render successful parent-owned resource measurements.
+
+    Args:
+        config: Configured resource ceilings and sampling intervals.
+        result: Successful terminal state observed by the supervisor.
+
+    Returns:
+        A newline-delimited summary suitable for appending to the worker report.
+    """
 
     observations = {
         observation.phase: observation for observation in result.phase_observations
