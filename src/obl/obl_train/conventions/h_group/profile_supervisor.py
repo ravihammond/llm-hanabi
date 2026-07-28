@@ -51,8 +51,42 @@ class ProfileWorkerFailureKind(Enum):
 
 
 @dataclass(frozen=True)
+class ProfilePhaseObservation:
+    """Parent-observed resource measurements for one worker phase.
+
+    Attributes:
+        phase: Stable outer or shared executable lifecycle phase.
+        elapsed_seconds: Accumulated duration across every segment of the phase.
+        peak_memory_bytes: Highest sampled combined process-tree RSS.
+        peak_process_count: Highest sampled process-tree size.
+        sample_count: Number of resource samples attributed to the phase.
+    """
+
+    phase: ProfileWorkerPhase
+    elapsed_seconds: float
+    peak_memory_bytes: int
+    peak_process_count: int
+    sample_count: int
+
+
+@dataclass(frozen=True)
 class SupervisedProfileRun:
-    """Terminal state returned to the parent profiler command."""
+    """Terminal state returned to the parent profiler command.
+
+    Attributes:
+        success: Whether the worker published a complete successful report.
+        report: Privacy-safe terminal report selected by the parent.
+        phases: Ordered outer worker phases observed over the protocol.
+        worker_exit_code: Reaped worker process exit status.
+        failure_kind: Typed failure category, or ``None`` on success.
+        worker_stdout: Captured worker standard output, never published directly.
+        worker_stderr: Captured worker standard error, never published directly.
+        elapsed_seconds: Whole-command elapsed time observed by the parent.
+        peak_memory_bytes: Peak combined RSS of the worker process tree.
+        peak_process_count: Peak number of processes in the worker tree.
+        stage_events: Ordered shared HSM stage lifecycle events.
+        phase_observations: Resource observations ordered by stable phase enum.
+    """
 
     success: bool
     report: str
@@ -65,6 +99,7 @@ class SupervisedProfileRun:
     peak_memory_bytes: int = 0
     peak_process_count: int = 0
     stage_events: tuple[HSMStageEvent, ...] = ()
+    phase_observations: tuple[ProfilePhaseObservation, ...] = ()
 
 
 @dataclass
@@ -90,6 +125,22 @@ def _active_phase(state: _ProtocolState) -> str:
     return f"{phase.value} [{active_stage.stage.value}:{active_stage.phase.value}]"
 
 
+def _resource_phase(state: _ProtocolState) -> ProfileWorkerPhase:
+    """Return the parent resource phase implied by outer and shared-stage events."""
+
+    outer_phase = (
+        state.phases[-1] if state.phases else ProfileWorkerPhase.STARTUP
+    )
+    if outer_phase is not ProfileWorkerPhase.EVALUATION or not state.stage_events:
+        return outer_phase
+    return {
+        HSMExecutionPhase.LOWERING: ProfileWorkerPhase.LOWERING,
+        HSMExecutionPhase.COMPILATION: ProfileWorkerPhase.COMPILATION,
+        HSMExecutionPhase.EVALUATION: ProfileWorkerPhase.EVALUATION,
+        HSMExecutionPhase.SYNCHRONIZATION: ProfileWorkerPhase.SYNCHRONIZATION,
+    }[state.stage_events[-1].phase]
+
+
 @dataclass(frozen=True)
 class _TreeSample:
     rss_bytes: int
@@ -99,21 +150,83 @@ class _TreeSample:
 
 @dataclass
 class _PhaseObservation:
+    """Mutable accumulator for possibly repeated resource-phase segments.
+
+    Attributes:
+        started_elapsed_seconds: Start of the currently active segment.
+        completed_elapsed_seconds: Sum of all finished phase segments.
+        samples: Number of attributed process-tree samples.
+        last_elapsed_seconds: Whole-command time of the latest sample.
+        peak_memory_bytes: Highest attributed combined process-tree RSS.
+        peak_process_count: Highest attributed process-tree size.
+    """
+
+    started_elapsed_seconds: float | None = None
+    completed_elapsed_seconds: float = 0.0
     samples: int = 0
     last_elapsed_seconds: float = 0.0
     peak_memory_bytes: int = 0
     peak_process_count: int = 0
 
+    def start(self, elapsed_seconds: float) -> None:
+        """Record the first parent-observed instant for this phase."""
+
+        if self.started_elapsed_seconds is None:
+            self.started_elapsed_seconds = elapsed_seconds
+
+    def finish(self, elapsed_seconds: float) -> None:
+        """Record the terminal parent-observed instant for this phase."""
+
+        if self.started_elapsed_seconds is None:
+            return
+        self.completed_elapsed_seconds += max(
+            0.0,
+            elapsed_seconds - self.started_elapsed_seconds,
+        )
+        self.started_elapsed_seconds = None
+
     def record(self, *, elapsed_seconds: float, sample: _TreeSample) -> None:
         """Retain bounded, privacy-safe resource data for one active phase."""
 
         self.samples += 1
+        self.start(elapsed_seconds)
         self.last_elapsed_seconds = elapsed_seconds
         self.peak_memory_bytes = max(self.peak_memory_bytes, sample.rss_bytes)
         self.peak_process_count = max(
             self.peak_process_count,
             sample.process_count,
         )
+
+    def elapsed_seconds(self) -> float:
+        """Return the accumulated parent-observed duration."""
+
+        active_elapsed = (
+            0.0
+            if self.started_elapsed_seconds is None
+            else max(
+                0.0,
+                self.last_elapsed_seconds - self.started_elapsed_seconds,
+            )
+        )
+        return self.completed_elapsed_seconds + active_elapsed
+
+
+def _public_phase_observations(
+    observations: dict[ProfileWorkerPhase, _PhaseObservation],
+) -> tuple[ProfilePhaseObservation, ...]:
+    """Materialize stable worker-phase observations for the terminal report."""
+
+    return tuple(
+        ProfilePhaseObservation(
+            phase=phase,
+            elapsed_seconds=observation.elapsed_seconds(),
+            peak_memory_bytes=observation.peak_memory_bytes,
+            peak_process_count=observation.peak_process_count,
+            sample_count=observation.samples,
+        )
+        for phase in ProfileWorkerPhase
+        if (observation := observations.get(phase)) is not None
+    )
 
 
 class _ProtocolError(ValueError):
@@ -303,7 +416,21 @@ def _apply_message(
         state.exception_type = exception_type
         state.exception_message_bytes = len(exception_message.encode("utf-8"))
         state.exception_traceback_bytes = len(traceback_text.encode("utf-8"))
-        state.report = f"{exception_type}: {exception_message}\n{traceback_text}\n"
+        state.report = "\n".join(
+            (
+                "HSM PROFILER SUPERVISOR",
+                "Result: FAILED",
+                "Failure: unexpected worker exception",
+                f"Exception Type: {exception_type}",
+                (
+                    "Captured Exception Details: "
+                    f"message={state.exception_message_bytes} bytes, "
+                    f"traceback={state.exception_traceback_bytes} bytes; "
+                    "content withheld by Observer-Legal privacy boundary"
+                ),
+                "",
+            )
+        )
         return None
     if kind == "exit":
         if state.orderly_exit:
@@ -460,6 +587,74 @@ def _resource_failure_report(
     )
 
 
+def _failure_evidence_report(
+    *,
+    active_phase: str,
+    elapsed_seconds: float,
+    current_sample: _TreeSample,
+    peak_memory_bytes: int,
+    peak_process_count: int,
+    worker_exit_code: int,
+    termination_actions: tuple[str, ...],
+    phase_observations: tuple[ProfilePhaseObservation, ...],
+    captured_worker_error_bytes: int,
+) -> str:
+    """Render privacy-safe parent evidence for a non-resource failure.
+
+    Args:
+        active_phase: Last outer or nested shared-stage phase observed.
+        elapsed_seconds: Whole-command duration through worker termination.
+        current_sample: Last sampled process-tree state.
+        peak_memory_bytes: Highest sampled combined process-tree RSS.
+        peak_process_count: Highest sampled process-tree size.
+        worker_exit_code: Reaped worker process status.
+        termination_actions: Parent actions used to reap the process group.
+        phase_observations: Stable per-phase resource attribution.
+        captured_worker_error_bytes: Encoded byte count of withheld standard error.
+
+    Returns:
+        A newline-terminated operational evidence section.
+    """
+
+    observations = "; ".join(
+        (
+            f"{observation.phase.value}("
+            f"duration={observation.elapsed_seconds:.3f}s, "
+            f"samples={observation.sample_count}, "
+            f"peak_memory={observation.peak_memory_bytes}B, "
+            f"peak_processes={observation.peak_process_count})"
+        )
+        for observation in phase_observations
+    ) or "none"
+    captured_errors = (
+        "none"
+        if captured_worker_error_bytes == 0
+        else (
+            f"{captured_worker_error_bytes} bytes captured; content withheld "
+            "by Observer-Legal privacy boundary"
+        )
+    )
+    return "\n".join(
+        (
+            "SUPERVISION FAILURE EVIDENCE",
+            f"Active Phase: {active_phase}",
+            f"Elapsed Time: {elapsed_seconds:.3f} s",
+            f"Current Process-Tree Memory: {current_sample.rss_bytes} bytes",
+            f"Peak Process-Tree Memory: {peak_memory_bytes} bytes",
+            (
+                "Current Process-Tree Size: "
+                f"{current_sample.process_count}"
+            ),
+            f"Peak Process-Tree Size: {peak_process_count}",
+            f"Worker Exit State: {_exit_state(worker_exit_code)}",
+            f"Termination Actions: {'; '.join(termination_actions)}",
+            f"Phase Resource Observations: {observations}",
+            f"Captured Worker Errors: {captured_errors}",
+            "",
+        )
+    )
+
+
 def _malformed_run(
     message: str,
     *,
@@ -468,16 +663,49 @@ def _malformed_run(
     worker_stdout: str = "",
     worker_stderr: str = "",
     stage_events: list[HSMStageEvent] | None = None,
+    failure_evidence: str = "",
+    elapsed_seconds: float = 0.0,
+    peak_memory_bytes: int = 0,
+    peak_process_count: int = 0,
+    phase_observations: tuple[ProfilePhaseObservation, ...] = (),
 ) -> SupervisedProfileRun:
+    """Build a typed privacy-safe result for one protocol failure.
+
+    Args:
+        message: Parent-owned protocol diagnostic without worker-private data.
+        phases: Ordered outer phases observed before the failure.
+        worker_exit_code: Reaped worker process status.
+        worker_stdout: Captured standard output retained for diagnostics.
+        worker_stderr: Captured standard error retained for diagnostics.
+        stage_events: Ordered shared-stage events observed before failure.
+        failure_evidence: Privacy-safe parent resource evidence.
+        elapsed_seconds: Whole-command elapsed duration.
+        peak_memory_bytes: Peak combined process-tree RSS.
+        peak_process_count: Peak process-tree size.
+        phase_observations: Stable per-phase resource attribution.
+
+    Returns:
+        A typed malformed-protocol terminal state.
+    """
+
     return SupervisedProfileRun(
         success=False,
-        report=f"profiler worker protocol failure: {message}\n",
+        report=(
+            "HSM PROFILER SUPERVISOR\n"
+            "Result: FAILED\n"
+            f"Failure: profiler worker protocol failure ({message})\n"
+            f"{failure_evidence}"
+        ),
         phases=tuple(phases),
         worker_exit_code=worker_exit_code,
         failure_kind=ProfileWorkerFailureKind.MALFORMED_PROTOCOL,
         worker_stdout=worker_stdout,
         worker_stderr=worker_stderr,
+        elapsed_seconds=elapsed_seconds,
+        peak_memory_bytes=peak_memory_bytes,
+        peak_process_count=peak_process_count,
         stage_events=tuple(stage_events or ()),
+        phase_observations=phase_observations,
     )
 
 
@@ -493,7 +721,27 @@ def supervise_profile_worker(
     command_started: float | None = None,
     progress_stream: TextIO | None = None,
 ) -> SupervisedProfileRun:
-    """Run and supervise one protocol-speaking profiler process tree."""
+    """Run and supervise one protocol-speaking profiler process tree.
+
+    The worker runs in a new process group. This function samples the complete
+    descendant tree, emits parent-owned heartbeats, enforces resource ceilings,
+    terminates and reaps the group on failure, and withholds raw worker streams
+    from the returned terminal report.
+
+    Args:
+        command: Worker executable and arguments.
+        input_fn: Parent-owned terminal input boundary for manual traversal.
+        memory_limit_bytes: Maximum combined resident memory for the process tree.
+        timeout_seconds: Whole-command wall-time ceiling.
+        heartbeat_interval_seconds: Interval between standard-output progress rows.
+        sample_interval_seconds: Maximum delay between process-tree samples.
+        termination_grace_seconds: Grace period before forced group termination.
+        command_started: Optional earlier monotonic start for whole-command timing.
+        progress_stream: Destination for live progress; defaults to standard output.
+
+    Returns:
+        Complete parent-owned terminal state with privacy-safe reporting evidence.
+    """
 
     started = time.monotonic() if command_started is None else command_started
     progress_stream = sys.stdout if progress_stream is None else progress_stream
@@ -511,6 +759,9 @@ def supervise_profile_worker(
     peak_process_count = 0
     current_sample = _TreeSample(0, 0, ())
     phase_observations: dict[str, _PhaseObservation] = {}
+    worker_phase_observations = {
+        ProfileWorkerPhase.STARTUP: _PhaseObservation(started_elapsed_seconds=0.0)
+    }
     observed: dict[int, psutil.Process] = {}
     termination_actions: tuple[str, ...] = ()
 
@@ -534,9 +785,14 @@ def supervise_profile_worker(
             _close_descriptors(read_fd, write_fd, input_read_fd, input_write_fd)
             return SupervisedProfileRun(
                 success=False,
-                report=(
-                    "profiler worker failed to start "
-                    f"({type(error).__name__}: {error})\n"
+                report="\n".join(
+                    (
+                        "HSM PROFILER SUPERVISOR",
+                        "Result: FAILED",
+                        "Failure: profiler worker failed to start",
+                        f"Exception Type: {type(error).__name__}",
+                        "",
+                    )
                 ),
                 phases=(),
                 worker_exit_code=-1,
@@ -567,10 +823,22 @@ def supervise_profile_worker(
                         break
                     if event == "line":
                         try:
+                            previous_phase = _resource_phase(state)
                             prompt = _apply_message(
                                 _read_message(payload),
                                 state,
                             )
+                            current_phase = _resource_phase(state)
+                            if current_phase is not previous_phase:
+                                transition_elapsed = time.monotonic() - started
+                                worker_phase_observations.setdefault(
+                                    previous_phase,
+                                    _PhaseObservation(),
+                                ).finish(transition_elapsed)
+                                worker_phase_observations.setdefault(
+                                    current_phase,
+                                    _PhaseObservation(),
+                                ).start(transition_elapsed)
                             if prompt is not None:
                                 threading.Thread(
                                     target=_read_parent_input,
@@ -615,6 +883,11 @@ def supervise_profile_worker(
                 active_phase = _active_phase(state)
                 phase_observations.setdefault(
                     active_phase,
+                    _PhaseObservation(),
+                ).record(elapsed_seconds=elapsed, sample=current_sample)
+                worker_phase = _resource_phase(state)
+                worker_phase_observations.setdefault(
+                    worker_phase,
                     _PhaseObservation(),
                 ).record(elapsed_seconds=elapsed, sample=current_sample)
                 if current_sample.rss_bytes > memory_limit_bytes:
@@ -664,6 +937,12 @@ def supervise_profile_worker(
                     grace_seconds=termination_grace_seconds,
                 )
             reader.join(timeout=termination_grace_seconds)
+            terminal_elapsed = time.monotonic() - started
+            terminal_phase = _resource_phase(state)
+            worker_phase_observations.setdefault(
+                terminal_phase,
+                _PhaseObservation(),
+            ).finish(terminal_elapsed)
 
         worker_exit_code = process.returncode
         worker_stdout.seek(0)
@@ -708,7 +987,22 @@ def supervise_profile_worker(
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
             stage_events=tuple(state.stage_events),
+            phase_observations=_public_phase_observations(
+                worker_phase_observations
+            ),
         )
+    public_observations = _public_phase_observations(worker_phase_observations)
+    failure_evidence = _failure_evidence_report(
+        active_phase=_active_phase(state),
+        elapsed_seconds=terminal_elapsed,
+        current_sample=current_sample,
+        peak_memory_bytes=peak_memory_bytes,
+        peak_process_count=peak_process_count,
+        worker_exit_code=worker_exit_code,
+        termination_actions=termination_actions,
+        phase_observations=public_observations,
+        captured_worker_error_bytes=len(captured_stderr.encode("utf-8")),
+    )
     if protocol_error is not None:
         return _malformed_run(
             protocol_error,
@@ -717,20 +1011,31 @@ def supervise_profile_worker(
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
             stage_events=state.stage_events,
+            failure_evidence=failure_evidence,
+            elapsed_seconds=terminal_elapsed,
+            peak_memory_bytes=peak_memory_bytes,
+            peak_process_count=peak_process_count,
+            phase_observations=public_observations,
         )
     if worker_exit_code != 0:
         return SupervisedProfileRun(
             success=False,
             report=(
-                "profiler worker exited unexpectedly with "
-                f"status {worker_exit_code}\n"
+                "HSM PROFILER SUPERVISOR\n"
+                "Result: FAILED\n"
+                "Failure: unexpected worker exit\n"
+                + failure_evidence
             ),
             phases=tuple(state.phases),
             worker_exit_code=worker_exit_code,
             failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXIT,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
+            elapsed_seconds=terminal_elapsed,
+            peak_memory_bytes=peak_memory_bytes,
+            peak_process_count=peak_process_count,
             stage_events=tuple(state.stage_events),
+            phase_observations=public_observations,
         )
     if not state.orderly_exit:
         return _malformed_run(
@@ -740,6 +1045,11 @@ def supervise_profile_worker(
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
             stage_events=state.stage_events,
+            failure_evidence=failure_evidence,
+            elapsed_seconds=terminal_elapsed,
+            peak_memory_bytes=peak_memory_bytes,
+            peak_process_count=peak_process_count,
+            phase_observations=public_observations,
         )
     if state.report is None:
         return _malformed_run(
@@ -749,17 +1059,26 @@ def supervise_profile_worker(
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
             stage_events=state.stage_events,
+            failure_evidence=failure_evidence,
+            elapsed_seconds=terminal_elapsed,
+            peak_memory_bytes=peak_memory_bytes,
+            peak_process_count=peak_process_count,
+            phase_observations=public_observations,
         )
+    report = state.report
+    if state.failure_kind is not None:
+        report += failure_evidence
     return SupervisedProfileRun(
         success=state.failure_kind is None,
-        report=state.report,
+        report=report,
         phases=tuple(state.phases),
         worker_exit_code=worker_exit_code,
         failure_kind=state.failure_kind,
         worker_stdout=captured_stdout,
         worker_stderr=captured_stderr,
-        elapsed_seconds=time.monotonic() - started,
+        elapsed_seconds=terminal_elapsed,
         peak_memory_bytes=peak_memory_bytes,
         peak_process_count=peak_process_count,
         stage_events=tuple(state.stage_events),
+        phase_observations=public_observations,
     )
