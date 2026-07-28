@@ -738,6 +738,67 @@ def test_owner_nonzero_short_history_matches_general_public_outcome(
     )
 
 
+@pytest.mark.jax
+def test_owner_exact_knowledge_reuse_preserves_hindsight_public_modes() -> None:
+    """Cached hindsight preserves public full/selected semantics.
+
+    This owner-run scenario covers a historical actor distinct from the outer
+    observer and is deliberately excluded from fast implementation validation.
+    """
+
+    implementation = h_group.ArchiveReplaySpine(stage_executor=HSMStageExecutor())
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(180, dtype=jnp.uint32),
+        boundary_zero_game=h_group.boundary_zero_from_deck_order(
+            _standard_deck_order(),
+            num_players=2,
+        ),
+    )
+    archive = _record_play_transition(implementation, archive)
+    archive = _record_play_transition(implementation, archive)
+    selected_action_id = jnp.asarray(0, dtype=jnp.int8)
+    arguments = {
+        "target_boundary": jnp.asarray(1, dtype=jnp.int16),
+        "evidence_boundary": jnp.asarray(2, dtype=jnp.int16),
+        "perspective_player": jnp.asarray(1, dtype=jnp.int8),
+        "action_count": jnp.asarray(21, dtype=jnp.int8),
+        "noop_action_id": jnp.asarray(20, dtype=jnp.int8),
+        "legal_action_mask": jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        "semantic_profile": h_group.semantic_profile_from_config({}),
+    }
+
+    full = h_group.evaluate_hsm(
+        implementation,
+        archive,
+        output_mode=h_group.FullDiagnosticMode(),
+        **arguments,
+    )
+    selected = h_group.evaluate_hsm(
+        implementation,
+        archive,
+        output_mode=h_group.SelectedActionMode(),
+        selected_action_id=selected_action_id,
+        **arguments,
+    )
+
+    assert bool(full.success_valid)
+    assert bool(selected.success_valid)
+    classification = full.success.result.action_classification
+    assert bool(selected.success.final_follow) == bool(
+        classification.final_follow_mask[selected_action_id]
+    )
+    assert bool(selected.success.final_violation) == bool(
+        classification.final_violation_mask[selected_action_id]
+    )
+    diagnostics = full.success.result.solver_diagnostics
+    assert int(diagnostics.knowledge_frame_cache_hit_count) > 0
+    assert int(diagnostics.knowledge_frame_solve_request_count) == (
+        int(diagnostics.knowledge_frame_cache_hit_count)
+        + int(diagnostics.knowledge_frame_cache_miss_count)
+    )
+
+
 @pytest.mark.parametrize(
     "output_mode",
     (h_group.FullDiagnosticMode(), h_group.SelectedActionMode()),

@@ -22,6 +22,7 @@ from .contract import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
+from .identity import canonical_semantic_program_digest
 from .manifests import MAX_ACTIVE_WORK_WINDOW
 from .program import (
     ActionLicenseTable,
@@ -88,11 +89,13 @@ class KnowledgeQueryCache:
 
     Attributes:
         valid: Rows containing a stored exact answer.
+        key_hash: Non-authoritative shortlist hash for the complete key.
         kind: Knowledge Query kind component of each key.
         frame_id: Owning Knowledge Frame component of each key.
         card_id: Stable Card ID component of each key.
         identity_mask: Candidate Identity Mask component of each key.
         decision_domains: Complete decision context component of each key.
+        consistent: Inherited consistency component of each key.
         answer: Exact Boolean answer stored for each valid row.
     """
 
@@ -103,6 +106,7 @@ class KnowledgeQueryCache:
     card_id: jnp.ndarray
     identity_mask: jnp.ndarray
     decision_domains: jnp.ndarray
+    consistent: jnp.ndarray
     answer: jnp.ndarray
 
 
@@ -151,6 +155,7 @@ class CompletedStateIndex:
         distinct_guard_reuse_count: Saturating count of guards added after reuse.
         cache_miss_count: Saturating count of absent residual keys.
         cache_fallback_count: Saturating count of exact uncached fallbacks.
+        knowledge_work: Request-local exact knowledge caches and counters.
     """
 
     state_valid: jnp.ndarray
@@ -197,6 +202,7 @@ class SelectedCompletedStateIndex:
         distinct_guard_reuse_count: Saturating count of routes added after reuse.
         cache_miss_count: Saturating count of absent residual keys.
         cache_fallback_count: Saturating count of exact uncached fallbacks.
+        knowledge_work: Request-local exact knowledge caches and counters.
     """
 
     state_valid: jnp.ndarray
@@ -243,6 +249,50 @@ class CompiledFullDiagnosticProgram:
 
 
 @struct.dataclass
+class KnowledgeWorkCounts:
+    """Saturating request-local measurements for exact knowledge work.
+
+    Attributes:
+        frame_solve_requests: Complete Knowledge Frame answers requested.
+        frame_cache_hits: Complete exact frame-key hits.
+        frame_cache_misses: Complete exact frame-key misses.
+        frame_cache_fallbacks: Disabled/full frame-cache exact solves.
+        query_cache_hits: Complete exact query-key hits.
+        query_cache_misses: Complete exact query-key misses.
+        query_cache_fallbacks: Disabled/full query-cache exact solves.
+        cardinality_passes_avoided: Fixed-point passes skipped by exact reuse.
+        cardinality_propagation_passes: Fixed-point passes actually executed.
+    """
+
+    frame_solve_requests: jnp.ndarray
+    frame_cache_hits: jnp.ndarray
+    frame_cache_misses: jnp.ndarray
+    frame_cache_fallbacks: jnp.ndarray
+    query_cache_hits: jnp.ndarray
+    query_cache_misses: jnp.ndarray
+    query_cache_fallbacks: jnp.ndarray
+    cardinality_passes_avoided: jnp.ndarray
+    cardinality_propagation_passes: jnp.ndarray
+
+
+def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
+    """Return zeroed saturating exact-knowledge measurements."""
+
+    zero = jnp.asarray(0, dtype=jnp.int32)
+    return KnowledgeWorkCounts(
+        frame_solve_requests=zero,
+        frame_cache_hits=zero,
+        frame_cache_misses=zero,
+        frame_cache_fallbacks=zero,
+        query_cache_hits=zero,
+        query_cache_misses=zero,
+        query_cache_fallbacks=zero,
+        cardinality_passes_avoided=zero,
+        cardinality_propagation_passes=zero,
+    )
+
+
+@struct.dataclass
 class MultiRootExactSummary:
     """Diagnosis-free exact outcomes for every compiled semantic root.
 
@@ -257,12 +307,14 @@ class MultiRootExactSummary:
         universal_final_violation: Whether every feasible world finally violates.
         universal_rule_violation_mask: Rule rows violating in every feasible
             world for each root.
+        knowledge_work: Exact knowledge/cache work performed across all roots.
     """
 
     root_valid: jnp.ndarray
     satisfiable: jnp.ndarray
     universal_final_violation: jnp.ndarray
     universal_rule_violation_mask: jnp.ndarray
+    knowledge_work: KnowledgeWorkCounts
 
 
 def empty_multi_root_exact_summary(root_valid: jnp.ndarray) -> MultiRootExactSummary:
@@ -276,6 +328,7 @@ def empty_multi_root_exact_summary(root_valid: jnp.ndarray) -> MultiRootExactSum
             root_valid.shape + (NUM_CLASSIFIERS,),
             dtype=jnp.bool_,
         ),
+        knowledge_work=empty_knowledge_work_counts(),
     )
 
 
@@ -360,6 +413,21 @@ class KnowledgeFrameCache:
     frame identity, complete Decision context, and every assumed identity
     domain. Historical actor frames therefore remain distinct even when their
     stored shapes happen to be equal.
+
+    Attributes:
+        valid: Rows containing complete exact answers.
+        frame_hash: Non-authoritative shortlist hash for each key.
+        program_identity: Semantic program identity component of each key.
+        frame_id: Knowledge Frame identity component of each key.
+        decision_domains: Complete finite-decision context per key.
+        assumed_card_id: Stable Card assumption per key.
+        assumed_identity_mask: Candidate Identity Mask assumption per key.
+        assumed_identity_domains: Complete per-card assumed domains per key.
+        consistent: Inherited Solver State consistency per key.
+        satisfiable: Stored exact frame satisfiability answers.
+        card_valid: Stored structural Stable Card validity.
+        identity_domains: Stored exact feasible Candidate Identity Masks.
+        cardinality_propagation_passes: Passes used to compute each answer.
     """
 
     valid: jnp.ndarray
@@ -370,6 +438,7 @@ class KnowledgeFrameCache:
     assumed_card_id: jnp.ndarray
     assumed_identity_mask: jnp.ndarray
     assumed_identity_domains: jnp.ndarray
+    consistent: jnp.ndarray
     satisfiable: jnp.ndarray
     card_valid: jnp.ndarray
     identity_domains: jnp.ndarray
@@ -378,7 +447,19 @@ class KnowledgeFrameCache:
 
 @struct.dataclass
 class CardinalityCache:
-    """Fixed-capacity exact cardinality fixed-point results."""
+    """Fixed-capacity exact cardinality fixed-point results.
+
+    Attributes:
+        valid: Rows containing complete fixed-point answers.
+        cardinality_hash: Non-authoritative shortlist hash for each key.
+        program_identity: Semantic program identity component of each key.
+        frame_id: Knowledge Frame identity component of each key.
+        decision_domains: Complete finite-decision context per key.
+        input_identity_domains: Complete input Candidate Identity Masks.
+        output_identity_domains: Complete propagated Candidate Identity Masks.
+        consistent: Whether each stored fixed point is satisfiable.
+        propagation_passes: Passes used to compute each stored fixed point.
+    """
 
     valid: jnp.ndarray
     cardinality_hash: jnp.ndarray
@@ -393,7 +474,22 @@ class CardinalityCache:
 
 @struct.dataclass
 class KnowledgeWorkCache:
-    """Request-local exact knowledge answers and saturating work counts."""
+    """Request-local exact knowledge answers and saturating work counts.
+
+    Attributes:
+        frames: Fixed-capacity complete Knowledge Frame answers.
+        cardinalities: Fixed-capacity cardinality fixed-point answers.
+        queries: Fixed-capacity complete Knowledge Query answers.
+        frame_solve_requests: Complete frame answers requested.
+        frame_cache_hits: Complete exact frame-key hits.
+        frame_cache_misses: Complete exact frame-key misses.
+        frame_cache_fallbacks: Disabled/full frame-cache exact solves.
+        query_cache_hits: Complete exact query-key hits.
+        query_cache_misses: Complete exact query-key misses.
+        query_cache_fallbacks: Disabled/full query-cache exact solves.
+        cardinality_passes_avoided: Fixed-point passes skipped by reuse.
+        cardinality_propagation_passes: Fixed-point passes actually executed.
+    """
 
     frames: KnowledgeFrameCache
     cardinalities: CardinalityCache
@@ -517,6 +613,15 @@ class SchedulerDiagnostics:
         cache_miss_count: Residuals absent from the completed-state index.
         cache_fallback_count: Exact recomputations caused by disabled/full index.
         branch_release_count: Retired Work Arena lanes cleared on backtracking.
+        knowledge_frame_solve_requests: Complete frame answers requested.
+        knowledge_frame_cache_hits: Complete exact frame-key hits.
+        knowledge_frame_cache_misses: Complete exact frame-key misses.
+        knowledge_frame_cache_fallbacks: Disabled/full frame-cache solves.
+        knowledge_query_cache_hits: Complete exact query-key hits.
+        knowledge_query_cache_misses: Complete exact query-key misses.
+        knowledge_query_cache_fallbacks: Disabled/full query-cache solves.
+        cardinality_passes_avoided: Fixed-point passes skipped by reuse.
+        cardinality_propagation_passes: Fixed-point passes actually executed.
     """
 
     peak_active: jnp.ndarray
@@ -597,6 +702,31 @@ def _saturating_add_count(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
 
     maximum = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
     return jnp.where(left > maximum - right, maximum, left + right)
+
+
+def knowledge_work_counts(work: KnowledgeWorkCache) -> KnowledgeWorkCounts:
+    """Project request-local cache state to compact work measurements."""
+
+    return KnowledgeWorkCounts(
+        frame_solve_requests=work.frame_solve_requests,
+        frame_cache_hits=work.frame_cache_hits,
+        frame_cache_misses=work.frame_cache_misses,
+        frame_cache_fallbacks=work.frame_cache_fallbacks,
+        query_cache_hits=work.query_cache_hits,
+        query_cache_misses=work.query_cache_misses,
+        query_cache_fallbacks=work.query_cache_fallbacks,
+        cardinality_passes_avoided=work.cardinality_passes_avoided,
+        cardinality_propagation_passes=work.cardinality_propagation_passes,
+    )
+
+
+def add_knowledge_work_counts(
+    left: KnowledgeWorkCounts,
+    right: KnowledgeWorkCounts,
+) -> KnowledgeWorkCounts:
+    """Return the fieldwise saturating sum of exact-knowledge measurements."""
+
+    return jax.tree.map(_saturating_add_count, left, right)
 
 
 def _empty_exact_diagnoses(
@@ -1031,6 +1161,7 @@ def empty_knowledge_query_cache(
         card_id=jnp.zeros((capacity,), dtype=jnp.int32),
         identity_mask=jnp.zeros((capacity,), dtype=jnp.uint32),
         decision_domains=jnp.zeros((capacity, decision_capacity), dtype=jnp.uint32),
+        consistent=jnp.zeros((capacity,), dtype=jnp.bool_),
         answer=jnp.zeros((capacity,), dtype=jnp.bool_),
     )
 
@@ -1054,7 +1185,10 @@ def empty_knowledge_frame_cache(
     return KnowledgeFrameCache(
         valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         frame_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
-        program_identity=jnp.zeros((capacity,), dtype=jnp.uint32),
+        program_identity=jnp.zeros(
+            (capacity, canonical_semantic_program_digest().size),
+            dtype=jnp.uint8,
+        ),
         frame_id=jnp.zeros((capacity,), dtype=jnp.int32),
         decision_domains=jnp.zeros(
             (capacity, decision_capacity), dtype=jnp.uint32
@@ -1064,6 +1198,7 @@ def empty_knowledge_frame_cache(
         assumed_identity_domains=jnp.zeros(
             (capacity, MAX_CARDS), dtype=jnp.uint32
         ),
+        consistent=jnp.zeros((capacity,), dtype=jnp.bool_),
         satisfiable=jnp.zeros((capacity,), dtype=jnp.bool_),
         card_valid=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.bool_),
         identity_domains=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.uint32),
@@ -1080,6 +1215,7 @@ def knowledge_frame_cache_lookup(
     program_identity: jnp.ndarray,
     frame_id: jnp.ndarray,
     decision_domains: jnp.ndarray,
+    consistent: jnp.ndarray,
     assumed_card_id: jnp.ndarray,
     assumed_identity_mask: jnp.ndarray,
     assumed_identity_domains: jnp.ndarray,
@@ -1092,6 +1228,7 @@ def knowledge_frame_cache_lookup(
         program_identity: Exact request program identity.
         frame_id: Exact Knowledge Frame identity.
         decision_domains: Complete finite-decision context.
+        consistent: Inherited Solver State consistency.
         assumed_card_id: Stable Card constrained by the solve.
         assumed_identity_mask: Identity mask assumed for that card.
         assumed_identity_domains: Complete per-card assumed domains.
@@ -1110,10 +1247,11 @@ def knowledge_frame_cache_lookup(
     matches = (
         cache.valid
         & (cache.frame_hash == frame_hash)
-        & (cache.program_identity == program_identity)
+        & jnp.all(cache.program_identity == program_identity[None, :], axis=1)
         & (cache.frame_id == frame_id)
         & (cache.assumed_card_id == assumed_card_id)
         & (cache.assumed_identity_mask == assumed_identity_mask)
+        & (cache.consistent == consistent)
         & jnp.all(cache.decision_domains == decision_domains[None, :], axis=1)
         & jnp.all(
             cache.assumed_identity_domains == assumed_identity_domains[None, :],
@@ -1149,6 +1287,7 @@ def knowledge_frame_cache_store(
     program_identity: jnp.ndarray,
     frame_id: jnp.ndarray,
     decision_domains: jnp.ndarray,
+    consistent: jnp.ndarray,
     assumed_card_id: jnp.ndarray,
     assumed_identity_mask: jnp.ndarray,
     assumed_identity_domains: jnp.ndarray,
@@ -1163,6 +1302,7 @@ def knowledge_frame_cache_store(
         program_identity: Exact request program identity.
         frame_id: Exact Knowledge Frame identity.
         decision_domains: Complete finite-decision context.
+        consistent: Inherited Solver State consistency.
         assumed_card_id: Stable Card constrained by the solve.
         assumed_identity_mask: Identity mask assumed for that card.
         assumed_identity_domains: Complete per-card assumed domains.
@@ -1188,6 +1328,7 @@ def knowledge_frame_cache_store(
             program_identity=value.program_identity.at[row].set(program_identity),
             frame_id=value.frame_id.at[row].set(frame_id),
             decision_domains=value.decision_domains.at[row].set(decision_domains),
+            consistent=value.consistent.at[row].set(consistent),
             assumed_card_id=value.assumed_card_id.at[row].set(assumed_card_id),
             assumed_identity_mask=value.assumed_identity_mask.at[row].set(
                 assumed_identity_mask
@@ -1229,7 +1370,10 @@ def empty_cardinality_cache(
     return CardinalityCache(
         valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         cardinality_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
-        program_identity=jnp.zeros((capacity,), dtype=jnp.uint32),
+        program_identity=jnp.zeros(
+            (capacity, canonical_semantic_program_digest().size),
+            dtype=jnp.uint8,
+        ),
         frame_id=jnp.zeros((capacity,), dtype=jnp.int32),
         decision_domains=jnp.zeros(
             (capacity, decision_capacity), dtype=jnp.uint32
@@ -1278,7 +1422,7 @@ def cardinality_cache_lookup(
     matches = (
         cache.valid
         & (cache.cardinality_hash == cardinality_hash)
-        & (cache.program_identity == program_identity)
+        & jnp.all(cache.program_identity == program_identity[None, :], axis=1)
         & (cache.frame_id == frame_id)
         & jnp.all(cache.decision_domains == decision_domains[None, :], axis=1)
         & jnp.all(
@@ -1426,6 +1570,7 @@ def _empty_completed_state_index(
     Args:
         program: Program whose Decision and output capacities determine shapes.
         capacity: Maximum rows in each fixed-shape index pool.
+        knowledge_cache_capacity: Rows in each request-local knowledge store.
 
     Returns:
         An empty collision-safe full-diagnostic completed-state index.
@@ -1490,6 +1635,7 @@ def _empty_selected_completed_state_index(
     Args:
         program: Program whose Decision capacity determines exact-key shape.
         capacity: Maximum rows in each fixed-shape index pool.
+        knowledge_cache_capacity: Rows in each request-local knowledge store.
 
     Returns:
         An empty collision-safe selected-action index.
@@ -1599,6 +1745,7 @@ def query_cache_lookup(
     card_id: jnp.ndarray,
     identity_mask: jnp.ndarray,
     decision_domains: jnp.ndarray,
+    consistent: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Return a cached answer only after collision-safe exact-key equality.
 
@@ -1609,6 +1756,7 @@ def query_cache_lookup(
         card_id: Requested Stable Card ID.
         identity_mask: Requested Candidate Identity Mask.
         decision_domains: Complete current decision context.
+        consistent: Inherited Solver State consistency.
 
     Returns:
         A pair containing the exact-key hit flag and cached answer.
@@ -1622,6 +1770,7 @@ def query_cache_lookup(
         card_id,
         identity_mask,
         decision_domains,
+        consistent,
     )
     matches = (
         cache.valid
@@ -1630,6 +1779,7 @@ def query_cache_lookup(
         & (cache.frame_id == frame_id)
         & (cache.card_id == card_id)
         & (cache.identity_mask == identity_mask)
+        & (cache.consistent == consistent)
         & jnp.all(cache.decision_domains == decision_domains[None, :], axis=1)
     )
     hit = jnp.any(matches)
@@ -1645,6 +1795,7 @@ def query_cache_store(
     card_id: jnp.ndarray,
     identity_mask: jnp.ndarray,
     decision_domains: jnp.ndarray,
+    consistent: jnp.ndarray,
     answer: jnp.ndarray,
 ) -> KnowledgeQueryCache:
     """Store into the first free row, leaving a full cache unchanged.
@@ -1656,6 +1807,7 @@ def query_cache_store(
         card_id: Stable Card ID to include in the key.
         identity_mask: Candidate Identity Mask to include in the key.
         decision_domains: Complete decision context to include in the key.
+        consistent: Inherited Solver State consistency to include in the key.
         answer: Exact Boolean query answer.
 
     Returns:
@@ -1670,6 +1822,7 @@ def query_cache_store(
         card_id,
         identity_mask,
         decision_domains,
+        consistent,
     )
     free = ~cache.valid
     has_free = jnp.any(free)
@@ -1684,6 +1837,7 @@ def query_cache_store(
             card_id=value.card_id.at[row].set(card_id),
             identity_mask=value.identity_mask.at[row].set(identity_mask),
             decision_domains=value.decision_domains.at[row].set(decision_domains),
+            consistent=value.consistent.at[row].set(consistent),
             answer=value.answer.at[row].set(answer),
         )
 
@@ -2464,11 +2618,12 @@ def _solve_knowledge_frame_cached(
         if assumed_identity_domains is None
         else assumed_identity_domains
     )
-    program_identity = jnp.asarray(0, dtype=jnp.uint32)
+    program_identity = canonical_semantic_program_digest()
     frame_hash = _knowledge_key_hash(
         program_identity,
         frame_id,
         state.decision_domains,
+        state.consistent,
         assumed_card_id,
         assumed_identity_mask,
         assumed_identity_domains,
@@ -2479,6 +2634,7 @@ def _solve_knowledge_frame_cached(
         program_identity=program_identity,
         frame_id=frame_id,
         decision_domains=state.decision_domains,
+        consistent=state.consistent,
         assumed_card_id=assumed_card_id,
         assumed_identity_mask=assumed_identity_mask,
         assumed_identity_domains=assumed_identity_domains,
@@ -2586,6 +2742,7 @@ def _solve_knowledge_frame_cached(
             program_identity=program_identity,
             frame_id=frame_id,
             decision_domains=state.decision_domains,
+            consistent=state.consistent,
             assumed_card_id=assumed_card_id,
             assumed_identity_mask=assumed_identity_mask,
             assumed_identity_domains=assumed_identity_domains,
@@ -2652,6 +2809,7 @@ def _solve_knowledge_queries_cached(
                 card_id=queries.card_id[index],
                 identity_mask=queries.identity_mask[index],
                 decision_domains=value_state.decision_domains,
+                consistent=value_state.consistent,
             )
             query_room = (
                 jnp.any(~value_work.queries.valid)
@@ -2687,6 +2845,7 @@ def _solve_knowledge_queries_cached(
                         card_id=queries.card_id[index],
                         identity_mask=queries.identity_mask[index],
                         decision_domains=value_state.decision_domains,
+                        consistent=value_state.consistent,
                         answer=answer,
                     )
                 )
@@ -4748,6 +4907,8 @@ def _enumerate_exact_program(
             collapsed into one reducer contribution.
         merge_cache_capacity: Fixed completed-state, contribution, and route
             rows. Zero disables reuse; fullness continues exact recomputation.
+        knowledge_cache_capacity: Rows in each request-local exact knowledge
+            store. Zero disables reuse; fullness continues exact recomputation.
         active_work_window: Number of resumable DFS advances scheduled per
             bounded work quantum.
         collect_semantic_output: Whether retained candidates update semantic
@@ -5436,6 +5597,8 @@ def _enumerate_selected_program(
         enable_relevance_pruning: Whether proven semantic don't-cares collapse.
         active_work_window: Fixed number of concurrent Work Arena lanes.
         merge_cache_capacity: Completed-state, contribution, and route rows.
+        knowledge_cache_capacity: Rows in each request-local exact knowledge
+            store. Zero disables reuse; fullness continues exact recomputation.
 
     Returns:
         The exact fixed-shape selected-action aggregate.
@@ -6419,7 +6582,27 @@ def _enumerate_multi_root_program(
     active_work_window: int,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
 ) -> MultiRootExactSummary:
-    """Run one shared decision traversal for every exact semantic root."""
+    """Run one shared decision traversal for every exact semantic root.
+
+    Args:
+        program: One shared chronological guarded program.
+        outer_observer: Immutable observer whose physical worlds are evaluated.
+        root_valid: Compiler-owned valid semantic-root rows.
+        root_boundary: Replay Boundary for each root.
+        root_actor: Historical semantic actor for each root.
+        root_legal_action_mask: Legal Canonical Actions for every root.
+        root_source_transition_mask: Historical Sources available per root.
+        disabled_source_transitions: Mistaken Action Sources disabled this pass.
+        reverse_values: Whether finite values are enumerated in reverse.
+        most_constrained_first: Whether narrower domains sort first.
+        enable_relevance_pruning: Whether semantic don't-cares collapse.
+        active_work_window: Positive shared Work Arena lane count.
+        knowledge_cache_capacity: Rows in each request-local exact knowledge
+            store. Zero disables reuse; fullness continues exact recomputation.
+
+    Returns:
+        Per-root satisfiability, universal violations, and knowledge work.
+    """
 
     licenses = program.action_licenses
     exact_root_valid, frame_ids = _resolve_multi_root_frames(
@@ -6543,7 +6726,7 @@ def _enumerate_multi_root_program(
             (aggregate, work),
         )
 
-    (aggregate, _), _ = _run_decision_work_arena(
+    (aggregate, work), _ = _run_decision_work_arena(
         program,
         root=root,
         decision_ids=decision_ids,
@@ -6567,6 +6750,7 @@ def _enumerate_multi_root_program(
         universal_rule_violation_mask=(
             satisfiable[:, None] & aggregate.universal_rule_violation
         ),
+        knowledge_work=knowledge_work_counts(work),
     )
 
 
@@ -6621,6 +6805,8 @@ def solve_full_diagnostic_exact(
         root: Propagated full-diagnostic program slice and solver state.
         active_work_window: Positive fixed number of concurrent Work Arena lanes.
         merge_cache_capacity: Completed-state, contribution, and route rows.
+        knowledge_cache_capacity: Rows in each request-local exact knowledge
+            store. Zero disables reuse; fullness continues exact recomputation.
         diagnosis_capacity: Correctness-bearing HSM Diagnosis row capacity.
         diagnosis_guard_clause_capacity: Exact clauses per diagnosis signature.
         reverse_values: Whether to reverse finite-domain traversal order.
@@ -6685,6 +6871,8 @@ def _solve_exact_program(
             requested output.
         merge_cache_capacity: Fixed completed-state, contribution, and route
             rows. Zero disables reuse; fullness continues exact recomputation.
+        knowledge_cache_capacity: Rows in each request-local exact knowledge
+            store. Zero disables reuse; fullness continues exact recomputation.
         active_work_window: Positive concurrency window for resumable search.
             The iterative DFS retains unstarted siblings in parent cursor
             continuations, so saturation changes scheduling but cannot drop work.
@@ -6762,6 +6950,8 @@ def solve_exact_program(
         most_constrained_first: Whether narrower domains are searched first.
         enable_relevance_pruning: Whether proven semantic don't-cares collapse.
         merge_cache_capacity: Completed-state, contribution, and route rows.
+        knowledge_cache_capacity: Rows in each request-local exact knowledge
+            store. Zero disables reuse; fullness continues exact recomputation.
         active_work_window: Positive fixed number of Work Arena lanes.
         diagnosis_capacity: Correctness-bearing HSM Diagnosis row capacity.
         diagnosis_guard_clause_capacity: Exact clauses per diagnosis signature.
@@ -6822,6 +7012,8 @@ def solve_exact_selected_program(
         most_constrained_first: Whether narrower domains are searched first.
         enable_relevance_pruning: Whether proven semantic don't-cares collapse.
         merge_cache_capacity: Completed-state, contribution, and route rows.
+        knowledge_cache_capacity: Rows in each request-local exact knowledge
+            store. Zero disables reuse; fullness continues exact recomputation.
         active_work_window: Positive fixed number of Work Arena lanes.
 
     Returns:
@@ -6892,6 +7084,8 @@ def solve_exact_multi_root(
         most_constrained_first: Whether narrower domains sort first.
         enable_relevance_pruning: Whether proven semantic don't-cares collapse.
         active_work_window: Positive shared Work Arena lane count.
+        knowledge_cache_capacity: Rows in each request-local exact knowledge
+            store. Zero disables reuse; fullness continues exact recomputation.
 
     Returns:
         Per-root satisfiability and universal violation facts only.

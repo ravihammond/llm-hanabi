@@ -454,6 +454,15 @@ class HSMWorkMeasurements:
         mistaken_actions: Mistaken Actions proven by the fixed point.
         cache_hits: Exact performance-cache hits.
         cache_misses: Exact performance-cache misses.
+        knowledge_frame_solve_requests: Complete frame answers requested.
+        knowledge_frame_cache_hits: Complete exact frame-key hits.
+        knowledge_frame_cache_misses: Complete exact frame-key misses.
+        knowledge_frame_cache_fallbacks: Disabled/full frame-cache solves.
+        knowledge_query_cache_hits: Complete exact query-key hits.
+        knowledge_query_cache_misses: Complete exact query-key misses.
+        knowledge_query_cache_fallbacks: Disabled/full query-cache solves.
+        cardinality_passes_avoided: Fixed-point passes skipped by reuse.
+        cardinality_propagation_passes: Fixed-point passes actually executed.
         completed_branches: Residual branches solved completely.
         distinct_guard_reuses: New Physical Guards retained after residual reuse.
         branch_releases: Retired Work Arena branches cleared.
