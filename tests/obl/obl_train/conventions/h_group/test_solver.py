@@ -196,7 +196,213 @@ def test_full_residual_cache_falls_back_to_exact_uncached_execution() -> None:
         materialize_diagnoses=False,
     )
 
-    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, uncached, full_cache))
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            uncached.replace(scheduler=full_cache.scheduler),
+            full_cache,
+        )
+    )
+    assert int(full_cache.scheduler.cache_fallback_count) > 0
+    jax.clear_caches()
+
+
+def test_completed_residual_reuse_preserves_distinct_physical_guards() -> None:
+    """A reused downstream contribution retains every exact incoming route."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(jnp.uint32(3)),
+    )
+    program = program.replace(decisions=decisions)
+
+    uncached = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        merge_cache_capacity=0,
+    )
+    cached = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        merge_cache_capacity=2,
+    )
+
+    assert int(cached.retained_interpretation_count) == 2
+    assert _unordered_exact_diagnoses(cached.diagnoses) == (
+        _unordered_exact_diagnoses(uncached.diagnoses)
+    )
+    assert int(cached.scheduler.reused_residual_count) == 1
+    assert int(cached.scheduler.distinct_guard_reuse_count) == 1
+    assert int(cached.scheduler.completed_branch_count) == 2
+    assert int(cached.scheduler.cache_miss_count) == 1
+    assert int(cached.scheduler.cache_fallback_count) == 0
+    assert int(cached.scheduler.branch_release_count) == 1
+    jax.clear_caches()
+
+
+def test_selected_solver_reuses_completed_residual_contributions() -> None:
+    """Selected-action solving reuses exact work without changing classification."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(jnp.uint32(3)),
+    )
+    program = program.replace(decisions=decisions)
+
+    uncached = solve_exact_selected_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        merge_cache_capacity=0,
+    )
+    cached = solve_exact_selected_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+    )
+    full_index = solve_exact_selected_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        merge_cache_capacity=1,
+    )
+    reversed_cached = solve_exact_selected_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        reverse_values=True,
+    )
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            uncached.replace(scheduler=cached.scheduler),
+            cached,
+        )
+    )
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            jnp.array_equal,
+            uncached.replace(scheduler=full_index.scheduler),
+            full_index,
+        )
+    )
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, cached, reversed_cached)
+    )
+    assert int(cached.retained_interpretation_count) == 2
+    assert int(cached.scheduler.completed_branch_count) == 2
+    assert int(cached.scheduler.reused_residual_count) == 1
+    assert int(cached.scheduler.distinct_guard_reuse_count) == 1
+    assert int(cached.scheduler.cache_miss_count) == 1
+    assert int(cached.scheduler.cache_fallback_count) == 0
+    assert int(full_index.scheduler.cache_fallback_count) == 1
+    jax.clear_caches()
+
+
+def test_completed_index_checks_exact_state_after_hash_collision() -> None:
+    """A completed-state hash collision cannot substitute another residual."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    table_rows[h_group_manifests.ProgramTable.DECISIONS] = 2
+    table_rows[h_group_manifests.ProgramTable.GUARDS] = 4
+    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 4
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+    decisions = program.decisions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.decisions.valid.at[:2].set(True),
+        kind=program.decisions.kind.at[:2].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[:2].set(2),
+        domain_mask=program.decisions.domain_mask.at[:2].set(
+            jnp.asarray((6, 3), dtype=jnp.uint32)
+        ),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(4, dtype=jnp.int32),
+        valid=program.guards.valid.at[:4].set(True),
+        decision_id=program.guards.decision_id.at[:4].set(
+            jnp.asarray((0, 0, 1, 1), dtype=jnp.int32)
+        ),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:4].set(
+            jnp.asarray((2, 4, 1, 2), dtype=jnp.uint32)
+        ),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(4, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[:4].set(True),
+        positive=program.action_licenses.positive.at[:4].set(True),
+        action_id=program.action_licenses.action_id.at[:4].set(0),
+        classifier_id=program.action_licenses.classifier_id.at[:4].set(
+            jnp.arange(4, dtype=jnp.int8)
+        ),
+        guard_id=program.action_licenses.guard_id.at[:4].set(
+            jnp.arange(4, dtype=jnp.int32)
+        ),
+        kind=program.action_licenses.kind.at[:4].set(
+            h_group_program.LicenseKind.FOLLOW
+        ),
+    )
+    program = program.replace(
+        decisions=decisions,
+        guards=guards,
+        action_licenses=licenses,
+    )
+
+    uncached = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        merge_cache_capacity=0,
+    )
+    cached = solve_exact_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+        merge_cache_capacity=4,
+    )
+
+    # Residuals (2, 2) and (4, 1) have the same shortlist hash under the
+    # solver's fixed weights, so four misses prove complete-key comparison.
+    assert int(cached.retained_interpretation_count) == 4
+    assert int(cached.scheduler.cache_miss_count) == 4
+    assert int(cached.scheduler.reused_residual_count) == 0
+    assert _unordered_exact_diagnoses(cached.diagnoses) == (
+        _unordered_exact_diagnoses(uncached.diagnoses)
+    )
     jax.clear_caches()
 
 

@@ -4931,6 +4931,17 @@ def _aggregate_projected_action_semantics(
             decision_count=exact.decision_count,
             propagation_count=exact.propagation_count,
             exact_knowledge_query_count=represented_query_count,
+            branch_create_count=exact.scheduler.fork_count,
+            completed_branch_count=exact.scheduler.completed_branch_count,
+            reused_residual_count=exact.scheduler.reused_residual_count,
+            distinct_guard_reuse_count=(
+                exact.scheduler.distinct_guard_reuse_count
+            ),
+            cache_miss_count=exact.scheduler.cache_miss_count,
+            cache_fallback_count=exact.scheduler.cache_fallback_count,
+            branch_release_count=exact.scheduler.branch_release_count,
+            peak_active_lane_count=exact.scheduler.peak_active,
+            backpressure_count=exact.scheduler.backpressure_count,
         )
         exact_capacity_proven = (
             selected_license_count <= license_capacity
@@ -5612,6 +5623,15 @@ def _aggregate_projected_action_semantics(
         decision_count=represented_decision_count,
         propagation_count=exact.propagation_count,
         exact_knowledge_query_count=represented_query_count,
+        branch_create_count=exact.scheduler.fork_count,
+        completed_branch_count=exact.scheduler.completed_branch_count,
+        reused_residual_count=exact.scheduler.reused_residual_count,
+        distinct_guard_reuse_count=exact.scheduler.distinct_guard_reuse_count,
+        cache_miss_count=exact.scheduler.cache_miss_count,
+        cache_fallback_count=exact.scheduler.cache_fallback_count,
+        branch_release_count=exact.scheduler.branch_release_count,
+        peak_active_lane_count=exact.scheduler.peak_active,
+        backpressure_count=exact.scheduler.backpressure_count,
     )
     exact_capacity_proven = (
         (license_count <= license_capacity)

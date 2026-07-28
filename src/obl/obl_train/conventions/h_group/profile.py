@@ -401,6 +401,13 @@ def _format_success_report(
         f"Cache Hits: {measurement(work.cache_hits)}",
         f"Cache Misses: {measurement(work.cache_misses)}",
         f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+        f"Completed Branches: {measurement(work.completed_branches)}",
+        (
+            "Distinct Guards Added After Reuse: "
+            f"{measurement(work.distinct_guard_reuses)}"
+        ),
+        f"Branch Releases: {measurement(work.branch_releases)}",
+        f"Peak Active Lanes: {measurement(work.peak_active_lanes)}",
         f"Retained Diagnoses: {measurement(work.retained_diagnoses)}",
         f"Mistaken Actions: {measurement(work.mistaken_actions)}",
     ]
@@ -573,6 +580,13 @@ def _format_hsm_failure_report(
             f"Cache Hits: {measurement(work.cache_hits)}",
             f"Cache Misses: {measurement(work.cache_misses)}",
             f"Cache Fallbacks: {measurement(work.cache_fallbacks)}",
+            f"Completed Branches: {measurement(work.completed_branches)}",
+            (
+                "Distinct Guards Added After Reuse: "
+                f"{measurement(work.distinct_guard_reuses)}"
+            ),
+            f"Branch Releases: {measurement(work.branch_releases)}",
+            f"Peak Active Lanes: {measurement(work.peak_active_lanes)}",
             f"Retained Diagnoses: {measurement(work.retained_diagnoses)}",
             f"Mistaken Actions: {measurement(work.mistaken_actions)}",
         )
