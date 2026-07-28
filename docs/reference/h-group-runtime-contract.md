@@ -176,6 +176,37 @@ it explicitly, with persistent output in `hsm-profiler-timeline` unless
 `--timeline-directory` selects another location. Normal runs create no
 timeline or temporary trace artifact.
 
+### Manual Replay Boundary 0 resource acceptance
+
+The project owner performs the first real resource acceptance only after
+reviewing the completed safety and performance changes. Run each case alone
+from the repository root; do not run both cases in one pytest process:
+
+```console
+HSM_PROFILER_RESOURCE_REGRESSION=1 uv run pytest tests/obl/obl_train/conventions/h_group/test_profile_resource_regression.py::test_default_two_player_boundary_zero_installed_command -q
+HSM_PROFILER_RESOURCE_REGRESSION=1 uv run pytest tests/obl/obl_train/conventions/h_group/test_profile_resource_regression.py::test_four_player_boundary_zero_installed_command -q
+```
+
+The first case launches `uv run hsm-profiler --preset-actions ""`; the second
+launches `uv run hsm-profiler --num-players 4 --preset-actions ""`. The empty
+preset is a valid traversal source at Replay Boundary 0 and records no replay
+transitions before the one canonical HSM evaluation.
+
+Success means pytest reports one passing test after the installed command exits
+zero, emits exactly one complete `HSM PROFILER` result, finishes within 120
+seconds, and stays below 8 GiB combined resident memory across the command and
+all descendants. The outer harness independently samples and cleans up the
+process tree and has a 125-second termination ceiling, so it remains able to
+stop a broken profiler supervisor.
+
+On failure, the assertion message includes the launched command, timeout or
+memory termination reason, exit status, elapsed time, peak combined memory,
+peak process count, observed process IDs, orphan-cleanup result, and bounded
+stdout and stderr. Use the termination reason to distinguish an outer timeout
+or memory breach; otherwise use the exit status and captured streams to
+distinguish a supervised abort, crash, malformed or incomplete report, and
+leaked descendant. Future CI scheduling remains undecided.
+
 ## Live diagnostics
 
 Hanabi.live receives the same correlated full-diagnostic payload through the
