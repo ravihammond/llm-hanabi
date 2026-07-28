@@ -429,6 +429,9 @@ class HSMWorkMeasurements:
     evaluation_invocations: MeasurementCounter
     compiler_rows_emitted: MeasurementCounter | None
     compiler_rows_retained: MeasurementCounter | None
+    history_roots: MeasurementCounter | None
+    convention_sources: MeasurementCounter | None
+    mistaken_action_pass_bound: MeasurementCounter | None
     slice_roots: MeasurementCounter | None
     backwards_sliced_items: MeasurementCounter | None
     propagation_settled_queries: MeasurementCounter | None
@@ -501,6 +504,9 @@ def materialize_device_work(
         evaluation_invocations=invocation,
         compiler_rows_emitted=available(HSMProfileCounter.COMPILER_ROWS_EMITTED),
         compiler_rows_retained=available(HSMProfileCounter.COMPILER_ROWS_RETAINED),
+        history_roots=None,
+        convention_sources=None,
+        mistaken_action_pass_bound=None,
         slice_roots=available(HSMProfileCounter.SLICE_ROOTS),
         backwards_sliced_items=available(HSMProfileCounter.BACKWARDS_SLICED_ITEMS),
         propagation_settled_queries=available(
@@ -562,6 +568,9 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
         self.detail = detail
         self._compiler_rows_emitted: int | None = None
         self._compiler_rows_retained: int | None = None
+        self._history_roots: int | None = None
+        self._convention_sources: int | None = None
+        self._mistaken_action_pass_bound: int | None = None
         self._outcome: Any | None = None
 
     def _reset_stage_observations(self) -> None:
@@ -569,6 +578,9 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
 
         self._compiler_rows_emitted = None
         self._compiler_rows_retained = None
+        self._history_roots = None
+        self._convention_sources = None
+        self._mistaken_action_pass_bound = None
         self._outcome = None
 
     def _observe_stage_result(
@@ -588,6 +600,12 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
             ]
             self._compiler_rows_emitted = sum(emitted for emitted, _ in counts)
             self._compiler_rows_retained = sum(retained for _, retained in counts)
+            historical_roots = multi_root.roots.valid & (
+                multi_root.roots.accepted_action_id >= 0
+            )
+            self._history_roots = int(jnp.sum(historical_roots, dtype=jnp.uint32))
+            self._convention_sources = int(multi_root.program.sources.count)
+            self._mistaken_action_pass_bound = self._history_roots
         elif stage is HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION:
             self._outcome = output
 
@@ -613,6 +631,21 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
                 None
                 if self._compiler_rows_retained is None
                 else _counter(self._compiler_rows_retained)
+            ),
+            history_roots=(
+                None
+                if self._history_roots is None
+                else _counter(self._history_roots)
+            ),
+            convention_sources=(
+                None
+                if self._convention_sources is None
+                else _counter(self._convention_sources)
+            ),
+            mistaken_action_pass_bound=(
+                None
+                if self._mistaken_action_pass_bound is None
+                else _counter(self._mistaken_action_pass_bound)
             ),
         )
         outcome = self._outcome
@@ -653,6 +686,9 @@ def _unavailable_work_measurements(
         evaluation_invocations=evaluation_invocations,
         compiler_rows_emitted=None,
         compiler_rows_retained=None,
+        history_roots=None,
+        convention_sources=None,
+        mistaken_action_pass_bound=None,
         slice_roots=None,
         backwards_sliced_items=None,
         propagation_settled_queries=None,

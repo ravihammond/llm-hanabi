@@ -37,7 +37,7 @@ from .contract import (
     SelectedActionMode,
     empty_hsm_result,
 )
-from .manifests import OutputMode, generate_capacity_manifest
+from .manifests import CapacityManifest, OutputMode, generate_capacity_manifest
 
 
 @lru_cache(maxsize=2)
@@ -402,6 +402,7 @@ def _evaluation_failure(
     failures: dict[str, jnp.ndarray],
     *,
     output_mode: OutputMode,
+    capacity_manifest: CapacityManifest | None = None,
 ) -> HSMEvaluationFailure:
     """Build the shared fixed-shape failure payload for either output mode."""
 
@@ -409,6 +410,15 @@ def _evaluation_failure(
         request,
         output_mode=output_mode,
     )
+    if capacity_manifest is not None:
+        manifest_id = jnp.asarray(
+            tuple(
+                bytes.fromhex(
+                    capacity_manifest.manifest_id.rsplit(":", 1)[-1]
+                )
+            ),
+            dtype=jnp.uint8,
+        )
     return HSMEvaluationFailure(
         category=category,
         phase=_failure_phase(category),
@@ -545,12 +555,15 @@ def empty_full_diagnostic_computation(
 def full_diagnostic_outcome(
     computation: HSMFullDiagnosticComputation,
     request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest | None = None,
 ) -> HSMFullDiagnosticOutcome:
     """Publish one complete full-diagnostic success or typed failure.
 
     Args:
         computation: Complete aggregate, diagnoses, and consensus candidate.
         request: Evaluation coordinate that produced the candidate.
+        capacity_manifest: Internally selected static request capacity identity.
 
     Returns:
         A fixed-shape mutually exclusive full-diagnostic outcome.
@@ -603,6 +616,7 @@ def full_diagnostic_outcome(
             category,
             failures,
             output_mode=OutputMode.FULL_DIAGNOSTIC,
+            capacity_manifest=capacity_manifest,
         ),
     )
 
@@ -611,6 +625,8 @@ def selected_action_outcome(
     result: HSMResult,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
+    *,
+    capacity_manifest: CapacityManifest | None = None,
 ) -> HSMSelectedActionOutcome:
     """Publish one exact selected-action success without diagnostic tables.
 
@@ -618,6 +634,7 @@ def selected_action_outcome(
         result: Complete internal HSM Result candidate.
         request: Evaluation coordinate that produced the candidate.
         selected_action_id: Canonical Action ID to project.
+        capacity_manifest: Internally selected static request capacity identity.
 
     Returns:
         A fixed-shape mutually exclusive selected-action outcome.
@@ -678,6 +695,7 @@ def selected_action_outcome(
             category,
             failures,
             output_mode=OutputMode.SELECTED_ACTION,
+            capacity_manifest=capacity_manifest,
         ),
     )
 
@@ -690,6 +708,7 @@ def structural_preflight_failure_outcome(
     selected_action_id: jnp.ndarray | None,
     defect: jnp.ndarray,
     topology_id: jnp.ndarray,
+    capacity_manifest: CapacityManifest | None = None,
 ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
     """Return a typed preflight failure without entering semantic evaluation.
 
@@ -700,6 +719,8 @@ def structural_preflight_failure_outcome(
         selected_action_id: Selected action for selected-action mode.
         defect: Canonical primary preflight defect.
         topology_id: Actual archive topology, independent of malformed request data.
+        capacity_manifest: Internally selected request capacity for stage failures,
+            or ``None`` for failures detected before specialization.
 
     Returns:
         A fixed-shape structural failure with no active semantic payload.
@@ -729,6 +750,15 @@ def structural_preflight_failure_outcome(
         topology_id,
         output_mode=manifest_mode,
     )
+    if capacity_manifest is not None:
+        manifest_id = jnp.asarray(
+            tuple(
+                bytes.fromhex(
+                    capacity_manifest.manifest_id.rsplit(":", 1)[-1]
+                )
+            ),
+            dtype=jnp.uint8,
+        )
     report = outcome.failure.invariant_failure
     # Publication validation is mode-specific, so discard its derived rows and
     # publish only the stage/preflight defect shared by both output contracts.

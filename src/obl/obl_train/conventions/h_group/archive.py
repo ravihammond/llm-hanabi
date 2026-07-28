@@ -1555,6 +1555,8 @@ class ArchiveReplaySpine:
         capacity_manifest = generate_capacity_manifest(
             int(archive.num_players),
             output_mode=manifest_output_mode,
+            target_boundary=int(request.target_boundary),
+            evidence_boundary=int(request.evidence_boundary),
         )
         return evaluate_hsm_staged(
             archive,

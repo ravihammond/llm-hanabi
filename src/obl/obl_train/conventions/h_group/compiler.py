@@ -2549,6 +2549,8 @@ def _compile_guarded_program(
     """
 
     program = empty_constraint_program(manifest)
+    transition_work_count = manifest.topology.max_transitions
+    root_count = manifest.history.target_bound + 1
     frames = (
         _compile_boundary_zero_knowledge_frames(program, manifest)
         if boundary_zero
@@ -2635,7 +2637,7 @@ def _compile_guarded_program(
 
     if not boundary_zero:
         literal_domains = lax.fori_loop(
-            0, MAX_TRANSITIONS, apply_literal_clue, literal_domains
+            0, transition_work_count, apply_literal_clue, literal_domains
         )
     zones = archive.card_zone[selected_boundaries, selected_cards]
     owners = archive.card_owner_seat[selected_boundaries, selected_cards]
@@ -2684,16 +2686,16 @@ def _compile_guarded_program(
     # every authority-legal clue at the requested current root. All roots share
     # the already compiled chronological Knowledge Frames; the index below only
     # locates their ordinary compiler-owned branch Guards.
-    boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int32)
-    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int32)
+    boundary_axis = jnp.arange(root_count, dtype=jnp.int32)
+    transition_axis = jnp.arange(max(root_count - 1, 0), dtype=jnp.int32)
     if boundary_zero:
         accepted_action_ids = jnp.full(
-            (MAX_BOUNDARIES,),
+            (root_count,),
             -1,
             dtype=jnp.int8,
         )
         historical_root_action = jnp.zeros(
-            (MAX_BOUNDARIES, MAX_ACTIONS),
+            (root_count, MAX_ACTIONS),
             dtype=jnp.bool_,
         )
     else:
@@ -2704,8 +2706,12 @@ def _compile_guarded_program(
             (accepted_action_ids, jnp.asarray([-1], dtype=jnp.int8))
         )
         transition_is_clue = (
-            archive.transition_action_kind == int(ActionKind.REVEAL_COLOR)
-        ) | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
+            archive.transition_action_kind[: root_count - 1]
+            == int(ActionKind.REVEAL_COLOR)
+        ) | (
+            archive.transition_action_kind[: root_count - 1]
+            == int(ActionKind.REVEAL_RANK)
+        )
         transition_is_clue = jnp.concatenate(
             (transition_is_clue, jnp.asarray([False], dtype=jnp.bool_))
         )
@@ -2768,12 +2774,12 @@ def _compile_guarded_program(
     )
     clue_guard_id = (
         jnp.full(
-            (MAX_BOUNDARIES, MAX_ACTIONS),
+            (root_count, MAX_ACTIONS),
             -1,
             dtype=jnp.int32,
         )
         .at[
-            jnp.where(candidate_valid, candidate_boundaries, MAX_BOUNDARIES),
+            jnp.where(candidate_valid, candidate_boundaries, root_count),
             jnp.where(candidate_valid, candidate_actions, MAX_ACTIONS),
         ]
         .set(jnp.where(candidate_valid, candidate_axis, -1), mode="drop")
@@ -2901,19 +2907,19 @@ def _compile_guarded_program(
             jnp.asarray(-1, dtype=jnp.int8),
         ),
         clue_guard_id=clue_guard_id,
-        license_start=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.int32),
-        license_count=jnp.zeros((MAX_BOUNDARIES,), dtype=jnp.int32),
+        license_start=jnp.zeros((root_count,), dtype=jnp.int32),
+        license_count=jnp.zeros((root_count,), dtype=jnp.int32),
         hand_valid=jnp.zeros(
-            (MAX_BOUNDARIES, MAX_HAND_SIZE),
+            (root_count, MAX_HAND_SIZE),
             dtype=jnp.bool_,
         ),
         hand_card_ids=jnp.full(
-            (MAX_BOUNDARIES, MAX_HAND_SIZE),
+            (root_count, MAX_HAND_SIZE),
             -1,
             dtype=jnp.int8,
         ),
         candidate_identity_masks=jnp.zeros(
-            (MAX_BOUNDARIES, MAX_HAND_SIZE),
+            (root_count, MAX_HAND_SIZE),
             dtype=jnp.uint32,
         ),
     )
@@ -3202,9 +3208,11 @@ def _compile_multi_root_semantics(
     current_legal = current_root[:, None] & request.legal_action_mask[None, :]
     root_legal_action_mask = historical_legal | current_legal
 
-    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    root_count = roots.valid.shape[0]
+    source_transition_count = max(root_count - 1, 1)
+    transition_axis = jnp.arange(source_transition_count, dtype=jnp.int16)
     root_source_transition_mask = (
-        jnp.zeros((MAX_BOUNDARIES, MAX_TRANSITIONS), dtype=jnp.bool_)
+        jnp.zeros((root_count, source_transition_count), dtype=jnp.bool_)
         if boundary_zero
         else roots.valid[:, None]
         & (transition_axis[None, :] < roots.root_boundary[:, None])
@@ -3301,7 +3309,7 @@ def _compile_multi_root_semantics(
         current_opportunities = compile_root(jnp.asarray(0, dtype=jnp.int32))
         root_opportunities = jax.tree.map(
             lambda value: jnp.zeros(
-                (MAX_BOUNDARIES,) + value.shape,
+                (root_count,) + value.shape,
                 dtype=value.dtype,
             )
             .at[0]
@@ -3311,7 +3319,7 @@ def _compile_multi_root_semantics(
     else:
         root_opportunities = lax.map(
             compile_root,
-            jnp.arange(MAX_BOUNDARIES, dtype=jnp.int32),
+            jnp.arange(root_count, dtype=jnp.int32),
         )
 
     source_capacity = compilation.program.sources.valid.size
@@ -3325,8 +3333,14 @@ def _compile_multi_root_semantics(
         )
     else:
         source_transition_valid = (transition_axis < request.target_boundary) & (
-            (projection.transition_action_kind == int(ActionKind.REVEAL_COLOR))
-            | (projection.transition_action_kind == int(ActionKind.REVEAL_RANK))
+            (
+                projection.transition_action_kind[:source_transition_count]
+                == int(ActionKind.REVEAL_COLOR)
+            )
+            | (
+                projection.transition_action_kind[:source_transition_count]
+                == int(ActionKind.REVEAL_RANK)
+            )
         )
         source_count = jnp.sum(source_transition_valid, dtype=jnp.int32)
         source_transition_indices = jnp.nonzero(
@@ -3357,7 +3371,7 @@ def _compile_multi_root_semantics(
         )
 
     license_capacity = compilation.program.action_licenses.valid.size
-    root_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
+    root_axis = jnp.arange(root_count, dtype=jnp.int16)
     classifier_axis = jnp.arange(NUM_CLASSIFIERS, dtype=jnp.int8)
     root_ids = jnp.broadcast_to(
         root_axis[:, None, None, None],
@@ -5984,16 +5998,20 @@ def _prove_mistaken_actions(
 
     roots = compiled.roots
     transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+    root_count = min(roots.valid.shape[0], MAX_TRANSITIONS)
     historical_root = (
-        summary.root_valid[:MAX_TRANSITIONS]
-        & roots.valid[:MAX_TRANSITIONS]
-        & (roots.root_boundary[:MAX_TRANSITIONS] < request.target_boundary)
-        & (roots.accepted_action_id[:MAX_TRANSITIONS] >= 0)
+        summary.root_valid[:root_count]
+        & roots.valid[:root_count]
+        & (roots.root_boundary[:root_count] < request.target_boundary)
+        & (roots.accepted_action_id[:root_count] >= 0)
     )
-    proven = (
+    proven_roots = (
         historical_root
-        & summary.satisfiable[:MAX_TRANSITIONS]
-        & summary.universal_final_violation[:MAX_TRANSITIONS]
+        & summary.satisfiable[:root_count]
+        & summary.universal_final_violation[:root_count]
+    )
+    proven = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_).at[:root_count].set(
+        proven_roots
     )
     valid = initial.valid | proven
     return initial.replace(
@@ -6006,17 +6024,26 @@ def _prove_mistaken_actions(
         ),
         historical_actor=jnp.where(
             proven,
-            roots.historical_actor[:MAX_TRANSITIONS],
+            jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8)
+            .at[:root_count]
+            .set(roots.historical_actor[:root_count]),
             initial.historical_actor,
         ),
         action_id=jnp.where(
             proven,
-            roots.accepted_action_id[:MAX_TRANSITIONS],
+            jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8)
+            .at[:root_count]
+            .set(roots.accepted_action_id[:root_count]),
             initial.action_id,
         ),
         rule_violation_mask=jnp.where(
             proven[:, None],
-            summary.universal_rule_violation_mask[:MAX_TRANSITIONS],
+            jnp.zeros(
+                (MAX_TRANSITIONS, NUM_CLASSIFIERS),
+                dtype=jnp.bool_,
+            )
+            .at[:root_count]
+            .set(summary.universal_rule_violation_mask[:root_count]),
             initial.rule_violation_mask,
         ),
     )
@@ -6027,6 +6054,7 @@ def _resolve_mistaken_actions(
     compiled: CompiledMultiRootSemantics,
     initial: MistakenActions,
     *,
+    iteration_bound: int = MAX_TRANSITIONS,
     exact_solver=solve_exact_multi_root,
 ) -> MistakenActions:
     """Run the monotone Mistaken Action fixed point over one compiled program.
@@ -6038,36 +6066,38 @@ def _resolve_mistaken_actions(
     root, so ``target_boundary`` is a sufficient static iteration bound.
     """
 
-    def should_continue(state) -> jnp.ndarray:
-        iteration, _, changed = state
-        return changed & (iteration < request.target_boundary)
+    def solve_pass(
+        _: jnp.ndarray,
+        state: tuple[MistakenActions, jnp.ndarray],
+    ) -> tuple[MistakenActions, jnp.ndarray]:
+        mistaken, changed = state
 
-    def solve_pass(state):
-        iteration, mistaken, _ = state
-        summary = exact_solver(
-            compiled.program,
-            outer_observer=compiled.roots.outer_observer,
-            root_valid=compiled.roots.valid,
-            root_boundary=compiled.roots.root_boundary,
-            root_actor=compiled.roots.historical_actor,
-            root_legal_action_mask=compiled.root_legal_action_mask,
-            root_source_transition_mask=compiled.root_source_transition_mask,
-            disabled_source_transitions=mistaken.valid,
-        )
-        updated = _prove_mistaken_actions(
-            request,
-            compiled,
-            summary,
-            mistaken,
-        )
-        changed = jnp.any(updated.valid != mistaken.valid)
-        return iteration + jnp.int16(1), updated, changed
+        def resolve(current: MistakenActions) -> MistakenActions:
+            summary = exact_solver(
+                compiled.program,
+                outer_observer=compiled.roots.outer_observer,
+                root_valid=compiled.roots.valid,
+                root_boundary=compiled.roots.root_boundary,
+                root_actor=compiled.roots.historical_actor,
+                root_legal_action_mask=compiled.root_legal_action_mask,
+                root_source_transition_mask=compiled.root_source_transition_mask,
+                disabled_source_transitions=current.valid,
+            )
+            return _prove_mistaken_actions(
+                request,
+                compiled,
+                summary,
+                current,
+            )
 
-    _, resolved, _ = lax.while_loop(
-        should_continue,
+        updated = lax.cond(changed, resolve, lambda current: current, mistaken)
+        return updated, jnp.any(updated.valid != mistaken.valid)
+
+    resolved, _ = lax.fori_loop(
+        0,
+        iteration_bound,
         solve_pass,
         (
-            jnp.asarray(0, dtype=jnp.int16),
             initial,
             jnp.asarray(True, dtype=jnp.bool_),
         ),
@@ -6087,6 +6117,7 @@ def _project_compiled_knowledge(
     exact_solver=solve_exact_program,
     multi_root_solver=solve_exact_multi_root,
     boundary_zero: bool = False,
+    mistaken_iteration_bound: int = MAX_TRANSITIONS,
 ) -> HSMFullDiagnosticComputation | HSMResult:
     """Project compiled knowledge through one statically selected executable.
 
@@ -6106,6 +6137,7 @@ def _project_compiled_knowledge(
             request,
             multi_root,
             seed_result.mistaken_actions,
+            iteration_bound=mistaken_iteration_bound,
             exact_solver=multi_root_solver,
         )
     semantic_actor = projection.current_player[request.target_boundary]
@@ -6164,6 +6196,7 @@ def project_compiled_full_diagnostic(
         exact_solver=exact_solver,
         multi_root_solver=multi_root_solver,
         correctness_capacities=manifest.correctness,
+        mistaken_iteration_bound=manifest.history.target_bound,
     )
     assert isinstance(computation, HSMFullDiagnosticComputation)
     return computation
@@ -6226,6 +6259,7 @@ def project_compiled_knowledge(
         materialize_diagnoses=False,
         selected_action_id=selected_action_id,
         correctness_capacities=manifest.correctness,
+        mistaken_iteration_bound=manifest.history.target_bound,
     )
     assert isinstance(result, HSMResult)
     return result

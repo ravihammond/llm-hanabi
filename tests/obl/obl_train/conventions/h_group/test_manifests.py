@@ -161,7 +161,7 @@ def test_manifest_identity_and_static_executable_key_cover_every_static_contract
         instrumentation_mode=h_group_manifests.InstrumentationMode.DISABLED,
     )
 
-    assert full.manifest_id.startswith("hsm-capacity-v2:sha256:")
+    assert full.manifest_id.startswith("hsm-capacity-v3:sha256:")
     assert len(full.manifest_id.rsplit(":", 1)[1]) == 64
     assert full.manifest_id != selected.manifest_id
     assert key.topology_id == "standard-hanabi-3p"
@@ -390,7 +390,7 @@ def test_generated_artifact_is_reproducible_and_documents_each_topology() -> Non
 
     assert rendered == render_capacity_manifest_artifact()
     assert rendered == checked_in
-    assert artifact["schema_version"] == 2
+    assert artifact["schema_version"] == 3
     assert tuple(artifact["topologies"]) == ("2", "3", "4", "5")
     two_player = artifact["topologies"]["2"]["full-diagnostic"]
     selected = artifact["topologies"]["2"]["selected-action"]
@@ -399,7 +399,7 @@ def test_generated_artifact_is_reproducible_and_documents_each_topology() -> Non
     assert set(two_player["compiler_rows"]) == {
         table.name for table in h_group_manifests.ProgramTable
     }
-    assert two_player["manifest_id"].startswith("hsm-capacity-v2:sha256:")
+    assert two_player["manifest_id"].startswith("hsm-capacity-v3:sha256:")
     assert selected["correctness"]["diagnoses"] == 0
     assert (
         artifact["unreachable_history_superset"]["topology"]["max_transitions"] == 108
@@ -422,7 +422,7 @@ def test_generated_coverage_report_accounts_for_all_reviewed_structures() -> Non
     checked_in = Path("docs/reference/hsm-capacity-manifest-coverage.json").read_text()
 
     assert rendered == checked_in
-    assert report["schema_version"] == 2
+    assert report["schema_version"] == 3
     assert report["complete"] is True
     assert set(report["compiler_emission_sites"]) == {
         site.name for site in h_group_manifests.CompilerEmissionSite

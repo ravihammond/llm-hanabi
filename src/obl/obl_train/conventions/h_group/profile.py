@@ -369,6 +369,12 @@ def _format_success_report(
         "WORK",
         f"Compiler Rows Emitted: {measurement(work.compiler_rows_emitted)}",
         f"Compiler Rows Retained: {measurement(work.compiler_rows_retained)}",
+        f"Historical Roots: {measurement(work.history_roots)}",
+        f"Convention Sources: {measurement(work.convention_sources)}",
+        (
+            "Mistaken Action Pass Bound: "
+            f"{measurement(work.mistaken_action_pass_bound)}"
+        ),
         f"Slice Roots: {measurement(work.slice_roots)}",
         f"Backwards-Sliced Items: {measurement(work.backwards_sliced_items)}",
         (
@@ -535,6 +541,12 @@ def _format_hsm_failure_report(
             f"Evaluation Invocations: {work.evaluation_invocations.render()}",
             f"Compiler Rows Emitted: {measurement(work.compiler_rows_emitted)}",
             f"Compiler Rows Retained: {measurement(work.compiler_rows_retained)}",
+            f"Historical Roots: {measurement(work.history_roots)}",
+            f"Convention Sources: {measurement(work.convention_sources)}",
+            (
+                "Mistaken Action Pass Bound: "
+                f"{measurement(work.mistaken_action_pass_bound)}"
+            ),
             f"Slice Roots: {measurement(work.slice_roots)}",
             f"Backwards-Sliced Items: {measurement(work.backwards_sliced_items)}",
             (

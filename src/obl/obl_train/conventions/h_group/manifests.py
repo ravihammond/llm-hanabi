@@ -49,10 +49,11 @@ from .identity import (
     canonical_semantic_program_digest,
 )
 
-MANIFEST_SCHEMA_VERSION = 2
+MANIFEST_SCHEMA_VERSION = 3
 MANIFEST_DIGEST_ALGORITHM = "sha256"
 UNREACHABLE_HISTORY_SUPERSET_TRANSITIONS = 108
 UNREACHABLE_HISTORY_SUPERSET_BOUNDARIES = 109
+MAX_SPECIALIZED_HISTORY_BOUNDARY = 8
 # Work Arena width is a static XLA shape, not an unbounded runtime knob.  This
 # reviewed ceiling makes every compiled lane array part of capacity generation
 # and prevents an executable from allocating storage outside its manifest.
@@ -225,6 +226,27 @@ class TopologyShape:
     action_count: int
     max_transitions: int
     max_boundaries: int
+
+
+@dataclass(frozen=True)
+class StaticHistoryClass:
+    """Request-derived static bounds for one canonical HSM executable.
+
+    Attributes:
+        target_bound: Greatest target Replay Boundary staged by this class.
+        evidence_bound: Greatest evidence Replay Boundary staged by this class.
+        specialized: Whether unreachable later history is statically omitted.
+    """
+
+    target_bound: int
+    evidence_bound: int
+    specialized: bool
+
+    def __post_init__(self) -> None:
+        if self.target_bound < 0:
+            raise ValueError("target history bound must be non-negative")
+        if self.evidence_bound < self.target_bound:
+            raise ValueError("evidence history bound must include the target")
 
 
 @dataclass(frozen=True)
@@ -454,6 +476,7 @@ class CapacityManifest:
 
     Attributes:
         topology: Standard-Hanabi geometry represented by the manifest.
+        history: Request-derived target and evidence history bounds.
         output_mode: Static result materialization mode.
         compiler: Generated typed-table row capacities.
         solver: Generated correctness-bearing solver capacities.
@@ -472,6 +495,7 @@ class CapacityManifest:
     """
 
     topology: TopologyShape
+    history: StaticHistoryClass
     output_mode: OutputMode
     compiler: CompilerCapacityManifest
     solver: SolverCapacityManifest
@@ -812,13 +836,62 @@ def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
     }
 
 
-def _compiler_capacities(topology: TopologyShape) -> CompilerCapacityManifest:
+_SOURCE_HISTORY_SITES = frozenset(
+    {
+        CompilerEmissionSite.SOURCE_APPLICABILITY_DECISION,
+        CompilerEmissionSite.CONVENTION_SOURCE,
+        CompilerEmissionSite.EVIDENCE_AVAILABILITY,
+        CompilerEmissionSite.SOURCE_PROVENANCE,
+    }
+)
+
+
+def _emission_domain_sizes(
+    topology: TopologyShape,
+    history: StaticHistoryClass,
+    entry: CompilerManifestEntry,
+) -> dict[LoopDomain, int]:
+    """Return request-relevant loop bounds for one reviewed emission site."""
+
     sizes = _domain_sizes(topology)
+    if not history.specialized or LoopDomain.TRANSITIONS not in entry.loop_domains:
+        return sizes
+    clue_actions = (topology.num_players - 1) * 10
+    current_root_units = (
+        clue_actions + topology.hand_size * NUM_FOCUSED_MEANINGS - 1
+    ) // (topology.hand_size * NUM_FOCUSED_MEANINGS)
+    sizes[LoopDomain.TRANSITIONS] = (
+        history.target_bound
+        if entry.site in _SOURCE_HISTORY_SITES
+        else history.target_bound + current_root_units
+    )
+    return sizes
+
+
+def _compiler_capacities(
+    topology: TopologyShape,
+    history: StaticHistoryClass,
+) -> CompilerCapacityManifest:
     rows = [0] * len(ProgramTable)
     for entry in COMPILER_MANIFEST:
+        sizes = _emission_domain_sizes(topology, history, entry)
         rows[entry.table] += entry.rows_per_iteration * prod(
             sizes[domain] for domain in entry.loop_domains
         )
+    # A single invalid sentinel row keeps generic table reducers structurally
+    # indexable at Boundary 0 without representing historical semantic work.
+    rows = [
+        max(
+            row_count,
+            1,
+            max(
+                entry.child_reference_arity
+                for entry in COMPILER_MANIFEST
+                if entry.table == table
+            ),
+        )
+        for table, row_count in zip(ProgramTable, rows, strict=True)
+    ]
     return CompilerCapacityManifest(table_rows=tuple(rows))
 
 
@@ -954,6 +1027,7 @@ def _correctness_capacities(
 
 def _capacity_proofs(
     topology: TopologyShape,
+    history: StaticHistoryClass,
     compiler: CompilerCapacityManifest,
     solver: SolverCapacityManifest,
     correctness: CorrectnessCapacities,
@@ -970,8 +1044,8 @@ def _capacity_proofs(
             topology.max_boundaries,
         ),
     ]
-    sizes = _domain_sizes(topology)
     for entry in COMPILER_MANIFEST:
+        sizes = _emission_domain_sizes(topology, history, entry)
         factors = " * ".join(domain.name.lower() for domain in entry.loop_domains)
         proofs.append(
             CapacityProof(
@@ -1098,16 +1172,16 @@ def _account(elements: dict[str, int]) -> ByteAccounting:
 
 
 def _program_bytes(manifest: CapacityManifest) -> ByteAccounting:
-    """Measure the actual maximum compiled-program pytree.
+    """Measure the allocated compiled-program pytree.
 
     The import is intentionally local: ``program`` depends on the manifest
     schema, while byte generation happens only after this module is fully
     imported and a provisional manifest exists.
     """
 
-    from .program import maximum_constraint_program
+    from .program import empty_constraint_program
 
-    return account_pytree_bytes(maximum_constraint_program(manifest))
+    return account_pytree_bytes(empty_constraint_program(manifest))
 
 
 def _solver_bytes(solver: SolverCapacityManifest) -> ByteAccounting:
@@ -1519,6 +1593,11 @@ def _manifest_digest_payload(manifest: CapacityManifest) -> dict[str, object]:
             "max_transitions": manifest.topology.max_transitions,
             "max_boundaries": manifest.topology.max_boundaries,
         },
+        "history": {
+            "target_bound": manifest.history.target_bound,
+            "evidence_bound": manifest.history.evidence_bound,
+            "specialized": manifest.history.specialized,
+        },
         "output_mode": manifest.output_mode.value,
         "compiler_rows": {
             table.name: manifest.compiler.table_rows[table] for table in ProgramTable
@@ -1569,19 +1648,21 @@ def _with_manifest_identity(manifest: CapacityManifest) -> CapacityManifest:
 def _generate_manifest(
     topology: TopologyShape,
     *,
+    history: StaticHistoryClass,
     output_mode: OutputMode,
     caches: CacheCapacities,
 ) -> CapacityManifest:
-    compiler = _compiler_capacities(topology)
+    compiler = _compiler_capacities(topology, history)
     solver = _solver_capacities(compiler)
     correctness = _correctness_capacities(compiler, solver, output_mode)
     manifest = CapacityManifest(
         topology=topology,
+        history=history,
         output_mode=output_mode,
         compiler=compiler,
         solver=solver,
         correctness=correctness,
-        proofs=_capacity_proofs(topology, compiler, solver, correctness),
+        proofs=_capacity_proofs(topology, history, compiler, solver, correctness),
         dtype_ranges=_REQUIRED_DTYPE_RANGES,
         program_bytes=_account({}),
         solver_bytes=_solver_bytes(solver),
@@ -1605,6 +1686,8 @@ def generate_capacity_manifest(
     *,
     output_mode: OutputMode = OutputMode.FULL_DIAGNOSTIC,
     caches: CacheCapacities = CacheCapacities(),
+    target_boundary: int | None = None,
+    evidence_boundary: int | None = None,
 ) -> CapacityManifest:
     """Generate the exact reviewed structural manifest for one topology.
 
@@ -1612,6 +1695,10 @@ def generate_capacity_manifest(
         num_players: Supported standard-Hanabi player count.
         output_mode: Static result materialization mode.
         caches: Optional performance-only cache capacities.
+        target_boundary: Optional concrete target Replay Boundary used for
+            automatic short-history specialization.
+        evidence_boundary: Optional concrete evidence Replay Boundary used for
+            automatic short-history specialization.
 
     Returns:
         Generated compiler, solver, cache, and byte capacities.
@@ -1632,8 +1719,40 @@ def generate_capacity_manifest(
         raise ValueError("cache capacities must be non-negative")
     if not isinstance(output_mode, OutputMode):
         raise ValueError("output_mode must be a generated OutputMode")
+    if (target_boundary is None) != (evidence_boundary is None):
+        raise ValueError("target and evidence boundaries must be supplied together")
+    topology = _topology(num_players)
+    if target_boundary is None:
+        history = StaticHistoryClass(
+            target_bound=topology.max_transitions,
+            evidence_bound=topology.max_transitions,
+            specialized=False,
+        )
+    else:
+        assert evidence_boundary is not None
+        if target_boundary < 0 or evidence_boundary < target_boundary:
+            raise ValueError("history coordinates are invalid")
+        if evidence_boundary > topology.max_transitions:
+            raise ValueError("evidence boundary exceeds the topology")
+        specialized = evidence_boundary <= MAX_SPECIALIZED_HISTORY_BOUNDARY
+        history = StaticHistoryClass(
+            target_bound=(
+                target_boundary if specialized else topology.max_transitions
+            ),
+            evidence_bound=(
+                evidence_boundary if specialized else topology.max_transitions
+            ),
+            specialized=specialized,
+        )
+        if specialized:
+            topology = replace(
+                topology,
+                max_transitions=history.evidence_bound,
+                max_boundaries=history.evidence_bound + 1,
+            )
     return _generate_manifest(
-        _topology(num_players),
+        topology,
+        history=history,
         output_mode=output_mode,
         caches=caches,
     )
@@ -1672,13 +1791,19 @@ def generate_shared_capacity_manifest() -> CapacityManifest:
         solver,
         OutputMode.SELECTED_ACTION,
     )
+    history = StaticHistoryClass(
+        target_bound=topology.max_transitions,
+        evidence_bound=topology.max_transitions,
+        specialized=False,
+    )
     manifest = CapacityManifest(
         topology=topology,
+        history=history,
         output_mode=OutputMode.SELECTED_ACTION,
         compiler=compiler,
         solver=solver,
         correctness=correctness,
-        proofs=_capacity_proofs(topology, compiler, solver, correctness),
+        proofs=_capacity_proofs(topology, history, compiler, solver, correctness),
         dtype_ranges=_REQUIRED_DTYPE_RANGES,
         program_bytes=_account({}),
         solver_bytes=_solver_bytes(solver),
@@ -1716,6 +1841,11 @@ def generate_unreachable_history_superset_capacity_manifest() -> CapacityManifes
     )
     return _generate_manifest(
         topology,
+        history=StaticHistoryClass(
+            target_bound=topology.max_transitions,
+            evidence_bound=topology.max_transitions,
+            specialized=False,
+        ),
         output_mode=OutputMode.FULL_DIAGNOSTIC,
         caches=CacheCapacities(),
     )
