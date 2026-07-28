@@ -451,6 +451,15 @@ class SolverDiagnostics:
         distinct_guard_reuse_count: New Physical Guards retained after reuse.
         cache_miss_count: Completed residual index misses.
         cache_fallback_count: Exact recomputations caused by index capacity.
+        knowledge_frame_solve_request_count: Complete frame answers requested.
+        knowledge_frame_cache_hit_count: Complete exact frame-key hits.
+        knowledge_frame_cache_miss_count: Complete exact frame-key misses.
+        knowledge_frame_cache_fallback_count: Disabled/full frame-cache solves.
+        knowledge_query_cache_hit_count: Complete exact query-key hits.
+        knowledge_query_cache_miss_count: Complete exact query-key misses.
+        knowledge_query_cache_fallback_count: Disabled/full query-cache solves.
+        cardinality_pass_avoided_count: Fixed-point passes skipped by reuse.
+        cardinality_propagation_pass_count: Fixed-point passes actually run.
         branch_release_count: Retired Work Arena branches cleared.
         peak_active_lane_count: Maximum concurrent active Work Arena lanes.
         backpressure_count: Splits retained locally while all lanes were active.
@@ -466,6 +475,15 @@ class SolverDiagnostics:
     distinct_guard_reuse_count: jnp.ndarray
     cache_miss_count: jnp.ndarray
     cache_fallback_count: jnp.ndarray
+    knowledge_frame_solve_request_count: jnp.ndarray
+    knowledge_frame_cache_hit_count: jnp.ndarray
+    knowledge_frame_cache_miss_count: jnp.ndarray
+    knowledge_frame_cache_fallback_count: jnp.ndarray
+    knowledge_query_cache_hit_count: jnp.ndarray
+    knowledge_query_cache_miss_count: jnp.ndarray
+    knowledge_query_cache_fallback_count: jnp.ndarray
+    cardinality_pass_avoided_count: jnp.ndarray
+    cardinality_propagation_pass_count: jnp.ndarray
     branch_release_count: jnp.ndarray
     peak_active_lane_count: jnp.ndarray
     backpressure_count: jnp.ndarray
@@ -991,6 +1009,15 @@ def empty_hsm_result(
             distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
             cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
             cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
+            knowledge_frame_solve_request_count=jnp.asarray(0, dtype=jnp.int32),
+            knowledge_frame_cache_hit_count=jnp.asarray(0, dtype=jnp.int32),
+            knowledge_frame_cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
+            knowledge_frame_cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
+            knowledge_query_cache_hit_count=jnp.asarray(0, dtype=jnp.int32),
+            knowledge_query_cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
+            knowledge_query_cache_fallback_count=jnp.asarray(0, dtype=jnp.int32),
+            cardinality_pass_avoided_count=jnp.asarray(0, dtype=jnp.int32),
+            cardinality_propagation_pass_count=jnp.asarray(0, dtype=jnp.int32),
             branch_release_count=jnp.asarray(0, dtype=jnp.int32),
             peak_active_lane_count=jnp.asarray(0, dtype=jnp.int32),
             backpressure_count=jnp.asarray(0, dtype=jnp.int32),

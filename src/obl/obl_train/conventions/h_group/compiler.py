@@ -41,6 +41,7 @@ from .contract import (
     HSMResult,
     MistakenActions,
     ObligationKind,
+    SolverDiagnostics,
     empty_hsm_result,
 )
 from .manifests import CapacityManifest, CorrectnessCapacities, ProgramTable
@@ -61,8 +62,12 @@ from .program import (
     validate_constraint_program,
 )
 from .solver import (
+    KnowledgeWorkCounts,
     MultiRootExactSummary,
+    SchedulerDiagnostics,
     SolverState,
+    add_knowledge_work_counts,
+    empty_knowledge_work_counts,
     initialize_solver_state,
     solve_knowledge_frame,
     solve_knowledge_queries,
@@ -4943,6 +4948,10 @@ def _aggregate_projected_action_semantics(
             peak_active_lane_count=exact.scheduler.peak_active,
             backpressure_count=exact.scheduler.backpressure_count,
         )
+        solver_diagnostics = _merge_knowledge_work_diagnostics(
+            solver_diagnostics,
+            _scheduler_knowledge_work_counts(exact.scheduler),
+        )
         exact_capacity_proven = (
             selected_license_count <= license_capacity
         ) & typed_relations_within_capacity
@@ -5633,6 +5642,10 @@ def _aggregate_projected_action_semantics(
         peak_active_lane_count=exact.scheduler.peak_active,
         backpressure_count=exact.scheduler.backpressure_count,
     )
+    solver_diagnostics = _merge_knowledge_work_diagnostics(
+        solver_diagnostics,
+        _scheduler_knowledge_work_counts(exact.scheduler),
+    )
     exact_capacity_proven = (
         (license_count <= license_capacity)
         & (output_count <= output_capacity)
@@ -6083,7 +6096,7 @@ def _resolve_mistaken_actions(
     *,
     iteration_bound: int = MAX_TRANSITIONS,
     exact_solver=solve_exact_multi_root,
-) -> MistakenActions:
+) -> tuple[MistakenActions, KnowledgeWorkCounts]:
     """Run the monotone Mistaken Action fixed point over one compiled program.
 
     Every pass performs one shared diagnosis-free exact traversal. All
@@ -6101,16 +6114,19 @@ def _resolve_mistaken_actions(
         exact_solver: Exact multi-root solver used for each necessary pass.
 
     Returns:
-        The least fixed point of universally proven Mistaken Actions.
+        The least fixed point and all exact-knowledge work performed to prove it.
     """
 
     def solve_pass(
         _: jnp.ndarray,
-        state: tuple[MistakenActions, jnp.ndarray],
-    ) -> tuple[MistakenActions, jnp.ndarray]:
-        mistaken, changed = state
+        state: tuple[MistakenActions, jnp.ndarray, KnowledgeWorkCounts],
+    ) -> tuple[MistakenActions, jnp.ndarray, KnowledgeWorkCounts]:
+        mistaken, changed, work = state
 
-        def resolve(current: MistakenActions) -> MistakenActions:
+        def resolve(
+            current: tuple[MistakenActions, KnowledgeWorkCounts],
+        ) -> tuple[MistakenActions, KnowledgeWorkCounts]:
+            current_mistaken, current_work = current
             summary = exact_solver(
                 compiled.program,
                 outer_observer=compiled.roots.outer_observer,
@@ -6119,28 +6135,106 @@ def _resolve_mistaken_actions(
                 root_actor=compiled.roots.historical_actor,
                 root_legal_action_mask=compiled.root_legal_action_mask,
                 root_source_transition_mask=compiled.root_source_transition_mask,
-                disabled_source_transitions=current.valid,
+                disabled_source_transitions=current_mistaken.valid,
             )
-            return _prove_mistaken_actions(
-                request,
-                compiled,
-                summary,
-                current,
+            return (
+                _prove_mistaken_actions(
+                    request,
+                    compiled,
+                    summary,
+                    current_mistaken,
+                ),
+                add_knowledge_work_counts(current_work, summary.knowledge_work),
             )
 
-        updated = lax.cond(changed, resolve, lambda current: current, mistaken)
-        return updated, jnp.any(updated.valid != mistaken.valid)
+        updated, work = lax.cond(
+            changed,
+            resolve,
+            lambda current: current,
+            (mistaken, work),
+        )
+        return updated, jnp.any(updated.valid != mistaken.valid), work
 
-    resolved, _ = lax.fori_loop(
+    resolved, _, work = lax.fori_loop(
         0,
         iteration_bound,
         solve_pass,
         (
             initial,
             jnp.asarray(True, dtype=jnp.bool_),
+            empty_knowledge_work_counts(),
         ),
     )
-    return resolved
+    return resolved, work
+
+
+def _scheduler_knowledge_work_counts(
+    scheduler: SchedulerDiagnostics,
+) -> KnowledgeWorkCounts:
+    """Project exact-solver scheduler counters to the shared knowledge shape."""
+
+    return KnowledgeWorkCounts(
+        frame_solve_requests=scheduler.knowledge_frame_solve_requests,
+        frame_cache_hits=scheduler.knowledge_frame_cache_hits,
+        frame_cache_misses=scheduler.knowledge_frame_cache_misses,
+        frame_cache_fallbacks=scheduler.knowledge_frame_cache_fallbacks,
+        query_cache_hits=scheduler.knowledge_query_cache_hits,
+        query_cache_misses=scheduler.knowledge_query_cache_misses,
+        query_cache_fallbacks=scheduler.knowledge_query_cache_fallbacks,
+        cardinality_passes_avoided=scheduler.cardinality_passes_avoided,
+        cardinality_propagation_passes=(
+            scheduler.cardinality_propagation_passes
+        ),
+    )
+
+
+def _merge_knowledge_work_diagnostics(
+    diagnostics: SolverDiagnostics,
+    work: KnowledgeWorkCounts,
+) -> SolverDiagnostics:
+    """Add exact-knowledge work to the public saturating diagnostics."""
+
+    current = KnowledgeWorkCounts(
+        frame_solve_requests=diagnostics.knowledge_frame_solve_request_count,
+        frame_cache_hits=diagnostics.knowledge_frame_cache_hit_count,
+        frame_cache_misses=diagnostics.knowledge_frame_cache_miss_count,
+        frame_cache_fallbacks=diagnostics.knowledge_frame_cache_fallback_count,
+        query_cache_hits=diagnostics.knowledge_query_cache_hit_count,
+        query_cache_misses=diagnostics.knowledge_query_cache_miss_count,
+        query_cache_fallbacks=diagnostics.knowledge_query_cache_fallback_count,
+        cardinality_passes_avoided=diagnostics.cardinality_pass_avoided_count,
+        cardinality_propagation_passes=(
+            diagnostics.cardinality_propagation_pass_count
+        ),
+    )
+    totals = add_knowledge_work_counts(current, work)
+    return diagnostics.replace(
+        knowledge_frame_solve_request_count=totals.frame_solve_requests,
+        knowledge_frame_cache_hit_count=totals.frame_cache_hits,
+        knowledge_frame_cache_miss_count=totals.frame_cache_misses,
+        knowledge_frame_cache_fallback_count=totals.frame_cache_fallbacks,
+        knowledge_query_cache_hit_count=totals.query_cache_hits,
+        knowledge_query_cache_miss_count=totals.query_cache_misses,
+        knowledge_query_cache_fallback_count=totals.query_cache_fallbacks,
+        cardinality_pass_avoided_count=totals.cardinality_passes_avoided,
+        cardinality_propagation_pass_count=(
+            totals.cardinality_propagation_passes
+        ),
+    )
+
+
+def _include_mistaken_action_knowledge_work(
+    result: HSMResult,
+    work: KnowledgeWorkCounts,
+) -> HSMResult:
+    """Add historical-root exact-knowledge work to published diagnostics."""
+
+    return result.replace(
+        solver_diagnostics=_merge_knowledge_work_diagnostics(
+            result.solver_diagnostics,
+            work,
+        )
+    )
 
 
 def _project_compiled_knowledge(
@@ -6184,8 +6278,9 @@ def _project_compiled_knowledge(
     )
     if boundary_zero:
         mistaken_actions = seed_result.mistaken_actions
+        mistaken_work = empty_knowledge_work_counts()
     else:
-        mistaken_actions = _resolve_mistaken_actions(
+        mistaken_actions, mistaken_work = _resolve_mistaken_actions(
             request,
             multi_root,
             seed_result.mistaken_actions,
@@ -6221,9 +6316,15 @@ def _project_compiled_knowledge(
     )
     if isinstance(aggregate, HSMFullDiagnosticComputation):
         return aggregate.replace(
-            result=aggregate.result.replace(mistaken_actions=mistaken_actions)
+            result=_include_mistaken_action_knowledge_work(
+                aggregate.result.replace(mistaken_actions=mistaken_actions),
+                mistaken_work,
+            )
         )
-    return aggregate.replace(mistaken_actions=mistaken_actions)
+    return _include_mistaken_action_knowledge_work(
+        aggregate.replace(mistaken_actions=mistaken_actions),
+        mistaken_work,
+    )
 
 
 def project_compiled_full_diagnostic(

@@ -454,6 +454,15 @@ class HSMWorkMeasurements:
         mistaken_actions: Mistaken Actions proven by the fixed point.
         cache_hits: Exact performance-cache hits.
         cache_misses: Exact performance-cache misses.
+        knowledge_frame_solve_requests: Complete frame answers requested.
+        knowledge_frame_cache_hits: Complete exact frame-key hits.
+        knowledge_frame_cache_misses: Complete exact frame-key misses.
+        knowledge_frame_cache_fallbacks: Disabled/full frame-cache solves.
+        knowledge_query_cache_hits: Complete exact query-key hits.
+        knowledge_query_cache_misses: Complete exact query-key misses.
+        knowledge_query_cache_fallbacks: Disabled/full query-cache solves.
+        cardinality_passes_avoided: Fixed-point passes skipped by reuse.
+        cardinality_propagation_passes: Fixed-point passes actually executed.
         completed_branches: Residual branches solved completely.
         distinct_guard_reuses: New Physical Guards retained after residual reuse.
         branch_releases: Retired Work Arena branches cleared.
@@ -489,6 +498,15 @@ class HSMWorkMeasurements:
     mistaken_actions: MeasurementCounter | None
     cache_hits: MeasurementCounter | None
     cache_misses: MeasurementCounter | None
+    knowledge_frame_solve_requests: MeasurementCounter | None
+    knowledge_frame_cache_hits: MeasurementCounter | None
+    knowledge_frame_cache_misses: MeasurementCounter | None
+    knowledge_frame_cache_fallbacks: MeasurementCounter | None
+    knowledge_query_cache_hits: MeasurementCounter | None
+    knowledge_query_cache_misses: MeasurementCounter | None
+    knowledge_query_cache_fallbacks: MeasurementCounter | None
+    cardinality_passes_avoided: MeasurementCounter | None
+    cardinality_propagation_passes: MeasurementCounter | None
     completed_branches: MeasurementCounter | None
     distinct_guard_reuses: MeasurementCounter | None
     branch_releases: MeasurementCounter | None
@@ -574,6 +592,15 @@ def materialize_device_work(
         mistaken_actions=available(HSMProfileCounter.MISTAKEN_ACTIONS),
         cache_hits=available(HSMProfileCounter.CACHE_HITS),
         cache_misses=available(HSMProfileCounter.CACHE_MISSES),
+        knowledge_frame_solve_requests=None,
+        knowledge_frame_cache_hits=None,
+        knowledge_frame_cache_misses=None,
+        knowledge_frame_cache_fallbacks=None,
+        knowledge_query_cache_hits=None,
+        knowledge_query_cache_misses=None,
+        knowledge_query_cache_fallbacks=None,
+        cardinality_passes_avoided=None,
+        cardinality_propagation_passes=None,
         completed_branches=None,
         distinct_guard_reuses=None,
         branch_releases=None,
@@ -712,6 +739,33 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
             cache_hits=_counter(solver.reused_residual_count),
             cache_misses=_counter(solver.cache_miss_count),
             cache_fallbacks=_counter(solver.cache_fallback_count),
+            knowledge_frame_solve_requests=_counter(
+                solver.knowledge_frame_solve_request_count
+            ),
+            knowledge_frame_cache_hits=_counter(
+                solver.knowledge_frame_cache_hit_count
+            ),
+            knowledge_frame_cache_misses=_counter(
+                solver.knowledge_frame_cache_miss_count
+            ),
+            knowledge_frame_cache_fallbacks=_counter(
+                solver.knowledge_frame_cache_fallback_count
+            ),
+            knowledge_query_cache_hits=_counter(
+                solver.knowledge_query_cache_hit_count
+            ),
+            knowledge_query_cache_misses=_counter(
+                solver.knowledge_query_cache_miss_count
+            ),
+            knowledge_query_cache_fallbacks=_counter(
+                solver.knowledge_query_cache_fallback_count
+            ),
+            cardinality_passes_avoided=_counter(
+                solver.cardinality_pass_avoided_count
+            ),
+            cardinality_propagation_passes=_counter(
+                solver.cardinality_propagation_pass_count
+            ),
             completed_branches=_counter(solver.completed_branch_count),
             distinct_guard_reuses=_counter(solver.distinct_guard_reuse_count),
             branch_releases=_counter(solver.branch_release_count),
@@ -762,6 +816,15 @@ def _unavailable_work_measurements(
         mistaken_actions=None,
         cache_hits=None,
         cache_misses=None,
+        knowledge_frame_solve_requests=None,
+        knowledge_frame_cache_hits=None,
+        knowledge_frame_cache_misses=None,
+        knowledge_frame_cache_fallbacks=None,
+        knowledge_query_cache_hits=None,
+        knowledge_query_cache_misses=None,
+        knowledge_query_cache_fallbacks=None,
+        cardinality_passes_avoided=None,
+        cardinality_propagation_passes=None,
         completed_branches=None,
         distinct_guard_reuses=None,
         branch_releases=None,

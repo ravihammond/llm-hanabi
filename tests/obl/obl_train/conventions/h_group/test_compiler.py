@@ -43,6 +43,7 @@ from obl.obl_train.conventions.h_group.outcomes import (
     require_full_diagnostic_success,
 )
 from obl.obl_train.conventions.h_group.solver import (
+    KnowledgeWorkCounts,
     MultiRootExactSummary,
     empty_multi_root_exact_summary,
 )
@@ -87,6 +88,7 @@ def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
         "satisfiable",
         "universal_final_violation",
         "universal_rule_violation_mask",
+        "knowledge_work",
     )
 
     summary = empty_multi_root_exact_summary(
@@ -98,6 +100,46 @@ def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
         MAX_BOUNDARIES,
         NUM_CLASSIFIERS,
     )
+    assert int(summary.knowledge_work.frame_solve_requests) == 0
+    assert int(summary.knowledge_work.cardinality_propagation_passes) == 0
+
+
+def test_historical_knowledge_work_is_included_in_public_diagnostics() -> None:
+    """Mistaken Action passes contribute to the request's published work totals."""
+
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 21,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(180, dtype=jnp.uint32),
+        request=request,
+    )
+    work = KnowledgeWorkCounts(
+        frame_solve_requests=jnp.asarray(5, dtype=jnp.int32),
+        frame_cache_hits=jnp.asarray(2, dtype=jnp.int32),
+        frame_cache_misses=jnp.asarray(3, dtype=jnp.int32),
+        frame_cache_fallbacks=jnp.asarray(1, dtype=jnp.int32),
+        query_cache_hits=jnp.asarray(7, dtype=jnp.int32),
+        query_cache_misses=jnp.asarray(11, dtype=jnp.int32),
+        query_cache_fallbacks=jnp.asarray(13, dtype=jnp.int32),
+        cardinality_passes_avoided=jnp.asarray(17, dtype=jnp.int32),
+        cardinality_propagation_passes=jnp.asarray(19, dtype=jnp.int32),
+    )
+
+    updated = hsm_compiler._include_mistaken_action_knowledge_work(result, work)
+    diagnostics = updated.solver_diagnostics
+
+    assert int(diagnostics.knowledge_frame_solve_request_count) == 5
+    assert int(diagnostics.knowledge_frame_cache_hit_count) == 2
+    assert int(diagnostics.knowledge_query_cache_fallback_count) == 13
+    assert int(diagnostics.cardinality_pass_avoided_count) == 17
+    assert int(diagnostics.cardinality_propagation_pass_count) == 19
 
 
 def test_internal_output_rows_compact_onto_the_public_application_axis() -> None:
