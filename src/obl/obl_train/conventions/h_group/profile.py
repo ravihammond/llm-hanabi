@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -15,13 +16,14 @@ import jaxmarl
 
 from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
 
-from . import api, profile_instrumentation as _profile_instrumentation
+from . import api
+from . import profile_instrumentation as _profile_instrumentation
 from .config import semantic_profile_from_config
 from .contract import (
     FullDiagnosticMode,
-    HSMEvaluationRequest,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
+    HSMEvaluationRequest,
 )
 from .evaluation import evaluation_generation_id
 from .profile_instrumentation import (
@@ -35,6 +37,7 @@ from .profile_instrumentation import (
     unavailable_stage_measurements,
     unavailable_work_measurements,
 )
+from .profile_supervisor import ProfileWorkerFailureKind, ProfileWorkerPhase
 from .workflow_adapters import JAXMARLHSMAdapter
 
 UINT32_MAX = _profile_instrumentation.UINT32_MAX
@@ -117,6 +120,7 @@ class ProfileRun:
 
     success: bool
     report: str
+    failure_kind: ProfileWorkerFailureKind | None = None
 
 
 @dataclass(frozen=True)
@@ -277,18 +281,23 @@ def _compile_dispatch_and_synchronize_profiled(
     clock_ns: Callable[[], int],
     synchronize: Callable[[Any], Any] = jax.block_until_ready,
     trace_collector: Callable[[], Any] = collect_profile_trace,
+    phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
 ) -> _ProfiledDispatch:
     """Lower, compile, dispatch, and synchronize one profiled evaluation once."""
 
+    phase_callback(ProfileWorkerPhase.LOWERING)
     lowering_started = clock_ns()
     lowered = operation.lower(archive, legal_action_mask)
     lowering_finished = clock_ns()
+    phase_callback(ProfileWorkerPhase.COMPILATION)
     executable = lowered.compile()
     compilation_finished = clock_ns()
     with trace_collector() as trace_capture:
+        phase_callback(ProfileWorkerPhase.EVALUATION)
         evaluation_started = clock_ns()
         device_result = executable(archive, legal_action_mask)
         evaluation_finished = clock_ns()
+        phase_callback(ProfileWorkerPhase.SYNCHRONIZATION)
         synchronize(device_result)
         synchronized = clock_ns()
     return _ProfiledDispatch(
@@ -616,6 +625,7 @@ def run_profile(
     input_fn: Callable[[str], str] = input,
     policy_loader: Callable[..., Any] | None = None,
     clock_ns: Callable[[], int] = perf_counter_ns,
+    phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
 ) -> ProfileRun:
     """Traverse one JAXMARL game and evaluate exactly one Replay Boundary.
 
@@ -628,14 +638,17 @@ def run_profile(
         policy_loader: Repository trained-policy loader boundary accepting the
             checkpoint folder, saved-config override, and Model Seed.
         clock_ns: Monotonic host clock used for additive timing attribution.
+        phase_callback: Structured observer for worker phase transitions.
 
     Returns:
         Stable host-facing report and success status.
     """
 
+    phase_callback(ProfileWorkerPhase.STARTUP)
     started = clock_ns()
     env = jaxmarl.make("hanabi", num_agents=config.num_players)
     startup_finished = clock_ns()
+    phase_callback(ProfileWorkerPhase.PREPARATION)
 
     selected_source = resolve_traversal_source(config)
     if selected_source is TraversalSource.PRESET and (
@@ -703,6 +716,7 @@ def run_profile(
         )
         if not action_is_legal:
             failed = clock_ns()
+            phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
             report = _format_failure_report(
                 config,
                 failure=(
@@ -717,7 +731,11 @@ def run_profile(
                     "traversal": _seconds(preparation_finished, failed),
                 },
             )
-            return ProfileRun(success=False, report=report)
+            return ProfileRun(
+                success=False,
+                report=report,
+                failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
+            )
 
         archive = adapter.record_action_archive(archive, action)
         actions = {agent: jnp.asarray(0, dtype=jnp.int32) for agent in env.agents}
@@ -727,6 +745,7 @@ def run_profile(
         jax.block_until_ready(state)
         if bool(dones["__all__"]):
             failed = clock_ns()
+            phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
             report = _format_failure_report(
                 config,
                 failure="EARLY_TERMINAL",
@@ -740,7 +759,11 @@ def run_profile(
                     "traversal": _seconds(preparation_finished, failed),
                 },
             )
-            return ProfileRun(success=False, report=report)
+            return ProfileRun(
+                success=False,
+                report=report,
+                failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
+            )
     traversal_finished = clock_ns()
 
     perspective_seat, acting_roster_player, authority_agent = _current_authority_agent(
@@ -770,6 +793,7 @@ def run_profile(
             archive,
             legal_action_mask,
             clock_ns=clock_ns,
+            phase_callback=phase_callback,
         )
         device_result = dispatched.device_result
         lowering_seconds = dispatched.lowering_seconds
@@ -779,6 +803,7 @@ def run_profile(
         synchronization_seconds = dispatched.synchronization_seconds
         synchronized = dispatched.synchronized_ns
     else:
+        phase_callback(ProfileWorkerPhase.EVALUATION)
         evaluation_started = clock_ns()
         outcome = _evaluate_full_diagnostic(
             hsm,
@@ -790,11 +815,13 @@ def run_profile(
             profile=profile,
         )
         evaluation_finished = clock_ns()
+        phase_callback(ProfileWorkerPhase.SYNCHRONIZATION)
         jax.block_until_ready(outcome)
         synchronized = clock_ns()
         evaluation_seconds = _seconds(evaluation_started, evaluation_finished)
         synchronization_seconds = _seconds(evaluation_finished, synchronized)
     materialization_started = synchronized
+    phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
     if instrumented:
         profiled_evaluation = materialize_profiled_evaluation(
             device_result,
@@ -832,7 +859,11 @@ def run_profile(
             timings=failure_timings,
             work=work,
         )
-        return ProfileRun(success=False, report=report)
+        return ProfileRun(
+            success=False,
+            report=report,
+            failure_kind=ProfileWorkerFailureKind.HSM_EVALUATION,
+        )
 
     timings = {
         "startup": _seconds(started, startup_finished),
@@ -947,23 +978,26 @@ def parse_profile_args(
     return config
 
 
+def _profile_worker_command(config: ProfileConfig) -> tuple[str, ...]:
+    """Build the isolated worker command for one parsed profiler run."""
+
+    from .profile_worker import encode_profile_config
+
+    return (
+        sys.executable,
+        "-m",
+        "obl.obl_train.conventions.h_group.profile_worker",
+        encode_profile_config(config),
+    )
+
+
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     """Run the installed profiler command and return a process exit status."""
 
+    from .profile_supervisor import supervise_profile_worker
+
     config = parse_profile_args(argv)
-    try:
-        result = run_profile(config)
-    except (OSError, RuntimeError, ValueError) as error:
-        result = ProfileRun(
-            success=False,
-            report=_format_failure_report(
-                config,
-                failure="INITIALIZATION",
-                message=(
-                    "profiling initialization failed " f"({type(error).__name__})"
-                ),
-                timings={},
-            ),
-        )
-    print(result.report, end="")
+    result = supervise_profile_worker(_profile_worker_command(config))
+    output = sys.stdout if result.success else sys.stderr
+    print(result.report, end="", file=output)
     return 0 if result.success else 1

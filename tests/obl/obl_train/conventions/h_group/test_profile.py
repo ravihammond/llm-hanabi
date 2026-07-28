@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import gzip
 import inspect
 import json
+import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ from obl.obl_train.conventions.h_group.contract import (
     FullDiagnosticMode,
     empty_hsm_result,
 )
+from obl.obl_train.conventions.h_group.manifests import InstrumentationMode
 from obl.obl_train.conventions.h_group.outcomes import (
     empty_full_diagnostic_computation,
     full_diagnostic_outcome,
@@ -47,7 +49,285 @@ from obl.obl_train.conventions.h_group.profile_instrumentation import (
     parse_profile_trace,
     unavailable_stage_measurements,
 )
-from obl.obl_train.conventions.h_group.manifests import InstrumentationMode
+from obl.obl_train.conventions.h_group.profile_supervisor import (
+    ProfileWorkerFailureKind,
+    ProfileWorkerPhase,
+    supervise_profile_worker,
+)
+from obl.obl_train.conventions.h_group.profile_worker import (
+    decode_profile_config,
+    encode_profile_config,
+)
+
+
+def test_supervised_worker_returns_success_after_ordered_protocol(tmp_path) -> None:
+    """A real lightweight worker reports phases and completion over one pipe."""
+
+    worker = tmp_path / "success_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'phase', 'phase': 'preparation'})",
+                "send({'kind': 'phase', 'phase': 'lowering'})",
+                "send({'kind': 'phase', 'phase': 'compilation'})",
+                "send({'kind': 'phase', 'phase': 'evaluation'})",
+                "send({'kind': 'phase', 'phase': 'synchronization'})",
+                "send({'kind': 'phase', 'phase': 'report_materialization'})",
+                "isolated = os.getsid(0) != os.getsid(os.getppid())",
+                "send({'kind': 'result', "
+                "'report': f'complete report; isolated={isolated}\\n'})",
+                "send({'kind': 'exit'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert result.success
+    assert result.report == "complete report; isolated=True\n"
+    assert result.phases == tuple(ProfileWorkerPhase)
+    assert result.worker_exit_code == 0
+
+
+def test_supervised_worker_preserves_typed_hsm_evaluation_failure(tmp_path) -> None:
+    """A canonical typed failure remains distinct from a worker crash."""
+
+    worker = tmp_path / "hsm_failure_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'failure', 'failure_type': 'hsm_evaluation', "
+                "'report': 'typed failure report\\n'})",
+                "send({'kind': 'exit'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.HSM_EVALUATION
+    assert result.report == "typed failure report\n"
+    assert result.worker_exit_code == 0
+
+
+def test_supervised_worker_reports_unexpected_process_exit(tmp_path) -> None:
+    """A crashing worker cannot choose the installed command's exit status."""
+
+    worker = tmp_path / "crashing_worker.py"
+    worker.write_text(
+        "import sys\n"
+        "sys.stderr.write('worker exploded\\n')\n"
+        "raise SystemExit(7)\n",
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.UNEXPECTED_EXIT
+    assert result.worker_exit_code == 7
+    assert "status 7" in result.report
+    assert "worker exploded" in result.report
+
+
+def test_supervised_worker_rejects_malformed_protocol_message(tmp_path) -> None:
+    """Malformed worker data becomes a parent-owned command failure."""
+
+    worker = tmp_path / "malformed_worker.py"
+    worker.write_text(
+        "import os\n"
+        "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])\n"
+        "with os.fdopen(fd, 'w', encoding='utf-8') as stream:\n"
+        "    stream.write('not-json\\n')\n",
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert result.worker_exit_code == 0
+    assert "malformed JSON" in result.report
+
+
+def test_supervised_worker_preserves_unexpected_exception_details(tmp_path) -> None:
+    """An orderly worker can return an unexpected exception with traceback."""
+
+    worker = tmp_path / "exception_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'exception', 'exception_type': 'RuntimeError', "
+                "'message': 'boom', 'traceback': 'trace details'})",
+                "send({'kind': 'exit'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION
+    assert "RuntimeError: boom" in result.report
+    assert "trace details" in result.report
+
+
+def test_supervised_worker_rejects_out_of_order_phases(tmp_path) -> None:
+    """Phase transitions are validated without parsing human-readable logs."""
+
+    worker = tmp_path / "out_of_order_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'compilation'})",
+                "send({'kind': 'phase', 'phase': 'lowering'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "out of order" in result.report
+
+
+def test_worker_config_round_trip_preserves_all_public_argument_meaning() -> None:
+    """Cross-process transport preserves traversal precedence and coordinates."""
+
+    config = ProfileConfig(
+        run_seed=1300,
+        game_index=7,
+        replay_boundary=2,
+        policy_path=Path("/models/policy"),
+        config_path=Path("/models/config.yaml"),
+        model_seed=9,
+        preset_action_ids=(5, 6),
+        manual=True,
+        detail=True,
+        num_players=4,
+    )
+
+    decoded = decode_profile_config(encode_profile_config(config))
+    command = hsm_profile._profile_worker_command(config)
+
+    assert decoded == config
+    assert resolve_traversal_source(decoded) is TraversalSource.POLICY
+    assert command[1:3] == (
+        "-m",
+        "obl.obl_train.conventions.h_group.profile_worker",
+    )
+    assert decode_profile_config(command[3]) == config
+
+
+def test_installed_command_routes_supervised_success_to_stdout(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """The installed parent prints only a completed worker result."""
+
+    worker = tmp_path / "installed_success_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'result', 'report': 'supervised report\\n'})",
+                "send({'kind': 'exit'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hsm_profile,
+        "_profile_worker_command",
+        lambda config: (sys.executable, str(worker)),
+    )
+
+    exit_status = main(("--preset-actions", ""))
+
+    output = capsys.readouterr()
+    assert exit_status == 0
+    assert output.out == "supervised report\n"
+    assert output.err == ""
+
+
+def test_installed_command_routes_supervised_failure_to_stderr(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Only the parent chooses failure output and the final process status."""
+
+    worker = tmp_path / "installed_failure_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'failure', 'failure_type': 'hsm_evaluation', "
+                "'report': 'typed failure\\n'})",
+                "send({'kind': 'exit'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hsm_profile,
+        "_profile_worker_command",
+        lambda config: (sys.executable, str(worker)),
+    )
+
+    exit_status = main(("--preset-actions", ""))
+
+    output = capsys.readouterr()
+    assert exit_status == 1
+    assert output.out == ""
+    assert output.err == "typed failure\n"
 
 
 def test_profile_coordinates_are_reproducible_and_require_a_traversal_source() -> None:
@@ -253,7 +533,7 @@ def test_command_initialization_failure_exits_unsuccessfully(tmp_path, capsys) -
 
     exit_status = main(("--policy", str(tmp_path)))
 
-    output = capsys.readouterr().out
+    output = capsys.readouterr().err
     assert exit_status == 1
     assert output.startswith("HSM PROFILER\n")
     assert "Result: FAILED" in output
@@ -508,6 +788,7 @@ def test_profile_dispatch_lowers_compiles_dispatches_and_synchronizes_once() -> 
     """The profiling runner owns exactly one executable call and one final wait."""
 
     events = []
+    phases = []
     device_result = object()
 
     class _Executable:
@@ -534,6 +815,7 @@ def test_profile_dispatch_lowers_compiles_dispatches_and_synchronizes_once() -> 
         clock_ns=lambda: next(now),
         synchronize=lambda result: events.append(("synchronize", result)),
         trace_collector=lambda: nullcontext(trace_capture),
+        phase_callback=phases.append,
     )
 
     assert events == [
@@ -548,6 +830,12 @@ def test_profile_dispatch_lowers_compiles_dispatches_and_synchronizes_once() -> 
     assert dispatched.evaluation_seconds == 0.001
     assert dispatched.synchronization_seconds == 0.001
     assert dispatched.stage_measurements == trace_capture.measurements
+    assert phases == [
+        ProfileWorkerPhase.LOWERING,
+        ProfileWorkerPhase.COMPILATION,
+        ProfileWorkerPhase.EVALUATION,
+        ProfileWorkerPhase.SYNCHRONIZATION,
+    ]
 
 
 def test_instrumentation_is_selected_as_a_separate_hsm_implementation() -> None:
