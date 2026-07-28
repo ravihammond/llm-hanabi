@@ -280,6 +280,10 @@ def evaluate_hsm_staged(
 
     Returns:
         Mode-specific complete success or canonical typed failure.
+
+    Raises:
+        ValueError: If the selected-action-ID presence does not match the mode.
+        TypeError: If ``output_mode`` is not a static HSM mode marker.
     """
 
     from .contract import (

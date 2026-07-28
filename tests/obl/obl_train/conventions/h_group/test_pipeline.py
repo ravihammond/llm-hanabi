@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import fields
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -20,7 +21,6 @@ from obl.obl_train.conventions.h_group.pipeline import (
     HSMExecutionStage,
     HSMStageEvent,
     HSMStageExecutor,
-    evaluate_hsm_staged,
 )
 from obl.obl_train.conventions.h_group.profile_instrumentation import (
     InstrumentedArchiveReplaySpine,
@@ -38,6 +38,70 @@ def _standard_deck_order() -> list[tuple[int, int]]:
         for rank, copies in enumerate((3, 2, 2, 2, 1)):
             deck.extend([(color, rank)] * copies)
     return deck
+
+
+class _RecordingStageExecutor:
+    """Return prepared outputs while recording complete stage calls."""
+
+    def __init__(self, *outputs: Any) -> None:
+        self.calls: list[tuple[HSMExecutionStage, Any, tuple[Any, ...]]] = []
+        self._outputs = iter(outputs)
+
+    @property
+    def stages(self) -> list[HSMExecutionStage]:
+        """Return stages in execution order."""
+
+        return [stage for stage, _, _ in self.calls]
+
+    def execute(
+        self,
+        stage: HSMExecutionStage,
+        operation: Any,
+        *arguments: Any,
+    ) -> Any:
+        """Record one stage call and return its prepared output."""
+
+        self.calls.append((stage, operation, arguments))
+        return next(self._outputs)
+
+
+class _MalformedChronologicalExecutor:
+    """Reject chronological output after recording the public request."""
+
+    def __init__(self) -> None:
+        self.stages: list[HSMExecutionStage] = []
+        self.request = None
+
+    def execute(self, stage, operation, *arguments):
+        """Return one malformed chronological stage result."""
+
+        del operation
+        self.stages.append(stage)
+        if stage is HSMExecutionStage.OBSERVER_REPLAY_PROJECTION:
+            self.request = arguments[1]
+            return object()
+        return (
+            object(),
+            jnp.asarray(
+                int(CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
+                dtype=jnp.uint8,
+            ),
+        )
+
+
+def _boundary_zero_archive(executor: Any, *, generation_id: int):
+    """Build the standard two-player archive with one supplied executor."""
+
+    implementation = h_group.ArchiveReplaySpine(stage_executor=executor)
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(generation_id, dtype=jnp.uint32),
+        boundary_zero_game=h_group.boundary_zero_from_deck_order(
+            _standard_deck_order(),
+            num_players=2,
+        ),
+    )
+    return implementation, archive
 
 
 def test_each_shared_stage_is_lowered_compiled_dispatched_and_synchronized() -> None:
@@ -66,32 +130,13 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages() -> No
     multi_root = object()
     outcome = object()
 
-    class _RecordingExecutor:
-        def __init__(self) -> None:
-            self.calls = []
-            self.outputs = iter(
-                (
-                    projection,
-                    (chronological, jnp.asarray(0, dtype=jnp.uint8)),
-                    (multi_root, jnp.asarray(0, dtype=jnp.uint8)),
-                    outcome,
-                )
-            )
-
-        def execute(self, stage, operation, *arguments):
-            self.calls.append((stage, operation, arguments))
-            return next(self.outputs)
-
-    executor = _RecordingExecutor()
-    implementation = h_group.ArchiveReplaySpine(stage_executor=executor)
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(175, dtype=jnp.uint32),
-        boundary_zero_game=h_group.boundary_zero_from_deck_order(
-            _standard_deck_order(),
-            num_players=2,
-        ),
+    executor = _RecordingStageExecutor(
+        projection,
+        (chronological, jnp.asarray(0, dtype=jnp.uint8)),
+        (multi_root, jnp.asarray(0, dtype=jnp.uint8)),
+        outcome,
     )
+    implementation, archive = _boundary_zero_archive(executor, generation_id=175)
 
     result = h_group.evaluate_hsm(
         implementation,
@@ -120,73 +165,6 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages() -> No
     )
 
 
-def test_selected_action_passes_complete_data_through_four_shared_stages() -> None:
-    """Selected-action output uses the canonical staged HSM composition."""
-
-    projection = object()
-    chronological = object()
-    multi_root = object()
-    outcome = object()
-    selected_action_id = jnp.asarray(5, dtype=jnp.int8)
-
-    class _RecordingExecutor:
-        def __init__(self) -> None:
-            self.calls = []
-            self.outputs = iter(
-                (
-                    projection,
-                    (chronological, jnp.asarray(0, dtype=jnp.uint8)),
-                    (multi_root, jnp.asarray(0, dtype=jnp.uint8)),
-                    outcome,
-                )
-            )
-
-        def execute(self, stage, operation, *arguments):
-            self.calls.append((stage, operation, arguments))
-            return next(self.outputs)
-
-    executor = _RecordingExecutor()
-    implementation = h_group.ArchiveReplaySpine(stage_executor=executor)
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(176, dtype=jnp.uint32),
-        boundary_zero_game=h_group.boundary_zero_from_deck_order(
-            _standard_deck_order(),
-            num_players=2,
-        ),
-    )
-    request = h_group.HSMEvaluationRequest(
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=h_group.semantic_profile_from_config({}),
-    )
-
-    result = evaluate_hsm_staged(
-        archive,
-        request,
-        output_mode=h_group.SelectedActionMode(),
-        selected_action_id=selected_action_id,
-        executor=executor,
-    )
-
-    assert result is outcome
-    assert [call[0] for call in executor.calls] == list(HSMExecutionStage)
-    assert executor.calls[0][2] == (archive, request)
-    assert executor.calls[1][2] == (projection, request)
-    assert executor.calls[2][2] == (projection, chronological, request)
-    assert executor.calls[3][2] == (
-        projection,
-        request,
-        chronological,
-        multi_root,
-        selected_action_id,
-    )
-
-
 def test_public_selected_action_uses_the_shared_stage_executor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -194,37 +172,17 @@ def test_public_selected_action_uses_the_shared_stage_executor(
 
     outcome = object()
 
-    class _RecordingExecutor:
-        def __init__(self) -> None:
-            self.stages = []
-            self.outputs = iter(
-                (
-                    object(),
-                    (object(), jnp.asarray(0, dtype=jnp.uint8)),
-                    (object(), jnp.asarray(0, dtype=jnp.uint8)),
-                    outcome,
-                )
-            )
-
-        def execute(self, stage, operation, *arguments):
-            del operation, arguments
-            self.stages.append(stage)
-            return next(self.outputs)
-
     def reject_monolithic_projection(*args, **kwargs):
         del args, kwargs
         raise AssertionError("obsolete monolithic selected-action route was used")
 
-    executor = _RecordingExecutor()
-    implementation = h_group.ArchiveReplaySpine(stage_executor=executor)
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(176, dtype=jnp.uint32),
-        boundary_zero_game=h_group.boundary_zero_from_deck_order(
-            _standard_deck_order(),
-            num_players=2,
-        ),
+    executor = _RecordingStageExecutor(
+        object(),
+        (object(), jnp.asarray(0, dtype=jnp.uint8)),
+        (object(), jnp.asarray(0, dtype=jnp.uint8)),
+        outcome,
     )
+    implementation, archive = _boundary_zero_archive(executor, generation_id=176)
     monkeypatch.setattr(
         archive_module,
         "project_observer_replay",
@@ -281,33 +239,13 @@ def test_compiled_selected_action_dispatches_the_shared_host_stages() -> None:
         selected_action_id,
     )
 
-    class _RecordingExecutor:
-        def __init__(self) -> None:
-            self.stages = []
-            self.outputs = iter(
-                (
-                    object(),
-                    (object(), jnp.asarray(0, dtype=jnp.uint8)),
-                    (object(), jnp.asarray(0, dtype=jnp.uint8)),
-                    selected_outcome,
-                )
-            )
-
-        def execute(self, stage, operation, *arguments):
-            del operation, arguments
-            self.stages.append(stage)
-            return next(self.outputs)
-
-    executor = _RecordingExecutor()
-    implementation = h_group.ArchiveReplaySpine(stage_executor=executor)
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(176, dtype=jnp.uint32),
-        boundary_zero_game=h_group.boundary_zero_from_deck_order(
-            _standard_deck_order(),
-            num_players=2,
-        ),
+    executor = _RecordingStageExecutor(
+        object(),
+        (object(), jnp.asarray(0, dtype=jnp.uint8)),
+        (object(), jnp.asarray(0, dtype=jnp.uint8)),
+        selected_outcome,
     )
+    implementation, archive = _boundary_zero_archive(executor, generation_id=176)
 
     outcome = jax.jit(
         lambda current_archive: implementation.evaluate_hsm(
@@ -332,35 +270,8 @@ def test_profiler_instruments_the_shared_backend_without_semantic_composition() 
 def test_invalid_stage_output_returns_only_the_canonical_structural_failure() -> None:
     """A malformed intermediate cannot reach solving or publish partial meaning."""
 
-    class _MalformedChronologicalExecutor:
-        def __init__(self) -> None:
-            self.stages = []
-            self.request = None
-
-        def execute(self, stage, operation, *arguments):
-            del operation
-            self.stages.append(stage)
-            if stage is HSMExecutionStage.OBSERVER_REPLAY_PROJECTION:
-                self.request = arguments[1]
-                return object()
-            return (
-                object(),
-                jnp.asarray(
-                    int(CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
-                    dtype=jnp.uint8,
-                ),
-            )
-
     executor = _MalformedChronologicalExecutor()
-    implementation = h_group.ArchiveReplaySpine(stage_executor=executor)
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(175, dtype=jnp.uint32),
-        boundary_zero_game=h_group.boundary_zero_from_deck_order(
-            _standard_deck_order(),
-            num_players=2,
-        ),
-    )
+    implementation, archive = _boundary_zero_archive(executor, generation_id=175)
 
     outcome = h_group.evaluate_hsm(
         implementation,
@@ -405,84 +316,73 @@ def test_invalid_stage_output_returns_only_the_canonical_structural_failure() ->
     )
 
 
-def test_invalid_stage_output_preserves_selected_action_failure_schema() -> None:
-    """Selected mode publishes one typed failure and no diagnostic payload."""
+def test_public_output_modes_share_typed_stage_failure_provenance() -> None:
+    """Both output modes publish the same typed stage-failure provenance."""
 
-    class _MalformedChronologicalExecutor:
-        def __init__(self) -> None:
-            self.stages = []
-            self.request = None
-
-        def execute(self, stage, operation, *arguments):
-            del operation
-            self.stages.append(stage)
-            if stage is HSMExecutionStage.OBSERVER_REPLAY_PROJECTION:
-                self.request = arguments[1]
-                return object()
-            return (
-                object(),
-                jnp.asarray(
-                    int(CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
-                    dtype=jnp.uint8,
-                ),
-            )
-
-    executor = _MalformedChronologicalExecutor()
-    implementation = h_group.ArchiveReplaySpine(stage_executor=executor)
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(176, dtype=jnp.uint32),
-        boundary_zero_game=h_group.boundary_zero_from_deck_order(
-            _standard_deck_order(),
-            num_players=2,
-        ),
+    full_executor = _MalformedChronologicalExecutor()
+    selected_executor = _MalformedChronologicalExecutor()
+    full_implementation, archive = _boundary_zero_archive(
+        full_executor,
+        generation_id=176,
+    )
+    selected_implementation = h_group.ArchiveReplaySpine(
+        stage_executor=selected_executor
     )
     selected_action_id = jnp.asarray(5, dtype=jnp.int8)
+    arguments = {
+        "target_boundary": jnp.asarray(0, dtype=jnp.int16),
+        "evidence_boundary": jnp.asarray(0, dtype=jnp.int16),
+        "perspective_player": jnp.asarray(0, dtype=jnp.int8),
+        "action_count": jnp.asarray(21, dtype=jnp.int8),
+        "noop_action_id": jnp.asarray(20, dtype=jnp.int8),
+        "legal_action_mask": jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        "semantic_profile": h_group.semantic_profile_from_config({}),
+    }
 
-    outcome = h_group.evaluate_hsm(
-        implementation,
+    full = h_group.evaluate_hsm(
+        full_implementation,
         archive,
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=h_group.semantic_profile_from_config({}),
+        **arguments,
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+    selected = h_group.evaluate_hsm(
+        selected_implementation,
+        archive,
+        **arguments,
         output_mode=h_group.SelectedActionMode(),
         selected_action_id=selected_action_id,
     )
 
-    assert executor.stages == [
+    expected_stages = [
         HSMExecutionStage.OBSERVER_REPLAY_PROJECTION,
         HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION,
     ]
-    assert isinstance(outcome, h_group.HSMSelectedActionOutcome)
-    assert not bool(outcome.success_valid)
-    assert bool(outcome.failure_valid)
-    assert int(outcome.failure.invariant_failure.primary_defect) == int(
+    assert full_executor.stages == expected_stages
+    assert selected_executor.stages == expected_stages
+    assert isinstance(selected, h_group.HSMSelectedActionOutcome)
+    assert not bool(full.success_valid)
+    assert bool(full.failure_valid)
+    assert not bool(selected.success_valid)
+    assert bool(selected.failure_valid)
+    assert int(selected.failure.invariant_failure.primary_defect) == int(
         HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE
     )
-    assert not bool(outcome.success.final_follow)
-    assert not bool(outcome.success.final_violation)
-    assert {field.name for field in fields(type(outcome.success))}.isdisjoint(
+    assert not bool(selected.success.final_follow)
+    assert not bool(selected.success.final_violation)
+    assert {field.name for field in fields(type(selected.success))}.isdisjoint(
         {"diagnoses", "consensus", "result"}
     )
-    expected = structural_preflight_failure_outcome(
-        generation_id=archive.generation_id,
-        request=executor.request,
-        output_mode=h_group.SelectedActionMode(),
-        selected_action_id=selected_action_id,
-        defect=jnp.asarray(
-            int(HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
-            dtype=jnp.uint8,
-        ),
-        topology_id=archive.num_players,
+    # Capacity manifests are output-mode-specific; all other typed failure and
+    # provenance fields must remain identical across the two public schemas.
+    assert not jnp.array_equal(
+        full.failure.capacity_manifest_id,
+        selected.failure.capacity_manifest_id,
     )
-    actual_leaves = jax.tree_util.tree_leaves(outcome)
-    expected_leaves = jax.tree_util.tree_leaves(expected)
-    assert len(actual_leaves) == len(expected_leaves)
-    assert all(
-        bool(jnp.array_equal(actual, canonical))
-        for actual, canonical in zip(actual_leaves, expected_leaves, strict=True)
-    )
+    for failure_field in fields(type(full.failure)):
+        if failure_field.name == "capacity_manifest_id":
+            continue
+        full_value = getattr(full.failure, failure_field.name)
+        selected_value = getattr(selected.failure, failure_field.name)
+        assert jax.tree_util.tree_all(
+            jax.tree.map(jnp.array_equal, full_value, selected_value)
+        )

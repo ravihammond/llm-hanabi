@@ -1517,6 +1517,10 @@ class ArchiveReplaySpine:
                     "and cannot be enclosed in one outer JAX transformation"
                 )
             assert selected_action_id is not None
+            # Compiled training keeps the outer fixed-shape contract while the
+            # callback receives concrete host arrays and recursively enters the
+            # same four-stage orchestration. Concrete preflight values terminate
+            # the recursion before any second callback can be created.
             result_shape = jax.tree.map(
                 lambda value: jax.ShapeDtypeStruct(value.shape, value.dtype),
                 reject_preflight(None),

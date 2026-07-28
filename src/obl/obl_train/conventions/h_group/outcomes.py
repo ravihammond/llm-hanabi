@@ -730,9 +730,21 @@ def structural_preflight_failure_outcome(
         output_mode=manifest_mode,
     )
     report = outcome.failure.invariant_failure
+    # Publication validation is mode-specific, so discard its derived rows and
+    # publish only the stage/preflight defect shared by both output contracts.
+    valid = jnp.zeros_like(report.valid).at[0].set(True)
+    int16_padding = jnp.full_like(report.transition_index, -1)
+    int32_padding = jnp.full_like(report.provenance_id, -1)
     report = report.replace(
         primary_defect=defect.astype(jnp.uint8),
-        defect=report.defect.at[0].set(defect.astype(jnp.uint8)),
+        count=jnp.ones_like(report.count),
+        valid=valid,
+        defect=jnp.zeros_like(report.defect).at[0].set(defect.astype(jnp.uint8)),
+        transition_index=int16_padding,
+        rule_index=int16_padding,
+        subject_index=int16_padding,
+        evidence_boundary=int16_padding.at[0].set(request.evidence_boundary),
+        provenance_id=int32_padding,
     )
     return outcome.replace(
         failure=outcome.failure.replace(
