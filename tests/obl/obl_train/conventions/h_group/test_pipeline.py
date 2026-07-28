@@ -180,6 +180,12 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages(
 
     assert result is outcome
     assert [call[0] for call in executor.calls] == list(HSMExecutionStage)
+    assert [call[1].__name__ for call in executor.calls] == [
+        "_project_observer_replay",
+        "_compile_boundary_zero_chronological_knowledge",
+        "_compile_boundary_zero_semantics",
+        "_solve_and_project_boundary_zero_full_diagnostic",
+    ]
     request = executor.calls[0][2][1]
     assert executor.calls[0][2] == (archive, request)
     assert executor.calls[1][2] == (projection, request)
@@ -258,6 +264,12 @@ def test_public_selected_action_uses_the_shared_stage_executor(
 
     assert result is outcome
     assert executor.stages == list(HSMExecutionStage)
+    assert [call[1].__name__ for call in executor.calls] == [
+        "_project_observer_replay",
+        "_compile_boundary_zero_chronological_knowledge",
+        "_compile_boundary_zero_semantics",
+        "_solve_and_project_boundary_zero_selected_action",
+    ]
     expected = h_group_manifests.generate_capacity_manifest(
         num_players,
         output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,

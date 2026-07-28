@@ -226,6 +226,26 @@ def _compile_chronological_knowledge(
         return compilation, compiled_program_invariant_defect(compilation)
 
 
+def _compile_boundary_zero_chronological_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
+    from .compiler import (
+        compile_boundary_zero_chronological_knowledge,
+        compiled_program_invariant_defect,
+    )
+
+    with jax.named_scope(HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
+        compilation = compile_boundary_zero_chronological_knowledge(
+            projection,
+            request,
+            capacity_manifest,
+        )
+        return compilation, compiled_program_invariant_defect(compilation)
+
+
 def _compile_multi_root_semantics(
     projection: ObserverReplayProjection,
     compilation: ChronologicalKnowledgeCompilation,
@@ -241,6 +261,28 @@ def _compile_multi_root_semantics(
     with jax.named_scope(HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION.value):
         del capacity_manifest
         multi_root = compile_multi_root_semantics(projection, compilation, request)
+        return multi_root, compiled_program_invariant_defect(multi_root)
+
+
+def _compile_boundary_zero_semantics(
+    projection: ObserverReplayProjection,
+    compilation: ChronologicalKnowledgeCompilation,
+    request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
+    from .compiler import (
+        compile_boundary_zero_semantics,
+        compiled_program_invariant_defect,
+    )
+
+    with jax.named_scope(HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION.value):
+        del capacity_manifest
+        multi_root = compile_boundary_zero_semantics(
+            projection,
+            compilation,
+            request,
+        )
         return multi_root, compiled_program_invariant_defect(multi_root)
 
 
@@ -266,6 +308,28 @@ def _solve_and_project_full_diagnostic(
         return full_diagnostic_outcome(computation, request)
 
 
+def _solve_and_project_boundary_zero_full_diagnostic(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> HSMFullDiagnosticOutcome:
+    from .compiler import project_boundary_zero_full_diagnostic
+    from .outcomes import full_diagnostic_outcome
+
+    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
+        computation = project_boundary_zero_full_diagnostic(
+            projection,
+            request,
+            compilation,
+            multi_root,
+            capacity_manifest,
+        )
+        return full_diagnostic_outcome(computation, request)
+
+
 def _solve_and_project_selected_action(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
@@ -280,6 +344,30 @@ def _solve_and_project_selected_action(
 
     with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
         result = project_compiled_knowledge(
+            projection,
+            request,
+            compilation,
+            multi_root,
+            selected_action_id,
+            capacity_manifest,
+        )
+        return selected_action_outcome(result, request, selected_action_id)
+
+
+def _solve_and_project_boundary_zero_selected_action(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    selected_action_id: jnp.ndarray,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> HSMSelectedActionOutcome:
+    from .compiler import project_boundary_zero_knowledge
+    from .outcomes import selected_action_outcome
+
+    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
+        result = project_boundary_zero_knowledge(
             projection,
             request,
             compilation,
@@ -348,6 +436,17 @@ def evaluate_hsm_staged(
     begin_request = getattr(executor, "begin_request", None)
     if begin_request is not None:
         begin_request()
+    boundary_zero = int(request.target_boundary) == 0
+    chronological_operation = (
+        _compile_boundary_zero_chronological_knowledge
+        if boundary_zero
+        else _compile_chronological_knowledge
+    )
+    semantic_operation = (
+        _compile_boundary_zero_semantics
+        if boundary_zero
+        else _compile_multi_root_semantics
+    )
     projection = executor.execute(
         HSMExecutionStage.OBSERVER_REPLAY_PROJECTION,
         _project_observer_replay,
@@ -357,7 +456,7 @@ def evaluate_hsm_staged(
     )
     compilation, chronological_defect = executor.execute(
         HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION,
-        _compile_chronological_knowledge,
+        chronological_operation,
         projection,
         request,
         capacity_manifest=capacity_manifest,
@@ -367,7 +466,7 @@ def evaluate_hsm_staged(
     else:
         multi_root, multi_root_defect = executor.execute(
             HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION,
-            _compile_multi_root_semantics,
+            semantic_operation,
             projection,
             compilation,
             request,
@@ -375,9 +474,14 @@ def evaluate_hsm_staged(
         )
         if int(multi_root_defect) == int(CompiledProgramInvariantDefect.VALID):
             if isinstance(output_mode, FullDiagnosticMode):
+                solve_operation = (
+                    _solve_and_project_boundary_zero_full_diagnostic
+                    if boundary_zero
+                    else _solve_and_project_full_diagnostic
+                )
                 return executor.execute(
                     HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
-                    _solve_and_project_full_diagnostic,
+                    solve_operation,
                     projection,
                     request,
                     compilation,
@@ -385,9 +489,14 @@ def evaluate_hsm_staged(
                     capacity_manifest=capacity_manifest,
                 )
             assert selected_action_id is not None
+            solve_operation = (
+                _solve_and_project_boundary_zero_selected_action
+                if boundary_zero
+                else _solve_and_project_selected_action
+            )
             return executor.execute(
                 HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
-                _solve_and_project_selected_action,
+                solve_operation,
                 projection,
                 request,
                 compilation,
