@@ -1,4 +1,4 @@
-"""Profiling-only HSM implementation and device measurement contract."""
+"""Instrumented canonical HSM adapter and device measurement contract."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from .archive import ArchiveReplaySpine
-from .contract import HSMFullDiagnosticOutcome
+from .contract import FullDiagnosticMode, HSMFullDiagnosticOutcome
 from .manifests import InstrumentationMode
 
 UINT32_MAX = (1 << 32) - 1
@@ -554,7 +554,7 @@ def materialize_profiled_evaluation(
 
 
 class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
-    """Separately selected full-diagnostic implementation for profiling only."""
+    """Instrumented canonical full-diagnostic implementation for profiling."""
 
     def __init__(
         self,
@@ -573,20 +573,22 @@ class InstrumentedArchiveReplaySpine(ArchiveReplaySpine):
             stage_adapter = CanonicalFullDiagnosticProfileStages()
         self._stage_adapter = stage_adapter
 
-    def evaluate_hsm(self, *args: Any, **kwargs: Any) -> Any:
-        """Reject accidental use of the ordinary executable on this adapter."""
-
-        del args, kwargs
-        raise TypeError(
-            "profile implementation requires evaluate_profiled_full_diagnostic"
-        )
-
-    def evaluate_profiled_full_diagnostic(
+    def evaluate_hsm(
         self,
         archive: Any,
         request: Any,
+        *,
+        output_mode: Any,
+        selected_action_id: Any,
     ) -> ProfiledFullDiagnosticDeviceResult:
-        """Run one profile-only device computation without synchronizing."""
+        """Run one instrumented computation through the canonical operation."""
+
+        if not isinstance(output_mode, FullDiagnosticMode):
+            raise TypeError("profile instrumentation requires full-diagnostic mode")
+        if selected_action_id is not None:
+            raise ValueError(
+                "profile instrumentation does not accept a selected action ID"
+            )
 
         recorder = empty_device_measurement_recorder().add(
             HSMProfileCounter.EVALUATION_INVOCATIONS,
