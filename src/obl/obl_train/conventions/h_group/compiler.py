@@ -2544,8 +2544,15 @@ def _compile_guarded_program(
     """Compile temporal Knowledge Frames and identity constraints.
 
     Args:
+        archive: Observer Replay Projection containing privacy-safe physical
+            history through the evidence Replay Boundary.
+        request: Target/evidence coordinates and current-root action contract.
+        manifest: Static capacities and history bounds selected for the request.
         boundary_zero: Whether to construct only the current Boundary-0 rows
             and statically omit replay-dependent work.
+
+    Returns:
+        The compiled constraint program and bounded semantic-root index.
     """
 
     program = empty_constraint_program(manifest)
@@ -6064,6 +6071,17 @@ def _resolve_mistaken_actions(
     admitted simultaneously, and their convention Sources are disabled for
     the next pass. At most one new transition can be required per historical
     root, so ``target_boundary`` is a sufficient static iteration bound.
+
+    Args:
+        request: Evaluation coordinate whose target bounds historical roots.
+        compiled: Multi-root semantic program shared by every fixed-point pass.
+        initial: Mistaken Actions already established before the fixed point.
+        iteration_bound: Static pass bound selected from the target history
+            class. It must cover every historical root that can become mistaken.
+        exact_solver: Exact multi-root solver used for each necessary pass.
+
+    Returns:
+        The least fixed point of universally proven Mistaken Actions.
     """
 
     def solve_pass(
@@ -6122,8 +6140,22 @@ def _project_compiled_knowledge(
     """Project compiled knowledge through one statically selected executable.
 
     Args:
+        projection: Observer Replay Projection for the complete request.
+        request: Target/evidence coordinate being evaluated.
+        compilation: Chronological Knowledge compilation for the request.
+        multi_root: Multi-root semantic program and bounded root structures.
+        materialize_diagnoses: Whether to retain full correlated diagnoses.
+        correctness_capacities: Correctness-bearing result materialization bounds.
+        selected_action_id: Optional Canonical Action ID for projection mode.
+        exact_solver: Exact single-root solver used for final projection.
+        multi_root_solver: Exact shared solver used by Mistaken Action passes.
         boundary_zero: Whether to use the current-root-only projection and
             omit the unreachable Mistaken Action fixed point.
+        mistaken_iteration_bound: Static maximum number of Mistaken Action
+            passes for this request's target history class.
+
+    Returns:
+        A full-diagnostic computation or selected-action HSM Result.
     """
 
     seed_result = empty_hsm_result(

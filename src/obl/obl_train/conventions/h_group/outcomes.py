@@ -40,6 +40,12 @@ from .contract import (
 from .manifests import CapacityManifest, OutputMode, generate_capacity_manifest
 
 
+def _manifest_digest(manifest: CapacityManifest) -> tuple[int, ...]:
+    """Decode a generated manifest identity into its fixed-width digest."""
+
+    return tuple(bytes.fromhex(manifest.manifest_id.rsplit(":", 1)[-1]))
+
+
 @lru_cache(maxsize=2)
 def _generated_manifest_digests(
     output_mode: OutputMode,
@@ -49,8 +55,7 @@ def _generated_manifest_digests(
     digests: list[tuple[int, ...]] = []
     for num_players in range(2, 6):
         manifest = generate_capacity_manifest(num_players, output_mode=output_mode)
-        digest = bytes.fromhex(manifest.manifest_id.rsplit(":", 1)[-1])
-        digests.append(tuple(digest))
+        digests.append(_manifest_digest(manifest))
     return tuple(digests)
 
 
@@ -412,11 +417,7 @@ def _evaluation_failure(
     )
     if capacity_manifest is not None:
         manifest_id = jnp.asarray(
-            tuple(
-                bytes.fromhex(
-                    capacity_manifest.manifest_id.rsplit(":", 1)[-1]
-                )
-            ),
+            _manifest_digest(capacity_manifest),
             dtype=jnp.uint8,
         )
     return HSMEvaluationFailure(
@@ -752,11 +753,7 @@ def structural_preflight_failure_outcome(
     )
     if capacity_manifest is not None:
         manifest_id = jnp.asarray(
-            tuple(
-                bytes.fromhex(
-                    capacity_manifest.manifest_id.rsplit(":", 1)[-1]
-                )
-            ),
+            _manifest_digest(capacity_manifest),
             dtype=jnp.uint8,
         )
     report = outcome.failure.invariant_failure

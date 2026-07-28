@@ -424,7 +424,41 @@ def empty_device_measurement_recorder() -> DeviceMeasurementRecorder:
 
 @dataclass(frozen=True)
 class HSMWorkMeasurements:
-    """Stable profiling-only work attribution for one exact evaluation."""
+    """Stable profiling-only work attribution for one exact evaluation.
+
+    Attributes:
+        evaluation_invocations: Number of canonical HSM evaluations performed.
+        compiler_rows_emitted: Compiler rows considered before retention.
+        compiler_rows_retained: Compiler rows retained in the semantic program.
+        history_roots: Historical roots retained for multi-root evaluation.
+        convention_sources: Convention Application Sources retained in the
+            semantic program.
+        mistaken_action_pass_bound: Static upper bound on Mistaken Action
+            fixed-point passes.
+        slice_roots: Roots supplied to backwards slicing.
+        backwards_sliced_items: Program items retained by backwards slicing.
+        propagation_settled_queries: Queries settled during propagation.
+        propagation_executed_queries: Query propagations actually executed.
+        exact_queries: Exact Knowledge Queries performed.
+        witness_results: Exact queries proved by a witness.
+        exhaustion_results: Exact queries proved by exhaustive elimination.
+        branches: Exact-search branches created.
+        impossible_children: Exact-search children rejected as impossible.
+        semantic_dont_cares: Semantic decisions irrelevant to an output.
+        residual_merges: Equivalent residual states merged.
+        diagnosis_merges: Equivalent HSM Diagnoses merged losslessly.
+        correctness_capacity_pressure: Correctness-bearing capacity pressure.
+        backpressure_events: Work Arena scheduling backpressure events.
+        cache_fallbacks: Full-cache cases that continued with exact recomputation.
+        retained_diagnoses: Correlated HSM Diagnoses retained in the result.
+        mistaken_actions: Mistaken Actions proven by the fixed point.
+        cache_hits: Exact performance-cache hits.
+        cache_misses: Exact performance-cache misses.
+        transition_capacity: Transition capacity allocated for the request.
+        card_capacity: Stable Card capacity allocated for the request.
+        connection_capacity: Play Connection capacity allocated for the request.
+        obligation_capacity: Connection Obligation capacity for the request.
+    """
 
     evaluation_invocations: MeasurementCounter
     compiler_rows_emitted: MeasurementCounter | None

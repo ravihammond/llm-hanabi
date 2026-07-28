@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -60,6 +61,29 @@ from obl.obl_train.conventions.h_group.profile_worker import (
     decode_profile_config,
     encode_profile_config,
 )
+
+
+@pytest.mark.jax
+def test_owner_nonzero_short_history_installed_profiler_scenario() -> None:
+    """The installed profiler reports bounded work for one nonzero history.
+
+    This owner-run scenario executes the real canonical HSM and is deliberately
+    excluded from fast implementation validation.
+    """
+
+    completed = subprocess.run(
+        ("uv", "run", "hsm-profiler", "--preset-actions", "0"),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=130,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "HSM PROFILER" in completed.stdout
+    assert "Historical Roots: 1" in completed.stdout
+    assert "Convention Sources:" in completed.stdout
+    assert "Mistaken Action Pass Bound: 1" in completed.stdout
 
 
 def test_supervised_worker_returns_success_after_ordered_protocol(tmp_path) -> None:
@@ -1689,6 +1713,7 @@ def test_success_report_has_stable_golden_text_and_row_order() -> None:
         "Acting Roster Player: 1\n"
         "Traversal Source: preset\n"
         "Instrumentation Mode: counters\n"
+        "Timeline: disabled\n"
         "\n"
         "TIMING\n"
         "Startup: 0.001 s\n"

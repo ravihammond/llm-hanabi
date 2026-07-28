@@ -1704,7 +1704,8 @@ def generate_capacity_manifest(
         Generated compiler, solver, cache, and byte capacities.
 
     Raises:
-        ValueError: If the topology or a cache capacity is unsupported.
+        ValueError: If the topology, output mode, cache capacity, or supplied
+            target/evidence coordinate pair is unsupported or invalid.
     """
 
     if any(
