@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import fields
+import inspect
 from typing import Any
 
 import jax
@@ -11,10 +13,13 @@ import pytest
 
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import archive as archive_module
+from obl.obl_train.conventions.h_group import compiler as compiler_module
 from obl.obl_train.conventions.h_group import manifests as h_group_manifests
+from obl.obl_train.conventions.h_group import pipeline as pipeline_module
 from obl.obl_train.conventions.h_group import program as h_group_program
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
+    NUM_IDENTITIES,
     HSMInvariantDefect,
     empty_hsm_result,
 )
@@ -34,6 +39,28 @@ from obl.obl_train.conventions.h_group.outcomes import (
 from obl.obl_train.conventions.h_group.program import CompiledProgramInvariantDefect
 
 _SUPPORTED_TOPOLOGY_ACTION_COUNTS = ((2, 21), (3, 31), (4, 39), (5, 49))
+
+
+def _called_function_names(function: Any) -> set[str]:
+    """Return direct function names called by one Python function."""
+
+    tree = ast.parse(inspect.getsource(function))
+    return {
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+
+
+def _called_names(nodes: list[ast.stmt]) -> set[str]:
+    """Return direct function names called beneath AST statements."""
+
+    return {
+        node.func.id
+        for statement in nodes
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
 
 
 def _standard_deck_order() -> list[tuple[int, int]]:
@@ -94,6 +121,40 @@ class _MalformedChronologicalExecutor:
         )
 
 
+class _BoundaryZeroGeneralStageExecutor(HSMStageExecutor):
+    """Run Boundary-0 requests through the retained general stage operations."""
+
+    def execute(
+        self,
+        stage: HSMExecutionStage,
+        operation: Any,
+        *arguments: Any,
+        capacity_manifest: Any,
+    ) -> Any:
+        """Substitute the general operation while retaining the public pipeline."""
+
+        general_operation = {
+            pipeline_module._compile_boundary_zero_chronological_knowledge: (
+                pipeline_module._compile_chronological_knowledge
+            ),
+            pipeline_module._compile_boundary_zero_semantics: (
+                pipeline_module._compile_multi_root_semantics
+            ),
+            pipeline_module._solve_and_project_boundary_zero_full_diagnostic: (
+                pipeline_module._solve_and_project_full_diagnostic
+            ),
+            pipeline_module._solve_and_project_boundary_zero_selected_action: (
+                pipeline_module._solve_and_project_selected_action
+            ),
+        }.get(operation, operation)
+        return super().execute(
+            stage,
+            general_operation,
+            *arguments,
+            capacity_manifest=capacity_manifest,
+        )
+
+
 def _boundary_zero_archive(
     executor: Any,
     *,
@@ -112,6 +173,71 @@ def _boundary_zero_archive(
         ),
     )
     return implementation, archive
+
+
+def test_boundary_zero_compiler_uses_static_current_boundary_builders() -> None:
+    """Boundary 0 omits capacity-wide history builders from its static branch."""
+
+    calls = _called_function_names(compiler_module._compile_guarded_program)
+
+    assert "_compile_boundary_zero_knowledge_frames" in calls
+    assert "_compile_boundary_zero_copy_cardinalities" in calls
+
+
+def test_boundary_zero_static_builders_emit_only_current_rows() -> None:
+    """Boundary-0 builders retain fixed tables without padded valid history."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(
+        2,
+        output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+    frames = compiler_module._compile_boundary_zero_knowledge_frames(
+        program,
+        manifest,
+    )
+    implementation, archive = _boundary_zero_archive(
+        _RecordingStageExecutor(),
+        generation_id=178,
+    )
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    projection = archive_module.project_observer_replay(archive, request)
+    cardinalities = compiler_module._compile_boundary_zero_copy_cardinalities(
+        program,
+        projection,
+        request,
+    )
+
+    assert int(frames.count) == 2 * compiler_module._FRAME_KIND_COUNT
+    assert int(jnp.sum(frames.valid)) == int(frames.count)
+    assert not bool(jnp.any(frames.valid[int(frames.count) :]))
+    assert int(cardinalities.count) == NUM_IDENTITIES
+    assert int(jnp.sum(cardinalities.valid)) == NUM_IDENTITIES
+    assert not bool(jnp.any(cardinalities.valid[NUM_IDENTITIES:]))
+
+
+def test_boundary_zero_projection_statically_omits_mistaken_action_resolution() -> None:
+    """Boundary 0 excludes the Mistaken Action loop with a Python-static branch."""
+
+    tree = ast.parse(inspect.getsource(compiler_module._project_compiled_knowledge))
+    boundary_branch = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "boundary_zero"
+    )
+
+    assert "_resolve_mistaken_actions" not in _called_names(boundary_branch.body)
+    assert "_resolve_mistaken_actions" in _called_names(boundary_branch.orelse)
 
 
 def test_each_shared_stage_is_lowered_compiled_dispatched_and_synchronized() -> None:
@@ -180,6 +306,12 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages(
 
     assert result is outcome
     assert [call[0] for call in executor.calls] == list(HSMExecutionStage)
+    assert [call[1] for call in executor.calls] == [
+        pipeline_module._project_observer_replay,
+        pipeline_module._compile_boundary_zero_chronological_knowledge,
+        pipeline_module._compile_boundary_zero_semantics,
+        pipeline_module._solve_and_project_boundary_zero_full_diagnostic,
+    ]
     request = executor.calls[0][2][1]
     assert executor.calls[0][2] == (archive, request)
     assert executor.calls[1][2] == (projection, request)
@@ -198,9 +330,7 @@ def test_public_full_diagnostic_passes_complete_data_through_four_stages(
     assert all(manifest == expected for manifest in manifests)
     program = h_group_program.empty_constraint_program(manifests[0])
     assert program.knowledge_queries.valid.shape == (
-        expected.compiler.table_rows[
-            h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES
-        ],
+        expected.compiler.table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES],
     )
     if num_players == 2:
         assert program.knowledge_queries.valid.shape == (72_000,)
@@ -258,6 +388,12 @@ def test_public_selected_action_uses_the_shared_stage_executor(
 
     assert result is outcome
     assert executor.stages == list(HSMExecutionStage)
+    assert [call[1] for call in executor.calls] == [
+        pipeline_module._project_observer_replay,
+        pipeline_module._compile_boundary_zero_chronological_knowledge,
+        pipeline_module._compile_boundary_zero_semantics,
+        pipeline_module._solve_and_project_boundary_zero_selected_action,
+    ]
     expected = h_group_manifests.generate_capacity_manifest(
         num_players,
         output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
@@ -317,6 +453,60 @@ def test_compiled_selected_action_dispatches_the_shared_host_stages() -> None:
     assert bool(outcome.success_valid)
     assert int(outcome.success.selected_action_id) == 5
     assert executor.stages == list(HSMExecutionStage)
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize(
+    ("num_players", "action_count"),
+    _SUPPORTED_TOPOLOGY_ACTION_COUNTS,
+)
+@pytest.mark.parametrize(
+    "output_mode",
+    (h_group.FullDiagnosticMode(), h_group.SelectedActionMode()),
+    ids=("full-diagnostic", "selected-action"),
+)
+def test_owner_boundary_zero_specialization_matches_general_public_outcome(
+    num_players: int,
+    action_count: int,
+    output_mode: h_group.FullDiagnosticMode | h_group.SelectedActionMode,
+) -> None:
+    """Specialized and general Boundary-0 paths publish identical outcomes.
+
+    This owner-run scenario executes the real canonical HSM and is deliberately
+    excluded from fast implementation validation.
+    """
+
+    specialized = h_group.ArchiveReplaySpine(stage_executor=HSMStageExecutor())
+    general = h_group.ArchiveReplaySpine(
+        stage_executor=_BoundaryZeroGeneralStageExecutor()
+    )
+    archive = h_group.initialize_archive(
+        specialized,
+        generation_id=jnp.asarray(178, dtype=jnp.uint32),
+        boundary_zero_game=h_group.boundary_zero_from_deck_order(
+            _standard_deck_order(),
+            num_players=num_players,
+        ),
+    )
+    arguments = {
+        "target_boundary": jnp.asarray(0, dtype=jnp.int16),
+        "evidence_boundary": jnp.asarray(0, dtype=jnp.int16),
+        "perspective_player": jnp.asarray(0, dtype=jnp.int8),
+        "action_count": jnp.asarray(action_count, dtype=jnp.int8),
+        "noop_action_id": jnp.asarray(action_count - 1, dtype=jnp.int8),
+        "legal_action_mask": jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        "semantic_profile": h_group.semantic_profile_from_config({}),
+        "output_mode": output_mode,
+    }
+    if isinstance(output_mode, h_group.SelectedActionMode):
+        arguments["selected_action_id"] = jnp.asarray(0, dtype=jnp.int8)
+
+    specialized_outcome = h_group.evaluate_hsm(specialized, archive, **arguments)
+    general_outcome = h_group.evaluate_hsm(general, archive, **arguments)
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, specialized_outcome, general_outcome)
+    )
 
 
 def test_profiler_instruments_the_shared_backend_without_semantic_composition() -> None:

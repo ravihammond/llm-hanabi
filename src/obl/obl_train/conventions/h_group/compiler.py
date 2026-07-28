@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from flax import struct
 import jax
 import jax.numpy as jnp
@@ -524,7 +526,7 @@ def _project_historical_card_notes(
     )
 
 
-@jit
+@partial(jit, static_argnames=("include_history",))
 def _project_candidate_clues(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
@@ -532,8 +534,16 @@ def _project_candidate_clues(
     program: GuardedTemporalConstraintProgram,
     roots: CompiledSemanticRootIndex,
     disabled_source_transitions: jnp.ndarray,
+    *,
+    include_history: bool = True,
 ) -> HSMResult:
-    """Classify physically legal focused clues at the selected boundary."""
+    """Classify physically legal focused clues at the selected boundary.
+
+    Args:
+        include_history: Whether historical touches and ready-Play sources may
+            contribute to current clue meaning. Boundary 0 passes `False` so
+            those unreachable operations are not staged.
+    """
 
     action_axis = jnp.arange(request.legal_action_mask.shape[0], dtype=jnp.int32)
     acting_player = archive.current_player[request.target_boundary]
@@ -570,12 +580,15 @@ def _project_candidate_clues(
     attributes = jnp.where(is_color[:, None], colors, ranks)
     touched = card_valid & (attributes == clue_value[:, None]) & clue_valid[:, None]
 
-    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
-    previously_touched_by_card = jnp.any(
-        archive.touched_card_mask
-        & (transition_axis[:, None] < request.target_boundary),
-        axis=0,
-    )
+    if include_history:
+        transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+        previously_touched_by_card = jnp.any(
+            archive.touched_card_mask
+            & (transition_axis[:, None] < request.target_boundary),
+            axis=0,
+        )
+    else:
+        previously_touched_by_card = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
     previously_touched = previously_touched_by_card[safe_cards] & card_valid
     newly_touched = touched & ~previously_touched
     slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
@@ -609,14 +622,22 @@ def _project_candidate_clues(
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
     card_in_hand = archive.card_zone[request.target_boundary] == int(CardZone.HAND)
     card_owner = archive.card_owner_seat[request.target_boundary]
-    unambiguous_ready_play = _historical_unambiguous_ready_play_cards(
-        archive,
-        request.target_boundary,
-        disabled_source_transitions,
-    )
-    actor_literal_masks = _literal_identity_masks_for_observer(
-        archive, request.target_boundary, acting_player
-    )
+    if include_history:
+        unambiguous_ready_play = _historical_unambiguous_ready_play_cards(
+            archive,
+            request.target_boundary,
+            disabled_source_transitions,
+        )
+        actor_literal_masks = _literal_identity_masks_for_observer(
+            archive, request.target_boundary, acting_player
+        )
+    else:
+        unambiguous_ready_play = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
+        actor_literal_masks = jnp.full(
+            (MAX_CARDS,),
+            _FULL_IDENTITY_MASK,
+            dtype=jnp.uint32,
+        )
     note_cards = jnp.clip(result.card_notes.stable_card_id, 0, MAX_CARDS - 1)
     semantic_ready_mask_by_card = (
         jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
@@ -1204,7 +1225,7 @@ def _project_play_responses(
     return result.replace(action_classification=classification)
 
 
-@jit
+@partial(jit, static_argnames=("include_history",))
 def _project_discards(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
@@ -1212,8 +1233,16 @@ def _project_discards(
     program: GuardedTemporalConstraintProgram,
     solver_state: SolverState,
     semantic_actor: jnp.ndarray,
+    *,
+    include_history: bool = True,
 ) -> HSMResult:
-    """Classify known-Trash and ordinary chop discard targets."""
+    """Classify known-Trash and ordinary chop discard targets.
+
+    Args:
+        include_history: Whether prior touches, discard frames, and earlier
+            chop discards may contribute. Boundary 0 passes `False` so replay
+            processing is absent from its staged program.
+    """
 
     slot_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
     action_in_topology = slot_axis < archive.hand_size
@@ -1238,12 +1267,15 @@ def _project_discards(
 
     current_cards = result.card_notes.stable_card_id
     safe_cards = jnp.clip(current_cards, 0, MAX_CARDS - 1)
-    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
-    previously_touched_by_card = jnp.any(
-        archive.touched_card_mask
-        & (transition_axis[:, None] < request.target_boundary),
-        axis=0,
-    )
+    if include_history:
+        transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
+        previously_touched_by_card = jnp.any(
+            archive.touched_card_mask
+            & (transition_axis[:, None] < request.target_boundary),
+            axis=0,
+        )
+    else:
+        previously_touched_by_card = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
     chop_candidates = (
         result.card_notes.valid & ~previously_touched_by_card[safe_cards] & ~known_trash
     )
@@ -1254,87 +1286,94 @@ def _project_discards(
     discard_target = jnp.where(has_known_trash, known_trash, chop & has_chop)
     target_established = has_known_trash | has_chop
 
-    historical_hands = archive.hand_card_ids[
-        transition_axis, jnp.clip(archive.transition_actor, 0, MAX_PLAYERS - 1)
-    ]
-    historical_valid = historical_hands >= 0
-    historical_safe_cards = jnp.clip(historical_hands, 0, MAX_CARDS - 1)
-    # Shift cumulative touches by one transition so historical chop and Trash
-    # are reconstructed strictly from the actor's pre-action Knowledge Frame.
-    touched_before = jnp.cumsum(archive.touched_card_mask.astype(jnp.int16), axis=0) > 0
-    touched_before = jnp.concatenate(
-        (jnp.zeros_like(touched_before[:1]), touched_before[:-1]), axis=0
-    )
-    historical_touched = touched_before[transition_axis[:, None], historical_safe_cards]
-
-    # Re-solve only historical discard frames so negative clues and exact copy
-    # elimination are interpreted from each actor's pre-action knowledge.
-    historical_known_trash = jnp.zeros_like(historical_valid)
-
-    def classify_historical_trash(
-        index: jnp.ndarray, known_trash_by_transition: jnp.ndarray
-    ) -> jnp.ndarray:
-        is_prior_discard = (index < request.target_boundary) & (
-            archive.transition_action_kind[index] == int(ActionKind.DISCARD)
+    if include_history:
+        historical_hands = archive.hand_card_ids[
+            transition_axis, jnp.clip(archive.transition_actor, 0, MAX_PLAYERS - 1)
+        ]
+        historical_valid = historical_hands >= 0
+        historical_safe_cards = jnp.clip(historical_hands, 0, MAX_CARDS - 1)
+        # Shift cumulative touches by one transition so historical chop and Trash
+        # are reconstructed strictly from the actor's pre-action Knowledge Frame.
+        touched_before = (
+            jnp.cumsum(archive.touched_card_mask.astype(jnp.int16), axis=0) > 0
         )
-
-        def solve(current_known_trash: jnp.ndarray) -> jnp.ndarray:
-            actor = jnp.clip(archive.transition_actor[index], 0, MAX_PLAYERS - 1)
-            frame_id = _knowledge_frame_id(
-                index,
-                actor,
-                archive.num_players,
-                KnowledgeFrameKind.PRE_ACTION,
-            )
-            solution = solve_knowledge_frame(program, frame_id, solver_state)
-            cards = historical_safe_cards[index]
-            candidate_masks = solution.identity_domains[cards]
-            historical_trash_identity_mask = _trash_identity_mask(
-                archive.fireworks[index]
-            )
-            historical_trash_identity_mask |= _known_duplicate_trash_identity_mask(
-                archive, index, actor, candidate_masks
-            )
-            known_trash_for_hand = _known_trash(
-                candidate_masks,
-                historical_trash_identity_mask,
-                historical_valid[index] & solution.card_valid[cards],
-            )
-            return current_known_trash.at[index].set(known_trash_for_hand)
-
-        return lax.cond(
-            is_prior_discard,
-            solve,
-            lambda current_known_trash: current_known_trash,
-            known_trash_by_transition,
+        touched_before = jnp.concatenate(
+            (jnp.zeros_like(touched_before[:1]), touched_before[:-1]), axis=0
         )
+        historical_touched = touched_before[
+            transition_axis[:, None], historical_safe_cards
+        ]
 
-    historical_known_trash = lax.fori_loop(
-        0,
-        MAX_TRANSITIONS,
-        classify_historical_trash,
-        historical_known_trash,
-    )
-    historical_chop_slot = jnp.min(
-        jnp.where(
-            historical_valid & ~historical_touched & ~historical_known_trash,
-            slot_axis[None, :],
-            MAX_HAND_SIZE,
-        ),
-        axis=1,
-    )
-    historical_chop_card = jnp.take_along_axis(
-        historical_hands,
-        jnp.clip(historical_chop_slot, 0, MAX_HAND_SIZE - 1)[:, None],
-        axis=1,
-    )[:, 0]
-    prior_chop_discard = (
-        (transition_axis < request.target_boundary)
-        & (archive.transition_action_kind == int(ActionKind.DISCARD))
-        & (archive.transition_card_id == historical_chop_card)
-        & (historical_chop_slot < archive.hand_size)
-    )
-    early_game = ~jnp.any(prior_chop_discard)
+        # Re-solve only historical discard frames so negative clues and exact copy
+        # elimination are interpreted from each actor's pre-action knowledge.
+        historical_known_trash = jnp.zeros_like(historical_valid)
+
+        def classify_historical_trash(
+            index: jnp.ndarray, known_trash_by_transition: jnp.ndarray
+        ) -> jnp.ndarray:
+            is_prior_discard = (index < request.target_boundary) & (
+                archive.transition_action_kind[index] == int(ActionKind.DISCARD)
+            )
+
+            def solve(current_known_trash: jnp.ndarray) -> jnp.ndarray:
+                actor = jnp.clip(archive.transition_actor[index], 0, MAX_PLAYERS - 1)
+                frame_id = _knowledge_frame_id(
+                    index,
+                    actor,
+                    archive.num_players,
+                    KnowledgeFrameKind.PRE_ACTION,
+                )
+                solution = solve_knowledge_frame(program, frame_id, solver_state)
+                cards = historical_safe_cards[index]
+                candidate_masks = solution.identity_domains[cards]
+                historical_trash_identity_mask = _trash_identity_mask(
+                    archive.fireworks[index]
+                )
+                historical_trash_identity_mask |= _known_duplicate_trash_identity_mask(
+                    archive, index, actor, candidate_masks
+                )
+                known_trash_for_hand = _known_trash(
+                    candidate_masks,
+                    historical_trash_identity_mask,
+                    historical_valid[index] & solution.card_valid[cards],
+                )
+                return current_known_trash.at[index].set(known_trash_for_hand)
+
+            return lax.cond(
+                is_prior_discard,
+                solve,
+                lambda current_known_trash: current_known_trash,
+                known_trash_by_transition,
+            )
+
+        historical_known_trash = lax.fori_loop(
+            0,
+            MAX_TRANSITIONS,
+            classify_historical_trash,
+            historical_known_trash,
+        )
+        historical_chop_slot = jnp.min(
+            jnp.where(
+                historical_valid & ~historical_touched & ~historical_known_trash,
+                slot_axis[None, :],
+                MAX_HAND_SIZE,
+            ),
+            axis=1,
+        )
+        historical_chop_card = jnp.take_along_axis(
+            historical_hands,
+            jnp.clip(historical_chop_slot, 0, MAX_HAND_SIZE - 1)[:, None],
+            axis=1,
+        )[:, 0]
+        prior_chop_discard = (
+            (transition_axis < request.target_boundary)
+            & (archive.transition_action_kind == int(ActionKind.DISCARD))
+            & (archive.transition_card_id == historical_chop_card)
+            & (historical_chop_slot < archive.hand_size)
+        )
+        early_game = ~jnp.any(prior_chop_discard)
+    else:
+        early_game = jnp.asarray(True, dtype=jnp.bool_)
     clue_meaning = jnp.any(result.action_classification.focused_meaning_mask, axis=1)
     tempo = result.action_classification.semantic_evidence_mask[
         :, int(EvidenceFlag.TEMPO)
@@ -2354,6 +2393,31 @@ def _compile_knowledge_frames(
     )
 
 
+def _compile_boundary_zero_knowledge_frames(
+    program: GuardedTemporalConstraintProgram,
+    manifest: CapacityManifest,
+) -> KnowledgeFrameTable:
+    """Emit only the current-boundary Knowledge Frame rows.
+
+    The returned table retains its manifest-defined fixed shape, but all
+    construction work is statically bounded by the topology's Boundary-0 row
+    count instead of the maximum replay history.
+    """
+
+    count = manifest.topology.num_players * _FRAME_KIND_COUNT
+    axis = jnp.arange(count, dtype=jnp.int32)
+    frames = program.knowledge_frames
+    return frames.replace(
+        count=jnp.asarray(count, dtype=jnp.int32),
+        valid=frames.valid.at[:count].set(True),
+        kind=frames.kind.at[:count].set((axis % _FRAME_KIND_COUNT).astype(jnp.uint8)),
+        boundary=frames.boundary.at[:count].set(jnp.int16(0)),
+        observer_player=frames.observer_player.at[:count].set(
+            (axis // _FRAME_KIND_COUNT).astype(jnp.int8)
+        ),
+    )
+
+
 def _compile_copy_cardinalities(
     program: GuardedTemporalConstraintProgram,
     projection: ObserverReplayProjection,
@@ -2412,16 +2476,89 @@ def _compile_copy_cardinalities(
     )
 
 
+def _compile_boundary_zero_copy_cardinalities(
+    program: GuardedTemporalConstraintProgram,
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+) -> CardinalityTable:
+    """Emit the 25 Boundary-0 standard-deck copy constraints.
+
+    Evidence-bounded membership still includes every card available to the
+    selected outer observer, including legally available hindsight evidence.
+    Only the current root's identity rows are constructed before they are
+    scattered into the manifest-shaped table.
+    """
+
+    evidence_card = (projection.card_birth_boundary >= 0) & (
+        projection.card_birth_boundary <= request.evidence_boundary
+    )
+    card_count = jnp.sum(evidence_card, dtype=jnp.int32)
+    member_card_ids = jnp.nonzero(
+        evidence_card,
+        size=MAX_CARDS,
+        fill_value=0,
+    )[0]
+    member_card_ids = jnp.where(
+        jnp.arange(MAX_CARDS, dtype=jnp.int32) < card_count,
+        member_card_ids,
+        jnp.asarray(-1, dtype=jnp.int32),
+    )
+    identity = jnp.arange(NUM_IDENTITIES, dtype=jnp.int32)
+    frame_ids = _knowledge_frame_id(
+        jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int32),
+        request.perspective_player,
+        projection.num_players,
+        KnowledgeFrameKind.ONTIC,
+    )
+    table = program.cardinalities
+    rows = slice(0, NUM_IDENTITIES)
+    return table.replace(
+        count=jnp.asarray(NUM_IDENTITIES, dtype=jnp.int32),
+        valid=table.valid.at[rows].set(True),
+        frame_id=table.frame_id.at[rows].set(frame_ids),
+        member_count=table.member_count.at[rows].set(card_count),
+        member_card_ids=table.member_card_ids.at[rows].set(
+            jnp.broadcast_to(
+                member_card_ids,
+                (NUM_IDENTITIES, MAX_CARDS),
+            )
+        ),
+        minimum_count=table.minimum_count.at[rows].set(jnp.uint8(0)),
+        maximum_count=table.maximum_count.at[rows].set(_COPY_COUNTS),
+        identity_mask=table.identity_mask.at[rows].set(
+            jnp.left_shift(
+                jnp.asarray(1, dtype=jnp.uint32),
+                identity.astype(jnp.uint32),
+            )
+        ),
+    )
+
+
 def _compile_guarded_program(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     manifest: CapacityManifest,
+    *,
+    boundary_zero: bool = False,
 ) -> tuple[GuardedTemporalConstraintProgram, CompiledSemanticRootIndex]:
-    """Compile temporal Knowledge Frames and identity constraints."""
+    """Compile temporal Knowledge Frames and identity constraints.
+
+    Args:
+        boundary_zero: Whether to construct only the current Boundary-0 rows
+            and statically omit replay-dependent work.
+    """
 
     program = empty_constraint_program(manifest)
-    frames = _compile_knowledge_frames(program, archive, request, manifest)
-    frame_capacity = frames.valid.shape[0]
+    frames = (
+        _compile_boundary_zero_knowledge_frames(program, manifest)
+        if boundary_zero
+        else _compile_knowledge_frames(program, archive, request, manifest)
+    )
+    frame_work_count = (
+        manifest.topology.num_players * _FRAME_KIND_COUNT
+        if boundary_zero
+        else frames.valid.shape[0]
+    )
 
     restriction_capacity = manifest.compiler.table_rows[
         ProgramTable.IDENTITY_RESTRICTIONS
@@ -2429,7 +2566,7 @@ def _compile_guarded_program(
     # Epistemic frames contain only cards born by their historical boundary.
     # Ontic frames also contain evidence-visible future births so they can
     # constrain physical feasibility without receiving historical semantics.
-    opportunity_count = frame_capacity * MAX_CARDS
+    opportunity_count = frame_work_count * MAX_CARDS
     opportunity_axis = jnp.arange(opportunity_count, dtype=jnp.int32)
     opportunity_frame = opportunity_axis // MAX_CARDS
     opportunity_card = opportunity_axis % MAX_CARDS
@@ -2447,9 +2584,12 @@ def _compile_guarded_program(
         & (born <= latest_relevant_boundary)
     )
     restriction_count = jnp.sum(opportunity_valid, dtype=jnp.int32)
+    restriction_work_capacity = (
+        opportunity_count if boundary_zero else restriction_capacity
+    )
     selected = jnp.nonzero(
         opportunity_valid,
-        size=restriction_capacity,
+        size=restriction_work_capacity,
         fill_value=0,
     )[0]
     selected_frames = opportunity_frame[selected]
@@ -2457,11 +2597,11 @@ def _compile_guarded_program(
     selected_boundaries = frames.boundary[selected_frames]
     selected_observers = frames.observer_player[selected_frames]
     selected_kinds = frames.kind[selected_frames]
-    restriction_axis = jnp.arange(restriction_capacity, dtype=jnp.int32)
+    restriction_axis = jnp.arange(restriction_work_capacity, dtype=jnp.int32)
     restriction_valid = restriction_axis < restriction_count
 
     literal_domains = jnp.full(
-        (restriction_capacity,), _FULL_IDENTITY_MASK, dtype=jnp.uint32
+        (restriction_work_capacity,), _FULL_IDENTITY_MASK, dtype=jnp.uint32
     )
 
     def apply_literal_clue(index: jnp.ndarray, current: jnp.ndarray) -> jnp.ndarray:
@@ -2493,9 +2633,10 @@ def _compile_guarded_program(
             current,
         )
 
-    literal_domains = lax.fori_loop(
-        0, MAX_TRANSITIONS, apply_literal_clue, literal_domains
-    )
+    if not boundary_zero:
+        literal_domains = lax.fori_loop(
+            0, MAX_TRANSITIONS, apply_literal_clue, literal_domains
+        )
     zones = archive.card_zone[selected_boundaries, selected_cards]
     owners = archive.card_owner_seat[selected_boundaries, selected_cards]
     hidden_from_observer = (zones == int(CardZone.HAND)) & (
@@ -2511,14 +2652,20 @@ def _compile_guarded_program(
         ontic_domains & observer_domains,
         observer_domains,
     )
-    restrictions = program.identity_restrictions.replace(
+    restrictions = program.identity_restrictions
+    restriction_rows = slice(0, restriction_work_capacity)
+    restrictions = restrictions.replace(
         count=restriction_count,
-        valid=restriction_valid,
-        frame_id=jnp.where(restriction_valid, selected_frames, -1),
-        card_id=jnp.where(restriction_valid, selected_cards, -1),
-        allowed_identity_mask=jnp.where(
-            restriction_valid, allowed_domains, jnp.uint32(0)
+        valid=restrictions.valid.at[restriction_rows].set(restriction_valid),
+        frame_id=restrictions.frame_id.at[restriction_rows].set(
+            jnp.where(restriction_valid, selected_frames, -1)
         ),
+        card_id=restrictions.card_id.at[restriction_rows].set(
+            jnp.where(restriction_valid, selected_cards, -1)
+        ),
+        allowed_identity_mask=restrictions.allowed_identity_mask.at[
+            restriction_rows
+        ].set(jnp.where(restriction_valid, allowed_domains, jnp.uint32(0))),
     )
 
     decision_capacity = manifest.compiler.table_rows[ProgramTable.DECISIONS]
@@ -2539,23 +2686,34 @@ def _compile_guarded_program(
     # locates their ordinary compiler-owned branch Guards.
     boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int32)
     transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int32)
-    accepted_action_ids = jax.vmap(
-        lambda transition: _accepted_transition_action_id(archive, transition)
-    )(transition_axis)
-    accepted_action_ids = jnp.concatenate(
-        (accepted_action_ids, jnp.asarray([-1], dtype=jnp.int8))
-    )
-    transition_is_clue = (
-        archive.transition_action_kind == int(ActionKind.REVEAL_COLOR)
-    ) | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
-    transition_is_clue = jnp.concatenate(
-        (transition_is_clue, jnp.asarray([False], dtype=jnp.bool_))
-    )
-    historical_root_action = (
-        (boundary_axis[:, None] < request.target_boundary)
-        & transition_is_clue[:, None]
-        & (action_axis[None, :] == accepted_action_ids[:, None])
-    )
+    if boundary_zero:
+        accepted_action_ids = jnp.full(
+            (MAX_BOUNDARIES,),
+            -1,
+            dtype=jnp.int8,
+        )
+        historical_root_action = jnp.zeros(
+            (MAX_BOUNDARIES, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        )
+    else:
+        accepted_action_ids = jax.vmap(
+            lambda transition: _accepted_transition_action_id(archive, transition)
+        )(transition_axis)
+        accepted_action_ids = jnp.concatenate(
+            (accepted_action_ids, jnp.asarray([-1], dtype=jnp.int8))
+        )
+        transition_is_clue = (
+            archive.transition_action_kind == int(ActionKind.REVEAL_COLOR)
+        ) | (archive.transition_action_kind == int(ActionKind.REVEAL_RANK))
+        transition_is_clue = jnp.concatenate(
+            (transition_is_clue, jnp.asarray([False], dtype=jnp.bool_))
+        )
+        historical_root_action = (
+            (boundary_axis[:, None] < request.target_boundary)
+            & transition_is_clue[:, None]
+            & (action_axis[None, :] == accepted_action_ids[:, None])
+        )
     current_root_action = (
         (boundary_axis[:, None] == request.target_boundary)
         & clue_action[None, :]
@@ -2718,13 +2876,22 @@ def _compile_guarded_program(
         ),
     )
 
-    cardinalities = _compile_copy_cardinalities(program, archive, request, manifest)
+    cardinalities = (
+        _compile_boundary_zero_copy_cardinalities(program, archive, request)
+        if boundary_zero
+        else _compile_copy_cardinalities(program, archive, request, manifest)
+    )
+    root_valid = (
+        boundary_axis == 0
+        if boundary_zero
+        else boundary_axis <= request.target_boundary
+    )
     root_index = CompiledSemanticRootIndex(
-        valid=boundary_axis <= request.target_boundary,
+        valid=root_valid,
         outer_observer=request.perspective_player,
         root_boundary=boundary_axis.astype(jnp.int16),
         historical_actor=jnp.where(
-            boundary_axis <= request.target_boundary,
+            root_valid,
             archive.current_player[boundary_axis],
             jnp.asarray(-1, dtype=jnp.int8),
         ),
@@ -2782,11 +2949,63 @@ def compile_chronological_knowledge(
         The transient guarded program and current observer projection.
     """
 
+    return _compile_chronological_knowledge(
+        projection,
+        request,
+        manifest,
+        boundary_zero=False,
+    )
+
+
+def compile_boundary_zero_chronological_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    manifest: CapacityManifest,
+) -> ChronologicalKnowledgeCompilation:
+    """Compile Boundary 0 without staging replay or historical-root work.
+
+    Args:
+        projection: Privacy-safe observer projection for the request.
+        request: Evaluation coordinate whose target boundary must be zero.
+        manifest: Capacity manifest selected for the request's topology and
+            output mode.
+
+    Returns:
+        Current-root chronological knowledge with no historical roots.
+    """
+
+    return _compile_chronological_knowledge(
+        projection,
+        request,
+        manifest,
+        boundary_zero=True,
+    )
+
+
+def _compile_chronological_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    manifest: CapacityManifest,
+    *,
+    boundary_zero: bool,
+) -> ChronologicalKnowledgeCompilation:
+    """Compile chronological knowledge for one static history class.
+
+    Args:
+        boundary_zero: Whether the request is statically specialized for
+            Boundary 0. This omits replay loops and historical-root solves.
+    """
+
     archive = projection
     semantic_actor = archive.current_player[request.target_boundary]
     hand_card_ids = archive.hand_card_ids[request.target_boundary, semantic_actor]
     hand_valid = hand_card_ids >= 0
-    program, roots = _compile_guarded_program(archive, request, manifest)
+    program, roots = _compile_guarded_program(
+        archive,
+        request,
+        manifest,
+        boundary_zero=boundary_zero,
+    )
     current_frame_id = _knowledge_frame_id(
         request.target_boundary,
         semantic_actor,
@@ -2876,14 +3095,23 @@ def compile_chronological_knowledge(
     # A scalar map is intentional. Batching the branch with ``vmap`` executes
     # copy-feasibility matching for all padded MAX_BOUNDARIES rows, even though
     # only the valid root prefix can contribute semantic history.
-    root_hand_valid, root_hand_card_ids, root_candidate_masks = lax.map(
-        project_root_hand,
-        (
-            roots.valid,
-            roots.root_boundary,
-            roots.historical_actor,
-        ),
-    )
+    if boundary_zero:
+        root_hand_valid = jnp.zeros_like(roots.hand_valid).at[0].set(hand_valid)
+        root_hand_card_ids = (
+            jnp.full_like(roots.hand_card_ids, -1).at[0].set(hand_card_ids)
+        )
+        root_candidate_masks = (
+            jnp.zeros_like(roots.candidate_identity_masks).at[0].set(candidate_masks)
+        )
+    else:
+        root_hand_valid, root_hand_card_ids, root_candidate_masks = lax.map(
+            project_root_hand,
+            (
+                roots.valid,
+                roots.root_boundary,
+                roots.historical_actor,
+            ),
+        )
     roots = roots.replace(
         hand_valid=root_hand_valid,
         hand_card_ids=root_hand_card_ids,
@@ -2912,9 +3140,61 @@ def compile_multi_root_semantics(
     chronological compilation.
     """
 
+    return _compile_multi_root_semantics(
+        projection,
+        compilation,
+        request,
+        boundary_zero=False,
+    )
+
+
+def compile_boundary_zero_semantics(
+    projection: ObserverReplayProjection,
+    compilation: ChronologicalKnowledgeCompilation,
+    request: HSMEvaluationRequest,
+) -> CompiledMultiRootSemantics:
+    """Compile only the Boundary-0 current root and its action meanings.
+
+    Args:
+        projection: Privacy-safe observer projection for the request.
+        compilation: Output of
+            `compile_boundary_zero_chronological_knowledge` for this request.
+        request: Evaluation coordinate whose target boundary must be zero.
+
+    Returns:
+        Current-root semantics without historical Convention Application
+        sources.
+    """
+
+    return _compile_multi_root_semantics(
+        projection,
+        compilation,
+        request,
+        boundary_zero=True,
+    )
+
+
+def _compile_multi_root_semantics(
+    projection: ObserverReplayProjection,
+    compilation: ChronologicalKnowledgeCompilation,
+    request: HSMEvaluationRequest,
+    *,
+    boundary_zero: bool,
+) -> CompiledMultiRootSemantics:
+    """Compile semantic rows for one static history class.
+
+    Args:
+        boundary_zero: Whether to compile only the Boundary-0 current root and
+            omit historical-source construction.
+    """
+
     roots = compilation.roots
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
-    historical_root = roots.valid & (roots.root_boundary < request.target_boundary)
+    historical_root = (
+        jnp.zeros_like(roots.valid)
+        if boundary_zero
+        else roots.valid & (roots.root_boundary < request.target_boundary)
+    )
     current_root = roots.valid & (roots.root_boundary == request.target_boundary)
     historical_legal = historical_root[:, None] & (
         action_axis[None, :] == roots.accepted_action_id[:, None]
@@ -2923,8 +3203,11 @@ def compile_multi_root_semantics(
     root_legal_action_mask = historical_legal | current_legal
 
     transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
-    root_source_transition_mask = roots.valid[:, None] & (
-        transition_axis[None, :] < roots.root_boundary[:, None]
+    root_source_transition_mask = (
+        jnp.zeros((MAX_BOUNDARIES, MAX_TRANSITIONS), dtype=jnp.bool_)
+        if boundary_zero
+        else roots.valid[:, None]
+        & (transition_axis[None, :] < roots.root_boundary[:, None])
     )
 
     opportunity_shape = (
@@ -2985,6 +3268,14 @@ def compile_multi_root_semantics(
                 hand_card_ids=roots.hand_card_ids[root_id],
                 candidate_identity_masks=roots.candidate_identity_masks[root_id],
             )
+            if boundary_zero:
+                base = _project_boundary_zero_base_knowledge(
+                    projection,
+                    root_request,
+                    root_compilation,
+                    root_actor,
+                )
+                return _compile_boundary_zero_action_license_opportunities(base)
             base = _project_base_knowledge(
                 projection,
                 root_request,
@@ -3006,44 +3297,64 @@ def compile_multi_root_semantics(
             operand=None,
         )
 
-    root_opportunities = lax.map(
-        compile_root,
-        jnp.arange(MAX_BOUNDARIES, dtype=jnp.int32),
-    )
+    if boundary_zero:
+        current_opportunities = compile_root(jnp.asarray(0, dtype=jnp.int32))
+        root_opportunities = jax.tree.map(
+            lambda value: jnp.zeros(
+                (MAX_BOUNDARIES,) + value.shape,
+                dtype=value.dtype,
+            )
+            .at[0]
+            .set(value),
+            current_opportunities,
+        )
+    else:
+        root_opportunities = lax.map(
+            compile_root,
+            jnp.arange(MAX_BOUNDARIES, dtype=jnp.int32),
+        )
 
     source_capacity = compilation.program.sources.valid.size
-    source_transition_valid = (transition_axis < request.target_boundary) & (
-        (projection.transition_action_kind == int(ActionKind.REVEAL_COLOR))
-        | (projection.transition_action_kind == int(ActionKind.REVEAL_RANK))
-    )
-    source_count = jnp.sum(source_transition_valid, dtype=jnp.int32)
-    source_transition_indices = jnp.nonzero(
-        source_transition_valid,
-        size=source_capacity,
-        fill_value=0,
-    )[0]
     source_axis = jnp.arange(source_capacity, dtype=jnp.int32)
-    source_valid = source_axis < source_count
-    sources = compilation.program.sources.replace(
-        count=source_count,
-        valid=source_valid,
-        literal=jnp.zeros_like(compilation.program.sources.literal),
-        source_transition_index=jnp.where(
-            source_valid,
-            source_transition_indices,
-            0,
-        ).astype(jnp.int16),
-        available_from_boundary=jnp.where(
-            source_valid,
-            source_transition_indices + 1,
-            0,
-        ).astype(jnp.int16),
-    )
-    source_by_transition = (
-        jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int32)
-        .at[jnp.where(source_valid, source_transition_indices, MAX_TRANSITIONS)]
-        .set(source_axis, mode="drop")
-    )
+    if boundary_zero:
+        sources = compilation.program.sources
+        source_by_transition = jnp.full(
+            (MAX_TRANSITIONS,),
+            -1,
+            dtype=jnp.int32,
+        )
+    else:
+        source_transition_valid = (transition_axis < request.target_boundary) & (
+            (projection.transition_action_kind == int(ActionKind.REVEAL_COLOR))
+            | (projection.transition_action_kind == int(ActionKind.REVEAL_RANK))
+        )
+        source_count = jnp.sum(source_transition_valid, dtype=jnp.int32)
+        source_transition_indices = jnp.nonzero(
+            source_transition_valid,
+            size=source_capacity,
+            fill_value=0,
+        )[0]
+        source_valid = source_axis < source_count
+        sources = compilation.program.sources.replace(
+            count=source_count,
+            valid=source_valid,
+            literal=jnp.zeros_like(compilation.program.sources.literal),
+            source_transition_index=jnp.where(
+                source_valid,
+                source_transition_indices,
+                0,
+            ).astype(jnp.int16),
+            available_from_boundary=jnp.where(
+                source_valid,
+                source_transition_indices + 1,
+                0,
+            ).astype(jnp.int16),
+        )
+        source_by_transition = (
+            jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int32)
+            .at[jnp.where(source_valid, source_transition_indices, MAX_TRANSITIONS)]
+            .set(source_axis, mode="drop")
+        )
 
     license_capacity = compilation.program.action_licenses.valid.size
     root_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
@@ -3323,6 +3634,54 @@ class ActionLicenseOpportunities:
     physical_predicate_count: jnp.ndarray
     physical_card_ids: jnp.ndarray
     physical_identity_masks: jnp.ndarray
+
+
+def _compile_boundary_zero_action_license_opportunities(
+    result: HSMResult,
+) -> ActionLicenseOpportunities:
+    """Compile current-root classifications without historical source logic."""
+
+    classification = result.action_classification
+    shape = (_LICENSE_CONTRIBUTION_COUNT, NUM_CLASSIFIERS, MAX_ACTIONS)
+    valid = (
+        jnp.zeros(shape, dtype=jnp.bool_)
+        .at[0]
+        .set(classification.rule_follow_mask)
+        .at[1]
+        .set(classification.rule_violation_mask)
+    )
+    references = jnp.full(shape, -1, dtype=jnp.int32)
+    return ActionLicenseOpportunities(
+        valid=valid,
+        positive=valid,
+        kind=jnp.broadcast_to(
+            jnp.asarray(
+                (int(LicenseKind.FOLLOW),)
+                + (int(LicenseKind.VIOLATION),) * (_LICENSE_CONTRIBUTION_COUNT - 1),
+                dtype=jnp.uint8,
+            )[:, None, None],
+            shape,
+        ),
+        decision_id=references,
+        guard_id=references,
+        source_transition_index=references.astype(jnp.int16),
+        required_source_count=jnp.zeros(shape, dtype=jnp.int32),
+        required_source_transition_indices=jnp.full(
+            shape + (MAX_HAND_SIZE,),
+            -1,
+            dtype=jnp.int16,
+        ),
+        physical_predicate_count=jnp.zeros(shape, dtype=jnp.int32),
+        physical_card_ids=jnp.full(
+            shape + (MAX_HAND_SIZE,),
+            -1,
+            dtype=jnp.int32,
+        ),
+        physical_identity_masks=jnp.zeros(
+            shape + (MAX_HAND_SIZE,),
+            dtype=jnp.uint32,
+        ),
+    )
 
 
 def _compile_action_license_opportunities(
@@ -5508,6 +5867,65 @@ def _project_base_knowledge(
     return result
 
 
+def _project_boundary_zero_base_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    semantic_actor: jnp.ndarray,
+) -> HSMResult:
+    """Project current-root meaning without traversing nonexistent history."""
+
+    archive = projection
+    result = empty_hsm_result(
+        generation_id=archive.generation_id,
+        request=request,
+    )
+    card_notes = result.card_notes.replace(
+        valid=compilation.hand_valid,
+        stable_card_id=jnp.where(
+            compilation.hand_valid,
+            compilation.hand_card_ids,
+            jnp.asarray(-1, dtype=jnp.int8),
+        ),
+        candidate_identity_mask=compilation.candidate_identity_masks,
+    )
+    classification = result.action_classification.replace(
+        available=~archive.terminal[0]
+    )
+    card_count = jnp.sum(
+        archive.card_birth_boundary == 0,
+        dtype=jnp.int16,
+    )
+    result = result.replace(
+        card_notes=card_notes,
+        action_classification=classification,
+        capacity_diagnostics=result.capacity_diagnostics.replace(
+            transition_count=jnp.asarray(0, dtype=jnp.int16),
+            card_count=card_count.astype(jnp.int8),
+        ),
+    )
+    no_disabled_sources = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
+    result = _project_candidate_clues(
+        archive,
+        request,
+        result,
+        compilation.program,
+        compilation.roots,
+        no_disabled_sources,
+        include_history=False,
+    )
+    result = _project_discards(
+        archive,
+        request,
+        result,
+        compilation.program,
+        compilation.solver_state,
+        semantic_actor,
+        include_history=False,
+    )
+    return _apply_evidence_grounding(archive, request, result)
+
+
 def _accepted_transition_action_id(
     archive: ObserverReplayProjection,
     transition_index: jnp.ndarray,
@@ -5668,26 +6086,44 @@ def _project_compiled_knowledge(
     selected_action_id: jnp.ndarray | None = None,
     exact_solver=solve_exact_program,
     multi_root_solver=solve_exact_multi_root,
+    boundary_zero: bool = False,
 ) -> HSMFullDiagnosticComputation | HSMResult:
-    """Project compiled knowledge through one statically selected executable."""
+    """Project compiled knowledge through one statically selected executable.
+
+    Args:
+        boundary_zero: Whether to use the current-root-only projection and
+            omit the unreachable Mistaken Action fixed point.
+    """
 
     seed_result = empty_hsm_result(
         generation_id=projection.generation_id,
         request=request,
     )
-    mistaken_actions = _resolve_mistaken_actions(
-        request,
-        multi_root,
-        seed_result.mistaken_actions,
-        exact_solver=multi_root_solver,
-    )
-    result = _project_base_knowledge(
-        projection,
-        request,
-        compilation,
-        mistaken_actions.valid,
-        projection.current_player[request.target_boundary],
-    )
+    if boundary_zero:
+        mistaken_actions = seed_result.mistaken_actions
+    else:
+        mistaken_actions = _resolve_mistaken_actions(
+            request,
+            multi_root,
+            seed_result.mistaken_actions,
+            exact_solver=multi_root_solver,
+        )
+    semantic_actor = projection.current_player[request.target_boundary]
+    if boundary_zero:
+        result = _project_boundary_zero_base_knowledge(
+            projection,
+            request,
+            compilation,
+            semantic_actor,
+        )
+    else:
+        result = _project_base_knowledge(
+            projection,
+            request,
+            compilation,
+            mistaken_actions.valid,
+            semantic_actor,
+        )
     aggregate = _aggregate_projected_action_semantics(
         multi_root,
         projection,
@@ -5733,6 +6169,45 @@ def project_compiled_full_diagnostic(
     return computation
 
 
+def project_boundary_zero_full_diagnostic(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    manifest: CapacityManifest,
+    *,
+    exact_solver=solve_exact_program,
+) -> HSMFullDiagnosticComputation:
+    """Project full Boundary-0 diagnostics without the Mistaken Action loop.
+
+    Args:
+        projection: Privacy-safe observer projection for the request.
+        request: Evaluation coordinate whose target boundary must be zero.
+        compilation: Matching Boundary-0 chronological compilation.
+        multi_root: Matching Boundary-0 current-root semantics.
+        manifest: Capacity manifest selected for the request's topology and
+            full-diagnostic output mode.
+        exact_solver: Exact solver used to materialize correlated diagnoses.
+
+    Returns:
+        Exact diagnoses, Physical Guards, consensus, and projected result.
+    """
+
+    computation = _project_compiled_knowledge(
+        projection,
+        request,
+        compilation,
+        multi_root,
+        materialize_diagnoses=True,
+        selected_action_id=None,
+        exact_solver=exact_solver,
+        correctness_capacities=manifest.correctness,
+        boundary_zero=True,
+    )
+    assert isinstance(computation, HSMFullDiagnosticComputation)
+    return computation
+
+
 def project_compiled_knowledge(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
@@ -5751,6 +6226,43 @@ def project_compiled_knowledge(
         materialize_diagnoses=False,
         selected_action_id=selected_action_id,
         correctness_capacities=manifest.correctness,
+    )
+    assert isinstance(result, HSMResult)
+    return result
+
+
+def project_boundary_zero_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    selected_action_id: jnp.ndarray,
+    manifest: CapacityManifest,
+) -> HSMResult:
+    """Project one Boundary-0 action without Mistaken Action fixed-point work.
+
+    Args:
+        projection: Privacy-safe observer projection for the request.
+        request: Evaluation coordinate whose target boundary must be zero.
+        compilation: Matching Boundary-0 chronological compilation.
+        multi_root: Matching Boundary-0 current-root semantics.
+        selected_action_id: Canonical action whose classification is requested.
+        manifest: Capacity manifest selected for the request's topology and
+            selected-action output mode.
+
+    Returns:
+        The selected action's exact projection from Boundary-0 semantics.
+    """
+
+    result = _project_compiled_knowledge(
+        projection,
+        request,
+        compilation,
+        multi_root,
+        materialize_diagnoses=False,
+        selected_action_id=selected_action_id,
+        correctness_capacities=manifest.correctness,
+        boundary_zero=True,
     )
     assert isinstance(result, HSMResult)
     return result
