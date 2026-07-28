@@ -10,13 +10,11 @@ import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .profile_protocol import INPUT_FD_ENV, PROTOCOL_FD_ENV, PROTOCOL_VERSION
 from .profile_supervisor import ProfileWorkerFailureKind, ProfileWorkerPhase
 
 if TYPE_CHECKING:
     from .profile import ProfileConfig
-
-_PROTOCOL_VERSION = 1
-_PROTOCOL_FD_ENV = "HSM_PROFILER_PROTOCOL_FD"
 
 
 def encode_profile_config(config: ProfileConfig) -> str:
@@ -78,12 +76,30 @@ class _ProtocolWriter:
         self._stream = stream
 
     def send(self, kind: str, **payload: Any) -> None:
-        message = {"version": _PROTOCOL_VERSION, "kind": kind, **payload}
+        message = {"version": PROTOCOL_VERSION, "kind": kind, **payload}
         self._stream.write(json.dumps(message, separators=(",", ":")) + "\n")
         self._stream.flush()
 
     def phase(self, phase: ProfileWorkerPhase) -> None:
         self.send("phase", phase=phase.value)
+
+
+def _request_input(writer: _ProtocolWriter, stream: Any, prompt: str) -> str:
+    """Request one manual action response through the parent process."""
+
+    writer.send("input_request", prompt=prompt)
+    line = stream.readline()
+    if not line:
+        raise EOFError("parent closed the profiler input channel")
+    response = json.loads(line)
+    if not isinstance(response, dict) or response.get("version") != PROTOCOL_VERSION:
+        raise RuntimeError("parent returned an unsupported input response")
+    if response.get("kind") == "input_error":
+        raise EOFError(str(response.get("message", "")))
+    value = response.get("value")
+    if response.get("kind") != "input_response" or not isinstance(value, str):
+        raise RuntimeError("parent returned a malformed input response")
+    return value
 
 
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
@@ -92,17 +108,25 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("config")
     args = parser.parse_args(argv)
-    protocol_fd = int(os.environ[_PROTOCOL_FD_ENV])
+    protocol_fd = int(os.environ[PROTOCOL_FD_ENV])
+    input_fd = int(os.environ[INPUT_FD_ENV])
     os.set_inheritable(protocol_fd, False)
+    os.set_inheritable(input_fd, False)
     from .profile import ProfileRun, _format_failure_report, run_profile
 
-    with os.fdopen(protocol_fd, mode="w", encoding="utf-8", buffering=1) as stream:
+    with (
+        os.fdopen(protocol_fd, mode="w", encoding="utf-8", buffering=1) as stream,
+        os.fdopen(input_fd, mode="r", encoding="utf-8") as input_stream,
+    ):
         writer = _ProtocolWriter(stream)
         try:
             config = decode_profile_config(args.config)
             try:
                 result = run_profile(
                     config,
+                    input_fn=lambda prompt: _request_input(
+                        writer, input_stream, prompt
+                    ),
                     phase_callback=writer.phase,
                 )
             except (OSError, RuntimeError, ValueError) as error:

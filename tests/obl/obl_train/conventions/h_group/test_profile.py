@@ -15,12 +15,14 @@ import jax.numpy as jnp
 import pytest
 
 from obl.obl_train.conventions.h_group import archive as hsm_archive
+from obl.obl_train.conventions.h_group import api as hsm_api
 from obl.obl_train.conventions.h_group import compiler as hsm_compiler
 from obl.obl_train.conventions.h_group import profile as hsm_profile
 from obl.obl_train.conventions.h_group import (
     profile_instrumentation as hsm_profile_instrumentation,
 )
 from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
+from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import (
     FullDiagnosticMode,
     empty_hsm_result,
@@ -146,7 +148,7 @@ def test_supervised_worker_reports_unexpected_process_exit(tmp_path) -> None:
     assert result.failure_kind is ProfileWorkerFailureKind.UNEXPECTED_EXIT
     assert result.worker_exit_code == 7
     assert "status 7" in result.report
-    assert "worker exploded" in result.report
+    assert result.worker_stderr == "worker exploded\n"
 
 
 def test_supervised_worker_rejects_malformed_protocol_message(tmp_path) -> None:
@@ -197,6 +199,53 @@ def test_supervised_worker_preserves_unexpected_exception_details(tmp_path) -> N
     assert result.failure_kind is ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION
     assert "RuntimeError: boom" in result.report
     assert "trace details" in result.report
+
+
+def test_supervised_worker_routes_manual_input_and_output_through_parent(
+    tmp_path, capfd
+) -> None:
+    """Manual prompts and worker output never bypass the parent process."""
+
+    worker = tmp_path / "interactive_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "protocol_fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "input_fd = int(os.environ['HSM_PROFILER_INPUT_FD'])",
+                "protocol = os.fdopen(protocol_fd, 'w', encoding='utf-8', "
+                "buffering=1)",
+                "responses = os.fdopen(input_fd, 'r', encoding='utf-8')",
+                "print('worker stdout')",
+                "os.write(2, b'worker stderr\\n')",
+                "protocol.write(json.dumps({'version': 1, "
+                "'kind': 'input_request', 'prompt': 'Action: '}) + '\\n')",
+                "response = json.loads(responses.readline())['value']",
+                "protocol.write(json.dumps({'version': 1, 'kind': 'result', "
+                "'report': f'action={response}\\n'}) + '\\n')",
+                "protocol.write(json.dumps({'version': 1, 'kind': 'exit'}) + " "'\\n')",
+                "protocol.close()",
+                "responses.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+    prompts = []
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        input_fn=lambda prompt: prompts.append(prompt) or "7",
+    )
+
+    captured = capfd.readouterr()
+    assert result.success
+    assert result.report == "action=7\n"
+    assert result.worker_stdout == "worker stdout\n"
+    assert result.worker_stderr == "worker stderr\n"
+    assert prompts == ["Action: "]
+    assert captured.out == ""
+    assert captured.err == ""
 
 
 def test_supervised_worker_rejects_out_of_order_phases(tmp_path) -> None:
@@ -850,6 +899,36 @@ def test_instrumentation_is_selected_as_a_separate_hsm_implementation() -> None:
         InstrumentedArchiveReplaySpine(detail=True).instrumentation_mode
         is InstrumentationMode.DETAILED
     )
+
+
+def test_instrumented_profiler_uses_public_canonical_hsm_operation() -> None:
+    """Profiling instrumentation remains behind the public HSM operation."""
+
+    profiled_result = object()
+
+    class _ProfileStageAdapter:
+        def evaluate(self, archive, request, recorder, *, detail):
+            del archive, request, recorder, detail
+            return profiled_result
+
+    implementation = InstrumentedArchiveReplaySpine(
+        stage_adapter=_ProfileStageAdapter()
+    )
+
+    result = hsm_api.evaluate_hsm(
+        implementation,
+        archive=object(),
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(20, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(19, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((20,), dtype=jnp.bool_),
+        semantic_profile=semantic_profile_from_config({}),
+        output_mode=FullDiagnosticMode(),
+    )
+
+    assert result is profiled_result
 
 
 @pytest.mark.jax

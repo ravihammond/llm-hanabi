@@ -23,7 +23,6 @@ from .contract import (
     FullDiagnosticMode,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
-    HSMEvaluationRequest,
 )
 from .evaluation import evaluation_generation_id
 from .profile_instrumentation import (
@@ -200,27 +199,6 @@ def _select_traversal_action(
             return action, runtime_key
 
 
-def _full_diagnostic_request(
-    legal_action_mask: Any,
-    *,
-    replay_boundary: int,
-    perspective_player: int,
-    action_count: int,
-    profile: Any,
-) -> HSMEvaluationRequest:
-    """Build the runner's sole equal-boundary full-diagnostic request."""
-
-    return HSMEvaluationRequest(
-        target_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
-        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
-        action_count=jnp.asarray(action_count, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
-        legal_action_mask=legal_action_mask,
-        semantic_profile=profile,
-    )
-
-
 def _evaluate_full_diagnostic(
     hsm: api.HSMImplementation[Any],
     archive: Any,
@@ -231,45 +209,19 @@ def _evaluate_full_diagnostic(
     action_count: int,
     profile: Any,
 ) -> Any:
-    """Evaluate the ordinary runner's equal-boundary full diagnostic."""
+    """Evaluate the runner's equal-boundary full diagnostic publicly."""
 
-    request = _full_diagnostic_request(
-        legal_action_mask,
-        replay_boundary=replay_boundary,
-        perspective_player=perspective_player,
-        action_count=action_count,
-        profile=profile,
-    )
-    return hsm.evaluate_hsm(
+    return api.evaluate_hsm(
+        hsm,
         archive,
-        request,
+        target_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(replay_boundary, dtype=jnp.int16),
+        perspective_player=jnp.asarray(perspective_player, dtype=jnp.int8),
+        action_count=jnp.asarray(action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
+        legal_action_mask=legal_action_mask,
+        semantic_profile=profile,
         output_mode=FullDiagnosticMode(),
-        selected_action_id=None,
-    )
-
-
-def _evaluate_profiled_full_diagnostic(
-    hsm: InstrumentedArchiveReplaySpine,
-    archive: Any,
-    legal_action_mask: Any,
-    *,
-    replay_boundary: int,
-    perspective_player: int,
-    action_count: int,
-    profile: Any,
-) -> Any:
-    """Evaluate the separately compiled profiling-only full diagnostic."""
-
-    request = _full_diagnostic_request(
-        legal_action_mask,
-        replay_boundary=replay_boundary,
-        perspective_player=perspective_player,
-        action_count=action_count,
-        profile=profile,
-    )
-    return hsm.evaluate_profiled_full_diagnostic(
-        archive,
-        request,
     )
 
 
@@ -778,7 +730,7 @@ def run_profile(
     cache_state = "unknown"
     if instrumented:
         evaluation_operation = jax.jit(
-            lambda current_archive, current_legal: _evaluate_profiled_full_diagnostic(
+            lambda current_archive, current_legal: _evaluate_full_diagnostic(
                 hsm,
                 current_archive,
                 current_legal,
@@ -998,6 +950,10 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
 
     config = parse_profile_args(argv)
     result = supervise_profile_worker(_profile_worker_command(config))
-    output = sys.stdout if result.success else sys.stderr
-    print(result.report, end="", file=output)
+    print(result.worker_stdout, end="", file=sys.stdout)
+    print(result.worker_stderr, end="", file=sys.stderr)
+    if result.success:
+        print(result.report, end="", file=sys.stdout)
+    else:
+        print(result.report, end="", file=sys.stderr)
     return 0 if result.success else 1
