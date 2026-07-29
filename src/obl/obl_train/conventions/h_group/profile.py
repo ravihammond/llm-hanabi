@@ -6,7 +6,7 @@ import argparse
 import math
 import sys
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from time import monotonic, perf_counter_ns
@@ -156,6 +156,7 @@ class ProfileRun:
     success: bool
     report: str
     failure_kind: ProfileWorkerFailureKind | None = None
+    timings: dict[str, float | None] = field(default_factory=dict)
 
 
 def _seconds(start_ns: int, end_ns: int) -> float:
@@ -914,6 +915,7 @@ def run_profile(
             policy.initial_hidden_state(batch_size=1) for _ in range(config.num_players)
         ]
     preparation_finished = clock_ns()
+    phase_callback(ProfileWorkerPhase.TRAVERSAL)
 
     for boundary_index in range(config.replay_boundary):
         _, roster_player, authority_agent = _current_authority_agent(env, state)
@@ -1128,7 +1130,24 @@ def run_profile(
         cache_state=cache_state,
         timeline_path=timeline_path,
     )
-    return ProfileRun(success=True, report=report)
+    return ProfileRun(
+        success=True,
+        report=report,
+        timings={
+            "startup": timings["startup"],
+            "preparation": timings["preparation"],
+            "traversal": timings["traversal"],
+            "lowering": (None if timings["lowering"] < 0 else timings["lowering"]),
+            "compilation": (
+                None if timings["compilation"] < 0 else timings["compilation"]
+            ),
+            "evaluation": timings["evaluation"],
+            "synchronization": timings["synchronization"],
+            "materialization": _seconds(
+                materialization_started, materialization_finished
+            ),
+        },
+    )
 
 
 def _non_negative(value: str) -> int:

@@ -176,7 +176,11 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                     failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
                 )
             if result.success:
-                writer.send("result", report=result.report)
+                writer.send(
+                    "result",
+                    report=result.report,
+                    timings=result.timings,
+                )
             else:
                 assert result.failure_kind is not None
                 writer.send(

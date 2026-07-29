@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import signal
@@ -32,6 +33,7 @@ class ProfileWorkerPhase(Enum):
 
     STARTUP = "startup"
     PREPARATION = "preparation"
+    TRAVERSAL = "traversal"
     LOWERING = "lowering"
     COMPILATION = "compilation"
     EVALUATION = "evaluation"
@@ -113,6 +115,7 @@ class _ProtocolState:
     exception_traceback_bytes: int = 0
     input_pending: bool = False
     stage_events: list[HSMStageEvent] = field(default_factory=list)
+    timings: dict[str, float | None] = field(default_factory=dict)
 
 
 def _active_phase(state: _ProtocolState) -> str:
@@ -388,7 +391,25 @@ def _apply_message(
             value = message.get("report")
             if not isinstance(value, str):
                 raise _ProtocolError("worker result report is not text")
+            timings = message.get("timings", {})
+            if not isinstance(timings, dict) or any(
+                not isinstance(name, str)
+                or (
+                    elapsed is not None
+                    and (
+                        not isinstance(elapsed, (int, float))
+                        or not math.isfinite(elapsed)
+                        or elapsed < 0
+                    )
+                )
+                for name, elapsed in timings.items()
+            ):
+                raise _ProtocolError("worker result timings are malformed")
             state.report = value
+            state.timings = {
+                name: None if elapsed is None else float(elapsed)
+                for name, elapsed in timings.items()
+            }
             return None
         if kind == "failure":
             try:
@@ -709,6 +730,241 @@ def _malformed_run(
     )
 
 
+_LIVE_RUNNING_FRAMES = (": ", "˙˙", " :", "..")
+_LIVE_ANIMATION_INTERVAL_SECONDS = 0.16
+_LIVE_BODY_WIDTH = 64
+_LIVE_PHASE_LABELS = {
+    "startup": "Startup",
+    "preparation": "Preparation",
+    "traversal": "Traversal",
+    "lowering": "Lowering",
+    "compilation": "JAX / XLA Compilation",
+    "evaluation": "Single Evaluation",
+    "synchronization": "Final Synchronization",
+    "materialization": "Host Report Materialization",
+}
+_LIVE_STAGE_LABELS = {
+    HSMExecutionStage.OBSERVER_REPLAY_PROJECTION: "Observer replay projection",
+    HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION: (
+        "Chronological knowledge compilation"
+    ),
+    HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION: (
+        "Multi-root semantic compilation"
+    ),
+    HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION: (
+        "Exact solving / result projection"
+    ),
+}
+_LIVE_LIFECYCLE_PHASES = {
+    HSMExecutionPhase.LOWERING: "lowering",
+    HSMExecutionPhase.COMPILATION: "compilation",
+    HSMExecutionPhase.EVALUATION: "evaluation",
+    HSMExecutionPhase.SYNCHRONIZATION: "synchronization",
+}
+
+
+@dataclass
+class _LivePipelineTask:
+    """Mutable display state for one authoritative report timing row."""
+
+    key: str
+    status: str = "wait"
+    elapsed_seconds: float = 0.0
+    segment_started_seconds: float | None = None
+    detail: str | None = None
+    visible: bool = False
+
+
+class _LivePipeline:
+    """Parent-owned ANSI pipeline for one interactive HSM Profiler Run."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self._stream = stream
+        self.enabled = bool(
+            hasattr(stream, "isatty")
+            and stream.isatty()
+            and os.environ.get("TERM") not in {None, "dumb"}
+        )
+        self._tasks = {key: _LivePipelineTask(key) for key in _LIVE_PHASE_LABELS}
+        self._active_key: str | None = None
+        self._active_stage: HSMExecutionStage | None = None
+        self._frame = 0
+        self._rendered_rows = 0
+
+    def begin(self, elapsed_seconds: float) -> None:
+        """Start and reveal the first pipeline row."""
+
+        if not self.enabled:
+            return
+        print("HSM Profiler", file=self._stream)
+        print("", file=self._stream)
+        print("Pipeline", file=self._stream)
+        self._activate("startup", elapsed_seconds)
+
+    def observe(self, message: dict[str, Any], elapsed_seconds: float) -> None:
+        """Apply one validated protocol transition to the live grid."""
+
+        if not self.enabled:
+            return
+        kind = message.get("kind")
+        if kind == "phase":
+            phase = ProfileWorkerPhase(message["phase"])
+            if phase is ProfileWorkerPhase.STARTUP:
+                if self._active_key is None:
+                    self._activate("startup", elapsed_seconds)
+            elif phase is ProfileWorkerPhase.PREPARATION:
+                self._transition("preparation", elapsed_seconds)
+            elif phase is ProfileWorkerPhase.TRAVERSAL:
+                self._transition("traversal", elapsed_seconds)
+            elif phase is ProfileWorkerPhase.EVALUATION:
+                self._pause(elapsed_seconds, completed=True)
+                for key in (
+                    "lowering",
+                    "compilation",
+                    "evaluation",
+                    "synchronization",
+                ):
+                    self._tasks[key].visible = True
+                self._render(elapsed_seconds)
+            elif phase is ProfileWorkerPhase.SYNCHRONIZATION:
+                if self._active_key is not None:
+                    self._pause(elapsed_seconds, completed=True)
+                self._render(elapsed_seconds)
+            elif phase is ProfileWorkerPhase.REPORT_MATERIALIZATION:
+                self._transition("materialization", elapsed_seconds)
+            return
+        if kind == "stage":
+            stage = HSMExecutionStage(message["stage"])
+            phase = HSMExecutionPhase(message["phase"])
+            if self._active_key is not None:
+                completed = (
+                    self._active_stage
+                    is HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION
+                )
+                self._pause(elapsed_seconds, completed=completed)
+            self._active_stage = stage
+            self._activate(
+                _LIVE_LIFECYCLE_PHASES[phase],
+                elapsed_seconds,
+                detail=_LIVE_STAGE_LABELS[stage],
+            )
+
+    def complete(
+        self,
+        timings: dict[str, float | None],
+        elapsed_seconds: float,
+    ) -> None:
+        """Settle successful rows with worker-authoritative measurements."""
+
+        if not self.enabled:
+            return
+        self._pause(elapsed_seconds, completed=True)
+        for key, task in self._tasks.items():
+            if key in timings:
+                task.elapsed_seconds = timings[key] or 0.0
+                task.status = "done"
+                task.detail = None
+                task.visible = True
+        self._render(elapsed_seconds)
+        print("", file=self._stream, flush=True)
+
+    def fail(self, elapsed_seconds: float) -> None:
+        """Freeze the active row as a restrained terminal failure."""
+
+        if not self.enabled:
+            return
+        if self._active_key is not None:
+            failed_key = self._active_key
+            self._pause(elapsed_seconds, completed=False)
+            self._tasks[failed_key].status = "failed"
+        self._render(elapsed_seconds)
+        print("", file=self._stream, flush=True)
+
+    def advance(self, elapsed_seconds: float) -> None:
+        """Advance the shared two-character loading animation."""
+
+        if not self.enabled or self._active_key is None:
+            return
+        self._frame = (self._frame + 1) % len(_LIVE_RUNNING_FRAMES)
+        self._render(elapsed_seconds)
+
+    def _transition(self, key: str, elapsed_seconds: float) -> None:
+        self._pause(elapsed_seconds, completed=True)
+        self._active_stage = None
+        self._activate(key, elapsed_seconds)
+
+    def _activate(
+        self,
+        key: str,
+        elapsed_seconds: float,
+        *,
+        detail: str | None = None,
+    ) -> None:
+        task = self._tasks[key]
+        task.status = "running"
+        task.segment_started_seconds = elapsed_seconds
+        task.detail = detail
+        task.visible = True
+        self._active_key = key
+        self._render(elapsed_seconds)
+
+    def _pause(self, elapsed_seconds: float, *, completed: bool) -> None:
+        if self._active_key is None:
+            return
+        task = self._tasks[self._active_key]
+        if task.segment_started_seconds is not None:
+            task.elapsed_seconds += max(
+                0.0, elapsed_seconds - task.segment_started_seconds
+            )
+        task.segment_started_seconds = None
+        task.status = "done" if completed else "wait"
+        task.detail = None
+        self._active_key = None
+
+    def _render(self, elapsed_seconds: float) -> None:
+        visible = [task for task in self._tasks.values() if task.visible]
+        if not visible:
+            return
+        if self._rendered_rows:
+            print(f"\033[{self._rendered_rows}F", end="", file=self._stream)
+        for task in visible:
+            print(
+                "\033[2K" + self._format_task(task, elapsed_seconds),
+                file=self._stream,
+            )
+        self._rendered_rows = len(visible)
+        self._stream.flush()
+
+    def _format_task(
+        self,
+        task: _LivePipelineTask,
+        elapsed_seconds: float,
+    ) -> str:
+        indicator = {
+            "wait": self._style("--", "2"),
+            "done": self._style("OK", "32"),
+            "failed": self._style("!!", "31"),
+        }.get(
+            task.status,
+            self._style(
+                _LIVE_RUNNING_FRAMES[self._frame % len(_LIVE_RUNNING_FRAMES)],
+                "34",
+            ),
+        )
+        elapsed = task.elapsed_seconds
+        if task.segment_started_seconds is not None:
+            elapsed += max(0.0, elapsed_seconds - task.segment_started_seconds)
+        body = _LIVE_PHASE_LABELS[task.key]
+        if task.detail:
+            body += f"  {task.detail}"
+        duration = f"{elapsed:.3f} s"
+        return f"  {indicator} {body:<{_LIVE_BODY_WIDTH}}{duration}"
+
+    @staticmethod
+    def _style(text: str, code: str) -> str:
+        return f"\033[{code}m{text}\033[0m"
+
+
 def supervise_profile_worker(
     command: Sequence[str],
     *,
@@ -745,6 +1001,8 @@ def supervise_profile_worker(
 
     started = time.monotonic() if command_started is None else command_started
     progress_stream = sys.stdout if progress_stream is None else progress_stream
+    live_pipeline = _LivePipeline(progress_stream)
+    live_pipeline.begin(0.0)
     read_fd, write_fd = os.pipe()
     input_read_fd, input_write_fd = os.pipe()
     environment = os.environ.copy()
@@ -783,6 +1041,7 @@ def supervise_profile_worker(
             )
         except OSError as error:
             _close_descriptors(read_fd, write_fd, input_read_fd, input_write_fd)
+            live_pipeline.fail(time.monotonic() - started)
             return SupervisedProfileRun(
                 success=False,
                 report="\n".join(
@@ -815,6 +1074,11 @@ def supervise_profile_worker(
             reader.start()
             protocol_eof = False
             next_heartbeat = started + heartbeat_interval_seconds
+            next_animation = (
+                started + _LIVE_ANIMATION_INTERVAL_SECONDS
+                if live_pipeline.enabled
+                else math.inf
+            )
             while True:
                 while True:
                     try:
@@ -824,13 +1088,15 @@ def supervise_profile_worker(
                     if event == "line":
                         try:
                             previous_phase = _resource_phase(state)
+                            message = _read_message(payload)
                             prompt = _apply_message(
-                                _read_message(payload),
+                                message,
                                 state,
                             )
+                            transition_elapsed = time.monotonic() - started
+                            live_pipeline.observe(message, transition_elapsed)
                             current_phase = _resource_phase(state)
                             if current_phase is not previous_phase:
-                                transition_elapsed = time.monotonic() - started
                                 worker_phase_observations.setdefault(
                                     previous_phase,
                                     _PhaseObservation(),
@@ -904,15 +1170,19 @@ def supervise_profile_worker(
                     configured_limit = f"{timeout_seconds:.3f} s"
                     break
                 if now >= next_heartbeat:
-                    print(
-                        "HSM PROFILER HEARTBEAT "
-                        f"phase={active_phase} elapsed={elapsed:.3f}s "
-                        f"memory={current_sample.rss_bytes}B "
-                        f"processes={current_sample.process_count}",
-                        file=progress_stream,
-                        flush=True,
-                    )
+                    if not live_pipeline.enabled:
+                        print(
+                            "HSM PROFILER HEARTBEAT "
+                            f"phase={active_phase} elapsed={elapsed:.3f}s "
+                            f"memory={current_sample.rss_bytes}B "
+                            f"processes={current_sample.process_count}",
+                            file=progress_stream,
+                            flush=True,
+                        )
                     next_heartbeat = now + heartbeat_interval_seconds
+                if live_pipeline.enabled and now >= next_animation:
+                    live_pipeline.advance(elapsed)
+                    next_animation = now + _LIVE_ANIMATION_INTERVAL_SECONDS
                 if process.poll() is not None and protocol_eof and messages.empty():
                     break
                 time.sleep(
@@ -920,6 +1190,7 @@ def supervise_profile_worker(
                         sample_interval_seconds,
                         max(0.0, started + timeout_seconds - now),
                         max(0.0, next_heartbeat - now),
+                        max(0.0, next_animation - now),
                     )
                 )
 
@@ -949,6 +1220,19 @@ def supervise_profile_worker(
         captured_stdout = worker_stdout.read()
         worker_stderr.seek(0)
         captured_stderr = worker_stderr.read()
+
+    completed_successfully = (
+        resource_reason is None
+        and protocol_error is None
+        and worker_exit_code == 0
+        and state.orderly_exit
+        and state.report is not None
+        and state.failure_kind is None
+    )
+    if completed_successfully:
+        live_pipeline.complete(state.timings, terminal_elapsed)
+    else:
+        live_pipeline.fail(terminal_elapsed)
 
     if resource_reason is not None:
         active_phase = _active_phase(state)

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -65,6 +67,11 @@ from obl.obl_train.conventions.h_group.profile_worker import (
 )
 
 
+class _TtyStringIO(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
 @pytest.mark.jax
 def test_owner_nonzero_short_history_installed_profiler_scenario() -> None:
     """The installed profiler reports bounded work for one nonzero history.
@@ -103,6 +110,7 @@ def test_supervised_worker_returns_success_after_ordered_protocol(tmp_path) -> N
                 "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
                 "send({'kind': 'phase', 'phase': 'startup'})",
                 "send({'kind': 'phase', 'phase': 'preparation'})",
+                "send({'kind': 'phase', 'phase': 'traversal'})",
                 "send({'kind': 'phase', 'phase': 'lowering'})",
                 "send({'kind': 'phase', 'phase': 'compilation'})",
                 "send({'kind': 'phase', 'phase': 'evaluation'})",
@@ -136,6 +144,204 @@ def test_supervised_worker_returns_success_after_ordered_protocol(tmp_path) -> N
         for phase in HSMExecutionPhase
     )
     assert result.worker_exit_code == 0
+
+
+def test_supervised_worker_settles_an_authoritatively_timed_live_pipeline(
+    tmp_path, monkeypatch
+) -> None:
+    """An interactive run settles aligned rows above the stable report."""
+
+    worker = tmp_path / "live_pipeline_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'phase', 'phase': 'preparation'})",
+                "send({'kind': 'phase', 'phase': 'traversal'})",
+                "send({'kind': 'phase', 'phase': 'evaluation'})",
+                *(
+                    "send({'kind': 'stage', "
+                    f"'stage': '{stage.value}', 'phase': '{phase.value}'"
+                    "})"
+                    for stage in HSMExecutionStage
+                    for phase in HSMExecutionPhase
+                ),
+                "send({'kind': 'phase', 'phase': 'synchronization'})",
+                "send({'kind': 'phase', 'phase': 'report_materialization'})",
+                "send({'kind': 'result', 'report': 'stable report\\n', "
+                "'timings': {'startup': 0.079, 'preparation': 1.128, "
+                "'traversal': 0.0, 'lowering': 8.808, "
+                "'compilation': 14.869, 'evaluation': 0.013, "
+                "'synchronization': 5.044, 'materialization': 0.016}})",
+                "send({'kind': 'exit'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=output,
+        sample_interval_seconds=0.005,
+    )
+
+    text = output.getvalue()
+    assert result.success
+    assert text.startswith("HSM Profiler\n\nPipeline\n")
+    assert "\033[34m" in text
+    assert "\033[32mOK\033[0m" in text
+    assert "Exact solving / result projection" in text
+    final_render = re.sub(
+        r"\x1b\[[0-9;]*[A-Za-z]",
+        "",
+        text.rsplit("\033[8F", 1)[-1],
+    )
+    expected = {
+        "Startup": "0.079 s",
+        "Preparation": "1.128 s",
+        "Traversal": "0.000 s",
+        "Lowering": "8.808 s",
+        "JAX / XLA Compilation": "14.869 s",
+        "Single Evaluation": "0.013 s",
+        "Final Synchronization": "5.044 s",
+        "Host Report Materialization": "0.016 s",
+    }
+    timer_columns = []
+    for label, duration in expected.items():
+        row = next(line for line in final_render.splitlines() if label in line)
+        assert row.endswith(duration)
+        timer_columns.append(row.index(duration))
+    assert len(set(timer_columns)) == 1
+
+
+def test_supervised_worker_marks_the_active_live_pipeline_row_failed(
+    tmp_path, monkeypatch
+) -> None:
+    """A supervised stop uses a red failure indicator on the active task."""
+
+    worker = tmp_path / "failed_live_pipeline_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import time",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'phase', 'phase': 'preparation'})",
+                "send({'kind': 'phase', 'phase': 'traversal'})",
+                "send({'kind': 'phase', 'phase': 'evaluation'})",
+                "send({'kind': 'stage', "
+                "'stage': 'observer_replay_projection', 'phase': 'lowering'})",
+                "send({'kind': 'stage', "
+                "'stage': 'observer_replay_projection', 'phase': 'compilation'})",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=output,
+        timeout_seconds=0.15,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
+    final_render = re.sub(
+        r"\x1b\[[0-9;]*[A-Za-z]",
+        "",
+        output.getvalue().rsplit("\033[7F", 1)[-1],
+    )
+    assert "  !! JAX / XLA Compilation" in final_render
+    assert "\033[31m!!\033[0m JAX / XLA Compilation" in output.getvalue()
+
+
+def test_supervised_worker_uses_the_hanabi_live_spinner_language(
+    tmp_path, monkeypatch
+) -> None:
+    """Interactive progress cycles through the repository's four blue frames."""
+
+    worker = tmp_path / "animated_live_pipeline_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "import time",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'phase', 'phase': 'preparation'})",
+                "send({'kind': 'phase', 'phase': 'traversal'})",
+                "send({'kind': 'phase', 'phase': 'evaluation'})",
+                "send({'kind': 'stage', "
+                "'stage': 'observer_replay_projection', 'phase': 'lowering'})",
+                "time.sleep(0.75)",
+            )
+        ),
+        encoding="utf-8",
+    )
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=output,
+        timeout_seconds=0.85,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    text = output.getvalue()
+    for frame in (": ", "˙˙", " :", ".."):
+        assert f"\033[34m{frame}\033[0m Lowering" in text
+
+
+def test_supervised_worker_keeps_line_progress_when_ansi_is_unavailable(
+    tmp_path, monkeypatch
+) -> None:
+    """TERM=dumb retains heartbeat rows without cursor-control sequences."""
+
+    worker = tmp_path / "dumb_terminal_worker.py"
+    worker.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "dumb")
+
+    supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=output,
+        timeout_seconds=0.12,
+        heartbeat_interval_seconds=0.03,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    text = output.getvalue()
+    assert "\033[" not in text
+    assert text
+    assert all(
+        line.startswith("HSM PROFILER HEARTBEAT phase=startup")
+        for line in text.splitlines()
+    )
 
 
 def test_supervised_worker_attributes_shared_stage_lifecycle_resources(
@@ -918,6 +1124,56 @@ def test_installed_command_routes_supervised_success_to_stdout(
     assert output.err == ""
 
 
+def test_installed_command_settles_live_pipeline_above_the_stable_report(
+    tmp_path, monkeypatch
+) -> None:
+    """The interactive grid is additive to report and supervision output."""
+
+    worker = tmp_path / "installed_live_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "stream = os.fdopen(fd, 'w', encoding='utf-8', buffering=1)",
+                "def send(payload):",
+                "    stream.write(json.dumps({'version': 1, **payload}) + '\\n')",
+                "send({'kind': 'phase', 'phase': 'startup'})",
+                "send({'kind': 'phase', 'phase': 'preparation'})",
+                "send({'kind': 'phase', 'phase': 'traversal'})",
+                "send({'kind': 'phase', 'phase': 'report_materialization'})",
+                "send({'kind': 'result', 'report': "
+                "'HSM PROFILER\\nResult: OK\\n\\nTIMING\\nStartup: 0.079 s\\n', "
+                "'timings': {'startup': 0.079, 'preparation': 1.128, "
+                "'traversal': 0.0, 'lowering': 8.808, "
+                "'compilation': 14.869, 'evaluation': 0.013, "
+                "'synchronization': 5.044, 'materialization': 0.016}})",
+                "send({'kind': 'exit'})",
+                "stream.close()",
+            )
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        hsm_profile,
+        "_profile_worker_command",
+        lambda config: (sys.executable, str(worker)),
+    )
+    output = _TtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(sys, "stdout", output)
+
+    exit_status = main(("--preset-actions", ""))
+
+    text = output.getvalue()
+    assert exit_status == 0
+    assert text.index("HSM Profiler\n\nPipeline\n") < text.index("HSM PROFILER\n")
+    assert text.index("HSM PROFILER\n") < text.index("\nSUPERVISION\n")
+    assert "\033[32mOK\033[0m Startup" in text
+    assert "Host Report Materialization" in text
+
+
 def test_installed_command_routes_supervised_failure_to_stderr(
     tmp_path, monkeypatch, capsys
 ) -> None:
@@ -1129,6 +1385,52 @@ def test_runner_traverses_then_evaluates_exactly_once_at_requested_boundary() ->
     assert [
         line for line in run.report.splitlines() if line in {"RUN", "TIMING", "WORK"}
     ] == ["RUN", "TIMING", "WORK"]
+
+
+@pytest.mark.jax
+def test_runner_exposes_the_authoritative_timings_rendered_in_its_report() -> None:
+    """Live progress can freeze the exact durations later shown in TIMING."""
+
+    clock_values = iter(
+        (
+            0,
+            1_000_000_000,
+            3_000_000_000,
+            6_000_000_000,
+            10_000_000_000,
+            15_000_000_000,
+            21_000_000_000,
+            29_000_000_000,
+        )
+    )
+
+    run = run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        implementation=_CountingProfileImplementation(),
+        clock_ns=lambda: next(clock_values),
+    )
+
+    assert run.timings == {
+        "startup": 1.0,
+        "preparation": 2.0,
+        "traversal": 3.0,
+        "lowering": None,
+        "compilation": None,
+        "evaluation": 5.0,
+        "synchronization": 6.0,
+        "materialization": 8.0,
+    }
+    for expected_row in (
+        "Startup: 1.000 s",
+        "Preparation: 2.000 s",
+        "Traversal: 3.000 s",
+        "Lowering: n/a",
+        "JAX / XLA Compilation: n/a",
+        "Single Evaluation: 5.000 s",
+        "Final Synchronization: 6.000 s",
+        "Host Report Materialization: 8.000 s",
+    ):
+        assert expected_row in run.report
 
 
 @pytest.mark.jax
