@@ -215,7 +215,7 @@ def test_h_group_contract_documents_final_cutover_and_cpu_gate() -> None:
     assert "no diagnosis selector" in normalized_contract
 
 
-def test_h_group_contract_documents_boundary_zero_resource_handoff() -> None:
+def test_h_group_contract_documents_unified_profiler_resource_handoff() -> None:
     """Verify the owner can run and interpret both installed-command cases."""
 
     contract = (
@@ -226,9 +226,15 @@ def test_h_group_contract_documents_boundary_zero_resource_handoff() -> None:
     assert (
         "test_default_two_player_boundary_zero_installed_command" in contract
     )
-    assert "test_four_player_boundary_zero_installed_command" in contract
-    assert 'hsm-profiler --preset-actions ""' in contract
-    assert 'hsm-profiler --num-players 4 --preset-actions ""' in contract
+    assert "test_two_player_boundary_one_installed_command" in contract
+    assert (
+        'hsm-profiler --num-players 2 --replay-boundary 0 --preset-actions ""'
+        in contract
+    )
+    assert (
+        'hsm-profiler --num-players 2 --replay-boundary 1 --preset-actions "5"'
+        in contract
+    )
     assert "120 seconds" in contract
     assert "8 GiB" in contract
     assert "Future CI scheduling remains undecided" in contract

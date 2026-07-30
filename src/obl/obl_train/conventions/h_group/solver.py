@@ -4107,11 +4107,18 @@ def _derived_knowledge_query_decisions(
     )
 
 
-def _selected_relevant_decisions(
+def _scoped_relevant_decisions(
     program: GuardedTemporalConstraintProgram,
-    selected_action_id: jnp.ndarray,
+    *,
+    active_frames: jnp.ndarray,
+    active_licenses: jnp.ndarray,
 ) -> jnp.ndarray:
-    """Return the selected-root physical and classification dependency slice."""
+    """Return dependencies owned by selected frames and Action Licenses."""
+
+    if active_frames.shape != program.knowledge_frames.valid.shape:
+        raise ValueError("active Knowledge Frames must match the program")
+    if active_licenses.shape != program.action_licenses.valid.shape:
+        raise ValueError("active Action Licenses must match the program")
 
     decisions = jnp.zeros_like(program.decisions.valid)
     guards = jnp.zeros_like(program.guards.valid)
@@ -4125,16 +4132,13 @@ def _selected_relevant_decisions(
         safe = jnp.maximum(references, 0)
         return current.at[safe].max(active & (references >= 0), mode="drop")
 
-    selected_licenses = program.action_licenses.valid & (
-        program.action_licenses.action_id == selected_action_id
-    )
     decisions = include(
         decisions,
         program.action_licenses.decision_id,
-        selected_licenses,
+        active_licenses,
     )
-    guards = include(guards, program.action_licenses.guard_id, selected_licenses)
-    sources = include(sources, program.action_licenses.source_id, selected_licenses)
+    guards = include(guards, program.action_licenses.guard_id, active_licenses)
+    sources = include(sources, program.action_licenses.source_id, active_licenses)
     required_source_slots = (
         jnp.arange(
             program.action_licenses.required_source_ids.shape[1],
@@ -4145,26 +4149,54 @@ def _selected_relevant_decisions(
     sources = include(
         sources,
         program.action_licenses.required_source_ids,
-        selected_licenses[:, None] & required_source_slots,
+        active_licenses[:, None] & required_source_slots,
     )
 
-    physical_tables = (
+    def rows_in_active_frames(table) -> jnp.ndarray:
+        """Return valid rows owned by one of the selected Knowledge Frames."""
+
+        frame_ids = table.frame_id.astype(jnp.int32)
+        frame_in_range = (frame_ids >= 0) & (frame_ids < active_frames.size)
+        safe_frame_ids = jnp.clip(frame_ids, 0, active_frames.size - 1)
+        return table.valid & frame_in_range & active_frames[safe_frame_ids]
+
+    frame_tables = (
         program.identity_restrictions,
-        program.knowledge_queries,
         program.cardinalities,
+    )
+    for table in frame_tables:
+        active = rows_in_active_frames(table)
+        if hasattr(table, "guard_id"):
+            guards = include(guards, table.guard_id, active)
+        if hasattr(table, "source_id"):
+            sources = include(sources, table.source_id, active)
+    relation_tables = (
         program.play_connections,
         program.play_prerequisites,
         program.witnesses,
     )
-    for table in physical_tables:
+    for table in relation_tables:
         if hasattr(table, "guard_id"):
             guards = include(guards, table.guard_id, table.valid)
         if hasattr(table, "source_id"):
             sources = include(sources, table.source_id, table.valid)
+    # Query results may feed active provenance across frame boundaries. Keep
+    # their dependencies global until that transitive relation is frame-tagged.
+    guards = include(
+        guards,
+        program.knowledge_queries.guard_id,
+        program.knowledge_queries.valid,
+    )
+    sources = include(
+        sources,
+        program.knowledge_queries.source_id,
+        program.knowledge_queries.valid,
+    )
+    active_restrictions = rows_in_active_frames(program.identity_restrictions)
     evidence = include(
         evidence,
         program.identity_restrictions.evidence_id,
-        program.identity_restrictions.valid,
+        active_restrictions,
     )
     provenance = include(
         provenance,
@@ -4173,16 +4205,36 @@ def _selected_relevant_decisions(
     )
 
     decision_fields = (
-        (program.knowledge_queries, "result_decision_id"),
-        (program.play_connections, "identity_decision_id"),
-        (program.play_connections, "progress_decision_id"),
-        (program.play_prerequisites, "identity_decision_id"),
-        (program.play_prerequisites, "witness_decision_id"),
-        (program.witnesses, "owner_decision_id"),
-        (program.witnesses, "identity_decision_id"),
+        (
+            program.knowledge_queries,
+            "result_decision_id",
+            program.knowledge_queries.valid,
+        ),
+        (
+            program.play_connections,
+            "identity_decision_id",
+            program.play_connections.valid,
+        ),
+        (
+            program.play_connections,
+            "progress_decision_id",
+            program.play_connections.valid,
+        ),
+        (
+            program.play_prerequisites,
+            "identity_decision_id",
+            program.play_prerequisites.valid,
+        ),
+        (
+            program.play_prerequisites,
+            "witness_decision_id",
+            program.play_prerequisites.valid,
+        ),
+        (program.witnesses, "owner_decision_id", program.witnesses.valid),
+        (program.witnesses, "identity_decision_id", program.witnesses.valid),
     )
-    for table, field in decision_fields:
-        decisions = include(decisions, getattr(table, field), table.valid)
+    for table, field, active in decision_fields:
+        decisions = include(decisions, getattr(table, field), active)
 
     def close_dependencies(_, dependency_state):
         current_guards, current_sources, current_evidence, current_provenance = (
@@ -4309,6 +4361,29 @@ def _selected_relevant_decisions(
         provenance & program.provenance.valid,
     )
     return decisions & program.decisions.valid
+
+
+def _selected_relevant_decisions(
+    program: GuardedTemporalConstraintProgram,
+    selected_action_id: jnp.ndarray,
+    frame_id: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return the selected action's dependencies in one exact frame."""
+
+    frame_capacity = program.knowledge_frames.valid.size
+    frame_in_range = (frame_id >= 0) & (frame_id < frame_capacity)
+    safe_frame_id = jnp.clip(frame_id, 0, frame_capacity - 1)
+    active_frames = jnp.zeros_like(program.knowledge_frames.valid).at[
+        safe_frame_id
+    ].set(frame_in_range)
+    active_licenses = program.action_licenses.valid & (
+        program.action_licenses.action_id == selected_action_id
+    )
+    return _scoped_relevant_decisions(
+        program,
+        active_frames=active_frames,
+        active_licenses=active_licenses,
+    )
 
 
 def _canonical_decision_keys(
@@ -5794,6 +5869,7 @@ def _enumerate_selected_program(
     active_work_window: int,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
 ) -> ExactSelectedSolveResult:
     """Enumerate a selected-action slice with bounded completed-state reuse.
 
@@ -5808,12 +5884,18 @@ def _enumerate_selected_program(
         merge_cache_capacity: Completed-state, contribution, and route rows.
         knowledge_cache_capacity: Rows in each request-local exact knowledge
             store. Zero disables reuse; fullness continues exact recomputation.
+        knowledge_queries_enabled: Whether exact Knowledge Query rows are part
+            of the static program shape.
 
     Returns:
         The exact fixed-shape selected-action aggregate.
     """
 
-    selected_relevant = _selected_relevant_decisions(program, selected_action_id)
+    selected_relevant = _selected_relevant_decisions(
+        program,
+        selected_action_id,
+        frame_id,
+    )
     search_mask = (
         program.decisions.valid
         & (selected_relevant | ~jnp.asarray(enable_relevance_pruning))
@@ -5904,6 +5986,11 @@ def _enumerate_selected_program(
                 current_work,
                 assumed_identity_domains=physical_identity_domains,
             )
+            query_answers_hold = (
+                _knowledge_query_answers_hold(program, state)
+                if knowledge_queries_enabled
+                else jnp.asarray(True)
+            )
             verified = (
                 state.consistent
                 & constrained.satisfiable
@@ -5913,7 +6000,7 @@ def _enumerate_selected_program(
                     state,
                     constrained,
                 )
-                & _knowledge_query_answers_hold(program, state)
+                & query_answers_hold
             )
             rule_follow, rule_violation = _selected_interpretation_reducers(
                 program,
@@ -6063,16 +6150,19 @@ def _enumerate_selected_program(
         """Reuse or completely solve one selected-action residual."""
 
         aggregate, index = value
-        solved, knowledge_work = lax.cond(
-            program.knowledge_queries.count > 0,
-            lambda current: _solve_knowledge_queries_cached(
-                program,
-                current[0],
-                current[1],
-            ),
-            lambda current: current,
-            (state, index.knowledge_work),
-        )
+        if knowledge_queries_enabled:
+            solved, knowledge_work = lax.cond(
+                program.knowledge_queries.count > 0,
+                lambda current: _solve_knowledge_queries_cached(
+                    program,
+                    current[0],
+                    current[1],
+                ),
+                lambda current: current,
+                (state, index.knowledge_work),
+            )
+        else:
+            solved, knowledge_work = state, index.knowledge_work
         index = index.replace(knowledge_work=knowledge_work)
         residual_domains = jnp.where(
             selected_relevant,
@@ -6340,35 +6430,62 @@ def _compile_root_license_semantic_program(
     legal_action_mask: jnp.ndarray,
     license_start: jnp.ndarray,
     license_count: jnp.ndarray,
+    license_row_capacity: int | None = None,
+    physical_predicate_width: int | None = None,
 ) -> ExactSemanticProgram:
     """Pack physical predicates that can change one root's legal-action facts."""
 
-    row_axis, predicate_axis = jnp.indices(
-        licenses.physical_card_ids.shape,
-        dtype=jnp.int32,
+    source_capacity, source_predicate_width = licenses.physical_card_ids.shape
+    license_row_capacity = (
+        source_capacity if license_row_capacity is None else license_row_capacity
     )
-    action_id = licenses.action_id[:, None]
+    physical_predicate_width = (
+        source_predicate_width
+        if physical_predicate_width is None
+        else physical_predicate_width
+    )
+    if not 0 < license_row_capacity <= source_capacity:
+        raise ValueError("root Action License capacity is invalid")
+    if not 0 < physical_predicate_width <= source_predicate_width:
+        raise ValueError("root physical predicate width is invalid")
+
+    relative_row = jnp.arange(license_row_capacity, dtype=jnp.int32)
+    absolute_row = license_start + relative_row
+    absolute_in_range = (absolute_row >= 0) & (absolute_row < source_capacity)
+    safe_row = jnp.clip(absolute_row, 0, source_capacity - 1)
+    predicate_axis = jnp.arange(physical_predicate_width, dtype=jnp.int32)
+    action_id = licenses.action_id[safe_row, None]
     safe_action = jnp.clip(action_id, 0, MAX_ACTIONS - 1)
-    end = jnp.minimum(license_start + license_count, licenses.valid.size)
+    physical_card_ids = licenses.physical_card_ids[
+        safe_row,
+        :physical_predicate_width,
+    ]
+    physical_identity_masks = licenses.physical_identity_masks[
+        safe_row,
+        :physical_predicate_width,
+    ]
     valid = (
-        licenses.valid[:, None]
-        & (row_axis >= license_start)
-        & (row_axis < end)
-        & (licenses.root_boundary[:, None] == root_boundary)
+        absolute_in_range[:, None]
+        & (relative_row[:, None] < license_count)
+        & licenses.valid[safe_row, None]
+        & (licenses.root_boundary[safe_row, None] == root_boundary)
         & (action_id >= 0)
         & (action_id < MAX_ACTIONS)
         & legal_action_mask[safe_action]
-        & (predicate_axis < licenses.physical_predicate_count[:, None])
-        & (licenses.physical_card_ids >= 0)
-        & (licenses.physical_identity_masks != 0)
+        & (
+            predicate_axis[None, :]
+            < licenses.physical_predicate_count[safe_row, None]
+        )
+        & (physical_card_ids >= 0)
+        & (physical_identity_masks != 0)
     ).reshape(-1)
     capacity = valid.size
     count = jnp.sum(valid, dtype=jnp.int32)
     selected = jnp.nonzero(valid, size=capacity, fill_value=0)[0]
     axis = jnp.arange(capacity, dtype=jnp.int32)
     prefix_valid = axis < count
-    cards = licenses.physical_card_ids.reshape(-1)[selected]
-    masks = licenses.physical_identity_masks.reshape(-1)[selected]
+    cards = physical_card_ids.reshape(-1)[selected]
+    masks = physical_identity_masks.reshape(-1)[selected]
     return ExactSemanticProgram(
         count=count,
         physical_card_id=jnp.where(prefix_valid, cards, -1),
@@ -6389,6 +6506,42 @@ def _root_license_ranges(
         return jnp.where(count > 0, start, 0), count
 
     return jax.vmap(resolve)(root_boundary)
+
+
+def _active_row_ids(valid: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Pack fixed-capacity row IDs and return their runtime valid count."""
+
+    return (
+        jnp.nonzero(valid, size=valid.size, fill_value=0)[0],
+        jnp.sum(valid, dtype=jnp.int32),
+    )
+
+
+def _fold_row_ids(
+    row_ids: jnp.ndarray,
+    row_count: jnp.ndarray,
+    body: Callable[[jnp.ndarray, Any], Any],
+    initial: Any,
+) -> Any:
+    """Apply ``body`` only to the runtime-valid prefix of packed row IDs."""
+
+    return lax.fori_loop(
+        0,
+        row_count,
+        lambda offset, state: body(row_ids[offset], state),
+        initial,
+    )
+
+
+def _fold_active_rows(
+    valid: jnp.ndarray,
+    body: Callable[[jnp.ndarray, Any], Any],
+    initial: Any,
+) -> Any:
+    """Fold a fixed-capacity table without visiting its padding rows."""
+
+    row_ids, row_count = _active_row_ids(valid)
+    return _fold_row_ids(row_ids, row_count, body, initial)
 
 
 def _program_without_disabled_sources(
@@ -6592,6 +6745,7 @@ def _stream_multi_root_symbolic_cells(
     state: SolverState,
     aggregate: _MultiRootInterpretationAggregate,
     work: KnowledgeWorkCache,
+    knowledge_queries_enabled: bool,
 ) -> tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache]:
     """Stream one root's exact symbolic physical cells into fused reducers."""
 
@@ -6635,6 +6789,11 @@ def _stream_multi_root_symbolic_cells(
             current_work,
             assumed_identity_domains=physical_identity_domains,
         )
+        query_answers_hold = (
+            _knowledge_query_answers_hold(program, state)
+            if knowledge_queries_enabled
+            else jnp.asarray(True)
+        )
         verified = (
             state.consistent
             & constrained.satisfiable
@@ -6644,7 +6803,7 @@ def _stream_multi_root_symbolic_cells(
                 state,
                 constrained,
             )
-            & _knowledge_query_answers_hold(program, state)
+            & query_answers_hold
         )
         rule_violation = _multi_root_rule_violation(
             program,
@@ -6803,6 +6962,9 @@ def _enumerate_multi_root_program(
     enable_relevance_pruning: bool,
     active_work_window: int,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
+    license_row_capacity: int | None = None,
+    physical_predicate_width: int | None = None,
 ) -> MultiRootExactSummary:
     """Run one shared decision traversal for every exact semantic root.
 
@@ -6821,6 +6983,12 @@ def _enumerate_multi_root_program(
         active_work_window: Positive shared Work Arena lane count.
         knowledge_cache_capacity: Rows in each request-local exact knowledge
             store. Zero disables reuse; fullness continues exact recomputation.
+        knowledge_queries_enabled: Whether exact Knowledge Query rows are part
+            of the static program shape.
+        license_row_capacity: Static maximum Action License rows owned by one
+            semantic root. ``None`` retains the generic full table.
+        physical_predicate_width: Static physical predicate slots retained per
+            Action License. ``None`` retains the generic full width.
 
     Returns:
         Per-root satisfiability, universal violations, and knowledge work.
@@ -6835,6 +7003,33 @@ def _enumerate_multi_root_program(
         root_actor=root_actor,
         root_legal_action_mask=root_legal_action_mask,
     )
+    active_root_ids, active_root_count = _active_row_ids(exact_root_valid)
+    frame_capacity = program.knowledge_frames.valid.size
+    frame_in_range = (frame_ids >= 0) & (frame_ids < frame_capacity)
+    safe_frame_ids = jnp.clip(frame_ids, 0, frame_capacity - 1)
+    active_frames = jnp.zeros_like(program.knowledge_frames.valid).at[
+        safe_frame_ids
+    ].max(exact_root_valid & frame_in_range)
+    root_boundary_in_range = (root_boundary >= 0) & (
+        root_boundary <= MAX_TRANSITIONS
+    )
+    safe_root_boundary = jnp.clip(root_boundary, 0, MAX_TRANSITIONS)
+    active_root_boundaries = jnp.zeros(
+        (MAX_TRANSITIONS + 1,),
+        dtype=jnp.bool_,
+    ).at[safe_root_boundary].max(
+        exact_root_valid & root_boundary_in_range
+    )
+    license_boundary = licenses.root_boundary.astype(jnp.int32)
+    license_boundary_in_range = (license_boundary >= 0) & (
+        license_boundary <= MAX_TRANSITIONS
+    )
+    safe_license_boundary = jnp.clip(license_boundary, 0, MAX_TRANSITIONS)
+    active_licenses = (
+        licenses.valid
+        & license_boundary_in_range
+        & active_root_boundaries[safe_license_boundary]
+    )
     license_start, license_count = _root_license_ranges(
         licenses,
         root_boundary,
@@ -6846,6 +7041,8 @@ def _enumerate_multi_root_program(
             legal_action_mask=coordinate[1],
             license_start=coordinate[2],
             license_count=coordinate[3],
+            license_row_capacity=license_row_capacity,
+            physical_predicate_width=physical_predicate_width,
         ),
         (
             root_boundary,
@@ -6854,7 +7051,11 @@ def _enumerate_multi_root_program(
             license_count,
         ),
     )
-    relevant = _future_relevant_decisions(program)
+    relevant = _scoped_relevant_decisions(
+        program,
+        active_frames=active_frames,
+        active_licenses=active_licenses,
+    )
     search_mask = (
         program.decisions.valid
         & (relevant | ~jnp.asarray(enable_relevance_pruning))
@@ -6900,16 +7101,19 @@ def _enumerate_multi_root_program(
         value: tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache],
     ) -> tuple[_MultiRootInterpretationAggregate, KnowledgeWorkCache]:
         aggregate, work = value
-        solved, work = lax.cond(
-            program.knowledge_queries.count > 0,
-            lambda current: _solve_knowledge_queries_cached(
-                program,
-                current[0],
-                current[1],
-            ),
-            lambda current: current,
-            (state, work),
-        )
+        if knowledge_queries_enabled:
+            solved, work = lax.cond(
+                program.knowledge_queries.count > 0,
+                lambda current: _solve_knowledge_queries_cached(
+                    program,
+                    current[0],
+                    current[1],
+                ),
+                lambda current: current,
+                (state, work),
+            )
+        else:
+            solved = state
 
         def retain_root(
             root_id: jnp.ndarray,
@@ -6936,14 +7140,15 @@ def _enumerate_multi_root_program(
                     state=solved,
                     aggregate=value[0],
                     work=value[1],
+                    knowledge_queries_enabled=knowledge_queries_enabled,
                 ),
                 lambda value: value,
                 current,
             )
 
-        return lax.fori_loop(
-            0,
-            root_valid.shape[0],
+        return _fold_row_ids(
+            active_root_ids,
+            active_root_count,
             retain_root,
             (aggregate, work),
         )
@@ -7205,6 +7410,7 @@ def solve_exact_program(
     static_argnames=(
         "merge_cache_capacity",
         "knowledge_cache_capacity",
+        "knowledge_queries_enabled",
         "active_work_window",
     ),
 )
@@ -7218,6 +7424,7 @@ def solve_exact_selected_program(
     enable_relevance_pruning: bool = True,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
     active_work_window: int = 1,
 ) -> ExactSelectedSolveResult:
     """Solve one selected action without diagnosis materialization.
@@ -7236,6 +7443,8 @@ def solve_exact_selected_program(
         merge_cache_capacity: Completed-state, contribution, and route rows.
         knowledge_cache_capacity: Rows in each request-local exact knowledge
             store. Zero disables reuse; fullness continues exact recomputation.
+        knowledge_queries_enabled: Whether exact Knowledge Query rows are part
+            of the static program shape.
         active_work_window: Positive fixed number of Work Arena lanes.
 
     Returns:
@@ -7257,13 +7466,20 @@ def solve_exact_selected_program(
         enable_relevance_pruning=enable_relevance_pruning,
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
+        knowledge_queries_enabled=knowledge_queries_enabled,
         active_work_window=active_work_window,
     )
 
 
 @partial(
     jax.jit,
-    static_argnames=("active_work_window", "knowledge_cache_capacity"),
+    static_argnames=(
+        "active_work_window",
+        "knowledge_cache_capacity",
+        "knowledge_queries_enabled",
+        "license_row_capacity",
+        "physical_predicate_width",
+    ),
 )
 def solve_exact_multi_root(
     program: GuardedTemporalConstraintProgram,
@@ -7280,6 +7496,9 @@ def solve_exact_multi_root(
     enable_relevance_pruning: bool = True,
     active_work_window: int = 1,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
+    license_row_capacity: int | None = None,
+    physical_predicate_width: int | None = None,
 ) -> MultiRootExactSummary:
     """Solve all historical semantic roots in one diagnosis-free exact pass.
 
@@ -7308,6 +7527,12 @@ def solve_exact_multi_root(
         active_work_window: Positive shared Work Arena lane count.
         knowledge_cache_capacity: Rows in each request-local exact knowledge
             store. Zero disables reuse; fullness continues exact recomputation.
+        knowledge_queries_enabled: Whether exact Knowledge Query rows are part
+            of the static program shape.
+        license_row_capacity: Static maximum Action License rows owned by one
+            semantic root. ``None`` retains the generic full table.
+        physical_predicate_width: Static physical predicate slots retained per
+            Action License. ``None`` retains the generic full width.
 
     Returns:
         Per-root satisfiability and universal violation facts only.
@@ -7356,4 +7581,7 @@ def solve_exact_multi_root(
         enable_relevance_pruning=enable_relevance_pruning,
         active_work_window=active_work_window,
         knowledge_cache_capacity=knowledge_cache_capacity,
+        knowledge_queries_enabled=knowledge_queries_enabled,
+        license_row_capacity=license_row_capacity,
+        physical_predicate_width=physical_predicate_width,
     )

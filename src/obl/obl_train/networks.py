@@ -7,7 +7,10 @@ import functools
 import distrax
 from typing import Sequence, Dict
 
-from jax_flax_compat import apply_flax_compat_patches
+try:
+    from .jax_flax_compat import apply_flax_compat_patches
+except ImportError:  # Script-style training keeps ``obl_train`` on sys.path.
+    from jax_flax_compat import apply_flax_compat_patches
 
 apply_flax_compat_patches()
 

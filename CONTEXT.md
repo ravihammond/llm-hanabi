@@ -273,7 +273,7 @@ The non-logical HSM Evaluation Failure payload for malformed compiled structure 
 _Avoid_: Convention violation, unsatisfiable core, partial result
 
 **HSM Profiler Run**:
-A diagnostic game run that advances without HSM evaluation to one selected Replay Boundary, performs exactly one instrumented HSM evaluation there, and reports startup, stage timing, and aggregate work statistics before stopping.
+A one-game performance run that uses the shared production step, advances without HSM evaluation to one selected Replay Boundary, performs exactly one selected-action HSM evaluation there, and reports whole-program host timing plus non-additive named-region attribution before stopping.
 _Avoid_: Training run, live HSM debugging, warm benchmark
 
 **Counterfactual Post-Clue Projection**:

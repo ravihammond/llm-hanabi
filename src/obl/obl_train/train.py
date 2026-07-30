@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
-from typing import NamedTuple, Any
+from typing import Any
 from flax.training.train_state import TrainState
 import distrax
 import jaxmarl
@@ -37,6 +37,10 @@ from constraints.adaptive import (
 )
 from conventions.utils import HGroupRuntime, get_convention_runtime, get_verifier
 from obl.obl_train.conventions import h_group
+from obl.obl_train.production_step import (
+    ProductionStepControl,
+    make_production_step,
+)
 from llm_hanabi.game_seed import runtime_key_from_game_seed_key
 import copy
 from functools import partial
@@ -60,69 +64,6 @@ from functools import partial
 # L = NUM_RNN_LAYERS
 # Q = T*E
 # J = NUM_VERIFIERS
-
-class Transition(NamedTuple):
-    """
-    Container for one step of experience in the rollout.
-    
-    All of these tensors are stored with a leading time dimension T when
-    collected into a trajectory, and a batch dimension B = NUM_ACTORS.
-    
-    Attributes
-    ----------
-    done : jnp.ndarray
-        Boolean flags indicating whether episode ended before this transition.
-    action : jnp.ndarray
-        Chosen actions for each actor.
-    prev_action : jnp.ndarray
-        Previous actions (used for convention-aware belief marginalisation).
-    value : jnp.ndarray
-        Baseline value estimates from critic.
-    reward : jnp.ndarray
-        Scalar rewards for each actor.
-    log_prob : jnp.ndarray
-        Log-probabilities of the chosen actions under current policy.
-    obs : jnp.ndarray
-        Observations for each actor.
-    hand : jnp.ndarray
-        Encoded private hand for each actor.
-    info : jnp.ndarray
-        Extra environment info (dict-like pytree from LogWrapper + convention wrapper).
-    avail_actions : jnp.ndarray
-        Mask of legal actions for each actor.
-    env_state : Any
-        Underlying environment state (kept at env batch shape E).
-    hidden_state : Any
-        Recurrent hidden state used by actor-critic.
-    encoded_state : jnp.ndarray
-        Encoded history representation from the belief model encoder.
-    hand_plus_deck : jnp.ndarray
-        Counts of card types in hand + deck (for belief model training).
-    card_knowledge : jnp.ndarray
-        Current player belief over possible cards (per card slot).
-    convention: jnp.ndarray -- NOT USED NOW
-        Convention for the transition.
-    conv_action_idxs: jnp.ndarray
-        Indexes of the convention actions for each transition.
-    """
-    done: jnp.ndarray
-    action: jnp.ndarray
-    prev_action: jnp.ndarray
-    value: jnp.ndarray
-    reward: jnp.ndarray
-    log_prob: jnp.ndarray
-    obs: jnp.ndarray
-    hand: jnp.ndarray
-    info: jnp.ndarray
-    avail_actions: jnp.ndarray
-    env_state: Any
-    hidden_state: Any
-    encoded_state: jnp.ndarray
-    hand_plus_deck: jnp.ndarray
-    card_knowledge: jnp.ndarray
-    # convention: jnp.ndarray
-    conv_action_idxs: jnp.ndarray
-
 
 def make_train(config, run_name, wandb_run_name):
     """
@@ -229,6 +170,17 @@ def make_train(config, run_name, wandb_run_name):
     config["NUM_UPDATES_PER_INNER_LOOP"] = config["NUM_UPDATES"] // config["NUM_OUTER_UPDATES"]
     # Number of available devices (usually GPUs).
     config["NUM_GPUS"] = jax.device_count()
+    production_step = make_production_step(
+        env,
+        config,
+        h_group_route=h_group_route,
+        verifier=verifier,
+        belief_encode_method=BeliefModel.encode,
+        rollout_lambda_fn=partial(
+            controller_rollout_lambda,
+            config=config,
+        ),
+    )
 
     # Load (or initialise dummy) belief model params for each device.
     if config["BELIEF_MODEL_FOLDER"] == False:
@@ -467,175 +419,18 @@ def make_train(config, run_name, wandb_run_name):
             # Extract initial hidden states used to seed PPO updates.
             init_hidden_state_LBW_, bm_init_hidden_state_LBW_ = runner_state[-4], runner_state[-3]
             def _env_step(runner_state, predetermined_action_B):
-                """
-                One environment step used inside `jax.lax.scan`.
-                
-                This function:
-                - Selects an action for each actor (or uses predetermined action).
-                - Encodes history with the belief model.
-                - Steps the environment.
-                - Packs everything into a Transition object.
-                """
-                train_state, bm_train_state, env_state_E_, prev_action_B, obs_EO_, done_B, hidden_state_LBW_, bm_hidden_state_LBW_, controller_state, rng = runner_state # Could make obs and done either both batches or both dicts
-
-                # SELECT ACTION
-                avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-                if not h_group_route:
-                    get_available_actions_fn = partial(
-                        verifier.get_available_actions,
-                        env.agents,
-                        masks=config["CONV_PI_INJECTION"],
-                    )
-                    avail_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
-                        env_state_E_.env_state.env_state, avail_actions_EA_
-                    )
-
-                avail_actions_BA = jax.lax.stop_gradient(
-                    batchify(avail_actions_EA_, env.agents, config["NUM_ACTORS"])
-                )
-                # Batchify observations from E×P dict to B×O array.
-                obs_BO = batchify(obs_EO_, env.agents, config["NUM_ACTORS"])
-                # Extract hands (E×P×H×C×R) and reshape into B×H×X representation.
-                hand_EPHCR = env_state_E_.env_state.env_state.player_hands
-                hand_BHX = hand_EPHCR.swapaxes(0, 1).reshape(
-                    (config["NUM_ACTORS"], hand_EPHCR.shape[2], -1)
-                )
-                # Extract deck and broadcast across players.
-                deck_EDCR = env_state_E_.env_state.env_state.deck
-                deck_BDX = jnp.stack([deck_EDCR] * env.num_agents).reshape(
-                    (config["NUM_ACTORS"], deck_EDCR.shape[1], -1)
-                )
-                # hand_plus_deck_BX is counts of each card type in hand + deck.
-                hand_plus_deck_BX = hand_BHX.sum(axis=1) + deck_BDX.sum(axis=1)
-                # Flatten hand into B×Y vector.
-                hand_BY = hand_BHX.reshape((config["NUM_ACTORS"], -1))
-                # Card knowledge (belief over card types for each card slot).
-                card_knowledge_EPHX = env_state_E_.env_state.env_state.card_knowledge
-                card_knowledge_BHX = card_knowledge_EPHX.swapaxes(0, 1).reshape(
-                    (config["NUM_ACTORS"],) + card_knowledge_EPHX.shape[2:]
-                )
-
-                # Actor-critic network input: add leading time dimension of size 1.
-                ac_in_1B_ = (obs_BO[None], hand_BY[None], done_B[None], avail_actions_BA[None])
-                # Forward pass through actor-critic to get new hidden state, logits and values.
-                next_hidden_state_LBW_, action_logits_1BA, value_1B = train_state.apply_fn(
-                    train_state.params, hidden_state_LBW_, ac_in_1B_
-                )
-                action_logits_BA = action_logits_1BA.squeeze()
-                value_B = value_1B.squeeze()
-                # Build categorical policy distribution over actions.
-                pi_BA_ = distrax.Categorical(action_logits_BA)
-                # Sample actions unless predetermined actions are provided.
-                rng, _rng = jax.random.split(rng)
-                sampled_action_B = pi_BA_.sample(seed=_rng)
-                # If predetermined_action_B == -1, use sampled action; otherwise override.
-                action_B = sampled_action_B * (predetermined_action_B == -1) + predetermined_action_B * (
-                    predetermined_action_B != -1
-                )
-                log_prob_B = pi_BA_.log_prob(action_B)
-                # Unbatch actions back into env dict form (E×P).
-                env_act_E1_ = unbatchify(action_B, env.agents, config["NUM_ENVS"], env.num_agents)
-                env_act_E_ = jax.tree.map(lambda x: x.squeeze(-1), env_act_E1_)
-
-                # Encode history TODO DURING FICTITIOUS ROLLOUTS THIS DOESN'T NEED TO BE COMPUTED!!!
-                next_bm_hidden_state_LBW_, encoded_state_BW = bm_train_state.apply_fn(
-                    bm_train_state.params,
-                    bm_hidden_state_LBW_,
-                    obs_BO,
-                    done_B,
-                    method=BeliefModel.encode,
-                )
-
-                # STEP ENV
-                rng, _rng = jax.random.split(rng)
-                rng_E_ = jax.random.split(_rng, config["NUM_ENVS"])
-                # Step all environments in parallel.
-                next_obs_EO_, next_env_state_E_, reward_E_, next_done_E_, info_EP_ = jax.vmap(
-                    env.step, in_axes=(0, 0, 0, None)
-                )(rng_E_, env_state_E_, env_act_E_, controller_rollout_lambda(controller_state, config))
-                # Batchify rewards and dones.
-                reward_B = batchify(reward_E_, env.agents, config["NUM_ACTORS"]).squeeze()
-                next_done_B = batchify(next_done_E_, env.agents, config["NUM_ACTORS"]).squeeze()
-                # Re-shape info from environment/agent axes to the actor axis.
-                # Legacy per-verifier rows keep their trailing verifier axis;
-                # Canonical HSM records preserve every trailing schema axis.
-                if h_group_route:
-                    info_B_ = jax.tree.map(
-                        lambda x: x.swapaxes(0, 1).reshape((config["NUM_ACTORS"],) + x.shape[2:]),
-                        info_EP_,
-                    )
-                else:
-                    info_all_EPJ = info_EP_["all_info"]
-                    info_B_ = {
-                        **jax.tree.map(
-                            lambda x: x.swapaxes(0, 1).reshape(
-                                (config["NUM_ACTORS"],) + x.shape[2:]
-                            ),
-                            {
-                                key: value
-                                for key, value in info_EP_.items()
-                                if key != "all_info"
-                            },
+                return production_step(
+                    runner_state,
+                    ProductionStepControl(
+                        action_override=predetermined_action_B,
+                        authority_action_override=jnp.full(
+                            (config["NUM_ENVS"],),
+                            -1,
+                            dtype=jnp.int32,
                         ),
-                        "all_info": jax.tree.map(
-                            lambda x: x.swapaxes(0, 1).reshape(
-                                (config["NUM_ACTORS"], x.shape[-1])
-                            ),
-                            info_all_EPJ,
-                        ),
-                    }
-                # Get action loss masking for each environment
-                avail_actions_EA_ = jax.vmap(env.get_legal_moves)(env_state_E_.env_state.env_state)
-                if h_group_route:
-                    conv_actions_EA_ = jax.tree.map(
-                        jnp.zeros_like, avail_actions_EA_
-                    )
-                else:
-                    get_available_actions_fn = partial(
-                        verifier.get_available_actions,
-                        env.agents,
-                        masks=config["CONV_ACTION_LOSS_MASKS"],
-                    )
-                    conv_actions_EA_ = jax.vmap(get_available_actions_fn, (0, 0))(
-                        env_state_E_.env_state.env_state, avail_actions_EA_
-                    )
-                # conv_actions_EA_ is dict {agent: (E, A)}; batchify expects that and returns (B, A)
-                conv_actions_B = batchify(conv_actions_EA_, env.agents, config["NUM_ACTORS"]).squeeze()
-                
-                # Package step data into Transition (still single time step).
-                transition_B_ = Transition(
-                    done_B,
-                    action_B,
-                    prev_action_B,
-                    value_B,
-                    reward_B,
-                    log_prob_B,
-                    obs_BO,
-                    hand_BY,
-                    info_B_,
-                    avail_actions_BA,
-                    env_state_E_,  # Technically doesn't have leading dimension B, but E. Doesn't matter though, as not used in gradient updates.
-                    hidden_state_LBW_,
-                    encoded_state_BW,
-                    hand_plus_deck_BX,
-                    card_knowledge_BHX,
-                    # convention_B,
-                    conv_actions_B,
+                        evaluate_hsm=jnp.asarray(True, dtype=jnp.bool_),
+                    ),
                 )
-                # Update runner state with next env and network states.
-                runner_state = (
-                    train_state,
-                    bm_train_state,
-                    next_env_state_E_,
-                    action_B,
-                    next_obs_EO_,
-                    next_done_B,
-                    next_hidden_state_LBW_,
-                    next_bm_hidden_state_LBW_,
-                    controller_state,
-                    rng,
-                )
-                return runner_state, transition_B_
 
             # For on-policy rollouts, we use no predetermined actions (all -1).
             predetermined_actions_TB = -jnp.ones(

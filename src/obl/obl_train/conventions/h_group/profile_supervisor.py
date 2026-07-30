@@ -14,12 +14,11 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Sequence, TextIO
+from typing import Any, Sequence, TextIO
 
 import psutil
 
-from .profile_protocol import INPUT_FD_ENV, PROTOCOL_FD_ENV, PROTOCOL_VERSION
-from .pipeline import HSMExecutionPhase, HSMExecutionStage, HSMStageEvent
+from .profile_protocol import PROTOCOL_FD_ENV, PROTOCOL_VERSION
 
 DEFAULT_MEMORY_LIMIT_BYTES = 8 * 1024**3
 DEFAULT_TIMEOUT_SECONDS = 120.0
@@ -33,12 +32,24 @@ class ProfileWorkerPhase(Enum):
 
     STARTUP = "startup"
     PREPARATION = "preparation"
-    TRAVERSAL = "traversal"
     LOWERING = "lowering"
     COMPILATION = "compilation"
-    EVALUATION = "evaluation"
-    SYNCHRONIZATION = "synchronization"
+    BOUNDARY_ADVANCEMENT = "boundary_advancement"
+    TARGET_DISPATCH = "target_dispatch"
+    TARGET_SYNCHRONIZATION = "target_synchronization"
     REPORT_MATERIALIZATION = "report_materialization"
+
+
+_PROFILE_TIMING_KEYS = (
+    "startup",
+    "preparation",
+    "lowering",
+    "compilation",
+    "boundary_advancement",
+    "target_dispatch",
+    "target_synchronization",
+    "materialization",
+)
 
 
 class ProfileWorkerFailureKind(Enum):
@@ -57,7 +68,7 @@ class ProfilePhaseObservation:
     """Parent-observed resource measurements for one worker phase.
 
     Attributes:
-        phase: Stable outer or shared executable lifecycle phase.
+        phase: Stable host-observable unified-run lifecycle phase.
         elapsed_seconds: Accumulated duration across every segment of the phase.
         peak_memory_bytes: Highest sampled combined process-tree RSS.
         peak_process_count: Highest sampled process-tree size.
@@ -86,7 +97,6 @@ class SupervisedProfileRun:
         elapsed_seconds: Whole-command elapsed time observed by the parent.
         peak_memory_bytes: Peak combined RSS of the worker process tree.
         peak_process_count: Peak number of processes in the worker tree.
-        stage_events: Ordered shared HSM stage lifecycle events.
         phase_observations: Resource observations ordered by stable phase enum.
     """
 
@@ -100,7 +110,6 @@ class SupervisedProfileRun:
     elapsed_seconds: float = 0.0
     peak_memory_bytes: int = 0
     peak_process_count: int = 0
-    stage_events: tuple[HSMStageEvent, ...] = ()
     phase_observations: tuple[ProfilePhaseObservation, ...] = ()
 
 
@@ -113,35 +122,20 @@ class _ProtocolState:
     exception_type: str | None = None
     exception_message_bytes: int = 0
     exception_traceback_bytes: int = 0
-    input_pending: bool = False
-    stage_events: list[HSMStageEvent] = field(default_factory=list)
     timings: dict[str, float | None] = field(default_factory=dict)
 
 
 def _active_phase(state: _ProtocolState) -> str:
-    """Render the active worker phase with live shared-stage attribution."""
+    """Render the active host-observable worker phase."""
 
     phase = state.phases[-1] if state.phases else ProfileWorkerPhase.STARTUP
-    if phase is not ProfileWorkerPhase.EVALUATION or not state.stage_events:
-        return phase.value
-    active_stage = state.stage_events[-1]
-    return f"{phase.value} [{active_stage.stage.value}:{active_stage.phase.value}]"
+    return phase.value
 
 
 def _resource_phase(state: _ProtocolState) -> ProfileWorkerPhase:
-    """Return the parent resource phase implied by outer and shared-stage events."""
+    """Return the current host-observable resource phase."""
 
-    outer_phase = (
-        state.phases[-1] if state.phases else ProfileWorkerPhase.STARTUP
-    )
-    if outer_phase is not ProfileWorkerPhase.EVALUATION or not state.stage_events:
-        return outer_phase
-    return {
-        HSMExecutionPhase.LOWERING: ProfileWorkerPhase.LOWERING,
-        HSMExecutionPhase.COMPILATION: ProfileWorkerPhase.COMPILATION,
-        HSMExecutionPhase.EVALUATION: ProfileWorkerPhase.EVALUATION,
-        HSMExecutionPhase.SYNCHRONIZATION: ProfileWorkerPhase.SYNCHRONIZATION,
-    }[state.stage_events[-1].phase]
+    return state.phases[-1] if state.phases else ProfileWorkerPhase.STARTUP
 
 
 @dataclass(frozen=True)
@@ -236,6 +230,46 @@ class _ProtocolError(ValueError):
     """A worker message violated the profiler protocol."""
 
 
+def _validated_timings(
+    message: dict[str, Any],
+    *,
+    require_complete: bool,
+) -> dict[str, float | None]:
+    """Return bounded authoritative timings from a terminal message."""
+
+    timings = message.get("timings")
+    if not isinstance(timings, dict):
+        if require_complete:
+            raise _ProtocolError("worker result omitted authoritative timing rows")
+        raise _ProtocolError("worker failure timings are malformed")
+    keys = set(timings)
+    expected_keys = set(_PROFILE_TIMING_KEYS)
+    if require_complete and keys != expected_keys:
+        raise _ProtocolError("worker result omitted authoritative timing rows")
+    if not keys <= expected_keys:
+        raise _ProtocolError("worker terminal timings contain unknown rows")
+    if any(
+        not isinstance(name, str)
+        or (
+            elapsed is not None
+            and (
+                isinstance(elapsed, bool)
+                or not isinstance(elapsed, (int, float))
+                or not math.isfinite(elapsed)
+                or elapsed < 0
+            )
+        )
+        for name, elapsed in timings.items()
+    ):
+        raise _ProtocolError("worker terminal timings are malformed")
+    if require_complete and any(elapsed is None for elapsed in timings.values()):
+        raise _ProtocolError("worker result omitted authoritative timing rows")
+    return {
+        name: None if elapsed is None else float(elapsed)
+        for name, elapsed in timings.items()
+    }
+
+
 def _read_message(line: str) -> dict[str, Any]:
     try:
         message = json.loads(line)
@@ -266,38 +300,6 @@ def _read_protocol(stream: TextIO, messages: queue.Queue[tuple[str, Any]]) -> No
         messages.put(("error", str(error)))
     finally:
         messages.put(("eof", None))
-
-
-def _read_parent_input(
-    prompt: str,
-    input_fn: Callable[[str], str],
-    messages: queue.Queue[tuple[str, Any]],
-) -> None:
-    """Read terminal input without suspending process-tree supervision."""
-
-    try:
-        response = input_fn(prompt)
-    except (EOFError, KeyboardInterrupt) as error:
-        input_message = {
-            "version": PROTOCOL_VERSION,
-            "kind": "input_error",
-            "message": str(error),
-        }
-    except BaseException as error:
-        messages.put(("input_failure", error))
-        return
-    else:
-        if not isinstance(response, str):
-            messages.put(
-                ("input_failure", _ProtocolError("parent input response is not text"))
-            )
-            return
-        input_message = {
-            "version": PROTOCOL_VERSION,
-            "kind": "input_response",
-            "value": response,
-        }
-    messages.put(("input", input_message))
 
 
 def _process_tree_sample(worker_pid: int) -> _TreeSample:
@@ -349,37 +351,6 @@ def _apply_message(
             raise _ProtocolError("worker phases are out of order")
         state.phases.append(phase)
         return None
-    if kind == "stage":
-        if state.orderly_exit or state.report is not None:
-            raise _ProtocolError("worker emitted a stage after completion")
-        try:
-            event = HSMStageEvent(
-                stage=HSMExecutionStage(message.get("stage")),
-                phase=HSMExecutionPhase(message.get("phase")),
-            )
-        except ValueError as error:
-            raise _ProtocolError("worker emitted an unknown HSM stage event") from error
-        expected = [
-            HSMStageEvent(stage=stage, phase=phase)
-            for stage in HSMExecutionStage
-            for phase in HSMExecutionPhase
-        ]
-        if len(state.stage_events) >= len(expected) or (
-            event != expected[len(state.stage_events)]
-        ):
-            raise _ProtocolError("worker HSM stage events are out of order")
-        state.stage_events.append(event)
-        return None
-    if kind == "input_request":
-        if state.orderly_exit or state.report is not None:
-            raise _ProtocolError("worker requested input after completion")
-        if state.input_pending:
-            raise _ProtocolError("worker repeated an unresolved input request")
-        prompt = message.get("prompt")
-        if not isinstance(prompt, str):
-            raise _ProtocolError("worker input prompt is not text")
-        state.input_pending = True
-        return prompt
     if kind in {"result", "failure", "exception"}:
         if (
             state.orderly_exit
@@ -391,25 +362,15 @@ def _apply_message(
             value = message.get("report")
             if not isinstance(value, str):
                 raise _ProtocolError("worker result report is not text")
-            timings = message.get("timings", {})
-            if not isinstance(timings, dict) or any(
-                not isinstance(name, str)
-                or (
-                    elapsed is not None
-                    and (
-                        not isinstance(elapsed, (int, float))
-                        or not math.isfinite(elapsed)
-                        or elapsed < 0
-                    )
+            if tuple(state.phases) != tuple(ProfileWorkerPhase):
+                raise _ProtocolError(
+                    "worker result omitted the complete unified phase sequence"
                 )
-                for name, elapsed in timings.items()
-            ):
-                raise _ProtocolError("worker result timings are malformed")
             state.report = value
-            state.timings = {
-                name: None if elapsed is None else float(elapsed)
-                for name, elapsed in timings.items()
-            }
+            state.timings = _validated_timings(
+                message,
+                require_complete=True,
+            )
             return None
         if kind == "failure":
             try:
@@ -424,6 +385,10 @@ def _apply_message(
             if not isinstance(value, str):
                 raise _ProtocolError("worker failure report is not text")
             state.report = value
+            state.timings = _validated_timings(
+                message,
+                require_complete=False,
+            )
             return None
         exception_type = message.get("exception_type")
         exception_message = message.get("message")
@@ -623,7 +588,7 @@ def _failure_evidence_report(
     """Render privacy-safe parent evidence for a non-resource failure.
 
     Args:
-        active_phase: Last outer or nested shared-stage phase observed.
+        active_phase: Last host-observable unified-run phase observed.
         elapsed_seconds: Whole-command duration through worker termination.
         current_sample: Last sampled process-tree state.
         peak_memory_bytes: Highest sampled combined process-tree RSS.
@@ -637,16 +602,19 @@ def _failure_evidence_report(
         A newline-terminated operational evidence section.
     """
 
-    observations = "; ".join(
-        (
-            f"{observation.phase.value}("
-            f"duration={observation.elapsed_seconds:.3f}s, "
-            f"samples={observation.sample_count}, "
-            f"peak_memory={observation.peak_memory_bytes}B, "
-            f"peak_processes={observation.peak_process_count})"
+    observations = (
+        "; ".join(
+            (
+                f"{observation.phase.value}("
+                f"duration={observation.elapsed_seconds:.3f}s, "
+                f"samples={observation.sample_count}, "
+                f"peak_memory={observation.peak_memory_bytes}B, "
+                f"peak_processes={observation.peak_process_count})"
+            )
+            for observation in phase_observations
         )
-        for observation in phase_observations
-    ) or "none"
+        or "none"
+    )
     captured_errors = (
         "none"
         if captured_worker_error_bytes == 0
@@ -662,10 +630,7 @@ def _failure_evidence_report(
             f"Elapsed Time: {elapsed_seconds:.3f} s",
             f"Current Process-Tree Memory: {current_sample.rss_bytes} bytes",
             f"Peak Process-Tree Memory: {peak_memory_bytes} bytes",
-            (
-                "Current Process-Tree Size: "
-                f"{current_sample.process_count}"
-            ),
+            ("Current Process-Tree Size: " f"{current_sample.process_count}"),
             f"Peak Process-Tree Size: {peak_process_count}",
             f"Worker Exit State: {_exit_state(worker_exit_code)}",
             f"Termination Actions: {'; '.join(termination_actions)}",
@@ -683,7 +648,6 @@ def _malformed_run(
     worker_exit_code: int,
     worker_stdout: str = "",
     worker_stderr: str = "",
-    stage_events: list[HSMStageEvent] | None = None,
     failure_evidence: str = "",
     elapsed_seconds: float = 0.0,
     peak_memory_bytes: int = 0,
@@ -698,7 +662,6 @@ def _malformed_run(
         worker_exit_code: Reaped worker process status.
         worker_stdout: Captured standard output retained for diagnostics.
         worker_stderr: Captured standard error retained for diagnostics.
-        stage_events: Ordered shared-stage events observed before failure.
         failure_evidence: Privacy-safe parent resource evidence.
         elapsed_seconds: Whole-command elapsed duration.
         peak_memory_bytes: Peak combined process-tree RSS.
@@ -725,7 +688,6 @@ def _malformed_run(
         elapsed_seconds=elapsed_seconds,
         peak_memory_bytes=peak_memory_bytes,
         peak_process_count=peak_process_count,
-        stage_events=tuple(stage_events or ()),
         phase_observations=phase_observations,
     )
 
@@ -736,30 +698,12 @@ _LIVE_BODY_WIDTH = 64
 _LIVE_PHASE_LABELS = {
     "startup": "Startup",
     "preparation": "Preparation",
-    "traversal": "Traversal",
-    "lowering": "Lowering",
-    "compilation": "JAX / XLA Compilation",
-    "evaluation": "Single Evaluation",
-    "synchronization": "Final Synchronization",
+    "lowering": "Unified Step Lowering",
+    "compilation": "Unified Step Compilation",
+    "boundary_advancement": "Boundary Advancement",
+    "target_dispatch": "Target Step Dispatch",
+    "target_synchronization": "Target Completion Wait",
     "materialization": "Host Report Materialization",
-}
-_LIVE_STAGE_LABELS = {
-    HSMExecutionStage.OBSERVER_REPLAY_PROJECTION: "Observer replay projection",
-    HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION: (
-        "Chronological knowledge compilation"
-    ),
-    HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION: (
-        "Multi-root semantic compilation"
-    ),
-    HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION: (
-        "Exact solving / result projection"
-    ),
-}
-_LIVE_LIFECYCLE_PHASES = {
-    HSMExecutionPhase.LOWERING: "lowering",
-    HSMExecutionPhase.COMPILATION: "compilation",
-    HSMExecutionPhase.EVALUATION: "evaluation",
-    HSMExecutionPhase.SYNCHRONIZATION: "synchronization",
 }
 
 
@@ -784,10 +728,10 @@ class _LivePipeline:
             hasattr(stream, "isatty")
             and stream.isatty()
             and os.environ.get("TERM") not in {None, "dumb"}
+            and "CI" not in os.environ
         )
         self._tasks = {key: _LivePipelineTask(key) for key in _LIVE_PHASE_LABELS}
         self._active_key: str | None = None
-        self._active_stage: HSMExecutionStage | None = None
         self._frame = 0
         self._rendered_rows = 0
 
@@ -812,42 +756,10 @@ class _LivePipeline:
             if phase is ProfileWorkerPhase.STARTUP:
                 if self._active_key is None:
                     self._activate("startup", elapsed_seconds)
-            elif phase is ProfileWorkerPhase.PREPARATION:
-                self._transition("preparation", elapsed_seconds)
-            elif phase is ProfileWorkerPhase.TRAVERSAL:
-                self._transition("traversal", elapsed_seconds)
-            elif phase is ProfileWorkerPhase.EVALUATION:
-                self._pause(elapsed_seconds, completed=True)
-                for key in (
-                    "lowering",
-                    "compilation",
-                    "evaluation",
-                    "synchronization",
-                ):
-                    self._tasks[key].visible = True
-                self._render(elapsed_seconds)
-            elif phase is ProfileWorkerPhase.SYNCHRONIZATION:
-                if self._active_key is not None:
-                    self._pause(elapsed_seconds, completed=True)
-                self._render(elapsed_seconds)
             elif phase is ProfileWorkerPhase.REPORT_MATERIALIZATION:
                 self._transition("materialization", elapsed_seconds)
-            return
-        if kind == "stage":
-            stage = HSMExecutionStage(message["stage"])
-            phase = HSMExecutionPhase(message["phase"])
-            if self._active_key is not None:
-                completed = (
-                    self._active_stage
-                    is HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION
-                )
-                self._pause(elapsed_seconds, completed=completed)
-            self._active_stage = stage
-            self._activate(
-                _LIVE_LIFECYCLE_PHASES[phase],
-                elapsed_seconds,
-                detail=_LIVE_STAGE_LABELS[stage],
-            )
+            else:
+                self._transition(phase.value, elapsed_seconds)
 
     def complete(
         self,
@@ -868,14 +780,27 @@ class _LivePipeline:
         self._render(elapsed_seconds)
         print("", file=self._stream, flush=True)
 
-    def fail(self, elapsed_seconds: float) -> None:
-        """Freeze the active row as a restrained terminal failure."""
+    def fail(
+        self,
+        elapsed_seconds: float,
+        timings: dict[str, float | None] | None = None,
+    ) -> None:
+        """Freeze failure state while settling measured completed rows."""
 
         if not self.enabled:
             return
+        failed_key = self._active_key
         if self._active_key is not None:
-            failed_key = self._active_key
             self._pause(elapsed_seconds, completed=False)
+        for key, authoritative_elapsed in (timings or {}).items():
+            if authoritative_elapsed is None:
+                continue
+            task = self._tasks[key]
+            task.elapsed_seconds = authoritative_elapsed
+            task.status = "done"
+            task.detail = None
+            task.visible = True
+        if failed_key is not None:
             self._tasks[failed_key].status = "failed"
         self._render(elapsed_seconds)
         print("", file=self._stream, flush=True)
@@ -890,7 +815,6 @@ class _LivePipeline:
 
     def _transition(self, key: str, elapsed_seconds: float) -> None:
         self._pause(elapsed_seconds, completed=True)
-        self._active_stage = None
         self._activate(key, elapsed_seconds)
 
     def _activate(
@@ -968,7 +892,6 @@ class _LivePipeline:
 def supervise_profile_worker(
     command: Sequence[str],
     *,
-    input_fn: Callable[[str], str] = input,
     memory_limit_bytes: int = DEFAULT_MEMORY_LIMIT_BYTES,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
@@ -986,7 +909,6 @@ def supervise_profile_worker(
 
     Args:
         command: Worker executable and arguments.
-        input_fn: Parent-owned terminal input boundary for manual traversal.
         memory_limit_bytes: Maximum combined resident memory for the process tree.
         timeout_seconds: Whole-command wall-time ceiling.
         heartbeat_interval_seconds: Interval between standard-output progress rows.
@@ -1004,10 +926,8 @@ def supervise_profile_worker(
     live_pipeline = _LivePipeline(progress_stream)
     live_pipeline.begin(0.0)
     read_fd, write_fd = os.pipe()
-    input_read_fd, input_write_fd = os.pipe()
     environment = os.environ.copy()
     environment[PROTOCOL_FD_ENV] = str(write_fd)
-    environment[INPUT_FD_ENV] = str(input_read_fd)
     state = _ProtocolState()
     protocol_error: str | None = None
     resource_reason: str | None = None
@@ -1031,7 +951,7 @@ def supervise_profile_worker(
             process = subprocess.Popen(
                 tuple(command),
                 env=environment,
-                pass_fds=(write_fd, input_read_fd),
+                pass_fds=(write_fd,),
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,
                 stdout=worker_stdout,
@@ -1040,7 +960,7 @@ def supervise_profile_worker(
                 text=True,
             )
         except OSError as error:
-            _close_descriptors(read_fd, write_fd, input_read_fd, input_write_fd)
+            _close_descriptors(read_fd, write_fd)
             live_pipeline.fail(time.monotonic() - started)
             return SupervisedProfileRun(
                 success=False,
@@ -1057,14 +977,9 @@ def supervise_profile_worker(
                 worker_exit_code=-1,
                 failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
             )
-        _close_descriptors(write_fd, input_read_fd)
+        _close_descriptors(write_fd)
         messages: queue.Queue[tuple[str, Any]] = queue.Queue()
-        with (
-            os.fdopen(read_fd, mode="r", encoding="utf-8") as stream,
-            os.fdopen(
-                input_write_fd, mode="w", encoding="utf-8", buffering=1
-            ) as input_stream,
-        ):
+        with os.fdopen(read_fd, mode="r", encoding="utf-8") as stream:
             reader = threading.Thread(
                 target=_read_protocol,
                 args=(stream, messages),
@@ -1089,7 +1004,7 @@ def supervise_profile_worker(
                         try:
                             previous_phase = _resource_phase(state)
                             message = _read_message(payload)
-                            prompt = _apply_message(
+                            _apply_message(
                                 message,
                                 state,
                             )
@@ -1105,33 +1020,11 @@ def supervise_profile_worker(
                                     current_phase,
                                     _PhaseObservation(),
                                 ).start(transition_elapsed)
-                            if prompt is not None:
-                                threading.Thread(
-                                    target=_read_parent_input,
-                                    args=(prompt, input_fn, messages),
-                                    name="hsm-profiler-input-reader",
-                                    daemon=True,
-                                ).start()
                         except (OSError, TypeError, ValueError) as error:
                             protocol_error = str(error)
                             break
                     elif event == "error":
                         protocol_error = str(payload)
-                        break
-                    elif event == "input":
-                        try:
-                            input_stream.write(
-                                json.dumps(payload, separators=(",", ":")) + "\n"
-                            )
-                        except OSError as error:
-                            protocol_error = str(error)
-                            break
-                        state.input_pending = False
-                    elif event == "input_failure":
-                        protocol_error = (
-                            "parent input failed "
-                            f"({type(payload).__name__}: {payload})"
-                        )
                         break
                     else:
                         protocol_eof = True
@@ -1232,7 +1125,7 @@ def supervise_profile_worker(
     if completed_successfully:
         live_pipeline.complete(state.timings, terminal_elapsed)
     else:
-        live_pipeline.fail(terminal_elapsed)
+        live_pipeline.fail(terminal_elapsed, state.timings)
 
     if resource_reason is not None:
         active_phase = _active_phase(state)
@@ -1270,10 +1163,7 @@ def supervise_profile_worker(
             elapsed_seconds=breach_elapsed_seconds,
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
-            stage_events=tuple(state.stage_events),
-            phase_observations=_public_phase_observations(
-                worker_phase_observations
-            ),
+            phase_observations=_public_phase_observations(worker_phase_observations),
         )
     public_observations = _public_phase_observations(worker_phase_observations)
     failure_evidence = _failure_evidence_report(
@@ -1294,7 +1184,6 @@ def supervise_profile_worker(
             worker_exit_code=worker_exit_code,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
-            stage_events=state.stage_events,
             failure_evidence=failure_evidence,
             elapsed_seconds=terminal_elapsed,
             peak_memory_bytes=peak_memory_bytes,
@@ -1307,8 +1196,7 @@ def supervise_profile_worker(
             report=(
                 "HSM PROFILER SUPERVISOR\n"
                 "Result: FAILED\n"
-                "Failure: unexpected worker exit\n"
-                + failure_evidence
+                "Failure: unexpected worker exit\n" + failure_evidence
             ),
             phases=tuple(state.phases),
             worker_exit_code=worker_exit_code,
@@ -1318,7 +1206,6 @@ def supervise_profile_worker(
             elapsed_seconds=terminal_elapsed,
             peak_memory_bytes=peak_memory_bytes,
             peak_process_count=peak_process_count,
-            stage_events=tuple(state.stage_events),
             phase_observations=public_observations,
         )
     if not state.orderly_exit:
@@ -1328,7 +1215,6 @@ def supervise_profile_worker(
             worker_exit_code=worker_exit_code,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
-            stage_events=state.stage_events,
             failure_evidence=failure_evidence,
             elapsed_seconds=terminal_elapsed,
             peak_memory_bytes=peak_memory_bytes,
@@ -1342,7 +1228,6 @@ def supervise_profile_worker(
             worker_exit_code=worker_exit_code,
             worker_stdout=captured_stdout,
             worker_stderr=captured_stderr,
-            stage_events=state.stage_events,
             failure_evidence=failure_evidence,
             elapsed_seconds=terminal_elapsed,
             peak_memory_bytes=peak_memory_bytes,
@@ -1363,6 +1248,5 @@ def supervise_profile_worker(
         elapsed_seconds=terminal_elapsed,
         peak_memory_bytes=peak_memory_bytes,
         peak_process_count=peak_process_count,
-        stage_events=tuple(state.stage_events),
         phase_observations=public_observations,
     )

@@ -41,6 +41,7 @@ from obl.obl_train.conventions.h_group.solver import (
     query_cache_store,
     residual_cache_lookup,
     residual_cache_store,
+    solve_exact_multi_root,
     solve_exact_program,
     solve_exact_selected_program,
     solve_knowledge_frame,
@@ -94,6 +95,91 @@ def _branching_scheduler_program():
     return program.replace(
         decisions=decisions,
         guards=guards,
+        action_licenses=licenses,
+    )
+
+
+def _two_frame_guard_program():
+    """Return two independent guarded frames and root-tagged action licenses."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    table_rows[h_group_manifests.ProgramTable.DECISIONS] = 2
+    table_rows[h_group_manifests.ProgramTable.GUARDS] = 2
+    table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_FRAMES] = 2
+    table_rows[h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS] = 2
+    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 2
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+    decisions = program.decisions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.decisions.valid.at[:2].set(True),
+        kind=program.decisions.kind.at[:2].set(
+            h_group_program.DecisionKind.BRANCH
+        ),
+        domain_size=program.decisions.domain_size.at[:2].set(2),
+        domain_mask=program.decisions.domain_mask.at[:2].set(jnp.uint32(3)),
+    )
+    guards = program.guards.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.guards.valid.at[:2].set(True),
+        decision_id=program.guards.decision_id.at[:2].set(
+            jnp.arange(2, dtype=jnp.int32)
+        ),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(
+            jnp.uint32(2)
+        ),
+    )
+    frames = program.knowledge_frames.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.knowledge_frames.valid.at[:2].set(True),
+        kind=program.knowledge_frames.kind.at[:2].set(
+            h_group_program.KnowledgeFrameKind.ONTIC
+        ),
+        boundary=program.knowledge_frames.boundary.at[:2].set(
+            jnp.arange(2, dtype=jnp.int16)
+        ),
+        observer_player=program.knowledge_frames.observer_player.at[:2].set(0),
+    )
+    restrictions = program.identity_restrictions.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.identity_restrictions.valid.at[:2].set(True),
+        frame_id=program.identity_restrictions.frame_id.at[:2].set(
+            jnp.arange(2, dtype=jnp.int32)
+        ),
+        card_id=program.identity_restrictions.card_id.at[:2].set(0),
+        guard_id=program.identity_restrictions.guard_id.at[:2].set(
+            jnp.arange(2, dtype=jnp.int32)
+        ),
+        allowed_identity_mask=(
+            program.identity_restrictions.allowed_identity_mask.at[:2].set(
+                jnp.uint32(1)
+            )
+        ),
+    )
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[:2].set(True),
+        positive=program.action_licenses.positive.at[:2].set(True),
+        root_boundary=program.action_licenses.root_boundary.at[:2].set(
+            jnp.arange(2, dtype=jnp.int16)
+        ),
+        action_id=program.action_licenses.action_id.at[:2].set(5),
+        classifier_id=program.action_licenses.classifier_id.at[:2].set(0),
+        guard_id=program.action_licenses.guard_id.at[1].set(1),
+        kind=program.action_licenses.kind.at[:2].set(
+            h_group_program.LicenseKind.FOLLOW
+        ),
+    )
+    return program.replace(
+        decisions=decisions,
+        guards=guards,
+        knowledge_frames=frames,
+        identity_restrictions=restrictions,
         action_licenses=licenses,
     )
 
@@ -1617,6 +1703,60 @@ def test_selected_exact_executable_has_parity_without_diagnosis_storage() -> Non
     assert (MAX_ACTIONS,) not in output_shapes
     assert (MAX_DIAGNOSTIC_OUTPUTS,) not in output_shapes
     jax.clear_caches()
+
+
+def test_selected_exact_search_ignores_another_frames_guard() -> None:
+    """A counterfactual frame cannot multiply one selected-frame solve."""
+
+    program = _two_frame_guard_program()
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[1].set(False),
+        guard_id=program.action_licenses.guard_id.at[1].set(-1),
+    )
+
+    selected = solve_exact_selected_program(
+        program.replace(action_licenses=licenses),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+        merge_cache_capacity=0,
+        knowledge_cache_capacity=0,
+        knowledge_queries_enabled=False,
+    )
+
+    assert int(selected.decision_count) == 1
+    assert int(selected.retained_interpretation_count) == 2
+    assert int(selected.scheduler.knowledge_frame_solve_requests) == 4
+
+
+def test_multi_root_exact_search_ignores_inactive_root_frame_and_license() -> None:
+    """An inactive semantic root cannot multiply historical exact work."""
+
+    program = _two_frame_guard_program()
+    root_legal_action_mask = (
+        jnp.zeros((2, MAX_ACTIONS), dtype=jnp.bool_).at[0, 5].set(True)
+    )
+
+    summary = solve_exact_multi_root(
+        program,
+        outer_observer=jnp.asarray(0, dtype=jnp.int8),
+        root_valid=jnp.asarray((True, False)),
+        root_boundary=jnp.asarray((0, 1), dtype=jnp.int16),
+        root_actor=jnp.asarray((0, 1), dtype=jnp.int8),
+        root_legal_action_mask=root_legal_action_mask,
+        root_source_transition_mask=jnp.zeros((2, 1), dtype=jnp.bool_),
+        disabled_source_transitions=jnp.zeros(
+            (MAX_TRANSITIONS,),
+            dtype=jnp.bool_,
+        ),
+        knowledge_cache_capacity=0,
+        knowledge_queries_enabled=False,
+        license_row_capacity=1,
+        physical_predicate_width=1,
+    )
+
+    assert summary.root_valid.tolist() == [True, False]
+    assert int(summary.knowledge_work.frame_solve_requests) == 4
 
 
 def test_exact_diagnosis_capacity_overflow_is_explicit_and_sticky() -> None:

@@ -382,6 +382,82 @@ def test_wrapper_evaluates_only_the_authority_selected_action_at_step() -> None:
     )
 
 
+def test_wrapper_can_advance_without_hsm_before_one_target_evaluation() -> None:
+    """Profiler traversal and target work share one production wrapper step."""
+
+    implementation = _SelectedOnlyCompiledHSM()
+    profile = h_group.semantic_profile_from_config({})
+    env = h_group.HGroupWrapper(
+        jaxmarl.make("hanabi", num_agents=2),
+        implementation=implementation,
+        semantic_profile=profile,
+    )
+    _, state = env.reset(jax.random.PRNGKey(7))
+
+    def actions_for_current_actor(wrapper_state):
+        actor_seat = int(jnp.argmax(wrapper_state.env_state.cur_player_idx))
+        actor_agent = int(wrapper_state.env_state.seat_order[actor_seat])
+        return {
+            agent: jnp.asarray(5 if index == actor_agent else 20, dtype=jnp.int32)
+            for index, agent in enumerate(env.agents)
+        }
+
+    _, state, _, _, traversal_info = env.step(
+        jax.random.PRNGKey(8),
+        state,
+        actions_for_current_actor(state),
+        evaluate_hsm=jnp.asarray(False),
+    )
+
+    assert implementation.selected_action_ids == []
+    assert int(state.hsm_lane.archive.transition_count) == 1
+    assert traversal_info["hsm_evaluated"].tolist() == [False, False]
+
+    _, state, _, _, target_info = env.step(
+        jax.random.PRNGKey(9),
+        state,
+        actions_for_current_actor(state),
+        evaluate_hsm=jnp.asarray(True),
+    )
+
+    assert implementation.selected_action_ids == [5]
+    assert int(state.hsm_lane.archive.transition_count) == 2
+    assert target_info["hsm_evaluated"].tolist() == [True, True]
+
+
+def test_wrapper_rejects_out_of_range_action_before_narrowing_to_hsm_id() -> None:
+    """A large action ID cannot wrap onto an authority-legal int8 action."""
+
+    implementation = _SelectedOnlyCompiledHSM()
+    profile = h_group.semantic_profile_from_config({})
+    env = h_group.HGroupWrapper(
+        jaxmarl.make("hanabi", num_agents=2),
+        implementation=implementation,
+        semantic_profile=profile,
+    )
+    _, state = env.reset(jax.random.PRNGKey(7))
+    actor_seat = int(jnp.argmax(state.env_state.cur_player_idx))
+    actor_agent = int(state.env_state.seat_order[actor_seat])
+    actions = {
+        agent: jnp.asarray(
+            261 if index == actor_agent else 20,
+            dtype=jnp.int32,
+        )
+        for index, agent in enumerate(env.agents)
+    }
+
+    _, next_state, _, _, info = env.step(
+        jax.random.PRNGKey(8),
+        state,
+        actions,
+    )
+
+    assert implementation.selected_action_ids == []
+    assert info["authority_action_legal"].tolist() == [False, False]
+    assert info["hsm_evaluated"].tolist() == [False, False]
+    assert int(next_state.hsm_lane.archive.transition_count) == 0
+
+
 def test_h_group_wrapper_uses_hsm_without_masking_or_direct_shaping() -> None:
     """Canonical training publishes acting cost while preserving authority output."""
 

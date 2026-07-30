@@ -402,7 +402,11 @@ def _observe_installed_command(
     )
 
 
-def _assert_complete_bounded_report(observation: _CommandObservation) -> None:
+def _assert_complete_bounded_report(
+    observation: _CommandObservation,
+    *,
+    replay_boundary: int = 0,
+) -> None:
     """Require one exact completed report and complete cleanup evidence.
 
     Args:
@@ -427,14 +431,24 @@ def _assert_complete_bounded_report(observation: _CommandObservation) -> None:
     assert report.count("HSM PROFILER\n") == 1, evidence
     assert "HSM PROFILER SUPERVISOR\nResult: FAILED" not in report, evidence
     required_literals = (
-        "HSM PROFILER\nResult: OK\nMeasurements: COMPLETE",
-        "\nReplay Boundary: 0\n",
-        "\nTraversal Source: preset\n",
-        "\nHistorical Roots: 0\n",
-        "\nConvention Sources: 0\n",
-        "\nMistaken Action Pass Bound: 0\n",
-        "\nSHARED HSM STAGE LIFECYCLE\n",
-        "\nWORK\n",
+        "HSM PROFILER\n\nRUN\nResult: OK",
+        f"\nReplay Boundary: {replay_boundary}\n",
+        "\nExecution Size: 1 game\n",
+        "\nTopology: 2 players\n",
+        "\nSelected-Action Capacity: fixed\n",
+        "\nUnified Step Executable Compilations: 1\n",
+        f"\nStep Executions: {replay_boundary + 1}\n",
+        "\nEarlier-Turn HSM Evaluations: 0\n",
+        "\nSelected-Action HSM Evaluations: 1\n",
+        (
+            "\nExecutable Reused Across Turns: yes\n"
+            if replay_boundary
+            else "\nExecutable Reused Across Turns: not applicable\n"
+        ),
+        "\nHOST TIMING\n",
+        "\nHSM REGION ATTRIBUTION\n",
+        "\nSelected Action HSM: n/a\n",
+        "compiled regions may overlap, fuse, or be reordered",
         "\nSUPERVISION\n",
         "\nPHASE RESOURCE OBSERVATIONS\n",
         "Whole-Command Elapsed:",
@@ -443,17 +457,21 @@ def _assert_complete_bounded_report(observation: _CommandObservation) -> None:
     )
     for literal in required_literals:
         assert literal in report, evidence
+    assert re.search(
+        r"^Selected Result: (?:neither|follow|violation|follow and violation)$",
+        report,
+        flags=re.MULTILINE,
+    ), evidence
 
     timed_phases = (
-        "Lowering",
-        "JAX / XLA Compilation",
-        "Single Evaluation",
-        "Final Synchronization",
+        "Startup",
+        "Preparation",
+        "Unified Step Lowering",
+        "Unified Step Compilation",
+        "Boundary Advancement",
+        "Target Step Dispatch",
+        "Target Completion Wait",
         "Host Report Materialization",
-        "Observer Replay Projection",
-        "Chronological Knowledge Compilation",
-        "Multi-Root Semantic Compilation",
-        "Exact Solving / Result Projection",
     )
     for phase in timed_phases:
         assert re.search(
@@ -461,6 +479,8 @@ def _assert_complete_bounded_report(observation: _CommandObservation) -> None:
             report,
             flags=re.MULTILINE,
         ), evidence
+    assert "SHARED HSM STAGE LIFECYCLE" not in report, evidence
+    assert "Full Diagnostic" not in report, evidence
 
 
 def _completed_observation(
@@ -471,25 +491,36 @@ def _completed_observation(
     """Build completed-report evidence for lightweight harness tests."""
 
     report = f"""HSM PROFILER
-Result: OK
-Measurements: COMPLETE
 
+RUN
+Result: OK
 Replay Boundary: 0
-Traversal Source: preset
-Historical Roots: 0
-Convention Sources: 0
-Mistaken Action Pass Bound: 0
-Lowering: {lowering}
-JAX / XLA Compilation: 0.001 s
-Single Evaluation: 0.001 s
-Final Synchronization: 0.001 s
+Execution Size: 1 game
+Topology: 2 players
+Selected-Action Capacity: fixed
+
+EXECUTION
+Unified Step Executable Compilations: 1
+Step Executions: 1
+Earlier-Turn HSM Evaluations: 0
+Selected-Action HSM Evaluations: 1
+Selected Result: neither
+Executable Reused Across Turns: not applicable
+
+HOST TIMING
+Startup: 0.001 s
+Preparation: 0.001 s
+Unified Step Lowering: {lowering}
+Unified Step Compilation: 0.001 s
+Boundary Advancement: 0.001 s
+Target Step Dispatch: 0.001 s
+Target Completion Wait: 0.001 s
 Host Report Materialization: 0.001 s
-Observer Replay Projection: 0.001 s
-Chronological Knowledge Compilation: 0.001 s
-Multi-Root Semantic Compilation: 0.001 s
-Exact Solving / Result Projection: 0.001 s
-SHARED HSM STAGE LIFECYCLE
-WORK
+
+HSM REGION ATTRIBUTION
+Selected Action HSM: n/a
+Note: compiled regions may overlap, fuse, or be reordered; their durations are not additive.
+
 SUPERVISION
 Whole-Command Elapsed: 0.001 s
 Peak Process-Tree Memory: 1 bytes
@@ -599,12 +630,19 @@ def test_default_two_player_boundary_zero_installed_command(
 
 @pytest.mark.jax
 @RESOURCE_SKIP_MARK
-def test_four_player_boundary_zero_installed_command(tmp_path: Path) -> None:
-    """Verify the four-player installed command resource limits."""
+def test_two_player_boundary_one_installed_command(tmp_path: Path) -> None:
+    """Verify Boundary 1 reuses the bounded two-player executable."""
 
     observation = _observe_installed_command(
         tmp_path,
-        ("--num-players", "4", "--preset-actions", ""),
+        (
+            "--num-players",
+            "2",
+            "--replay-boundary",
+            "1",
+            "--preset-actions",
+            "5",
+        ),
     )
 
-    _assert_complete_bounded_report(observation)
+    _assert_complete_bounded_report(observation, replay_boundary=1)

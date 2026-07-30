@@ -17,6 +17,7 @@ from .archive import HSMArchiveState
 from .config import SemanticProfile
 from .contract import (
     MAX_ACTIONS,
+    NUM_CLASSIFIERS,
     ActionTimeClassificationRecord,
     BoundaryZeroGame,
     GroundedRepair,
@@ -139,6 +140,50 @@ def evaluate_h_group_selected_action(
     )
 
 
+def skip_h_group_selected_action(
+    lane: HGroupLaneState,
+    *,
+    perspective_player: jnp.ndarray,
+    selected_action_id: jnp.ndarray,
+    semantic_profile: SemanticProfile,
+) -> tuple[HGroupLaneState, ActionTimeClassificationRecord, jnp.ndarray]:
+    """Return an inactive classification while retaining the archive.
+
+    This is the profiler traversal branch of the production step. It advances
+    physical history through :func:`complete_h_group_step` without invoking the
+    HSM compiler or solver.
+
+    Args:
+        lane: Current lane-owned archive and failure state.
+        perspective_player: Acting player at the current Replay Boundary.
+        selected_action_id: Authority-selected Canonical Action ID.
+        semantic_profile: Stable semantic profile for the eventual target.
+
+    Returns:
+        The unchanged evaluated lane, a zero-valued action-time record, and a
+        successful transition flag.
+    """
+
+    boundary = lane.archive.transition_count.astype(jnp.int16)
+    action_time = ActionTimeClassificationRecord(
+        generation_id=lane.archive.generation_id,
+        target_boundary=boundary,
+        evidence_boundary=boundary,
+        perspective_player=perspective_player,
+        semantic_profile_id=semantic_profile.profile_id,
+        selected_action_id=selected_action_id,
+        final_follow=jnp.asarray(False, dtype=jnp.bool_),
+        final_violation=jnp.asarray(False, dtype=jnp.bool_),
+        rule_follow_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
+        rule_violation_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
+    )
+    return (
+        lane,
+        jax.lax.stop_gradient(action_time),
+        jnp.asarray(True, dtype=jnp.bool_),
+    )
+
+
 def advance_h_group_lane(
     implementation: HSMImplementation[HSMArchiveState],
     lane: HGroupLaneState,
@@ -158,12 +203,11 @@ def advance_h_group_lane(
         Advanced lane, or the unchanged lane after an HSM failure.
     """
 
-    transition = canonical_transition_from_action_id(
-        lane.archive,
-        selected_action_id,
-    )
-
     def advance(_: None) -> HSMArchiveState:
+        transition = canonical_transition_from_action_id(
+            lane.archive,
+            selected_action_id,
+        )
         return implementation.record_transition(lane.archive, transition)
 
     if isinstance(evaluation_succeeded, jax.core.Tracer):

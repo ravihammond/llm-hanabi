@@ -51,6 +51,48 @@ from obl.obl_train.conventions.h_group.solver import (
 _public_evaluate_hsm = h_group.evaluate_hsm
 
 
+def test_valid_prefix_map_preserves_padding_and_fixed_output_shape() -> None:
+    """Runtime-active prefix work leaves compiler capacity padding untouched."""
+
+    valid = jnp.asarray((True, True, False, False))
+    empty = (
+        jnp.asarray(-1, dtype=jnp.int16),
+        jnp.zeros((2,), dtype=jnp.bool_),
+    )
+
+    values, masks = hsm_compiler._map_valid_prefix(
+        valid,
+        empty,
+        lambda row: (
+            row.astype(jnp.int16),
+            jnp.asarray((True, row == 0)),
+        ),
+    )
+
+    assert values.shape == (4,)
+    assert masks.shape == (4, 2)
+    assert values.tolist() == [0, 1, -1, -1]
+    assert masks.tolist() == [
+        [True, True],
+        [True, False],
+        [False, False],
+        [False, False],
+    ]
+
+
+def test_active_row_map_scatter_preserves_sparse_coordinates() -> None:
+    """Only active rows replace canonical padding at their original indices."""
+
+    mapped = hsm_compiler._map_active_rows(
+        jnp.asarray((False, True, False, True)),
+        jnp.asarray(-1, dtype=jnp.int16),
+        lambda row: (row * 10).astype(jnp.int16),
+    )
+
+    assert mapped.shape == (4,)
+    assert mapped.tolist() == [-1, 10, -1, 30]
+
+
 def test_semantic_compiler_accepts_only_observer_replay_projection() -> None:
     """Semantic compilation cannot receive the omniscient archive contract."""
 
@@ -381,6 +423,105 @@ def _boundary_zero_game(
         draw_pile_valid=draw_valid,
         draw_pile_identity=draw_identity,
     )
+
+
+@pytest.mark.jax
+def test_selected_action_license_opportunities_are_constructed_at_width_one() -> None:
+    """Selected licenses equal one dense column without staging the dense carrier."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(73, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
+            card_id=jnp.asarray(-1, dtype=jnp.int8),
+            target_player=jnp.asarray(0, dtype=jnp.int8),
+            clue_value=jnp.asarray(0, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
+        ),
+    )
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 21,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    projection = project_observer_replay(archive, request)
+    result = empty_hsm_result(
+        generation_id=projection.generation_id,
+        request=request,
+    )
+    acting_player = projection.transition_actor[0]
+    retained_action_id = jnp.asarray(10, dtype=jnp.int8)
+
+    dense = hsm_compiler._compile_action_license_opportunities(
+        projection,
+        request,
+        result,
+        acting_player,
+    )
+    selected = hsm_compiler._compile_action_license_opportunities(
+        projection,
+        request,
+        result,
+        acting_player,
+        retained_action_id=retained_action_id,
+    )
+    expected = jax.tree.map(
+        lambda value: value[:, :, 10:11],
+        dense,
+    )
+
+    assert dense.valid.shape == (
+        MAX_HAND_SIZE + 2,
+        NUM_CLASSIFIERS,
+        MAX_ACTIONS,
+    )
+    assert selected.valid.shape == (
+        MAX_HAND_SIZE + 2,
+        NUM_CLASSIFIERS,
+        1,
+    )
+    assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, selected, expected))
+
+    traced = jax.make_jaxpr(
+        lambda replay, evaluation, projected, actor, action: (
+            hsm_compiler._compile_action_license_opportunities(
+                replay,
+                evaluation,
+                projected,
+                actor,
+                retained_action_id=action,
+            )
+        )
+    )(projection, request, result, acting_player, retained_action_id)
+    forbidden_dense_shapes = {
+        (MAX_HAND_SIZE + 2, NUM_CLASSIFIERS, MAX_ACTIONS),
+        (MAX_HAND_SIZE + 2, NUM_CLASSIFIERS, MAX_ACTIONS, MAX_HAND_SIZE),
+    }
+    pending = [traced]
+    while pending:
+        closed = pending.pop()
+        for equation in closed.jaxpr.eqns:
+            for variable in (*equation.invars, *equation.outvars):
+                shape = getattr(getattr(variable, "aval", None), "shape", ())
+                assert shape not in forbidden_dense_shapes
+            for value in equation.params.values():
+                if isinstance(value, jax.core.ClosedJaxpr):
+                    pending.append(value)
+                elif isinstance(value, (tuple, list)):
+                    pending.extend(
+                        item for item in value if isinstance(item, jax.core.ClosedJaxpr)
+                    )
 
 
 def _evaluate(

@@ -177,7 +177,11 @@ def get_convention_runtime(
             route=CANONICAL_H_GROUP,
         )
         return HGroupRuntime(
-            implementation=h_group.ArchiveReplaySpine(),
+            implementation=h_group.ArchiveReplaySpine(
+                selected_action_num_players=int(
+                    config.get("ENV_KWARGS", {}).get("num_agents", 2)
+                )
+            ),
             semantic_profile=h_group.semantic_profile_from_config(config),
         )
     else:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
+from functools import lru_cache
 import hashlib
 from math import prod
 from collections import Counter
@@ -157,6 +158,9 @@ class LoopDomain(IntEnum):
     PLAY_PREREQUISITES = 13
     CARD_NOTE_KINDS = 14
     LICENSE_CONTRIBUTIONS = 15
+    SELECTED_ACTIONS = 16
+    SELECTED_CLUE_BRANCHES = 17
+    SELECTED_SENTINELS = 18
 
 
 class CompilerEmissionSite(IntEnum):
@@ -753,6 +757,55 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
 )
 
 
+_SELECTED_ACTION_INACTIVE_TABLES = frozenset(
+    {
+        ProgramTable.KNOWLEDGE_QUERIES,
+        ProgramTable.FOCUSED_INTERPRETATIONS,
+        ProgramTable.WITNESSES,
+        ProgramTable.OBLIGATIONS,
+        ProgramTable.PROGRESS,
+        ProgramTable.EVIDENCE_AVAILABILITY,
+        ProgramTable.PROVENANCE,
+        ProgramTable.OUTPUT_CONTRIBUTIONS,
+    }
+)
+
+
+def _selected_action_manifest_entry(
+    entry: CompilerManifestEntry,
+) -> CompilerManifestEntry:
+    """Return the selected-output proof term for one compiler emission site."""
+
+    if entry.table in _SELECTED_ACTION_INACTIVE_TABLES:
+        return replace(entry, loop_domains=(LoopDomain.SELECTED_SENTINELS,))
+    if entry.site is CompilerEmissionSite.DECISION_GUARD:
+        return replace(entry, loop_domains=(LoopDomain.SELECTED_CLUE_BRANCHES,))
+    if entry.site is CompilerEmissionSite.COUNTERFACTUAL_CLUE_IDENTITY_RESTRICTION:
+        return replace(
+            entry,
+            loop_domains=(
+                LoopDomain.SELECTED_CLUE_BRANCHES,
+                LoopDomain.HAND_SLOTS,
+            ),
+        )
+    if entry.site is CompilerEmissionSite.ACTION_LICENSE:
+        return replace(
+            entry,
+            loop_domains=(
+                LoopDomain.BOUNDARIES,
+                LoopDomain.SELECTED_ACTIONS,
+                LoopDomain.CLASSIFIERS,
+                LoopDomain.LICENSE_CONTRIBUTIONS,
+            ),
+        )
+    return entry
+
+
+SELECTED_ACTION_COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = tuple(
+    _selected_action_manifest_entry(entry) for entry in COMPILER_MANIFEST
+)
+
+
 PROPAGATOR_MANIFEST: tuple[PropagatorManifestEntry, ...] = (
     PropagatorManifestEntry(
         PropagatorSite.DECISION_DOMAIN, (ProgramTable.DECISIONS,), 1, 1
@@ -813,6 +866,7 @@ _DTYPE_SIZES = {"bool": 1, "uint8": 1, "int8": 1, "int16": 2, "uint32": 4, "int3
 
 
 def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
+    clue_action_count = (topology.num_players - 1) * 10
     return {
         LoopDomain.CARDS: MAX_CARDS,
         LoopDomain.TRANSITIONS: topology.max_transitions,
@@ -833,6 +887,17 @@ def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
         # side-card Violation clause per hand slot. Each clause is internally
         # conjunctive; these bounded rows form the rule's DNF.
         LoopDomain.LICENSE_CONTRIBUTIONS: topology.hand_size + 2,
+        # Each historical root and the current root packs at most one retained
+        # action into the selected-action license table.
+        LoopDomain.SELECTED_ACTIONS: 1,
+        # Base semantics retain every historical accepted clue plus every
+        # authority-legal clue at the current root. This preserves cross-action
+        # reasoning without an all-action license plane per root.
+        LoopDomain.SELECTED_CLUE_BRANCHES: (
+            topology.max_transitions + clue_action_count
+        ),
+        # Inactive selected-output tables retain one structurally indexable row.
+        LoopDomain.SELECTED_SENTINELS: 1,
     }
 
 
@@ -871,9 +936,10 @@ def _emission_domain_sizes(
 def _compiler_capacities(
     topology: TopologyShape,
     history: StaticHistoryClass,
+    compiler_entries: tuple[CompilerManifestEntry, ...] = COMPILER_MANIFEST,
 ) -> CompilerCapacityManifest:
     rows = [0] * len(ProgramTable)
-    for entry in COMPILER_MANIFEST:
+    for entry in compiler_entries:
         sizes = _emission_domain_sizes(topology, history, entry)
         rows[entry.table] += entry.rows_per_iteration * prod(
             sizes[domain] for domain in entry.loop_domains
@@ -886,7 +952,7 @@ def _compiler_capacities(
             1,
             max(
                 entry.child_reference_arity
-                for entry in COMPILER_MANIFEST
+                for entry in compiler_entries
                 if entry.table == table
             ),
         )
@@ -1031,6 +1097,7 @@ def _capacity_proofs(
     compiler: CompilerCapacityManifest,
     solver: SolverCapacityManifest,
     correctness: CorrectnessCapacities,
+    compiler_entries: tuple[CompilerManifestEntry, ...] = COMPILER_MANIFEST,
 ) -> tuple[CapacityProof, ...]:
     proofs = [
         CapacityProof(
@@ -1044,7 +1111,7 @@ def _capacity_proofs(
             topology.max_boundaries,
         ),
     ]
-    for entry in COMPILER_MANIFEST:
+    for entry in compiler_entries:
         sizes = _emission_domain_sizes(topology, history, entry)
         factors = " * ".join(domain.name.lower() for domain in entry.loop_domains)
         proofs.append(
@@ -1652,7 +1719,12 @@ def _generate_manifest(
     output_mode: OutputMode,
     caches: CacheCapacities,
 ) -> CapacityManifest:
-    compiler = _compiler_capacities(topology, history)
+    compiler_entries = (
+        SELECTED_ACTION_COMPILER_MANIFEST
+        if output_mode is OutputMode.SELECTED_ACTION
+        else COMPILER_MANIFEST
+    )
+    compiler = _compiler_capacities(topology, history, compiler_entries)
     solver = _solver_capacities(compiler)
     correctness = _correctness_capacities(compiler, solver, output_mode)
     manifest = CapacityManifest(
@@ -1662,7 +1734,14 @@ def _generate_manifest(
         compiler=compiler,
         solver=solver,
         correctness=correctness,
-        proofs=_capacity_proofs(topology, history, compiler, solver, correctness),
+        proofs=_capacity_proofs(
+            topology,
+            history,
+            compiler,
+            solver,
+            correctness,
+            compiler_entries,
+        ),
         dtype_ranges=_REQUIRED_DTYPE_RANGES,
         program_bytes=_account({}),
         solver_bytes=_solver_bytes(solver),
@@ -1677,7 +1756,7 @@ def _generate_manifest(
         manifest_id="",
     )
     manifest = replace(manifest, program_bytes=_program_bytes(manifest))
-    validate_manifest_registry(COMPILER_MANIFEST, PROPAGATOR_MANIFEST, manifest)
+    validate_manifest_registry(compiler_entries, PROPAGATOR_MANIFEST, manifest)
     return _with_manifest_identity(manifest)
 
 
@@ -1735,7 +1814,10 @@ def generate_capacity_manifest(
             raise ValueError("history coordinates are invalid")
         if evidence_boundary > topology.max_transitions:
             raise ValueError("evidence boundary exceeds the topology")
-        specialized = evidence_boundary <= MAX_SPECIALIZED_HISTORY_BOUNDARY
+        specialized = (
+            output_mode is OutputMode.FULL_DIAGNOSTIC
+            and evidence_boundary <= MAX_SPECIALIZED_HISTORY_BOUNDARY
+        )
         history = StaticHistoryClass(
             target_bound=(
                 target_boundary if specialized else topology.max_transitions
@@ -1756,6 +1838,18 @@ def generate_capacity_manifest(
         history=history,
         output_mode=output_mode,
         caches=caches,
+    )
+
+
+@lru_cache(maxsize=None)
+def generate_fixed_selected_action_manifest(
+    num_players: int,
+) -> CapacityManifest:
+    """Return one fixed-history, selected-output manifest for a topology."""
+
+    return generate_capacity_manifest(
+        num_players,
+        output_mode=OutputMode.SELECTED_ACTION,
     )
 
 
@@ -1804,7 +1898,14 @@ def generate_shared_capacity_manifest() -> CapacityManifest:
         compiler=compiler,
         solver=solver,
         correctness=correctness,
-        proofs=_capacity_proofs(topology, history, compiler, solver, correctness),
+        proofs=_capacity_proofs(
+            topology,
+            history,
+            compiler,
+            solver,
+            correctness,
+            SELECTED_ACTION_COMPILER_MANIFEST,
+        ),
         dtype_ranges=_REQUIRED_DTYPE_RANGES,
         program_bytes=_account({}),
         solver_bytes=_solver_bytes(solver),

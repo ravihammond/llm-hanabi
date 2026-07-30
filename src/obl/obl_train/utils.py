@@ -33,18 +33,9 @@ from llm_hanabi.game_seed import (
     runtime_key_from_game_seed_key,
 )
 from obl.obl_train.conventions import h_group
+from obl.obl_train.rollout import batchify, unbatchify
 
 _RENDER_WIDTH = 88
-
-def batchify(x_E_: dict, agent_list, num_actors):
-    x_PE_ = jnp.stack([x_E_[a] for a in agent_list])
-    x_B_ = x_PE_.reshape((num_actors, -1))
-    return x_B_
-
-def unbatchify(x_B_: jnp.ndarray, agent_list, num_envs, num_agents):
-    x_PE_ = x_B_.reshape((num_agents, num_envs, -1))
-    x_E_ = {a: x_PE_[i] for i, a in enumerate(agent_list)}
-    return x_E_
 
 def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, config):
     def save_params(params: Dict, filename: Union[str, os.PathLike]) -> None:

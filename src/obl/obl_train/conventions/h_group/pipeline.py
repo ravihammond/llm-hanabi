@@ -1,4 +1,4 @@
-"""Shared executable lifecycle for canonical HSM evaluation stages."""
+"""Pure selected composition and retained full-diagnostic stage execution."""
 
 from __future__ import annotations
 
@@ -26,13 +26,28 @@ if TYPE_CHECKING:
     from .manifests import CapacityManifest
 
 
-class HSMExecutionStage(str, Enum):
-    """Resource-attributable stages of one canonical HSM evaluation."""
+class HSMNamedRegion(str, Enum):
+    """Compiler-visible semantic regions shared by both execution models."""
 
     OBSERVER_REPLAY_PROJECTION = "observer_replay_projection"
     CHRONOLOGICAL_KNOWLEDGE_COMPILATION = "chronological_knowledge_compilation"
     MULTI_ROOT_SEMANTIC_COMPILATION = "multi_root_semantic_compilation"
     EXACT_SOLVING_RESULT_PROJECTION = "exact_solving_result_projection"
+
+
+class HSMExecutionStage(str, Enum):
+    """Host-observable full-diagnostic executable stages."""
+
+    OBSERVER_REPLAY_PROJECTION = HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value
+    CHRONOLOGICAL_KNOWLEDGE_COMPILATION = (
+        HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value
+    )
+    MULTI_ROOT_SEMANTIC_COMPILATION = (
+        HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value
+    )
+    EXACT_SOLVING_RESULT_PROJECTION = (
+        HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value
+    )
 
 
 class HSMExecutionPhase(str, Enum):
@@ -42,6 +57,9 @@ class HSMExecutionPhase(str, Enum):
     COMPILATION = "compilation"
     EVALUATION = "evaluation"
     SYNCHRONIZATION = "synchronization"
+
+
+SELECTED_ACTION_HSM_SCOPE = "selected_action_hsm"
 
 
 @dataclass(frozen=True)
@@ -202,7 +220,7 @@ def _project_observer_replay(
     from .archive import project_observer_replay
 
     del capacity_manifest
-    with jax.named_scope(HSMExecutionStage.OBSERVER_REPLAY_PROJECTION.value):
+    with jax.named_scope(HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value):
         return project_observer_replay(archive, request)
 
 
@@ -211,6 +229,7 @@ def _compile_chronological_knowledge(
     request: HSMEvaluationRequest,
     *,
     capacity_manifest: CapacityManifest,
+    knowledge_queries_enabled: bool = True,
 ) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
     """Compile chronological knowledge and its structural defect."""
 
@@ -219,11 +238,14 @@ def _compile_chronological_knowledge(
         compiled_program_invariant_defect,
     )
 
-    with jax.named_scope(HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
+    with jax.named_scope(
+        HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value
+    ):
         compilation = compile_chronological_knowledge(
             projection,
             request,
             capacity_manifest,
+            knowledge_queries_enabled=knowledge_queries_enabled,
         )
         return compilation, compiled_program_invariant_defect(compilation)
 
@@ -241,7 +263,9 @@ def _compile_boundary_zero_chronological_knowledge(
         compiled_program_invariant_defect,
     )
 
-    with jax.named_scope(HSMExecutionStage.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
+    with jax.named_scope(
+        HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value
+    ):
         compilation = compile_boundary_zero_chronological_knowledge(
             projection,
             request,
@@ -254,19 +278,33 @@ def _compile_multi_root_semantics(
     projection: ObserverReplayProjection,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
+    selected_action_id: jnp.ndarray | None = None,
     *,
     capacity_manifest: CapacityManifest,
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
-    """Compile multi-root semantics and its structural defect."""
+    """Compile multi-root semantics and its structural defect.
+
+    ``selected_action_id`` limits only current-root license materialization.
+    Base semantic construction retains every authority-legal action.
+    """
 
     from .compiler import (
         compile_multi_root_semantics,
         compiled_program_invariant_defect,
     )
 
-    with jax.named_scope(HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION.value):
-        del capacity_manifest
-        multi_root = compile_multi_root_semantics(projection, compilation, request)
+    with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
+        multi_root = compile_multi_root_semantics(
+            projection,
+            compilation,
+            request,
+            selected_action_id=selected_action_id,
+            selected_license_contribution_count=(
+                capacity_manifest.topology.hand_size + 2
+                if selected_action_id is not None
+                else None
+            ),
+        )
         return multi_root, compiled_program_invariant_defect(multi_root)
 
 
@@ -284,7 +322,7 @@ def _compile_boundary_zero_semantics(
         compiled_program_invariant_defect,
     )
 
-    with jax.named_scope(HSMExecutionStage.MULTI_ROOT_SEMANTIC_COMPILATION.value):
+    with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
         del capacity_manifest
         multi_root = compile_boundary_zero_semantics(
             projection,
@@ -307,7 +345,9 @@ def _solve_and_project_full_diagnostic(
     from .compiler import project_compiled_full_diagnostic
     from .outcomes import full_diagnostic_outcome
 
-    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
+    with jax.named_scope(
+        HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value
+    ):
         computation = project_compiled_full_diagnostic(
             projection,
             request,
@@ -335,7 +375,9 @@ def _solve_and_project_boundary_zero_full_diagnostic(
     from .compiler import project_boundary_zero_full_diagnostic
     from .outcomes import full_diagnostic_outcome
 
-    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
+    with jax.named_scope(
+        HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value
+    ):
         computation = project_boundary_zero_full_diagnostic(
             projection,
             request,
@@ -364,7 +406,9 @@ def _solve_and_project_selected_action(
     from .compiler import project_compiled_knowledge
     from .outcomes import selected_action_outcome
 
-    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
+    with jax.named_scope(
+        HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value
+    ):
         result = project_compiled_knowledge(
             projection,
             request,
@@ -381,67 +425,35 @@ def _solve_and_project_selected_action(
         )
 
 
-def _solve_and_project_boundary_zero_selected_action(
-    projection: ObserverReplayProjection,
+def evaluate_selected_action_jax(
+    archive: HSMArchiveState,
     request: HSMEvaluationRequest,
-    compilation: ChronologicalKnowledgeCompilation,
-    multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
 ) -> HSMSelectedActionOutcome:
-    """Solve and publish one exact Boundary-0 selected-action projection."""
+    """Compose one fixed-capacity selected-action HSM as pure JAX.
 
-    from .compiler import project_boundary_zero_knowledge
-    from .outcomes import selected_action_outcome
-
-    with jax.named_scope(HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION.value):
-        result = project_boundary_zero_knowledge(
-            projection,
-            request,
-            compilation,
-            multi_root,
-            selected_action_id,
-            capacity_manifest,
-        )
-        return selected_action_outcome(
-            result,
-            request,
-            selected_action_id,
-            capacity_manifest=capacity_manifest,
-        )
-
-
-def evaluate_hsm_staged(
-    archive: HSMArchiveState,
-    request: HSMEvaluationRequest,
-    *,
-    output_mode: FullDiagnosticMode | SelectedActionMode,
-    selected_action_id: jnp.ndarray | None,
-    executor: HSMStageExecution,
-    capacity_manifest: CapacityManifest,
-) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
-    """Evaluate one static output mode through the canonical four-stage HSM.
+    The caller owns the outer ``jax.jit`` boundary. Keeping the four semantic
+    regions in this one function lets training and profiling compile them as
+    part of the surrounding production step while retaining named profiler
+    regions.
 
     Args:
-        archive: HSM Archive State selected for evaluation.
-        request: Complete observer-relative evaluation coordinate.
-        output_mode: Static full-diagnostic or selected-action output contract.
-        selected_action_id: Canonical Action ID required by selected-action mode.
-        executor: Lifecycle boundary used to run each shared stage.
-        capacity_manifest: Automatically selected static capacity identity.
+        archive: Fixed-shape HSM Archive State.
+        request: Runtime evaluation coordinate, including Replay Boundary.
+        selected_action_id: Runtime Canonical Action ID to classify.
+        capacity_manifest: Static fixed-capacity selected-action layout.
 
     Returns:
-        Mode-specific complete success or canonical typed failure.
+        One complete selected-action success or typed structural failure.
 
     Raises:
-        ValueError: If mode arguments disagree or the Capacity Manifest does
-            not match the request's topology and output mode.
-        TypeError: If ``output_mode`` is not a static HSM mode marker.
+        ValueError: If the manifest does not describe selected-action output.
     """
 
     from .contract import (
-        FullDiagnosticMode,
+        HSMSelectedActionOutcome,
         HSMInvariantDefect,
         SelectedActionMode,
     )
@@ -449,21 +461,135 @@ def evaluate_hsm_staged(
     from .outcomes import structural_preflight_failure_outcome
     from .program import CompiledProgramInvariantDefect
 
-    if isinstance(output_mode, FullDiagnosticMode):
-        if selected_action_id is not None:
-            raise ValueError(
-                "full-diagnostic mode does not accept a selected action ID"
+    if capacity_manifest.output_mode is not OutputMode.SELECTED_ACTION:
+        raise ValueError("pure-JAX selected-action evaluation requires its manifest")
+
+    def structural_failure(defect: jnp.ndarray) -> HSMSelectedActionOutcome:
+        published_defect = jnp.where(
+            defect
+            == jnp.asarray(
+                int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE),
+                dtype=defect.dtype,
+            ),
+            jnp.asarray(
+                int(HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE),
+                dtype=jnp.uint8,
+            ),
+            jnp.asarray(
+                int(HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
+                dtype=jnp.uint8,
+            ),
+        )
+        outcome = structural_preflight_failure_outcome(
+            generation_id=archive.generation_id,
+            request=request,
+            output_mode=SelectedActionMode(),
+            selected_action_id=selected_action_id,
+            defect=published_defect,
+            topology_id=archive.num_players,
+            capacity_manifest=capacity_manifest,
+        )
+        assert isinstance(outcome, HSMSelectedActionOutcome)
+        return outcome
+
+    with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
+        projection = _project_observer_replay(
+            archive,
+            request,
+            capacity_manifest=capacity_manifest,
+        )
+        compilation, chronological_defect = _compile_chronological_knowledge(
+            projection,
+            request,
+            capacity_manifest=capacity_manifest,
+            knowledge_queries_enabled=False,
+        )
+
+        def compile_semantics(_: None) -> HSMSelectedActionOutcome:
+            multi_root, semantic_defect = _compile_multi_root_semantics(
+                projection,
+                compilation,
+                request,
+                selected_action_id,
+                capacity_manifest=capacity_manifest,
             )
-        manifest_output_mode = OutputMode.FULL_DIAGNOSTIC
-    elif isinstance(output_mode, SelectedActionMode):
-        if selected_action_id is None:
-            raise ValueError("selected-action mode requires a selected action ID")
-        manifest_output_mode = OutputMode.SELECTED_ACTION
-    else:
-        raise TypeError("output mode must be a static HSM mode marker")
+
+            def solve(_: None) -> HSMSelectedActionOutcome:
+                return _solve_and_project_selected_action(
+                    projection,
+                    request,
+                    compilation,
+                    multi_root,
+                    selected_action_id,
+                    capacity_manifest=capacity_manifest,
+                )
+
+            return jax.lax.cond(
+                semantic_defect
+                == jnp.asarray(
+                    int(CompiledProgramInvariantDefect.VALID),
+                    dtype=semantic_defect.dtype,
+                ),
+                solve,
+                lambda _: structural_failure(semantic_defect),
+                operand=None,
+            )
+
+        return jax.lax.cond(
+            chronological_defect
+            == jnp.asarray(
+                int(CompiledProgramInvariantDefect.VALID),
+                dtype=chronological_defect.dtype,
+            ),
+            compile_semantics,
+            lambda _: structural_failure(chronological_defect),
+            operand=None,
+        )
+
+
+def evaluate_hsm_staged(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+    *,
+    output_mode: FullDiagnosticMode,
+    selected_action_id: None,
+    executor: HSMStageExecution,
+    capacity_manifest: CapacityManifest,
+) -> HSMFullDiagnosticOutcome:
+    """Evaluate full diagnostics through the retained four-stage host lifecycle.
+
+    Args:
+        archive: HSM Archive State selected for evaluation.
+        request: Complete observer-relative evaluation coordinate.
+        output_mode: Static full-diagnostic output contract.
+        selected_action_id: Must be ``None`` for full diagnostics.
+        executor: Lifecycle boundary used to run each shared stage.
+        capacity_manifest: Automatically selected static capacity identity.
+
+    Returns:
+        Complete full-diagnostic success or canonical typed failure.
+
+    Raises:
+        ValueError: If the Capacity Manifest does not match the request.
+        TypeError: If selected-action production reaches this host-only seam.
+    """
+
+    from .contract import (
+        FullDiagnosticMode,
+        HSMInvariantDefect,
+    )
+    from .manifests import OutputMode
+    from .outcomes import structural_preflight_failure_outcome
+    from .program import CompiledProgramInvariantDefect
+
+    if not isinstance(output_mode, FullDiagnosticMode) or selected_action_id is not None:
+        raise TypeError(
+            "selected-action evaluation is pure JAX and cannot use the host stage "
+            "executor"
+        )
     if (
         capacity_manifest.topology.num_players != int(archive.num_players)
-        or capacity_manifest.output_mode is not manifest_output_mode
+        or capacity_manifest.output_mode is not OutputMode.FULL_DIAGNOSTIC
     ):
         raise ValueError("capacity manifest does not match the canonical HSM request")
 
@@ -507,26 +633,10 @@ def evaluate_hsm_staged(
             capacity_manifest=capacity_manifest,
         )
         if int(multi_root_defect) == int(CompiledProgramInvariantDefect.VALID):
-            if isinstance(output_mode, FullDiagnosticMode):
-                solve_operation = (
-                    _solve_and_project_boundary_zero_full_diagnostic
-                    if boundary_zero
-                    else _solve_and_project_full_diagnostic
-                )
-                return executor.execute(
-                    HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
-                    solve_operation,
-                    projection,
-                    request,
-                    compilation,
-                    multi_root,
-                    capacity_manifest=capacity_manifest,
-                )
-            assert selected_action_id is not None
             solve_operation = (
-                _solve_and_project_boundary_zero_selected_action
+                _solve_and_project_boundary_zero_full_diagnostic
                 if boundary_zero
-                else _solve_and_project_selected_action
+                else _solve_and_project_full_diagnostic
             )
             return executor.execute(
                 HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
@@ -535,7 +645,6 @@ def evaluate_hsm_staged(
                 request,
                 compilation,
                 multi_root,
-                selected_action_id,
                 capacity_manifest=capacity_manifest,
             )
         defect = multi_root_defect

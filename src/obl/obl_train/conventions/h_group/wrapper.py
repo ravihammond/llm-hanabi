@@ -21,6 +21,7 @@ from .runtime import (
     evaluate_h_group_selected_action,
     initialize_h_group_lane,
     h_group_constraint_info,
+    skip_h_group_selected_action,
 )
 from .workflow_adapters import (
     JAXMARLHSMAdapter,
@@ -75,18 +76,54 @@ class HGroupWrapper(JaxMARLWrapper):
         state: HGroupWrapperState,
         action: dict[str, jnp.ndarray],
         adaptive_constraint_lambda: Any = jnp.asarray(0.0),
+        *,
+        evaluate_hsm: Any = True,
     ) -> tuple[Any, HGroupWrapperState, dict[str, jnp.ndarray], dict[str, jnp.ndarray], dict[str, Any]]:
-        """Classify and record one accepted action without direct shaping."""
+        """Advance one action and optionally classify it without direct shaping.
+
+        Args:
+            key: JAX environment step key.
+            state: Authority and HSM lane state.
+            action: Per-agent authority actions.
+            adaptive_constraint_lambda: Unused caller-owned constraint state.
+            evaluate_hsm: Runtime scalar selecting target HSM evaluation. A
+                false value advances physical history without semantic work.
+
+        Returns:
+            Standard JAXMARL step outputs with detached HSM metrics.
+        """
 
         del adaptive_constraint_lambda
+        static_evaluate_hsm = (
+            evaluate_hsm if isinstance(evaluate_hsm, bool) else None
+        )
+        evaluate_hsm = jnp.asarray(evaluate_hsm)
+        if evaluate_hsm.shape != () or evaluate_hsm.dtype != jnp.dtype(jnp.bool_):
+            raise ValueError("evaluate_hsm must be a Boolean scalar")
         actor_seat = jnp.argmax(state.env_state.cur_player_idx).astype(jnp.int8)
         acting_agent = state.env_state.seat_order[actor_seat].astype(jnp.int8)
         selected_by_agent = jnp.stack([action[agent_id] for agent_id in self.agents])
-        selected_action = selected_by_agent[acting_agent].astype(jnp.int8)
+        selected_index = selected_by_agent[acting_agent].astype(jnp.int32)
         authority_legal = self._env.get_legal_moves(state.env_state)
         legal_by_agent = jnp.stack(
             [authority_legal[agent_id] for agent_id in self.agents]
+        ).astype(jnp.bool_)
+        selected_in_range = (selected_index >= 0) & (
+            selected_index < legal_by_agent.shape[-1] - 1
         )
+        safe_selected_index = jnp.clip(
+            selected_index,
+            0,
+            legal_by_agent.shape[-1] - 1,
+        )
+        authority_action_legal = selected_in_range & legal_by_agent[
+            acting_agent, safe_selected_index
+        ]
+        selected_action = jnp.where(
+            selected_in_range,
+            selected_index,
+            jnp.asarray(0, dtype=selected_index.dtype),
+        ).astype(jnp.int8)
         fixed_legal = self._adapter.project_legal_actions_archive(
             state.hsm_lane.archive,
             legal_by_agent[acting_agent].astype(jnp.bool_),
@@ -94,8 +131,8 @@ class HGroupWrapper(JaxMARLWrapper):
         perspective = state.hsm_lane.archive.current_player[
             state.hsm_lane.archive.transition_count
         ].astype(jnp.int8)
-        evaluated_lane, action_time, hsm_success = (
-            evaluate_h_group_selected_action(
+        def evaluate_selected(_: None):
+            return evaluate_h_group_selected_action(
                 self._implementation,
                 state.hsm_lane,
                 perspective_player=perspective,
@@ -103,18 +140,61 @@ class HGroupWrapper(JaxMARLWrapper):
                 selected_action_id=selected_action,
                 semantic_profile=self._semantic_profile,
             )
-        )
+
+        def skip_selected(_: None):
+            return skip_h_group_selected_action(
+                state.hsm_lane,
+                perspective_player=perspective,
+                selected_action_id=selected_action,
+                semantic_profile=self._semantic_profile,
+            )
+
+        should_evaluate_hsm = evaluate_hsm & authority_action_legal
+        if (
+            static_evaluate_hsm is True
+            and not isinstance(authority_action_legal, jax.core.Tracer)
+            and bool(authority_action_legal)
+        ):
+            evaluated_lane, action_time, hsm_success = evaluate_selected(None)
+            hsm_was_evaluated = jnp.asarray(True, dtype=jnp.bool_)
+        elif (
+            static_evaluate_hsm is True
+            and not isinstance(authority_action_legal, jax.core.Tracer)
+        ):
+            evaluated_lane, action_time, hsm_success = skip_selected(None)
+            hsm_was_evaluated = jnp.asarray(False, dtype=jnp.bool_)
+        elif static_evaluate_hsm is True:
+            evaluated_lane, action_time, hsm_success = evaluate_selected(None)
+            hsm_was_evaluated = jnp.asarray(True, dtype=jnp.bool_)
+        elif static_evaluate_hsm is False:
+            evaluated_lane, action_time, hsm_success = skip_selected(None)
+            hsm_was_evaluated = jnp.asarray(False, dtype=jnp.bool_)
+        elif isinstance(should_evaluate_hsm, jax.core.Tracer):
+            evaluated_lane, action_time, hsm_success = jax.lax.cond(
+                should_evaluate_hsm,
+                evaluate_selected,
+                skip_selected,
+                operand=None,
+            )
+            hsm_was_evaluated = should_evaluate_hsm
+        elif bool(should_evaluate_hsm):
+            evaluated_lane, action_time, hsm_success = evaluate_selected(None)
+            hsm_was_evaluated = jnp.asarray(True, dtype=jnp.bool_)
+        else:
+            evaluated_lane, action_time, hsm_success = skip_selected(None)
+            hsm_was_evaluated = jnp.asarray(False, dtype=jnp.bool_)
+        step_succeeded = hsm_success & authority_action_legal
 
         obs, next_env_state, reward, done, authority_info = self._env.step(
             key, state.env_state, action
         )
         obs = jax.tree.map(
-            lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
+            lambda value: jnp.where(step_succeeded, value, jnp.zeros_like(value)),
             obs,
         )
         next_env_state = jax.tree.map(
             lambda advanced, original: jnp.where(
-                hsm_success,
+                step_succeeded,
                 advanced,
                 original,
             ),
@@ -122,15 +202,15 @@ class HGroupWrapper(JaxMARLWrapper):
             state.env_state,
         )
         reward = jax.tree.map(
-            lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
+            lambda value: jnp.where(step_succeeded, value, jnp.zeros_like(value)),
             reward,
         )
         done = jax.tree.map(
-            lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
+            lambda value: jnp.where(step_succeeded, value, jnp.zeros_like(value)),
             done,
         )
         authority_info = jax.tree.map(
-            lambda value: jnp.where(hsm_success, value, jnp.zeros_like(value)),
+            lambda value: jnp.where(step_succeeded, value, jnp.zeros_like(value)),
             authority_info,
         )
         next_generation_id = _next_generation_id(
@@ -140,7 +220,7 @@ class HGroupWrapper(JaxMARLWrapper):
             self._implementation,
             evaluated_lane,
             selected_action_id=selected_action,
-            evaluation_succeeded=hsm_success,
+            evaluation_succeeded=step_succeeded,
             replacement_generation_id=next_generation_id,
             replacement_boundary_zero_game=boundary_zero_from_jaxmarl_state(
                 next_env_state
@@ -159,6 +239,8 @@ class HGroupWrapper(JaxMARLWrapper):
             constraint_info=constraint_info,
             generation_was_reset=generation_was_reset,
             failure_valid=evaluated_lane.failure_valid,
+            hsm_evaluated=hsm_was_evaluated,
+            authority_action_legal=authority_action_legal,
             agents=self.agents,
         )
         return (
@@ -184,6 +266,8 @@ def _h_group_step_info(
     constraint_info: dict[str, jnp.ndarray],
     generation_was_reset: jnp.ndarray,
     failure_valid: jnp.ndarray,
+    hsm_evaluated: jnp.ndarray,
+    authority_action_legal: jnp.ndarray,
     agents: list[str],
 ) -> dict[str, Any]:
     """Publish detached canonical HSM observations and authority reward."""
@@ -207,6 +291,11 @@ def _h_group_step_info(
                 (num_agents,), generation_was_reset
             ),
             "hsm_failure_valid": jnp.full((num_agents,), failure_valid),
+            "hsm_evaluated": jnp.full((num_agents,), hsm_evaluated),
+            "authority_action_legal": jnp.full(
+                (num_agents,),
+                authority_action_legal,
+            ),
         }
     )
     return info
