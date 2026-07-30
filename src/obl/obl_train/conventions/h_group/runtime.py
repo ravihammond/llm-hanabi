@@ -32,6 +32,10 @@ from .contract import (
     empty_hsm_result,
 )
 from .outcomes import selected_action_outcome
+from .evaluation import (
+    HSMSelectedActionPerformanceSidecar,
+    selected_action_performance_sidecar,
+)
 from .workflow_adapters import canonical_transition_from_action_id
 
 
@@ -202,6 +206,68 @@ def evaluate_h_group_profiled_selected_action(
         jax.lax.stop_gradient(action_time),
         success_valid,
         jax.lax.stop_gradient(telemetry),
+    )
+
+
+def evaluate_h_group_selected_action_with_performance(
+    implementation: HSMProfileImplementation[HSMArchiveState],
+    lane: HGroupLaneState,
+    *,
+    perspective_player: jnp.ndarray,
+    legal_action_mask: jnp.ndarray,
+    selected_action_id: jnp.ndarray,
+    semantic_profile: SemanticProfile,
+) -> tuple[
+    HGroupLaneState,
+    ActionTimeClassificationRecord,
+    jnp.ndarray,
+    HSMSelectedActionPerformanceSidecar,
+]:
+    """Evaluate once and retain only the lightweight performance projection."""
+
+    updated, action_time, success, telemetry = (
+        evaluate_h_group_profiled_selected_action(
+            implementation,
+            lane,
+            perspective_player=perspective_player,
+            legal_action_mask=legal_action_mask,
+            selected_action_id=selected_action_id,
+            semantic_profile=semantic_profile,
+        )
+    )
+    return (
+        updated,
+        action_time,
+        success,
+        selected_action_performance_sidecar(telemetry),
+    )
+
+
+def skip_h_group_selected_action_with_performance(
+    lane: HGroupLaneState,
+    *,
+    perspective_player: jnp.ndarray,
+    selected_action_id: jnp.ndarray,
+    semantic_profile: SemanticProfile,
+) -> tuple[
+    HGroupLaneState,
+    ActionTimeClassificationRecord,
+    jnp.ndarray,
+    HSMSelectedActionPerformanceSidecar,
+]:
+    """Skip semantics and return a canonical inactive performance sidecar."""
+
+    current, action_time, success = skip_h_group_selected_action(
+        lane,
+        perspective_player=perspective_player,
+        selected_action_id=selected_action_id,
+        semantic_profile=semantic_profile,
+    )
+    return (
+        current,
+        action_time,
+        success,
+        selected_action_performance_sidecar(empty_hsm_profile_telemetry()),
     )
 
 

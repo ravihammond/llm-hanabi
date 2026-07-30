@@ -201,12 +201,13 @@ The proposal is never passed to the environment, never becomes a Canonical
 Transition, and never selects the HSM catalogue calculation.
 
 The stable successful report is headed `HANABI CONVENTION PROFILER` and has
-exactly four major sections:
+exactly five major sections:
 
 1. `RUN CONTEXT`;
-2. `GAME STATE AND CARD BELIEFS`;
-3. `ACTIONS EXPLAINED`; and
-4. `TECHNICAL APPENDIX`.
+2. `GAME STATE`;
+3. `HSM CARD BELIEFS`;
+4. `ACTIONS`; and
+5. `TECHNICAL APPENDIX`.
 
 Run context names players by game turn order as Alice, Bob, Cathy, Donald, and
 Emily, identifies the complete played action sequence and inspected Replay
@@ -226,9 +227,12 @@ checks collapse to `Other rules: not applicable`. `✓ FOLLOWS` and
 `✗ VIOLATES` are exact Boolean results. When both are false, the header remains
 unmarked and the calculation states that neither result was established.
 
-The technical appendix preserves the previous execution counts, complete
-calculation/search/card-feasibility/reuse/scheduling measurements, region
-attribution, and parent-owned resource measurements. Its host-observable timing
+The technical appendix preserves the previous execution counts and groups its
+same-run measurements under `HSM SEARCH`, `HSM CARD FEASIBILITY`,
+`HSM REUSE AND SCHEDULING`, and `JAX/XLA TIMING`. It retains raw counts plus
+Pruning, Contradiction, Semantic-cell survival, and Cache reuse rates with
+their explicit numerators and denominators, as well as Backpressure count,
+region attribution, and parent-owned resource measurements. Its host-observable timing
 steps are:
 
 1. Starting the game;
@@ -250,7 +254,7 @@ Completed phase values reconcile to the authoritative report measurements
 rather than retaining approximate heartbeat durations.
 
 The structured search report deliberately has no generic “Searches” value. It
-distinguishes selected exact-solver invocations, Mistaken Action fixed-point
+distinguishes neutral exact-solver invocations, Mistaken Action fixed-point
 passes, historical multi-root invocations and roots, relevant and pruned
 Decisions, choice attempts, immediate contradictions, completed residuals,
 retained interpretations, semantic cells attempted and verified, Knowledge
@@ -259,12 +263,23 @@ scheduling/backpressure. The solver increments these values at the operations
 they name. Historical passes saturating-add their shared multi-root work to the
 current selected solve; peak active lanes use a maximum.
 
-The card-belief panel begins with the observer-safe public game state: clue and
-life tokens, played stacks, deck size, discards, and final-round state. Each
-valid current-hand card then keeps its exact possible identities and its Play,
+`GAME STATE` is produced by the same small compact renderer used by evaluator
+self-play output. It is materialized from the synchronized unchanged JAXMARL
+state and includes authority turn, Replay Boundary, score, clue and life
+tokens, deck count, fireworks, physical discards, final-round state, current
+player, Seat Order, physical hands, Literal Hints, and compact JAXMARL card
+possibilities. It never renders undealt Deck Order or the legal-action
+catalogue. Physical hands are explicitly authority/debug truth, including
+cards hidden from their holder. The hand legend is
+`slot actual-card || literal-hints|JAXMARL possibilities`; this suffix is
+literal JAXMARL knowledge, not an HSM probability or correlated diagnosis.
+
+`HSM CARD BELIEFS` explicitly names the observer. Each valid current-hand card
+keeps its exact possible identities and its Play,
 Ready/Waiting, Save, Prompt, Finesse, Good-Touch, and Trash reasons together.
-The CLI renders full colour and rank names rather than internal identity-mask
-notation. These are exact possibilities, not neural probabilities. The report
+All physical cards, fireworks, discards, and belief identities use compact
+`R1`, `Y2`, `G3`, `W4`, and `B5` notation. Colour-clue action descriptions
+remain words. These are exact possibilities, not neural probabilities. The report
 states that possibilities for different cards may depend on one another; it
 does not flatten that uncertainty or claim independent probabilities. The
 profiler never materializes individual HSM Diagnosis worlds or cross-card
@@ -292,12 +307,31 @@ result.
 The completed interactive report uses one thin Unicode panel per major
 section. Blue is reserved for structure and context, green for follows, red
 for violations, dim gray for metadata, illegal actions, and non-applicable
-checks, and bold white for section titles and important values. Symbols and
+checks, and bold white for section titles and important values. Compact card
+symbols use bold red, yellow, green, bright white, and blue respectively.
+Symbols and
 text labels carry the meaning independently of colour. Rows are wrapped before
 ANSI styling, fit within 80 columns, and use the available width on wider
 terminals. Interactive redraw and styled panels are used only when terminal
-control is available. Redirected output, CI, and `TERM=dumb` remain
+control is available. Redirected output, CI, `TERM=dumb`, and `NO_COLOR` remain
 line-oriented and use the same plain-English vocabulary.
+
+Every successful `ProfileRun` retains a versioned JSON-ready comparison
+artifact. `--json-output PATH` publishes it without parsing the human report.
+The artifact includes run coordinates, complete HSM program/search counts,
+derived rate records with numerator and denominator, capacity usage, host and
+JAX/XLA timing coordinates, and an optional unplayed policy proposal.
+
+Ordinary H-Group evaluation may opt into `HSM_EVAL_PERFORMANCE` (or
+`eval_folder.py --hsm-performance`). The wrapper then projects a small
+selected-action performance sidecar from the same profiled calculation already
+needed for that selected action. Evaluation reduces those sidecars additively
+and retains the structured result on `EvalSummary`; it does not run full
+diagnostics or a second HSM calculation and cannot change policy inference,
+action selection, authority legality, reward, transition, reset, or partner
+behaviour. Literal HSM Diagnosis trees remain exclusive to full-diagnostic
+workflows, and scheduler-window comparisons remain separate static executable
+benchmarks rather than default profiler or accumulator behavior.
 
 Every installed-command run is supervised as one worker process tree. Safe
 defaults cap combined resident memory at 8 GiB and whole-command wall time at

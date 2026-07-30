@@ -625,8 +625,8 @@ def _profile_telemetry_from_result(
         truncated=program.decisions.count > MAX_HSM_PROFILE_DECISIONS,
     )
     search = telemetry.search.replace(
-        selected_exact_solver_invocations=search_values[
-            int(HSMProfileCounter.SELECTED_EXACT_SOLVER_INVOCATIONS)
+        exact_solver_invocations=search_values[
+            int(HSMProfileCounter.EXACT_SOLVER_INVOCATIONS)
         ],
         mistaken_action_fixed_point_passes=search_values[
             int(HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES)

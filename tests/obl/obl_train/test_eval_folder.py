@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from obl.obl_train import eval_folder
+from obl.obl_train import hanabi_render
 from obl.obl_train import utils as eval_utils
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -30,6 +31,7 @@ def test_parse_args_sets_game_seed_defaults() -> None:
     assert args.all is False
     assert not hasattr(args, "seed")
     assert args.render is False
+    assert args.hsm_performance is False
     assert args.remote is None
     assert args.gpu is None
     assert args.remote_root is None
@@ -71,9 +73,10 @@ def test_main_passes_all_num_games_and_batch_size_to_local_eval(monkeypatch) -> 
                 "game_seed": 0,
                 "game_index": 0,
                 "num_games": 17,
-                "joint_policy_batch_size": 4,
-                "render": False,
-            },
+                    "joint_policy_batch_size": 4,
+                    "render": False,
+                    "hsm_performance": False,
+                },
         )
     ]
 
@@ -398,6 +401,10 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
         "CONV_PI_INJECTION": ["None", "None"],
     }
     calls = []
+    hsm_performance = {
+        "decision_count": 12,
+        "rates": {"pruning": {"numerator": 3, "denominator": 12, "value": 0.25}},
+    }
 
     monkeypatch.setattr(
         eval_folder,
@@ -435,7 +442,12 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
                 joint_policy_batch_size,
             )
         )
-        return np.array([20.0]), np.array([]), None
+        return (
+            np.array([20.0]),
+            np.array([]),
+            None,
+            {"hsm_performance": hsm_performance},
+        )
 
     monkeypatch.setattr(
         eval_folder,
@@ -464,7 +476,12 @@ def test_run_folder_eval_calls_cross_play_once_for_folder(
     assert "Avg XP" not in output
     assert "XP scores" not in output
     assert summaries == [
-        eval_folder.EvalSummary(label="Seed 0", sp_scores=[20.0], xp_scores=[])
+        eval_folder.EvalSummary(
+            label="Seed 0",
+            sp_scores=[20.0],
+            xp_scores=[],
+            hsm_performance=hsm_performance,
+        )
     ]
 
 
@@ -876,52 +893,38 @@ def test_format_render_action_can_color_code_card_identity() -> None:
     assert "Play" in styled
 
 
-def test_render_hand_line_uses_compact_jaxmarl_style() -> None:
-    env = _fake_env()
-    state = _fake_state()
-    state.player_hands[0, 2, 2, 3] = 1
-    theme = eval_utils._RenderTheme(enabled=False)
-
-    line = eval_utils._format_hand_card_line(
-        env,
-        state,
-        seat=0,
-        slot=2,
-        card=state.player_hands[0, 2],
-        theme=theme,
-    )
-
-    assert line == "2 G4 || XX|RYGWB12345"
-
-
-def test_render_board_line_uses_compact_counts_without_token_bars() -> None:
-    env = _fake_env()
-    state = _fake_state()
-    state.score = np.array(12, dtype=np.int32)
-    state.info_tokens = np.ones(6, dtype=np.int32)
-    state.life_tokens = np.ones(2, dtype=np.int32)
-    state.deck = np.ones(33, dtype=np.int32)
-    theme = eval_utils._RenderTheme(enabled=False)
-
-    lines = eval_utils._format_board_lines(env, state, theme)
-
-    assert lines[0] == "Board: score 12/25, clues 6/8, lives 2/3, deck 33"
-    assert "[" not in lines[0]
-    assert "|" not in lines[0]
-
-
-def test_render_hand_block_omits_heading_and_marks_current_player() -> None:
+def test_compact_game_state_renders_complete_authority_snapshot() -> None:
     env = _fake_env()
     state = _fake_state()
     state.seat_order = np.array([1, 0], dtype=np.int32)
     state.player_hands[0, 0, 3, 2] = 1
-    theme = eval_utils._RenderTheme(enabled=False)
+    state.player_hands[1, 0, 0, 0] = 1
+    state.fireworks[0, 0] = 1
+    state.discard_pile[0, 4, 4] = 1
+    state.num_cards_discarded = np.array(1, dtype=np.int32)
 
-    lines = eval_utils._format_visible_hand_lines(env, state, theme)
+    rows = hanabi_render.format_compact_game_state(
+        env,
+        state,
+        turn=3,
+        replay_boundary=3,
+        final_round=2,
+        player_names=("Alice", "Bob"),
+    )
 
-    assert "Hands:" not in lines
-    assert lines[0] == "Player 1 seat 0 <- current player"
-    assert lines[1] == "  0 W3 || XX|RYGWB12345"
+    assert rows[:7] == (
+        "Turn 3  •  Replay Boundary 3  •  3 actions completed",
+        "Board: score 0/25, clues 8/8, lives 3/3, deck 40",
+        "Fireworks: R1 Y0 G0 W0 B0",
+        "Discards: B5",
+        "Final round: 2 turns remaining",
+        "",
+        "Hand format: slot actual-card || literal-hints|JAXMARL possibilities",
+    )
+    assert "Alice — Player 1 seat 0 <- current player" in rows
+    assert "  0 W3 || XX|RYGWB12345" in rows
+    assert "Bob — Player 0 seat 1" in rows
+    assert "  0 R1 || XX|RYGWB12345" in rows
 
 
 def test_render_result_line_uses_compact_post_action_snapshot() -> None:

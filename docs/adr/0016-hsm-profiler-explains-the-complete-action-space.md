@@ -44,13 +44,31 @@ action set, aggregate all-action classifications, applicable rule checks,
 public game state, aggregate card notes, bounded work counters, and the
 optional bounded search-choice ledger.
 
-Successful output has four major sections in this order:
+Successful output has five major sections in this order:
 
 1. run context and observer;
-2. game state and card beliefs, with each card's evidence beside it;
-3. complete action explanations; and
-4. a technical appendix containing every execution, timing, calculation-work,
+2. the synchronized authority `GAME STATE`, including physical hands as debug
+   truth in the shared compact evaluator notation;
+3. observer-relative `HSM CARD BELIEFS`, with each card's evidence beside it;
+4. the complete `ACTIONS` catalogue; and
+5. a technical appendix containing every execution, timing, calculation-work,
    and resource measurement retained by the previous report.
+
+The authority snapshot and evaluator share one compact renderer. It includes
+turn, Replay Boundary, score, tokens, deck count, fireworks, physical discards,
+final-round state, current player, Seat Order, physical hands, Literal Hints,
+and JAXMARL card possibilities without exposing undealt Deck Order. Physical
+hands are authority/debug truth; the following HSM beliefs remain
+observer-relative and are not probabilities. Every displayed card uses `R1`,
+`Y2`, `G3`, `W4`, or `B5` shorthand. Interactive output colours those symbols
+after wrapping and width calculation while redirected and no-colour output
+retains the symbols alone.
+
+Technical groups explicitly name `HSM SEARCH`, `HSM CARD FEASIBILITY`,
+`HSM REUSE AND SCHEDULING`, and `JAX/XLA TIMING`. Same-run rates retain their
+source counts and denominators. The profiler also publishes a versioned
+JSON-ready comparison result containing coordinates, counts, rates, capacity,
+timings, and any unplayed policy proposal.
 
 The installed command exposes optional search detail as
 `--show-search-choices`. Help, live progress, failures, supervision evidence,

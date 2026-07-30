@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
+import re
 import sys
 import textwrap
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from pathlib import Path
 from time import monotonic, perf_counter_ns
 from typing import Any, Callable, NamedTuple
 
@@ -15,10 +18,12 @@ import distrax
 import jax
 import jax.numpy as jnp
 import jaxmarl
+import numpy as np
 from flax.traverse_util import unflatten_dict
 from safetensors.flax import load_file
 
 from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
+from obl.obl_train.hanabi_render import format_compact_game_state
 from obl.obl_train.networks import ActorCritic
 from obl.obl_train.rollout import batchify
 from obl.obl_train.wrappers import ConventionRewardLogWrapper
@@ -67,6 +72,7 @@ class ProfileConfig:
     preset_action_ids: tuple[int, ...] | None = None
     num_players: int = 2
     hsm_detail: str | None = None
+    json_output: str | None = None
     memory_limit_bytes: int = DEFAULT_MEMORY_LIMIT_BYTES
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS
@@ -138,6 +144,13 @@ class ProfileRun:
     failure_kind: ProfileWorkerFailureKind | None = None
     timings: dict[str, float | None] = field(default_factory=dict)
     hsm_search_counters: dict[str, int] = field(default_factory=dict)
+    structured_result: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def json_result(self) -> str:
+        """Return the complete machine-readable result as stable JSON."""
+
+        return json.dumps(self.structured_result, sort_keys=True)
 
 
 class _ProfileStepState(NamedTuple):
@@ -523,7 +536,7 @@ _EVIDENCE_EXPLANATIONS = {
     ),
 }
 _PROFILE_COUNTER_LIMIT_LABELS = {
-    HSMProfileCounter.SELECTED_EXACT_SOLVER_INVOCATIONS: (
+    HSMProfileCounter.EXACT_SOLVER_INVOCATIONS: (
         "complete convention calculations"
     ),
     HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES: (
@@ -578,8 +591,9 @@ _PROFILE_COUNTER_LIMIT_LABELS = {
 _MAJOR_REPORT_SECTIONS = (
     "RUN CONTEXT",
     "WHAT HAPPENED",
-    "GAME STATE AND CARD BELIEFS",
-    "ACTIONS EXPLAINED",
+    "GAME STATE",
+    "HSM CARD BELIEFS",
+    "ACTIONS",
     "TECHNICAL APPENDIX",
 )
 _ANSI_RESET = "\033[0m"
@@ -598,12 +612,12 @@ def _plain_list(values: list[str]) -> str:
 
 
 def _identity_possibilities(identity_mask: int) -> str:
-    """Render exact card possibilities in full words."""
+    """Render exact card possibilities in compact card shorthand."""
 
-    colors = ("red", "yellow", "green", "white", "blue")
+    colors = ("R", "Y", "G", "W", "B")
     return _plain_list(
         [
-            f"{colors[identity // 5]} {identity % 5 + 1}"
+            f"{colors[identity // 5]}{identity % 5 + 1}"
             for identity in range(25)
             if identity_mask & (1 << identity)
         ]
@@ -942,45 +956,52 @@ def _card_belief_rows(
     return tuple(rows)
 
 
-def _game_state_rows(telemetry: HSMProfileTelemetry) -> tuple[str, ...]:
-    """Explain the public game state in ordinary Hanabi language."""
+def _rate_record(numerator: int, denominator: int) -> dict[str, int | float | None]:
+    """Return one derived rate with its explicit source counts."""
 
-    state = telemetry.game_state
-    colors = ("red", "yellow", "green", "white", "blue")
-    stacks = "  •  ".join(
-        f"{color} {int(state.fireworks[index])}"
-        for index, color in enumerate(colors)
-    )
-    discards = [
-        (
-            f"{colors[identity // 5]} {identity % 5 + 1}"
-            + (
-                ""
-                if int(state.discard_counts[identity]) == 1
-                else f" × {int(state.discard_counts[identity])}"
-            )
-        )
-        for identity in range(25)
-        if int(state.discard_counts[identity]) > 0
-    ]
-    final_turns = int(state.final_turns_remaining)
-    final_round = (
-        "not started"
-        if final_turns < 0
-        else (
-            "finished"
-            if final_turns == 0
-            else f"{final_turns} turn{'s' if final_turns != 1 else ''} remaining"
-        )
-    )
-    return (
-        f"Clue tokens available: {int(state.information_tokens)} of 8",
-        f"Lives remaining: {int(state.life_tokens)} of 3",
-        f"Played stacks: {stacks}",
-        f"Cards waiting in the deck: {int(state.cards_remaining)}",
-        f"Discarded cards: {_plain_list(discards)}",
-        f"Final round: {final_round}",
-    )
+    return {
+        "numerator": int(numerator),
+        "denominator": int(denominator),
+        "value": None if denominator == 0 else numerator / denominator,
+    }
+
+
+def _profile_rate_records(
+    telemetry: HSMProfileTelemetry,
+) -> dict[str, dict[str, int | float | None]]:
+    """Derive every published HSM performance rate from same-run counters."""
+
+    program = telemetry.program
+    search = telemetry.search
+    cache_requests = int(search.completed_state_reuses) + int(search.cache_misses)
+    return {
+        "pruning": _rate_record(
+            int(program.pruned_decisions),
+            int(program.represented_decisions),
+        ),
+        "contradiction": _rate_record(
+            int(search.immediately_inconsistent_choices),
+            int(search.decision_choice_attempts),
+        ),
+        "semantic_cell_survival": _rate_record(
+            int(search.semantic_cells_verified),
+            int(search.semantic_cells_attempted),
+        ),
+        "cache_reuse": _rate_record(
+            int(search.completed_state_reuses),
+            cache_requests,
+        ),
+    }
+
+
+def _format_rate(label: str, record: dict[str, int | float | None]) -> str:
+    """Render a rate without hiding its counts or zero denominator."""
+
+    numerator = int(record["numerator"])
+    denominator = int(record["denominator"])
+    value = record["value"]
+    rendered = "n/a" if value is None else f"{float(value):.1%}"
+    return f"{label}: {rendered} ({numerator}/{denominator})"
 
 
 def _technical_telemetry_rows(
@@ -1004,9 +1025,10 @@ def _technical_telemetry_rows(
         if bool(valid)
     ]
     mistaken_label = "none" if not mistaken_rows else ", ".join(mistaken_rows)
+    rates = _profile_rate_records(telemetry)
     return (
-        "CONVENTION CALCULATION WORK",
-        "───────────────────────────",
+        "HSM SEARCH",
+        "──────────",
         (
             "Past actor viewpoints reconstructed: "
             f"{int(telemetry.historical_actor_frames)}"
@@ -1026,9 +1048,10 @@ def _technical_telemetry_rows(
             f"{int(program.relevant_search_decisions)}"
         ),
         f"Choices proved irrelevant: {int(program.pruned_decisions)}",
+        _format_rate("Pruning rate", rates["pruning"]),
         (
-            "Complete convention calculations: "
-            f"{int(search.selected_exact_solver_invocations)}"
+            "Exact solver invocations: "
+            f"{int(search.exact_solver_invocations)}"
         ),
         (
             "Passes used to recheck proven past mistakes: "
@@ -1044,26 +1067,32 @@ def _technical_telemetry_rows(
             "Values rejected immediately as contradictory: "
             f"{int(search.immediately_inconsistent_choices)}"
         ),
+        _format_rate("Contradiction rate", rates["contradiction"]),
         f"Completed remaining search paths: {int(search.completed_residuals)}",
         f"Possible explanations retained: {int(search.retained_interpretations)}",
         "",
-        "CARD POSSIBILITY WORK",
-        "─────────────────────",
+        "HSM CARD FEASIBILITY",
+        "────────────────────",
         f"Rule-and-card combinations tried: {int(search.semantic_cells_attempted)}",
         f"Rule-and-card combinations proved possible: {int(search.semantic_cells_verified)}",
+        _format_rate(
+            "Semantic-cell survival rate",
+            rates["semantic_cell_survival"],
+        ),
         f"Observer-belief calculations: {int(search.knowledge_frame_solves)}",
         f"Card-count constraint passes run: {int(search.cardinality_passes_executed)}",
         f"Card-count constraint passes avoided: {int(search.cardinality_passes_avoided)}",
         f"Card-matching questions asked: {int(search.matching_requests)}",
         f"Complete card-matching traversals: {int(search.matching_traversals)}",
         "",
-        "REUSED AND PARALLEL WORK",
+        "HSM REUSE AND SCHEDULING",
         "────────────────────────",
         f"Completed calculations reused: {int(search.completed_state_reuses)}",
         f"Reusable-result lookups missed: {int(search.cache_misses)}",
+        _format_rate("Cache reuse rate", rates["cache_reuse"]),
         f"Full recalculations after storage filled: {int(search.cache_fallbacks)}",
         f"Parallel work branches started: {int(search.parallel_lane_forks)}",
-        f"Times work continued after parallel slots filled: {int(search.backpressure_descents)}",
+        f"Backpressure count: {int(search.backpressure_descents)}",
         f"Most simultaneous work branches: {int(search.peak_active_lanes)}",
         f"Counts that reached their storage limit: {overflow_label}",
         "",
@@ -1090,6 +1119,7 @@ def _format_production_success_report(
     timings: dict[str, float | None],
     regions: tuple[HSMRegionMeasurement, ...],
     telemetry: HSMProfileTelemetry | None = None,
+    game_rows: tuple[str, ...] = (),
 ) -> str:
     """Render one human-first report with a complete technical appendix."""
 
@@ -1154,10 +1184,14 @@ def _format_production_success_report(
             f"Acting now: {actor_name}",
             f"Turn order: {turn_order}",
             "",
-            "GAME STATE AND CARD BELIEFS",
-            "───────────────────────────",
-            f"Actions already completed: {config.replay_boundary}",
-            *(_game_state_rows(telemetry) if telemetry is not None else ()),
+            "GAME STATE",
+            "──────────",
+            "Authority game state; physical hands show debug truth.",
+            *game_rows,
+            "",
+            "HSM CARD BELIEFS",
+            "────────────────",
+            f"Observer-relative HSM beliefs for {observer_name}",
             *(
                 _card_belief_rows(
                     telemetry,
@@ -1167,8 +1201,8 @@ def _format_production_success_report(
                 else ("Card beliefs were not available.",)
             ),
             "",
-            "ACTIONS EXPLAINED",
-            "─────────────────",
+            "ACTIONS",
+            "───────",
             (
                 f"Observer: {observer_name}  •  Acting now: {actor_name}  •  "
                 f"Turn order: {turn_order}"
@@ -1211,8 +1245,8 @@ def _format_production_success_report(
             f"Waiting for boundary inspection: {_render_seconds(timings['target_synchronization'])}",
             f"Building this report: {_render_seconds(timings['materialization'])}",
             "",
-            "TIME ATTRIBUTED INSIDE COMPILED WORK",
-            "────────────────────────────────────",
+            "JAX/XLA TIMING",
+            "──────────────",
             *region_rows,
             (
                 "Compiled operations can overlap or be rearranged, so these "
@@ -1372,6 +1406,106 @@ def _format_production_failure_report(
             "",
         )
     )
+
+
+def _compact_authority_game_rows(
+    environment: Any,
+    profile_state: _ProfileStepState,
+    config: ProfileConfig,
+    telemetry: HSMProfileTelemetry,
+) -> tuple[str, ...]:
+    """Materialize the synchronized, unchanged JAXMARL authority state."""
+
+    batched_authority_state = profile_state.environment_state.env_state.env_state
+    authority_state = jax.device_get(
+        jax.tree.map(lambda value: value[0], batched_authority_state)
+    )
+    authority_turn = int(authority_state.turn)
+    if authority_turn != config.replay_boundary:
+        raise AssertionError(
+            "synchronized authority turn does not match the Replay Boundary"
+        )
+    first_player = int(telemetry.game_state.first_player)
+    names_by_player = {
+        (first_player + offset) % config.num_players: _PLAYER_NAMES[offset]
+        for offset in range(config.num_players)
+    }
+    seat_names = tuple(
+        names_by_player[int(authority_state.seat_order[seat])]
+        for seat in range(config.num_players)
+    )
+    return format_compact_game_state(
+        environment,
+        authority_state,
+        turn=authority_turn,
+        replay_boundary=config.replay_boundary,
+        final_round=int(telemetry.game_state.final_turns_remaining),
+        player_names=seat_names,
+    )
+
+
+def _json_value(value: Any) -> Any:
+    """Convert one device-backed scalar or array to JSON-native data."""
+
+    host = np.asarray(jax.device_get(value))
+    return host.item() if host.ndim == 0 else host.tolist()
+
+
+def _json_dataclass_fields(value: Any) -> dict[str, Any]:
+    """Project a Flax/dataclass record without embedding implementation types."""
+
+    return {
+        coordinate.name: _json_value(getattr(value, coordinate.name))
+        for coordinate in fields(value)
+    }
+
+
+def _profile_structured_result(
+    config: ProfileConfig,
+    telemetry: HSMProfileTelemetry,
+    *,
+    timings: dict[str, float | None],
+    regions: tuple[HSMRegionMeasurement, ...],
+) -> dict[str, Any]:
+    """Build the versioned comparison artifact underlying the human report."""
+
+    policy = (
+        {
+            "action_id": int(telemetry.policy_action_id),
+            "played": False,
+        }
+        if bool(telemetry.policy_action_valid)
+        else None
+    )
+    return {
+        "schema_version": 1,
+        "coordinates": {
+            "run_seed": config.run_seed,
+            "game_index": config.game_index,
+            "game_seed": config.game_seed,
+            "replay_boundary": config.replay_boundary,
+            "num_players": config.num_players,
+            "observer_player": int(telemetry.outer_observer_seat),
+            "current_player": int(telemetry.game_state.current_player),
+        },
+        "hsm": {
+            "program": _json_dataclass_fields(telemetry.program),
+            "search": _json_dataclass_fields(telemetry.search),
+            "rates": _profile_rate_records(telemetry),
+            "capacity": _json_dataclass_fields(telemetry.capacity_diagnostics),
+        },
+        "timings": {
+            "host": dict(timings),
+            "jax_xla_regions": [
+                {
+                    "name": measurement.name,
+                    "elapsed_seconds": measurement.elapsed_seconds,
+                }
+                for measurement in regions
+            ],
+        },
+        "policy": policy,
+    }
 
 
 def _base_timings(
@@ -1656,12 +1790,20 @@ def run_profile(
             policy_action_valid=jnp.asarray(True, dtype=jnp.bool_),
             policy_action_id=jnp.asarray(policy_action_id, dtype=jnp.int8),
         )
+    game_rows = _compact_authority_game_rows(
+        environment,
+        profile_state,
+        config,
+        telemetry,
+    )
+    regions = unavailable_region_measurements()
     _format_production_success_report(
         config,
         acting_roster_player=acting_roster_player,
         timings=timings,
-        regions=unavailable_region_measurements(),
+        regions=regions,
         telemetry=telemetry,
+        game_rows=game_rows,
     )
     timings["materialization"] = _seconds(
         materialization_started,
@@ -1673,17 +1815,24 @@ def run_profile(
             config,
             acting_roster_player=acting_roster_player,
             timings=timings,
-            regions=unavailable_region_measurements(),
+            regions=regions,
             telemetry=telemetry,
+            game_rows=game_rows,
         ),
         timings=timings,
         hsm_search_counters={
-            "selected_exact_solver_invocations": int(
-                telemetry.search.selected_exact_solver_invocations
+            "exact_solver_invocations": int(
+                telemetry.search.exact_solver_invocations
             ),
             "decision_choice_attempts": int(telemetry.search.decision_choice_attempts),
             "semantic_cells_verified": int(telemetry.search.semantic_cells_verified),
         },
+        structured_result=_profile_structured_result(
+            config,
+            telemetry,
+            timings=timings,
+            regions=regions,
+        ),
     )
 
 
@@ -1812,6 +1961,12 @@ def parse_profile_args(
         help=argparse.SUPPRESS,
     )
     parser.add_argument(
+        "--json-output",
+        default=None,
+        metavar="PATH",
+        help="write the complete structured comparison result as JSON",
+    )
+    parser.add_argument(
         "--memory-limit-gib",
         type=_positive_float,
         default=DEFAULT_MEMORY_LIMIT_BYTES / 1024**3,
@@ -1860,6 +2015,7 @@ def parse_profile_args(
             preset_action_ids=args.preset_action_ids,
             num_players=args.num_players,
             hsm_detail=args.hsm_detail,
+            json_output=args.json_output,
             memory_limit_bytes=int(args.memory_limit_gib * 1024**3),
             timeout_seconds=args.timeout_seconds,
             heartbeat_interval_seconds=args.heartbeat_interval_seconds,
@@ -1982,6 +2138,7 @@ def _terminal_presentation_enabled(stream: Any) -> bool:
         and stream.isatty()
         and os.environ.get("TERM") not in {None, "dumb"}
         and "CI" not in os.environ
+        and "NO_COLOR" not in os.environ
     )
 
 
@@ -1999,6 +2156,28 @@ def _ansi(text: str, code: str) -> str:
     return f"\033[{code}m{text}{_ANSI_RESET}"
 
 
+def _style_card_shorthand(content: str) -> str:
+    """Color compact card tokens after layout has already been measured."""
+
+    codes = {
+        "R": "1;31",
+        "Y": "1;33",
+        "G": "1;32",
+        "W": "1;97",
+        "B": "1;34",
+    }
+    styled = re.sub(
+        r"(?<![A-Za-z0-9])([RYGWB])([0-5])(?![0-9])",
+        lambda match: _ansi(match.group(0), codes[match.group(1)]),
+        content,
+    )
+    knowledge = "RYGWB12345"
+    if knowledge in styled:
+        colored_symbols = "".join(_ansi(symbol, codes[symbol]) for symbol in "RYGWB")
+        styled = styled.replace(knowledge, colored_symbols + "12345")
+    return styled
+
+
 def _style_completed_content(content: str, *, section: str | None) -> str:
     """Apply the restrained completed-report palette to one wrapped line."""
 
@@ -2009,7 +2188,12 @@ def _style_completed_content(content: str, *, section: str | None) -> str:
     if "Other rules: not applicable" in content:
         prefix, phrase = content.split("Other rules: not applicable", 1)
         return prefix + _ansi("Other rules: not applicable" + phrase, "2;37")
-    if content.isupper() and any(character.isalpha() for character in content):
+    if (
+        content.isupper()
+        and any(character.isalpha() for character in content)
+        and not any(character.isdigit() for character in content)
+        and "|" not in content
+    ):
         return _ansi(content, "1;37")
     if set(content.strip()) == {"─"}:
         return _ansi(content, "34")
@@ -2022,13 +2206,13 @@ def _style_completed_content(content: str, *, section: str | None) -> str:
         _ansi("POLICY WOULD CHOOSE", "1;34"),
     )
     if styled != content:
-        return styled
+        return _style_card_shorthand(styled)
 
     if ":" in content and not content.lstrip().startswith(("├", "└", "│", "↓")):
         label, value = content.split(":", 1)
         label_code = "34" if section == "RUN CONTEXT" else "2;37"
-        return f"{_ansi(label + ':', label_code)}{_ansi(value, '1;37')}"
-    return content
+        styled = f"{_ansi(label + ':', label_code)}{_ansi(value, '1;37')}"
+    return _style_card_shorthand(styled)
 
 
 def _wrapped_report_lines(line: str, width: int) -> tuple[str, ...]:
@@ -2121,6 +2305,11 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
         command_started=command_started,
     )
     if result.success:
+        if config.json_output is not None:
+            Path(config.json_output).expanduser().write_text(
+                json.dumps(result.structured_result, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
         print(result.worker_stdout, end="", file=sys.stdout)
         completed_report = result.report.rstrip("\n") + _format_supervision_summary(
             config,

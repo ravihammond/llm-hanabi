@@ -77,7 +77,7 @@ _PROFILE_TIMING_KEYS = (
     "materialization",
 )
 _HSM_SEARCH_COUNTER_KEYS = (
-    "selected_exact_solver_invocations",
+    "exact_solver_invocations",
     "decision_choice_attempts",
     "semantic_cells_verified",
 )
@@ -142,6 +142,7 @@ class SupervisedProfileRun:
     peak_memory_bytes: int = 0
     peak_process_count: int = 0
     phase_observations: tuple[ProfilePhaseObservation, ...] = ()
+    structured_result: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -155,6 +156,7 @@ class _ProtocolState:
     exception_traceback_bytes: int = 0
     timings: dict[str, float | None] = field(default_factory=dict)
     hsm_search_counters: dict[str, int] = field(default_factory=dict)
+    structured_result: dict[str, Any] = field(default_factory=dict)
 
 
 def _active_phase(state: _ProtocolState) -> str:
@@ -418,6 +420,10 @@ def _apply_message(
                 require_complete=True,
             )
             state.hsm_search_counters = _validated_hsm_search_counters(message)
+            structured_result = message.get("structured_result", {})
+            if not isinstance(structured_result, dict):
+                raise _ProtocolError("worker structured result is malformed")
+            state.structured_result = structured_result
             return None
         if kind == "failure":
             try:
@@ -924,7 +930,7 @@ class _LivePipeline:
             task.detail = (
                 "Convention calculations: available; "
                 "complete calculations: "
-                f"{counters['selected_exact_solver_invocations']}; "
+                f"{counters['exact_solver_invocations']}; "
                 "possible values tried: "
                 f"{counters['decision_choice_attempts']}; "
                 "rule-and-card combinations proved possible: "
@@ -955,7 +961,7 @@ class _LivePipeline:
         synchronized.detail = (
             "Convention calculations: available; "
             "complete calculations: "
-            f"{hsm_search_counters['selected_exact_solver_invocations']}; "
+            f"{hsm_search_counters['exact_solver_invocations']}; "
             "possible values tried: "
             f"{hsm_search_counters['decision_choice_attempts']}; "
             "rule-and-card combinations proved possible: "
@@ -1543,4 +1549,5 @@ def supervise_profile_worker(
         peak_memory_bytes=peak_memory_bytes,
         peak_process_count=peak_process_count,
         phase_observations=public_observations,
+        structured_result=state.structured_result,
     )

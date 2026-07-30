@@ -19,10 +19,12 @@ from .runtime import (
     HGroupLaneState,
     complete_h_group_step,
     evaluate_h_group_profiled_selected_action,
+    evaluate_h_group_selected_action_with_performance,
     evaluate_h_group_selected_action,
     initialize_h_group_lane,
     h_group_constraint_info,
     skip_h_group_profiled_selected_action,
+    skip_h_group_selected_action_with_performance,
     skip_h_group_selected_action,
 )
 from .workflow_adapters import (
@@ -55,6 +57,7 @@ class HGroupWrapper(JaxMARLWrapper):
         implementation: HSMImplementation[HSMArchiveState],
         semantic_profile: SemanticProfile,
         profile_hsm_telemetry: bool = False,
+        accumulate_hsm_performance: bool = False,
     ) -> None:
         super().__init__(env)
         self._implementation = implementation
@@ -64,6 +67,7 @@ class HGroupWrapper(JaxMARLWrapper):
         )
         self._semantic_profile = semantic_profile
         self._profile_hsm_telemetry = profile_hsm_telemetry
+        self._accumulate_hsm_performance = accumulate_hsm_performance
         self._adapter = JAXMARLHSMAdapter(implementation)
 
     def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, HGroupWrapperState]:
@@ -144,7 +148,27 @@ class HGroupWrapper(JaxMARLWrapper):
             state.hsm_lane.archive.transition_count
         ].astype(jnp.int8)
 
-        if self._profile_hsm_telemetry:
+        if self._accumulate_hsm_performance:
+
+            def evaluate_branch(_: None):
+                return evaluate_h_group_selected_action_with_performance(
+                    self._profile_implementation,
+                    state.hsm_lane,
+                    perspective_player=perspective,
+                    legal_action_mask=fixed_legal,
+                    selected_action_id=selected_action,
+                    semantic_profile=self._semantic_profile,
+                )
+
+            def skip_branch(_: None):
+                return skip_h_group_selected_action_with_performance(
+                    state.hsm_lane,
+                    perspective_player=perspective,
+                    selected_action_id=selected_action,
+                    semantic_profile=self._semantic_profile,
+                )
+
+        elif self._profile_hsm_telemetry:
 
             def evaluate_branch(_: None):
                 return evaluate_h_group_profiled_selected_action(
@@ -217,7 +241,13 @@ class HGroupWrapper(JaxMARLWrapper):
         else:
             selected_result = skip_branch(None)
             hsm_was_evaluated = jnp.asarray(False, dtype=jnp.bool_)
-        if self._profile_hsm_telemetry:
+        performance_sidecar = None
+        if self._accumulate_hsm_performance:
+            evaluated_lane, action_time, hsm_success, performance_sidecar = (
+                selected_result
+            )
+            profile_telemetry = None
+        elif self._profile_hsm_telemetry:
             evaluated_lane, action_time, hsm_success, profile_telemetry = (
                 selected_result
             )
@@ -282,6 +312,7 @@ class HGroupWrapper(JaxMARLWrapper):
             authority_action_legal=authority_action_legal,
             agents=self.agents,
             profile_telemetry=profile_telemetry,
+            performance_sidecar=performance_sidecar,
         )
         return (
             obs,
@@ -311,6 +342,7 @@ def _h_group_step_info(
     authority_action_legal: jnp.ndarray,
     agents: list[str],
     profile_telemetry: Any | None = None,
+    performance_sidecar: Any | None = None,
 ) -> dict[str, Any]:
     """Publish detached canonical HSM observations and authority reward."""
 
@@ -343,5 +375,13 @@ def _h_group_step_info(
                 (num_agents,) + value.shape,
             ),
             profile_telemetry,
+        )
+    if performance_sidecar is not None:
+        info["hsm_performance_sidecar"] = jax.tree.map(
+            lambda value: jnp.broadcast_to(
+                value,
+                (num_agents,) + value.shape,
+            ),
+            performance_sidecar,
         )
     return info

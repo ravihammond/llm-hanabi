@@ -86,7 +86,7 @@ _AUTHORITATIVE_TIMINGS = {
 }
 
 _AUTHORITATIVE_HSM_COUNTERS = {
-    "selected_exact_solver_invocations": 1,
+    "exact_solver_invocations": 1,
     "decision_choice_attempts": 7,
     "semantic_cells_verified": 4,
 }
@@ -964,7 +964,8 @@ def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
 
     assert int(telemetry.program.historical_roots) == 0
     assert int(telemetry.program.current_roots) == 0
-    assert int(telemetry.search.selected_exact_solver_invocations) == 0
+    assert int(telemetry.search.exact_solver_invocations) == 0
+    assert not hasattr(telemetry.search, "selected_exact_solver_invocations")
     assert int(telemetry.search.mistaken_action_fixed_point_passes) == 0
     assert int(telemetry.search.historical_multi_root_solver_invocations) == 0
     assert int(telemetry.search.semantic_cells_attempted) == 0
@@ -1153,7 +1154,7 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                 pruned_decisions=jnp.asarray(1, jnp.int32),
             ),
             search=telemetry.search.replace(
-                selected_exact_solver_invocations=jnp.asarray(1, jnp.int32),
+                exact_solver_invocations=jnp.asarray(1, jnp.int32),
                 decision_choice_attempts=jnp.asarray(7, jnp.int32),
                 immediately_inconsistent_choices=jnp.asarray(2, jnp.int32),
                 completed_residuals=jnp.asarray(3, jnp.int32),
@@ -1278,7 +1279,7 @@ def test_explicit_policy_proposes_an_action_without_playing_it(tmp_path: Path) -
     assert "Game steps run: 0" in run.report
     assert "Boundary environment steps run: 0" in run.report
     assert "Acting now: Alice" in run.report
-    assert "Cards waiting in the deck: 40" in run.report
+    assert "Board: score 0/25, clues 8/8, lives 3/3, deck 40" in run.report
     assert "Play slot 1 (ID 5)  ✓ FOLLOWS  POLICY WOULD CHOOSE" in run.report
     assert run.report.count("POLICY WOULD CHOOSE") == 1
     assert "No policy supplied." not in run.report
@@ -1477,8 +1478,8 @@ def test_every_legal_action_expands_a_plain_english_calculation() -> None:
 
 
 @pytest.mark.jax
-def test_success_report_uses_the_four_part_plain_english_hierarchy() -> None:
-    """Beliefs and action explanations precede a complete technical appendix."""
+def test_success_report_separates_authority_state_from_hsm_beliefs() -> None:
+    """Five precise sections distinguish physical truth from HSM meaning."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1488,41 +1489,69 @@ def test_success_report_uses_the_four_part_plain_english_hierarchy() -> None:
     assert run.success
     headings = (
         "RUN CONTEXT",
-        "GAME STATE AND CARD BELIEFS",
-        "ACTIONS EXPLAINED",
+        "GAME STATE",
+        "HSM CARD BELIEFS",
+        "ACTIONS",
         "TECHNICAL APPENDIX",
     )
     positions = [run.report.index(heading) for heading in headings]
     assert positions == sorted(positions)
     assert "Observer: Alice" in run.report[positions[0] : positions[1]]
     assert "Acting now: Alice" in run.report[positions[0] : positions[1]]
-    assert "Possible identities: red 1 or yellow 2" in run.report
-    assert "Complete convention calculations: 1" in run.report[positions[3] :]
-    assert "Possible rule checks prepared: 3" in run.report[positions[3] :]
-    assert "Possible explanations retained: 4" in run.report[positions[3] :]
-    assert "Compiling the game logic: " in run.report[positions[3] :]
-    for internal_heading in (
-        "HSM PERSPECTIVE",
-        "HSM PROGRAM",
+    assert (
+        "Authority game state; physical hands show debug truth."
+        in run.report[positions[1] : positions[2]]
+    )
+    assert (
+        "Observer-relative HSM beliefs for Alice"
+        in run.report[positions[2] : positions[3]]
+    )
+    assert "Possible identities: R1 or Y2" in run.report
+    assert "Exact solver invocations: 1" in run.report[positions[4] :]
+    assert "Possible rule checks prepared: 3" in run.report[positions[4] :]
+    assert "Possible explanations retained: 4" in run.report[positions[4] :]
+    assert "Compiling the game logic: " in run.report[positions[4] :]
+    for technical_heading in (
         "HSM SEARCH",
-        "PHYSICAL FEASIBILITY",
-        "SEARCH REUSE AND SCHEDULING",
-        "HSM RESULT",
-        "HSM CARD BELIEFS",
+        "HSM CARD FEASIBILITY",
+        "HSM REUSE AND SCHEDULING",
+        "JAX/XLA TIMING",
     ):
-        assert internal_heading not in run.report
-    for internal_term in (
-        "HSM",
-        "selected-action",
-        "replay boundary",
-        "canonical action",
-        "exact solver",
-        "semantic cells",
-        "Unified step",
-        "JAX",
-        "XLA",
-    ):
-        assert internal_term.lower() not in run.report.lower()
+        assert technical_heading in run.report[positions[4] :]
+
+
+@pytest.mark.jax
+def test_profile_publishes_json_ready_counts_rates_capacity_and_timings() -> None:
+    """Structured results compare runs without parsing presentation text."""
+
+    run = run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        implementation=_FastSelectedHSM(),
+    )
+
+    result = json.loads(run.json_result)
+
+    assert result["schema_version"] == 1
+    assert result["coordinates"]["replay_boundary"] == 0
+    assert result["hsm"]["program"]["represented_decisions"] == 4
+    assert result["hsm"]["search"]["exact_solver_invocations"] == 1
+    assert result["hsm"]["rates"]["pruning"] == {
+        "numerator": 1,
+        "denominator": 4,
+        "value": 0.25,
+    }
+    assert result["hsm"]["rates"]["contradiction"]["numerator"] == 2
+    assert result["hsm"]["rates"]["semantic_cell_survival"]["value"] == 0.8
+    assert result["hsm"]["rates"]["cache_reuse"]["denominator"] == 23
+    assert result["hsm"]["search"]["backpressure_descents"] == 15
+    assert "transition_capacity" in result["hsm"]["capacity"]
+    assert set(result["timings"]) == {"host", "jax_xla_regions"}
+    assert result["policy"] is None
+    assert "Pruning rate: 25.0% (1/4)" in run.report
+    assert "Contradiction rate: 28.6% (2/7)" in run.report
+    assert "Semantic-cell survival rate: 80.0% (4/5)" in run.report
+    assert "Cache reuse rate: 47.8% (11/23)" in run.report
+    assert "Backpressure count: 15" in run.report
 
 
 @pytest.mark.jax
@@ -1545,8 +1574,8 @@ def test_storage_limit_names_are_translated_without_enum_vocabulary() -> None:
 
 
 @pytest.mark.jax
-def test_game_state_is_explained_beside_card_beliefs() -> None:
-    """The belief panel includes the complete public state needed for context."""
+def test_game_state_renders_synchronized_authority_truth_before_hsm_beliefs() -> None:
+    """The physical snapshot is complete and does not expose undealt order."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1554,19 +1583,24 @@ def test_game_state_is_explained_beside_card_beliefs() -> None:
     )
 
     assert run.success
-    belief_panel = run.report[
-        run.report.index("GAME STATE AND CARD BELIEFS") :
-        run.report.index("ACTIONS EXPLAINED")
+    game_panel = run.report[
+        run.report.index("GAME STATE") :
+        run.report.index("HSM CARD BELIEFS")
     ]
-    assert "Clue tokens available: 8 of 8" in belief_panel
-    assert "Lives remaining: 3 of 3" in belief_panel
+    assert "Turn 0  •  Replay Boundary 0  •  0 actions completed" in game_panel
+    assert "Board: score 0/25, clues 8/8, lives 3/3, deck 40" in game_panel
+    assert "Fireworks: R0 Y0 G0 W0 B0" in game_panel
+    assert "Discards: none" in game_panel
+    assert "Final round: not started" in game_panel
     assert (
-        "Played stacks: red 0  •  yellow 0  •  green 0  •  "
-        "white 0  •  blue 0"
-    ) in belief_panel
-    assert "Cards waiting in the deck: 40" in belief_panel
-    assert "Discarded cards: none" in belief_panel
-    assert "Final round: not started" in belief_panel
+        "Hand format: slot actual-card || literal-hints|JAXMARL possibilities"
+        in game_panel
+    )
+    assert "Alice — Player " in game_panel
+    assert " <- current player" in game_panel
+    assert " || XX|RYGWB12345" in game_panel
+    assert "Deck order" not in game_panel
+    assert "(ID " not in game_panel
 
 
 @pytest.mark.jax
@@ -1605,13 +1639,13 @@ def test_default_report_appends_same_run_hsm_telemetry_and_card_beliefs() -> Non
     assert run.success
     assert "Whose beliefs are shown: Alice" in run.report
     assert "These are exact possibilities, not probabilities." in run.report
-    assert "Possible identities: red 1 or yellow 2" in run.report
-    assert "Could be intended to play: red 1" in run.report
-    assert "Ready to play now: red 1" in run.report
-    assert "Waiting for earlier plays: yellow 2" in run.report
-    assert "Could be saved because it may be a 5: yellow 2" in run.report
-    assert "Could be prompted to play: red 1" in run.report
-    assert "Could be indirectly prompted to play: yellow 2" in run.report
+    assert "Possible identities: R1 or Y2" in run.report
+    assert "Could be intended to play: R1" in run.report
+    assert "Ready to play now: R1" in run.report
+    assert "Waiting for earlier plays: Y2" in run.report
+    assert "Could be saved because it may be a 5: Y2" in run.report
+    assert "Could be prompted to play: R1" in run.report
+    assert "Could be indirectly prompted to play: Y2" in run.report
     assert "Past actor viewpoints reconstructed: 0" in run.report
     assert "Independent calculations from the observer's viewpoint: 1" in run.report
     assert "Past decision points reconstructed: 0" in run.report
@@ -1622,7 +1656,7 @@ def test_default_report_appends_same_run_hsm_telemetry_and_card_beliefs() -> Non
     assert "Uncertain choices represented: 4" in run.report
     assert "Uncertain choices explored: 3" in run.report
     assert "Choices proved irrelevant: 1" in run.report
-    assert "Complete convention calculations: 1" in run.report
+    assert "Exact solver invocations: 1" in run.report
     assert "Passes used to recheck proven past mistakes: 0" in run.report
     assert "Grouped past-turn calculations: 0" in run.report
     assert "Past decision points checked: 0" in run.report
@@ -1641,7 +1675,7 @@ def test_default_report_appends_same_run_hsm_telemetry_and_card_beliefs() -> Non
     assert "Reusable-result lookups missed: 12" in run.report
     assert "Full recalculations after storage filled: 13" in run.report
     assert "Parallel work branches started: 14" in run.report
-    assert "Times work continued after parallel slots filled: 15" in run.report
+    assert "Backpressure count: 15" in run.report
     assert "Most simultaneous work branches: 16" in run.report
     assert "Counts that reached their storage limit: none" in run.report
     assert "Past actions proven mistaken: none" in run.report
@@ -1753,7 +1787,7 @@ def test_success_report_distinguishes_host_timing_from_hsm_regions() -> None:
     )
 
     assert "TIME MEASURED BY THIS COMPUTER" in report
-    assert "TIME ATTRIBUTED INSIDE COMPILED WORK" in report
+    assert "JAX/XLA TIMING" in report
     assert "Complete convention analysis: n/a" in report
     assert "Compiled operations can overlap or be rearranged" in report
     assert "SHARED HSM STAGE LIFECYCLE" not in report
@@ -1901,15 +1935,19 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
                 "send({'kind': 'result', 'report': "
                 "'HANABI CONVENTION PROFILER\\n\\n"
                 "RUN CONTEXT\\n───────────\\nObserver: Alice\\n\\n"
-                "GAME STATE AND CARD BELIEFS\\n───────────────────────────\\n"
-                "Possible identities: red 1 or yellow 2\\n\\n"
-                "ACTIONS EXPLAINED\\n─────────────────\\n"
+                "GAME STATE\\n──────────\\n"
+                "Fireworks: R0 Y0 G0 W0 B0\\n"
+                "Discards: R1 B4\\n"
+                "  0 G4 || XX|RYGWB12345\\n\\n"
+                "HSM CARD BELIEFS\\n────────────────\\n"
+                "Possible identities: R1 or Y2\\n\\n"
+                "ACTIONS\\n───────\\n"
                 "Discard slot 1 (ID 0)  ILLEGAL\\n"
                 "Play slot 1 (ID 5)  ✓ FOLLOWS  POLICY WOULD CHOOSE\\n"
                 "  │  └─ Other rules: not applicable\\n"
                 "Play slot 2 (ID 6)  ✗ VIOLATES\\n\\n"
                 "TECHNICAL APPENDIX\\n──────────────────\\n"
-                "Complete convention calculations: 1\\n', "
+                "Exact solver invocations: 1\\n', "
                 f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
                 f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}}})"
             ),
@@ -1925,6 +1963,7 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     )
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(
         hsm_profile_supervisor.os,
         "get_terminal_size",
@@ -1951,6 +1990,11 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     assert "\x1b[31m✗ VIOLATES\x1b[0m" in rendered
     assert "\x1b[2;37mDiscard slot 1 (ID 0)  ILLEGAL\x1b[0m" in rendered
     assert "\x1b[2;37mOther rules: not applicable\x1b[0m" in rendered
+    assert "\x1b[1;31mR1\x1b[0m" in rendered
+    assert "\x1b[1;33mY2\x1b[0m" in rendered
+    assert "\x1b[1;32mG4\x1b[0m" in rendered
+    assert "\x1b[1;97mW0\x1b[0m" in rendered
+    assert "\x1b[1;34mB4\x1b[0m" in rendered
     assert "╭─" in plain
     assert "╰" in plain
     assert all(
@@ -1960,7 +2004,7 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     assert "Hanabi Convention Profiler" in plain
     assert "Preparing executable game logic" in plain
     assert "Convention calculations: available" in plain
-    assert "HSM" not in plain
+    assert "HSM CARD BELIEFS" in plain
     assert "Unified Step Lowering" not in plain
     assert "Semantic Cells" not in plain
 
@@ -2007,6 +2051,7 @@ def test_installed_command_styles_failure_and_keeps_resource_evidence(
     )
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(
         hsm_profile.os,
         "get_terminal_size",
@@ -2140,9 +2185,10 @@ def test_installed_unexpected_error_withholds_code_details_in_plain_english(
 
 
 @pytest.mark.jax
-def test_real_installed_boundary_zero_profile() -> None:
+def test_real_installed_boundary_zero_profile(tmp_path: Path) -> None:
     """Owner-run smoke coverage exercises the canonical pure-JAX HSM."""
 
+    json_output = tmp_path / "profile.json"
     completed = subprocess.run(
         (
             "uv",
@@ -2156,6 +2202,8 @@ def test_real_installed_boundary_zero_profile() -> None:
             "",
             "--timeout-seconds",
             "300",
+            "--json-output",
+            str(json_output),
         ),
         check=False,
         capture_output=True,
@@ -2171,12 +2219,13 @@ def test_real_installed_boundary_zero_profile() -> None:
     assert "Game steps run: 0" in completed.stdout
     assert "Boundary environment steps run: 0" in completed.stdout
     assert "Boundary action catalogues analyzed for conventions: 1" in completed.stdout
-    assert "Complete convention calculations: 1" in completed.stdout
+    assert "Exact solver invocations: 1" in completed.stdout
     assert "Past decision points reconstructed: 0" in completed.stdout
     assert "Passes used to recheck proven past mistakes: 0" in completed.stdout
-    assert "GAME STATE AND CARD BELIEFS" in completed.stdout
+    assert "\nGAME STATE\n" in completed.stdout
+    assert "\nHSM CARD BELIEFS\n" in completed.stdout
     assert "These are exact possibilities, not probabilities." in completed.stdout
-    assert "ACTIONS EXPLAINED" in completed.stdout
+    assert "\nACTIONS\n" in completed.stdout
     assert (
         "Observer: Alice  •  Acting now: Alice  •  "
         "Turn order: Alice → Bob"
@@ -2199,5 +2248,12 @@ def test_real_installed_boundary_zero_profile() -> None:
     assert completed.stdout.count("Sub-convention checks") == len(legal_headers)
     assert completed.stdout.count("Final convention result:") == len(legal_headers)
     assert "RESOURCE SAFETY" in completed.stdout
-    assert "HSM" not in completed.stdout
+    assert "\nHSM SEARCH\n" in completed.stdout
+    assert "\nHSM CARD FEASIBILITY\n" in completed.stdout
+    assert "\nHSM REUSE AND SCHEDULING\n" in completed.stdout
+    assert "\nJAX/XLA TIMING\n" in completed.stdout
+    structured = json.loads(json_output.read_text(encoding="utf-8"))
+    assert structured["schema_version"] == 1
+    assert structured["coordinates"]["replay_boundary"] == 0
+    assert structured["hsm"]["search"]["exact_solver_invocations"] == 1
     assert "_mask" not in completed.stdout

@@ -439,13 +439,17 @@ def _assert_complete_bounded_report(
         ),
         f"\nInspected state: boundary {replay_boundary}\n",
         "\nNo policy supplied.\n",
-        f"\nActions already completed: {replay_boundary}\n",
+        (
+            f"\nTurn {replay_boundary}  •  Replay Boundary {replay_boundary}  •  "
+            f"{replay_boundary} action"
+        ),
         "\nPlayers: 2\n",
         "\nObserver: Alice\n",
         "\nActing now: Alice\n",
-        "\nGAME STATE AND CARD BELIEFS\n",
+        "\nGAME STATE\n",
+        "\nHSM CARD BELIEFS\n",
         "\nThese are exact possibilities, not probabilities.\n",
-        "\nACTIONS EXPLAINED\n",
+        "\nACTIONS\n",
         "Play slot 1 (ID 5)",
         "\nTECHNICAL APPENDIX\n",
         "\nGames profiled: 1\n",
@@ -461,17 +465,17 @@ def _assert_complete_bounded_report(
             else "\nSame compiled step reused across turns: not applicable\n"
         ),
         "\nTIME MEASURED BY THIS COMPUTER\n",
-        "\nTIME ATTRIBUTED INSIDE COMPILED WORK\n",
+        "\nJAX/XLA TIMING\n",
         "\nComplete convention analysis: n/a\n",
         "Compiled operations can overlap or be rearranged",
-        "\nCONVENTION CALCULATION WORK\n",
+        "\nHSM SEARCH\n",
         "\nIndependent calculations from the observer's viewpoint: 1\n",
-        "\nComplete convention calculations: 1\n",
+        "\nExact solver invocations: 1\n",
         "\nPossible values tried:",
-        "\nCARD POSSIBILITY WORK\n",
+        "\nHSM CARD FEASIBILITY\n",
         "\nRule-and-card combinations tried:",
         "\nComplete card-matching traversals:",
-        "\nREUSED AND PARALLEL WORK\n",
+        "\nHSM REUSE AND SCHEDULING\n",
         "\nCompleted calculations reused:",
         "\nMost simultaneous work branches:",
         "\nRESULT ACCOUNTING\n",
@@ -525,15 +529,18 @@ Status: completed successfully
 Played actions: none
 Inspected state: boundary 0
 No policy supplied.
-Actions already completed: 0
+Turn 0  •  Replay Boundary 0  •  0 actions completed
 Players: 2
 Observer: Alice
 Acting now: Alice
 
-GAME STATE AND CARD BELIEFS
+GAME STATE
+Authority game state; physical hands show debug truth.
+
+HSM CARD BELIEFS
 These are exact possibilities, not probabilities.
 
-ACTIONS EXPLAINED
+ACTIONS
 Play slot 1 (ID 5)
 
 TECHNICAL APPENDIX
@@ -556,20 +563,20 @@ Starting the analyzed turn: 0.001 s
 Waiting for the analyzed turn: 0.001 s
 Building this report: 0.001 s
 
-TIME ATTRIBUTED INSIDE COMPILED WORK
+JAX/XLA TIMING
 Complete convention analysis: n/a
 Compiled operations can overlap or be rearranged, so these times cannot be added together.
 
-CONVENTION CALCULATION WORK
+HSM SEARCH
 Independent calculations from the observer's viewpoint: 1
-Complete convention calculations: 1
+Exact solver invocations: 1
 Possible values tried: 0
 
-CARD POSSIBILITY WORK
+HSM CARD FEASIBILITY
 Rule-and-card combinations tried: 1
 Complete card-matching traversals: 1
 
-REUSED AND PARALLEL WORK
+HSM REUSE AND SCHEDULING
 Completed calculations reused: 0
 Most simultaneous work branches: 1
 

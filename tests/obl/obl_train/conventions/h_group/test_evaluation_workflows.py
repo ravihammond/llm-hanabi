@@ -384,3 +384,45 @@ def test_evaluation_metric_rates_publish_explicit_decision_denominators() -> Non
         totals.rule_violation_count / rates.decision_denominator,
     )
     assert float(rates.within_proven_capacity_rate) == 1.0
+
+
+def test_selected_action_performance_accumulates_same_run_profile_counters() -> None:
+    """Lightweight evaluation totals retain branch, cache, and Work Arena work."""
+
+    telemetry = h_group.empty_hsm_profile_telemetry()
+    telemetry = telemetry.replace(
+        semantic_result_valid=jnp.asarray(True),
+        program=telemetry.program.replace(
+            represented_decisions=jnp.asarray(4, jnp.int32),
+            pruned_decisions=jnp.asarray(1, jnp.int32),
+        ),
+        search=telemetry.search.replace(
+            exact_solver_invocations=jnp.asarray(1, jnp.int32),
+            decision_choice_attempts=jnp.asarray(7, jnp.int32),
+            immediately_inconsistent_choices=jnp.asarray(2, jnp.int32),
+            semantic_cells_attempted=jnp.asarray(5, jnp.int32),
+            semantic_cells_verified=jnp.asarray(4, jnp.int32),
+            completed_state_reuses=jnp.asarray(11, jnp.int32),
+            cache_misses=jnp.asarray(12, jnp.int32),
+            parallel_lane_forks=jnp.asarray(14, jnp.int32),
+            backpressure_descents=jnp.asarray(15, jnp.int32),
+            peak_active_lanes=jnp.asarray(3, jnp.int32),
+        ),
+    )
+
+    sidecar = h_group.selected_action_performance_sidecar(telemetry)
+    totals = h_group.add_hsm_performance(
+        h_group.empty_hsm_performance_totals(),
+        sidecar,
+    )
+    totals = h_group.add_hsm_performance(totals, sidecar)
+    result = h_group.hsm_performance_result(totals)
+
+    assert int(totals.decision_count) == 2
+    assert int(totals.search.exact_solver_invocations) == 2
+    assert int(totals.search.backpressure_descents) == 30
+    assert int(totals.search.peak_active_lanes) == 3
+    assert result["rates"]["pruning"]["denominator"] == 8
+    assert result["rates"]["contradiction"]["value"] == pytest.approx(2 / 7)
+    assert result["rates"]["semantic_cell_survival"]["value"] == 0.8
+    assert result["rates"]["cache_reuse"]["denominator"] == 46

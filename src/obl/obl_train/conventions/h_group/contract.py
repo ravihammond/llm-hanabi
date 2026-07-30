@@ -97,7 +97,7 @@ class EvidenceFlag(IntEnum):
 class HSMProfileCounter(IntEnum):
     """Stable overflow-flag coordinates for profiler search counters."""
 
-    SELECTED_EXACT_SOLVER_INVOCATIONS = 0
+    EXACT_SOLVER_INVOCATIONS = 0
     MISTAKEN_ACTION_FIXED_POINT_PASSES = 1
     HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS = 2
     HISTORICAL_ROOTS_EVALUATED = 3
@@ -602,7 +602,7 @@ class HSMProfileProgramStatistics:
 class HSMProfileSearchStatistics:
     """Structured exact-search, feasibility, reuse, and scheduling counts."""
 
-    selected_exact_solver_invocations: jnp.ndarray
+    exact_solver_invocations: jnp.ndarray
     mistaken_action_fixed_point_passes: jnp.ndarray
     historical_multi_root_solver_invocations: jnp.ndarray
     historical_roots_evaluated: jnp.ndarray
@@ -1300,7 +1300,7 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
         dtype=jnp.int32,
     )
     search = HSMProfileSearchStatistics(
-        selected_exact_solver_invocations=scalar,
+        exact_solver_invocations=scalar,
         mistaken_action_fixed_point_passes=scalar,
         historical_multi_root_solver_invocations=scalar,
         historical_roots_evaluated=scalar,

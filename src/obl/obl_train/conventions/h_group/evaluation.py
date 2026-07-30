@@ -16,7 +16,11 @@ from .contract import (
     NUM_FOCUSED_MEANINGS,
     ActionTimeClassificationRecord,
     HSMEvaluationFailure,
+    HSMProfileProgramStatistics,
+    HSMProfileSearchStatistics,
+    HSMProfileTelemetry,
     HSMResult,
+    empty_hsm_profile_telemetry,
 )
 from .workflow_adapters import JAXMARLHSMAdapter
 
@@ -218,6 +222,42 @@ class JAXMARLHSMEvaluationState:
     valid: jnp.ndarray
 
 
+@struct.dataclass
+class HSMSelectedActionPerformanceSidecar:
+    """Small same-run performance projection for one selected HSM action."""
+
+    valid: jnp.ndarray
+    program: HSMProfileProgramStatistics
+    search: HSMProfileSearchStatistics
+    transition_count: jnp.ndarray
+    card_count: jnp.ndarray
+    connection_count: jnp.ndarray
+    obligation_count: jnp.ndarray
+    transition_capacity: jnp.ndarray
+    card_capacity: jnp.ndarray
+    connection_capacity: jnp.ndarray
+    obligation_capacity: jnp.ndarray
+    within_proven_capacity: jnp.ndarray
+
+
+@struct.dataclass
+class HSMPerformanceTotals:
+    """Additive selected-action HSM performance across evaluation decisions."""
+
+    decision_count: jnp.ndarray
+    program: HSMProfileProgramStatistics
+    search: HSMProfileSearchStatistics
+    transition_count: jnp.ndarray
+    card_count: jnp.ndarray
+    connection_count: jnp.ndarray
+    obligation_count: jnp.ndarray
+    transition_capacity: jnp.ndarray
+    card_capacity: jnp.ndarray
+    connection_capacity: jnp.ndarray
+    obligation_capacity: jnp.ndarray
+    within_proven_capacity_count: jnp.ndarray
+
+
 def initialize_jaxmarl_evaluation_archive(
     implementation: api.HSMImplementation[HSMArchiveState],
     *,
@@ -338,6 +378,272 @@ def empty_evaluation_metric_totals() -> HSMEvaluationMetricTotals:
         card_capacity=scalar,
         connection_capacity=scalar,
         obligation_capacity=scalar,
+    )
+
+
+def selected_action_performance_sidecar(
+    telemetry: HSMProfileTelemetry,
+) -> HSMSelectedActionPerformanceSidecar:
+    """Project performance only from an already-computed selected-action result.
+
+    Args:
+        telemetry: Same-run selected-action profile telemetry.
+
+    Returns:
+        Lightweight performance data without semantic result payloads.
+    """
+
+    capacity = telemetry.capacity_diagnostics
+    return HSMSelectedActionPerformanceSidecar(
+        valid=telemetry.semantic_result_valid,
+        program=telemetry.program,
+        search=telemetry.search,
+        transition_count=capacity.transition_count,
+        card_count=capacity.card_count,
+        connection_count=capacity.connection_count,
+        obligation_count=capacity.obligation_count,
+        transition_capacity=capacity.transition_capacity,
+        card_capacity=capacity.card_capacity,
+        connection_capacity=capacity.connection_capacity,
+        obligation_capacity=capacity.obligation_capacity,
+        within_proven_capacity=capacity.within_proven_capacity,
+    )
+
+
+def empty_hsm_performance_totals() -> HSMPerformanceTotals:
+    """Return the additive identity for opt-in evaluation performance.
+
+    Returns:
+        Zeroed fixed-shape HSM performance totals.
+    """
+
+    telemetry = empty_hsm_profile_telemetry()
+    scalar = jnp.asarray(0, dtype=jnp.int32)
+    return HSMPerformanceTotals(
+        decision_count=scalar,
+        program=telemetry.program,
+        search=telemetry.search,
+        transition_count=scalar,
+        card_count=scalar,
+        connection_count=scalar,
+        obligation_count=scalar,
+        transition_capacity=scalar,
+        card_capacity=scalar,
+        connection_capacity=scalar,
+        obligation_capacity=scalar,
+        within_proven_capacity_count=scalar,
+    )
+
+
+def add_hsm_performance(
+    totals: HSMPerformanceTotals,
+    sidecar: HSMSelectedActionPerformanceSidecar,
+) -> HSMPerformanceTotals:
+    """Accumulate one same-run selected-action performance sidecar.
+
+    Args:
+        totals: Previously accumulated performance.
+        sidecar: Same-run performance for one selected action.
+
+    Returns:
+        Saturating totals with maximum peak-lane usage and sticky overflow.
+    """
+
+    limit = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+    valid = sidecar.valid.astype(jnp.bool_)
+
+    def add(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
+        right = jnp.where(valid, right.astype(jnp.int32), 0)
+        return jnp.where(right > limit - left, limit, left + right)
+
+    program = totals.program.replace(
+        **{
+            coordinate: add(
+                getattr(totals.program, coordinate),
+                getattr(sidecar.program, coordinate),
+            )
+            for coordinate in totals.program.__dataclass_fields__
+        }
+    )
+    search_values: dict[str, jnp.ndarray] = {}
+    for coordinate in totals.search.__dataclass_fields__:
+        current = getattr(totals.search, coordinate)
+        observed = getattr(sidecar.search, coordinate)
+        if coordinate == "counter_overflow":
+            search_values[coordinate] = current | (observed & valid)
+        elif coordinate == "peak_active_lanes":
+            search_values[coordinate] = jnp.maximum(
+                current,
+                jnp.where(valid, observed, 0),
+            )
+        else:
+            search_values[coordinate] = add(current, observed)
+    search = totals.search.replace(**search_values)
+    return totals.replace(
+        decision_count=add(totals.decision_count, jnp.asarray(1, jnp.int32)),
+        program=program,
+        search=search,
+        transition_count=add(totals.transition_count, sidecar.transition_count),
+        card_count=add(totals.card_count, sidecar.card_count),
+        connection_count=add(totals.connection_count, sidecar.connection_count),
+        obligation_count=add(totals.obligation_count, sidecar.obligation_count),
+        transition_capacity=add(
+            totals.transition_capacity,
+            sidecar.transition_capacity,
+        ),
+        card_capacity=add(totals.card_capacity, sidecar.card_capacity),
+        connection_capacity=add(
+            totals.connection_capacity,
+            sidecar.connection_capacity,
+        ),
+        obligation_capacity=add(
+            totals.obligation_capacity,
+            sidecar.obligation_capacity,
+        ),
+        within_proven_capacity_count=add(
+            totals.within_proven_capacity_count,
+            sidecar.within_proven_capacity.astype(jnp.int32),
+        ),
+    )
+
+
+def hsm_performance_result(totals: HSMPerformanceTotals) -> dict[str, object]:
+    """Materialize JSON-ready selected-action performance totals and rates.
+
+    Args:
+        totals: Reduced performance totals for an evaluation.
+
+    Returns:
+        Counts, capacity information, and derived rates with denominators.
+    """
+
+    def integer(value: jnp.ndarray) -> int:
+        return int(jax.device_get(value))
+
+    def rate(numerator: int, denominator: int) -> dict[str, int | float | None]:
+        return {
+            "numerator": numerator,
+            "denominator": denominator,
+            "value": None if denominator == 0 else numerator / denominator,
+        }
+
+    program = {
+        coordinate: integer(getattr(totals.program, coordinate))
+        for coordinate in totals.program.__dataclass_fields__
+    }
+    search = {
+        coordinate: (
+            jax.device_get(getattr(totals.search, coordinate)).tolist()
+            if getattr(totals.search, coordinate).ndim
+            else integer(getattr(totals.search, coordinate))
+        )
+        for coordinate in totals.search.__dataclass_fields__
+    }
+    cache_denominator = (
+        integer(totals.search.completed_state_reuses)
+        + integer(totals.search.cache_misses)
+    )
+    return {
+        "decision_count": integer(totals.decision_count),
+        "program": program,
+        "search": search,
+        "rates": {
+            "pruning": rate(
+                program["pruned_decisions"],
+                program["represented_decisions"],
+            ),
+            "contradiction": rate(
+                search["immediately_inconsistent_choices"],
+                search["decision_choice_attempts"],
+            ),
+            "semantic_cell_survival": rate(
+                search["semantic_cells_verified"],
+                search["semantic_cells_attempted"],
+            ),
+            "cache_reuse": rate(
+                search["completed_state_reuses"],
+                cache_denominator,
+            ),
+        },
+        "capacity": {
+            coordinate: integer(getattr(totals, coordinate))
+            for coordinate in (
+                "transition_count",
+                "card_count",
+                "connection_count",
+                "obligation_count",
+                "transition_capacity",
+                "card_capacity",
+                "connection_capacity",
+                "obligation_capacity",
+                "within_proven_capacity_count",
+            )
+        },
+    }
+
+
+def reduce_hsm_performance_totals(
+    totals: HSMPerformanceTotals,
+) -> HSMPerformanceTotals:
+    """Reduce batched evaluation lanes into one additive performance result.
+
+    Args:
+        totals: Performance totals with leading policy and rollout axes.
+
+    Returns:
+        Saturating scalar totals and maximum peak-lane usage.
+    """
+
+    limit = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+
+    def saturating_sum(value: jnp.ndarray) -> jnp.ndarray:
+        flattened = value.reshape((-1,))
+
+        def add(index: int, current: jnp.ndarray) -> jnp.ndarray:
+            observed = flattened[index].astype(jnp.int32)
+            return jnp.where(observed > limit - current, limit, current + observed)
+
+        return jax.lax.fori_loop(
+            0,
+            flattened.shape[0],
+            add,
+            jnp.asarray(0, jnp.int32),
+        )
+
+    program = totals.program.replace(
+        **{
+            coordinate: saturating_sum(getattr(totals.program, coordinate))
+            for coordinate in totals.program.__dataclass_fields__
+        }
+    )
+    search_values: dict[str, jnp.ndarray] = {}
+    for coordinate in totals.search.__dataclass_fields__:
+        value = getattr(totals.search, coordinate)
+        if coordinate == "counter_overflow":
+            search_values[coordinate] = jnp.any(value, axis=tuple(range(value.ndim - 1)))
+        elif coordinate == "peak_active_lanes":
+            search_values[coordinate] = jnp.max(value)
+        else:
+            search_values[coordinate] = saturating_sum(value)
+    scalar_coordinates = (
+        "decision_count",
+        "transition_count",
+        "card_count",
+        "connection_count",
+        "obligation_count",
+        "transition_capacity",
+        "card_capacity",
+        "connection_capacity",
+        "obligation_capacity",
+        "within_proven_capacity_count",
+    )
+    return totals.replace(
+        program=program,
+        search=totals.search.replace(**search_values),
+        **{
+            coordinate: saturating_sum(getattr(totals, coordinate))
+            for coordinate in scalar_coordinates
+        },
     )
 
 

@@ -24,8 +24,17 @@ is a hypothetical proposal: it is represented separately by
 `POLICY WOULD CHOOSE`, and is never passed to the environment or HSM as an
 accepted action. `CHOSEN ACTION` is not part of the profiler report contract.
 
+After the catalogue result and unchanged authority state have synchronized,
+the profiler materializes a host-side compact rendering snapshot from that
+same state. Its authority turn must equal the requested Replay Boundary. This
+snapshot does not execute an environment step and raw hands remain outside
+`HSMProfileTelemetry`.
+
 This decision amends ADR 0016's policy-selected compact projection and target
 turn execution. ADR 0016's complete-action catalogue, fixed-shape same-run
-telemetry, diagnosis-free calculation, report hierarchy, and presentation
-decisions remain in force. Ordinary training and live selected-action
-evaluation are unchanged.
+telemetry, diagnosis-free calculation, five-section report hierarchy, and
+presentation decisions remain in force. Ordinary training and live
+selected-action evaluation are unchanged unless evaluation explicitly opts
+into the same-run lightweight performance sidecar; that sidecar does not
+change inference, selection, legality, rewards, transitions, or partners and
+does not run a second HSM evaluation.
