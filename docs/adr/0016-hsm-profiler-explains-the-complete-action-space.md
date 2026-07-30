@@ -1,6 +1,8 @@
 ---
 status: accepted
-amended_by: 0017
+amended_by:
+  - 0017
+  - 0018
 ---
 
 # HSM Profiler Explains the Complete Action Space
@@ -17,7 +19,12 @@ ADR 0015. It retains ADR 0015's same-run, fixed-shape, saturating telemetry,
 bounded optional search-choice detail, and prohibition on materializing
 diagnosis worlds.
 
-The installed profiler retains its existing two-player execution scope.
+ADR 0018 supersedes this record's installed two-player execution scope and
+global all-action semantic reduction. Its complete-action presentation and
+same-run fixed-shape telemetry decisions remain in force.
+
+At the time of this decision, the installed profiler retained its existing
+two-player execution scope. ADR 0018 subsequently parameterized that scope.
 Players have stable names by game turn order—Alice, Bob, Cathy, Donald, and
 Emily—so the same mapping remains defined as the underlying HSM topologies
 evolve. Every report identifies the observer, current actor, and complete

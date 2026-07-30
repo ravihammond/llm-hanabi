@@ -725,8 +725,12 @@ class ExactSolveResult:
         rule_violation_mask: Per-rule actions supported by any interpretation.
         final_follow_mask: Hierarchy-resolved universal follow actions.
         final_violation_mask: Hierarchy-resolved existential violations.
-        output_active: Output rows active in every retained interpretation.
-        output_identity_mask: Identity support shared across interpretations.
+        output_active: Output rows active in every retained interpretation of
+            a full solve, or the union of action-local universal rows for a
+            catalogue.
+        output_identity_mask: Feasible identity support for active output rows.
+        action_local_solver_invocation_count: Action-local exact searches
+            combined into this result. Full-diagnostic solving leaves it zero.
         decision_count: Number of finite decisions represented by the solve.
         propagation_count: Saturating diagnostic propagation-work count.
         diagnoses: Every distinct compiler-declared semantic signature.
@@ -747,6 +751,7 @@ class ExactSolveResult:
     final_violation_mask: jnp.ndarray
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
+    action_local_solver_invocation_count: jnp.ndarray
     decision_count: jnp.ndarray
     propagation_count: jnp.ndarray
     diagnoses: ExactDiagnosisTable
@@ -855,6 +860,15 @@ class ExactSelectedSolveResult:
 
 
 @struct.dataclass
+class _ExactSelectedSolveWithOutputs:
+    """Internal selected solve plus catalogue-only explanatory rows."""
+
+    selected: ExactSelectedSolveResult
+    output_active: jnp.ndarray
+    output_identity_mask: jnp.ndarray
+
+
+@struct.dataclass
 class _SelectedInterpretationAggregate:
     """Minimal reducer state for one selected Canonical Action."""
 
@@ -865,6 +879,8 @@ class _SelectedInterpretationAggregate:
     final_follow: jnp.ndarray
     final_violation: jnp.ndarray
     universal_final_violation: jnp.ndarray
+    output_active: jnp.ndarray
+    output_identity_mask: jnp.ndarray
 
 
 @struct.dataclass
@@ -906,6 +922,149 @@ def _saturating_add_with_overflow(
     maximum = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
     overflow = left > maximum - right
     return jnp.where(overflow, maximum, left + right), overflow
+
+
+def _empty_scheduler_diagnostics(
+    program: GuardedTemporalConstraintProgram,
+) -> SchedulerDiagnostics:
+    """Return zeroed exact-search work for one compiled Decision shape."""
+
+    zero = jnp.asarray(0, dtype=jnp.int32)
+    decision_capacity = program.decisions.valid.shape[0]
+    return SchedulerDiagnostics(
+        peak_active=zero,
+        fork_count=zero,
+        backpressure_count=zero,
+        completed_branch_count=zero,
+        reused_residual_count=zero,
+        distinct_guard_reuse_count=zero,
+        cache_miss_count=zero,
+        cache_fallback_count=zero,
+        branch_release_count=zero,
+        knowledge_frame_solve_requests=zero,
+        knowledge_frame_cache_hits=zero,
+        knowledge_frame_cache_misses=zero,
+        knowledge_frame_cache_fallbacks=zero,
+        knowledge_query_cache_hits=zero,
+        knowledge_query_cache_misses=zero,
+        knowledge_query_cache_fallbacks=zero,
+        cardinality_passes_avoided=zero,
+        cardinality_propagation_passes=zero,
+        matching_requests=zero,
+        complete_matching_traversals=zero,
+        exact_matching_reused_results=zero,
+        supported_identity_edges=zero,
+        matching_avoided_duplicate_work=zero,
+        search_decision_mask=jnp.zeros((decision_capacity,), dtype=jnp.bool_),
+        choice_attempt_count=zero,
+        immediately_inconsistent_choice_count=zero,
+        semantic_cell_attempt_count=zero,
+        semantic_cell_verified_count=zero,
+        decision_choice_attempt_count=jnp.zeros(
+            (decision_capacity,),
+            dtype=jnp.int32,
+        ),
+        decision_feasible_child_count=jnp.zeros(
+            (decision_capacity,),
+            dtype=jnp.int32,
+        ),
+        decision_contradictory_child_count=jnp.zeros(
+            (decision_capacity,),
+            dtype=jnp.int32,
+        ),
+        decision_completed_residual_count=jnp.zeros(
+            (decision_capacity,),
+            dtype=jnp.int32,
+        ),
+        counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+        decision_counter_overflow=jnp.zeros(
+            (decision_capacity, 4),
+            dtype=jnp.bool_,
+        ),
+    )
+
+
+def _add_scheduler_diagnostics(
+    left: SchedulerDiagnostics,
+    right: SchedulerDiagnostics,
+) -> SchedulerDiagnostics:
+    """Combine truthful saturating work from independent action-local solves."""
+
+    combined = jax.tree.map(
+        lambda left_value, right_value: (
+            left_value | right_value
+            if left_value.dtype == jnp.dtype(jnp.bool_)
+            else _saturating_add_count(left_value, right_value)
+        ),
+        left,
+        right,
+    )
+    scalar_count_fields = (
+        "fork_count",
+        "backpressure_count",
+        "completed_branch_count",
+        "reused_residual_count",
+        "distinct_guard_reuse_count",
+        "cache_miss_count",
+        "cache_fallback_count",
+        "branch_release_count",
+        "knowledge_frame_solve_requests",
+        "knowledge_frame_cache_hits",
+        "knowledge_frame_cache_misses",
+        "knowledge_frame_cache_fallbacks",
+        "knowledge_query_cache_hits",
+        "knowledge_query_cache_misses",
+        "knowledge_query_cache_fallbacks",
+        "cardinality_passes_avoided",
+        "cardinality_propagation_passes",
+        "matching_requests",
+        "complete_matching_traversals",
+        "exact_matching_reused_results",
+        "supported_identity_edges",
+        "matching_avoided_duplicate_work",
+        "choice_attempt_count",
+        "immediately_inconsistent_choice_count",
+        "semantic_cell_attempt_count",
+        "semantic_cell_verified_count",
+    )
+    scalar_overflow = jnp.asarray(False, dtype=jnp.bool_)
+    for field_name in scalar_count_fields:
+        _, overflow = _saturating_add_with_overflow(
+            getattr(left, field_name),
+            getattr(right, field_name),
+        )
+        scalar_overflow |= overflow
+
+    decision_counts = []
+    decision_overflow = []
+    for field_name in (
+        "decision_choice_attempt_count",
+        "decision_feasible_child_count",
+        "decision_contradictory_child_count",
+        "decision_completed_residual_count",
+    ):
+        values, overflow = _saturating_add_with_overflow(
+            getattr(left, field_name),
+            getattr(right, field_name),
+        )
+        decision_counts.append(values)
+        decision_overflow.append(overflow)
+
+    return combined.replace(
+        peak_active=jnp.maximum(left.peak_active, right.peak_active),
+        decision_choice_attempt_count=decision_counts[0],
+        decision_feasible_child_count=decision_counts[1],
+        decision_contradictory_child_count=decision_counts[2],
+        decision_completed_residual_count=decision_counts[3],
+        counter_overflow=(
+            left.counter_overflow | right.counter_overflow | scalar_overflow
+        ),
+        decision_counter_overflow=(
+            left.decision_counter_overflow
+            | right.decision_counter_overflow
+            | jnp.stack(decision_overflow, axis=1)
+        ),
+    )
 
 
 def _pad_profile_decision_axis(
@@ -1936,6 +2095,7 @@ def _empty_selected_completed_state_index(
     program: GuardedTemporalConstraintProgram,
     *,
     capacity: int,
+    output_capacity: int,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
 ) -> SelectedCompletedStateIndex:
     """Allocate a bounded selected-action completed-state index.
@@ -1946,6 +2106,8 @@ def _empty_selected_completed_state_index(
     Args:
         program: Program whose Decision capacity determines exact-key shape.
         capacity: Maximum rows in each fixed-shape index pool.
+        output_capacity: Catalogue-only explanatory rows retained per state.
+            Ordinary selected-action solving supplies zero.
         knowledge_cache_capacity: Rows in each request-local knowledge store.
 
     Returns:
@@ -1969,6 +2131,14 @@ def _empty_selected_completed_state_index(
             final_follow=jnp.zeros((capacity,), dtype=jnp.bool_),
             final_violation=jnp.zeros((capacity,), dtype=jnp.bool_),
             universal_final_violation=jnp.zeros((capacity,), dtype=jnp.bool_),
+            output_active=jnp.zeros(
+                (capacity, output_capacity),
+                dtype=jnp.bool_,
+            ),
+            output_identity_mask=jnp.zeros(
+                (capacity, output_capacity),
+                dtype=jnp.uint32,
+            ),
         ),
         route_valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         route_state_id=jnp.full((capacity,), -1, dtype=jnp.int32),
@@ -5525,7 +5695,9 @@ def _enumerate_exact_program(
         final_follow=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
         final_violation=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
         output_active=jnp.zeros_like(program.output_contributions.valid),
-        output_identity_mask=jnp.zeros_like(program.output_contributions.identity_mask),
+        output_identity_mask=jnp.zeros_like(
+            program.output_contributions.identity_mask
+        ),
         diagnoses=_empty_exact_diagnoses(
             program,
             diagnosis_capacity=diagnosis_capacity,
@@ -5716,6 +5888,7 @@ def _enumerate_exact_program(
         final_violation_mask=final_violation,
         output_active=output_active,
         output_identity_mask=output_masks,
+        action_local_solver_invocation_count=jnp.asarray(0, dtype=jnp.int32),
         decision_count=represented_decision_count,
         propagation_count=propagation_count,
         diagnoses=diagnoses,
@@ -6274,6 +6447,16 @@ def _merge_selected_contribution(
                     & contribution.universal_final_violation
                 ),
             ),
+            output_active=jnp.where(
+                first,
+                contribution.output_active,
+                current.output_active & contribution.output_active,
+            ),
+            output_identity_mask=jnp.where(
+                first,
+                contribution.output_identity_mask,
+                current.output_identity_mask | contribution.output_identity_mask,
+            ),
         )
 
     return lax.cond(
@@ -6326,7 +6509,7 @@ def _store_selected_contribution(
     )
 
 
-def _enumerate_selected_program(
+def _enumerate_selected_program_with_work(
     program: GuardedTemporalConstraintProgram,
     *,
     frame_id: jnp.ndarray,
@@ -6338,7 +6521,9 @@ def _enumerate_selected_program(
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
-) -> ExactSelectedSolveResult:
+    collect_outputs: bool = False,
+    initial_knowledge_work: KnowledgeWorkCache | None = None,
+) -> tuple[_ExactSelectedSolveWithOutputs, KnowledgeWorkCache]:
     """Enumerate a selected-action slice with bounded completed-state reuse.
 
     Args:
@@ -6354,9 +6539,13 @@ def _enumerate_selected_program(
             store. Zero disables reuse; fullness continues exact recomputation.
         knowledge_queries_enabled: Whether exact Knowledge Query rows are part
             of the static program shape.
+        collect_outputs: Whether to retain catalogue-only explanatory rows.
+        initial_knowledge_work: Optional request-shared exact Knowledge Frame
+            cache and counters retained from earlier candidate actions.
 
     Returns:
-        The exact fixed-shape selected-action aggregate.
+        The exact fixed-shape selected-action aggregate and updated shared
+        exact-knowledge work.
     """
 
     selected_relevant = _selected_relevant_decisions(
@@ -6397,6 +6586,7 @@ def _enumerate_selected_program(
         program,
         selected_action_id=selected_action_id,
     )
+    output_capacity = program.output_contributions.valid.size if collect_outputs else 0
     empty = _SelectedInterpretationAggregate(
         count=jnp.asarray(0, dtype=jnp.int32),
         rule_follow=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
@@ -6405,6 +6595,8 @@ def _enumerate_selected_program(
         final_follow=jnp.asarray(False),
         final_violation=jnp.asarray(False),
         universal_final_violation=jnp.asarray(False),
+        output_active=jnp.zeros((output_capacity,), dtype=jnp.bool_),
+        output_identity_mask=jnp.zeros((output_capacity,), dtype=jnp.uint32),
     )
 
     def compute_leaf_contribution(
@@ -6494,6 +6686,18 @@ def _enumerate_selected_program(
                 selected_action_id,
                 constrained.identity_domains,
             )
+            if collect_outputs:
+                _, _, _, output_active, output_identity_mask = (
+                    _interpretation_reducers(
+                        program,
+                        frame_id,
+                        state,
+                        constrained.identity_domains,
+                    )
+                )
+            else:
+                output_active = jnp.zeros((0,), dtype=jnp.bool_)
+                output_identity_mask = jnp.zeros((0,), dtype=jnp.uint32)
             final_violation = jnp.any(rule_violation)
             final_follow = jnp.any(rule_follow) & ~final_violation
 
@@ -6522,6 +6726,16 @@ def _enumerate_selected_program(
                         first,
                         final_violation,
                         value.universal_final_violation & final_violation,
+                    ),
+                    output_active=jnp.where(
+                        first,
+                        output_active,
+                        value.output_active & output_active,
+                    ),
+                    output_identity_mask=jnp.where(
+                        first,
+                        output_identity_mask,
+                        value.output_identity_mask | output_identity_mask,
                     ),
                 )
 
@@ -6625,8 +6839,11 @@ def _enumerate_selected_program(
     empty_index = _empty_selected_completed_state_index(
         program,
         capacity=merge_cache_capacity,
+        output_capacity=output_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
     )
+    if initial_knowledge_work is not None:
+        empty_index = empty_index.replace(knowledge_work=initial_knowledge_work)
 
     def retain_leaf(
         state: SolverState,
@@ -6903,19 +7120,58 @@ def _enumerate_selected_program(
         counter_max,
         aggregate.count * work_per_interpretation,
     )
-    return ExactSelectedSolveResult(
-        satisfiable=aggregate.count > 0,
-        retained_interpretation_count=aggregate.count,
-        rule_follow_mask=aggregate.rule_follow,
-        rule_violation_mask=aggregate.rule_violation,
-        universal_rule_violation_mask=aggregate.universal_rule_violation,
-        final_follow=aggregate.final_follow,
-        final_violation=aggregate.final_violation,
-        universal_final_violation=aggregate.universal_final_violation,
-        decision_count=search_decision_count,
-        propagation_count=propagation_count,
-        scheduler=scheduler,
+    result = _ExactSelectedSolveWithOutputs(
+        selected=ExactSelectedSolveResult(
+            satisfiable=aggregate.count > 0,
+            retained_interpretation_count=aggregate.count,
+            rule_follow_mask=aggregate.rule_follow,
+            rule_violation_mask=aggregate.rule_violation,
+            universal_rule_violation_mask=aggregate.universal_rule_violation,
+            final_follow=aggregate.final_follow,
+            final_violation=aggregate.final_violation,
+            universal_final_violation=aggregate.universal_final_violation,
+            decision_count=search_decision_count,
+            propagation_count=propagation_count,
+            scheduler=scheduler,
+        ),
+        output_active=aggregate.output_active,
+        output_identity_mask=jnp.where(
+            aggregate.output_active,
+            aggregate.output_identity_mask,
+            jnp.uint32(0),
+        ),
     )
+    return result, completed_index.knowledge_work
+
+
+def _enumerate_selected_program(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    frame_id: jnp.ndarray,
+    selected_action_id: jnp.ndarray,
+    reverse_values: bool,
+    most_constrained_first: bool,
+    enable_relevance_pruning: bool,
+    active_work_window: int,
+    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
+    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    knowledge_queries_enabled: bool = True,
+) -> ExactSelectedSolveResult:
+    """Return one selected-action result without exposing reuse storage."""
+
+    result, _ = _enumerate_selected_program_with_work(
+        program,
+        frame_id=frame_id,
+        selected_action_id=selected_action_id,
+        reverse_values=reverse_values,
+        most_constrained_first=most_constrained_first,
+        enable_relevance_pruning=enable_relevance_pruning,
+        active_work_window=active_work_window,
+        merge_cache_capacity=merge_cache_capacity,
+        knowledge_cache_capacity=knowledge_cache_capacity,
+        knowledge_queries_enabled=knowledge_queries_enabled,
+    )
+    return result.selected
 
 
 def _compile_root_license_semantic_program(
@@ -7963,6 +8219,7 @@ def solve_exact_catalogue_program(
     program: GuardedTemporalConstraintProgram,
     *,
     frame_id: jnp.ndarray,
+    legal_action_mask: jnp.ndarray | None = None,
     reverse_values: bool = False,
     most_constrained_first: bool = True,
     enable_relevance_pruning: bool = True,
@@ -7972,21 +8229,243 @@ def solve_exact_catalogue_program(
     diagnosis_capacity: int = 1,
     diagnosis_guard_clause_capacity: int = 1,
 ) -> ExactSolveResult:
-    """Aggregate every action and explanation without retaining diagnoses."""
+    """Combine independent action-local exact searches into one catalogue.
 
-    return _solve_exact_program(
+    Args:
+        program: Valid compiled Guarded Temporal Constraint Program.
+        frame_id: Shared grounded Knowledge Frame for every candidate action.
+        legal_action_mask: Authority-legal Canonical Actions to classify. When
+            omitted, actions represented by compiler Action Licenses are used.
+        reverse_values: Whether to reverse finite-domain traversal order.
+        most_constrained_first: Whether narrower domains are searched first.
+        enable_relevance_pruning: Whether proven semantic don't-cares collapse.
+        merge_cache_capacity: Completed-state rows available per action.
+        knowledge_cache_capacity: Exact-knowledge rows shared across
+            action-local searches.
+        active_work_window: Positive fixed number of Work Arena lanes.
+        diagnosis_capacity: Inactive compatibility storage for this
+            diagnosis-free result.
+        diagnosis_guard_clause_capacity: Inactive compatibility clause storage.
+
+    Returns:
+        One fixed-shape aggregate of independent exact action results.
+    """
+
+    if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
+        raise ValueError("performance cache capacities must be non-negative")
+    _validate_active_work_window(active_work_window)
+    if diagnosis_capacity <= 0 or diagnosis_guard_clause_capacity <= 0:
+        raise ValueError("inactive diagnosis capacities must be positive")
+
+    if legal_action_mask is not None:
+        if legal_action_mask.shape != (MAX_ACTIONS,):
+            raise ValueError("legal action mask must match the fixed action axis")
+        action_valid = legal_action_mask
+    else:
+        licenses = program.action_licenses
+        safe_actions = jnp.clip(
+            licenses.action_id.astype(jnp.int32),
+            0,
+            MAX_ACTIONS - 1,
+        )
+        action_valid = (
+            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[safe_actions]
+            .max(licenses.valid & (licenses.action_id >= 0), mode="drop")
+        )
+    empty_diagnoses = _empty_exact_diagnoses(
         program,
-        frame_id=frame_id,
-        reverse_values=reverse_values,
-        most_constrained_first=most_constrained_first,
-        enable_relevance_pruning=enable_relevance_pruning,
-        merge_cache_capacity=merge_cache_capacity,
-        knowledge_cache_capacity=knowledge_cache_capacity,
-        active_work_window=active_work_window,
         diagnosis_capacity=diagnosis_capacity,
-        diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
-        materialize_diagnoses=False,
+        guard_clause_capacity=diagnosis_guard_clause_capacity,
     )
+    aggregate = ExactSolveResult(
+        satisfiable=jnp.asarray(True, dtype=jnp.bool_),
+        retained_interpretation_count=jnp.asarray(0, dtype=jnp.int32),
+        rule_follow_mask=jnp.zeros(
+            (NUM_CLASSIFIERS, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
+        rule_violation_mask=jnp.zeros(
+            (NUM_CLASSIFIERS, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
+        final_follow_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        final_violation_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        output_active=jnp.zeros_like(program.output_contributions.valid),
+        output_identity_mask=jnp.zeros_like(
+            program.output_contributions.identity_mask
+        ),
+        action_local_solver_invocation_count=jnp.asarray(0, dtype=jnp.int32),
+        decision_count=jnp.sum(program.decisions.valid, dtype=jnp.int32),
+        propagation_count=jnp.asarray(0, dtype=jnp.int32),
+        diagnoses=empty_diagnoses,
+        consensus_rule_follow_mask=jnp.zeros(
+            (NUM_CLASSIFIERS, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
+        consensus_rule_violation_mask=jnp.zeros(
+            (NUM_CLASSIFIERS, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
+        consensus_final_follow_mask=jnp.zeros(
+            (MAX_ACTIONS,),
+            dtype=jnp.bool_,
+        ),
+        consensus_final_violation_mask=jnp.zeros(
+            (MAX_ACTIONS,),
+            dtype=jnp.bool_,
+        ),
+        consensus_output_active=jnp.zeros_like(
+            program.output_contributions.valid
+        ),
+        consensus_output_identity_mask=jnp.zeros_like(
+            program.output_contributions.identity_mask
+        ),
+        scheduler=_empty_scheduler_diagnostics(program),
+    )
+
+    shared_knowledge_work = empty_knowledge_work_cache(
+        program,
+        # One correctness-neutral row is enough to retain the shared grounded
+        # frame even when optional performance caches are disabled.
+        capacity=max(knowledge_cache_capacity, 1),
+    )
+
+    def solve_action(
+        action_id: jnp.ndarray,
+        current: tuple[ExactSolveResult, KnowledgeWorkCache],
+    ) -> tuple[ExactSolveResult, KnowledgeWorkCache]:
+        def solve(
+            active_state: tuple[ExactSolveResult, KnowledgeWorkCache],
+        ) -> tuple[ExactSolveResult, KnowledgeWorkCache]:
+            active, knowledge_work = active_state
+            (
+                selected_with_outputs,
+                updated_knowledge_work,
+            ) = _enumerate_selected_program_with_work(
+                program,
+                frame_id=frame_id,
+                selected_action_id=action_id.astype(jnp.int8),
+                reverse_values=reverse_values,
+                most_constrained_first=most_constrained_first,
+                enable_relevance_pruning=enable_relevance_pruning,
+                merge_cache_capacity=merge_cache_capacity,
+                knowledge_cache_capacity=max(knowledge_cache_capacity, 1),
+                knowledge_queries_enabled=True,
+                collect_outputs=True,
+                active_work_window=active_work_window,
+                initial_knowledge_work=knowledge_work,
+            )
+            selected = selected_with_outputs.selected
+            retained, retained_overflow = _saturating_add_with_overflow(
+                active.retained_interpretation_count,
+                selected.retained_interpretation_count,
+            )
+            propagation, propagation_overflow = _saturating_add_with_overflow(
+                active.propagation_count,
+                selected.propagation_count,
+            )
+            zero = jnp.asarray(0, dtype=jnp.int32)
+            action_scheduler = selected.scheduler.replace(
+                knowledge_frame_solve_requests=zero,
+                knowledge_frame_cache_hits=zero,
+                knowledge_frame_cache_misses=zero,
+                knowledge_frame_cache_fallbacks=zero,
+                knowledge_query_cache_hits=zero,
+                knowledge_query_cache_misses=zero,
+                knowledge_query_cache_fallbacks=zero,
+                cardinality_passes_avoided=zero,
+                cardinality_propagation_passes=zero,
+                matching_requests=zero,
+                complete_matching_traversals=zero,
+                exact_matching_reused_results=zero,
+                supported_identity_edges=zero,
+                matching_avoided_duplicate_work=zero,
+                semantic_cell_attempt_count=zero,
+                semantic_cell_verified_count=zero,
+            )
+            scheduler = _add_scheduler_diagnostics(
+                active.scheduler,
+                action_scheduler,
+            )
+            scheduler = scheduler.replace(
+                counter_overflow=(
+                    scheduler.counter_overflow
+                    | retained_overflow
+                    | propagation_overflow
+                )
+            )
+            return (
+                active.replace(
+                    satisfiable=active.satisfiable & selected.satisfiable,
+                    retained_interpretation_count=retained,
+                    rule_follow_mask=active.rule_follow_mask.at[:, action_id].set(
+                        selected.rule_follow_mask
+                    ),
+                    rule_violation_mask=active.rule_violation_mask.at[:, action_id].set(
+                        selected.rule_violation_mask
+                    ),
+                    final_follow_mask=active.final_follow_mask.at[action_id].set(
+                        selected.final_follow
+                    ),
+                    final_violation_mask=active.final_violation_mask.at[action_id].set(
+                        selected.final_violation
+                    ),
+                    output_active=(
+                        active.output_active | selected_with_outputs.output_active
+                    ),
+                    output_identity_mask=(
+                        active.output_identity_mask
+                        | selected_with_outputs.output_identity_mask
+                    ),
+                    action_local_solver_invocation_count=(
+                        active.action_local_solver_invocation_count + jnp.int32(1)
+                    ),
+                    propagation_count=propagation,
+                    scheduler=scheduler,
+                ),
+                updated_knowledge_work,
+            )
+
+        return lax.cond(action_valid[action_id], solve, lambda value: value, current)
+
+    aggregate, shared_knowledge_work = lax.fori_loop(
+        0,
+        MAX_ACTIONS,
+        solve_action,
+        (aggregate, shared_knowledge_work),
+    )
+    scheduler = aggregate.scheduler.replace(
+        knowledge_frame_solve_requests=shared_knowledge_work.frame_solve_requests,
+        knowledge_frame_cache_hits=shared_knowledge_work.frame_cache_hits,
+        knowledge_frame_cache_misses=shared_knowledge_work.frame_cache_misses,
+        knowledge_frame_cache_fallbacks=shared_knowledge_work.frame_cache_fallbacks,
+        knowledge_query_cache_hits=shared_knowledge_work.query_cache_hits,
+        knowledge_query_cache_misses=shared_knowledge_work.query_cache_misses,
+        knowledge_query_cache_fallbacks=shared_knowledge_work.query_cache_fallbacks,
+        cardinality_passes_avoided=(shared_knowledge_work.cardinality_passes_avoided),
+        cardinality_propagation_passes=(
+            shared_knowledge_work.cardinality_propagation_passes
+        ),
+        matching_requests=shared_knowledge_work.matching_requests,
+        complete_matching_traversals=(
+            shared_knowledge_work.complete_matching_traversals
+        ),
+        exact_matching_reused_results=(
+            shared_knowledge_work.exact_matching_reused_results
+        ),
+        supported_identity_edges=shared_knowledge_work.supported_identity_edges,
+        matching_avoided_duplicate_work=(
+            shared_knowledge_work.matching_avoided_duplicate_work
+        ),
+        semantic_cell_attempt_count=(shared_knowledge_work.semantic_cells_attempted),
+        semantic_cell_verified_count=(shared_knowledge_work.semantic_cells_verified),
+        counter_overflow=(
+            aggregate.scheduler.counter_overflow
+            | shared_knowledge_work.semantic_cell_counter_overflow
+        ),
+    )
+    return aggregate.replace(scheduler=scheduler)
 
 
 @partial(

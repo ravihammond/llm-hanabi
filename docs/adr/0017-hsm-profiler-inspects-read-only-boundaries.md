@@ -1,9 +1,14 @@
 ---
 status: accepted
 amends: 0016
+amended_by: 0018
 ---
 
 # HSM Profiler Inspects Read-Only Boundaries
+
+ADR 0018 preserves this record's read-only boundary contract while
+parameterizing it for two through five players and factoring the internal
+complete-action calculation by candidate action.
 
 Preset actions are the complete played history of an HSM Profiler Run. The
 profiler replays exactly those actions without convention evaluation and then

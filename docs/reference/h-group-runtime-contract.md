@@ -140,29 +140,38 @@ advanced transitions.
 
 ## HSM profiler
 
-`uv run hsm-profiler` runs one reproducible two-player HSM Profiler Run with
-an execution size of one game. It initializes the production-wrapped Hanabi
-environment and canonical HSM lane, replays only explicit preset actions, and
-then evaluates the unchanged boundary. It does not enter the full-diagnostic
-workflow.
+`uv run hsm-profiler` runs one reproducible HSM Profiler Run with an execution
+size of one game. The same parameterized command accepts every standard Hanabi
+topology through `--num-players {2,3,4,5}`. It initializes the
+production-wrapped Hanabi environment and canonical HSM lane, replays only
+explicit preset actions, and then evaluates the unchanged boundary. It does
+not enter the full-diagnostic workflow.
 
 Run Seed, Game Index, Replay Boundary, and the preset traversal actions identify
 the run. The profiler accepts exactly one preset Canonical Action ID for each
 earlier turn: an empty preset reaches Replay Boundary 0, while one preset
-reaches Replay Boundary 1. Each ID must fit the two-player action range, and
-Replay Boundary must fit the two-player generated maximum. The preset sequence
-is the complete played history. After the last preset action, the profiler does
-not call `env.step`, record a transition, or advance Hanabi at the inspected
-boundary.
+reaches Replay Boundary 1. Each ID must fit the selected topology's non-NOOP
+Canonical Action range, and Replay Boundary must fit its generated maximum:
 
-One fixed two-player JAX operation contains separate runtime branches for
-preset replay and read-only catalogue inspection. Replay Boundary, active
-history, preset action IDs, and the branch control are runtime values rather
-than executable-specializing Python choices. Every preset call takes the
-replay branch with convention evaluation disabled, advances Hanabi, and records
-the accepted transition. Exactly once after replay, the catalogue branch reads
-the current archive and authority legal-action mask, performs convention
-evaluation, and returns the state unchanged.
+| Players | Hand size | Actions including NOOP | Greatest Replay Boundary |
+| ---: | ---: | ---: | ---: |
+| 2 | 5 | 21 | 89 |
+| 3 | 5 | 31 | 80 |
+| 4 | 4 | 39 | 79 |
+| 5 | 4 | 49 | 72 |
+
+The preset sequence is the complete played history. After the last preset
+action, the profiler does not call `env.step`, record a transition, or advance
+Hanabi at the inspected boundary.
+
+One topology-parameterized fixed-shape JAX operation contains separate runtime
+branches for preset replay and read-only catalogue inspection. Replay Boundary,
+active history, preset action IDs, and the branch control are runtime values
+rather than executable-specializing Python choices. Every preset call takes
+the replay branch with convention evaluation disabled, advances Hanabi, and
+records the accepted transition. Exactly once after replay, the catalogue
+branch reads the current archive and authority legal-action mask, performs
+convention evaluation, and returns the state unchanged.
 
 The production profiler calculation is pure JAX inside the unified step. It
 does not use `jax.pure_callback`, create a JIT executable for each internal
@@ -175,17 +184,33 @@ non-additive and must not be presented as sequential host tasks.
 
 The profiler computation is a genuine all-action catalogue evaluation. Its
 public operation accepts no selected action ID and produces no selected-action
-outcome. It compiles all action-program rows and returns fixed-shape
-`HSMProfileTelemetry` from the same exact calculation without running a second
-evaluation, entering the full-diagnostic route, materializing HSM Diagnosis
-worlds, or retaining correlated physical worlds. Ordinary training keeps its
+outcome. Grounded/public knowledge and actual historical meanings are compiled
+once. Boundary 0 therefore contains no historical semantic roots or Convention
+Applications. Candidate Identity Masks stay symbolic under card-count and
+matching constraints until a relevant physical predicate requires a
+distinction.
+
+Internally, the fixed action axis invokes the existing selected-action
+relevance slice once for each authority-legal Canonical Action ID. Each slice
+activates only that action's Counterfactual Post-Clue Projection and cannot
+multiply meanings belonging to mutually exclusive candidate actions. A
+request-shared exact Knowledge Frame cache retains the common grounded answer.
+The per-action Follow, Violation, final classification, and explanatory
+evidence rows are scattered back onto the complete fixed-shape catalogue.
+
+The operation returns fixed-shape `HSMProfileTelemetry` from that same
+calculation without running a second public evaluation, entering the
+full-diagnostic route, materializing HSM Diagnosis worlds, or retaining
+correlated physical or cross-action worlds. Ordinary training keeps its
 selected-action program and compact result and does not publish the sidecar.
 Profiler telemetry adds the authority's legal-action set, aggregate all-action
 classification axes, applicable rule checks, observer-safe public game state,
-and aggregate `CardNotes`. Profile counters and per-Decision rows saturate at
-signed 32-bit capacity and carry sticky overflow flags. The fixed
-Decision-ledger capacity is 1,474 rows; additional profiler decision work is
-reported as truncated rather than allocated dynamically.
+and aggregate `CardNotes`. Exact-solver invocations count legal action-local
+searches; per-Decision counters saturating-sum their work, their relevance mask
+is a union, and peak active lanes is a maximum. Profile counters and
+per-Decision rows saturate at signed 32-bit capacity and carry sticky overflow
+flags. The fixed Decision-ledger capacity is 1,474 rows; additional profiler
+decision work is reported as truncated rather than allocated dynamically.
 
 No policy is constructed or sampled when `--policy-checkpoint` is omitted. The
 report says `No policy supplied.`, and `policy_action_valid` is false with
@@ -260,8 +285,9 @@ Decisions, choice attempts, immediate contradictions, completed residuals,
 retained interpretations, semantic cells attempted and verified, Knowledge
 Frame and matching work, completed-state reuse and cache behavior, and lane
 scheduling/backpressure. The solver increments these values at the operations
-they name. Historical passes saturating-add their shared multi-root work to the
-current selected solve; peak active lanes use a maximum.
+they name. Historical passes add their shared multi-root work once; current
+action-local work saturating-adds across legal actions, while peak active lanes
+uses a maximum.
 
 `GAME STATE` is produced by the same small compact renderer used by evaluator
 self-play output. It is materialized from the synchronized unchanged JAXMARL
@@ -389,18 +415,21 @@ from the repository root:
 
 ```console
 uv run hsm-profiler --num-players 2 --replay-boundary 0 --preset-actions ""
+uv run hsm-profiler --num-players 3 --replay-boundary 0 --preset-actions ""
+uv run hsm-profiler --num-players 4 --replay-boundary 0 --preset-actions ""
+uv run hsm-profiler --num-players 5 --replay-boundary 0 --preset-actions ""
 uv run hsm-profiler --num-players 2 --replay-boundary 1 --preset-actions "5"
 uv run hsm-profiler --preset-actions "" --show-search-choices
 uv run hsm-profiler --preset-actions "" --policy-checkpoint path/to/policy.safetensors
 ```
 
-The first command inspects the two-player state at Replay Boundary 0.
-The second advances one earlier turn with convention evaluation disabled,
-reuses the compiled executable, and inspects the unchanged state at Replay
-Boundary 1. The third requests the bounded search-choice list in addition to
-the default aggregate telemetry, card beliefs, and action explanations. The
-fourth samples one separately supplied policy proposal at Replay Boundary 0
-without playing it.
+The first four commands inspect Replay Boundary 0 for every supported player
+count. The next command advances one earlier two-player turn with convention
+evaluation disabled, reuses the compiled executable, and inspects the unchanged
+state at Replay Boundary 1. The search-choice command requests the bounded
+Decision list in addition to the default aggregate telemetry, card beliefs,
+and action explanations. The policy command samples one separately supplied
+proposal at Replay Boundary 0 without playing it.
 
 The external process-tree acceptance harness is owner-run and requires an
 explicit opt-in. Run exactly one resource case at a time:
@@ -441,11 +470,12 @@ output-mode-specific for full-diagnostic and selected-action executables.
 Full-diagnostic manifests may specialize short Replay Boundaries. The
 production selected-action path uses one topology-wide fixed-capacity manifest;
 the Replay Boundary changes active masks and values, not array shapes or
-executable identity. The profiler selects the fixed two-player
-profile-catalogue manifest: complete action-program compiler capacity with the
-compact, diagnosis-free selected-output contract. This gives the profiler a
-distinct generated manifest identity without introducing a diagnostic output
-mode or changing ordinary training capacity.
+executable identity. The profiler selects the fixed profile-catalogue manifest
+for its configured two-, three-, four-, or five-player topology: complete
+action-program compiler capacity with the compact, diagnosis-free
+selected-output contract. This gives each profiler topology a distinct
+generated manifest identity without introducing a diagnostic output mode or
+changing ordinary training capacity.
 
 The manifests cover every compiler emission site, solver propagator site,
 fixed-shape result, failure/core storage row, dtype range, and byte count.

@@ -41,6 +41,7 @@ from .contract import (
     HSMProfileTelemetry,
     empty_hsm_profile_telemetry,
 )
+from .manifests import standard_topology_shape
 from .profile_instrumentation import (
     HSMRegionMeasurement,
     unavailable_region_measurements,
@@ -80,8 +81,7 @@ class ProfileConfig:
     termination_grace_seconds: float = DEFAULT_TERMINATION_GRACE_SECONDS
 
     def __post_init__(self) -> None:
-        if self.num_players != 2:
-            raise ValueError("the profiler currently supports two-player games")
+        topology = standard_topology_shape(self.num_players)
         if (
             min(
                 self.run_seed,
@@ -103,15 +103,18 @@ class ProfileConfig:
                 "earlier turn"
             )
         if any(
-            action_id < 0 or action_id >= 20 for action_id in self.preset_action_ids
+            action_id < 0 or action_id >= topology.action_count - 1
+            for action_id in self.preset_action_ids
         ):
             raise ValueError(
                 "each preset action ID must fit the action range for a "
-                "two-player game (0 through 19)"
+                f"{self.num_players}-player game "
+                f"(0 through {topology.action_count - 2})"
             )
-        if self.replay_boundary > 89:
+        if self.replay_boundary > topology.max_transitions:
             raise ValueError(
-                "a two-player game can contain at most 89 actions"
+                f"a {self.num_players}-player game can contain at most "
+                f"{topology.max_transitions} actions"
             )
         if self.hsm_detail not in (None, "decisions"):
             raise ValueError(
@@ -1866,7 +1869,7 @@ def _preset_actions(value: str) -> tuple[int, ...]:
 def parse_profile_args(
     argv: tuple[str, ...] | list[str] | None = None,
 ) -> ProfileConfig:
-    """Parse the installed two-player profiler command."""
+    """Parse the installed standard-Hanabi profiler command."""
 
     arguments = tuple(sys.argv[1:] if argv is None else argv)
     # Preserve older spellings without advertising implementation-oriented
@@ -1941,10 +1944,10 @@ def parse_profile_args(
     parser.add_argument(
         "--num-players",
         type=int,
-        choices=(2,),
+        choices=(2, 3, 4, 5),
         default=2,
         metavar="COUNT",
-        help="number of players; this command currently supports 2",
+        help="number of players; this command supports 2 through 5",
     )
     parser.add_argument(
         "--show-search-choices",

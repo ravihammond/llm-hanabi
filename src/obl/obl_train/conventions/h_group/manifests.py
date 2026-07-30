@@ -890,9 +890,9 @@ def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
         # Each historical root and the current root packs at most one retained
         # action into the selected-action license table.
         LoopDomain.SELECTED_ACTIONS: 1,
-        # Base semantics retain every historical accepted clue plus every
-        # authority-legal clue at the current root. This preserves cross-action
-        # reasoning without an all-action license plane per root.
+        # Base compilation retains every historical accepted clue plus every
+        # authority-legal clue at the current root. Current candidates occupy
+        # separate counterfactual rows; catalogue solving never joins them.
         LoopDomain.SELECTED_CLUE_BRANCHES: (
             topology.max_transitions + clue_action_count
         ),
@@ -1635,7 +1635,9 @@ def _correctness_bytes(
     )
 
 
-def _topology(num_players: int) -> TopologyShape:
+def standard_topology_shape(num_players: int) -> TopologyShape:
+    """Return generated geometry for one standard Hanabi player count."""
+
     if num_players < 2 or num_players > 5:
         raise ValueError("standard Hanabi supports two to five players")
     hand_size = 5 if num_players <= 3 else 4
@@ -1803,7 +1805,7 @@ def generate_capacity_manifest(
         raise ValueError("output_mode must be a generated OutputMode")
     if (target_boundary is None) != (evidence_boundary is None):
         raise ValueError("target and evidence boundaries must be supplied together")
-    topology = _topology(num_players)
+    topology = standard_topology_shape(num_players)
     if target_boundary is None:
         history = StaticHistoryClass(
             target_bound=topology.max_transitions,
@@ -1861,7 +1863,7 @@ def generate_fixed_profile_catalogue_manifest(
 ) -> CapacityManifest:
     """Return selected output storage with complete action-program capacity."""
 
-    topology = _topology(num_players)
+    topology = standard_topology_shape(num_players)
     history = StaticHistoryClass(
         target_bound=topology.max_transitions,
         evidence_bound=topology.max_transitions,

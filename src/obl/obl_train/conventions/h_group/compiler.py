@@ -3362,11 +3362,11 @@ def compile_multi_root_semantics(
 ) -> CompiledMultiRootSemantics:
     """Build the fixed root/action/source index for semantic row compilation.
 
-    Base semantics retain the complete authority-provided legal-action mask so
-    one selected action can still depend on sibling clue meanings. Historical
-    roots expose exactly their accepted Canonical Action. When
-    ``selected_action_id`` is supplied, only that current-root action is packed
-    into the exact-solver license table.
+    Base semantics stage one independent Counterfactual Post-Clue Projection
+    for each authority-provided legal action. Historical roots expose exactly
+    their accepted Canonical Action. When ``selected_action_id`` is supplied,
+    only that current-root action is packed into the exact-solver license table;
+    sibling candidate meanings are not part of its relevance slice.
     """
 
     return _compile_multi_root_semantics(
@@ -5849,35 +5849,42 @@ def _aggregate_projected_action_semantics(
         sources=sources,
         output_contributions=outputs,
     )
-    exact = exact_solver(
-        exact_program,
-        frame_id=exact_frame_id,
-        diagnosis_capacity=max(
+    exact_solver_arguments = {
+        "frame_id": exact_frame_id,
+        "diagnosis_capacity": max(
             correctness_capacities.materialized_diagnoses,
             1,
         ),
-        diagnosis_guard_clause_capacity=(
-            max(
-                correctness_capacities.guard_clauses_per_diagnosis,
-                1,
-            )
+        "diagnosis_guard_clause_capacity": max(
+            correctness_capacities.guard_clauses_per_diagnosis,
+            1,
         ),
-    )
+    }
+    if catalogue_actions:
+        exact_solver_arguments["legal_action_mask"] = request.legal_action_mask
+    exact = exact_solver(exact_program, **exact_solver_arguments)
     # HSMResult retains every diagnosis-supported semantic row. Unanimous rows
     # are published separately through HSMConsensusProjection; classification
     # keeps its explicit universal-Follow/existential-Violation reducers.
     diagnosis_output_active = (
         exact.diagnoses.valid[:, None] & exact.diagnoses.application_active
     )
-    aggregate_output_active = jnp.any(diagnosis_output_active, axis=0)
-    aggregate_output_identity_mask = jnp.bitwise_or.reduce(
-        jnp.where(
-            diagnosis_output_active,
-            exact.diagnoses.output_identity_mask,
-            jnp.uint32(0),
-        ),
-        axis=0,
-    )
+    if catalogue_actions:
+        # Each row was exact-reduced inside its owning action-local search.
+        # Combining the independently indexed rows cannot create a joint
+        # counterfactual action world.
+        aggregate_output_active = exact.output_active
+        aggregate_output_identity_mask = exact.output_identity_mask
+    else:
+        aggregate_output_active = jnp.any(diagnosis_output_active, axis=0)
+        aggregate_output_identity_mask = jnp.bitwise_or.reduce(
+            jnp.where(
+                diagnosis_output_active,
+                exact.diagnoses.output_identity_mask,
+                jnp.uint32(0),
+            ),
+            axis=0,
+        )
     exact_output_kind = outputs.kind
     exact_output_target = jnp.maximum(outputs.target_index, 0)
     exact_output_auxiliary = jnp.maximum(outputs.auxiliary_index, 0)
@@ -6067,9 +6074,8 @@ def _aggregate_projected_action_semantics(
     )
     if catalogue_actions:
         solver_diagnostics = solver_diagnostics.replace(
-            selected_exact_solver_invocation_count=jnp.asarray(
-                1,
-                dtype=jnp.int32,
+            selected_exact_solver_invocation_count=(
+                exact.action_local_solver_invocation_count
             ),
             decision_choice_attempt_count=exact.scheduler.choice_attempt_count,
             immediately_inconsistent_choice_count=(

@@ -839,8 +839,21 @@ def test_worker_config_round_trip_preserves_preset_run_coordinates() -> None:
     assert decode_profile_config(command[3]) == config
 
 
-def test_command_accepts_only_two_player_preset_runs() -> None:
-    """The CLI keeps its established fixed two-player execution scope."""
+@pytest.mark.parametrize(
+    ("num_players", "highest_action_id", "maximum_replay_boundary"),
+    (
+        (2, 19, 89),
+        (3, 29, 80),
+        (4, 37, 79),
+        (5, 47, 72),
+    ),
+)
+def test_command_accepts_every_standard_player_topology(
+    num_players: int,
+    highest_action_id: int,
+    maximum_replay_boundary: int,
+) -> None:
+    """Player count parameterizes the profiler's complete public geometry."""
 
     config = parse_profile_args(
         (
@@ -854,6 +867,8 @@ def test_command_accepts_only_two_player_preset_runs() -> None:
             "7",
             "--preset-actions",
             "5,6",
+            "--num-players",
+            str(num_players),
         )
     )
 
@@ -861,23 +876,49 @@ def test_command_accepts_only_two_player_preset_runs() -> None:
     assert config.replay_boundary == 2
     assert config.model_seed == 7
     assert config.preset_action_ids == (5, 6)
-    assert config.num_players == 2
+    assert config.num_players == num_players
     with pytest.raises(SystemExit):
         parse_profile_args(())
     with pytest.raises(SystemExit):
         parse_profile_args(("--replay-boundary", "1", "--preset-actions", "5,6"))
-    with pytest.raises(SystemExit):
-        parse_profile_args(("--num-players", "3", "--preset-actions", ""))
-    with pytest.raises(ValueError, match="action range for a two-player game"):
-        ProfileConfig(replay_boundary=1, preset_action_ids=(-1,))
-    with pytest.raises(ValueError, match="action range for a two-player game"):
-        ProfileConfig(replay_boundary=1, preset_action_ids=(20,))
-    with pytest.raises(ValueError, match="89 actions"):
+    for unsupported in (1, 6):
+        with pytest.raises(SystemExit):
+            parse_profile_args(
+                (
+                    "--num-players",
+                    str(unsupported),
+                    "--preset-actions",
+                    "",
+                )
+            )
+    with pytest.raises(ValueError, match="action range"):
         ProfileConfig(
-            replay_boundary=90,
-            preset_action_ids=(5,) * 90,
+            replay_boundary=1,
+            preset_action_ids=(-1,),
+            num_players=num_players,
         )
-    boundary_zero = parse_profile_args(("--turn", "0", "--preset-actions", ""))
+    with pytest.raises(ValueError, match="action range"):
+        ProfileConfig(
+            replay_boundary=1,
+            preset_action_ids=(highest_action_id + 1,),
+            num_players=num_players,
+        )
+    with pytest.raises(ValueError, match=str(maximum_replay_boundary)):
+        ProfileConfig(
+            replay_boundary=maximum_replay_boundary + 1,
+            preset_action_ids=(5,) * (maximum_replay_boundary + 1),
+            num_players=num_players,
+        )
+    boundary_zero = parse_profile_args(
+        (
+            "--turn",
+            "0",
+            "--preset-actions",
+            "",
+            "--num-players",
+            str(num_players),
+        )
+    )
     assert boundary_zero.preset_action_ids == ()
 
 
@@ -2185,8 +2226,22 @@ def test_installed_unexpected_error_withholds_code_details_in_plain_english(
 
 
 @pytest.mark.jax
-def test_real_installed_boundary_zero_profile(tmp_path: Path) -> None:
-    """Owner-run smoke coverage exercises the canonical pure-JAX HSM."""
+@pytest.mark.parametrize(
+    ("num_players", "hand_size", "action_count"),
+    (
+        (2, 5, 21),
+        (3, 5, 31),
+        (4, 4, 39),
+        (5, 4, 49),
+    ),
+)
+def test_real_installed_boundary_zero_profile(
+    tmp_path: Path,
+    num_players: int,
+    hand_size: int,
+    action_count: int,
+) -> None:
+    """The installed pure-JAX profiler covers every standard topology."""
 
     json_output = tmp_path / "profile.json"
     completed = subprocess.run(
@@ -2195,7 +2250,7 @@ def test_real_installed_boundary_zero_profile(tmp_path: Path) -> None:
             "run",
             "hsm-profiler",
             "--num-players",
-            "2",
+            str(num_players),
             "--replay-boundary",
             "0",
             "--preset-actions",
@@ -2219,19 +2274,19 @@ def test_real_installed_boundary_zero_profile(tmp_path: Path) -> None:
     assert "Game steps run: 0" in completed.stdout
     assert "Boundary environment steps run: 0" in completed.stdout
     assert "Boundary action catalogues analyzed for conventions: 1" in completed.stdout
-    assert "Exact solver invocations: 1" in completed.stdout
     assert "Past decision points reconstructed: 0" in completed.stdout
     assert "Passes used to recheck proven past mistakes: 0" in completed.stdout
     assert "\nGAME STATE\n" in completed.stdout
     assert "\nHSM CARD BELIEFS\n" in completed.stdout
     assert "These are exact possibilities, not probabilities." in completed.stdout
     assert "\nACTIONS\n" in completed.stdout
+    player_names = ("Alice", "Bob", "Cathy", "Donald", "Emily")
     assert (
         "Observer: Alice  •  Acting now: Alice  •  "
-        "Turn order: Alice → Bob"
+        f"Turn order: {' → '.join(player_names[:num_players])}"
     ) in completed.stdout
-    assert "Play slot 1 (ID 5)" in completed.stdout
-    assert "Give Bob a red clue (ID 10)" in completed.stdout
+    assert f"Play slot 1 (ID {hand_size})" in completed.stdout
+    assert f"Give Bob a red clue (ID {2 * hand_size})" in completed.stdout
     action_headers = [
         line
         for line in completed.stdout.splitlines()
@@ -2241,7 +2296,11 @@ def test_real_installed_boundary_zero_profile(tmp_path: Path) -> None:
         )
     ]
     legal_headers = [line for line in action_headers if "ILLEGAL" not in line]
-    assert len(action_headers) == 20
+    assert len(action_headers) == action_count - 1
+    assert (
+        f"Exact solver invocations: {len(legal_headers)}"
+        in completed.stdout
+    )
     assert "No policy supplied." in completed.stdout
     assert "CHOSEN ACTION" not in completed.stdout
     assert "POLICY WOULD CHOOSE" not in completed.stdout
@@ -2254,6 +2313,10 @@ def test_real_installed_boundary_zero_profile(tmp_path: Path) -> None:
     assert "\nJAX/XLA TIMING\n" in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
     assert structured["schema_version"] == 1
+    assert structured["coordinates"]["num_players"] == num_players
     assert structured["coordinates"]["replay_boundary"] == 0
-    assert structured["hsm"]["search"]["exact_solver_invocations"] == 1
+    assert (
+        structured["hsm"]["search"]["exact_solver_invocations"]
+        == len(legal_headers)
+    )
     assert "_mask" not in completed.stdout

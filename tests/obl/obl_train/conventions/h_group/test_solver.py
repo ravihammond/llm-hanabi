@@ -41,6 +41,7 @@ from obl.obl_train.conventions.h_group.solver import (
     query_cache_store,
     residual_cache_lookup,
     residual_cache_store,
+    solve_exact_catalogue_program,
     solve_exact_multi_root,
     solve_exact_program,
     solve_exact_selected_program,
@@ -57,6 +58,7 @@ def _branching_scheduler_program():
     table_rows[h_group_manifests.ProgramTable.DECISIONS] = 3
     table_rows[h_group_manifests.ProgramTable.GUARDS] = 3
     table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 3
+    table_rows[h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS] = 4
     manifest = replace(
         h_group_manifests.generate_capacity_manifest(2),
         compiler=h_group_manifests.CompilerCapacityManifest(
@@ -1820,6 +1822,118 @@ def test_selected_exact_search_ignores_another_frames_guard() -> None:
     assert int(selected.decision_count) == 1
     assert int(selected.retained_interpretation_count) == 2
     assert int(selected.scheduler.knowledge_frame_solve_requests) == 4
+
+
+def test_catalogue_exact_search_factors_mutually_exclusive_action_guards() -> None:
+    """The catalogue combines action-local exact results, not joint meanings."""
+
+    program = _branching_scheduler_program()
+    program = program.replace(
+        action_licenses=program.action_licenses.replace(
+            action_id=program.action_licenses.action_id.at[:3].set(
+                jnp.arange(3, dtype=jnp.int8)
+            ),
+            classifier_id=program.action_licenses.classifier_id.at[:3].set(
+                jnp.arange(3, dtype=jnp.int16)
+            ),
+        ),
+        output_contributions=program.output_contributions.replace(
+            count=jnp.asarray(4, dtype=jnp.int32),
+            valid=program.output_contributions.valid.at[:4].set(True),
+            positive=program.output_contributions.positive.at[:4].set(True),
+            kind=program.output_contributions.kind.at[:4].set(
+                jnp.arange(4, dtype=jnp.uint8)
+            ),
+            target_index=program.output_contributions.target_index.at[:4].set(
+                jnp.arange(4, dtype=jnp.int32)
+            ),
+            auxiliary_index=program.output_contributions.auxiliary_index.at[:4].set(0),
+            identity_mask=program.output_contributions.identity_mask.at[:4].set(
+                jnp.asarray((1, 2, 4, 8), dtype=jnp.uint32)
+            ),
+            guard_id=program.output_contributions.guard_id.at[:4].set(
+                jnp.asarray((0, 1, 2, -1), dtype=jnp.int32)
+            ),
+        ),
+    )
+
+    catalogue = solve_exact_catalogue_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        merge_cache_capacity=0,
+        knowledge_cache_capacity=0,
+    )
+    selected = tuple(
+        solve_exact_selected_program(
+            program,
+            frame_id=jnp.asarray(0, dtype=jnp.int32),
+            selected_action_id=jnp.asarray(action_id, dtype=jnp.int8),
+            merge_cache_capacity=0,
+            knowledge_cache_capacity=0,
+        )
+        for action_id in range(3)
+    )
+
+    for action_id, action_result in enumerate(selected):
+        assert jnp.array_equal(
+            catalogue.rule_follow_mask[:, action_id],
+            action_result.rule_follow_mask,
+        )
+        assert jnp.array_equal(
+            catalogue.rule_violation_mask[:, action_id],
+            action_result.rule_violation_mask,
+        )
+        assert bool(catalogue.final_follow_mask[action_id]) == bool(
+            action_result.final_follow
+        )
+        assert bool(catalogue.final_violation_mask[action_id]) == bool(
+            action_result.final_violation
+        )
+    assert int(catalogue.action_local_solver_invocation_count) == 3
+    assert int(catalogue.retained_interpretation_count) == 6
+    assert int(catalogue.scheduler.choice_attempt_count) == 6
+    assert catalogue.scheduler.search_decision_mask.tolist() == [True, True, True]
+    assert catalogue.output_active[:4].tolist() == [False, False, False, True]
+    assert catalogue.output_identity_mask[:4].tolist() == [0, 0, 0, 8]
+
+
+def test_catalogue_exact_search_reuses_shared_grounded_knowledge() -> None:
+    """Independent actions reuse one grounded Knowledge Frame reconstruction."""
+
+    program = _two_frame_guard_program()
+    program = program.replace(
+        decisions=program.decisions.replace(
+            count=jnp.asarray(0, dtype=jnp.int32),
+            valid=jnp.zeros_like(program.decisions.valid),
+        ),
+        guards=program.guards.replace(
+            count=jnp.asarray(0, dtype=jnp.int32),
+            valid=jnp.zeros_like(program.guards.valid),
+        ),
+        identity_restrictions=program.identity_restrictions.replace(
+            count=jnp.asarray(0, dtype=jnp.int32),
+            valid=jnp.zeros_like(program.identity_restrictions.valid),
+        ),
+        action_licenses=program.action_licenses.replace(
+            count=jnp.asarray(0, dtype=jnp.int32),
+            valid=jnp.zeros_like(program.action_licenses.valid),
+        ),
+    )
+    legal_action_mask = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[:3].set(True)
+
+    catalogue = solve_exact_catalogue_program(
+        program,
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        legal_action_mask=legal_action_mask,
+        merge_cache_capacity=0,
+        knowledge_cache_capacity=0,
+    )
+
+    assert int(catalogue.action_local_solver_invocation_count) == 3
+    assert int(catalogue.scheduler.knowledge_frame_solve_requests) == 6
+    assert int(catalogue.scheduler.knowledge_frame_cache_misses) == 1
+    assert int(catalogue.scheduler.knowledge_frame_cache_hits) == 5
+    assert int(catalogue.scheduler.knowledge_frame_cache_fallbacks) == 0
 
 
 def test_multi_root_exact_search_ignores_inactive_root_frame_and_license() -> None:

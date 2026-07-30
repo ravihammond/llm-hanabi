@@ -470,7 +470,7 @@ def _assert_complete_bounded_report(
         "Compiled operations can overlap or be rearranged",
         "\nHSM SEARCH\n",
         "\nIndependent calculations from the observer's viewpoint: 1\n",
-        "\nExact solver invocations: 1\n",
+        "\nExact solver invocations:",
         "\nPossible values tried:",
         "\nHSM CARD FEASIBILITY\n",
         "\nRule-and-card combinations tried:",
@@ -488,6 +488,12 @@ def _assert_complete_bounded_report(
     )
     for literal in required_literals:
         assert literal in report, evidence
+    exact_solver_match = re.search(
+        r"\nExact solver invocations: (?P<count>\d+)\n",
+        report,
+    )
+    assert exact_solver_match is not None, evidence
+    assert int(exact_solver_match.group("count")) > 1, evidence
     assert "Policy choice result:" not in report, evidence
     assert "CHOSEN ACTION" not in report, evidence
     assert "POLICY WOULD CHOOSE" not in report, evidence
@@ -508,7 +514,7 @@ def _assert_complete_bounded_report(
             report,
             flags=re.MULTILINE,
         ), evidence
-    assert "HSM" not in report, evidence
+    assert "HSMResult" not in report, evidence
     assert "PLAY_RESPONSE" not in report, evidence
     assert "_mask" not in report, evidence
     assert "DETAILED SEARCH CHOICES" not in report, evidence
@@ -569,7 +575,7 @@ Compiled operations can overlap or be rearranged, so these times cannot be added
 
 HSM SEARCH
 Independent calculations from the observer's viewpoint: 1
-Exact solver invocations: 1
+Exact solver invocations: 11
 Possible values tried: 0
 
 HSM CARD FEASIBILITY

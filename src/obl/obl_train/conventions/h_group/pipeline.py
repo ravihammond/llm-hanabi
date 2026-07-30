@@ -283,8 +283,9 @@ def _compile_multi_root_semantics(
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
     """Compile multi-root semantics and its structural defect.
 
-    ``selected_action_id`` limits only current-root license materialization.
-    Base semantic construction retains every authority-legal action.
+    ``selected_action_id`` limits current-root license materialization. Base
+    semantic construction retains fixed-shape, independently indexed
+    counterfactual projections for every authority-legal action.
     """
 
     from .compiler import (

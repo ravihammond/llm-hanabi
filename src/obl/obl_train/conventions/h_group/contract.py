@@ -496,7 +496,9 @@ class SolverDiagnostics:
         branch_release_count: Retired Work Arena branches cleared.
         peak_active_lane_count: Maximum concurrent active Work Arena lanes.
         backpressure_count: Splits retained locally while all lanes were active.
-        selected_exact_solver_invocation_count: Current selected-action solves.
+        selected_exact_solver_invocation_count: Current action-local exact
+            solves. A selected-action request contributes one; a catalogue
+            contributes one for each authority-legal action.
         mistaken_action_fixed_point_pass_count: Historical fixed-point passes.
         historical_multi_root_solver_invocation_count: Historical shared solves.
         historical_root_evaluation_count: Historical roots evaluated by passes.

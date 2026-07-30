@@ -644,6 +644,57 @@ def test_public_result_reports_the_exact_aggregate_it_projects() -> None:
     assert int(result.solver_diagnostics.decision_count) > 0
 
 
+@pytest.mark.jax
+def test_profiled_catalogue_reports_action_local_boundary_zero_search() -> None:
+    """One public catalogue combines independent per-action exact work."""
+
+    implementation = h_group.ArchiveReplaySpine(
+        selected_action_num_players=2,
+    )
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(18, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    legal_action_mask = jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 20
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal_action_mask,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    computation = implementation.evaluate_hsm_profiled_catalogue(
+        archive,
+        request,
+    )
+    telemetry = computation.telemetry
+
+    assert bool(computation.success_valid)
+    assert int(telemetry.search.exact_solver_invocations) == 20
+    assert int(telemetry.search.retained_interpretations) == 20
+    assert int(telemetry.search.decision_choice_attempts) == 0
+    assert int(telemetry.program.historical_roots) == 0
+    assert int(telemetry.search.mistaken_action_fixed_point_passes) == 0
+    assert int(telemetry.search.historical_multi_root_solver_invocations) == 0
+    assert int(telemetry.search.historical_roots_evaluated) == 0
+
+    identity_decisions = telemetry.decisions.valid & (
+        telemetry.decisions.kind == int(h_group_program.DecisionKind.IDENTITY)
+    )
+    assert bool(jnp.any(identity_decisions))
+    assert not bool(jnp.any(telemetry.decisions.relevant & identity_decisions))
+    assert not bool(jnp.any(telemetry.decisions.choice_attempts[identity_decisions]))
+    valid_note_masks = telemetry.card_notes.candidate_identity_mask[
+        telemetry.card_notes.valid
+    ]
+    assert bool(jnp.all(valid_note_masks != 0))
+    assert bool(jnp.all(jax.lax.population_count(valid_note_masks) > 1))
+
+
 def test_evaluation_rejects_an_exceeded_reachable_bound_before_compilation() -> None:
     """An impossible superset history cannot enter the normal manifest path."""
 

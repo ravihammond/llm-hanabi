@@ -21,8 +21,9 @@ This directory records durable architectural choices whose reversal would be cos
 | [0013](0013-full-hsm-diagnostics-fail-on-bounded-materialization-overflow.md) | Accepted | Full HSM Diagnostics Fail on Bounded Materialization Overflow |
 | [0014](0014-sandcastle-publishes-git-history-as-a-verified-transaction.md) | Accepted | Sandcastle Publishes Git History as a Verified Transaction |
 | [0015](0015-hsm-profiler-retains-same-run-fixed-shape-telemetry.md) | Superseded by 0016 | HSM Profiler Retains Same-Run Fixed-Shape Telemetry |
-| [0016](0016-hsm-profiler-explains-the-complete-action-space.md) | Accepted; amended by 0017 | HSM Profiler Explains the Complete Action Space |
-| [0017](0017-hsm-profiler-inspects-read-only-boundaries.md) | Accepted | HSM Profiler Inspects Read-Only Boundaries |
+| [0016](0016-hsm-profiler-explains-the-complete-action-space.md) | Accepted; amended by 0017 and 0018 | HSM Profiler Explains the Complete Action Space |
+| [0017](0017-hsm-profiler-inspects-read-only-boundaries.md) | Accepted; amended by 0018 | HSM Profiler Inspects Read-Only Boundaries |
+| [0018](0018-hsm-profiler-factors-the-complete-action-catalogue.md) | Accepted | HSM Profiler Factors the Complete-Action Catalogue |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 
