@@ -278,6 +278,15 @@ def test_fused_multi_root_solve_preserves_root_specific_universal_facts() -> Non
     expected_rules = jnp.zeros((2, NUM_CLASSIFIERS), dtype=jnp.bool_)
     expected_rules = expected_rules.at[1, 0].set(True)
     assert jnp.array_equal(result.universal_rule_violation_mask, expected_rules)
+    work = result.knowledge_work
+    assert int(work.decision_choice_attempts) == 2
+    assert int(work.immediately_inconsistent_choices) == 0
+    assert int(work.completed_residuals) == 2
+    assert int(work.per_decision_choice_attempts[0]) == 2
+    assert int(work.per_decision_feasible_children[0]) == 2
+    assert int(work.per_decision_completed_residuals[0]) == 2
+    assert int(work.semantic_cells_attempted) > 0
+    assert int(work.semantic_cells_verified) <= int(work.semantic_cells_attempted)
 
 
 @pytest.mark.jax

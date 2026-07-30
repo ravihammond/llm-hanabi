@@ -62,6 +62,11 @@ class _TtyStringIO(io.StringIO):
         return True
 
 
+class _SizedTtyStringIO(_TtyStringIO):
+    def fileno(self) -> int:
+        return 1234
+
+
 _AUTHORITATIVE_TIMINGS = {
     "startup": 0.079,
     "preparation": 1.128,
@@ -71,6 +76,12 @@ _AUTHORITATIVE_TIMINGS = {
     "target_dispatch": 0.013,
     "target_synchronization": 5.044,
     "materialization": 0.016,
+}
+
+_AUTHORITATIVE_HSM_COUNTERS = {
+    "selected_exact_solver_invocations": 1,
+    "decision_choice_attempts": 7,
+    "semantic_cells_verified": 4,
 }
 
 
@@ -107,7 +118,8 @@ def test_supervisor_accepts_only_the_unified_host_phase_protocol(tmp_path) -> No
             ),
             (
                 "send({'kind': 'result', 'report': 'complete report\\n', "
-                f"'timings': {_AUTHORITATIVE_TIMINGS!r}}})"
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}}})"
             ),
             "send({'kind': 'exit'})",
             "stream.close()",
@@ -148,6 +160,35 @@ def test_supervisor_rejects_success_without_authoritative_timings(tmp_path) -> N
     assert "authoritative timing rows" in result.report
 
 
+def test_supervisor_rejects_success_without_synchronized_hsm_counters(
+    tmp_path,
+) -> None:
+    """A success result must atomically publish its post-sync counter summary."""
+
+    worker = tmp_path / "missing_counters_worker.py"
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in ProfileWorkerPhase
+            ),
+            (
+                "send({'kind': 'result', 'report': 'incomplete report\\n', "
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}}})"
+            ),
+            "send({'kind': 'exit'})",
+            "stream.close()",
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker((sys.executable, str(worker)))
+
+    assert not result.success
+    assert result.failure_kind is ProfileWorkerFailureKind.MALFORMED_PROTOCOL
+    assert "authoritative HSM search counters" in result.report
+
+
 def test_supervisor_rejects_success_before_every_unified_phase(tmp_path) -> None:
     """Success requires the complete monotonic host-observable lifecycle."""
 
@@ -157,7 +198,8 @@ def test_supervisor_rejects_success_before_every_unified_phase(tmp_path) -> None
             "send({'kind': 'phase', 'phase': 'startup'})",
             (
                 "send({'kind': 'result', 'report': 'incomplete report\\n', "
-                f"'timings': {_AUTHORITATIVE_TIMINGS!r}}})"
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}}})"
             ),
             "send({'kind': 'exit'})",
             "stream.close()",
@@ -210,15 +252,21 @@ def test_live_pipeline_settles_authoritative_unified_timings(
             ),
             (
                 "send({'kind': 'result', 'report': 'stable report\\n', "
-                f"'timings': {_AUTHORITATIVE_TIMINGS!r}}})"
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}}})"
             ),
             "send({'kind': 'exit'})",
             "stream.close()",
         ),
         encoding="utf-8",
     )
-    output = _TtyStringIO()
+    output = _SizedTtyStringIO()
     monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(
+        os,
+        "get_terminal_size",
+        lambda _fd: os.terminal_size((240, 24)),
+    )
 
     result = supervise_profile_worker(
         (sys.executable, str(worker)),
@@ -253,6 +301,213 @@ def test_live_pipeline_settles_authoritative_unified_timings(
         assert row.endswith(duration)
         timer_columns.append(row.index(duration))
     assert len(set(timer_columns)) == 1
+
+
+def test_live_pipeline_bounds_rows_to_progress_terminal_width(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Interactive rows stay single-line while preserving phase and timer columns."""
+
+    worker = tmp_path / "narrow_live_worker.py"
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in ProfileWorkerPhase
+            ),
+            (
+                "send({'kind': 'result', 'report': 'stable report\\n', "
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}}})"
+            ),
+            "send({'kind': 'exit'})",
+            "stream.close()",
+        ),
+        encoding="utf-8",
+    )
+    output = _SizedTtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(
+        os,
+        "get_terminal_size",
+        lambda _fd: os.terminal_size((48, 24)),
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=output,
+        sample_interval_seconds=0.005,
+    )
+
+    final_render = re.sub(
+        r"\x1b\[[0-9;]*[A-Za-z]",
+        "",
+        output.getvalue().rsplit("\033[8F", 1)[-1],
+    )
+    expected_rows = (
+        ("Startup", "0.079 s"),
+        ("Preparation", "1.128 s"),
+        ("Unified Step Lowering", "8.808 s"),
+        ("Unified Step Compilation", "14.869 s"),
+        ("Boundary Advancement", "0.021 s"),
+        ("Target Step Dispatch", "0.013 s"),
+        ("Target Completion Wait", "5.044 s"),
+        ("Host Report Materialization", "0.016 s"),
+    )
+    task_rows = [
+        next(row for row in final_render.splitlines() if label in row)
+        for label, _duration in expected_rows
+    ]
+    assert result.success
+    assert len(task_rows) == len(expected_rows)
+    assert all(len(row) <= 47 for row in task_rows)
+    assert "HSM Search Counters" not in final_render
+    timer_columns = [
+        row.index(duration)
+        for row, (_label, duration) in zip(task_rows, expected_rows, strict=True)
+    ]
+    assert len(set(timer_columns)) == 1
+
+
+def test_live_pipeline_uses_compact_status_and_timer_when_very_narrow(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Extremely narrow rows omit unusable phase fragments."""
+
+    worker = tmp_path / "very_narrow_live_worker.py"
+    narrow_timings = {key: 0.154 for key in _AUTHORITATIVE_TIMINGS}
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in ProfileWorkerPhase
+            ),
+            (
+                "send({'kind': 'result', 'report': 'stable report\\n', "
+                f"'timings': {narrow_timings!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}}})"
+            ),
+            "send({'kind': 'exit'})",
+            "stream.close()",
+        ),
+        encoding="utf-8",
+    )
+    output = _SizedTtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(
+        os,
+        "get_terminal_size",
+        lambda _fd: os.terminal_size((15, 24)),
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=output,
+        sample_interval_seconds=0.005,
+    )
+
+    final_render = re.sub(
+        r"\x1b\[[0-9;]*[A-Za-z]",
+        "",
+        output.getvalue().rsplit("\033[8F", 1)[-1],
+    )
+    task_rows = [
+        row for row in final_render.splitlines() if row.endswith("0.154 s")
+    ]
+    assert result.success
+    assert len(task_rows) == 8
+    assert all(len(row) <= 14 for row in task_rows)
+    assert all(row.lstrip().startswith("OK") for row in task_rows)
+    assert all("…" not in row for row in task_rows)
+    assert len({row.index("0.154 s") for row in task_rows}) == 1
+
+
+def test_live_pipeline_starts_fresh_block_after_terminal_resize(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """A resized terminal is not rewound using the previous row geometry."""
+
+    worker = tmp_path / "resized_live_worker.py"
+    worker.write_text(
+        _worker_source(
+            "send({'kind': 'phase', 'phase': 'startup'})",
+            "send({'kind': 'phase', 'phase': 'preparation'})",
+            "time.sleep(60)",
+        ),
+        encoding="utf-8",
+    )
+    output = _SizedTtyStringIO()
+    terminal_widths = iter((80, 48))
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(
+        os,
+        "get_terminal_size",
+        lambda _fd: os.terminal_size((next(terminal_widths, 48), 24)),
+    )
+
+    supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=output,
+        timeout_seconds=0.42,
+        sample_interval_seconds=0.01,
+        termination_grace_seconds=0.05,
+    )
+
+    pipeline_output = output.getvalue().split("Pipeline\n", 1)[1]
+    after_first_snapshot = pipeline_output.split("\n", 1)[1]
+    assert after_first_snapshot.startswith("\033[2K")
+    assert "\033[2F" in after_first_snapshot
+
+
+def test_live_hsm_counters_are_pending_until_device_synchronization(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Live exact counters become available only from the synchronized result."""
+
+    worker = tmp_path / "live_counter_worker.py"
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in tuple(ProfileWorkerPhase)[:-1]
+            ),
+            "time.sleep(0.05)",
+            "send({'kind': 'phase', 'phase': 'report_materialization'})",
+            (
+                "send({'kind': 'result', 'report': 'stable report\\n', "
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}}})"
+            ),
+            "send({'kind': 'exit'})",
+            "stream.close()",
+        ),
+        encoding="utf-8",
+    )
+    output = _SizedTtyStringIO()
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(
+        os,
+        "get_terminal_size",
+        lambda _fd: os.terminal_size((240, 24)),
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        progress_stream=output,
+        sample_interval_seconds=0.005,
+    )
+
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", output.getvalue())
+    assert result.success
+    assert "HSM Search Counters: pending device synchronization" in text
+    assert "HSM Search Counters: available" in text
+    assert "Selected Exact Solver Invocations: 1" in text
+    assert "Decision Choice Attempts: 7" in text
+    assert "Semantic Cells Verified: 4" in text
 
 
 def test_live_pipeline_settles_authoritative_timings_on_failure(
@@ -556,22 +811,66 @@ def test_command_exposes_no_unbounded_internal_timeline_capture() -> None:
     assert not hasattr(hsm_profile_instrumentation, "collect_profile_trace")
 
 
+def test_command_requires_an_explicit_option_for_decision_detail() -> None:
+    """The bounded decision ledger is opt-in and has one supported detail kind."""
+
+    default = parse_profile_args(("--preset-actions", ""))
+    detailed = parse_profile_args(("--preset-actions", "", "--hsm-detail", "decisions"))
+
+    assert default.hsm_detail is None
+    assert detailed.hsm_detail == "decisions"
+    with pytest.raises(SystemExit):
+        parse_profile_args(("--preset-actions", "", "--hsm-detail", "events"))
+
+
+def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
+    """The selected-action sidecar has fixed counter and decision capacities."""
+
+    from obl.obl_train.conventions.h_group.contract import (
+        HSM_PROFILE_COUNTER_COUNT,
+        MAX_HSM_PROFILE_DECISIONS,
+        empty_hsm_profile_telemetry,
+    )
+    from obl.obl_train.conventions.h_group.manifests import (
+        ProgramTable,
+        generate_fixed_selected_action_manifest,
+    )
+
+    telemetry = empty_hsm_profile_telemetry()
+
+    assert int(telemetry.program.historical_roots) == 0
+    assert int(telemetry.program.current_roots) == 0
+    assert int(telemetry.search.selected_exact_solver_invocations) == 0
+    assert int(telemetry.search.mistaken_action_fixed_point_passes) == 0
+    assert int(telemetry.search.historical_multi_root_solver_invocations) == 0
+    assert int(telemetry.search.semantic_cells_attempted) == 0
+    assert int(telemetry.search.semantic_cells_verified) == 0
+    assert telemetry.search.counter_overflow.shape == (HSM_PROFILE_COUNTER_COUNT,)
+    assert not bool(jnp.any(telemetry.search.counter_overflow))
+    assert telemetry.decisions.valid.shape == (MAX_HSM_PROFILE_DECISIONS,)
+    assert MAX_HSM_PROFILE_DECISIONS == max(
+        generate_fixed_selected_action_manifest(players).compiler.table_rows[
+            ProgramTable.DECISIONS
+        ]
+        for players in range(2, 6)
+    )
+    assert telemetry.decisions.choice_attempts.shape == (MAX_HSM_PROFILE_DECISIONS,)
+    assert telemetry.decisions.counter_overflow.shape == (
+        MAX_HSM_PROFILE_DECISIONS,
+        4,
+    )
+    assert not bool(telemetry.decisions.truncated)
+    assert telemetry.card_notes.candidate_identity_mask.shape == (5,)
+    assert not bool(telemetry.semantic_result_valid)
+
+
 class _FastSelectedHSM(ArchiveReplaySpine):
     """Trace-safe selected-action implementation for profiler control tests."""
 
     def __init__(self, *, succeed: bool = True) -> None:
         self._succeed = succeed
 
-    def evaluate_hsm(
-        self,
-        archive,
-        request,
-        *,
-        output_mode,
-        selected_action_id,
-    ) -> HSMSelectedActionOutcome:
-        assert isinstance(output_mode, SelectedActionMode)
-        assert selected_action_id is not None
+    def _result(self, archive, request, selected_action_id):
         result = empty_hsm_result(
             generation_id=archive.generation_id,
             request=request,
@@ -592,7 +891,141 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                 )
             ),
         )
+        return result
+
+    def evaluate_hsm(
+        self,
+        archive,
+        request,
+        *,
+        output_mode,
+        selected_action_id,
+    ) -> HSMSelectedActionOutcome:
+        assert isinstance(output_mode, SelectedActionMode)
+        assert selected_action_id is not None
+        result = self._result(archive, request, selected_action_id)
         return selected_action_outcome(result, request, selected_action_id)
+
+    def evaluate_hsm_profiled(
+        self,
+        archive,
+        request,
+        *,
+        selected_action_id,
+    ):
+        from obl.obl_train.conventions.h_group.contract import (
+            HSMProfiledSelectedActionComputation,
+            empty_hsm_profile_telemetry,
+        )
+
+        result = self._result(archive, request, selected_action_id)
+        outcome = selected_action_outcome(result, request, selected_action_id)
+        notes = result.card_notes.replace(
+            valid=result.card_notes.valid.at[0].set(True),
+            stable_card_id=result.card_notes.stable_card_id.at[0].set(3),
+            candidate_identity_mask=(
+                result.card_notes.candidate_identity_mask.at[0].set((1 << 0) | (1 << 6))
+            ),
+            play_identity_mask=result.card_notes.play_identity_mask.at[0].set(1 << 0),
+            ready_play_identity_mask=(
+                result.card_notes.ready_play_identity_mask.at[0].set(1 << 0)
+            ),
+            waiting_play_identity_mask=(
+                result.card_notes.waiting_play_identity_mask.at[0].set(1 << 6)
+            ),
+            five_save_identity_mask=(
+                result.card_notes.five_save_identity_mask.at[0].set(1 << 6)
+            ),
+            prompt_identity_mask=(
+                result.card_notes.prompt_identity_mask.at[0].set(1 << 0)
+            ),
+            finesse_identity_mask=(
+                result.card_notes.finesse_identity_mask.at[0].set(1 << 6)
+            ),
+        )
+        telemetry = empty_hsm_profile_telemetry()
+        telemetry = telemetry.replace(
+            semantic_result_valid=outcome.success_valid,
+            failure_category=outcome.failure.category,
+            failure_phase=outcome.failure.phase,
+            outer_observer_seat=request.perspective_player,
+            independent_outer_perspective_evaluations=jnp.asarray(1, jnp.int8),
+            program=telemetry.program.replace(
+                current_roots=jnp.asarray(1, jnp.int32),
+                rule_candidates=jnp.asarray(3, jnp.int32),
+                connections=jnp.asarray(2, jnp.int32),
+                obligations=jnp.asarray(1, jnp.int32),
+                represented_decisions=jnp.asarray(4, jnp.int32),
+                relevant_search_decisions=jnp.asarray(3, jnp.int32),
+                pruned_decisions=jnp.asarray(1, jnp.int32),
+            ),
+            search=telemetry.search.replace(
+                selected_exact_solver_invocations=jnp.asarray(1, jnp.int32),
+                decision_choice_attempts=jnp.asarray(7, jnp.int32),
+                immediately_inconsistent_choices=jnp.asarray(2, jnp.int32),
+                completed_residuals=jnp.asarray(3, jnp.int32),
+                retained_interpretations=jnp.asarray(4, jnp.int32),
+                semantic_cells_attempted=jnp.asarray(5, jnp.int32),
+                semantic_cells_verified=jnp.asarray(4, jnp.int32),
+                knowledge_frame_solves=jnp.asarray(6, jnp.int32),
+                cardinality_passes_executed=jnp.asarray(8, jnp.int32),
+                cardinality_passes_avoided=jnp.asarray(1, jnp.int32),
+                matching_requests=jnp.asarray(9, jnp.int32),
+                matching_traversals=jnp.asarray(10, jnp.int32),
+                completed_state_reuses=jnp.asarray(11, jnp.int32),
+                cache_misses=jnp.asarray(12, jnp.int32),
+                cache_fallbacks=jnp.asarray(13, jnp.int32),
+                parallel_lane_forks=jnp.asarray(14, jnp.int32),
+                backpressure_descents=jnp.asarray(15, jnp.int32),
+                peak_active_lanes=jnp.asarray(16, jnp.int32),
+            ),
+            decisions=telemetry.decisions.replace(
+                valid=telemetry.decisions.valid.at[:2].set(True),
+                decision_index=telemetry.decisions.decision_index.at[:2].set(
+                    jnp.asarray((0, 1), dtype=jnp.int16)
+                ),
+                kind=telemetry.decisions.kind.at[:2].set(
+                    jnp.asarray((1, 0), dtype=jnp.uint8)
+                ),
+                card_id=telemetry.decisions.card_id.at[:2].set(
+                    jnp.asarray((3, -1), dtype=jnp.int8)
+                ),
+                source_id=telemetry.decisions.source_id.at[:2].set(
+                    jnp.asarray((4, 5), dtype=jnp.int16)
+                ),
+                root_boundary=telemetry.decisions.root_boundary.at[:2].set(
+                    jnp.asarray((0, 1), dtype=jnp.int16)
+                ),
+                rule_id=telemetry.decisions.rule_id.at[:2].set(
+                    jnp.asarray((2, -1), dtype=jnp.int16)
+                ),
+                domain_width=telemetry.decisions.domain_width.at[:2].set(
+                    jnp.asarray((2, 1), dtype=jnp.uint8)
+                ),
+                relevant=telemetry.decisions.relevant.at[0].set(True),
+                choice_attempts=telemetry.decisions.choice_attempts.at[0].set(4),
+                feasible_children=telemetry.decisions.feasible_children.at[0].set(3),
+                contradictory_children=(
+                    telemetry.decisions.contradictory_children.at[0].set(1)
+                ),
+                completed_residuals=(
+                    telemetry.decisions.completed_residuals.at[0].set(2)
+                ),
+                truncated=jnp.asarray(True),
+            ),
+            selected_action_id=selected_action_id,
+            final_follow=outcome.success.final_follow,
+            final_violation=outcome.success.final_violation,
+            rule_follow_mask=outcome.success.rule_follow_mask,
+            rule_violation_mask=outcome.success.rule_violation_mask,
+            mistaken_actions=outcome.success.mistaken_actions,
+            card_notes=notes,
+            capacity_diagnostics=result.capacity_diagnostics,
+        )
+        return HSMProfiledSelectedActionComputation(
+            outcome=outcome,
+            telemetry=telemetry,
+        )
 
 
 @pytest.mark.jax
@@ -643,6 +1076,86 @@ def test_runner_reuses_one_compiled_step_and_evaluates_only_the_target(
 
 
 @pytest.mark.jax
+def test_default_report_appends_same_run_hsm_telemetry_and_card_beliefs() -> None:
+    """The default report materializes the selected computation's sidecar."""
+
+    run = run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        implementation=_FastSelectedHSM(),
+    )
+
+    assert run.success
+    assert "\nHSM PERSPECTIVE\n" in run.report
+    assert "Outer Observer Seat: 0" in run.report
+    assert "Acting Roster Player: 1" in run.report
+    assert "Historical Actor Frames: 0" in run.report
+    assert "Independent Outer-Perspective Evaluations: 1" in run.report
+    assert "\nHSM PROGRAM\n" in run.report
+    assert "Current Roots: 1" in run.report
+    assert "Represented Decisions: 4" in run.report
+    assert "Relevant Search Decisions: 3" in run.report
+    assert "Pruned Decisions: 1" in run.report
+    assert "\nHSM SEARCH\n" in run.report
+    assert "Selected Exact Solver Invocations: 1" in run.report
+    assert "Decision Choice Attempts: 7" in run.report
+    assert "Immediately Inconsistent Choices: 2" in run.report
+    assert "\nPHYSICAL FEASIBILITY\n" in run.report
+    assert "Semantic Cells Attempted: 5" in run.report
+    assert "Semantic Cells Verified: 4" in run.report
+    assert "Matching Traversals: 10" in run.report
+    assert "\nSEARCH REUSE AND SCHEDULING\n" in run.report
+    assert "Completed-State Reuses: 11" in run.report
+    assert "Backpressure Descents: 15" in run.report
+    assert "\nHSM RESULT\n" in run.report
+    assert "Final Classification: follow" in run.report
+    assert "Result Quantifier: universal Follow / existential Violation" in run.report
+    assert "\nHSM CARD BELIEFS\n" in run.report
+    assert "Perspective: outer observer" in run.report
+    assert "Representation: exact candidate sets, not probabilities" in run.report
+    assert "Candidate Identities: [R1 Y2]" in run.report
+    assert "Play Reasons: [R1]" in run.report
+    assert "Ready/Waiting Reasons: ready=[R1]; waiting=[Y2]" in run.report
+    assert "Save Reasons: five=[Y2]; two=[]; critical=[]" in run.report
+    assert "Prompt Reasons: [R1]" in run.report
+    assert "Finesse Reasons: [Y2]" in run.report
+    assert "diagnosis correlation" in run.report
+    assert "HSM DECISION LEDGER" not in run.report
+    assert "Diagnoses:" not in run.report
+
+
+@pytest.mark.jax
+def test_decision_detail_prints_bounded_ledger_only_when_requested() -> None:
+    """The opt-in ledger reports coordinates, work, pruning, and truncation."""
+
+    run = run_profile(
+        ProfileConfig(
+            replay_boundary=0,
+            preset_action_ids=(),
+            hsm_detail="decisions",
+        ),
+        implementation=_FastSelectedHSM(),
+    )
+
+    assert run.success
+    assert "\nHSM DECISION LEDGER\n" in run.report
+    assert "Decision Index: 0" in run.report
+    assert "Decision Kind: Branch" in run.report
+    assert "Card: 3" in run.report
+    assert "Source: 4" in run.report
+    assert "Root: 0" in run.report
+    assert "Rule: 2" in run.report
+    assert "Domain Width: 2" in run.report
+    assert "Status: relevant" in run.report
+    assert "Choice Attempts: 4" in run.report
+    assert "Feasible Children: 3" in run.report
+    assert "Contradictory Children: 1" in run.report
+    assert "Completed Residuals Below Decision: 2" in run.report
+    assert "Decision Index: 1" in run.report
+    assert "Status: pruned" in run.report
+    assert "Decision ledger truncated: yes" in run.report
+
+
+@pytest.mark.jax
 def test_illegal_preset_stops_before_target_hsm_dispatch() -> None:
     """An illegal traversal action is never substituted and starts no HSM."""
 
@@ -674,6 +1187,16 @@ def test_target_hsm_failure_is_typed_without_partial_semantic_output() -> None:
     assert run.failure_kind is ProfileWorkerFailureKind.HSM_EVALUATION
     assert "Failure: HSM_EVALUATION" in run.report
     assert "Selected-Action HSM Evaluations: 1" in run.report
+    assert "\nHSM RESULT\nResult: FAILED" in run.report
+    assert "Failure Phase:" in run.report
+    assert "Failure Reason: selected-action HSM evaluation failed" in run.report
+    assert "\nPARTIAL WORK TELEMETRY\n" in run.report
+    assert "Semantic Result Valid: no" in run.report
+    assert "Decision Choice Attempts Before Failure: 7" in run.report
+    assert "Completed Residuals Before Failure: 3" in run.report
+    assert "Counter Overflow: none" in run.report
+    assert "HSM CARD BELIEFS" not in run.report
+    assert "Final Classification:" not in run.report
     assert "Diagnoses:" not in run.report
 
 
@@ -805,7 +1328,8 @@ def test_installed_command_routes_supervised_success_to_stdout(
             ),
             (
                 "send({'kind': 'result', 'report': 'worker report\\n', "
-                f"'timings': {_AUTHORITATIVE_TIMINGS!r}}})"
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}}})"
             ),
             "send({'kind': 'exit'})",
             "stream.close()",
@@ -856,3 +1380,8 @@ def test_real_installed_boundary_zero_profile() -> None:
     assert "Result: OK" in completed.stdout
     assert "Unified Step Executable Compilations: 1" in completed.stdout
     assert "Selected-Action HSM Evaluations: 1" in completed.stdout
+    assert "Selected Exact Solver Invocations: 1" in completed.stdout
+    assert "Historical Roots: 0" in completed.stdout
+    assert "Mistaken Action Fixed-Point Passes: 0" in completed.stdout
+    assert "HSM CARD BELIEFS" in completed.stdout
+    assert "Representation: exact candidate sets, not probabilities" in completed.stdout

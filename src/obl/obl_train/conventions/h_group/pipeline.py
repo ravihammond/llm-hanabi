@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         FullDiagnosticMode,
         HSMEvaluationRequest,
         HSMFullDiagnosticOutcome,
+        HSMProfiledSelectedActionComputation,
         HSMSelectedActionOutcome,
         SelectedActionMode,
     )
@@ -238,9 +239,7 @@ def _compile_chronological_knowledge(
         compiled_program_invariant_defect,
     )
 
-    with jax.named_scope(
-        HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value
-    ):
+    with jax.named_scope(HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
         compilation = compile_chronological_knowledge(
             projection,
             request,
@@ -263,9 +262,7 @@ def _compile_boundary_zero_chronological_knowledge(
         compiled_program_invariant_defect,
     )
 
-    with jax.named_scope(
-        HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value
-    ):
+    with jax.named_scope(HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
         compilation = compile_boundary_zero_chronological_knowledge(
             projection,
             request,
@@ -345,9 +342,7 @@ def _solve_and_project_full_diagnostic(
     from .compiler import project_compiled_full_diagnostic
     from .outcomes import full_diagnostic_outcome
 
-    with jax.named_scope(
-        HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value
-    ):
+    with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         computation = project_compiled_full_diagnostic(
             projection,
             request,
@@ -375,9 +370,7 @@ def _solve_and_project_boundary_zero_full_diagnostic(
     from .compiler import project_boundary_zero_full_diagnostic
     from .outcomes import full_diagnostic_outcome
 
-    with jax.named_scope(
-        HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value
-    ):
+    with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         computation = project_boundary_zero_full_diagnostic(
             projection,
             request,
@@ -400,15 +393,14 @@ def _solve_and_project_selected_action(
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
-) -> HSMSelectedActionOutcome:
-    """Solve and publish one exact selected-action projection."""
+) -> HSMProfiledSelectedActionComputation:
+    """Solve once and retain both compact outcome and profiler sidecar."""
 
     from .compiler import project_compiled_knowledge
+    from .contract import HSMProfiledSelectedActionComputation
     from .outcomes import selected_action_outcome
 
-    with jax.named_scope(
-        HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value
-    ):
+    with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         result = project_compiled_knowledge(
             projection,
             request,
@@ -417,22 +409,259 @@ def _solve_and_project_selected_action(
             selected_action_id,
             capacity_manifest,
         )
-        return selected_action_outcome(
+        outcome = selected_action_outcome(
             result,
             request,
             selected_action_id,
             capacity_manifest=capacity_manifest,
         )
+        telemetry = _profile_telemetry_from_result(
+            result,
+            outcome,
+            request,
+            multi_root,
+            selected_action_id=selected_action_id,
+        )
+        return HSMProfiledSelectedActionComputation(
+            outcome=outcome,
+            telemetry=telemetry,
+        )
 
 
-def evaluate_selected_action_jax(
+def _profile_telemetry_from_result(
+    result: Any,
+    outcome: Any,
+    request: Any,
+    multi_root: Any,
+    *,
+    selected_action_id: jnp.ndarray,
+) -> Any:
+    """Project bounded profiler telemetry from the already-computed HSM Result."""
+
+    from .contract import (
+        HSM_PROFILE_COUNTER_COUNT,
+        MAX_HSM_PROFILE_DECISIONS,
+        HSMProfileCounter,
+        empty_hsm_profile_telemetry,
+    )
+    from .program import KnowledgeFrameKind
+    from .solver import profile_decision_coordinates
+
+    telemetry = empty_hsm_profile_telemetry()
+    program = multi_root.program
+    roots = multi_root.roots
+    historical_roots = roots.valid & (roots.root_boundary < request.target_boundary)
+    current_roots = roots.valid & (roots.root_boundary == request.target_boundary)
+    represented_decisions = jnp.sum(program.decisions.valid, dtype=jnp.int32)
+    relevant_decisions = jnp.sum(
+        result.solver_diagnostics.search_decision_mask,
+        dtype=jnp.int32,
+    )
+    frame_is_historical_actor = (
+        program.knowledge_frames.valid
+        & (
+            program.knowledge_frames.kind
+            == jnp.asarray(int(KnowledgeFrameKind.CURRENT_ACTOR), dtype=jnp.uint8)
+        )
+        & (program.knowledge_frames.boundary < request.target_boundary)
+    )
+    diagnostics = result.solver_diagnostics
+    search_values = (
+        diagnostics.selected_exact_solver_invocation_count.astype(jnp.int32),
+        diagnostics.mistaken_action_fixed_point_pass_count.astype(jnp.int32),
+        diagnostics.historical_multi_root_solver_invocation_count.astype(jnp.int32),
+        diagnostics.historical_root_evaluation_count.astype(jnp.int32),
+        diagnostics.decision_choice_attempt_count.astype(jnp.int32),
+        diagnostics.immediately_inconsistent_choice_count.astype(jnp.int32),
+        diagnostics.completed_branch_count.astype(jnp.int32),
+        diagnostics.retained_interpretation_count.astype(jnp.int32),
+        diagnostics.semantic_cell_attempt_count.astype(jnp.int32),
+        diagnostics.semantic_cell_verified_count.astype(jnp.int32),
+        diagnostics.knowledge_frame_solve_request_count.astype(jnp.int32),
+        diagnostics.cardinality_propagation_pass_count.astype(jnp.int32),
+        diagnostics.cardinality_pass_avoided_count.astype(jnp.int32),
+        diagnostics.matching_request_count.astype(jnp.int32),
+        diagnostics.complete_matching_traversal_count.astype(jnp.int32),
+        diagnostics.reused_residual_count.astype(jnp.int32),
+        diagnostics.cache_miss_count.astype(jnp.int32),
+        diagnostics.cache_fallback_count.astype(jnp.int32),
+        diagnostics.branch_create_count.astype(jnp.int32),
+        diagnostics.backpressure_count.astype(jnp.int32),
+        diagnostics.peak_active_lane_count.astype(jnp.int32),
+    )
+    if len(search_values) != HSM_PROFILE_COUNTER_COUNT:
+        raise AssertionError("profile counter schema is out of sync")
+    counter_limit = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+    counter_overflow = jnp.stack(
+        tuple(value == counter_limit for value in search_values)
+    )
+    exact_search_overflow_coordinates = jnp.asarray(
+        (
+            int(HSMProfileCounter.DECISION_CHOICE_ATTEMPTS),
+            int(HSMProfileCounter.IMMEDIATELY_INCONSISTENT_CHOICES),
+            int(HSMProfileCounter.COMPLETED_RESIDUALS),
+            int(HSMProfileCounter.SEMANTIC_CELLS_ATTEMPTED),
+            int(HSMProfileCounter.SEMANTIC_CELLS_VERIFIED),
+        ),
+        dtype=jnp.int32,
+    )
+    counter_overflow = counter_overflow.at[exact_search_overflow_coordinates].max(
+        diagnostics.search_counter_overflow
+    )
+    decision_capacity = min(
+        program.decisions.valid.shape[0],
+        MAX_HSM_PROFILE_DECISIONS,
+    )
+    decision_card, decision_source, decision_root, decision_rule = (
+        profile_decision_coordinates(program)
+    )
+    ledger = telemetry.decisions
+    ledger = ledger.replace(
+        valid=ledger.valid.at[:decision_capacity].set(
+            program.decisions.valid[:decision_capacity]
+        ),
+        decision_index=ledger.decision_index.at[:decision_capacity].set(
+            jnp.arange(decision_capacity, dtype=jnp.int16)
+        ),
+        kind=ledger.kind.at[:decision_capacity].set(
+            program.decisions.kind[:decision_capacity]
+        ),
+        card_id=ledger.card_id.at[:decision_capacity].set(
+            decision_card[:decision_capacity].astype(jnp.int8)
+        ),
+        source_id=ledger.source_id.at[:decision_capacity].set(
+            decision_source[:decision_capacity]
+        ),
+        root_boundary=ledger.root_boundary.at[:decision_capacity].set(
+            decision_root[:decision_capacity]
+        ),
+        rule_id=ledger.rule_id.at[:decision_capacity].set(
+            decision_rule[:decision_capacity]
+        ),
+        domain_width=ledger.domain_width.at[:decision_capacity].set(
+            jax.lax.population_count(
+                program.decisions.domain_mask[:decision_capacity]
+            ).astype(jnp.uint8)
+        ),
+        relevant=ledger.relevant.at[:decision_capacity].set(
+            diagnostics.search_decision_mask[:decision_capacity]
+        ),
+        choice_attempts=ledger.choice_attempts.at[:decision_capacity].set(
+            diagnostics.per_decision_choice_attempt_count[:decision_capacity]
+        ),
+        feasible_children=ledger.feasible_children.at[:decision_capacity].set(
+            diagnostics.per_decision_feasible_child_count[:decision_capacity]
+        ),
+        contradictory_children=ledger.contradictory_children.at[:decision_capacity].set(
+            diagnostics.per_decision_contradictory_child_count[:decision_capacity]
+        ),
+        completed_residuals=ledger.completed_residuals.at[:decision_capacity].set(
+            diagnostics.per_decision_completed_residual_count[:decision_capacity]
+        ),
+        counter_overflow=ledger.counter_overflow.at[:decision_capacity].set(
+            diagnostics.per_decision_counter_overflow[:decision_capacity]
+        ),
+        truncated=program.decisions.count > MAX_HSM_PROFILE_DECISIONS,
+    )
+    search = telemetry.search.replace(
+        selected_exact_solver_invocations=search_values[
+            int(HSMProfileCounter.SELECTED_EXACT_SOLVER_INVOCATIONS)
+        ],
+        mistaken_action_fixed_point_passes=search_values[
+            int(HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES)
+        ],
+        historical_multi_root_solver_invocations=search_values[
+            int(HSMProfileCounter.HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS)
+        ],
+        historical_roots_evaluated=search_values[
+            int(HSMProfileCounter.HISTORICAL_ROOTS_EVALUATED)
+        ],
+        decision_choice_attempts=search_values[
+            int(HSMProfileCounter.DECISION_CHOICE_ATTEMPTS)
+        ],
+        immediately_inconsistent_choices=search_values[
+            int(HSMProfileCounter.IMMEDIATELY_INCONSISTENT_CHOICES)
+        ],
+        completed_residuals=search_values[int(HSMProfileCounter.COMPLETED_RESIDUALS)],
+        retained_interpretations=search_values[
+            int(HSMProfileCounter.RETAINED_INTERPRETATIONS)
+        ],
+        semantic_cells_attempted=search_values[
+            int(HSMProfileCounter.SEMANTIC_CELLS_ATTEMPTED)
+        ],
+        semantic_cells_verified=search_values[
+            int(HSMProfileCounter.SEMANTIC_CELLS_VERIFIED)
+        ],
+        knowledge_frame_solves=search_values[
+            int(HSMProfileCounter.KNOWLEDGE_FRAME_SOLVES)
+        ],
+        cardinality_passes_executed=search_values[
+            int(HSMProfileCounter.CARDINALITY_PASSES_EXECUTED)
+        ],
+        cardinality_passes_avoided=search_values[
+            int(HSMProfileCounter.CARDINALITY_PASSES_AVOIDED)
+        ],
+        matching_requests=search_values[int(HSMProfileCounter.MATCHING_REQUESTS)],
+        matching_traversals=search_values[int(HSMProfileCounter.MATCHING_TRAVERSALS)],
+        completed_state_reuses=search_values[
+            int(HSMProfileCounter.COMPLETED_STATE_REUSES)
+        ],
+        cache_misses=search_values[int(HSMProfileCounter.CACHE_MISSES)],
+        cache_fallbacks=search_values[int(HSMProfileCounter.CACHE_FALLBACKS)],
+        parallel_lane_forks=search_values[int(HSMProfileCounter.PARALLEL_LANE_FORKS)],
+        backpressure_descents=search_values[
+            int(HSMProfileCounter.BACKPRESSURE_DESCENTS)
+        ],
+        peak_active_lanes=search_values[int(HSMProfileCounter.PEAK_ACTIVE_LANES)],
+        counter_overflow=counter_overflow,
+    )
+    return telemetry.replace(
+        semantic_result_valid=outcome.success_valid,
+        failure_category=outcome.failure.category,
+        failure_phase=outcome.failure.phase,
+        outer_observer_seat=request.perspective_player,
+        historical_actor_frames=jnp.sum(
+            frame_is_historical_actor,
+            dtype=jnp.int16,
+        ),
+        independent_outer_perspective_evaluations=jnp.asarray(1, dtype=jnp.int8),
+        program=telemetry.program.replace(
+            historical_roots=jnp.sum(historical_roots, dtype=jnp.int32),
+            current_roots=jnp.sum(current_roots, dtype=jnp.int32),
+            rule_candidates=jnp.sum(
+                program.action_licenses.valid,
+                dtype=jnp.int32,
+            ),
+            connections=jnp.sum(program.play_connections.valid, dtype=jnp.int32),
+            obligations=jnp.sum(program.obligations.valid, dtype=jnp.int32),
+            represented_decisions=represented_decisions,
+            relevant_search_decisions=relevant_decisions,
+            pruned_decisions=jnp.maximum(
+                represented_decisions - relevant_decisions,
+                0,
+            ),
+        ),
+        search=search,
+        decisions=ledger,
+        selected_action_id=selected_action_id,
+        final_follow=outcome.success.final_follow,
+        final_violation=outcome.success.final_violation,
+        rule_follow_mask=outcome.success.rule_follow_mask,
+        rule_violation_mask=outcome.success.rule_violation_mask,
+        mistaken_actions=result.mistaken_actions,
+        card_notes=result.card_notes,
+        capacity_diagnostics=result.capacity_diagnostics,
+    )
+
+
+def _evaluate_selected_action_computation_jax(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
-) -> HSMSelectedActionOutcome:
-    """Compose one fixed-capacity selected-action HSM as pure JAX.
+) -> HSMProfiledSelectedActionComputation:
+    """Compose one fixed-capacity selected-action HSM and telemetry as pure JAX.
 
     The caller owns the outer ``jax.jit`` boundary. Keeping the four semantic
     regions in this one function lets training and profiling compile them as
@@ -453,9 +682,11 @@ def evaluate_selected_action_jax(
     """
 
     from .contract import (
-        HSMSelectedActionOutcome,
         HSMInvariantDefect,
+        HSMProfiledSelectedActionComputation,
+        HSMSelectedActionOutcome,
         SelectedActionMode,
+        empty_hsm_profile_telemetry,
     )
     from .manifests import OutputMode
     from .outcomes import structural_preflight_failure_outcome
@@ -464,7 +695,9 @@ def evaluate_selected_action_jax(
     if capacity_manifest.output_mode is not OutputMode.SELECTED_ACTION:
         raise ValueError("pure-JAX selected-action evaluation requires its manifest")
 
-    def structural_failure(defect: jnp.ndarray) -> HSMSelectedActionOutcome:
+    def structural_failure(
+        defect: jnp.ndarray,
+    ) -> HSMProfiledSelectedActionComputation:
         published_defect = jnp.where(
             defect
             == jnp.asarray(
@@ -490,7 +723,20 @@ def evaluate_selected_action_jax(
             capacity_manifest=capacity_manifest,
         )
         assert isinstance(outcome, HSMSelectedActionOutcome)
-        return outcome
+        telemetry = empty_hsm_profile_telemetry().replace(
+            failure_category=outcome.failure.category,
+            failure_phase=outcome.failure.phase,
+            outer_observer_seat=request.perspective_player,
+            independent_outer_perspective_evaluations=jnp.asarray(
+                1,
+                dtype=jnp.int8,
+            ),
+            selected_action_id=selected_action_id,
+        )
+        return HSMProfiledSelectedActionComputation(
+            outcome=outcome,
+            telemetry=telemetry,
+        )
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
         projection = _project_observer_replay(
@@ -505,7 +751,7 @@ def evaluate_selected_action_jax(
             knowledge_queries_enabled=False,
         )
 
-        def compile_semantics(_: None) -> HSMSelectedActionOutcome:
+        def compile_semantics(_: None) -> HSMProfiledSelectedActionComputation:
             multi_root, semantic_defect = _compile_multi_root_semantics(
                 projection,
                 compilation,
@@ -514,7 +760,7 @@ def evaluate_selected_action_jax(
                 capacity_manifest=capacity_manifest,
             )
 
-            def solve(_: None) -> HSMSelectedActionOutcome:
+            def solve(_: None) -> HSMProfiledSelectedActionComputation:
                 return _solve_and_project_selected_action(
                     projection,
                     request,
@@ -545,6 +791,40 @@ def evaluate_selected_action_jax(
             lambda _: structural_failure(chronological_defect),
             operand=None,
         )
+
+
+def evaluate_profiled_selected_action_jax(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+    selected_action_id: jnp.ndarray,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> HSMProfiledSelectedActionComputation:
+    """Return a compact selected outcome and its same-run telemetry sidecar."""
+
+    return _evaluate_selected_action_computation_jax(
+        archive,
+        request,
+        selected_action_id,
+        capacity_manifest=capacity_manifest,
+    )
+
+
+def evaluate_selected_action_jax(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+    selected_action_id: jnp.ndarray,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> HSMSelectedActionOutcome:
+    """Return the ordinary compact outcome without changing its public shape."""
+
+    return _evaluate_selected_action_computation_jax(
+        archive,
+        request,
+        selected_action_id,
+        capacity_manifest=capacity_manifest,
+    ).outcome
 
 
 def evaluate_hsm_staged(
@@ -582,7 +862,10 @@ def evaluate_hsm_staged(
     from .outcomes import structural_preflight_failure_outcome
     from .program import CompiledProgramInvariantDefect
 
-    if not isinstance(output_mode, FullDiagnosticMode) or selected_action_id is not None:
+    if (
+        not isinstance(output_mode, FullDiagnosticMode)
+        or selected_action_id is not None
+    ):
         raise TypeError(
             "selected-action evaluation is pure JAX and cannot use the host stage "
             "executor"

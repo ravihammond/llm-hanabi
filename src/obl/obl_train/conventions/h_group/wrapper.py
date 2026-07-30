@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -10,7 +10,7 @@ from flax import struct
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
-from .api import HSMImplementation
+from .api import HSMImplementation, HSMProfileImplementation
 from .archive import HSMArchiveState
 from .config import SemanticProfile
 from .contract import ActionTimeClassificationRecord
@@ -18,9 +18,11 @@ from .evaluation import evaluation_generation_id
 from .runtime import (
     HGroupLaneState,
     complete_h_group_step,
+    evaluate_h_group_profiled_selected_action,
     evaluate_h_group_selected_action,
     initialize_h_group_lane,
     h_group_constraint_info,
+    skip_h_group_profiled_selected_action,
     skip_h_group_selected_action,
 )
 from .workflow_adapters import (
@@ -52,10 +54,16 @@ class HGroupWrapper(JaxMARLWrapper):
         *,
         implementation: HSMImplementation[HSMArchiveState],
         semantic_profile: SemanticProfile,
+        profile_hsm_telemetry: bool = False,
     ) -> None:
         super().__init__(env)
         self._implementation = implementation
+        self._profile_implementation = cast(
+            HSMProfileImplementation[HSMArchiveState],
+            implementation,
+        )
         self._semantic_profile = semantic_profile
+        self._profile_hsm_telemetry = profile_hsm_telemetry
         self._adapter = JAXMARLHSMAdapter(implementation)
 
     def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, HGroupWrapperState]:
@@ -78,7 +86,13 @@ class HGroupWrapper(JaxMARLWrapper):
         adaptive_constraint_lambda: Any = jnp.asarray(0.0),
         *,
         evaluate_hsm: Any = True,
-    ) -> tuple[Any, HGroupWrapperState, dict[str, jnp.ndarray], dict[str, jnp.ndarray], dict[str, Any]]:
+    ) -> tuple[
+        Any,
+        HGroupWrapperState,
+        dict[str, jnp.ndarray],
+        dict[str, jnp.ndarray],
+        dict[str, Any],
+    ]:
         """Advance one action and optionally classify it without direct shaping.
 
         Args:
@@ -94,9 +108,7 @@ class HGroupWrapper(JaxMARLWrapper):
         """
 
         del adaptive_constraint_lambda
-        static_evaluate_hsm = (
-            evaluate_hsm if isinstance(evaluate_hsm, bool) else None
-        )
+        static_evaluate_hsm = evaluate_hsm if isinstance(evaluate_hsm, bool) else None
         evaluate_hsm = jnp.asarray(evaluate_hsm)
         if evaluate_hsm.shape != () or evaluate_hsm.dtype != jnp.dtype(jnp.bool_):
             raise ValueError("evaluate_hsm must be a Boolean scalar")
@@ -116,9 +128,9 @@ class HGroupWrapper(JaxMARLWrapper):
             0,
             legal_by_agent.shape[-1] - 1,
         )
-        authority_action_legal = selected_in_range & legal_by_agent[
-            acting_agent, safe_selected_index
-        ]
+        authority_action_legal = (
+            selected_in_range & legal_by_agent[acting_agent, safe_selected_index]
+        )
         selected_action = jnp.where(
             selected_in_range,
             selected_index,
@@ -131,23 +143,46 @@ class HGroupWrapper(JaxMARLWrapper):
         perspective = state.hsm_lane.archive.current_player[
             state.hsm_lane.archive.transition_count
         ].astype(jnp.int8)
-        def evaluate_selected(_: None):
-            return evaluate_h_group_selected_action(
-                self._implementation,
-                state.hsm_lane,
-                perspective_player=perspective,
-                legal_action_mask=fixed_legal,
-                selected_action_id=selected_action,
-                semantic_profile=self._semantic_profile,
-            )
 
-        def skip_selected(_: None):
-            return skip_h_group_selected_action(
-                state.hsm_lane,
-                perspective_player=perspective,
-                selected_action_id=selected_action,
-                semantic_profile=self._semantic_profile,
-            )
+        if self._profile_hsm_telemetry:
+
+            def evaluate_branch(_: None):
+                return evaluate_h_group_profiled_selected_action(
+                    self._profile_implementation,
+                    state.hsm_lane,
+                    perspective_player=perspective,
+                    legal_action_mask=fixed_legal,
+                    selected_action_id=selected_action,
+                    semantic_profile=self._semantic_profile,
+                )
+
+            def skip_branch(_: None):
+                return skip_h_group_profiled_selected_action(
+                    state.hsm_lane,
+                    perspective_player=perspective,
+                    selected_action_id=selected_action,
+                    semantic_profile=self._semantic_profile,
+                )
+
+        else:
+
+            def evaluate_branch(_: None):
+                return evaluate_h_group_selected_action(
+                    self._implementation,
+                    state.hsm_lane,
+                    perspective_player=perspective,
+                    legal_action_mask=fixed_legal,
+                    selected_action_id=selected_action,
+                    semantic_profile=self._semantic_profile,
+                )
+
+            def skip_branch(_: None):
+                return skip_h_group_selected_action(
+                    state.hsm_lane,
+                    perspective_player=perspective,
+                    selected_action_id=selected_action,
+                    semantic_profile=self._semantic_profile,
+                )
 
         should_evaluate_hsm = evaluate_hsm & authority_action_legal
         if (
@@ -155,34 +190,40 @@ class HGroupWrapper(JaxMARLWrapper):
             and not isinstance(authority_action_legal, jax.core.Tracer)
             and bool(authority_action_legal)
         ):
-            evaluated_lane, action_time, hsm_success = evaluate_selected(None)
+            selected_result = evaluate_branch(None)
             hsm_was_evaluated = jnp.asarray(True, dtype=jnp.bool_)
-        elif (
-            static_evaluate_hsm is True
-            and not isinstance(authority_action_legal, jax.core.Tracer)
+        elif static_evaluate_hsm is True and not isinstance(
+            authority_action_legal, jax.core.Tracer
         ):
-            evaluated_lane, action_time, hsm_success = skip_selected(None)
+            selected_result = skip_branch(None)
             hsm_was_evaluated = jnp.asarray(False, dtype=jnp.bool_)
         elif static_evaluate_hsm is True:
-            evaluated_lane, action_time, hsm_success = evaluate_selected(None)
+            selected_result = evaluate_branch(None)
             hsm_was_evaluated = jnp.asarray(True, dtype=jnp.bool_)
         elif static_evaluate_hsm is False:
-            evaluated_lane, action_time, hsm_success = skip_selected(None)
+            selected_result = skip_branch(None)
             hsm_was_evaluated = jnp.asarray(False, dtype=jnp.bool_)
         elif isinstance(should_evaluate_hsm, jax.core.Tracer):
-            evaluated_lane, action_time, hsm_success = jax.lax.cond(
+            selected_result = jax.lax.cond(
                 should_evaluate_hsm,
-                evaluate_selected,
-                skip_selected,
+                evaluate_branch,
+                skip_branch,
                 operand=None,
             )
             hsm_was_evaluated = should_evaluate_hsm
         elif bool(should_evaluate_hsm):
-            evaluated_lane, action_time, hsm_success = evaluate_selected(None)
+            selected_result = evaluate_branch(None)
             hsm_was_evaluated = jnp.asarray(True, dtype=jnp.bool_)
         else:
-            evaluated_lane, action_time, hsm_success = skip_selected(None)
+            selected_result = skip_branch(None)
             hsm_was_evaluated = jnp.asarray(False, dtype=jnp.bool_)
+        if self._profile_hsm_telemetry:
+            evaluated_lane, action_time, hsm_success, profile_telemetry = (
+                selected_result
+            )
+        else:
+            evaluated_lane, action_time, hsm_success = selected_result
+            profile_telemetry = None
         step_succeeded = hsm_success & authority_action_legal
 
         obs, next_env_state, reward, done, authority_info = self._env.step(
@@ -213,9 +254,7 @@ class HGroupWrapper(JaxMARLWrapper):
             lambda value: jnp.where(step_succeeded, value, jnp.zeros_like(value)),
             authority_info,
         )
-        next_generation_id = _next_generation_id(
-            state.hsm_lane.archive.generation_id
-        )
+        next_generation_id = _next_generation_id(state.hsm_lane.archive.generation_id)
         lane, generation_was_reset = complete_h_group_step(
             self._implementation,
             evaluated_lane,
@@ -242,6 +281,7 @@ class HGroupWrapper(JaxMARLWrapper):
             hsm_evaluated=hsm_was_evaluated,
             authority_action_legal=authority_action_legal,
             agents=self.agents,
+            profile_telemetry=profile_telemetry,
         )
         return (
             obs,
@@ -250,6 +290,7 @@ class HGroupWrapper(JaxMARLWrapper):
             done,
             info,
         )
+
 
 def _next_generation_id(generation_id: jnp.ndarray) -> jnp.ndarray:
     """Return a nonzero lane-local generation identity with wrap handling."""
@@ -269,6 +310,7 @@ def _h_group_step_info(
     hsm_evaluated: jnp.ndarray,
     authority_action_legal: jnp.ndarray,
     agents: list[str],
+    profile_telemetry: Any | None = None,
 ) -> dict[str, Any]:
     """Publish detached canonical HSM observations and authority reward."""
 
@@ -282,14 +324,10 @@ def _h_group_step_info(
             "hsm_follow": constraint_info["hsm_follow"],
             "hsm_violation": constraint_info["hsm_violation"],
             "hsm_action_time": jax.tree.map(
-                lambda value: jnp.broadcast_to(
-                    value, (num_agents,) + value.shape
-                ),
+                lambda value: jnp.broadcast_to(value, (num_agents,) + value.shape),
                 action_time,
             ),
-            "hsm_generation_was_reset": jnp.full(
-                (num_agents,), generation_was_reset
-            ),
+            "hsm_generation_was_reset": jnp.full((num_agents,), generation_was_reset),
             "hsm_failure_valid": jnp.full((num_agents,), failure_valid),
             "hsm_evaluated": jnp.full((num_agents,), hsm_evaluated),
             "authority_action_legal": jnp.full(
@@ -298,4 +336,12 @@ def _h_group_step_info(
             ),
         }
     )
+    if profile_telemetry is not None:
+        info["hsm_profile_telemetry"] = jax.tree.map(
+            lambda value: jnp.broadcast_to(
+                value,
+                (num_agents,) + value.shape,
+            ),
+            profile_telemetry,
+        )
     return info

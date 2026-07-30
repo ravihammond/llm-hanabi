@@ -27,7 +27,15 @@ from obl.obl_train.wrappers import ConventionRewardLogWrapper
 from . import api
 from .archive import ArchiveReplaySpine
 from .config import semantic_profile_from_config
-from .contract import MAX_TRANSITIONS
+from .contract import (
+    MAX_TRANSITIONS,
+    Classifier,
+    HSMEvaluationFailureCategory,
+    HSMEvaluationPhase,
+    HSMProfileCounter,
+    HSMProfileTelemetry,
+    empty_hsm_profile_telemetry,
+)
 from .profile_instrumentation import (
     HSMRegionMeasurement,
     unavailable_region_measurements,
@@ -41,6 +49,7 @@ from .profile_supervisor import (
     ProfileWorkerFailureKind,
     ProfileWorkerPhase,
 )
+from .program import DecisionKind
 from .wrapper import HGroupWrapper
 
 
@@ -54,6 +63,7 @@ class ProfileConfig:
     model_seed: int = 0
     preset_action_ids: tuple[int, ...] | None = None
     num_players: int = 2
+    hsm_detail: str | None = None
     memory_limit_bytes: int = DEFAULT_MEMORY_LIMIT_BYTES
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     heartbeat_interval_seconds: float = DEFAULT_HEARTBEAT_INTERVAL_SECONDS
@@ -92,6 +102,8 @@ class ProfileConfig:
             raise ValueError(
                 "the fixed-capacity selected-action profiler supports two players"
             )
+        if self.hsm_detail not in (None, "decisions"):
+            raise ValueError("HSM detail must be 'decisions' when supplied")
         if self.replay_boundary > MAX_TRANSITIONS:
             raise ValueError("Replay Boundary exceeds the fixed two-player capacity")
         if self.memory_limit_bytes <= 0:
@@ -120,6 +132,7 @@ class ProfileRun:
     report: str
     failure_kind: ProfileWorkerFailureKind | None = None
     timings: dict[str, float | None] = field(default_factory=dict)
+    hsm_search_counters: dict[str, int] = field(default_factory=dict)
 
 
 class _ProfileStepState(NamedTuple):
@@ -141,6 +154,7 @@ class _ProfileStepMetrics(NamedTuple):
     selected_action_id: jnp.ndarray
     selected_follow: jnp.ndarray
     selected_violation: jnp.ndarray
+    hsm_profile_telemetry: HSMProfileTelemetry
 
 
 def _seconds(start_ns: int, end_ns: int) -> float:
@@ -189,6 +203,7 @@ def _initialize_profile_environment(
             authority,
             implementation=hsm,
             semantic_profile=semantic_profile_from_config({}),
+            profile_hsm_telemetry=True,
         )
     )
     reset_keys = jax.random.split(
@@ -341,6 +356,10 @@ def _make_profile_step(
             selected_action_id = info["hsm_action_time"].selected_action_id[
                 acting_roster_player
             ]
+            profile_telemetry = jax.tree.map(
+                lambda value: value[acting_roster_player],
+                info["hsm_profile_telemetry"],
+            )
             metrics = _ProfileStepMetrics(
                 step_executed=jnp.asarray(True, dtype=jnp.bool_),
                 authority_action_legal=authority_action_legal,
@@ -351,6 +370,7 @@ def _make_profile_step(
                 selected_action_id=selected_action_id,
                 selected_follow=jnp.any(info["hsm_follow"]),
                 selected_violation=jnp.any(info["hsm_violation"]),
+                hsm_profile_telemetry=profile_telemetry,
             )
             next_active = (
                 authority_action_legal & ~returned_episode & ~hsm_failure_valid
@@ -368,6 +388,7 @@ def _make_profile_step(
                 selected_action_id=jnp.asarray(-1, dtype=jnp.int8),
                 selected_follow=jnp.asarray(False, dtype=jnp.bool_),
                 selected_violation=jnp.asarray(False, dtype=jnp.bool_),
+                hsm_profile_telemetry=empty_hsm_profile_telemetry(),
             )
             return _ProfileStepState(current_production, state.active), metrics
 
@@ -414,6 +435,265 @@ _REGION_LABELS = {
 }
 
 
+_IDENTITY_COLOR_LABELS = ("R", "Y", "G", "W", "B")
+
+
+def _identity_set(identity_mask: int) -> str:
+    """Render one exact Physical Card Identity mask in canonical order."""
+
+    identities = [
+        f"{_IDENTITY_COLOR_LABELS[identity // 5]}{identity % 5 + 1}"
+        for identity in range(25)
+        if identity_mask & (1 << identity)
+    ]
+    return f"[{' '.join(identities)}]"
+
+
+def _classification_label(follow: bool, violation: bool) -> str:
+    """Render the compact selected-action classification."""
+
+    return {
+        (False, False): "neither",
+        (True, False): "follow",
+        (False, True): "violation",
+        (True, True): "follow and violation",
+    }[(follow, violation)]
+
+
+def _rule_label(classifier: Classifier) -> str:
+    """Render one stable HSM Classification Row label."""
+
+    return classifier.name.replace("_", " ").title().replace("Mcvp", "MCVP")
+
+
+def _format_decision_ledger(
+    telemetry: HSMProfileTelemetry,
+) -> tuple[str, ...]:
+    """Render the bounded per-Decision aggregate ledger."""
+
+    ledger = telemetry.decisions
+    rows: list[str] = ["", "HSM DECISION LEDGER"]
+    overflow_labels = (
+        "Choice Attempts",
+        "Feasible Children",
+        "Contradictory Children",
+        "Completed Residuals",
+    )
+
+    def coordinate(value: int) -> str:
+        return "n/a" if value < 0 else str(value)
+
+    for row, valid in enumerate(ledger.valid):
+        if not bool(valid):
+            continue
+        kind_value = int(ledger.kind[row])
+        try:
+            kind = DecisionKind(kind_value).name.replace("_", " ").title()
+        except ValueError:
+            kind = f"Unknown ({kind_value})"
+        overflowed = [
+            label
+            for index, label in enumerate(overflow_labels)
+            if bool(ledger.counter_overflow[row, index])
+        ]
+        rows.extend(
+            (
+                f"Decision Index: {int(ledger.decision_index[row])}",
+                f"Decision Kind: {kind}",
+                "Associated Coordinate:",
+                f"  Card: {coordinate(int(ledger.card_id[row]))}",
+                f"  Source: {coordinate(int(ledger.source_id[row]))}",
+                f"  Root: {coordinate(int(ledger.root_boundary[row]))}",
+                f"  Rule: {coordinate(int(ledger.rule_id[row]))}",
+                f"Domain Width: {int(ledger.domain_width[row])}",
+                ("Status: " + ("relevant" if bool(ledger.relevant[row]) else "pruned")),
+                f"Choice Attempts: {int(ledger.choice_attempts[row])}",
+                f"Feasible Children: {int(ledger.feasible_children[row])}",
+                (
+                    "Contradictory Children: "
+                    f"{int(ledger.contradictory_children[row])}"
+                ),
+                (
+                    "Completed Residuals Below Decision: "
+                    f"{int(ledger.completed_residuals[row])}"
+                ),
+                (
+                    "Counter Overflow: "
+                    + ("none" if not overflowed else ", ".join(overflowed))
+                ),
+                "",
+            )
+        )
+    rows.append(
+        "Decision ledger truncated: " + ("yes" if bool(ledger.truncated) else "no")
+    )
+    return tuple(rows)
+
+
+def _format_hsm_telemetry_sections(
+    telemetry: HSMProfileTelemetry,
+    *,
+    acting_roster_player: int,
+    include_decisions: bool,
+) -> tuple[str, ...]:
+    """Materialize structured same-run HSM summaries and aggregate card notes."""
+
+    program = telemetry.program
+    search = telemetry.search
+    overflowed = [
+        counter.name.replace("_", " ").title()
+        for counter in HSMProfileCounter
+        if bool(search.counter_overflow[int(counter)])
+    ]
+    overflow_label = "none" if not overflowed else ", ".join(overflowed)
+    rule_rows = []
+    for classifier in Classifier:
+        rule_rows.append(
+            f"{_rule_label(classifier)}="
+            + _classification_label(
+                bool(telemetry.rule_follow_mask[int(classifier)]),
+                bool(telemetry.rule_violation_mask[int(classifier)]),
+            )
+        )
+    mistaken_rows = [
+        str(int(telemetry.mistaken_actions.transition_index[row]))
+        for row, valid in enumerate(telemetry.mistaken_actions.valid)
+        if bool(valid)
+    ]
+    mistaken_label = "none" if not mistaken_rows else f"[{' '.join(mistaken_rows)}]"
+    card_rows: list[str] = []
+    notes = telemetry.card_notes
+    for slot, valid in enumerate(notes.valid):
+        if not bool(valid):
+            continue
+        card_rows.extend(
+            (
+                f"Card {slot} (Stable Card ID {int(notes.stable_card_id[slot])})",
+                (
+                    "  Candidate Identities: "
+                    f"{_identity_set(int(notes.candidate_identity_mask[slot]))}"
+                ),
+                f"  Play Reasons: {_identity_set(int(notes.play_identity_mask[slot]))}",
+                (
+                    "  Ready/Waiting Reasons: "
+                    f"ready={_identity_set(int(notes.ready_play_identity_mask[slot]))}; "
+                    f"waiting={_identity_set(int(notes.waiting_play_identity_mask[slot]))}"
+                ),
+                (
+                    "  Save Reasons: "
+                    f"five={_identity_set(int(notes.five_save_identity_mask[slot]))}; "
+                    f"two={_identity_set(int(notes.two_save_identity_mask[slot]))}; "
+                    "critical="
+                    f"{_identity_set(int(notes.critical_save_identity_mask[slot]))}"
+                ),
+                (
+                    "  Prompt Reasons: "
+                    f"{_identity_set(int(notes.prompt_identity_mask[slot]))}"
+                ),
+                (
+                    "  Finesse Reasons: "
+                    f"{_identity_set(int(notes.finesse_identity_mask[slot]))}"
+                ),
+                (
+                    "  Good-Touch Reasons: "
+                    f"{_identity_set(int(notes.good_touch_identity_mask[slot]))}"
+                ),
+                f"  Trash Reasons: {_identity_set(int(notes.trash_identity_mask[slot]))}",
+            )
+        )
+    if not card_rows:
+        card_rows.append("No valid current-hand card notes.")
+    return (
+        "",
+        "HSM PERSPECTIVE",
+        f"Outer Observer Seat: {int(telemetry.outer_observer_seat)}",
+        f"Acting Roster Player: {acting_roster_player}",
+        f"Historical Actor Frames: {int(telemetry.historical_actor_frames)}",
+        (
+            "Independent Outer-Perspective Evaluations: "
+            f"{int(telemetry.independent_outer_perspective_evaluations)}"
+        ),
+        "",
+        "HSM PROGRAM",
+        f"Historical Roots: {int(program.historical_roots)}",
+        f"Current Roots: {int(program.current_roots)}",
+        f"Rule Candidates: {int(program.rule_candidates)}",
+        f"Connections: {int(program.connections)}",
+        f"Obligations: {int(program.obligations)}",
+        f"Represented Decisions: {int(program.represented_decisions)}",
+        f"Relevant Search Decisions: {int(program.relevant_search_decisions)}",
+        f"Pruned Decisions: {int(program.pruned_decisions)}",
+        "",
+        "HSM SEARCH",
+        (
+            "Selected Exact Solver Invocations: "
+            f"{int(search.selected_exact_solver_invocations)}"
+        ),
+        (
+            "Mistaken Action Fixed-Point Passes: "
+            f"{int(search.mistaken_action_fixed_point_passes)}"
+        ),
+        (
+            "Historical Multi-Root Solver Invocations: "
+            f"{int(search.historical_multi_root_solver_invocations)}"
+        ),
+        f"Historical Roots Evaluated: {int(search.historical_roots_evaluated)}",
+        f"Decision Choice Attempts: {int(search.decision_choice_attempts)}",
+        (
+            "Immediately Inconsistent Choices: "
+            f"{int(search.immediately_inconsistent_choices)}"
+        ),
+        f"Completed Residuals: {int(search.completed_residuals)}",
+        f"Retained Interpretations: {int(search.retained_interpretations)}",
+        "",
+        "PHYSICAL FEASIBILITY",
+        f"Semantic Cells Attempted: {int(search.semantic_cells_attempted)}",
+        f"Semantic Cells Verified: {int(search.semantic_cells_verified)}",
+        f"Knowledge-Frame Solves: {int(search.knowledge_frame_solves)}",
+        ("Cardinality Passes Executed: " f"{int(search.cardinality_passes_executed)}"),
+        f"Cardinality Passes Avoided: {int(search.cardinality_passes_avoided)}",
+        f"Matching Requests: {int(search.matching_requests)}",
+        f"Matching Traversals: {int(search.matching_traversals)}",
+        "",
+        "SEARCH REUSE AND SCHEDULING",
+        f"Completed-State Reuses: {int(search.completed_state_reuses)}",
+        f"Cache Misses: {int(search.cache_misses)}",
+        f"Cache Fallbacks: {int(search.cache_fallbacks)}",
+        f"Parallel Lane Forks: {int(search.parallel_lane_forks)}",
+        f"Backpressure Descents: {int(search.backpressure_descents)}",
+        f"Peak Active Lanes: {int(search.peak_active_lanes)}",
+        f"Counter Overflow: {overflow_label}",
+        "",
+        "HSM RESULT",
+        f"Selected Action: {int(telemetry.selected_action_id)}",
+        (
+            "Final Classification: "
+            + _classification_label(
+                bool(telemetry.final_follow),
+                bool(telemetry.final_violation),
+            )
+        ),
+        f"Rule Classification: {'; '.join(rule_rows)}",
+        f"Mistaken Actions: {mistaken_label}",
+        "Result Quantifier: universal Follow / existential Violation",
+        (
+            "Diagnostic Capacity Used: "
+            f"{int(telemetry.diagnostic_capacity_used)} "
+            "(aggregate selected-action mode; diagnoses not materialized)"
+        ),
+        "",
+        "HSM CARD BELIEFS",
+        "Perspective: outer observer",
+        "Representation: exact candidate sets, not probabilities",
+        *card_rows,
+        (
+            "Note: aggregate candidate sets do not preserve cross-card diagnosis "
+            "correlation; diagnosis-by-diagnosis worlds are not materialized."
+        ),
+        *(_format_decision_ledger(telemetry) if include_decisions else ()),
+    )
+
+
 def _format_production_success_report(
     config: ProfileConfig,
     *,
@@ -423,15 +703,11 @@ def _format_production_success_report(
     selected_violation: bool,
     timings: dict[str, float | None],
     regions: tuple[HSMRegionMeasurement, ...],
+    telemetry: HSMProfileTelemetry | None = None,
 ) -> str:
     """Render one stable report without inventing internal host stages."""
 
-    selected_result = {
-        (False, False): "neither",
-        (True, False): "follow",
-        (False, True): "violation",
-        (True, True): "follow and violation",
-    }[(selected_follow, selected_violation)]
+    selected_result = _classification_label(selected_follow, selected_violation)
     region_rows = tuple(
         (
             f"{_REGION_LABELS.get(measurement.name, measurement.name)}: "
@@ -491,6 +767,15 @@ def _format_production_success_report(
                 "Note: compiled regions may overlap, fuse, or be reordered; "
                 "their durations are not additive."
             ),
+            *(
+                ()
+                if telemetry is None
+                else _format_hsm_telemetry_sections(
+                    telemetry,
+                    acting_roster_player=acting_roster_player,
+                    include_decisions=config.hsm_detail == "decisions",
+                )
+            ),
             "",
         )
     )
@@ -506,6 +791,7 @@ def _format_production_failure_report(
     step_executions: int = 0,
     earlier_hsm_evaluations: int = 0,
     target_hsm_evaluations: int = 0,
+    telemetry: HSMProfileTelemetry | None = None,
 ) -> str:
     """Render one complete failure without partial semantic output."""
 
@@ -534,6 +820,50 @@ def _format_production_failure_report(
             ),
         )
     )
+    hsm_rows: tuple[str, ...] = ()
+    if telemetry is not None:
+        phase_value = int(telemetry.failure_phase)
+        category_value = int(telemetry.failure_category)
+        try:
+            phase = HSMEvaluationPhase(phase_value).name.replace("_", " ").title()
+        except ValueError:
+            phase = f"Unknown ({phase_value})"
+        try:
+            category = (
+                HSMEvaluationFailureCategory(category_value)
+                .name.replace("_", " ")
+                .title()
+            )
+        except ValueError:
+            category = f"Unknown ({category_value})"
+        overflowed = [
+            counter.name.replace("_", " ").title()
+            for counter in HSMProfileCounter
+            if bool(telemetry.search.counter_overflow[int(counter)])
+        ]
+        hsm_rows = (
+            "",
+            "HSM RESULT",
+            "Result: FAILED",
+            f"Failure Phase: {phase}",
+            f"Failure Category: {category}",
+            f"Failure Reason: {message}",
+            "",
+            "PARTIAL WORK TELEMETRY",
+            "Semantic Result Valid: no",
+            (
+                "Decision Choice Attempts Before Failure: "
+                f"{int(telemetry.search.decision_choice_attempts)}"
+            ),
+            (
+                "Completed Residuals Before Failure: "
+                f"{int(telemetry.search.completed_residuals)}"
+            ),
+            (
+                "Counter Overflow: "
+                + ("none" if not overflowed else ", ".join(overflowed))
+            ),
+        )
     return "\n".join(
         (
             "HSM PROFILER",
@@ -554,6 +884,7 @@ def _format_production_failure_report(
             f"Earlier-Turn HSM Evaluations: {earlier_hsm_evaluations}",
             f"Selected-Action HSM Evaluations: {target_hsm_evaluations}",
             *timing_rows,
+            *hsm_rows,
             "",
         )
     )
@@ -593,6 +924,7 @@ def _finish_failure(
     clock_ns: Callable[[], int],
     materialization_started: int,
     failure_kind: ProfileWorkerFailureKind,
+    telemetry: HSMProfileTelemetry | None = None,
 ) -> ProfileRun:
     """Materialize a failure twice so its displayed duration is authoritative."""
 
@@ -604,6 +936,7 @@ def _finish_failure(
         step_executions=step_executions,
         earlier_hsm_evaluations=earlier_hsm_evaluations,
         target_hsm_evaluations=target_hsm_evaluations,
+        telemetry=telemetry,
     )
     timings["materialization"] = _seconds(
         materialization_started,
@@ -619,6 +952,7 @@ def _finish_failure(
             step_executions=step_executions,
             earlier_hsm_evaluations=earlier_hsm_evaluations,
             target_hsm_evaluations=target_hsm_evaluations,
+            telemetry=telemetry,
         ),
         failure_kind=failure_kind,
         timings=timings,
@@ -836,12 +1170,14 @@ def run_profile(
             clock_ns=clock_ns,
             materialization_started=materialization_started,
             failure_kind=ProfileWorkerFailureKind.HSM_EVALUATION,
+            telemetry=target_metrics.hsm_profile_telemetry,
         )
 
     acting_roster_player = int(target_metrics.acting_roster_player)
     selected_action_id = int(target_metrics.selected_action_id)
     selected_follow = bool(target_metrics.selected_follow)
     selected_violation = bool(target_metrics.selected_violation)
+    telemetry = target_metrics.hsm_profile_telemetry
     _format_production_success_report(
         config,
         acting_roster_player=acting_roster_player,
@@ -850,6 +1186,7 @@ def run_profile(
         selected_violation=selected_violation,
         timings=timings,
         regions=unavailable_region_measurements(),
+        telemetry=telemetry,
     )
     timings["materialization"] = _seconds(
         materialization_started,
@@ -865,8 +1202,16 @@ def run_profile(
             selected_violation=selected_violation,
             timings=timings,
             regions=unavailable_region_measurements(),
+            telemetry=telemetry,
         ),
         timings=timings,
+        hsm_search_counters={
+            "selected_exact_solver_invocations": int(
+                telemetry.search.selected_exact_solver_invocations
+            ),
+            "decision_choice_attempts": int(telemetry.search.decision_choice_attempts),
+            "semantic_cells_verified": int(telemetry.search.semantic_cells_verified),
+        },
     )
 
 
@@ -928,6 +1273,7 @@ def parse_profile_args(
         help="comma-separated actions for turns before the target boundary",
     )
     parser.add_argument("--num-players", type=int, choices=(2,), default=2)
+    parser.add_argument("--hsm-detail", choices=("decisions",), default=None)
     parser.add_argument(
         "--memory-limit-gib",
         type=_positive_float,
@@ -970,6 +1316,7 @@ def parse_profile_args(
             model_seed=args.model_seed,
             preset_action_ids=args.preset_action_ids,
             num_players=args.num_players,
+            hsm_detail=args.hsm_detail,
             memory_limit_bytes=int(args.memory_limit_gib * 1024**3),
             timeout_seconds=args.timeout_seconds,
             heartbeat_interval_seconds=args.heartbeat_interval_seconds,

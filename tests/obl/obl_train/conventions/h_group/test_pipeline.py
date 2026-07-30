@@ -281,15 +281,15 @@ def test_selected_license_working_sets_use_the_manifest_root_bound() -> None:
         valid=licenses.valid.at[source_rows].set(True),
         root_boundary=licenses.root_boundary.at[source_rows].set(0),
         action_id=licenses.action_id.at[source_rows].set(5),
-        physical_predicate_count=licenses.physical_predicate_count.at[
-            source_rows
-        ].set(1),
+        physical_predicate_count=licenses.physical_predicate_count.at[source_rows].set(
+            1
+        ),
         physical_card_ids=licenses.physical_card_ids.at[source_rows, 0].set(
             jnp.arange(3, dtype=jnp.int32)
         ),
-        physical_identity_masks=licenses.physical_identity_masks.at[
-            source_rows, 0
-        ].set(jnp.uint32(1)),
+        physical_identity_masks=licenses.physical_identity_masks.at[source_rows, 0].set(
+            jnp.uint32(1)
+        ),
     )
     root_license_capacity = NUM_CLASSIFIERS * (manifest.topology.hand_size + 2)
     selected_rows = licenses.valid & (licenses.action_id == 5)
@@ -431,6 +431,77 @@ def test_mistaken_fixed_point_skips_history_without_violation_licenses() -> None
 
     assert not bool(jnp.any(resolved.valid))
     assert int(work.matching_requests) == 0
+
+
+def test_mistaken_fixed_point_counts_actual_passes_and_historical_roots() -> None:
+    """Historical invocation telemetry follows executed fixed-point passes."""
+
+    manifest = h_group_manifests.generate_fixed_selected_action_manifest(2)
+    program = h_group_program.empty_constraint_program(manifest)
+    licenses = program.action_licenses.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.action_licenses.valid.at[0].set(True),
+        positive=program.action_licenses.positive.at[0].set(True),
+        root_boundary=program.action_licenses.root_boundary.at[0].set(0),
+        action_id=program.action_licenses.action_id.at[0].set(5),
+        kind=program.action_licenses.kind.at[0].set(
+            int(h_group_program.LicenseKind.VIOLATION)
+        ),
+    )
+    roots = h_group_compiler.CompiledSemanticRootIndex(
+        valid=jnp.asarray((True, True)),
+        outer_observer=jnp.asarray(0, dtype=jnp.int8),
+        root_boundary=jnp.asarray((0, 1), dtype=jnp.int16),
+        historical_actor=jnp.asarray((0, 1), dtype=jnp.int8),
+        accepted_action_id=jnp.asarray((5, -1), dtype=jnp.int8),
+        clue_guard_id=jnp.full((2, MAX_ACTIONS), -1, dtype=jnp.int32),
+        license_start=jnp.asarray((0, 1), dtype=jnp.int32),
+        license_count=jnp.asarray((1, 0), dtype=jnp.int32),
+        hand_valid=jnp.zeros((2, MAX_HAND_SIZE), dtype=jnp.bool_),
+        hand_card_ids=jnp.full((2, MAX_HAND_SIZE), -1, dtype=jnp.int8),
+        candidate_identity_masks=jnp.zeros(
+            (2, MAX_HAND_SIZE),
+            dtype=jnp.uint32,
+        ),
+    )
+    compiled = h_group_compiler.CompiledMultiRootSemantics(
+        program=program.replace(action_licenses=licenses),
+        roots=roots,
+        root_legal_action_mask=jnp.zeros((2, MAX_ACTIONS), dtype=jnp.bool_),
+        root_source_transition_mask=jnp.zeros(
+            (2, MAX_TRANSITIONS),
+            dtype=jnp.bool_,
+        ),
+    )
+    request = _selected_request(jnp.asarray(1, dtype=jnp.int16))
+    initial = empty_hsm_result(
+        generation_id=jnp.asarray(2, dtype=jnp.uint32),
+        request=request,
+    ).mistaken_actions
+
+    def exact_solver(*args, **kwargs):
+        del args, kwargs
+        return h_group_solver.MultiRootExactSummary(
+            root_valid=jnp.asarray((True, False)),
+            satisfiable=jnp.asarray((True, False)),
+            universal_final_violation=jnp.asarray((False, False)),
+            universal_rule_violation_mask=jnp.zeros(
+                (2, NUM_CLASSIFIERS),
+                dtype=jnp.bool_,
+            ),
+            knowledge_work=h_group_solver.empty_knowledge_work_counts(),
+        )
+
+    _, work = h_group_compiler._resolve_mistaken_actions(
+        request,
+        compiled,
+        initial,
+        exact_solver=exact_solver,
+    )
+
+    assert int(work.mistaken_action_fixed_point_passes) == 1
+    assert int(work.historical_multi_root_solver_invocations) == 1
+    assert int(work.historical_roots_evaluated) == 1
 
 
 @pytest.mark.parametrize(

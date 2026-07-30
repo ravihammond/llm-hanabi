@@ -43,8 +43,8 @@ from obl.obl_train.conventions.h_group.outcomes import (
     require_full_diagnostic_success,
 )
 from obl.obl_train.conventions.h_group.solver import (
-    KnowledgeWorkCounts,
     MultiRootExactSummary,
+    empty_knowledge_work_counts,
     empty_multi_root_exact_summary,
 )
 
@@ -162,7 +162,7 @@ def test_historical_knowledge_work_is_included_in_public_diagnostics() -> None:
         generation_id=jnp.asarray(180, dtype=jnp.uint32),
         request=request,
     )
-    work = KnowledgeWorkCounts(
+    work = empty_knowledge_work_counts().replace(
         frame_solve_requests=jnp.asarray(5, dtype=jnp.int32),
         frame_cache_hits=jnp.asarray(2, dtype=jnp.int32),
         frame_cache_misses=jnp.asarray(3, dtype=jnp.int32),
@@ -177,6 +177,24 @@ def test_historical_knowledge_work_is_included_in_public_diagnostics() -> None:
         exact_matching_reused_results=jnp.asarray(31, dtype=jnp.int32),
         supported_identity_edges=jnp.asarray(37, dtype=jnp.int32),
         matching_avoided_duplicate_work=jnp.asarray(41, dtype=jnp.int32),
+        semantic_cells_attempted=jnp.asarray(43, dtype=jnp.int32),
+        semantic_cells_verified=jnp.asarray(47, dtype=jnp.int32),
+        mistaken_action_fixed_point_passes=jnp.asarray(2, dtype=jnp.int32),
+        historical_multi_root_solver_invocations=jnp.asarray(
+            2,
+            dtype=jnp.int32,
+        ),
+        historical_roots_evaluated=jnp.asarray(5, dtype=jnp.int32),
+        decision_choice_attempts=jnp.asarray(53, dtype=jnp.int32),
+        immediately_inconsistent_choices=jnp.asarray(59, dtype=jnp.int32),
+        completed_residuals=jnp.asarray(61, dtype=jnp.int32),
+        retained_interpretations=jnp.asarray(67, dtype=jnp.int32),
+        completed_state_reuses=jnp.asarray(71, dtype=jnp.int32),
+        cache_misses=jnp.asarray(73, dtype=jnp.int32),
+        cache_fallbacks=jnp.asarray(79, dtype=jnp.int32),
+        parallel_lane_forks=jnp.asarray(83, dtype=jnp.int32),
+        backpressure_descents=jnp.asarray(89, dtype=jnp.int32),
+        peak_active_lanes=jnp.asarray(3, dtype=jnp.int32),
     )
 
     updated = hsm_compiler._include_mistaken_action_knowledge_work(result, work)
@@ -192,6 +210,21 @@ def test_historical_knowledge_work_is_included_in_public_diagnostics() -> None:
     assert int(diagnostics.exact_matching_reused_result_count) == 31
     assert int(diagnostics.supported_identity_edge_count) == 37
     assert int(diagnostics.matching_avoided_duplicate_work_count) == 41
+    assert int(diagnostics.semantic_cell_attempt_count) == 43
+    assert int(diagnostics.semantic_cell_verified_count) == 47
+    assert int(diagnostics.mistaken_action_fixed_point_pass_count) == 2
+    assert int(diagnostics.historical_multi_root_solver_invocation_count) == 2
+    assert int(diagnostics.historical_root_evaluation_count) == 5
+    assert int(diagnostics.decision_choice_attempt_count) == 53
+    assert int(diagnostics.immediately_inconsistent_choice_count) == 59
+    assert int(diagnostics.completed_branch_count) == 61
+    assert int(diagnostics.retained_interpretation_count) == 68
+    assert int(diagnostics.reused_residual_count) == 71
+    assert int(diagnostics.cache_miss_count) == 73
+    assert int(diagnostics.cache_fallback_count) == 79
+    assert int(diagnostics.branch_create_count) == 83
+    assert int(diagnostics.backpressure_count) == 89
+    assert int(diagnostics.peak_active_lane_count) == 3
 
 
 def test_internal_output_rows_compact_onto_the_public_application_axis() -> None:

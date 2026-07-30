@@ -25,6 +25,7 @@ from .contract import (
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
     HSMInvariantDefect,
+    HSMProfiledSelectedActionComputation,
     HSMSelectedActionOutcome,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
@@ -1413,7 +1414,12 @@ class ArchiveReplaySpine:
         *,
         output_mode: FullDiagnosticMode | SelectedActionMode,
         selected_action_id: jnp.ndarray | None,
-    ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
+        _profile_telemetry: bool = False,
+    ) -> (
+        HSMFullDiagnosticOutcome
+        | HSMSelectedActionOutcome
+        | HSMProfiledSelectedActionComputation
+    ):
         """Evaluate one request through its canonical static output path.
 
         Args:
@@ -1421,6 +1427,8 @@ class ArchiveReplaySpine:
             request: Complete observer-relative evaluation coordinate.
             output_mode: Static output contract compiled for this evaluation.
             selected_action_id: Selected Canonical Action ID for projection mode.
+            _profile_telemetry: Internal static switch retaining same-run
+                selected-action profiler telemetry.
 
         Returns:
             Fixed-shape success-or-failure outcome. Selected-action evaluation
@@ -1546,13 +1554,37 @@ class ArchiveReplaySpine:
             )
 
         if isinstance(output_mode, SelectedActionMode):
-            from .pipeline import evaluate_selected_action_jax
+            from .contract import empty_hsm_profile_telemetry
+            from .pipeline import (
+                evaluate_profiled_selected_action_jax,
+                evaluate_selected_action_jax,
+            )
 
             assert selected_action_id is not None
             assert selected_capacity_manifest is not None
             capacity_manifest = selected_capacity_manifest
 
-            def reject_selected_preflight(_: None) -> HSMSelectedActionOutcome:
+            def retain_failure_telemetry(
+                outcome: HSMSelectedActionOutcome,
+            ) -> HSMProfiledSelectedActionComputation:
+                telemetry = empty_hsm_profile_telemetry().replace(
+                    failure_category=outcome.failure.category,
+                    failure_phase=outcome.failure.phase,
+                    outer_observer_seat=request.perspective_player,
+                    independent_outer_perspective_evaluations=jnp.asarray(
+                        1,
+                        dtype=jnp.int8,
+                    ),
+                    selected_action_id=selected_action_id,
+                )
+                return HSMProfiledSelectedActionComputation(
+                    outcome=outcome,
+                    telemetry=telemetry,
+                )
+
+            def reject_selected_preflight(
+                _: None,
+            ) -> HSMSelectedActionOutcome | HSMProfiledSelectedActionComputation:
                 outcome = structural_preflight_failure_outcome(
                     generation_id=archive.generation_id,
                     request=request,
@@ -1563,9 +1595,20 @@ class ArchiveReplaySpine:
                     capacity_manifest=capacity_manifest,
                 )
                 assert isinstance(outcome, HSMSelectedActionOutcome)
+                if _profile_telemetry:
+                    return retain_failure_telemetry(outcome)
                 return outcome
 
-            def evaluate_selected(_: None) -> HSMSelectedActionOutcome:
+            def evaluate_selected(
+                _: None,
+            ) -> HSMSelectedActionOutcome | HSMProfiledSelectedActionComputation:
+                if _profile_telemetry:
+                    return evaluate_profiled_selected_action_jax(
+                        archive,
+                        request,
+                        selected_action_id,
+                        capacity_manifest=capacity_manifest,
+                    )
                 return evaluate_selected_action_jax(
                     archive,
                     request,
@@ -1611,3 +1654,22 @@ class ArchiveReplaySpine:
             executor=executor,
             capacity_manifest=capacity_manifest,
         )
+
+    def evaluate_hsm_profiled(
+        self,
+        archive: HSMArchiveState,
+        request: HSMEvaluationRequest,
+        *,
+        selected_action_id: jnp.ndarray,
+    ) -> HSMProfiledSelectedActionComputation:
+        """Evaluate one selected action and retain its same-run telemetry."""
+
+        result = self.evaluate_hsm(
+            archive,
+            request,
+            output_mode=SelectedActionMode(),
+            selected_action_id=selected_action_id,
+            _profile_telemetry=True,
+        )
+        assert isinstance(result, HSMProfiledSelectedActionComputation)
+        return result

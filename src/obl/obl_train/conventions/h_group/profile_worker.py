@@ -26,6 +26,7 @@ def encode_profile_config(config: ProfileConfig) -> str:
         "model_seed": config.model_seed,
         "preset_action_ids": config.preset_action_ids,
         "num_players": config.num_players,
+        "hsm_detail": config.hsm_detail,
         "memory_limit_bytes": config.memory_limit_bytes,
         "timeout_seconds": config.timeout_seconds,
         "heartbeat_interval_seconds": config.heartbeat_interval_seconds,
@@ -56,6 +57,7 @@ def decode_profile_config(encoded: str) -> ProfileConfig:
             else tuple(int(action_id) for action_id in preset_action_ids)
         ),
         num_players=raw["num_players"],
+        hsm_detail=raw.get("hsm_detail"),
         memory_limit_bytes=raw["memory_limit_bytes"],
         timeout_seconds=raw["timeout_seconds"],
         heartbeat_interval_seconds=raw["heartbeat_interval_seconds"],
@@ -126,6 +128,7 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
                     "result",
                     report=result.report,
                     timings=result.timings,
+                    hsm_search_counters=result.hsm_search_counters,
                 )
             else:
                 assert result.failure_kind is not None

@@ -276,6 +276,10 @@ _Avoid_: Convention violation, unsatisfiable core, partial result
 A one-game performance run that uses the shared production step, advances without HSM evaluation to one selected Replay Boundary, performs exactly one selected-action HSM evaluation there, and reports whole-program host timing plus non-additive named-region attribution before stopping.
 _Avoid_: Training run, live HSM debugging, warm benchmark
 
+**HSM Profile Telemetry**:
+The fixed-shape, saturating, same-run sidecar retained from an HSM Profiler Run's single selected-action evaluation, containing structured program/search work, a bounded optional per-Decision ledger, observer coordinates, the selected result, and aggregate HSM Card Notes without HSM Diagnosis worlds.
+_Avoid_: Search event stream, second diagnostic evaluation, diagnosis table, probability distribution
+
 **Counterfactual Post-Clue Projection**:
 The transient observer-relative knowledge state formed by hypothetically applying a candidate clue's literal information and jointly supported HSM interpretation before classifying that clue. It is not a Replay Boundary and excludes reveal, draw, turn-advance, and future-event consequences.
 _Avoid_: Post-action state, post-transition state, hindsight state

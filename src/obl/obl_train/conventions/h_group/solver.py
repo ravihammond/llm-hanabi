@@ -17,6 +17,7 @@ from .contract import (
     MAX_CARDS,
     MAX_DIAGNOSES,
     MAX_DIAGNOSIS_GUARD_CLAUSES,
+    MAX_HSM_PROFILE_DECISIONS,
     MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
     NUM_IDENTITIES,
@@ -267,6 +268,30 @@ class KnowledgeWorkCounts:
         exact_matching_reused_results: Edge answers from shared reachability.
         supported_identity_edges: Card/identity edges with complete witnesses.
         matching_avoided_duplicate_work: Full edge traversals avoided.
+        semantic_cells_attempted: Maximal physical semantic cells considered.
+        semantic_cells_verified: Cells surviving exact physical checks.
+        semantic_cell_counter_overflow: Whether either semantic-cell counter
+            saturated.
+        mistaken_action_fixed_point_passes: Historical fixed-point iterations.
+        historical_multi_root_solver_invocations: Historical shared solves.
+        historical_roots_evaluated: Past semantic roots included in those solves.
+        decision_choice_attempts: Candidate Decision values attempted.
+        immediately_inconsistent_choices: Choices rejected by propagation.
+        completed_residuals: Search leaves handed to exact reducers.
+        retained_interpretations: Verified interpretations consumed by reducers.
+        completed_state_reuses: Exact completed states replayed.
+        cache_misses: Completed-state index misses.
+        cache_fallbacks: Exact recomputations caused by index capacity.
+        parallel_lane_forks: Child subtrees admitted to additional lanes.
+        backpressure_descents: Work kept local while lanes were occupied.
+        peak_active_lanes: Maximum concurrent active Work Arena lanes.
+        search_decision_mask: Decisions retained by relevance slicing.
+        per_decision_choice_attempts: Attempts attributed per Decision.
+        per_decision_feasible_children: Consistent children per Decision.
+        per_decision_contradictory_children: Rejected children per Decision.
+        per_decision_completed_residuals: Leaves below each Decision.
+        search_counter_overflow: Whether a scalar search count saturated.
+        per_decision_counter_overflow: Per-Decision ledger saturation flags.
     """
 
     frame_solve_requests: jnp.ndarray
@@ -283,6 +308,29 @@ class KnowledgeWorkCounts:
     exact_matching_reused_results: jnp.ndarray
     supported_identity_edges: jnp.ndarray
     matching_avoided_duplicate_work: jnp.ndarray
+    semantic_cells_attempted: jnp.ndarray
+    semantic_cells_verified: jnp.ndarray
+    semantic_cell_counter_overflow: jnp.ndarray
+    mistaken_action_fixed_point_passes: jnp.ndarray
+    historical_multi_root_solver_invocations: jnp.ndarray
+    historical_roots_evaluated: jnp.ndarray
+    decision_choice_attempts: jnp.ndarray
+    immediately_inconsistent_choices: jnp.ndarray
+    completed_residuals: jnp.ndarray
+    retained_interpretations: jnp.ndarray
+    completed_state_reuses: jnp.ndarray
+    cache_misses: jnp.ndarray
+    cache_fallbacks: jnp.ndarray
+    parallel_lane_forks: jnp.ndarray
+    backpressure_descents: jnp.ndarray
+    peak_active_lanes: jnp.ndarray
+    search_decision_mask: jnp.ndarray
+    per_decision_choice_attempts: jnp.ndarray
+    per_decision_feasible_children: jnp.ndarray
+    per_decision_contradictory_children: jnp.ndarray
+    per_decision_completed_residuals: jnp.ndarray
+    search_counter_overflow: jnp.ndarray
+    per_decision_counter_overflow: jnp.ndarray
 
 
 def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
@@ -304,6 +352,47 @@ def empty_knowledge_work_counts() -> KnowledgeWorkCounts:
         exact_matching_reused_results=zero,
         supported_identity_edges=zero,
         matching_avoided_duplicate_work=zero,
+        semantic_cells_attempted=zero,
+        semantic_cells_verified=zero,
+        semantic_cell_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+        mistaken_action_fixed_point_passes=zero,
+        historical_multi_root_solver_invocations=zero,
+        historical_roots_evaluated=zero,
+        decision_choice_attempts=zero,
+        immediately_inconsistent_choices=zero,
+        completed_residuals=zero,
+        retained_interpretations=zero,
+        completed_state_reuses=zero,
+        cache_misses=zero,
+        cache_fallbacks=zero,
+        parallel_lane_forks=zero,
+        backpressure_descents=zero,
+        peak_active_lanes=zero,
+        search_decision_mask=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.bool_,
+        ),
+        per_decision_choice_attempts=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        ),
+        per_decision_feasible_children=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        ),
+        per_decision_contradictory_children=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        ),
+        per_decision_completed_residuals=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        ),
+        search_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+        per_decision_counter_overflow=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS, 4),
+            dtype=jnp.bool_,
+        ),
     )
 
 
@@ -388,6 +477,16 @@ class WorkArena:
         backpressure_count: Splits retained as local continuations because all
             lanes were occupied.
         branch_release_count: Retired lanes whose storage was cleared.
+        choice_attempt_count: Candidate Decision values attempted.
+        immediately_inconsistent_choice_count: Choices rejected by propagation.
+        completed_residual_count: Search leaves handed to the residual reducer.
+        decision_choice_attempt_count: Attempts attributed to each Decision.
+        decision_feasible_child_count: Consistent children per Decision.
+        decision_contradictory_child_count: Rejected children per Decision.
+        decision_completed_residual_count: Leaves below each Decision.
+        counter_overflow: Whether a scalar traversal counter saturated.
+        decision_counter_overflow: Per-Decision saturation flags for the four
+            ledger counters.
     """
 
     active: jnp.ndarray
@@ -402,6 +501,15 @@ class WorkArena:
     fork_count: jnp.ndarray
     backpressure_count: jnp.ndarray
     branch_release_count: jnp.ndarray
+    choice_attempt_count: jnp.ndarray
+    immediately_inconsistent_choice_count: jnp.ndarray
+    completed_residual_count: jnp.ndarray
+    decision_choice_attempt_count: jnp.ndarray
+    decision_feasible_child_count: jnp.ndarray
+    decision_contradictory_child_count: jnp.ndarray
+    decision_completed_residual_count: jnp.ndarray
+    counter_overflow: jnp.ndarray
+    decision_counter_overflow: jnp.ndarray
 
 
 @struct.dataclass
@@ -529,6 +637,10 @@ class KnowledgeWorkCache:
         exact_matching_reused_results: Edge answers from shared reachability.
         supported_identity_edges: Card/identity edges with complete witnesses.
         matching_avoided_duplicate_work: Full edge traversals avoided.
+        semantic_cells_attempted: Maximal physical semantic cells considered.
+        semantic_cells_verified: Cells surviving exact physical checks.
+        semantic_cell_counter_overflow: Whether either semantic counter
+            saturated.
     """
 
     frames: KnowledgeFrameCache
@@ -548,6 +660,9 @@ class KnowledgeWorkCache:
     exact_matching_reused_results: jnp.ndarray
     supported_identity_edges: jnp.ndarray
     matching_avoided_duplicate_work: jnp.ndarray
+    semantic_cells_attempted: jnp.ndarray
+    semantic_cells_verified: jnp.ndarray
+    semantic_cell_counter_overflow: jnp.ndarray
 
 
 @struct.dataclass
@@ -672,6 +787,18 @@ class SchedulerDiagnostics:
         exact_matching_reused_results: Edge answers from shared reachability.
         supported_identity_edges: Card/identity edges with complete witnesses.
         matching_avoided_duplicate_work: Full edge traversals avoided.
+        search_decision_mask: Decisions traversed after relevance slicing.
+        choice_attempt_count: Candidate Decision values attempted.
+        immediately_inconsistent_choice_count: Choices rejected by propagation.
+        semantic_cell_attempt_count: Maximal physical semantic cells considered.
+        semantic_cell_verified_count: Cells surviving exact physical checks.
+        decision_choice_attempt_count: Attempts attributed to each Decision.
+        decision_feasible_child_count: Consistent children per Decision.
+        decision_contradictory_child_count: Rejected children per Decision.
+        decision_completed_residual_count: Completed leaves below each Decision.
+        counter_overflow: Whether any scalar search counter saturated.
+        decision_counter_overflow: Per-Decision saturation flags for ledger
+            counters in attempt, feasible, contradictory, residual order.
     """
 
     peak_active: jnp.ndarray
@@ -697,6 +824,17 @@ class SchedulerDiagnostics:
     exact_matching_reused_results: jnp.ndarray
     supported_identity_edges: jnp.ndarray
     matching_avoided_duplicate_work: jnp.ndarray
+    search_decision_mask: jnp.ndarray
+    choice_attempt_count: jnp.ndarray
+    immediately_inconsistent_choice_count: jnp.ndarray
+    semantic_cell_attempt_count: jnp.ndarray
+    semantic_cell_verified_count: jnp.ndarray
+    decision_choice_attempt_count: jnp.ndarray
+    decision_feasible_child_count: jnp.ndarray
+    decision_contradictory_child_count: jnp.ndarray
+    decision_completed_residual_count: jnp.ndarray
+    counter_overflow: jnp.ndarray
+    decision_counter_overflow: jnp.ndarray
 
 
 @struct.dataclass
@@ -759,6 +897,44 @@ def _saturating_add_count(left: jnp.ndarray, right: jnp.ndarray) -> jnp.ndarray:
     return jnp.where(left > maximum - right, maximum, left + right)
 
 
+def _saturating_add_with_overflow(
+    left: jnp.ndarray,
+    right: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Add nonnegative counts and report whether saturation occurred."""
+
+    maximum = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+    overflow = left > maximum - right
+    return jnp.where(overflow, maximum, left + right), overflow
+
+
+def _pad_profile_decision_axis(
+    values: jnp.ndarray,
+    *,
+    fill_value: int | bool = 0,
+) -> jnp.ndarray:
+    """Pad a manifest-sized Decision axis to the profiler capacity."""
+
+    retained = min(values.shape[0], MAX_HSM_PROFILE_DECISIONS)
+    padded = jnp.full(
+        (MAX_HSM_PROFILE_DECISIONS,) + values.shape[1:],
+        fill_value,
+        dtype=values.dtype,
+    )
+    return padded.at[:retained].set(values[:retained])
+
+
+def _saturating_sum_counts(values: jnp.ndarray) -> jnp.ndarray:
+    """Return a saturating sum over one fixed count vector."""
+
+    return lax.fori_loop(
+        0,
+        values.size,
+        lambda index, total: _saturating_add_count(total, values[index]),
+        jnp.asarray(0, dtype=jnp.int32),
+    )
+
+
 def knowledge_work_counts(work: KnowledgeWorkCache) -> KnowledgeWorkCounts:
     """Project request-local cache state to compact work measurements."""
 
@@ -777,6 +953,47 @@ def knowledge_work_counts(work: KnowledgeWorkCache) -> KnowledgeWorkCounts:
         exact_matching_reused_results=work.exact_matching_reused_results,
         supported_identity_edges=work.supported_identity_edges,
         matching_avoided_duplicate_work=work.matching_avoided_duplicate_work,
+        semantic_cells_attempted=work.semantic_cells_attempted,
+        semantic_cells_verified=work.semantic_cells_verified,
+        semantic_cell_counter_overflow=work.semantic_cell_counter_overflow,
+        mistaken_action_fixed_point_passes=jnp.asarray(0, dtype=jnp.int32),
+        historical_multi_root_solver_invocations=jnp.asarray(0, dtype=jnp.int32),
+        historical_roots_evaluated=jnp.asarray(0, dtype=jnp.int32),
+        decision_choice_attempts=jnp.asarray(0, dtype=jnp.int32),
+        immediately_inconsistent_choices=jnp.asarray(0, dtype=jnp.int32),
+        completed_residuals=jnp.asarray(0, dtype=jnp.int32),
+        retained_interpretations=jnp.asarray(0, dtype=jnp.int32),
+        completed_state_reuses=jnp.asarray(0, dtype=jnp.int32),
+        cache_misses=jnp.asarray(0, dtype=jnp.int32),
+        cache_fallbacks=jnp.asarray(0, dtype=jnp.int32),
+        parallel_lane_forks=jnp.asarray(0, dtype=jnp.int32),
+        backpressure_descents=jnp.asarray(0, dtype=jnp.int32),
+        peak_active_lanes=jnp.asarray(0, dtype=jnp.int32),
+        search_decision_mask=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.bool_,
+        ),
+        per_decision_choice_attempts=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        ),
+        per_decision_feasible_children=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        ),
+        per_decision_contradictory_children=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        ),
+        per_decision_completed_residuals=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS,),
+            dtype=jnp.int32,
+        ),
+        search_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+        per_decision_counter_overflow=jnp.zeros(
+            (MAX_HSM_PROFILE_DECISIONS, 4),
+            dtype=jnp.bool_,
+        ),
     )
 
 
@@ -786,7 +1003,21 @@ def add_knowledge_work_counts(
 ) -> KnowledgeWorkCounts:
     """Return the fieldwise saturating sum of exact-knowledge measurements."""
 
-    return jax.tree.map(_saturating_add_count, left, right)
+    combined = jax.tree.map(
+        lambda left_value, right_value: (
+            left_value | right_value
+            if left_value.dtype == jnp.dtype(jnp.bool_)
+            else _saturating_add_count(left_value, right_value)
+        ),
+        left,
+        right,
+    )
+    return combined.replace(
+        peak_active_lanes=jnp.maximum(
+            left.peak_active_lanes,
+            right.peak_active_lanes,
+        )
+    )
 
 
 def _empty_exact_diagnoses(
@@ -1250,14 +1481,10 @@ def empty_knowledge_frame_cache(
             dtype=jnp.uint8,
         ),
         frame_id=jnp.zeros((capacity,), dtype=jnp.int32),
-        decision_domains=jnp.zeros(
-            (capacity, decision_capacity), dtype=jnp.uint32
-        ),
+        decision_domains=jnp.zeros((capacity, decision_capacity), dtype=jnp.uint32),
         assumed_card_id=jnp.full((capacity,), -1, dtype=jnp.int32),
         assumed_identity_mask=jnp.zeros((capacity,), dtype=jnp.uint32),
-        assumed_identity_domains=jnp.zeros(
-            (capacity, MAX_CARDS), dtype=jnp.uint32
-        ),
+        assumed_identity_domains=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.uint32),
         consistent=jnp.zeros((capacity,), dtype=jnp.bool_),
         satisfiable=jnp.zeros((capacity,), dtype=jnp.bool_),
         card_valid=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.bool_),
@@ -1267,9 +1494,7 @@ def empty_knowledge_frame_cache(
         exact_reused_results=jnp.zeros((capacity,), dtype=jnp.int32),
         supported_edges=jnp.zeros((capacity,), dtype=jnp.int32),
         avoided_duplicate_work=jnp.zeros((capacity,), dtype=jnp.int32),
-        cardinality_propagation_passes=jnp.zeros(
-            (capacity,), dtype=jnp.int32
-        ),
+        cardinality_propagation_passes=jnp.zeros((capacity,), dtype=jnp.int32),
     )
 
 
@@ -1419,15 +1644,13 @@ def knowledge_frame_cache_store(
             matching_requests=value.matching_requests.at[row].set(
                 solution.matching_requests
             ),
-            complete_matching_traversals=value.complete_matching_traversals.at[
-                row
-            ].set(solution.complete_matching_traversals),
+            complete_matching_traversals=value.complete_matching_traversals.at[row].set(
+                solution.complete_matching_traversals
+            ),
             exact_reused_results=value.exact_reused_results.at[row].set(
                 solution.exact_reused_results
             ),
-            supported_edges=value.supported_edges.at[row].set(
-                solution.supported_edges
-            ),
+            supported_edges=value.supported_edges.at[row].set(solution.supported_edges),
             avoided_duplicate_work=value.avoided_duplicate_work.at[row].set(
                 solution.avoided_duplicate_work
             ),
@@ -1465,15 +1688,9 @@ def empty_cardinality_cache(
             dtype=jnp.uint8,
         ),
         frame_id=jnp.zeros((capacity,), dtype=jnp.int32),
-        decision_domains=jnp.zeros(
-            (capacity, decision_capacity), dtype=jnp.uint32
-        ),
-        input_identity_domains=jnp.zeros(
-            (capacity, MAX_CARDS), dtype=jnp.uint32
-        ),
-        output_identity_domains=jnp.zeros(
-            (capacity, MAX_CARDS), dtype=jnp.uint32
-        ),
+        decision_domains=jnp.zeros((capacity, decision_capacity), dtype=jnp.uint32),
+        input_identity_domains=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.uint32),
+        output_identity_domains=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.uint32),
         consistent=jnp.zeros((capacity,), dtype=jnp.bool_),
         propagation_passes=jnp.zeros((capacity,), dtype=jnp.int32),
     )
@@ -1568,9 +1785,7 @@ def cardinality_cache_store(
     def store(value: CardinalityCache) -> CardinalityCache:
         return value.replace(
             valid=value.valid.at[row].set(True),
-            cardinality_hash=value.cardinality_hash.at[row].set(
-                cardinality_hash
-            ),
+            cardinality_hash=value.cardinality_hash.at[row].set(cardinality_hash),
             program_identity=value.program_identity.at[row].set(program_identity),
             frame_id=value.frame_id.at[row].set(frame_id),
             decision_domains=value.decision_domains.at[row].set(decision_domains),
@@ -1581,9 +1796,7 @@ def cardinality_cache_store(
                 output_identity_domains
             ),
             consistent=value.consistent.at[row].set(consistent),
-            propagation_passes=value.propagation_passes.at[row].set(
-                propagation_passes
-            ),
+            propagation_passes=value.propagation_passes.at[row].set(propagation_passes),
         )
 
     return lax.cond(has_free, store, lambda value: value, cache)
@@ -1623,6 +1836,9 @@ def empty_knowledge_work_cache(
         exact_matching_reused_results=zero,
         supported_identity_edges=zero,
         matching_avoided_duplicate_work=zero,
+        semantic_cells_attempted=zero,
+        semantic_cells_verified=zero,
+        semantic_cell_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
     )
 
 
@@ -2219,18 +2435,13 @@ def enforce_copy_feasibility(
     safe_matched_cards = jnp.maximum(matching, 0)
     # Rows and columns are copy slots. An edge i -> j means the card currently
     # occupying slot i can move to slot j during an alternating-path repair.
-    alternating_edges = (
-        (matching[:, None] >= 0)
-        & compatible[safe_matched_cards]
-    )
+    alternating_edges = (matching[:, None] >= 0) & compatible[safe_matched_cards]
     reachability = alternating_edges | jnp.eye(MAX_CARDS, dtype=jnp.bool_)
 
     def close_reachability(pivot, reachable):
         """Add every slot path passing through one Floyd-Warshall pivot."""
 
-        return reachable | (
-            reachable[:, pivot, None] & reachable[pivot, None, :]
-        )
+        return reachable | (reachable[:, pivot, None] & reachable[pivot, None, :])
 
     reachability = lax.fori_loop(
         0,
@@ -2252,11 +2463,7 @@ def enforce_copy_feasibility(
     )(card_axis)
     supported_slots = (
         compatible
-        & (
-            free_slots[None, :]
-            | reaches_free_slot[None, :]
-            | reaches_released_slot
-        )
+        & (free_slots[None, :] | reaches_free_slot[None, :] | reaches_released_slot)
         & card_valid[:, None]
         & base_satisfiable
     )
@@ -2750,9 +2957,7 @@ def _knowledge_key_hash(*values: jnp.ndarray) -> jnp.ndarray:
     multiplier = jnp.asarray(0x9E3779B1, dtype=jnp.uint32)
     for value in values:
         flat = jnp.ravel(value).astype(jnp.uint32)
-        weights = (
-            jnp.arange(1, flat.size + 1, dtype=jnp.uint32) * multiplier
-        )
+        weights = jnp.arange(1, flat.size + 1, dtype=jnp.uint32) * multiplier
         result ^= jnp.bitwise_xor.reduce(flat * weights)
     return result
 
@@ -2770,9 +2975,7 @@ def _solve_knowledge_frame_cached(
     """Reuse one complete exact frame answer within the current request."""
 
     assumed_card_id = (
-        jnp.asarray(-1, dtype=jnp.int32)
-        if assumed_card_id is None
-        else assumed_card_id
+        jnp.asarray(-1, dtype=jnp.int32) if assumed_card_id is None else assumed_card_id
     )
     assumed_identity_mask = (
         jnp.asarray(_FULL_IDENTITY_MASK, dtype=jnp.uint32)
@@ -2896,10 +3099,7 @@ def _solve_knowledge_frame_cached(
         solution = enforce_copy_feasibility(domains, card_valid)
         solution = solution.replace(
             satisfiable=(
-                solution.satisfiable
-                & state.consistent
-                & nonempty
-                & consistent
+                solution.satisfiable & state.consistent & nonempty & consistent
             )
         )
         frames = knowledge_frame_cache_store(
@@ -3013,14 +3213,11 @@ def _solve_knowledge_queries_cached(
                     assumed_identity_mask=assumption,
                 )
                 # Marginals alone are insufficient for exact epistemic answers.
-                satisfiable = (
-                    subsolve.satisfiable
-                    & _has_verified_frame_candidate(
-                        program,
-                        queries.frame_id[index],
-                        value_state,
-                        subsolve,
-                    )
+                satisfiable = subsolve.satisfiable & _has_verified_frame_candidate(
+                    program,
+                    queries.frame_id[index],
+                    value_state,
+                    subsolve,
                 )
                 answer = jnp.where(is_possible, satisfiable, ~satisfiable)
                 return answer, work_value.replace(
@@ -4373,9 +4570,11 @@ def _selected_relevant_decisions(
     frame_capacity = program.knowledge_frames.valid.size
     frame_in_range = (frame_id >= 0) & (frame_id < frame_capacity)
     safe_frame_id = jnp.clip(frame_id, 0, frame_capacity - 1)
-    active_frames = jnp.zeros_like(program.knowledge_frames.valid).at[
-        safe_frame_id
-    ].set(frame_in_range)
+    active_frames = (
+        jnp.zeros_like(program.knowledge_frames.valid)
+        .at[safe_frame_id]
+        .set(frame_in_range)
+    )
     active_licenses = program.action_licenses.valid & (
         program.action_licenses.action_id == selected_action_id
     )
@@ -4488,6 +4687,103 @@ def _canonical_decision_keys(
         program.decisions.kind.astype(jnp.int32),
         jnp.arange(capacity, dtype=jnp.int32),
     )
+
+
+def profile_decision_coordinates(
+    program: GuardedTemporalConstraintProgram,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Return bounded card, Source, root, and rule coordinates per Decision."""
+
+    capacity = program.decisions.valid.shape[0]
+    sentinel = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
+    _, rule, card, _, _ = _canonical_decision_keys(program)
+    source = jnp.where(
+        program.decisions.valid & (program.decisions.source_id >= 0),
+        program.decisions.source_id.astype(jnp.int32),
+        sentinel,
+    )
+    root = jnp.full((capacity,), sentinel, dtype=jnp.int32)
+
+    def scatter_min(current, decision_ids, values, valid):
+        safe_ids = jnp.maximum(decision_ids, 0)
+        contributions = jnp.where(valid & (decision_ids >= 0), values, sentinel)
+        return current.at[safe_ids].min(contributions, mode="drop")
+
+    guards = program.guards
+    source = scatter_min(
+        source,
+        guards.decision_id,
+        guards.source_id.astype(jnp.int32),
+        guards.valid & (guards.source_id >= 0),
+    )
+    licenses = program.action_licenses
+    source = scatter_min(
+        source,
+        licenses.decision_id,
+        licenses.source_id.astype(jnp.int32),
+        licenses.valid & (licenses.source_id >= 0),
+    )
+    root = scatter_min(
+        root,
+        licenses.decision_id,
+        licenses.root_boundary.astype(jnp.int32),
+        licenses.valid & (licenses.root_boundary >= 0),
+    )
+    safe_guard_ids = jnp.maximum(licenses.guard_id, 0)
+    guarded_decision_ids = guards.decision_id[safe_guard_ids]
+    guarded_license = (
+        licenses.valid & (licenses.guard_id >= 0) & guards.valid[safe_guard_ids]
+    )
+    source = scatter_min(
+        source,
+        guarded_decision_ids,
+        licenses.source_id.astype(jnp.int32),
+        guarded_license & (licenses.source_id >= 0),
+    )
+    root = scatter_min(
+        root,
+        guarded_decision_ids,
+        licenses.root_boundary.astype(jnp.int32),
+        guarded_license & (licenses.root_boundary >= 0),
+    )
+    rule = scatter_min(
+        rule,
+        guarded_decision_ids,
+        licenses.classifier_id.astype(jnp.int32),
+        guarded_license & (licenses.classifier_id >= 0),
+    )
+    physical_axis = jnp.arange(
+        licenses.physical_card_ids.shape[1],
+        dtype=jnp.int32,
+    )
+    physical_valid = (
+        physical_axis[None, :] < licenses.physical_predicate_count[:, None]
+    ) & (licenses.physical_card_ids >= 0)
+    license_card = jnp.min(
+        jnp.where(
+            physical_valid,
+            licenses.physical_card_ids.astype(jnp.int32),
+            sentinel,
+        ),
+        axis=1,
+    )
+    card = scatter_min(
+        card,
+        licenses.decision_id,
+        license_card,
+        licenses.valid & jnp.any(physical_valid, axis=1),
+    )
+    card = scatter_min(
+        card,
+        guarded_decision_ids,
+        license_card,
+        guarded_license & jnp.any(physical_valid, axis=1),
+    )
+
+    def normalize(values: jnp.ndarray) -> jnp.ndarray:
+        return jnp.where(values == sentinel, -1, values).astype(jnp.int16)
+
+    return normalize(card), normalize(source), normalize(root), normalize(rule)
 
 
 def _retain_completed_contribution(
@@ -5453,6 +5749,12 @@ def _run_decision_work_arena(
     """
 
     decision_capacity = program.decisions.valid.shape[0]
+    decision_axis = jnp.arange(decision_capacity, dtype=jnp.int32)
+    search_decision_mask = (
+        jnp.zeros((decision_capacity,), dtype=jnp.bool_)
+        .at[decision_ids]
+        .set(decision_axis < search_decision_count)
+    )
     lane_axis = jnp.arange(active_work_window, dtype=jnp.int32)
     initial_arena = WorkArena(
         active=lane_axis == 0,
@@ -5479,6 +5781,30 @@ def _run_decision_work_arena(
         fork_count=jnp.asarray(0, dtype=jnp.int32),
         backpressure_count=jnp.asarray(0, dtype=jnp.int32),
         branch_release_count=jnp.asarray(0, dtype=jnp.int32),
+        choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+        immediately_inconsistent_choice_count=jnp.asarray(0, dtype=jnp.int32),
+        completed_residual_count=jnp.asarray(0, dtype=jnp.int32),
+        decision_choice_attempt_count=jnp.zeros(
+            (decision_capacity,),
+            dtype=jnp.int32,
+        ),
+        decision_feasible_child_count=jnp.zeros(
+            (decision_capacity,),
+            dtype=jnp.int32,
+        ),
+        decision_contradictory_child_count=jnp.zeros(
+            (decision_capacity,),
+            dtype=jnp.int32,
+        ),
+        decision_completed_residual_count=jnp.zeros(
+            (decision_capacity,),
+            dtype=jnp.int32,
+        ),
+        counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+        decision_counter_overflow=jnp.zeros(
+            (decision_capacity, 4),
+            dtype=jnp.bool_,
+        ),
     )
 
     def advance_lane(
@@ -5524,6 +5850,98 @@ def _run_decision_work_arena(
                 )
                 child = narrow_decision(state, program, decision_id, bit)
                 leaf = depth + 1 == search_decision_count
+                choice_attempt_count, choice_overflow = _saturating_add_with_overflow(
+                    chosen_arena.choice_attempt_count,
+                    jnp.int32(1),
+                )
+                inconsistent_choice_count, inconsistent_overflow = (
+                    _saturating_add_with_overflow(
+                        chosen_arena.immediately_inconsistent_choice_count,
+                        (~child.consistent).astype(jnp.int32),
+                    )
+                )
+                completed_residual_count, residual_overflow = (
+                    _saturating_add_with_overflow(
+                        chosen_arena.completed_residual_count,
+                        leaf.astype(jnp.int32),
+                    )
+                )
+                decision_choice_attempt, decision_choice_overflow = (
+                    _saturating_add_with_overflow(
+                        chosen_arena.decision_choice_attempt_count[decision_id],
+                        jnp.int32(1),
+                    )
+                )
+                decision_feasible_child, decision_feasible_overflow = (
+                    _saturating_add_with_overflow(
+                        chosen_arena.decision_feasible_child_count[decision_id],
+                        child.consistent.astype(jnp.int32),
+                    )
+                )
+                (
+                    decision_contradictory_child,
+                    decision_contradictory_overflow,
+                ) = _saturating_add_with_overflow(
+                    chosen_arena.decision_contradictory_child_count[decision_id],
+                    (~child.consistent).astype(jnp.int32),
+                )
+                residual_increment = (search_decision_mask & leaf).astype(jnp.int32)
+                (
+                    decision_completed_residual,
+                    decision_residual_overflow,
+                ) = _saturating_add_with_overflow(
+                    chosen_arena.decision_completed_residual_count,
+                    residual_increment,
+                )
+                chosen_arena = chosen_arena.replace(
+                    choice_attempt_count=choice_attempt_count,
+                    immediately_inconsistent_choice_count=(inconsistent_choice_count),
+                    completed_residual_count=completed_residual_count,
+                    decision_choice_attempt_count=(
+                        chosen_arena.decision_choice_attempt_count.at[decision_id].set(
+                            decision_choice_attempt
+                        )
+                    ),
+                    decision_feasible_child_count=(
+                        chosen_arena.decision_feasible_child_count.at[decision_id].set(
+                            decision_feasible_child
+                        )
+                    ),
+                    decision_contradictory_child_count=(
+                        chosen_arena.decision_contradictory_child_count.at[
+                            decision_id
+                        ].set(decision_contradictory_child)
+                    ),
+                    decision_completed_residual_count=decision_completed_residual,
+                    counter_overflow=(
+                        chosen_arena.counter_overflow
+                        | choice_overflow
+                        | inconsistent_overflow
+                        | residual_overflow
+                    ),
+                    decision_counter_overflow=(
+                        chosen_arena.decision_counter_overflow.at[decision_id, 0]
+                        .set(
+                            chosen_arena.decision_counter_overflow[decision_id, 0]
+                            | decision_choice_overflow
+                        )
+                        .at[decision_id, 1]
+                        .set(
+                            chosen_arena.decision_counter_overflow[decision_id, 1]
+                            | decision_feasible_overflow
+                        )
+                        .at[decision_id, 2]
+                        .set(
+                            chosen_arena.decision_counter_overflow[decision_id, 2]
+                            | decision_contradictory_overflow
+                        )
+                        .at[:, 3]
+                        .set(
+                            chosen_arena.decision_counter_overflow[:, 3]
+                            | decision_residual_overflow
+                        )
+                    ),
+                )
 
                 def retain(retained: tuple[WorkArena, Any]) -> tuple[WorkArena, Any]:
                     retained_arena, retained_aggregate = retained
@@ -5700,7 +6118,7 @@ def _run_decision_work_arena(
                 peak_active=final_arena.peak_active,
                 fork_count=final_arena.fork_count,
                 backpressure_count=final_arena.backpressure_count,
-                completed_branch_count=jnp.asarray(0, dtype=jnp.int32),
+                completed_branch_count=final_arena.completed_residual_count,
                 reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
                 distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
                 cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
@@ -5720,6 +6138,27 @@ def _run_decision_work_arena(
                 exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32),
                 supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
                 matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
+                search_decision_mask=search_decision_mask,
+                choice_attempt_count=final_arena.choice_attempt_count,
+                immediately_inconsistent_choice_count=(
+                    final_arena.immediately_inconsistent_choice_count
+                ),
+                semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+                semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
+                decision_choice_attempt_count=(
+                    final_arena.decision_choice_attempt_count
+                ),
+                decision_feasible_child_count=(
+                    final_arena.decision_feasible_child_count
+                ),
+                decision_contradictory_child_count=(
+                    final_arena.decision_contradictory_child_count
+                ),
+                decision_completed_residual_count=(
+                    final_arena.decision_completed_residual_count
+                ),
+                counter_overflow=final_arena.counter_overflow,
+                decision_counter_overflow=(final_arena.decision_counter_overflow),
             ),
         )
 
@@ -5731,7 +6170,7 @@ def _run_decision_work_arena(
                 peak_active=jnp.asarray(1, dtype=jnp.int32),
                 fork_count=jnp.asarray(0, dtype=jnp.int32),
                 backpressure_count=jnp.asarray(0, dtype=jnp.int32),
-                completed_branch_count=jnp.asarray(0, dtype=jnp.int32),
+                completed_branch_count=jnp.asarray(1, dtype=jnp.int32),
                 reused_residual_count=jnp.asarray(0, dtype=jnp.int32),
                 distinct_guard_reuse_count=jnp.asarray(0, dtype=jnp.int32),
                 cache_miss_count=jnp.asarray(0, dtype=jnp.int32),
@@ -5751,6 +6190,35 @@ def _run_decision_work_arena(
                 exact_matching_reused_results=jnp.asarray(0, dtype=jnp.int32),
                 supported_identity_edges=jnp.asarray(0, dtype=jnp.int32),
                 matching_avoided_duplicate_work=jnp.asarray(0, dtype=jnp.int32),
+                search_decision_mask=search_decision_mask,
+                choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+                immediately_inconsistent_choice_count=jnp.asarray(
+                    0,
+                    dtype=jnp.int32,
+                ),
+                semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+                semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
+                decision_choice_attempt_count=jnp.zeros(
+                    (decision_capacity,),
+                    dtype=jnp.int32,
+                ),
+                decision_feasible_child_count=jnp.zeros(
+                    (decision_capacity,),
+                    dtype=jnp.int32,
+                ),
+                decision_contradictory_child_count=jnp.zeros(
+                    (decision_capacity,),
+                    dtype=jnp.int32,
+                ),
+                decision_completed_residual_count=jnp.zeros(
+                    (decision_capacity,),
+                    dtype=jnp.int32,
+                ),
+                counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+                decision_counter_overflow=jnp.zeros(
+                    (decision_capacity, 4),
+                    dtype=jnp.bool_,
+                ),
             ),
         ),
         enumerate_work_arena,
@@ -5986,6 +6454,10 @@ def _enumerate_selected_program(
                 current_work,
                 assumed_identity_domains=physical_identity_domains,
             )
+            attempted, attempted_overflow = _saturating_add_with_overflow(
+                current_work.semantic_cells_attempted,
+                jnp.int32(1),
+            )
             query_answers_hold = (
                 _knowledge_query_answers_hold(program, state)
                 if knowledge_queries_enabled
@@ -6001,6 +6473,19 @@ def _enumerate_selected_program(
                     constrained,
                 )
                 & query_answers_hold
+            )
+            verified_count, verified_overflow = _saturating_add_with_overflow(
+                current_work.semantic_cells_verified,
+                verified.astype(jnp.int32),
+            )
+            current_work = current_work.replace(
+                semantic_cells_attempted=attempted,
+                semantic_cells_verified=verified_count,
+                semantic_cell_counter_overflow=(
+                    current_work.semantic_cell_counter_overflow
+                    | attempted_overflow
+                    | verified_overflow
+                ),
             )
             rule_follow, rule_violation = _selected_interpretation_reducers(
                 program,
@@ -6400,6 +6885,16 @@ def _enumerate_selected_program(
         matching_avoided_duplicate_work=(
             completed_index.knowledge_work.matching_avoided_duplicate_work
         ),
+        semantic_cell_attempt_count=(
+            completed_index.knowledge_work.semantic_cells_attempted
+        ),
+        semantic_cell_verified_count=(
+            completed_index.knowledge_work.semantic_cells_verified
+        ),
+        counter_overflow=(
+            scheduler.counter_overflow
+            | completed_index.knowledge_work.semantic_cell_counter_overflow
+        ),
     )
     counter_max = jnp.asarray(jnp.iinfo(jnp.int32).max, dtype=jnp.int32)
     work_per_interpretation = jnp.maximum(search_decision_count, jnp.int32(1))
@@ -6472,10 +6967,7 @@ def _compile_root_license_semantic_program(
         & (action_id >= 0)
         & (action_id < MAX_ACTIONS)
         & legal_action_mask[safe_action]
-        & (
-            predicate_axis[None, :]
-            < licenses.physical_predicate_count[safe_row, None]
-        )
+        & (predicate_axis[None, :] < licenses.physical_predicate_count[safe_row, None])
         & (physical_card_ids >= 0)
         & (physical_identity_masks != 0)
     ).reshape(-1)
@@ -6789,6 +7281,10 @@ def _stream_multi_root_symbolic_cells(
             current_work,
             assumed_identity_domains=physical_identity_domains,
         )
+        attempted, attempted_overflow = _saturating_add_with_overflow(
+            current_work.semantic_cells_attempted,
+            jnp.int32(1),
+        )
         query_answers_hold = (
             _knowledge_query_answers_hold(program, state)
             if knowledge_queries_enabled
@@ -6804,6 +7300,19 @@ def _stream_multi_root_symbolic_cells(
                 constrained,
             )
             & query_answers_hold
+        )
+        verified_count, verified_overflow = _saturating_add_with_overflow(
+            current_work.semantic_cells_verified,
+            verified.astype(jnp.int32),
+        )
+        current_work = current_work.replace(
+            semantic_cells_attempted=attempted,
+            semantic_cells_verified=verified_count,
+            semantic_cell_counter_overflow=(
+                current_work.semantic_cell_counter_overflow
+                | attempted_overflow
+                | verified_overflow
+            ),
         )
         rule_violation = _multi_root_rule_violation(
             program,
@@ -7007,18 +7516,20 @@ def _enumerate_multi_root_program(
     frame_capacity = program.knowledge_frames.valid.size
     frame_in_range = (frame_ids >= 0) & (frame_ids < frame_capacity)
     safe_frame_ids = jnp.clip(frame_ids, 0, frame_capacity - 1)
-    active_frames = jnp.zeros_like(program.knowledge_frames.valid).at[
-        safe_frame_ids
-    ].max(exact_root_valid & frame_in_range)
-    root_boundary_in_range = (root_boundary >= 0) & (
-        root_boundary <= MAX_TRANSITIONS
+    active_frames = (
+        jnp.zeros_like(program.knowledge_frames.valid)
+        .at[safe_frame_ids]
+        .max(exact_root_valid & frame_in_range)
     )
+    root_boundary_in_range = (root_boundary >= 0) & (root_boundary <= MAX_TRANSITIONS)
     safe_root_boundary = jnp.clip(root_boundary, 0, MAX_TRANSITIONS)
-    active_root_boundaries = jnp.zeros(
-        (MAX_TRANSITIONS + 1,),
-        dtype=jnp.bool_,
-    ).at[safe_root_boundary].max(
-        exact_root_valid & root_boundary_in_range
+    active_root_boundaries = (
+        jnp.zeros(
+            (MAX_TRANSITIONS + 1,),
+            dtype=jnp.bool_,
+        )
+        .at[safe_root_boundary]
+        .max(exact_root_valid & root_boundary_in_range)
     )
     license_boundary = licenses.root_boundary.astype(jnp.int32)
     license_boundary_in_range = (license_boundary >= 0) & (
@@ -7153,7 +7664,7 @@ def _enumerate_multi_root_program(
             (aggregate, work),
         )
 
-    (aggregate, work), _ = _run_decision_work_arena(
+    (aggregate, work), scheduler = _run_decision_work_arena(
         program,
         root=root,
         decision_ids=decision_ids,
@@ -7170,6 +7681,39 @@ def _enumerate_multi_root_program(
         active_work_window=active_work_window,
     )
     satisfiable = exact_root_valid & (aggregate.count > 0)
+    work_counts = knowledge_work_counts(work).replace(
+        decision_choice_attempts=scheduler.choice_attempt_count,
+        immediately_inconsistent_choices=(
+            scheduler.immediately_inconsistent_choice_count
+        ),
+        completed_residuals=scheduler.completed_branch_count,
+        retained_interpretations=_saturating_sum_counts(aggregate.count),
+        completed_state_reuses=scheduler.reused_residual_count,
+        cache_misses=scheduler.cache_miss_count,
+        cache_fallbacks=scheduler.cache_fallback_count,
+        parallel_lane_forks=scheduler.fork_count,
+        backpressure_descents=scheduler.backpressure_count,
+        peak_active_lanes=scheduler.peak_active,
+        search_decision_mask=_pad_profile_decision_axis(scheduler.search_decision_mask),
+        per_decision_choice_attempts=_pad_profile_decision_axis(
+            scheduler.decision_choice_attempt_count
+        ),
+        per_decision_feasible_children=_pad_profile_decision_axis(
+            scheduler.decision_feasible_child_count
+        ),
+        per_decision_contradictory_children=_pad_profile_decision_axis(
+            scheduler.decision_contradictory_child_count
+        ),
+        per_decision_completed_residuals=_pad_profile_decision_axis(
+            scheduler.decision_completed_residual_count
+        ),
+        search_counter_overflow=(
+            scheduler.counter_overflow | work.semantic_cell_counter_overflow
+        ),
+        per_decision_counter_overflow=_pad_profile_decision_axis(
+            scheduler.decision_counter_overflow
+        ),
+    )
     return MultiRootExactSummary(
         root_valid=exact_root_valid,
         satisfiable=satisfiable,
@@ -7177,7 +7721,7 @@ def _enumerate_multi_root_program(
         universal_rule_violation_mask=(
             satisfiable[:, None] & aggregate.universal_rule_violation
         ),
-        knowledge_work=knowledge_work_counts(work),
+        knowledge_work=work_counts,
     )
 
 

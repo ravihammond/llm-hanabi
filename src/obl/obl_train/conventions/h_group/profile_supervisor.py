@@ -50,6 +50,11 @@ _PROFILE_TIMING_KEYS = (
     "target_synchronization",
     "materialization",
 )
+_HSM_SEARCH_COUNTER_KEYS = (
+    "selected_exact_solver_invocations",
+    "decision_choice_attempts",
+    "semantic_cells_verified",
+)
 
 
 class ProfileWorkerFailureKind(Enum):
@@ -123,6 +128,7 @@ class _ProtocolState:
     exception_message_bytes: int = 0
     exception_traceback_bytes: int = 0
     timings: dict[str, float | None] = field(default_factory=dict)
+    hsm_search_counters: dict[str, int] = field(default_factory=dict)
 
 
 def _active_phase(state: _ProtocolState) -> str:
@@ -270,6 +276,20 @@ def _validated_timings(
     }
 
 
+def _validated_hsm_search_counters(message: dict[str, Any]) -> dict[str, int]:
+    """Return the authoritative post-synchronization counter projection."""
+
+    counters = message.get("hsm_search_counters")
+    if not isinstance(counters, dict) or set(counters) != set(_HSM_SEARCH_COUNTER_KEYS):
+        raise _ProtocolError("worker result omitted authoritative HSM search counters")
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or value < 0
+        for value in counters.values()
+    ):
+        raise _ProtocolError("worker HSM search counters are malformed")
+    return {name: int(counters[name]) for name in _HSM_SEARCH_COUNTER_KEYS}
+
+
 def _read_message(line: str) -> dict[str, Any]:
     try:
         message = json.loads(line)
@@ -371,6 +391,7 @@ def _apply_message(
                 message,
                 require_complete=True,
             )
+            state.hsm_search_counters = _validated_hsm_search_counters(message)
             return None
         if kind == "failure":
             try:
@@ -694,7 +715,8 @@ def _malformed_run(
 
 _LIVE_RUNNING_FRAMES = (": ", "˙˙", " :", "..")
 _LIVE_ANIMATION_INTERVAL_SECONDS = 0.16
-_LIVE_BODY_WIDTH = 64
+_LIVE_FALLBACK_TERMINAL_COLUMNS = 80
+_LIVE_ELLIPSIS = "…"
 _LIVE_PHASE_LABELS = {
     "startup": "Startup",
     "preparation": "Preparation",
@@ -734,6 +756,7 @@ class _LivePipeline:
         self._active_key: str | None = None
         self._frame = 0
         self._rendered_rows = 0
+        self._rendered_columns: int | None = None
 
     def begin(self, elapsed_seconds: float) -> None:
         """Start and reveal the first pipeline row."""
@@ -758,13 +781,35 @@ class _LivePipeline:
                     self._activate("startup", elapsed_seconds)
             elif phase is ProfileWorkerPhase.REPORT_MATERIALIZATION:
                 self._transition("materialization", elapsed_seconds)
+            elif phase is ProfileWorkerPhase.TARGET_SYNCHRONIZATION:
+                self._pause(elapsed_seconds, completed=True)
+                self._activate(
+                    phase.value,
+                    elapsed_seconds,
+                    detail=("HSM Search Counters: pending device synchronization"),
+                )
             else:
                 self._transition(phase.value, elapsed_seconds)
+        elif kind == "result":
+            counters = _validated_hsm_search_counters(message)
+            task = self._tasks["target_synchronization"]
+            task.detail = (
+                "HSM Search Counters: available; "
+                "Selected Exact Solver Invocations: "
+                f"{counters['selected_exact_solver_invocations']}; "
+                "Decision Choice Attempts: "
+                f"{counters['decision_choice_attempts']}; "
+                "Semantic Cells Verified: "
+                f"{counters['semantic_cells_verified']}"
+            )
+            task.visible = True
+            self._render(elapsed_seconds)
 
     def complete(
         self,
         timings: dict[str, float | None],
         elapsed_seconds: float,
+        hsm_search_counters: dict[str, int],
     ) -> None:
         """Settle successful rows with worker-authoritative measurements."""
 
@@ -775,8 +820,19 @@ class _LivePipeline:
             if key in timings:
                 task.elapsed_seconds = timings[key] or 0.0
                 task.status = "done"
-                task.detail = None
+                if key != "target_synchronization":
+                    task.detail = None
                 task.visible = True
+        synchronized = self._tasks["target_synchronization"]
+        synchronized.detail = (
+            "HSM Search Counters: available; "
+            "Selected Exact Solver Invocations: "
+            f"{hsm_search_counters['selected_exact_solver_invocations']}; "
+            "Decision Choice Attempts: "
+            f"{hsm_search_counters['decision_choice_attempts']}; "
+            "Semantic Cells Verified: "
+            f"{hsm_search_counters['semantic_cells_verified']}"
+        )
         self._render(elapsed_seconds)
         print("", file=self._stream, flush=True)
 
@@ -849,40 +905,121 @@ class _LivePipeline:
         visible = [task for task in self._tasks.values() if task.visible]
         if not visible:
             return
-        if self._rendered_rows:
+        terminal_columns = self._terminal_columns()
+        # Reserve the rightmost column because writing there may auto-wrap.
+        maximum_row_width = max(0, terminal_columns - 1)
+        duration_width = min(
+            maximum_row_width,
+            max(
+                len(self._format_duration(task, elapsed_seconds))
+                for task in visible
+            ),
+        )
+        # A width change may have reflowed the old block into different rows.
+        if self._rendered_rows and self._rendered_columns == terminal_columns:
             print(f"\033[{self._rendered_rows}F", end="", file=self._stream)
         for task in visible:
             print(
-                "\033[2K" + self._format_task(task, elapsed_seconds),
+                "\033[2K"
+                + self._format_task(
+                    task,
+                    elapsed_seconds,
+                    maximum_row_width=maximum_row_width,
+                    duration_width=duration_width,
+                ),
                 file=self._stream,
             )
         self._rendered_rows = len(visible)
+        self._rendered_columns = terminal_columns
         self._stream.flush()
 
     def _format_task(
         self,
         task: _LivePipelineTask,
         elapsed_seconds: float,
+        *,
+        maximum_row_width: int,
+        duration_width: int,
     ) -> str:
-        indicator = {
-            "wait": self._style("--", "2"),
-            "done": self._style("OK", "32"),
-            "failed": self._style("!!", "31"),
+        """Format one task within the current terminal row budget."""
+
+        indicator_text, indicator_code = {
+            "wait": ("--", "2"),
+            "done": ("OK", "32"),
+            "failed": ("!!", "31"),
         }.get(
             task.status,
-            self._style(
+            (
                 _LIVE_RUNNING_FRAMES[self._frame % len(_LIVE_RUNNING_FRAMES)],
                 "34",
             ),
         )
+        indicator = self._style(indicator_text, indicator_code)
+        duration = self._ellipsize(
+            self._format_duration(task, elapsed_seconds),
+            duration_width,
+        )
+        timer_column = maximum_row_width - duration_width
+        standard_prefix_width = 5
+        body_width = timer_column - standard_prefix_width
+        if body_width <= 2:
+            prefix = self._compact_prefix(indicator, timer_column)
+            return prefix + duration
+
+        phase = _LIVE_PHASE_LABELS[task.key]
+        content_width = body_width - 1
+        body = phase
+        if task.detail:
+            detail_width = content_width - len(phase) - 2
+            # Only retain detail when its identity remains recognizable.
+            if detail_width >= len("HSM Search Counters") + 1:
+                body += f"  {self._ellipsize(task.detail, detail_width)}"
+        body = self._ellipsize(body, content_width).ljust(body_width)
+        return f"  {indicator} {body}{duration}"
+
+    @staticmethod
+    def _ellipsize(text: str, width: int) -> str:
+        """Fit text within a visible character budget."""
+
+        if width <= 0:
+            return ""
+        if len(text) <= width:
+            return text
+        if width == 1:
+            return _LIVE_ELLIPSIS
+        return text[: width - 1].rstrip() + _LIVE_ELLIPSIS
+
+    @staticmethod
+    def _compact_prefix(indicator: str, width: int) -> str:
+        """Fit the status indicator before a compact row's timer column."""
+
+        if width >= 5:
+            return f"  {indicator} " + " " * (width - 5)
+        if width >= 3:
+            return f"{indicator} " + " " * (width - 3)
+        return " " * width
+
+    @staticmethod
+    def _format_duration(
+        task: _LivePipelineTask,
+        elapsed_seconds: float,
+    ) -> str:
+        """Format the task's authoritative or currently observed duration."""
+
         elapsed = task.elapsed_seconds
         if task.segment_started_seconds is not None:
             elapsed += max(0.0, elapsed_seconds - task.segment_started_seconds)
-        body = _LIVE_PHASE_LABELS[task.key]
-        if task.detail:
-            body += f"  {task.detail}"
-        duration = f"{elapsed:.3f} s"
-        return f"  {indicator} {body:<{_LIVE_BODY_WIDTH}}{duration}"
+        return f"{elapsed:.3f} s"
+
+    def _terminal_columns(self) -> int:
+        """Return the progress stream terminal's current column count."""
+
+        try:
+            descriptor = self._stream.fileno()
+            columns = os.get_terminal_size(descriptor).columns
+        except (AttributeError, OSError, ValueError):
+            columns = _LIVE_FALLBACK_TERMINAL_COLUMNS
+        return max(1, columns)
 
     @staticmethod
     def _style(text: str, code: str) -> str:
@@ -1068,7 +1205,14 @@ def supervise_profile_worker(
                             "HSM PROFILER HEARTBEAT "
                             f"phase={active_phase} elapsed={elapsed:.3f}s "
                             f"memory={current_sample.rss_bytes}B "
-                            f"processes={current_sample.process_count}",
+                            f"processes={current_sample.process_count} "
+                            "hsm_search_counters="
+                            + (
+                                "pending_device_synchronization"
+                                if active_phase
+                                == ProfileWorkerPhase.TARGET_SYNCHRONIZATION.value
+                                else "not_yet_available"
+                            ),
                             file=progress_stream,
                             flush=True,
                         )
@@ -1123,7 +1267,11 @@ def supervise_profile_worker(
         and state.failure_kind is None
     )
     if completed_successfully:
-        live_pipeline.complete(state.timings, terminal_elapsed)
+        live_pipeline.complete(
+            state.timings,
+            terminal_elapsed,
+            state.hsm_search_counters,
+        )
     else:
         live_pipeline.fail(terminal_elapsed, state.timings)
 

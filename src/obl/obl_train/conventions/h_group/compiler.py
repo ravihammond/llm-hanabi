@@ -20,6 +20,7 @@ from .contract import (
     MAX_CONNECTIONS,
     MAX_DIAGNOSTIC_OUTPUTS,
     MAX_HAND_SIZE,
+    MAX_HSM_PROFILE_DECISIONS,
     MAX_PLAYERS,
     MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
@@ -84,6 +85,22 @@ _RANK_ZERO_IDENTITY_MASK = sum(1 << identity for identity in range(0, 25, 5))
 _FRAME_KIND_COUNT = len(KnowledgeFrameKind)
 _COPY_COUNTS = jnp.asarray(STANDARD_IDENTITY_COPY_COUNTS, dtype=jnp.uint8)
 _LICENSE_CONTRIBUTION_COUNT = MAX_HAND_SIZE + 2
+
+
+def _pad_profile_decision_axis(
+    values: jnp.ndarray,
+    *,
+    fill_value: int | bool = 0,
+) -> jnp.ndarray:
+    """Pad a manifest-sized Decision axis to the profiler's fixed capacity."""
+
+    retained = min(values.shape[0], MAX_HSM_PROFILE_DECISIONS)
+    padded = jnp.full(
+        (MAX_HSM_PROFILE_DECISIONS,) + values.shape[1:],
+        fill_value,
+        dtype=values.dtype,
+    )
+    return padded.at[:retained].set(values[:retained])
 
 
 def _map_valid_prefix(
@@ -3602,18 +3619,14 @@ def _compile_multi_root_semantics(
     license_capacity = compilation.program.action_licenses.valid.size
     if selected_action_id is not None:
         if selected_license_contribution_count is None or not (
-            0
-            < selected_license_contribution_count
-            <= _LICENSE_CONTRIBUTION_COUNT
+            0 < selected_license_contribution_count <= _LICENSE_CONTRIBUTION_COUNT
         ):
             raise ValueError(
                 "selected-action license compilation requires a valid "
                 "contribution proof bound"
             )
         selected_license_bound = (
-            root_count
-            * NUM_CLASSIFIERS
-            * selected_license_contribution_count
+            root_count * NUM_CLASSIFIERS * selected_license_contribution_count
         )
         if license_capacity < selected_license_bound:
             raise ValueError(
@@ -4339,9 +4352,7 @@ def _compile_action_license_opportunities(
         jnp.where(
             override_active,
             jnp.where(good_touch_clause_valid, good_touch_predicate_count, 0),
-            physical_predicate_count[
-                :, good_touch_classifier, opportunity_action_id
-            ],
+            physical_predicate_count[:, good_touch_classifier, opportunity_action_id],
         )
     )
     physical_card_ids = physical_card_ids.at[
@@ -4359,9 +4370,7 @@ def _compile_action_license_opportunities(
         jnp.where(
             override_active & good_touch_clause_valid[:, None],
             good_touch_identity_masks,
-            physical_identity_masks[
-                :, good_touch_classifier, opportunity_action_id
-            ],
+            physical_identity_masks[:, good_touch_classifier, opportunity_action_id],
         )
     )
     response_source_transition = _response_license_source_values(
@@ -4438,9 +4447,7 @@ def _compile_action_license_opportunities(
         dependency_actions = jnp.where(selected_connection, 0, 1)
         opportunity_action_count = 1
         waiting_play = lax.dynamic_index_in_dim(
-            classification.semantic_evidence_mask[
-                :, int(EvidenceFlag.PLAY_WAITING)
-            ],
+            classification.semantic_evidence_mask[:, int(EvidenceFlag.PLAY_WAITING)],
             safe_retained_action,
             axis=0,
             keepdims=True,
@@ -4816,13 +4823,9 @@ def _aggregate_projected_action_semantics(
     licenses = _compact_action_licenses(
         compiled.program.action_licenses,
         target_license_rows,
-        capacity=(
-            selected_license_capacity if not materialize_diagnoses else None
-        ),
+        capacity=(selected_license_capacity if not materialize_diagnoses else None),
         physical_predicate_width=(
-            selected_physical_predicate_width
-            if not materialize_diagnoses
-            else None
+            selected_physical_predicate_width if not materialize_diagnoses else None
         ),
     )
     safe_connection_sources = jnp.clip(
@@ -5305,14 +5308,45 @@ def _aggregate_projected_action_semantics(
             branch_create_count=exact.scheduler.fork_count,
             completed_branch_count=exact.scheduler.completed_branch_count,
             reused_residual_count=exact.scheduler.reused_residual_count,
-            distinct_guard_reuse_count=(
-                exact.scheduler.distinct_guard_reuse_count
-            ),
+            distinct_guard_reuse_count=(exact.scheduler.distinct_guard_reuse_count),
             cache_miss_count=exact.scheduler.cache_miss_count,
             cache_fallback_count=exact.scheduler.cache_fallback_count,
             branch_release_count=exact.scheduler.branch_release_count,
             peak_active_lane_count=exact.scheduler.peak_active,
             backpressure_count=exact.scheduler.backpressure_count,
+            selected_exact_solver_invocation_count=jnp.asarray(
+                1,
+                dtype=jnp.int32,
+            ),
+            decision_choice_attempt_count=exact.scheduler.choice_attempt_count,
+            immediately_inconsistent_choice_count=(
+                exact.scheduler.immediately_inconsistent_choice_count
+            ),
+            semantic_cell_attempt_count=(exact.scheduler.semantic_cell_attempt_count),
+            semantic_cell_verified_count=(exact.scheduler.semantic_cell_verified_count),
+            search_decision_mask=_pad_profile_decision_axis(
+                exact.scheduler.search_decision_mask
+            ),
+            per_decision_choice_attempt_count=_pad_profile_decision_axis(
+                exact.scheduler.decision_choice_attempt_count
+            ),
+            per_decision_feasible_child_count=_pad_profile_decision_axis(
+                exact.scheduler.decision_feasible_child_count
+            ),
+            per_decision_contradictory_child_count=(
+                _pad_profile_decision_axis(
+                    exact.scheduler.decision_contradictory_child_count
+                )
+            ),
+            per_decision_completed_residual_count=(
+                _pad_profile_decision_axis(
+                    exact.scheduler.decision_completed_residual_count
+                )
+            ),
+            search_counter_overflow=exact.scheduler.counter_overflow,
+            per_decision_counter_overflow=_pad_profile_decision_axis(
+                exact.scheduler.decision_counter_overflow
+            ),
         )
         solver_diagnostics = _merge_knowledge_work_diagnostics(
             solver_diagnostics,
@@ -6457,8 +6491,8 @@ def _prove_mistaken_actions(
         & summary.satisfiable[:root_count]
         & summary.universal_final_violation[:root_count]
     )
-    proven = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_).at[:root_count].set(
-        proven_roots
+    proven = (
+        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_).at[:root_count].set(proven_roots)
     )
     valid = initial.valid | proven
     return initial.replace(
@@ -6583,11 +6617,25 @@ def _resolve_mistaken_actions(
             summary,
             mistaken,
         )
+        pass_work = summary.knowledge_work.replace(
+            mistaken_action_fixed_point_passes=jnp.asarray(
+                1,
+                dtype=jnp.int32,
+            ),
+            historical_multi_root_solver_invocations=jnp.asarray(
+                1,
+                dtype=jnp.int32,
+            ),
+            historical_roots_evaluated=jnp.sum(
+                summary.root_valid,
+                dtype=jnp.int32,
+            ),
+        )
         return (
             iteration + 1,
             updated,
             jnp.any(updated.valid != mistaken.valid),
-            add_knowledge_work_counts(work, summary.knowledge_work),
+            add_knowledge_work_counts(work, pass_work),
         )
 
     _, resolved, _, work = lax.while_loop(
@@ -6608,7 +6656,7 @@ def _scheduler_knowledge_work_counts(
 ) -> KnowledgeWorkCounts:
     """Project exact-solver scheduler counters to the shared knowledge shape."""
 
-    return KnowledgeWorkCounts(
+    return empty_knowledge_work_counts().replace(
         frame_solve_requests=scheduler.knowledge_frame_solve_requests,
         frame_cache_hits=scheduler.knowledge_frame_cache_hits,
         frame_cache_misses=scheduler.knowledge_frame_cache_misses,
@@ -6617,16 +6665,21 @@ def _scheduler_knowledge_work_counts(
         query_cache_misses=scheduler.knowledge_query_cache_misses,
         query_cache_fallbacks=scheduler.knowledge_query_cache_fallbacks,
         cardinality_passes_avoided=scheduler.cardinality_passes_avoided,
-        cardinality_propagation_passes=(
-            scheduler.cardinality_propagation_passes
-        ),
+        cardinality_propagation_passes=(scheduler.cardinality_propagation_passes),
         matching_requests=scheduler.matching_requests,
         complete_matching_traversals=scheduler.complete_matching_traversals,
         exact_matching_reused_results=scheduler.exact_matching_reused_results,
         supported_identity_edges=scheduler.supported_identity_edges,
-        matching_avoided_duplicate_work=(
-            scheduler.matching_avoided_duplicate_work
+        matching_avoided_duplicate_work=(scheduler.matching_avoided_duplicate_work),
+        semantic_cells_attempted=jnp.asarray(0, dtype=jnp.int32),
+        semantic_cells_verified=jnp.asarray(0, dtype=jnp.int32),
+        semantic_cell_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+        mistaken_action_fixed_point_passes=jnp.asarray(0, dtype=jnp.int32),
+        historical_multi_root_solver_invocations=jnp.asarray(
+            0,
+            dtype=jnp.int32,
         ),
+        historical_roots_evaluated=jnp.asarray(0, dtype=jnp.int32),
     )
 
 
@@ -6636,7 +6689,7 @@ def _merge_knowledge_work_diagnostics(
 ) -> SolverDiagnostics:
     """Add exact-knowledge work to the public saturating diagnostics."""
 
-    current = KnowledgeWorkCounts(
+    current = empty_knowledge_work_counts().replace(
         frame_solve_requests=diagnostics.knowledge_frame_solve_request_count,
         frame_cache_hits=diagnostics.knowledge_frame_cache_hit_count,
         frame_cache_misses=diagnostics.knowledge_frame_cache_miss_count,
@@ -6645,20 +6698,47 @@ def _merge_knowledge_work_diagnostics(
         query_cache_misses=diagnostics.knowledge_query_cache_miss_count,
         query_cache_fallbacks=diagnostics.knowledge_query_cache_fallback_count,
         cardinality_passes_avoided=diagnostics.cardinality_pass_avoided_count,
-        cardinality_propagation_passes=(
-            diagnostics.cardinality_propagation_pass_count
-        ),
+        cardinality_propagation_passes=(diagnostics.cardinality_propagation_pass_count),
         matching_requests=diagnostics.matching_request_count,
-        complete_matching_traversals=(
-            diagnostics.complete_matching_traversal_count
-        ),
-        exact_matching_reused_results=(
-            diagnostics.exact_matching_reused_result_count
-        ),
+        complete_matching_traversals=(diagnostics.complete_matching_traversal_count),
+        exact_matching_reused_results=(diagnostics.exact_matching_reused_result_count),
         supported_identity_edges=diagnostics.supported_identity_edge_count,
         matching_avoided_duplicate_work=(
             diagnostics.matching_avoided_duplicate_work_count
         ),
+        semantic_cells_attempted=diagnostics.semantic_cell_attempt_count,
+        semantic_cells_verified=diagnostics.semantic_cell_verified_count,
+        semantic_cell_counter_overflow=diagnostics.search_counter_overflow,
+        mistaken_action_fixed_point_passes=(
+            diagnostics.mistaken_action_fixed_point_pass_count
+        ),
+        historical_multi_root_solver_invocations=(
+            diagnostics.historical_multi_root_solver_invocation_count
+        ),
+        historical_roots_evaluated=(diagnostics.historical_root_evaluation_count),
+        decision_choice_attempts=diagnostics.decision_choice_attempt_count,
+        immediately_inconsistent_choices=(
+            diagnostics.immediately_inconsistent_choice_count
+        ),
+        completed_residuals=diagnostics.completed_branch_count,
+        retained_interpretations=diagnostics.retained_interpretation_count,
+        completed_state_reuses=diagnostics.reused_residual_count,
+        cache_misses=diagnostics.cache_miss_count,
+        cache_fallbacks=diagnostics.cache_fallback_count,
+        parallel_lane_forks=diagnostics.branch_create_count,
+        backpressure_descents=diagnostics.backpressure_count,
+        peak_active_lanes=diagnostics.peak_active_lane_count,
+        search_decision_mask=diagnostics.search_decision_mask,
+        per_decision_choice_attempts=(diagnostics.per_decision_choice_attempt_count),
+        per_decision_feasible_children=(diagnostics.per_decision_feasible_child_count),
+        per_decision_contradictory_children=(
+            diagnostics.per_decision_contradictory_child_count
+        ),
+        per_decision_completed_residuals=(
+            diagnostics.per_decision_completed_residual_count
+        ),
+        search_counter_overflow=diagnostics.search_counter_overflow,
+        per_decision_counter_overflow=(diagnostics.per_decision_counter_overflow),
     )
     totals = add_knowledge_work_counts(current, work)
     return diagnostics.replace(
@@ -6670,16 +6750,42 @@ def _merge_knowledge_work_diagnostics(
         knowledge_query_cache_miss_count=totals.query_cache_misses,
         knowledge_query_cache_fallback_count=totals.query_cache_fallbacks,
         cardinality_pass_avoided_count=totals.cardinality_passes_avoided,
-        cardinality_propagation_pass_count=(
-            totals.cardinality_propagation_passes
-        ),
+        cardinality_propagation_pass_count=(totals.cardinality_propagation_passes),
         matching_request_count=totals.matching_requests,
         complete_matching_traversal_count=totals.complete_matching_traversals,
         exact_matching_reused_result_count=totals.exact_matching_reused_results,
         supported_identity_edge_count=totals.supported_identity_edges,
-        matching_avoided_duplicate_work_count=(
-            totals.matching_avoided_duplicate_work
+        matching_avoided_duplicate_work_count=(totals.matching_avoided_duplicate_work),
+        semantic_cell_attempt_count=totals.semantic_cells_attempted,
+        semantic_cell_verified_count=totals.semantic_cells_verified,
+        search_counter_overflow=(
+            totals.search_counter_overflow | totals.semantic_cell_counter_overflow
         ),
+        mistaken_action_fixed_point_pass_count=(
+            totals.mistaken_action_fixed_point_passes
+        ),
+        historical_multi_root_solver_invocation_count=(
+            totals.historical_multi_root_solver_invocations
+        ),
+        historical_root_evaluation_count=totals.historical_roots_evaluated,
+        decision_choice_attempt_count=totals.decision_choice_attempts,
+        immediately_inconsistent_choice_count=(totals.immediately_inconsistent_choices),
+        completed_branch_count=totals.completed_residuals,
+        retained_interpretation_count=totals.retained_interpretations,
+        reused_residual_count=totals.completed_state_reuses,
+        cache_miss_count=totals.cache_misses,
+        cache_fallback_count=totals.cache_fallbacks,
+        branch_create_count=totals.parallel_lane_forks,
+        backpressure_count=totals.backpressure_descents,
+        peak_active_lane_count=totals.peak_active_lanes,
+        search_decision_mask=totals.search_decision_mask,
+        per_decision_choice_attempt_count=(totals.per_decision_choice_attempts),
+        per_decision_feasible_child_count=(totals.per_decision_feasible_children),
+        per_decision_contradictory_child_count=(
+            totals.per_decision_contradictory_children
+        ),
+        per_decision_completed_residual_count=(totals.per_decision_completed_residuals),
+        per_decision_counter_overflow=(totals.per_decision_counter_overflow),
     )
 
 
@@ -6872,9 +6978,7 @@ def project_compiled_knowledge(
 ) -> HSMResult:
     """Project one selected action through the diagnosis-free executable."""
 
-    selected_license_capacity = NUM_CLASSIFIERS * (
-        manifest.topology.hand_size + 2
-    )
+    selected_license_capacity = NUM_CLASSIFIERS * (manifest.topology.hand_size + 2)
     exact_solver = partial(
         solve_exact_selected_program,
         merge_cache_capacity=manifest.caches.merges,
@@ -6929,9 +7033,7 @@ def project_boundary_zero_knowledge(
         The selected action's exact projection from Boundary-0 semantics.
     """
 
-    selected_license_capacity = NUM_CLASSIFIERS * (
-        manifest.topology.hand_size + 2
-    )
+    selected_license_capacity = NUM_CLASSIFIERS * (manifest.topology.hand_size + 2)
     exact_solver = partial(
         solve_exact_selected_program,
         merge_cache_capacity=manifest.caches.merges,

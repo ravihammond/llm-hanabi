@@ -118,9 +118,7 @@ def _two_frame_guard_program():
     decisions = program.decisions.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.decisions.valid.at[:2].set(True),
-        kind=program.decisions.kind.at[:2].set(
-            h_group_program.DecisionKind.BRANCH
-        ),
+        kind=program.decisions.kind.at[:2].set(h_group_program.DecisionKind.BRANCH),
         domain_size=program.decisions.domain_size.at[:2].set(2),
         domain_mask=program.decisions.domain_mask.at[:2].set(jnp.uint32(3)),
     )
@@ -130,9 +128,7 @@ def _two_frame_guard_program():
         decision_id=program.guards.decision_id.at[:2].set(
             jnp.arange(2, dtype=jnp.int32)
         ),
-        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(
-            jnp.uint32(2)
-        ),
+        allowed_value_mask=program.guards.allowed_value_mask.at[:2].set(jnp.uint32(2)),
     )
     frames = program.knowledge_frames.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
@@ -418,6 +414,103 @@ def test_selected_solver_reuses_completed_residual_contributions() -> None:
     assert int(cached.scheduler.cache_fallback_count) == 0
     assert int(full_index.scheduler.cache_fallback_count) == 1
     jax.clear_caches()
+
+
+def test_selected_solver_counts_exact_search_operations_per_decision() -> None:
+    """Selected telemetry counts traversal and physical work where it occurs."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest)
+    decisions = program.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.decisions.valid.at[0].set(True),
+        kind=program.decisions.kind.at[0].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=program.decisions.domain_size.at[0].set(2),
+        domain_mask=program.decisions.domain_mask.at[0].set(jnp.uint32(3)),
+    )
+
+    solved = solve_exact_selected_program(
+        program.replace(decisions=decisions),
+        frame_id=jnp.asarray(0, dtype=jnp.int32),
+        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
+        enable_relevance_pruning=False,
+    )
+
+    assert int(solved.scheduler.choice_attempt_count) == 2
+    assert int(solved.scheduler.immediately_inconsistent_choice_count) == 0
+    assert int(solved.scheduler.completed_branch_count) == 2
+    assert solved.scheduler.search_decision_mask.tolist() == [True]
+    assert solved.scheduler.decision_choice_attempt_count.tolist() == [2]
+    assert solved.scheduler.decision_feasible_child_count.tolist() == [2]
+    assert solved.scheduler.decision_contradictory_child_count.tolist() == [0]
+    assert solved.scheduler.decision_completed_residual_count.tolist() == [2]
+    assert int(solved.scheduler.semantic_cell_attempt_count) == 1
+    assert int(solved.scheduler.semantic_cell_verified_count) == 1
+    assert not bool(solved.scheduler.counter_overflow)
+    assert not bool(jnp.any(solved.scheduler.decision_counter_overflow))
+    jax.clear_caches()
+
+
+def test_profile_decision_coordinates_follow_guarded_semantic_rows() -> None:
+    """Ledger coordinates identify a Decision's card, source, root, and rule."""
+
+    table_rows = [1] * len(h_group_manifests.ProgramTable)
+    manifest = replace(
+        h_group_manifests.generate_capacity_manifest(2),
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    empty = h_group_program.empty_constraint_program(manifest)
+    decisions = empty.decisions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=empty.decisions.valid.at[0].set(True),
+        kind=empty.decisions.kind.at[0].set(h_group_program.DecisionKind.BRANCH),
+        domain_size=empty.decisions.domain_size.at[0].set(2),
+        domain_mask=empty.decisions.domain_mask.at[0].set(jnp.uint32(3)),
+        source_id=empty.decisions.source_id.at[0].set(0),
+    )
+    sources = empty.sources.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=empty.sources.valid.at[0].set(True),
+        source_transition_index=empty.sources.source_transition_index.at[0].set(2),
+    )
+    guards = empty.guards.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=empty.guards.valid.at[0].set(True),
+        decision_id=empty.guards.decision_id.at[0].set(0),
+    )
+    licenses = empty.action_licenses.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=empty.action_licenses.valid.at[0].set(True),
+        root_boundary=empty.action_licenses.root_boundary.at[0].set(3),
+        classifier_id=empty.action_licenses.classifier_id.at[0].set(2),
+        guard_id=empty.action_licenses.guard_id.at[0].set(0),
+        physical_predicate_count=(
+            empty.action_licenses.physical_predicate_count.at[0].set(1)
+        ),
+        physical_card_ids=empty.action_licenses.physical_card_ids.at[0, 0].set(4),
+    )
+
+    card, source, root, rule = h_group_solver.profile_decision_coordinates(
+        empty.replace(
+            decisions=decisions,
+            sources=sources,
+            guards=guards,
+            action_licenses=licenses,
+        )
+    )
+
+    assert card.tolist() == [4]
+    assert source.tolist() == [0]
+    assert root.tolist() == [3]
+    assert rule.tolist() == [2]
 
 
 def test_completed_index_checks_exact_state_after_hash_collision() -> None:
@@ -2441,10 +2534,7 @@ def test_copy_solver_shares_matching_work_and_matches_exact_oracle() -> None:
 
     identity_ids = (1, 4)
     identity_bits = tuple(1 << identity_id for identity_id in identity_ids)
-    candidate_masks = tuple(
-        mask
-        for mask in range(1, 1 << len(identity_ids))
-    )
+    candidate_masks = tuple(mask for mask in range(1, 1 << len(identity_ids)))
     domain_patterns = tuple(product(candidate_masks, repeat=3))
     valid = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_).at[:3].set(True)
 
@@ -2484,9 +2574,7 @@ def test_copy_solver_shares_matching_work_and_matches_exact_oracle() -> None:
         return bool(witnesses), supported
 
     fully_eligible_domains = (
-        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
-        .at[:3]
-        .set(sum(identity_bits))
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32).at[:3].set(sum(identity_bits))
     )
     fully_eligible = enforce_copy_feasibility(fully_eligible_domains, valid)
     assert int(fully_eligible.matching_requests) == 7
@@ -2495,16 +2583,20 @@ def test_copy_solver_shares_matching_work_and_matches_exact_oracle() -> None:
     assert int(fully_eligible.supported_edges) == 6
     assert int(fully_eligible.avoided_duplicate_work) == 6
 
-    domains = jnp.zeros(
-        (len(domain_patterns), MAX_CARDS),
-        dtype=jnp.uint32,
-    ).at[:, :3].set(
-        jnp.asarray(
-            [
-                tuple(expand_mask(mask) for mask in pattern)
-                for pattern in domain_patterns
-            ],
+    domains = (
+        jnp.zeros(
+            (len(domain_patterns), MAX_CARDS),
             dtype=jnp.uint32,
+        )
+        .at[:, :3]
+        .set(
+            jnp.asarray(
+                [
+                    tuple(expand_mask(mask) for mask in pattern)
+                    for pattern in domain_patterns
+                ],
+                dtype=jnp.uint32,
+            )
         )
     )
     solutions = jax.vmap(lambda item: enforce_copy_feasibility(item, valid))(domains)
@@ -2512,22 +2604,16 @@ def test_copy_solver_shares_matching_work_and_matches_exact_oracle() -> None:
     for index, pattern in enumerate(domain_patterns):
         expected_satisfiable, expected_domains = oracle(pattern)
         assert bool(solutions.satisfiable[index]) is expected_satisfiable
-        assert solutions.identity_domains[index, :3].tolist() == list(
-            expected_domains
-        )
+        assert solutions.identity_domains[index, :3].tolist() == list(expected_domains)
 
     stress_card_count = 20
-    stress_valid = (
-        jnp.arange(MAX_CARDS, dtype=jnp.int32) < stress_card_count
-    )
+    stress_valid = jnp.arange(MAX_CARDS, dtype=jnp.int32) < stress_card_count
     stress_domains = jnp.full(
         (MAX_CARDS,),
         jnp.uint32((1 << len(STANDARD_IDENTITY_COPY_COUNTS)) - 1),
     )
     stress = enforce_copy_feasibility(stress_domains, stress_valid)
-    naive_traversals = (
-        1 + stress_card_count * len(STANDARD_IDENTITY_COPY_COUNTS)
-    )
+    naive_traversals = 1 + stress_card_count * len(STANDARD_IDENTITY_COPY_COUNTS)
 
     assert int(stress.matching_requests) == naive_traversals
     assert int(stress.complete_matching_traversals) == 1
@@ -2624,9 +2710,7 @@ def test_query_cache_uses_exact_keys_and_full_cache_falls_back() -> None:
     )
     inconsistent_hit, _ = query_cache_lookup(
         cache,
-        kind=jnp.asarray(
-            h_group_program.KnowledgeQueryKind.POSSIBLE, dtype=jnp.uint8
-        ),
+        kind=jnp.asarray(h_group_program.KnowledgeQueryKind.POSSIBLE, dtype=jnp.uint8),
         frame_id=jnp.asarray(3, dtype=jnp.int32),
         card_id=jnp.asarray(4, dtype=jnp.int32),
         identity_mask=jnp.asarray(8, dtype=jnp.uint32),
@@ -2777,8 +2861,10 @@ def test_cardinality_cache_requires_complete_row_context_and_domains() -> None:
 
     program = _three_card_program()
     state = initialize_solver_state(program)
-    domains = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32).at[:3].set(
-        jnp.asarray((3, 3, 3), dtype=jnp.uint32)
+    domains = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
+        .at[:3]
+        .set(jnp.asarray((3, 3, 3), dtype=jnp.uint32))
     )
     propagated = domains.at[0].set(1)
     program_identity = jnp.full((32,), 13, dtype=jnp.uint8)
@@ -2902,7 +2988,7 @@ def test_full_frame_cache_recomputes_distinct_evidence_frame_exactly() -> None:
             jnp.asarray(
                 (
                     h_group_program.KnowledgeFrameKind.ONTIC,
-                        h_group_program.KnowledgeFrameKind.PRE_ACTION,
+                    h_group_program.KnowledgeFrameKind.PRE_ACTION,
                 ),
                 dtype=jnp.uint8,
             )

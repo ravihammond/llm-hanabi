@@ -16,6 +16,7 @@ from .contract import (
     GroundedRepair,
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
+    HSMProfiledSelectedActionComputation,
     HSMResult,
     HSMSelectedActionOutcome,
     SelectedActionMode,
@@ -67,6 +68,19 @@ class HSMImplementation(Protocol[ArchiveState]):
         output_mode: SelectedActionMode,
         selected_action_id: jnp.ndarray,
     ) -> HSMSelectedActionOutcome: ...
+
+
+class HSMProfileImplementation(HSMImplementation[ArchiveState], Protocol):
+    """Profiler-only extension retaining one selected evaluation's sidecar."""
+
+    def evaluate_hsm_profiled(
+        self,
+        archive: ArchiveState,
+        request: HSMEvaluationRequest,
+        *,
+        selected_action_id: jnp.ndarray,
+    ) -> HSMProfiledSelectedActionComputation:
+        """Return the compact outcome and telemetry from the same solve."""
 
 
 def initialize_archive(

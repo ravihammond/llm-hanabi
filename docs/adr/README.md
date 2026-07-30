@@ -20,6 +20,7 @@ This directory records durable architectural choices whose reversal would be cos
 | [0012](0012-sandcastle-uses-host-docker-socket-shim.md) | Accepted | Sandcastle Uses Host Docker Through a Per-Agent Socket Shim |
 | [0013](0013-full-hsm-diagnostics-fail-on-bounded-materialization-overflow.md) | Accepted | Full HSM Diagnostics Fail on Bounded Materialization Overflow |
 | [0014](0014-sandcastle-publishes-git-history-as-a-verified-transaction.md) | Accepted | Sandcastle Publishes Git History as a Verified Transaction |
+| [0015](0015-hsm-profiler-retains-same-run-fixed-shape-telemetry.md) | Accepted | HSM Profiler Retains Same-Run Fixed-Shape Telemetry |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 

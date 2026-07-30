@@ -32,6 +32,8 @@ NUM_CLASSIFIERS = 9
 NUM_FOCUSED_MEANINGS = 4
 NUM_EVIDENCE_FLAGS = 6
 STANDARD_IDENTITY_COPY_COUNTS = (3, 2, 2, 2, 1) * 5
+MAX_HSM_PROFILE_DECISIONS = 1474
+HSM_PROFILE_COUNTER_COUNT = 21
 
 NULL_CARD_ID = -1
 NULL_PLAYER_ID = -1
@@ -90,6 +92,32 @@ class EvidenceFlag(IntEnum):
     SAVE_PRINCIPLE_APPLIED = 3
     KNOWN_TRASH_DISCARD = 4
     CHOP_DISCARD = 5
+
+
+class HSMProfileCounter(IntEnum):
+    """Stable overflow-flag coordinates for profiler search counters."""
+
+    SELECTED_EXACT_SOLVER_INVOCATIONS = 0
+    MISTAKEN_ACTION_FIXED_POINT_PASSES = 1
+    HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS = 2
+    HISTORICAL_ROOTS_EVALUATED = 3
+    DECISION_CHOICE_ATTEMPTS = 4
+    IMMEDIATELY_INCONSISTENT_CHOICES = 5
+    COMPLETED_RESIDUALS = 6
+    RETAINED_INTERPRETATIONS = 7
+    SEMANTIC_CELLS_ATTEMPTED = 8
+    SEMANTIC_CELLS_VERIFIED = 9
+    KNOWLEDGE_FRAME_SOLVES = 10
+    CARDINALITY_PASSES_EXECUTED = 11
+    CARDINALITY_PASSES_AVOIDED = 12
+    MATCHING_REQUESTS = 13
+    MATCHING_TRAVERSALS = 14
+    COMPLETED_STATE_REUSES = 15
+    CACHE_MISSES = 16
+    CACHE_FALLBACKS = 17
+    PARALLEL_LANE_FORKS = 18
+    BACKPRESSURE_DESCENTS = 19
+    PEAK_ACTIVE_LANES = 20
 
 
 class HSMApplicationRule(IntEnum):
@@ -468,6 +496,21 @@ class SolverDiagnostics:
         branch_release_count: Retired Work Arena branches cleared.
         peak_active_lane_count: Maximum concurrent active Work Arena lanes.
         backpressure_count: Splits retained locally while all lanes were active.
+        selected_exact_solver_invocation_count: Current selected-action solves.
+        mistaken_action_fixed_point_pass_count: Historical fixed-point passes.
+        historical_multi_root_solver_invocation_count: Historical shared solves.
+        historical_root_evaluation_count: Historical roots evaluated by passes.
+        decision_choice_attempt_count: Candidate Decision values attempted.
+        immediately_inconsistent_choice_count: Choices rejected by propagation.
+        semantic_cell_attempt_count: Maximal physical semantic cells considered.
+        semantic_cell_verified_count: Cells surviving exact physical checks.
+        search_decision_mask: Represented Decisions retained by relevance slicing.
+        per_decision_choice_attempt_count: Attempts attributed per Decision.
+        per_decision_feasible_child_count: Consistent children per Decision.
+        per_decision_contradictory_child_count: Rejected children per Decision.
+        per_decision_completed_residual_count: Leaves below each Decision.
+        search_counter_overflow: Whether a scalar search counter saturated.
+        per_decision_counter_overflow: Per-Decision ledger saturation flags.
     """
 
     retained_interpretation_count: jnp.ndarray
@@ -497,6 +540,21 @@ class SolverDiagnostics:
     branch_release_count: jnp.ndarray
     peak_active_lane_count: jnp.ndarray
     backpressure_count: jnp.ndarray
+    selected_exact_solver_invocation_count: jnp.ndarray
+    mistaken_action_fixed_point_pass_count: jnp.ndarray
+    historical_multi_root_solver_invocation_count: jnp.ndarray
+    historical_root_evaluation_count: jnp.ndarray
+    decision_choice_attempt_count: jnp.ndarray
+    immediately_inconsistent_choice_count: jnp.ndarray
+    semantic_cell_attempt_count: jnp.ndarray
+    semantic_cell_verified_count: jnp.ndarray
+    search_decision_mask: jnp.ndarray
+    per_decision_choice_attempt_count: jnp.ndarray
+    per_decision_feasible_child_count: jnp.ndarray
+    per_decision_contradictory_child_count: jnp.ndarray
+    per_decision_completed_residual_count: jnp.ndarray
+    search_counter_overflow: jnp.ndarray
+    per_decision_counter_overflow: jnp.ndarray
 
 
 @struct.dataclass
@@ -524,6 +582,97 @@ class CapacityDiagnostics:
     card_capacity: jnp.ndarray
     connection_capacity: jnp.ndarray
     obligation_capacity: jnp.ndarray
+
+
+@struct.dataclass
+class HSMProfileProgramStatistics:
+    """Fixed-shape semantic-program counts retained by the profiler."""
+
+    historical_roots: jnp.ndarray
+    current_roots: jnp.ndarray
+    rule_candidates: jnp.ndarray
+    connections: jnp.ndarray
+    obligations: jnp.ndarray
+    represented_decisions: jnp.ndarray
+    relevant_search_decisions: jnp.ndarray
+    pruned_decisions: jnp.ndarray
+
+
+@struct.dataclass
+class HSMProfileSearchStatistics:
+    """Structured exact-search, feasibility, reuse, and scheduling counts."""
+
+    selected_exact_solver_invocations: jnp.ndarray
+    mistaken_action_fixed_point_passes: jnp.ndarray
+    historical_multi_root_solver_invocations: jnp.ndarray
+    historical_roots_evaluated: jnp.ndarray
+    decision_choice_attempts: jnp.ndarray
+    immediately_inconsistent_choices: jnp.ndarray
+    completed_residuals: jnp.ndarray
+    retained_interpretations: jnp.ndarray
+    semantic_cells_attempted: jnp.ndarray
+    semantic_cells_verified: jnp.ndarray
+    knowledge_frame_solves: jnp.ndarray
+    cardinality_passes_executed: jnp.ndarray
+    cardinality_passes_avoided: jnp.ndarray
+    matching_requests: jnp.ndarray
+    matching_traversals: jnp.ndarray
+    completed_state_reuses: jnp.ndarray
+    cache_misses: jnp.ndarray
+    cache_fallbacks: jnp.ndarray
+    parallel_lane_forks: jnp.ndarray
+    backpressure_descents: jnp.ndarray
+    peak_active_lanes: jnp.ndarray
+    counter_overflow: jnp.ndarray
+
+
+@struct.dataclass
+class HSMProfileDecisionLedger:
+    """Bounded per-decision coordinates and aggregate traversal work."""
+
+    valid: jnp.ndarray
+    decision_index: jnp.ndarray
+    kind: jnp.ndarray
+    card_id: jnp.ndarray
+    source_id: jnp.ndarray
+    root_boundary: jnp.ndarray
+    rule_id: jnp.ndarray
+    domain_width: jnp.ndarray
+    relevant: jnp.ndarray
+    choice_attempts: jnp.ndarray
+    feasible_children: jnp.ndarray
+    contradictory_children: jnp.ndarray
+    completed_residuals: jnp.ndarray
+    counter_overflow: jnp.ndarray
+    truncated: jnp.ndarray
+
+
+@struct.dataclass
+class HSMProfileTelemetry:
+    """Same-run fixed-shape sidecar for one selected-action HSM computation.
+
+    This sidecar contains aggregate card notes and bounded search statistics.
+    It deliberately contains no HSM Diagnosis rows or correlated physical worlds.
+    """
+
+    semantic_result_valid: jnp.ndarray
+    failure_category: jnp.ndarray
+    failure_phase: jnp.ndarray
+    outer_observer_seat: jnp.ndarray
+    historical_actor_frames: jnp.ndarray
+    independent_outer_perspective_evaluations: jnp.ndarray
+    program: HSMProfileProgramStatistics
+    search: HSMProfileSearchStatistics
+    decisions: HSMProfileDecisionLedger
+    selected_action_id: jnp.ndarray
+    final_follow: jnp.ndarray
+    final_violation: jnp.ndarray
+    rule_follow_mask: jnp.ndarray
+    rule_violation_mask: jnp.ndarray
+    mistaken_actions: MistakenActions
+    diagnostic_capacity_used: jnp.ndarray
+    card_notes: CardNotes
+    capacity_diagnostics: CapacityDiagnostics
 
 
 @struct.dataclass
@@ -867,6 +1016,14 @@ class HSMSelectedActionOutcome:
 
 
 @struct.dataclass
+class HSMProfiledSelectedActionComputation:
+    """Compact selected-action outcome paired with same-run profile telemetry."""
+
+    outcome: HSMSelectedActionOutcome
+    telemetry: HSMProfileTelemetry
+
+
+@struct.dataclass
 class ActionTimeClassificationRecord:
     """Detached selected-action meaning captured before its transition.
 
@@ -1032,15 +1189,205 @@ def empty_hsm_result(
             complete_matching_traversal_count=jnp.asarray(0, dtype=jnp.int32),
             exact_matching_reused_result_count=jnp.asarray(0, dtype=jnp.int32),
             supported_identity_edge_count=jnp.asarray(0, dtype=jnp.int32),
-            matching_avoided_duplicate_work_count=jnp.asarray(
-                0, dtype=jnp.int32
-            ),
+            matching_avoided_duplicate_work_count=jnp.asarray(0, dtype=jnp.int32),
             branch_release_count=jnp.asarray(0, dtype=jnp.int32),
             peak_active_lane_count=jnp.asarray(0, dtype=jnp.int32),
             backpressure_count=jnp.asarray(0, dtype=jnp.int32),
+            selected_exact_solver_invocation_count=jnp.asarray(
+                0,
+                dtype=jnp.int32,
+            ),
+            mistaken_action_fixed_point_pass_count=jnp.asarray(
+                0,
+                dtype=jnp.int32,
+            ),
+            historical_multi_root_solver_invocation_count=jnp.asarray(
+                0,
+                dtype=jnp.int32,
+            ),
+            historical_root_evaluation_count=jnp.asarray(0, dtype=jnp.int32),
+            decision_choice_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+            immediately_inconsistent_choice_count=jnp.asarray(
+                0,
+                dtype=jnp.int32,
+            ),
+            semantic_cell_attempt_count=jnp.asarray(0, dtype=jnp.int32),
+            semantic_cell_verified_count=jnp.asarray(0, dtype=jnp.int32),
+            search_decision_mask=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                dtype=jnp.bool_,
+            ),
+            per_decision_choice_attempt_count=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                dtype=jnp.int32,
+            ),
+            per_decision_feasible_child_count=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                dtype=jnp.int32,
+            ),
+            per_decision_contradictory_child_count=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                dtype=jnp.int32,
+            ),
+            per_decision_completed_residual_count=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                dtype=jnp.int32,
+            ),
+            search_counter_overflow=jnp.asarray(False, dtype=jnp.bool_),
+            per_decision_counter_overflow=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS, 4),
+                dtype=jnp.bool_,
+            ),
         ),
         capacity_diagnostics=CapacityDiagnostics(
             within_proven_capacity=jnp.asarray(True, dtype=jnp.bool_),
+            transition_count=jnp.asarray(0, dtype=jnp.int16),
+            card_count=jnp.asarray(0, dtype=jnp.int8),
+            connection_count=jnp.asarray(0, dtype=jnp.int8),
+            obligation_count=jnp.asarray(0, dtype=jnp.int8),
+            transition_capacity=jnp.asarray(MAX_TRANSITIONS, dtype=jnp.int16),
+            card_capacity=jnp.asarray(MAX_CARDS, dtype=jnp.int8),
+            connection_capacity=jnp.asarray(MAX_CONNECTIONS, dtype=jnp.int8),
+            obligation_capacity=jnp.asarray(MAX_OBLIGATIONS, dtype=jnp.int8),
+        ),
+    )
+
+
+def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
+    """Return canonical inactive storage for profiler branches and failures."""
+
+    scalar = jnp.asarray(0, dtype=jnp.int32)
+    hand_valid = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_)
+    hand_ids = jnp.full((MAX_HAND_SIZE,), NULL_CARD_ID, dtype=jnp.int8)
+    hand_masks = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32)
+    decision_valid = jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.bool_)
+    decision_int16 = jnp.full(
+        (MAX_HSM_PROFILE_DECISIONS,),
+        -1,
+        dtype=jnp.int16,
+    )
+    decision_counts = jnp.zeros(
+        (MAX_HSM_PROFILE_DECISIONS,),
+        dtype=jnp.int32,
+    )
+    search = HSMProfileSearchStatistics(
+        selected_exact_solver_invocations=scalar,
+        mistaken_action_fixed_point_passes=scalar,
+        historical_multi_root_solver_invocations=scalar,
+        historical_roots_evaluated=scalar,
+        decision_choice_attempts=scalar,
+        immediately_inconsistent_choices=scalar,
+        completed_residuals=scalar,
+        retained_interpretations=scalar,
+        semantic_cells_attempted=scalar,
+        semantic_cells_verified=scalar,
+        knowledge_frame_solves=scalar,
+        cardinality_passes_executed=scalar,
+        cardinality_passes_avoided=scalar,
+        matching_requests=scalar,
+        matching_traversals=scalar,
+        completed_state_reuses=scalar,
+        cache_misses=scalar,
+        cache_fallbacks=scalar,
+        parallel_lane_forks=scalar,
+        backpressure_descents=scalar,
+        peak_active_lanes=scalar,
+        counter_overflow=jnp.zeros(
+            (HSM_PROFILE_COUNTER_COUNT,),
+            dtype=jnp.bool_,
+        ),
+    )
+    return HSMProfileTelemetry(
+        semantic_result_valid=jnp.asarray(False, dtype=jnp.bool_),
+        failure_category=jnp.asarray(0, dtype=jnp.uint8),
+        failure_phase=jnp.asarray(0, dtype=jnp.uint8),
+        outer_observer_seat=jnp.asarray(NULL_PLAYER_ID, dtype=jnp.int8),
+        historical_actor_frames=jnp.asarray(0, dtype=jnp.int16),
+        independent_outer_perspective_evaluations=jnp.asarray(0, dtype=jnp.int8),
+        program=HSMProfileProgramStatistics(
+            historical_roots=scalar,
+            current_roots=scalar,
+            rule_candidates=scalar,
+            connections=scalar,
+            obligations=scalar,
+            represented_decisions=scalar,
+            relevant_search_decisions=scalar,
+            pruned_decisions=scalar,
+        ),
+        search=search,
+        decisions=HSMProfileDecisionLedger(
+            valid=decision_valid,
+            decision_index=decision_int16,
+            kind=jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.uint8),
+            card_id=jnp.full(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                NULL_CARD_ID,
+                dtype=jnp.int8,
+            ),
+            source_id=decision_int16,
+            root_boundary=decision_int16,
+            rule_id=decision_int16,
+            domain_width=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS,),
+                dtype=jnp.uint8,
+            ),
+            relevant=decision_valid,
+            choice_attempts=decision_counts,
+            feasible_children=decision_counts,
+            contradictory_children=decision_counts,
+            completed_residuals=decision_counts,
+            counter_overflow=jnp.zeros(
+                (MAX_HSM_PROFILE_DECISIONS, 4),
+                dtype=jnp.bool_,
+            ),
+            truncated=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+        selected_action_id=jnp.asarray(NULL_ACTION_ID, dtype=jnp.int8),
+        final_follow=jnp.asarray(False, dtype=jnp.bool_),
+        final_violation=jnp.asarray(False, dtype=jnp.bool_),
+        rule_follow_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
+        rule_violation_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
+        mistaken_actions=MistakenActions(
+            count=jnp.asarray(0, dtype=jnp.int16),
+            valid=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
+            transition_index=jnp.full(
+                (MAX_TRANSITIONS,),
+                -1,
+                dtype=jnp.int16,
+            ),
+            historical_actor=jnp.full(
+                (MAX_TRANSITIONS,),
+                NULL_PLAYER_ID,
+                dtype=jnp.int8,
+            ),
+            action_id=jnp.full(
+                (MAX_TRANSITIONS,),
+                NULL_ACTION_ID,
+                dtype=jnp.int8,
+            ),
+            rule_violation_mask=jnp.zeros(
+                (MAX_TRANSITIONS, NUM_CLASSIFIERS),
+                dtype=jnp.bool_,
+            ),
+        ),
+        diagnostic_capacity_used=scalar,
+        card_notes=CardNotes(
+            valid=hand_valid,
+            stable_card_id=hand_ids,
+            candidate_identity_mask=hand_masks,
+            play_identity_mask=hand_masks,
+            ready_play_identity_mask=hand_masks,
+            waiting_play_identity_mask=hand_masks,
+            five_save_identity_mask=hand_masks,
+            two_save_identity_mask=hand_masks,
+            critical_save_identity_mask=hand_masks,
+            prompt_identity_mask=hand_masks,
+            finesse_identity_mask=hand_masks,
+            good_touch_identity_mask=hand_masks,
+            trash_identity_mask=hand_masks,
+        ),
+        capacity_diagnostics=CapacityDiagnostics(
+            within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_),
             transition_count=jnp.asarray(0, dtype=jnp.int16),
             card_count=jnp.asarray(0, dtype=jnp.int8),
             connection_count=jnp.asarray(0, dtype=jnp.int8),

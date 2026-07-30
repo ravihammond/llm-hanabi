@@ -449,6 +449,28 @@ def _assert_complete_bounded_report(
         "\nHSM REGION ATTRIBUTION\n",
         "\nSelected Action HSM: n/a\n",
         "compiled regions may overlap, fuse, or be reordered",
+        "\nHSM PERSPECTIVE\n",
+        "\nOuter Observer Seat:",
+        "\nIndependent Outer-Perspective Evaluations: 1\n",
+        "\nHSM PROGRAM\n",
+        "\nHistorical Roots:",
+        "\nRelevant Search Decisions:",
+        "\nHSM SEARCH\n",
+        "\nSelected Exact Solver Invocations: 1\n",
+        "\nMistaken Action Fixed-Point Passes:",
+        "\nDecision Choice Attempts:",
+        "\nPHYSICAL FEASIBILITY\n",
+        "\nSemantic Cells Attempted:",
+        "\nMatching Traversals:",
+        "\nSEARCH REUSE AND SCHEDULING\n",
+        "\nCompleted-State Reuses:",
+        "\nPeak Active Lanes:",
+        "\nHSM RESULT\n",
+        "\nResult Quantifier: universal Follow / existential Violation\n",
+        "\nHSM CARD BELIEFS\n",
+        "\nPerspective: outer observer\n",
+        "\nRepresentation: exact candidate sets, not probabilities\n",
+        "diagnosis-by-diagnosis worlds are not materialized",
         "\nSUPERVISION\n",
         "\nPHASE RESOURCE OBSERVATIONS\n",
         "Whole-Command Elapsed:",
@@ -481,6 +503,8 @@ def _assert_complete_bounded_report(
         ), evidence
     assert "SHARED HSM STAGE LIFECYCLE" not in report, evidence
     assert "Full Diagnostic" not in report, evidence
+    assert "HSM DECISION LEDGER" not in report, evidence
+    assert "Diagnoses:" not in report, evidence
 
 
 def _completed_observation(
@@ -520,6 +544,64 @@ Host Report Materialization: 0.001 s
 HSM REGION ATTRIBUTION
 Selected Action HSM: n/a
 Note: compiled regions may overlap, fuse, or be reordered; their durations are not additive.
+
+HSM PERSPECTIVE
+Outer Observer Seat: 0
+Acting Roster Player: 1
+Historical Actor Frames: 0
+Independent Outer-Perspective Evaluations: 1
+
+HSM PROGRAM
+Historical Roots: 0
+Current Roots: 1
+Rule Candidates: 0
+Connections: 0
+Obligations: 0
+Represented Decisions: 0
+Relevant Search Decisions: 0
+Pruned Decisions: 0
+
+HSM SEARCH
+Selected Exact Solver Invocations: 1
+Mistaken Action Fixed-Point Passes: 0
+Historical Multi-Root Solver Invocations: 0
+Historical Roots Evaluated: 0
+Decision Choice Attempts: 0
+Immediately Inconsistent Choices: 0
+Completed Residuals: 1
+Retained Interpretations: 1
+
+PHYSICAL FEASIBILITY
+Semantic Cells Attempted: 1
+Semantic Cells Verified: 1
+Knowledge-Frame Solves: 1
+Cardinality Passes Executed: 1
+Cardinality Passes Avoided: 0
+Matching Requests: 1
+Matching Traversals: 1
+
+SEARCH REUSE AND SCHEDULING
+Completed-State Reuses: 0
+Cache Misses: 1
+Cache Fallbacks: 0
+Parallel Lane Forks: 0
+Backpressure Descents: 0
+Peak Active Lanes: 1
+Counter Overflow: none
+
+HSM RESULT
+Selected Action: 5
+Final Classification: neither
+Rule Classification: none
+Mistaken Actions: none
+Result Quantifier: universal Follow / existential Violation
+Diagnostic Capacity Used: 0 (aggregate selected-action mode; diagnoses not materialized)
+
+HSM CARD BELIEFS
+Perspective: outer observer
+Representation: exact candidate sets, not probabilities
+No valid current-hand card notes.
+Note: aggregate candidate sets do not preserve cross-card diagnosis correlation; diagnosis-by-diagnosis worlds are not materialized.
 
 SUPERVISION
 Whole-Command Elapsed: 0.001 s

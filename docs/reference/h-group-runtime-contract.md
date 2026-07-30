@@ -175,9 +175,22 @@ compiled execution. XLA may fuse, reorder, or overlap the annotated operations,
 so region durations are non-additive and must not be presented as sequential
 host tasks.
 
+The selected-action computation returns its ordinary compact outcome together
+with fixed-shape `HSMProfileTelemetry` only when the profiler builds the
+production wrapper. Both values come from that one exact solve; the profiler
+does not run a second HSM evaluation or a full-diagnostic route. Ordinary
+training keeps the compact selected-action result and does not publish the
+sidecar. Profile counters and per-Decision rows saturate at signed 32-bit
+capacity and carry sticky overflow flags. The fixed Decision ledger capacity is
+1,474 rows, the largest generated selected-action Decision axis across supported
+topologies.
+
 The stable successful report is headed `HSM PROFILER` and separates `RUN`,
-`EXECUTION`, `HOST TIMING`, and `HSM REGION ATTRIBUTION`, followed by
-parent-owned `SUPERVISION` measurements. `EXECUTION` reports one unified-step
+`EXECUTION`, `HOST TIMING`, and `HSM REGION ATTRIBUTION`. It preserves those
+sections and appends `HSM PERSPECTIVE`, `HSM PROGRAM`, `HSM SEARCH`,
+`PHYSICAL FEASIBILITY`, `SEARCH REUSE AND SCHEDULING`, `HSM RESULT`, and
+`HSM CARD BELIEFS` before parent-owned `SUPERVISION` measurements. `EXECUTION`
+reports one unified-step
 executable compilation, the number of step executions, zero earlier-turn HSM
 evaluations, one target selected-action evaluation, its final
 follow/violation projection, and whether reuse across turns applied. Retaining
@@ -204,12 +217,44 @@ device synchronization, or other work merely to populate those rows.
 Completed phase values reconcile to the authoritative report measurements
 rather than retaining approximate heartbeat durations.
 
+The structured search report deliberately has no generic “Searches” value. It
+distinguishes selected exact-solver invocations, Mistaken Action fixed-point
+passes, historical multi-root invocations and roots, relevant and pruned
+Decisions, choice attempts, immediate contradictions, completed residuals,
+retained interpretations, semantic cells attempted and verified, Knowledge
+Frame and matching work, completed-state reuse and cache behavior, and lane
+scheduling/backpressure. The solver increments these values at the operations
+they name. Historical passes saturating-add their shared multi-root work to the
+current selected solve; peak active lanes use a maximum.
+
+The default card-belief report is the outer observer's aggregate `CardNotes`.
+Each valid current-hand slot contains an exact Candidate Identity set and the
+Play, Ready/Waiting, Save, Prompt, Finesse, Good-Touch, and Trash convention
+reason sets. These masks are exact possibilities, not neural probabilities.
+They do not preserve cross-card diagnosis correlation. The profiler never
+materializes individual HSM Diagnosis worlds or cross-card diagnosis tables.
+
+`--hsm-detail decisions` appends the bounded `HSM DECISION LEDGER`. Each
+represented Decision reports its kind, associated Stable Card, Source, semantic
+root, rule, domain width, relevant/pruned status, choices, feasible and
+contradictory children, and completed residuals below it. The report states
+whether rows or counters were truncated or saturated. No per-event search
+stream is supported.
+
 The live terminal uses the established Hanabi.live visual language: blue
 `: `, `˙˙`, ` :`, and `..` frames for the active task; green `OK` for a
 completed task; red `!!` for a failed task; and dim `--` for a waiting task.
 Each task keeps its indicator, label, optional detail, and aligned timer on one
 physical line. Interactive redraw is used only when ANSI terminal control is
 available. Redirected output, CI, and `TERM=dumb` use line-oriented progress.
+During `Target Completion Wait`, elapsed time, combined memory, and process
+count continue to update while exact HSM counters are explicitly
+`pending device synchronization`. JAX dispatch returns future values, so the
+host does not inspect those counters before `block_until_ready`. The worker
+publishes the selected-invocation, choice-attempt, and verified-cell summary
+atomically with its post-synchronization result; the live row then marks the
+counters available. Debug callbacks are not an authoritative exactly-once
+event stream because JAX transformations may drop, duplicate, or reorder them.
 
 Every installed-command run is supervised as one worker process tree. Safe
 defaults cap combined resident memory at 8 GiB and whole-command wall time at
@@ -227,12 +272,18 @@ The successful supervision section reports configured memory and wall-time
 ceilings, whole-command elapsed time, peak combined process-tree memory and
 size, and an aligned duration/peak-memory/peak-process table for the same eight
 host-observable phases. Unsampled phase resources remain `n/a`. The worker
-protocol carries phase changes and the final result; internal HSM region
+protocol carries phase changes and the final result with its authoritative
+post-synchronization HSM counter projection; internal HSM region
 boundaries do not cross the parent-process boundary as artificial lifecycle
 events. A successful terminal result is valid only after all eight phases have
 appeared in order and carries all eight finite authoritative timings. A typed
 failure may carry partial timings, including `n/a` for work that never began,
 so completed failure rows also reconcile to measured values.
+
+A typed HSM evaluation failure prints no classification or card belief as
+valid semantic output. Its `HSM RESULT` gives the typed failure phase/category
+and reason. Any sidecar work retained before failure appears only under
+`PARTIAL WORK TELEMETRY`, with `Semantic Result Valid: no` and overflow state.
 
 The command does not expose an in-process JAX/Perfetto timeline collector.
 JAX finalizes trace data before returning control and provides no write-time
@@ -258,11 +309,14 @@ from the repository root:
 ```console
 uv run hsm-profiler --num-players 2 --replay-boundary 0 --preset-actions ""
 uv run hsm-profiler --num-players 2 --replay-boundary 1 --preset-actions "5"
+uv run hsm-profiler --preset-actions "" --hsm-detail decisions
 ```
 
 The first command profiles the target action at Replay Boundary 0. The second
 advances one earlier turn with HSM evaluation disabled, reuses the unified
 executable, and profiles the target action at Replay Boundary 1.
+The third command requests the bounded per-Decision ledger in addition to the
+default aggregate telemetry and card beliefs.
 
 The external process-tree acceptance harness is owner-run and requires an
 explicit opt-in. Run exactly one resource case at a time:
