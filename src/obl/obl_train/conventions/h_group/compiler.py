@@ -75,6 +75,7 @@ from .solver import (
     solve_knowledge_frame,
     solve_knowledge_queries,
     solve_exact_multi_root,
+    solve_exact_catalogue_program,
     solve_exact_program,
     solve_exact_selected_program,
     validate_query_dependencies,
@@ -4758,6 +4759,7 @@ def _aggregate_projected_action_semantics(
     materialize_diagnoses: bool,
     disabled_source_transitions: jnp.ndarray,
     correctness_capacities: CorrectnessCapacities,
+    catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
@@ -4820,12 +4822,13 @@ def _aggregate_projected_action_semantics(
     target_license_rows = compiled.program.action_licenses.valid & (
         compiled.program.action_licenses.root_boundary == request.target_boundary
     )
+    compact_selected_action = not materialize_diagnoses and not catalogue_actions
     licenses = _compact_action_licenses(
         compiled.program.action_licenses,
         target_license_rows,
-        capacity=(selected_license_capacity if not materialize_diagnoses else None),
+        capacity=(selected_license_capacity if compact_selected_action else None),
         physical_predicate_width=(
-            selected_physical_predicate_width if not materialize_diagnoses else None
+            selected_physical_predicate_width if compact_selected_action else None
         ),
     )
     safe_connection_sources = jnp.clip(
@@ -5234,7 +5237,7 @@ def _aggregate_projected_action_semantics(
     license_capacity = licenses.valid.shape[0]
     license_count = licenses.count
 
-    if not materialize_diagnoses:
+    if compact_selected_action:
         if selected_action_id is None:
             raise ValueError("selected aggregation requires one Canonical Action ID")
         selected_license_valid = licenses.valid & (
@@ -5849,9 +5852,15 @@ def _aggregate_projected_action_semantics(
     exact = exact_solver(
         exact_program,
         frame_id=exact_frame_id,
-        diagnosis_capacity=correctness_capacities.materialized_diagnoses,
+        diagnosis_capacity=max(
+            correctness_capacities.materialized_diagnoses,
+            1,
+        ),
         diagnosis_guard_clause_capacity=(
-            correctness_capacities.guard_clauses_per_diagnosis
+            max(
+                correctness_capacities.guard_clauses_per_diagnosis,
+                1,
+            )
         ),
     )
     # HSMResult retains every diagnosis-supported semantic row. Unanimous rows
@@ -6056,6 +6065,42 @@ def _aggregate_projected_action_semantics(
         solver_diagnostics,
         _scheduler_knowledge_work_counts(exact.scheduler),
     )
+    if catalogue_actions:
+        solver_diagnostics = solver_diagnostics.replace(
+            selected_exact_solver_invocation_count=jnp.asarray(
+                1,
+                dtype=jnp.int32,
+            ),
+            decision_choice_attempt_count=exact.scheduler.choice_attempt_count,
+            immediately_inconsistent_choice_count=(
+                exact.scheduler.immediately_inconsistent_choice_count
+            ),
+            semantic_cell_attempt_count=(
+                exact.scheduler.semantic_cell_attempt_count
+            ),
+            semantic_cell_verified_count=(
+                exact.scheduler.semantic_cell_verified_count
+            ),
+            search_decision_mask=_pad_profile_decision_axis(
+                exact.scheduler.search_decision_mask
+            ),
+            per_decision_choice_attempt_count=_pad_profile_decision_axis(
+                exact.scheduler.decision_choice_attempt_count
+            ),
+            per_decision_feasible_child_count=_pad_profile_decision_axis(
+                exact.scheduler.decision_feasible_child_count
+            ),
+            per_decision_contradictory_child_count=_pad_profile_decision_axis(
+                exact.scheduler.decision_contradictory_child_count
+            ),
+            per_decision_completed_residual_count=_pad_profile_decision_axis(
+                exact.scheduler.decision_completed_residual_count
+            ),
+            search_counter_overflow=exact.scheduler.counter_overflow,
+            per_decision_counter_overflow=_pad_profile_decision_axis(
+                exact.scheduler.decision_counter_overflow
+            ),
+        )
     exact_capacity_proven = (
         (license_count <= license_capacity)
         & (output_count <= output_capacity)
@@ -6074,6 +6119,8 @@ def _aggregate_projected_action_semantics(
         solver_diagnostics=solver_diagnostics,
         capacity_diagnostics=capacity_diagnostics,
     )
+    if not materialize_diagnoses:
+        return projected_result
     (
         diagnosis_notes,
         diagnosis_connections,
@@ -6811,6 +6858,7 @@ def _project_compiled_knowledge(
     *,
     materialize_diagnoses: bool,
     correctness_capacities: CorrectnessCapacities,
+    catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
     exact_solver=solve_exact_program,
     multi_root_solver=solve_exact_multi_root,
@@ -6881,6 +6929,7 @@ def _project_compiled_knowledge(
         request,
         result,
         materialize_diagnoses=materialize_diagnoses,
+        catalogue_actions=catalogue_actions,
         disabled_source_transitions=mistaken_actions.valid,
         selected_action_id=selected_action_id,
         selected_license_capacity=selected_license_capacity,
@@ -7005,6 +7054,45 @@ def project_compiled_knowledge(
         mistaken_iteration_bound=manifest.history.target_bound,
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=manifest.topology.hand_size,
+    )
+    assert isinstance(result, HSMResult)
+    return result
+
+
+def project_profiled_catalogue_knowledge(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    manifest: CapacityManifest,
+) -> HSMResult:
+    """Project all actions once without retaining correlated diagnoses."""
+
+    selected_license_capacity = NUM_CLASSIFIERS * (manifest.topology.hand_size + 2)
+    exact_solver = partial(
+        solve_exact_catalogue_program,
+        merge_cache_capacity=manifest.caches.merges,
+        knowledge_cache_capacity=manifest.caches.knowledge_queries,
+    )
+    multi_root_solver = partial(
+        solve_exact_multi_root,
+        knowledge_cache_capacity=manifest.caches.knowledge_queries,
+        knowledge_queries_enabled=False,
+        license_row_capacity=selected_license_capacity,
+        physical_predicate_width=manifest.topology.hand_size,
+    )
+    result = _project_compiled_knowledge(
+        projection,
+        request,
+        compilation,
+        multi_root,
+        materialize_diagnoses=False,
+        catalogue_actions=True,
+        selected_action_id=None,
+        exact_solver=exact_solver,
+        multi_root_solver=multi_root_solver,
+        correctness_capacities=manifest.correctness,
+        mistaken_iteration_bound=manifest.history.target_bound,
     )
     assert isinstance(result, HSMResult)
     return result

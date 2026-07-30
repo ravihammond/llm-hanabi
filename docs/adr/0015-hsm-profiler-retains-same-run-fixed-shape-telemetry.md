@@ -1,8 +1,13 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 0016
 ---
 
 # HSM Profiler Retains Same-Run Fixed-Shape Telemetry
+
+ADR 0016 supersedes this record's selected-action-only presentation, option
+name, and report order. Its same-run, fixed-shape, saturating, diagnosis-free
+telemetry guarantees remain in force.
 
 The selected-action HSM profiler retains a fixed-shape telemetry sidecar from
 the same exact evaluation that produces the compact selected-action outcome. It

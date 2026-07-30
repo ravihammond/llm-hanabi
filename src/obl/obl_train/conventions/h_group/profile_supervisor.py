@@ -40,6 +40,32 @@ class ProfileWorkerPhase(Enum):
     REPORT_MATERIALIZATION = "report_materialization"
 
 
+_PHASE_DISPLAY_NAMES = {
+    ProfileWorkerPhase.STARTUP: "Starting the game",
+    ProfileWorkerPhase.PREPARATION: "Preparing the game state",
+    ProfileWorkerPhase.LOWERING: "Preparing executable game logic",
+    ProfileWorkerPhase.COMPILATION: "Compiling the game logic",
+    ProfileWorkerPhase.BOUNDARY_ADVANCEMENT: "Replaying earlier actions",
+    ProfileWorkerPhase.TARGET_DISPATCH: "Starting inspection",
+    ProfileWorkerPhase.TARGET_SYNCHRONIZATION: "Inspecting boundary",
+    ProfileWorkerPhase.REPORT_MATERIALIZATION: "Building the explanation",
+}
+
+
+def _phase_display_name(value: str | ProfileWorkerPhase) -> str:
+    """Translate a lifecycle coordinate into its reader-facing step name."""
+
+    try:
+        phase = (
+            value
+            if isinstance(value, ProfileWorkerPhase)
+            else ProfileWorkerPhase(value)
+        )
+    except ValueError:
+        return "an unrecognized calculation step"
+    return _PHASE_DISPLAY_NAMES[phase]
+
+
 _PROFILE_TIMING_KEYS = (
     "startup",
     "preparation",
@@ -425,15 +451,23 @@ def _apply_message(
         state.exception_traceback_bytes = len(traceback_text.encode("utf-8"))
         state.report = "\n".join(
             (
-                "HSM PROFILER SUPERVISOR",
-                "Result: FAILED",
-                "Failure: unexpected worker exception",
-                f"Exception Type: {exception_type}",
+                "HANABI CONVENTION PROFILER",
+                "",
+                "RUN CONTEXT",
+                "───────────",
+                "Status: could not complete",
+                "",
+                "WHAT HAPPENED",
+                "─────────────",
+                "The calculation ended unexpectedly.",
+                "No partial card belief or action result was published.",
+                "",
+                "TECHNICAL APPENDIX",
+                "──────────────────",
                 (
-                    "Captured Exception Details: "
+                    "Private details captured and withheld: "
                     f"message={state.exception_message_bytes} bytes, "
-                    f"traceback={state.exception_traceback_bytes} bytes; "
-                    "content withheld by Observer-Legal privacy boundary"
+                    f"traceback={state.exception_traceback_bytes} bytes"
                 ),
                 "",
             )
@@ -521,8 +555,34 @@ def _terminate_process_group(
 
 def _exit_state(exit_code: int) -> str:
     if exit_code < 0:
-        return f"signal {-exit_code}"
-    return f"status {exit_code}"
+        return f"stopped by the operating system (signal {-exit_code})"
+    return f"finished with status {exit_code}"
+
+
+def _plain_termination_actions(actions: tuple[str, ...]) -> str:
+    """Translate cleanup evidence without exposing command-level names."""
+
+    translations = {
+        "sent SIGTERM to worker process group": (
+            "asked all calculation processes to stop"
+        ),
+        "requested graceful termination for observed process tree": (
+            "asked all calculation processes to stop"
+        ),
+        "sent SIGKILL to surviving worker process group": (
+            "forced the remaining calculation processes to stop"
+        ),
+        "force-terminated surviving observed processes": (
+            "forced the remaining calculation processes to stop"
+        ),
+        "reaped surviving descendants": (
+            "confirmed that no calculation process remained"
+        ),
+        "reaped worker and observed descendants": (
+            "confirmed that no calculation process remained"
+        ),
+    }
+    return "; ".join(translations.get(action, action) for action in actions)
 
 
 def _resource_failure_report(
@@ -543,52 +603,84 @@ def _resource_failure_report(
 ) -> str:
     """Render one comprehensive, operational-only supervisor failure."""
 
-    phase_history = " -> ".join(phase.value for phase in phases) or "none"
-    details = exception_details.strip() if exception_details else "unavailable"
-    observations = "; ".join(
+    phase_history = (
+        " → ".join(_PHASE_DISPLAY_NAMES[phase] for phase in phases) or "none"
+    )
+    reason_label = {
+        "wall-time ceiling exceeded": "The command exceeded its time limit.",
+        "combined-memory ceiling exceeded": "The command exceeded its memory limit.",
+    }.get(reason, "A resource safety limit stopped the command.")
+    limit_label = (
+        "Time limit"
+        if reason == "wall-time ceiling exceeded"
+        else "Memory limit"
+    )
+    observations = [
         (
-            f"{phase}(samples={observation.samples}, "
-            f"last_elapsed={observation.last_elapsed_seconds:.3f}s, "
-            f"peak_memory={observation.peak_memory_bytes}B, "
-            f"peak_processes={observation.peak_process_count})"
+            f"{_phase_display_name(phase)}: "
+            f"{observation.samples} checks; "
+            f"last check at {observation.last_elapsed_seconds:.3f} s; "
+            f"most memory {observation.peak_memory_bytes} bytes; "
+            f"most processes {observation.peak_process_count}"
         )
         for phase, observation in phase_observations.items()
-    )
+    ]
     if not observations:
-        observations = "none"
+        observations.append("No per-step resource checks were recorded.")
     captured_errors = (
         "none"
         if captured_worker_error_bytes == 0
         else (
             f"{captured_worker_error_bytes} bytes captured; content withheld "
-            "by Observer-Legal privacy boundary"
+            "to protect hidden game information"
         )
     )
     return "\n".join(
         (
-            "HSM PROFILER SUPERVISOR",
-            "Result: FAILED",
-            f"Stop Reason: {reason}",
-            f"Active Phase: {active_phase}",
-            f"Configured Limit: {configured_limit}",
-            f"Elapsed Time: {elapsed_seconds:.3f} s",
+            "HANABI CONVENTION PROFILER",
+            "",
+            "RUN CONTEXT",
+            "───────────",
+            "Status: could not complete",
+            "",
+            "WHAT HAPPENED",
+            "─────────────",
+            reason_label,
+            f"Working on: {_phase_display_name(active_phase)}",
+            f"{limit_label}: {configured_limit}",
+            "No partial card belief or action result was published.",
+            "",
+            "TECHNICAL APPENDIX",
+            "──────────────────",
+            "RESOURCE SAFETY",
+            "───────────────",
+            f"Whole command time: {elapsed_seconds:.3f} s",
             (
-                "Current Process-Tree Memory: "
+                "Memory in use when stopped: "
                 f"{current_memory_bytes} bytes "
                 f"({current_memory_bytes / 1024**3:.3f} GiB)"
             ),
             (
-                "Peak Process-Tree Memory: "
+                "Highest memory used: "
                 f"{peak_memory_bytes} bytes "
                 f"({peak_memory_bytes / 1024**3:.3f} GiB)"
             ),
-            f"Process-Tree Size: {process_count}",
-            f"Worker Exit State: {_exit_state(worker_exit_code)}",
-            f"Termination Actions: {'; '.join(termination_actions)}",
-            f"Phase History: {phase_history}",
-            f"Per-Phase Observations: {observations}",
-            f"Exception Details: {details}",
-            f"Captured Worker Errors: {captured_errors}",
+            f"Most calculation processes running at once: {process_count}",
+            f"Calculation process: {_exit_state(worker_exit_code)}",
+            (
+                "How remaining calculation work was stopped: "
+                f"{_plain_termination_actions(termination_actions)}"
+            ),
+            f"Steps reached: {phase_history}",
+            (
+                "Additional error information captured: "
+                + ("no" if exception_details is None else "yes; content withheld")
+            ),
+            f"Captured calculation-process messages: {captured_errors}",
+            "",
+            "RESOURCES BY STEP",
+            "─────────────────",
+            *observations,
             "",
         )
     )
@@ -623,43 +715,73 @@ def _failure_evidence_report(
         A newline-terminated operational evidence section.
     """
 
-    observations = (
-        "; ".join(
-            (
-                f"{observation.phase.value}("
-                f"duration={observation.elapsed_seconds:.3f}s, "
-                f"samples={observation.sample_count}, "
-                f"peak_memory={observation.peak_memory_bytes}B, "
-                f"peak_processes={observation.peak_process_count})"
-            )
-            for observation in phase_observations
+    observations = [
+        (
+            f"{_PHASE_DISPLAY_NAMES[observation.phase]}: "
+            f"{observation.elapsed_seconds:.3f} s; "
+            f"{observation.sample_count} resource checks; "
+            f"most memory {observation.peak_memory_bytes} bytes; "
+            f"most processes {observation.peak_process_count}"
         )
-        or "none"
-    )
+        for observation in phase_observations
+    ]
+    if not observations:
+        observations.append("No per-step resource checks were recorded.")
     captured_errors = (
         "none"
         if captured_worker_error_bytes == 0
         else (
             f"{captured_worker_error_bytes} bytes captured; content withheld "
-            "by Observer-Legal privacy boundary"
+            "to protect hidden game information"
         )
     )
     return "\n".join(
         (
-            "SUPERVISION FAILURE EVIDENCE",
-            f"Active Phase: {active_phase}",
-            f"Elapsed Time: {elapsed_seconds:.3f} s",
-            f"Current Process-Tree Memory: {current_sample.rss_bytes} bytes",
-            f"Peak Process-Tree Memory: {peak_memory_bytes} bytes",
-            ("Current Process-Tree Size: " f"{current_sample.process_count}"),
-            f"Peak Process-Tree Size: {peak_process_count}",
-            f"Worker Exit State: {_exit_state(worker_exit_code)}",
-            f"Termination Actions: {'; '.join(termination_actions)}",
-            f"Phase Resource Observations: {observations}",
-            f"Captured Worker Errors: {captured_errors}",
+            "RESOURCE SAFETY",
+            "───────────────",
+            f"Working on when stopped: {_phase_display_name(active_phase)}",
+            f"Whole command time: {elapsed_seconds:.3f} s",
+            f"Memory in use when stopped: {current_sample.rss_bytes} bytes",
+            f"Highest memory used: {peak_memory_bytes} bytes",
+            (
+                "Calculation processes running when stopped: "
+                f"{current_sample.process_count}"
+            ),
+            (
+                "Most calculation processes running at once: "
+                f"{peak_process_count}"
+            ),
+            f"Calculation process: {_exit_state(worker_exit_code)}",
+            (
+                "How remaining calculation work was stopped: "
+                f"{_plain_termination_actions(termination_actions)}"
+            ),
+            f"Captured calculation-process messages: {captured_errors}",
+            "",
+            "RESOURCES BY STEP",
+            "─────────────────",
+            *observations,
             "",
         )
     )
+
+
+def _plain_protocol_issue(message: str) -> str:
+    """Translate a protocol diagnostic into one bounded public explanation."""
+
+    if "authoritative timing rows" in message:
+        return "The completed run was missing timing measurements."
+    if "authoritative HSM search counters" in message:
+        return "The completed run was missing calculation totals."
+    if "complete unified phase sequence" in message:
+        return "The completed run skipped one or more progress steps."
+    if "unknown message kind" in message or "unsupported protocol message" in message:
+        return "A progress update used an unsupported format."
+    if "phase" in message:
+        return "The progress steps arrived in an invalid order."
+    if "terminal" in message or "result" in message or "completion" in message:
+        return "The final progress update was incomplete or repeated."
+    return "A progress update could not be read safely."
 
 
 def _malformed_run(
@@ -696,9 +818,17 @@ def _malformed_run(
     return SupervisedProfileRun(
         success=False,
         report=(
-            "HSM PROFILER SUPERVISOR\n"
-            "Result: FAILED\n"
-            f"Failure: profiler worker protocol failure ({message})\n"
+            "HANABI CONVENTION PROFILER\n\n"
+            "RUN CONTEXT\n"
+            "───────────\n"
+            "Status: could not complete\n\n"
+            "WHAT HAPPENED\n"
+            "─────────────\n"
+            "The calculation's progress updates could not be accepted.\n"
+            f"Explanation: {_plain_protocol_issue(message)}\n"
+            "No partial card belief or action result was published.\n\n"
+            "TECHNICAL APPENDIX\n"
+            "──────────────────\n"
             f"{failure_evidence}"
         ),
         phases=tuple(phases),
@@ -718,14 +848,12 @@ _LIVE_ANIMATION_INTERVAL_SECONDS = 0.16
 _LIVE_FALLBACK_TERMINAL_COLUMNS = 80
 _LIVE_ELLIPSIS = "…"
 _LIVE_PHASE_LABELS = {
-    "startup": "Startup",
-    "preparation": "Preparation",
-    "lowering": "Unified Step Lowering",
-    "compilation": "Unified Step Compilation",
-    "boundary_advancement": "Boundary Advancement",
-    "target_dispatch": "Target Step Dispatch",
-    "target_synchronization": "Target Completion Wait",
-    "materialization": "Host Report Materialization",
+    (
+        "materialization"
+        if phase is ProfileWorkerPhase.REPORT_MATERIALIZATION
+        else phase.value
+    ): label
+    for phase, label in _PHASE_DISPLAY_NAMES.items()
 }
 
 
@@ -763,9 +891,9 @@ class _LivePipeline:
 
         if not self.enabled:
             return
-        print("HSM Profiler", file=self._stream)
+        print("Hanabi Convention Profiler", file=self._stream)
         print("", file=self._stream)
-        print("Pipeline", file=self._stream)
+        print("Progress", file=self._stream)
         self._activate("startup", elapsed_seconds)
 
     def observe(self, message: dict[str, Any], elapsed_seconds: float) -> None:
@@ -786,7 +914,7 @@ class _LivePipeline:
                 self._activate(
                     phase.value,
                     elapsed_seconds,
-                    detail=("HSM Search Counters: pending device synchronization"),
+                    detail=("Convention calculations: pending completion"),
                 )
             else:
                 self._transition(phase.value, elapsed_seconds)
@@ -794,12 +922,12 @@ class _LivePipeline:
             counters = _validated_hsm_search_counters(message)
             task = self._tasks["target_synchronization"]
             task.detail = (
-                "HSM Search Counters: available; "
-                "Selected Exact Solver Invocations: "
+                "Convention calculations: available; "
+                "complete calculations: "
                 f"{counters['selected_exact_solver_invocations']}; "
-                "Decision Choice Attempts: "
+                "possible values tried: "
                 f"{counters['decision_choice_attempts']}; "
-                "Semantic Cells Verified: "
+                "rule-and-card combinations proved possible: "
                 f"{counters['semantic_cells_verified']}"
             )
             task.visible = True
@@ -825,12 +953,12 @@ class _LivePipeline:
                 task.visible = True
         synchronized = self._tasks["target_synchronization"]
         synchronized.detail = (
-            "HSM Search Counters: available; "
-            "Selected Exact Solver Invocations: "
+            "Convention calculations: available; "
+            "complete calculations: "
             f"{hsm_search_counters['selected_exact_solver_invocations']}; "
-            "Decision Choice Attempts: "
+            "possible values tried: "
             f"{hsm_search_counters['decision_choice_attempts']}; "
-            "Semantic Cells Verified: "
+            "rule-and-card combinations proved possible: "
             f"{hsm_search_counters['semantic_cells_verified']}"
         )
         self._render(elapsed_seconds)
@@ -972,7 +1100,7 @@ class _LivePipeline:
         if task.detail:
             detail_width = content_width - len(phase) - 2
             # Only retain detail when its identity remains recognizable.
-            if detail_width >= len("HSM Search Counters") + 1:
+            if detail_width >= len("Convention calculations") + 1:
                 body += f"  {self._ellipsize(task.detail, detail_width)}"
         body = self._ellipsize(body, content_width).ljust(body_width)
         return f"  {indicator} {body}{duration}"
@@ -1103,10 +1231,20 @@ def supervise_profile_worker(
                 success=False,
                 report="\n".join(
                     (
-                        "HSM PROFILER SUPERVISOR",
-                        "Result: FAILED",
-                        "Failure: profiler worker failed to start",
-                        f"Exception Type: {type(error).__name__}",
+                        "HANABI CONVENTION PROFILER",
+                        "",
+                        "RUN CONTEXT",
+                        "───────────",
+                        "Status: could not complete",
+                        "",
+                        "WHAT HAPPENED",
+                        "─────────────",
+                        "The calculation process could not start.",
+                        "No partial card belief or action result was published.",
+                        "",
+                        "TECHNICAL APPENDIX",
+                        "──────────────────",
+                        "Additional operating-system details were withheld.",
                         "",
                     )
                 ),
@@ -1201,18 +1339,21 @@ def supervise_profile_worker(
                     break
                 if now >= next_heartbeat:
                     if not live_pipeline.enabled:
+                        calculation_status = (
+                            "waiting for completion"
+                            if active_phase
+                            == ProfileWorkerPhase.TARGET_SYNCHRONIZATION.value
+                            else "not available yet"
+                        )
                         print(
-                            "HSM PROFILER HEARTBEAT "
-                            f"phase={active_phase} elapsed={elapsed:.3f}s "
-                            f"memory={current_sample.rss_bytes}B "
-                            f"processes={current_sample.process_count} "
-                            "hsm_search_counters="
-                            + (
-                                "pending_device_synchronization"
-                                if active_phase
-                                == ProfileWorkerPhase.TARGET_SYNCHRONIZATION.value
-                                else "not_yet_available"
-                            ),
+                            "Progress — "
+                            f"{_phase_display_name(active_phase)} — "
+                            f"{elapsed:.3f} s — "
+                            f"memory {current_sample.rss_bytes} bytes — "
+                            "calculation processes "
+                            f"{current_sample.process_count} — "
+                            "convention calculations "
+                            f"{calculation_status}",
                             file=progress_stream,
                             flush=True,
                         )
@@ -1342,9 +1483,17 @@ def supervise_profile_worker(
         return SupervisedProfileRun(
             success=False,
             report=(
-                "HSM PROFILER SUPERVISOR\n"
-                "Result: FAILED\n"
-                "Failure: unexpected worker exit\n" + failure_evidence
+                "HANABI CONVENTION PROFILER\n\n"
+                "RUN CONTEXT\n"
+                "───────────\n"
+                "Status: could not complete\n\n"
+                "WHAT HAPPENED\n"
+                "─────────────\n"
+                "The calculation process stopped before it finished.\n"
+                "No partial card belief or action result was published.\n\n"
+                "TECHNICAL APPENDIX\n"
+                "──────────────────\n"
+                + failure_evidence
             ),
             phases=tuple(state.phases),
             worker_exit_code=worker_exit_code,
@@ -1382,12 +1531,9 @@ def supervise_profile_worker(
             peak_process_count=peak_process_count,
             phase_observations=public_observations,
         )
-    report = state.report
-    if state.failure_kind is not None:
-        report += failure_evidence
     return SupervisedProfileRun(
         success=state.failure_kind is None,
-        report=report,
+        report=state.report,
         phases=tuple(state.phases),
         worker_exit_code=worker_exit_code,
         failure_kind=state.failure_kind,

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-from .pipeline import HSMNamedRegion, SELECTED_ACTION_HSM_SCOPE
+from .pipeline import HSMNamedRegion, PROFILE_CATALOGUE_HSM_SCOPE
 
 HSM_PROFILE_REGION_ORDER = tuple(HSMNamedRegion)
 MAX_TRACE_DOCUMENT_BYTES = 8 * 1024**2
@@ -40,11 +40,11 @@ def unavailable_region_measurements() -> tuple[HSMRegionMeasurement, ...]:
     """Return the real region topology with honestly unavailable durations."""
 
     return (
-        HSMRegionMeasurement(name=SELECTED_ACTION_HSM_SCOPE, parent=None),
+        HSMRegionMeasurement(name=PROFILE_CATALOGUE_HSM_SCOPE, parent=None),
         *(
             HSMRegionMeasurement(
                 name=region.value,
-                parent=SELECTED_ACTION_HSM_SCOPE,
+                parent=PROFILE_CATALOGUE_HSM_SCOPE,
             )
             for region in HSM_PROFILE_REGION_ORDER
         ),
@@ -158,7 +158,7 @@ def parse_profile_trace(directory: Path) -> tuple[HSMRegionMeasurement, ...]:
     """
 
     scope_names = (
-        SELECTED_ACTION_HSM_SCOPE,
+        PROFILE_CATALOGUE_HSM_SCOPE,
         *(region.value for region in HSM_PROFILE_REGION_ORDER),
     )
     intervals_by_scope: dict[
@@ -195,14 +195,14 @@ def parse_profile_trace(directory: Path) -> tuple[HSMRegionMeasurement, ...]:
         durations[scope] = max(track_unions) / 1_000_000 if track_unions else None
     return (
         HSMRegionMeasurement(
-            name=SELECTED_ACTION_HSM_SCOPE,
+            name=PROFILE_CATALOGUE_HSM_SCOPE,
             parent=None,
-            elapsed_seconds=durations[SELECTED_ACTION_HSM_SCOPE],
+            elapsed_seconds=durations[PROFILE_CATALOGUE_HSM_SCOPE],
         ),
         *(
             HSMRegionMeasurement(
                 name=region.value,
-                parent=SELECTED_ACTION_HSM_SCOPE,
+                parent=PROFILE_CATALOGUE_HSM_SCOPE,
                 elapsed_seconds=durations[region.value],
             )
             for region in HSM_PROFILE_REGION_ORDER

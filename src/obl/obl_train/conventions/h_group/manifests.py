@@ -1718,12 +1718,14 @@ def _generate_manifest(
     history: StaticHistoryClass,
     output_mode: OutputMode,
     caches: CacheCapacities,
+    compiler_entries: tuple[CompilerManifestEntry, ...] | None = None,
 ) -> CapacityManifest:
-    compiler_entries = (
-        SELECTED_ACTION_COMPILER_MANIFEST
-        if output_mode is OutputMode.SELECTED_ACTION
-        else COMPILER_MANIFEST
-    )
+    if compiler_entries is None:
+        compiler_entries = (
+            SELECTED_ACTION_COMPILER_MANIFEST
+            if output_mode is OutputMode.SELECTED_ACTION
+            else COMPILER_MANIFEST
+        )
     compiler = _compiler_capacities(topology, history, compiler_entries)
     solver = _solver_capacities(compiler)
     correctness = _correctness_capacities(compiler, solver, output_mode)
@@ -1850,6 +1852,27 @@ def generate_fixed_selected_action_manifest(
     return generate_capacity_manifest(
         num_players,
         output_mode=OutputMode.SELECTED_ACTION,
+    )
+
+
+@lru_cache(maxsize=None)
+def generate_fixed_profile_catalogue_manifest(
+    num_players: int,
+) -> CapacityManifest:
+    """Return selected output storage with complete action-program capacity."""
+
+    topology = _topology(num_players)
+    history = StaticHistoryClass(
+        target_bound=topology.max_transitions,
+        evidence_bound=topology.max_transitions,
+        specialized=False,
+    )
+    return _generate_manifest(
+        topology,
+        history=history,
+        output_mode=OutputMode.SELECTED_ACTION,
+        caches=CacheCapacities(),
+        compiler_entries=COMPILER_MANIFEST,
     )
 
 

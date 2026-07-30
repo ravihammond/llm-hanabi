@@ -273,11 +273,11 @@ The non-logical HSM Evaluation Failure payload for malformed compiled structure 
 _Avoid_: Convention violation, unsatisfiable core, partial result
 
 **HSM Profiler Run**:
-A one-game performance run that uses the shared production step, advances without HSM evaluation to one selected Replay Boundary, performs exactly one selected-action HSM evaluation there, and reports whole-program host timing plus non-additive named-region attribution before stopping.
+A one-game performance run that replays exactly its explicit preset history without convention evaluation, stops at the resulting Replay Boundary, performs exactly one read-only diagnosis-free complete-action calculation there, and explains the observer's beliefs and every action before reporting whole-program timing and non-additive named-region attribution. An explicitly supplied policy may add one hypothetical proposal without advancing the game.
 _Avoid_: Training run, live HSM debugging, warm benchmark
 
 **HSM Profile Telemetry**:
-The fixed-shape, saturating, same-run sidecar retained from an HSM Profiler Run's single selected-action evaluation, containing structured program/search work, a bounded optional per-Decision ledger, observer coordinates, the selected result, and aggregate HSM Card Notes without HSM Diagnosis worlds.
+The fixed-shape, saturating, same-run sidecar retained from an HSM Profiler Run's single complete-action calculation, containing structured program/search work, a bounded optional per-Decision ledger, observer coordinates, public game state, legal actions, aggregate all-action classifications, aggregate HSM Card Notes, and a separately valid optional policy proposal without HSM Diagnosis worlds or a selected-action HSM result.
 _Avoid_: Search event stream, second diagnostic evaluation, diagnosis table, probability distribution
 
 **Counterfactual Post-Clue Projection**:

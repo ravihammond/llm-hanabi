@@ -428,72 +428,75 @@ def _assert_complete_bounded_report(
     assert not observation.stdout.truncated, evidence
 
     report = observation.stdout.text
-    assert report.count("HSM PROFILER\n") == 1, evidence
-    assert "HSM PROFILER SUPERVISOR\nResult: FAILED" not in report, evidence
+    assert report.count("HANABI CONVENTION PROFILER\n") == 1, evidence
     required_literals = (
-        "HSM PROFILER\n\nRUN\nResult: OK",
-        f"\nReplay Boundary: {replay_boundary}\n",
-        "\nExecution Size: 1 game\n",
-        "\nTopology: 2 players\n",
-        "\nSelected-Action Capacity: fixed\n",
-        "\nUnified Step Executable Compilations: 1\n",
-        f"\nStep Executions: {replay_boundary + 1}\n",
-        "\nEarlier-Turn HSM Evaluations: 0\n",
-        "\nSelected-Action HSM Evaluations: 1\n",
+        "HANABI CONVENTION PROFILER\n\nRUN CONTEXT\n",
+        "\nStatus: completed successfully\n",
         (
-            "\nExecutable Reused Across Turns: yes\n"
-            if replay_boundary
-            else "\nExecutable Reused Across Turns: not applicable\n"
+            "\nPlayed actions: none\n"
+            if replay_boundary == 0
+            else "\nPlayed actions: 5\n"
         ),
-        "\nHOST TIMING\n",
-        "\nHSM REGION ATTRIBUTION\n",
-        "\nSelected Action HSM: n/a\n",
-        "compiled regions may overlap, fuse, or be reordered",
-        "\nHSM PERSPECTIVE\n",
-        "\nOuter Observer Seat:",
-        "\nIndependent Outer-Perspective Evaluations: 1\n",
-        "\nHSM PROGRAM\n",
-        "\nHistorical Roots:",
-        "\nRelevant Search Decisions:",
-        "\nHSM SEARCH\n",
-        "\nSelected Exact Solver Invocations: 1\n",
-        "\nMistaken Action Fixed-Point Passes:",
-        "\nDecision Choice Attempts:",
-        "\nPHYSICAL FEASIBILITY\n",
-        "\nSemantic Cells Attempted:",
-        "\nMatching Traversals:",
-        "\nSEARCH REUSE AND SCHEDULING\n",
-        "\nCompleted-State Reuses:",
-        "\nPeak Active Lanes:",
-        "\nHSM RESULT\n",
-        "\nResult Quantifier: universal Follow / existential Violation\n",
-        "\nHSM CARD BELIEFS\n",
-        "\nPerspective: outer observer\n",
-        "\nRepresentation: exact candidate sets, not probabilities\n",
-        "diagnosis-by-diagnosis worlds are not materialized",
-        "\nSUPERVISION\n",
-        "\nPHASE RESOURCE OBSERVATIONS\n",
-        "Whole-Command Elapsed:",
-        "Peak Process-Tree Memory:",
-        "Peak Process-Tree Size:",
+        f"\nInspected state: boundary {replay_boundary}\n",
+        "\nNo policy supplied.\n",
+        f"\nActions already completed: {replay_boundary}\n",
+        "\nPlayers: 2\n",
+        "\nObserver: Alice\n",
+        "\nActing now: Alice\n",
+        "\nGAME STATE AND CARD BELIEFS\n",
+        "\nThese are exact possibilities, not probabilities.\n",
+        "\nACTIONS EXPLAINED\n",
+        "Play slot 1 (ID 5)",
+        "\nTECHNICAL APPENDIX\n",
+        "\nGames profiled: 1\n",
+        "\nAction storage: fixed size\n",
+        "\nCompiled step programs built: 1\n",
+        f"\nGame steps run: {replay_boundary}\n",
+        "\nBoundary environment steps run: 0\n",
+        "\nEarlier turns analyzed for conventions: 0\n",
+        "\nBoundary action catalogues analyzed for conventions: 1\n",
+        (
+            "\nSame compiled step reused across turns: yes\n"
+            if replay_boundary
+            else "\nSame compiled step reused across turns: not applicable\n"
+        ),
+        "\nTIME MEASURED BY THIS COMPUTER\n",
+        "\nTIME ATTRIBUTED INSIDE COMPILED WORK\n",
+        "\nComplete convention analysis: n/a\n",
+        "Compiled operations can overlap or be rearranged",
+        "\nCONVENTION CALCULATION WORK\n",
+        "\nIndependent calculations from the observer's viewpoint: 1\n",
+        "\nComplete convention calculations: 1\n",
+        "\nPossible values tried:",
+        "\nCARD POSSIBILITY WORK\n",
+        "\nRule-and-card combinations tried:",
+        "\nComplete card-matching traversals:",
+        "\nREUSED AND PARALLEL WORK\n",
+        "\nCompleted calculations reused:",
+        "\nMost simultaneous work branches:",
+        "\nRESULT ACCOUNTING\n",
+        "\nHow results are established:",
+        "\nRESOURCE SAFETY\n",
+        "\nRESOURCES BY STEP\n",
+        "Whole command time:",
+        "Highest memory used while calculating:",
+        "Most calculation processes running at once:",
     )
     for literal in required_literals:
         assert literal in report, evidence
-    assert re.search(
-        r"^Selected Result: (?:neither|follow|violation|follow and violation)$",
-        report,
-        flags=re.MULTILINE,
-    ), evidence
+    assert "Policy choice result:" not in report, evidence
+    assert "CHOSEN ACTION" not in report, evidence
+    assert "POLICY WOULD CHOOSE" not in report, evidence
 
     timed_phases = (
-        "Startup",
-        "Preparation",
-        "Unified Step Lowering",
-        "Unified Step Compilation",
-        "Boundary Advancement",
-        "Target Step Dispatch",
-        "Target Completion Wait",
-        "Host Report Materialization",
+        "Start-up",
+        "Preparing the run",
+        "Turning the game step into executable work",
+        "Compiling the game logic",
+        "Advancing to the requested turn",
+        "Starting the analyzed turn",
+        "Waiting for the analyzed turn",
+        "Building this report",
     )
     for phase in timed_phases:
         assert re.search(
@@ -501,9 +504,10 @@ def _assert_complete_bounded_report(
             report,
             flags=re.MULTILINE,
         ), evidence
-    assert "SHARED HSM STAGE LIFECYCLE" not in report, evidence
-    assert "Full Diagnostic" not in report, evidence
-    assert "HSM DECISION LEDGER" not in report, evidence
+    assert "HSM" not in report, evidence
+    assert "PLAY_RESPONSE" not in report, evidence
+    assert "_mask" not in report, evidence
+    assert "DETAILED SEARCH CHOICES" not in report, evidence
     assert "Diagnoses:" not in report, evidence
 
 
@@ -514,100 +518,70 @@ def _completed_observation(
 ) -> _CommandObservation:
     """Build completed-report evidence for lightweight harness tests."""
 
-    report = f"""HSM PROFILER
+    report = f"""HANABI CONVENTION PROFILER
 
-RUN
-Result: OK
-Replay Boundary: 0
-Execution Size: 1 game
-Topology: 2 players
-Selected-Action Capacity: fixed
+RUN CONTEXT
+Status: completed successfully
+Played actions: none
+Inspected state: boundary 0
+No policy supplied.
+Actions already completed: 0
+Players: 2
+Observer: Alice
+Acting now: Alice
 
-EXECUTION
-Unified Step Executable Compilations: 1
-Step Executions: 1
-Earlier-Turn HSM Evaluations: 0
-Selected-Action HSM Evaluations: 1
-Selected Result: neither
-Executable Reused Across Turns: not applicable
+GAME STATE AND CARD BELIEFS
+These are exact possibilities, not probabilities.
 
-HOST TIMING
-Startup: 0.001 s
-Preparation: 0.001 s
-Unified Step Lowering: {lowering}
-Unified Step Compilation: 0.001 s
-Boundary Advancement: 0.001 s
-Target Step Dispatch: 0.001 s
-Target Completion Wait: 0.001 s
-Host Report Materialization: 0.001 s
+ACTIONS EXPLAINED
+Play slot 1 (ID 5)
 
-HSM REGION ATTRIBUTION
-Selected Action HSM: n/a
-Note: compiled regions may overlap, fuse, or be reordered; their durations are not additive.
+TECHNICAL APPENDIX
+Games profiled: 1
+Action storage: fixed size
+Compiled step programs built: 1
+Game steps run: 0
+Boundary environment steps run: 0
+Earlier turns analyzed for conventions: 0
+Boundary action catalogues analyzed for conventions: 1
+Same compiled step reused across turns: not applicable
 
-HSM PERSPECTIVE
-Outer Observer Seat: 0
-Acting Roster Player: 1
-Historical Actor Frames: 0
-Independent Outer-Perspective Evaluations: 1
+TIME MEASURED BY THIS COMPUTER
+Start-up: 0.001 s
+Preparing the run: 0.001 s
+Turning the game step into executable work: {lowering}
+Compiling the game logic: 0.001 s
+Advancing to the requested turn: 0.001 s
+Starting the analyzed turn: 0.001 s
+Waiting for the analyzed turn: 0.001 s
+Building this report: 0.001 s
 
-HSM PROGRAM
-Historical Roots: 0
-Current Roots: 1
-Rule Candidates: 0
-Connections: 0
-Obligations: 0
-Represented Decisions: 0
-Relevant Search Decisions: 0
-Pruned Decisions: 0
+TIME ATTRIBUTED INSIDE COMPILED WORK
+Complete convention analysis: n/a
+Compiled operations can overlap or be rearranged, so these times cannot be added together.
 
-HSM SEARCH
-Selected Exact Solver Invocations: 1
-Mistaken Action Fixed-Point Passes: 0
-Historical Multi-Root Solver Invocations: 0
-Historical Roots Evaluated: 0
-Decision Choice Attempts: 0
-Immediately Inconsistent Choices: 0
-Completed Residuals: 1
-Retained Interpretations: 1
+CONVENTION CALCULATION WORK
+Independent calculations from the observer's viewpoint: 1
+Complete convention calculations: 1
+Possible values tried: 0
 
-PHYSICAL FEASIBILITY
-Semantic Cells Attempted: 1
-Semantic Cells Verified: 1
-Knowledge-Frame Solves: 1
-Cardinality Passes Executed: 1
-Cardinality Passes Avoided: 0
-Matching Requests: 1
-Matching Traversals: 1
+CARD POSSIBILITY WORK
+Rule-and-card combinations tried: 1
+Complete card-matching traversals: 1
 
-SEARCH REUSE AND SCHEDULING
-Completed-State Reuses: 0
-Cache Misses: 1
-Cache Fallbacks: 0
-Parallel Lane Forks: 0
-Backpressure Descents: 0
-Peak Active Lanes: 1
-Counter Overflow: none
+REUSED AND PARALLEL WORK
+Completed calculations reused: 0
+Most simultaneous work branches: 1
 
-HSM RESULT
-Selected Action: 5
-Final Classification: neither
-Rule Classification: none
-Mistaken Actions: none
-Result Quantifier: universal Follow / existential Violation
-Diagnostic Capacity Used: 0 (aggregate selected-action mode; diagnoses not materialized)
+RESULT ACCOUNTING
+How results are established: every remaining explanation must agree.
 
-HSM CARD BELIEFS
-Perspective: outer observer
-Representation: exact candidate sets, not probabilities
-No valid current-hand card notes.
-Note: aggregate candidate sets do not preserve cross-card diagnosis correlation; diagnosis-by-diagnosis worlds are not materialized.
+RESOURCE SAFETY
+Whole command time: 0.001 s
+Highest memory used while calculating: 1 bytes
+Most calculation processes running at once: 1
 
-SUPERVISION
-Whole-Command Elapsed: 0.001 s
-Peak Process-Tree Memory: 1 bytes
-Peak Process-Tree Size: 1
-PHASE RESOURCE OBSERVATIONS
+RESOURCES BY STEP
 """
     return _CommandObservation(
         command=("uv", "run", "hsm-profiler"),

@@ -7954,6 +7954,46 @@ def solve_exact_program(
     static_argnames=(
         "merge_cache_capacity",
         "knowledge_cache_capacity",
+        "active_work_window",
+        "diagnosis_capacity",
+        "diagnosis_guard_clause_capacity",
+    ),
+)
+def solve_exact_catalogue_program(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    frame_id: jnp.ndarray,
+    reverse_values: bool = False,
+    most_constrained_first: bool = True,
+    enable_relevance_pruning: bool = True,
+    merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
+    knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
+    active_work_window: int = 1,
+    diagnosis_capacity: int = 1,
+    diagnosis_guard_clause_capacity: int = 1,
+) -> ExactSolveResult:
+    """Aggregate every action and explanation without retaining diagnoses."""
+
+    return _solve_exact_program(
+        program,
+        frame_id=frame_id,
+        reverse_values=reverse_values,
+        most_constrained_first=most_constrained_first,
+        enable_relevance_pruning=enable_relevance_pruning,
+        merge_cache_capacity=merge_cache_capacity,
+        knowledge_cache_capacity=knowledge_cache_capacity,
+        active_work_window=active_work_window,
+        diagnosis_capacity=diagnosis_capacity,
+        diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
+        materialize_diagnoses=False,
+    )
+
+
+@partial(
+    jax.jit,
+    static_argnames=(
+        "merge_cache_capacity",
+        "knowledge_cache_capacity",
         "knowledge_queries_enabled",
         "active_work_window",
     ),

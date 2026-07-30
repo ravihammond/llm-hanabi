@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         FullDiagnosticMode,
         HSMEvaluationRequest,
         HSMFullDiagnosticOutcome,
+        HSMProfiledCatalogueComputation,
         HSMProfiledSelectedActionComputation,
         HSMSelectedActionOutcome,
         SelectedActionMode,
@@ -61,6 +62,7 @@ class HSMExecutionPhase(str, Enum):
 
 
 SELECTED_ACTION_HSM_SCOPE = "selected_action_hsm"
+PROFILE_CATALOGUE_HSM_SCOPE = "profile_catalogue_hsm"
 
 
 @dataclass(frozen=True)
@@ -393,21 +395,35 @@ def _solve_and_project_selected_action(
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
+    profile_all_actions: bool = False,
 ) -> HSMProfiledSelectedActionComputation:
     """Solve once and retain both compact outcome and profiler sidecar."""
 
-    from .compiler import project_compiled_knowledge
+    from .compiler import (
+        project_compiled_knowledge,
+        project_profiled_catalogue_knowledge,
+    )
     from .contract import HSMProfiledSelectedActionComputation
     from .outcomes import selected_action_outcome
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        result = project_compiled_knowledge(
-            projection,
-            request,
-            compilation,
-            multi_root,
-            selected_action_id,
-            capacity_manifest,
+        result = (
+            project_profiled_catalogue_knowledge(
+                projection,
+                request,
+                compilation,
+                multi_root,
+                capacity_manifest,
+            )
+            if profile_all_actions
+            else project_compiled_knowledge(
+                projection,
+                request,
+                compilation,
+                multi_root,
+                selected_action_id,
+                capacity_manifest,
+            )
         )
         outcome = selected_action_outcome(
             result,
@@ -417,10 +433,11 @@ def _solve_and_project_selected_action(
         )
         telemetry = _profile_telemetry_from_result(
             result,
-            outcome,
             request,
             multi_root,
-            selected_action_id=selected_action_id,
+            projection,
+            success_valid=outcome.success_valid,
+            failure=outcome.failure,
         )
         return HSMProfiledSelectedActionComputation(
             outcome=outcome,
@@ -428,13 +445,57 @@ def _solve_and_project_selected_action(
         )
 
 
+def _solve_and_project_profiled_catalogue(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    multi_root: CompiledMultiRootSemantics,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> HSMProfiledCatalogueComputation:
+    """Solve and retain the complete profiler catalogue without a selection."""
+
+    from .compiler import project_profiled_catalogue_knowledge
+    from .contract import HSMProfiledCatalogueComputation
+    from .outcomes import profiled_catalogue_status
+
+    with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
+        result = project_profiled_catalogue_knowledge(
+            projection,
+            request,
+            compilation,
+            multi_root,
+            capacity_manifest,
+        )
+        success_valid, failure = profiled_catalogue_status(
+            result,
+            request,
+            capacity_manifest=capacity_manifest,
+        )
+        telemetry = _profile_telemetry_from_result(
+            result,
+            request,
+            multi_root,
+            projection,
+            success_valid=success_valid,
+            failure=failure,
+        )
+        return HSMProfiledCatalogueComputation(
+            success_valid=success_valid,
+            failure_valid=~success_valid,
+            failure=failure,
+            telemetry=telemetry,
+        )
+
+
 def _profile_telemetry_from_result(
     result: Any,
-    outcome: Any,
     request: Any,
     multi_root: Any,
+    projection: Any,
     *,
-    selected_action_id: jnp.ndarray,
+    success_valid: jnp.ndarray,
+    failure: Any,
 ) -> Any:
     """Project bounded profiler telemetry from the already-computed HSM Result."""
 
@@ -615,10 +676,44 @@ def _profile_telemetry_from_result(
         peak_active_lanes=search_values[int(HSMProfileCounter.PEAK_ACTIVE_LANES)],
         counter_overflow=counter_overflow,
     )
+    licenses = program.action_licenses
+    current_license = (
+        licenses.valid
+        & (licenses.root_boundary == request.target_boundary)
+        & (licenses.classifier_id >= 0)
+        & (licenses.action_id >= 0)
+    )
+    rule_candidate_mask = (
+        jnp.zeros_like(telemetry.rule_candidate_mask)
+        .at[
+            jnp.maximum(licenses.classifier_id, 0),
+            jnp.maximum(licenses.action_id, 0),
+        ]
+        .max(current_license, mode="drop")
+    )
+    boundary = request.target_boundary
+    game_state = telemetry.game_state.replace(
+        first_player=projection.current_player[0],
+        current_player=projection.current_player[boundary],
+        information_tokens=projection.information_tokens[boundary],
+        life_tokens=projection.life_tokens[boundary],
+        fireworks=projection.fireworks[boundary],
+        discard_counts=projection.discard_counts[boundary],
+        cards_remaining=(
+            jnp.asarray(50, dtype=jnp.int16)
+            - jnp.sum(
+                (projection.card_birth_boundary >= 0)
+                & (projection.card_birth_boundary <= boundary),
+                dtype=jnp.int16,
+            )
+        ).astype(jnp.int8),
+        final_turns_remaining=projection.final_turns_remaining[boundary],
+        terminal=projection.terminal[boundary],
+    )
     return telemetry.replace(
-        semantic_result_valid=outcome.success_valid,
-        failure_category=outcome.failure.category,
-        failure_phase=outcome.failure.phase,
+        semantic_result_valid=success_valid,
+        failure_category=failure.category,
+        failure_phase=failure.phase,
         outer_observer_seat=request.perspective_player,
         historical_actor_frames=jnp.sum(
             frame_is_historical_actor,
@@ -643,15 +738,125 @@ def _profile_telemetry_from_result(
         ),
         search=search,
         decisions=ledger,
-        selected_action_id=selected_action_id,
-        final_follow=outcome.success.final_follow,
-        final_violation=outcome.success.final_violation,
-        rule_follow_mask=outcome.success.rule_follow_mask,
-        rule_violation_mask=outcome.success.rule_violation_mask,
+        game_state=game_state,
+        legal_action_mask=request.legal_action_mask,
+        action_classification=result.action_classification,
+        rule_candidate_mask=rule_candidate_mask,
         mistaken_actions=result.mistaken_actions,
         card_notes=result.card_notes,
         capacity_diagnostics=result.capacity_diagnostics,
     )
+
+
+def evaluate_profiled_catalogue_jax(
+    archive: HSMArchiveState,
+    request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> HSMProfiledCatalogueComputation:
+    """Compose one fixed-capacity all-action profiler evaluation as pure JAX."""
+
+    from .contract import (
+        HSMInvariantDefect,
+        HSMProfiledCatalogueComputation,
+        empty_hsm_profile_telemetry,
+    )
+    from .outcomes import profiled_catalogue_preflight_failure
+    from .program import CompiledProgramInvariantDefect
+
+    def structural_failure(
+        defect: jnp.ndarray,
+    ) -> HSMProfiledCatalogueComputation:
+        published_defect = jnp.where(
+            defect
+            == jnp.asarray(
+                int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE),
+                dtype=defect.dtype,
+            ),
+            jnp.asarray(
+                int(HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE),
+                dtype=jnp.uint8,
+            ),
+            jnp.asarray(
+                int(HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
+                dtype=jnp.uint8,
+            ),
+        )
+        failure = profiled_catalogue_preflight_failure(
+            generation_id=archive.generation_id,
+            request=request,
+            defect=published_defect,
+            topology_id=archive.num_players,
+            capacity_manifest=capacity_manifest,
+        )
+        telemetry = empty_hsm_profile_telemetry().replace(
+            failure_category=failure.category,
+            failure_phase=failure.phase,
+            outer_observer_seat=request.perspective_player,
+            independent_outer_perspective_evaluations=jnp.asarray(
+                1,
+                dtype=jnp.int8,
+            ),
+        )
+        return HSMProfiledCatalogueComputation(
+            success_valid=jnp.asarray(False, dtype=jnp.bool_),
+            failure_valid=jnp.asarray(True, dtype=jnp.bool_),
+            failure=failure,
+            telemetry=telemetry,
+        )
+
+    with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
+        projection = _project_observer_replay(
+            archive,
+            request,
+            capacity_manifest=capacity_manifest,
+        )
+        compilation, chronological_defect = _compile_chronological_knowledge(
+            projection,
+            request,
+            capacity_manifest=capacity_manifest,
+            knowledge_queries_enabled=False,
+        )
+
+        def compile_semantics(_: None) -> HSMProfiledCatalogueComputation:
+            multi_root, semantic_defect = _compile_multi_root_semantics(
+                projection,
+                compilation,
+                request,
+                selected_action_id=None,
+                capacity_manifest=capacity_manifest,
+            )
+
+            def solve(_: None) -> HSMProfiledCatalogueComputation:
+                return _solve_and_project_profiled_catalogue(
+                    projection,
+                    request,
+                    compilation,
+                    multi_root,
+                    capacity_manifest=capacity_manifest,
+                )
+
+            return jax.lax.cond(
+                semantic_defect
+                == jnp.asarray(
+                    int(CompiledProgramInvariantDefect.VALID),
+                    dtype=semantic_defect.dtype,
+                ),
+                solve,
+                lambda _: structural_failure(semantic_defect),
+                operand=None,
+            )
+
+        return jax.lax.cond(
+            chronological_defect
+            == jnp.asarray(
+                int(CompiledProgramInvariantDefect.VALID),
+                dtype=chronological_defect.dtype,
+            ),
+            compile_semantics,
+            lambda _: structural_failure(chronological_defect),
+            operand=None,
+        )
 
 
 def _evaluate_selected_action_computation_jax(
@@ -660,6 +865,7 @@ def _evaluate_selected_action_computation_jax(
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
+    profile_all_actions: bool = False,
 ) -> HSMProfiledSelectedActionComputation:
     """Compose one fixed-capacity selected-action HSM and telemetry as pure JAX.
 
@@ -731,7 +937,6 @@ def _evaluate_selected_action_computation_jax(
                 1,
                 dtype=jnp.int8,
             ),
-            selected_action_id=selected_action_id,
         )
         return HSMProfiledSelectedActionComputation(
             outcome=outcome,
@@ -756,7 +961,7 @@ def _evaluate_selected_action_computation_jax(
                 projection,
                 compilation,
                 request,
-                selected_action_id,
+                None if profile_all_actions else selected_action_id,
                 capacity_manifest=capacity_manifest,
             )
 
@@ -768,6 +973,7 @@ def _evaluate_selected_action_computation_jax(
                     multi_root,
                     selected_action_id,
                     capacity_manifest=capacity_manifest,
+                    profile_all_actions=profile_all_actions,
                 )
 
             return jax.lax.cond(
@@ -807,6 +1013,7 @@ def evaluate_profiled_selected_action_jax(
         request,
         selected_action_id,
         capacity_manifest=capacity_manifest,
+        profile_all_actions=True,
     )
 
 
@@ -824,6 +1031,7 @@ def evaluate_selected_action_jax(
         request,
         selected_action_id,
         capacity_manifest=capacity_manifest,
+        profile_all_actions=False,
     ).outcome
 
 

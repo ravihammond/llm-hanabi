@@ -140,73 +140,105 @@ advanced transitions.
 
 ## HSM profiler
 
-`uv run hsm-profiler` runs one reproducible, two-player HSM Profiler Run with
-an execution size of one game. It invokes the same reusable production step as
-training, including policy inference, belief inference, action selection,
-Hanabi state and archive advancement, selected-action HSM evaluation, and the
-small returned training metrics. The profiler does not reconstruct a parallel
-environment or full-diagnostic workflow.
+`uv run hsm-profiler` runs one reproducible two-player HSM Profiler Run with
+an execution size of one game. It initializes the production-wrapped Hanabi
+environment and canonical HSM lane, replays only explicit preset actions, and
+then evaluates the unchanged boundary. It does not enter the full-diagnostic
+workflow.
 
 Run Seed, Game Index, Replay Boundary, and the preset traversal actions identify
-the run. The current profiler accepts exactly one preset Canonical Action ID for
-each earlier turn: an empty preset reaches Replay Boundary 0, while one preset
-reaches Replay Boundary 1. Preset actions enter through the shared production
-step's runtime action-override interface. Checkpoint, alternate model
-configuration, manual traversal, and policy-selected traversal are outside the
-current profiler scope.
+the run. The profiler accepts exactly one preset Canonical Action ID for each
+earlier turn: an empty preset reaches Replay Boundary 0, while one preset
+reaches Replay Boundary 1. Each ID must fit the two-player action range, and
+Replay Boundary must fit the two-player generated maximum. The preset sequence
+is the complete played history. After the last preset action, the profiler does
+not call `env.step`, record a transition, or advance Hanabi at the inspected
+boundary.
 
-The one-game production step is lowered and compiled exactly once for one fixed
-two-player selected-action capacity. Replay Boundary, active history, masks,
-action overrides, and the HSM-evaluation control are runtime JAX values rather
-than executable-specializing Python choices. Every earlier turn calls that same
-executable with HSM evaluation disabled, advances Hanabi, and records the
-accepted transition. The target turn calls the same executable with HSM
-evaluation enabled exactly once, waits for that result, and stops. Within a
-Replay Boundary 1 run, reaching the second turn therefore adds another execution
-of the already compiled program, not another lowering or compilation.
+One fixed two-player JAX operation contains separate runtime branches for
+preset replay and read-only catalogue inspection. Replay Boundary, active
+history, preset action IDs, and the branch control are runtime values rather
+than executable-specializing Python choices. Every preset call takes the
+replay branch with convention evaluation disabled, advances Hanabi, and records
+the accepted transition. Exactly once after replay, the catalogue branch reads
+the current archive and authority legal-action mask, performs convention
+evaluation, and returns the state unchanged.
 
-The production selected-action HSM is pure JAX inside the unified step. It does
-not use `jax.pure_callback`, create a JIT executable for each internal HSM
-region, or insert synchronization barriers between regions. One named
-selected-action HSM region contains Observer Replay Projection, Chronological
-Knowledge Compilation, Multi-Root Semantic Compilation, and Exact Solving /
-Result Projection. These names are profiling annotations within the real
-compiled execution. XLA may fuse, reorder, or overlap the annotated operations,
-so region durations are non-additive and must not be presented as sequential
-host tasks.
+The production profiler calculation is pure JAX inside the unified step. It
+does not use `jax.pure_callback`, create a JIT executable for each internal
+region, or insert synchronization barriers between regions. One named region
+contains Observer Replay Projection, Chronological Knowledge Compilation,
+Multi-Root Semantic Compilation, and Exact Solving / Result Projection. These
+names are profiling annotations within the real compiled execution. XLA may
+fuse, reorder, or overlap the annotated operations, so region durations are
+non-additive and must not be presented as sequential host tasks.
 
-The selected-action computation returns its ordinary compact outcome together
-with fixed-shape `HSMProfileTelemetry` only when the profiler builds the
-production wrapper. Both values come from that one exact solve; the profiler
-does not run a second HSM evaluation or a full-diagnostic route. Ordinary
-training keeps the compact selected-action result and does not publish the
-sidecar. Profile counters and per-Decision rows saturate at signed 32-bit
-capacity and carry sticky overflow flags. The fixed Decision ledger capacity is
-1,474 rows, the largest generated selected-action Decision axis across supported
-topologies.
+The profiler computation is a genuine all-action catalogue evaluation. Its
+public operation accepts no selected action ID and produces no selected-action
+outcome. It compiles all action-program rows and returns fixed-shape
+`HSMProfileTelemetry` from the same exact calculation without running a second
+evaluation, entering the full-diagnostic route, materializing HSM Diagnosis
+worlds, or retaining correlated physical worlds. Ordinary training keeps its
+selected-action program and compact result and does not publish the sidecar.
+Profiler telemetry adds the authority's legal-action set, aggregate all-action
+classification axes, applicable rule checks, observer-safe public game state,
+and aggregate `CardNotes`. Profile counters and per-Decision rows saturate at
+signed 32-bit capacity and carry sticky overflow flags. The fixed
+Decision-ledger capacity is 1,474 rows; additional profiler decision work is
+reported as truncated rather than allocated dynamically.
 
-The stable successful report is headed `HSM PROFILER` and separates `RUN`,
-`EXECUTION`, `HOST TIMING`, and `HSM REGION ATTRIBUTION`. It preserves those
-sections and appends `HSM PERSPECTIVE`, `HSM PROGRAM`, `HSM SEARCH`,
-`PHYSICAL FEASIBILITY`, `SEARCH REUSE AND SCHEDULING`, `HSM RESULT`, and
-`HSM CARD BELIEFS` before parent-owned `SUPERVISION` measurements. `EXECUTION`
-reports one unified-step
-executable compilation, the number of step executions, zero earlier-turn HSM
-evaluations, one target selected-action evaluation, its final
-follow/violation projection, and whether reuse across turns applied. Retaining
-that small semantic result in the profiler output keeps selected-result
-projection live in the compiled executable. Environment initialization belongs
-to Startup and is not included in the unified-step compilation count.
-`HOST TIMING` reports only the host-observable boundaries:
+No policy is constructed or sampled when `--policy-checkpoint` is omitted. The
+report says `No policy supplied.`, and `policy_action_valid` is false with
+`policy_action_id` set to its canonical padding value. `--model-seed` has no
+effect in this mode.
 
-1. Startup;
-2. Preparation;
-3. Unified Step Lowering;
-4. Unified Step Compilation;
-5. Boundary Advancement;
-6. Target Step Dispatch;
-7. Target Completion Wait; and
-8. Host Report Materialization.
+When `--policy-checkpoint PATH` is supplied, the profiler loads that
+safetensors ActorCritic checkpoint after reconstructing the boundary, applies
+it to the unchanged observations and authority legal-action mask, and samples
+the acting player's distribution exactly once using `--model-seed`. It records
+the result separately as `policy_action_valid=true` and `policy_action_id`.
+The proposal is never passed to the environment, never becomes a Canonical
+Transition, and never selects the HSM catalogue calculation.
+
+The stable successful report is headed `HANABI CONVENTION PROFILER` and has
+exactly four major sections:
+
+1. `RUN CONTEXT`;
+2. `GAME STATE AND CARD BELIEFS`;
+3. `ACTIONS EXPLAINED`; and
+4. `TECHNICAL APPENDIX`.
+
+Run context names players by game turn order as Alice, Bob, Cathy, Donald, and
+Emily, identifies the complete played action sequence and inspected Replay
+Boundary, and identifies the observer, current actor, and complete turn order
+even when observer and actor are the same. The action context repeats
+immediately above the catalogue. A separately supplied policy proposal is
+labelled `POLICY WOULD CHOOSE`. `CHOSEN ACTION` is never emitted.
+
+The catalogue always contains every action for the selected topology and
+retains each Canonical Action ID. It is ordered as play actions, discard
+actions, then all colour and rank clues grouped by each recipient in
+actor-relative turn order. An illegal action occupies exactly one line and has
+no convention calculation. Every legal action expands Sub-convention checks,
+Good Touch and Save checks, Priority and allowed exceptions, and Final
+convention result. Relevant checks and evidence appear individually; inactive
+checks collapse to `Other rules: not applicable`. `✓ FOLLOWS` and
+`✗ VIOLATES` are exact Boolean results. When both are false, the header remains
+unmarked and the calculation states that neither result was established.
+
+The technical appendix preserves the previous execution counts, complete
+calculation/search/card-feasibility/reuse/scheduling measurements, region
+attribution, and parent-owned resource measurements. Its host-observable timing
+steps are:
+
+1. Starting the game;
+2. Preparing the game state;
+3. Preparing executable game logic;
+4. Compiling the game logic;
+5. Replaying earlier actions;
+6. Starting boundary inspection;
+7. Waiting for boundary inspection; and
+8. Building the explanation.
 
 HSM region attribution names correspond to JAX/XLA named scopes and never
 substitute host timing for unavailable device measurements. The command
@@ -227,34 +259,45 @@ scheduling/backpressure. The solver increments these values at the operations
 they name. Historical passes saturating-add their shared multi-root work to the
 current selected solve; peak active lanes use a maximum.
 
-The default card-belief report is the outer observer's aggregate `CardNotes`.
-Each valid current-hand slot contains an exact Candidate Identity set and the
-Play, Ready/Waiting, Save, Prompt, Finesse, Good-Touch, and Trash convention
-reason sets. These masks are exact possibilities, not neural probabilities.
-They do not preserve cross-card diagnosis correlation. The profiler never
-materializes individual HSM Diagnosis worlds or cross-card diagnosis tables.
+The card-belief panel begins with the observer-safe public game state: clue and
+life tokens, played stacks, deck size, discards, and final-round state. Each
+valid current-hand card then keeps its exact possible identities and its Play,
+Ready/Waiting, Save, Prompt, Finesse, Good-Touch, and Trash reasons together.
+The CLI renders full colour and rank names rather than internal identity-mask
+notation. These are exact possibilities, not neural probabilities. The report
+states that possibilities for different cards may depend on one another; it
+does not flatten that uncertainty or claim independent probabilities. The
+profiler never materializes individual HSM Diagnosis worlds or cross-card
+diagnosis tables.
 
-`--hsm-detail decisions` appends the bounded `HSM DECISION LEDGER`. Each
-represented Decision reports its kind, associated Stable Card, Source, semantic
-root, rule, domain width, relevant/pruned status, choices, feasible and
-contradictory children, and completed residuals below it. The report states
-whether rows or counters were truncated or saturated. No per-event search
-stream is supported.
+`--show-search-choices` appends `DETAILED SEARCH CHOICES`. Each represented
+Decision reports its plain-English kind, associated Stable Card, supporting
+explanation, reconsidered turn, convention check, domain width,
+needed/not-needed status, attempted values, possible and contradictory
+continuations, and completed remaining paths. The report states whether rows
+or counters reached their fixed display limit. The older
+`--hsm-detail decisions` spelling remains a hidden compatibility alias and is
+not advertised in command help. No per-event search stream is supported.
 
-The live terminal uses the established Hanabi.live visual language: blue
-`: `, `˙˙`, ` :`, and `..` frames for the active task; green `OK` for a
-completed task; red `!!` for a failed task; and dim `--` for a waiting task.
-Each task keeps its indicator, label, optional detail, and aligned timer on one
-physical line. Interactive redraw is used only when ANSI terminal control is
-available. Redirected output, CI, and `TERM=dumb` use line-oriented progress.
-During `Target Completion Wait`, elapsed time, combined memory, and process
-count continue to update while exact HSM counters are explicitly
-`pending device synchronization`. JAX dispatch returns future values, so the
-host does not inspect those counters before `block_until_ready`. The worker
-publishes the selected-invocation, choice-attempt, and verified-cell summary
-atomically with its post-synchronization result; the live row then marks the
-counters available. Debug callbacks are not an authoritative exactly-once
-event stream because JAX transformations may drop, duplicate, or reorder them.
+The live terminal uses blue `: `, `˙˙`, ` :`, and `..` frames for the active
+task; green `OK` for a completed task; red `!!` for a failed task; and dim `--`
+for a waiting task. Each task keeps its indicator, plain-English label,
+optional detail, and aligned timer on one physical line. During
+`Analyzing conventions`, elapsed time, combined memory, and process count
+continue to update while calculation totals remain pending. JAX dispatch
+returns future values, so the host does not inspect those totals before
+`block_until_ready`; the worker publishes them atomically with the synchronized
+result.
+
+The completed interactive report uses one thin Unicode panel per major
+section. Blue is reserved for structure and context, green for follows, red
+for violations, dim gray for metadata, illegal actions, and non-applicable
+checks, and bold white for section titles and important values. Symbols and
+text labels carry the meaning independently of colour. Rows are wrapped before
+ANSI styling, fit within 80 columns, and use the available width on wider
+terminals. Interactive redraw and styled panels are used only when terminal
+control is available. Redirected output, CI, and `TERM=dumb` remain
+line-oriented and use the same plain-English vocabulary.
 
 Every installed-command run is supervised as one worker process tree. Safe
 defaults cap combined resident memory at 8 GiB and whole-command wall time at
@@ -268,22 +311,26 @@ results and progress use standard output; comprehensive supervised-stop
 diagnostics use standard error and never publish captured partial worker
 output.
 
-The successful supervision section reports configured memory and wall-time
-ceilings, whole-command elapsed time, peak combined process-tree memory and
-size, and an aligned duration/peak-memory/peak-process table for the same eight
-host-observable phases. Unsampled phase resources remain `n/a`. The worker
-protocol carries phase changes and the final result with its authoritative
-post-synchronization HSM counter projection; internal HSM region
+`RESOURCE SAFETY` reports configured memory and time limits, whole-command
+elapsed time, highest combined memory, and the most calculation processes
+running at once. `RESOURCES BY STEP` retains aligned duration, peak-memory, and
+peak-process measurements for the same eight steps. Unsampled resources remain
+`n/a`. The worker protocol carries step changes and the final result with its
+authoritative post-synchronization calculation totals; internal named-region
 boundaries do not cross the parent-process boundary as artificial lifecycle
-events. A successful terminal result is valid only after all eight phases have
+events. A successful terminal result is valid only after all eight steps have
 appeared in order and carries all eight finite authoritative timings. A typed
-failure may carry partial timings, including `n/a` for work that never began,
-so completed failure rows also reconcile to measured values.
+failure may carry partial timings, including `n/a` for work that never began.
 
-A typed HSM evaluation failure prints no classification or card belief as
-valid semantic output. Its `HSM RESULT` gives the typed failure phase/category
-and reason. Any sidecar work retained before failure appears only under
-`PARTIAL WORK TELEMETRY`, with `Semantic Result Valid: no` and overflow state.
+All completed failures use `RUN CONTEXT`, `WHAT HAPPENED`, and
+`TECHNICAL APPENDIX`. No failure publishes a card belief or action
+classification as valid output. A convention-evaluation failure translates its
+phase and category into ordinary language and places retained counters under
+`PARTIAL CALCULATION WORK`, explicitly stating that card beliefs and action
+results were not published. Resource, malformed-progress, startup, and
+unexpected-process failures use the same hierarchy; private messages and
+tracebacks remain withheld while byte counts, cleanup actions, timing, memory,
+process counts, and per-step measurements remain available.
 
 The command does not expose an in-process JAX/Perfetto timeline collector.
 JAX finalizes trace data before returning control and provides no write-time
@@ -300,7 +347,7 @@ profiler does not clear JAX compilation caches between turns. Allocator
 reservations need not be returned to the operating system after each action for
 temporary storage to be reusable.
 
-### Manual two-player resource acceptance
+### Manual resource acceptance
 
 The project owner performs the first real resource acceptance only after
 reviewing the completed safety and performance changes. Run each case alone
@@ -309,14 +356,17 @@ from the repository root:
 ```console
 uv run hsm-profiler --num-players 2 --replay-boundary 0 --preset-actions ""
 uv run hsm-profiler --num-players 2 --replay-boundary 1 --preset-actions "5"
-uv run hsm-profiler --preset-actions "" --hsm-detail decisions
+uv run hsm-profiler --preset-actions "" --show-search-choices
+uv run hsm-profiler --preset-actions "" --policy-checkpoint path/to/policy.safetensors
 ```
 
-The first command profiles the target action at Replay Boundary 0. The second
-advances one earlier turn with HSM evaluation disabled, reuses the unified
-executable, and profiles the target action at Replay Boundary 1.
-The third command requests the bounded per-Decision ledger in addition to the
-default aggregate telemetry and card beliefs.
+The first command inspects the two-player state at Replay Boundary 0.
+The second advances one earlier turn with convention evaluation disabled,
+reuses the compiled executable, and inspects the unchanged state at Replay
+Boundary 1. The third requests the bounded search-choice list in addition to
+the default aggregate telemetry, card beliefs, and action explanations. The
+fourth samples one separately supplied policy proposal at Replay Boundary 0
+without playing it.
 
 The external process-tree acceptance harness is owner-run and requires an
 explicit opt-in. Run exactly one resource case at a time:
@@ -327,11 +377,12 @@ HSM_PROFILER_RESOURCE_REGRESSION=1 uv run pytest tests/obl/obl_train/conventions
 ```
 
 Success means each installed command exits zero, emits exactly one complete
-`HSM PROFILER` result, reports exactly one unified-step executable compilation,
-reports zero earlier-turn and one target HSM evaluation, finishes within 120
-seconds, and stays below 8 GiB combined resident memory across the command and
-all descendants. The Boundary 1 report additionally states that the executable
-was reused across turns.
+`HANABI CONVENTION PROFILER` result, reports exactly one compiled step program,
+reports zero earlier-turn and one current convention evaluation, shows every
+action for the selected topology, finishes within 120 seconds, and stays below
+8 GiB combined resident memory across the command and all descendants. The
+Boundary 1 report additionally states that the compiled step was reused across
+turns.
 
 On failure, use the supervisor's termination reason, exit status, phase, elapsed
 time, peak combined memory, peak process count, and bounded diagnostics to
@@ -356,8 +407,11 @@ output-mode-specific for full-diagnostic and selected-action executables.
 Full-diagnostic manifests may specialize short Replay Boundaries. The
 production selected-action path uses one topology-wide fixed-capacity manifest;
 the Replay Boundary changes active masks and values, not array shapes or
-executable identity. The profiler currently selects the fixed two-player
-manifest.
+executable identity. The profiler selects the fixed two-player
+profile-catalogue manifest: complete action-program compiler capacity with the
+compact, diagnosis-free selected-output contract. This gives the profiler a
+distinct generated manifest identity without introducing a diagnostic output
+mode or changing ordinary training capacity.
 
 The manifests cover every compiler emission site, solver propagator site,
 fixed-shape result, failure/core storage row, dtype range, and byte count.

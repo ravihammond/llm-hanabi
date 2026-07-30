@@ -16,6 +16,7 @@ from .contract import (
     GroundedRepair,
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
+    HSMProfiledCatalogueComputation,
     HSMProfiledSelectedActionComputation,
     HSMResult,
     HSMSelectedActionOutcome,
@@ -71,7 +72,14 @@ class HSMImplementation(Protocol[ArchiveState]):
 
 
 class HSMProfileImplementation(HSMImplementation[ArchiveState], Protocol):
-    """Profiler-only extension retaining one selected evaluation's sidecar."""
+    """Profiler-only extension retaining diagnosis-free same-run sidecars."""
+
+    def evaluate_hsm_profiled_catalogue(
+        self,
+        archive: ArchiveState,
+        request: HSMEvaluationRequest,
+    ) -> HSMProfiledCatalogueComputation:
+        """Evaluate the complete action catalogue without selecting an action."""
 
     def evaluate_hsm_profiled(
         self,

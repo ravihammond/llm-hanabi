@@ -648,11 +648,29 @@ class HSMProfileDecisionLedger:
 
 
 @struct.dataclass
-class HSMProfileTelemetry:
-    """Same-run fixed-shape sidecar for one selected-action HSM computation.
+class HSMProfileGameState:
+    """Public Hanabi state accompanying profiler beliefs and explanations."""
 
-    This sidecar contains aggregate card notes and bounded search statistics.
-    It deliberately contains no HSM Diagnosis rows or correlated physical worlds.
+    first_player: jnp.ndarray
+    current_player: jnp.ndarray
+    information_tokens: jnp.ndarray
+    life_tokens: jnp.ndarray
+    fireworks: jnp.ndarray
+    discard_counts: jnp.ndarray
+    cards_remaining: jnp.ndarray
+    final_turns_remaining: jnp.ndarray
+    terminal: jnp.ndarray
+
+
+@struct.dataclass
+class HSMProfileTelemetry:
+    """Same-run fixed-shape sidecar for one profiler convention computation.
+
+    This sidecar contains the authority's legal actions, aggregate action
+    classifications, aggregate card notes, and bounded search statistics. It
+    optionally annotates a separately evaluated policy proposal. It deliberately
+    contains no selected-action HSM outcome, HSM Diagnosis rows, or correlated
+    physical worlds.
     """
 
     semantic_result_valid: jnp.ndarray
@@ -664,11 +682,12 @@ class HSMProfileTelemetry:
     program: HSMProfileProgramStatistics
     search: HSMProfileSearchStatistics
     decisions: HSMProfileDecisionLedger
-    selected_action_id: jnp.ndarray
-    final_follow: jnp.ndarray
-    final_violation: jnp.ndarray
-    rule_follow_mask: jnp.ndarray
-    rule_violation_mask: jnp.ndarray
+    game_state: HSMProfileGameState
+    policy_action_valid: jnp.ndarray
+    policy_action_id: jnp.ndarray
+    legal_action_mask: jnp.ndarray
+    action_classification: ActionClassification
+    rule_candidate_mask: jnp.ndarray
     mistaken_actions: MistakenActions
     diagnostic_capacity_used: jnp.ndarray
     card_notes: CardNotes
@@ -1024,6 +1043,16 @@ class HSMProfiledSelectedActionComputation:
 
 
 @struct.dataclass
+class HSMProfiledCatalogueComputation:
+    """Diagnosis-free all-action profiler result with same-run telemetry."""
+
+    success_valid: jnp.ndarray
+    failure_valid: jnp.ndarray
+    failure: HSMEvaluationFailure
+    telemetry: HSMProfileTelemetry
+
+
+@struct.dataclass
 class ActionTimeClassificationRecord:
     """Detached selected-action meaning captured before its transition.
 
@@ -1342,11 +1371,46 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
             ),
             truncated=jnp.asarray(False, dtype=jnp.bool_),
         ),
-        selected_action_id=jnp.asarray(NULL_ACTION_ID, dtype=jnp.int8),
-        final_follow=jnp.asarray(False, dtype=jnp.bool_),
-        final_violation=jnp.asarray(False, dtype=jnp.bool_),
-        rule_follow_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
-        rule_violation_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
+        game_state=HSMProfileGameState(
+            first_player=jnp.asarray(-1, dtype=jnp.int8),
+            current_player=jnp.asarray(-1, dtype=jnp.int8),
+            information_tokens=jnp.asarray(0, dtype=jnp.int8),
+            life_tokens=jnp.asarray(0, dtype=jnp.int8),
+            fireworks=jnp.zeros((5,), dtype=jnp.int8),
+            discard_counts=jnp.zeros((NUM_IDENTITIES,), dtype=jnp.int8),
+            cards_remaining=jnp.asarray(0, dtype=jnp.int8),
+            final_turns_remaining=jnp.asarray(-1, dtype=jnp.int8),
+            terminal=jnp.asarray(False, dtype=jnp.bool_),
+        ),
+        policy_action_valid=jnp.asarray(False, dtype=jnp.bool_),
+        policy_action_id=jnp.asarray(NULL_ACTION_ID, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        action_classification=ActionClassification(
+            available=jnp.asarray(False, dtype=jnp.bool_),
+            action_valid=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+            final_follow_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+            final_violation_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+            rule_follow_mask=jnp.zeros(
+                (NUM_CLASSIFIERS, MAX_ACTIONS),
+                dtype=jnp.bool_,
+            ),
+            rule_violation_mask=jnp.zeros(
+                (NUM_CLASSIFIERS, MAX_ACTIONS),
+                dtype=jnp.bool_,
+            ),
+            focused_meaning_mask=jnp.zeros(
+                (MAX_ACTIONS, NUM_FOCUSED_MEANINGS),
+                dtype=jnp.bool_,
+            ),
+            semantic_evidence_mask=jnp.zeros(
+                (MAX_ACTIONS, NUM_EVIDENCE_FLAGS),
+                dtype=jnp.bool_,
+            ),
+        ),
+        rule_candidate_mask=jnp.zeros(
+            (NUM_CLASSIFIERS, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
         mistaken_actions=MistakenActions(
             count=jnp.asarray(0, dtype=jnp.int16),
             valid=jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),

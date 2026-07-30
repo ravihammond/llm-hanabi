@@ -24,6 +24,7 @@ def encode_profile_config(config: ProfileConfig) -> str:
         "game_index": config.game_index,
         "replay_boundary": config.replay_boundary,
         "model_seed": config.model_seed,
+        "policy_checkpoint": config.policy_checkpoint,
         "preset_action_ids": config.preset_action_ids,
         "num_players": config.num_players,
         "hsm_detail": config.hsm_detail,
@@ -51,6 +52,7 @@ def decode_profile_config(encoded: str) -> ProfileConfig:
         game_index=raw["game_index"],
         replay_boundary=raw["replay_boundary"],
         model_seed=raw["model_seed"],
+        policy_checkpoint=raw.get("policy_checkpoint"),
         preset_action_ids=(
             None
             if preset_action_ids is None

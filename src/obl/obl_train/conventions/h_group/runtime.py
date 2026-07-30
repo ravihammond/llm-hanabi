@@ -23,6 +23,7 @@ from .contract import (
     GroundedRepair,
     HSMEvaluationFailure,
     HSMEvaluationRequest,
+    HSMProfiledCatalogueComputation,
     HSMProfileTelemetry,
     HSMProfiledSelectedActionComputation,
     HSMSelectedActionProjection,
@@ -200,6 +201,51 @@ def evaluate_h_group_profiled_selected_action(
         jax.lax.stop_gradient(updated),
         jax.lax.stop_gradient(action_time),
         success_valid,
+        jax.lax.stop_gradient(telemetry),
+    )
+
+
+def evaluate_h_group_profiled_catalogue(
+    implementation: HSMProfileImplementation[HSMArchiveState],
+    lane: HGroupLaneState,
+    *,
+    perspective_player: jnp.ndarray,
+    legal_action_mask: jnp.ndarray,
+    semantic_profile: SemanticProfile,
+) -> tuple[HGroupLaneState, jnp.ndarray, HSMProfileTelemetry]:
+    """Evaluate the unchanged lane's complete action catalogue."""
+
+    _validate_profile_catalogue_schema(
+        perspective_player,
+        legal_action_mask,
+    )
+    boundary = lane.archive.transition_count.astype(jnp.int16)
+    request = _evaluation_request(
+        lane.archive,
+        target_boundary=boundary,
+        evidence_boundary=boundary,
+        perspective_player=perspective_player,
+        legal_action_mask=legal_action_mask,
+        semantic_profile=semantic_profile,
+    )
+    computation: HSMProfiledCatalogueComputation = (
+        implementation.evaluate_hsm_profiled_catalogue(
+            lane.archive,
+            request,
+        )
+    )
+    updated = lane.replace(
+        failure_valid=computation.failure_valid,
+        failure=computation.failure,
+    )
+    telemetry = computation.telemetry.replace(
+        semantic_result_valid=computation.success_valid,
+        failure_category=computation.failure.category,
+        failure_phase=computation.failure.phase,
+    )
+    return (
+        jax.lax.stop_gradient(updated),
+        computation.success_valid,
         jax.lax.stop_gradient(telemetry),
     )
 
@@ -577,3 +623,19 @@ def _validate_decision_schema(
             raise ValueError("selected action ID is outside the fixed action axis")
         if not bool(legal_action_mask[action_id]):
             raise ValueError("selected action ID is not authority-legal")
+
+
+def _validate_profile_catalogue_schema(
+    perspective_player: jnp.ndarray,
+    legal_action_mask: jnp.ndarray,
+) -> None:
+    """Validate fixed catalogue coordinates without an action selection."""
+
+    if perspective_player.shape != () or perspective_player.dtype != jnp.dtype(
+        jnp.int8
+    ):
+        raise ValueError("perspective player violates its fixed scalar schema")
+    if legal_action_mask.shape != (
+        MAX_ACTIONS,
+    ) or legal_action_mask.dtype != jnp.dtype(jnp.bool_):
+        raise ValueError("legal action mask violates its fixed schema")

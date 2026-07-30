@@ -1,0 +1,67 @@
+---
+status: accepted
+amended_by: 0017
+---
+
+# HSM Profiler Explains the Complete Action Space
+
+ADR 0017 supersedes this record's policy-selected compact projection and
+target-turn execution. Its complete-action catalogue, explanation layout,
+fixed-shape telemetry, and reader-facing presentation decisions remain in
+force.
+
+The HSM profiler presents one human-first explanation of the observer's
+beliefs and every action available at the analyzed turn. This decision
+supersedes the selected-action-only report layout and command vocabulary in
+ADR 0015. It retains ADR 0015's same-run, fixed-shape, saturating telemetry,
+bounded optional search-choice detail, and prohibition on materializing
+diagnosis worlds.
+
+The installed profiler retains its existing two-player execution scope.
+Players have stable names by game turn order—Alice, Bob, Cathy, Donald, and
+Emily—so the same mapping remains defined as the underlying HSM topologies
+evolve. Every report identifies the observer, current actor, and complete
+named turn order for its game. The action catalogue is actor-relative and
+ordered as plays, discards, then colour and rank clues grouped by each
+recipient in turn order. Every action retains its canonical numeric ID.
+
+An unavailable action occupies one dim line containing its human description,
+ID, and `ILLEGAL`. Every legal action expands the same calculation funnel:
+sub-convention checks; Good Touch and Save checks; priority and allowed
+exceptions; and the final convention result. Relevant checks, evidence, and
+remaining alternatives are retained. Non-applicable checks collapse to one
+dim line. Following and violating actions use restrained green and red
+markers, respectively. A legal action for which neither Boolean result is
+established remains uncoloured and receives no invented classification.
+
+The profiler's one exact calculation aggregates classifications for the
+complete action space while also projecting the policy-selected compact
+outcome. It compiles complete action-program capacity but uses a
+diagnosis-free result path: no `HSM Diagnosis`, correlated physical world, or
+full-diagnostic payload is materialized. Ordinary training retains its
+selected-action program and output. Profiler-only telemetry carries the legal
+action set, aggregate all-action classifications, applicable rule checks,
+public game state, aggregate card notes, bounded work counters, and the
+optional bounded search-choice ledger.
+
+Successful output has four major sections in this order:
+
+1. run context and observer;
+2. game state and card beliefs, with each card's evidence beside it;
+3. complete action explanations; and
+4. a technical appendix containing every execution, timing, calculation-work,
+   and resource measurement retained by the previous report.
+
+The installed command exposes optional search detail as
+`--show-search-choices`. Help, live progress, failures, supervision evidence,
+and completed output use reader-facing language. Interactive output uses one
+thin Unicode panel per major section, blue structure, bold white titles and
+important values, green follow results, red violations, and dim gray metadata,
+illegal actions, and non-applicable checks. Rows wrap safely at 80 columns and
+use available space on wider terminals. Text labels and symbols carry every
+meaning; colour is never the sole signal.
+
+Failures publish no partial card belief or action classification. They retain
+available timing, partial calculation-work, resource, cleanup, and privacy-safe
+error evidence in the technical appendix using the same plain-English
+hierarchy.

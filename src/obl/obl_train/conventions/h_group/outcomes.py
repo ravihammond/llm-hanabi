@@ -701,6 +701,79 @@ def selected_action_outcome(
     )
 
 
+def profiled_catalogue_status(
+    result: HSMResult,
+    request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> tuple[jnp.ndarray, HSMEvaluationFailure]:
+    """Validate an all-action profiler result without selecting an action."""
+
+    result_valid, result_category, failures = _outcome_status(result, request)
+    failure = _evaluation_failure(
+        result,
+        request,
+        result_category,
+        failures,
+        output_mode=OutputMode.SELECTED_ACTION,
+        capacity_manifest=capacity_manifest,
+    )
+    return result_valid, failure
+
+
+def profiled_catalogue_preflight_failure(
+    *,
+    generation_id: jnp.ndarray,
+    request: HSMEvaluationRequest,
+    defect: jnp.ndarray,
+    topology_id: jnp.ndarray,
+    capacity_manifest: CapacityManifest,
+) -> HSMEvaluationFailure:
+    """Return a typed catalogue failure without inventing a selected action."""
+
+    result = empty_hsm_result(
+        generation_id=generation_id,
+        request=request,
+    )
+    result = result.replace(
+        capacity_diagnostics=result.capacity_diagnostics.replace(
+            within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_)
+        )
+    )
+    _, failure = profiled_catalogue_status(
+        result,
+        request,
+        capacity_manifest=capacity_manifest,
+    )
+    actual_topology, manifest_id = _failure_identity_for_topology(
+        topology_id,
+        output_mode=OutputMode.SELECTED_ACTION,
+    )
+    manifest_id = jnp.asarray(
+        _manifest_digest(capacity_manifest),
+        dtype=jnp.uint8,
+    )
+    report = failure.invariant_failure
+    valid = jnp.zeros_like(report.valid).at[0].set(True)
+    int16_padding = jnp.full_like(report.transition_index, -1)
+    report = report.replace(
+        primary_defect=defect.astype(jnp.uint8),
+        count=jnp.ones_like(report.count),
+        valid=valid,
+        defect=jnp.zeros_like(report.defect).at[0].set(defect.astype(jnp.uint8)),
+        transition_index=int16_padding,
+        rule_index=int16_padding,
+        subject_index=int16_padding,
+        evidence_boundary=int16_padding.at[0].set(request.evidence_boundary),
+        provenance_id=jnp.full_like(report.provenance_id, -1),
+    )
+    return failure.replace(
+        topology_id=actual_topology,
+        capacity_manifest_id=manifest_id,
+        invariant_failure=report,
+    )
+
+
 def structural_preflight_failure_outcome(
     *,
     generation_id: jnp.ndarray,

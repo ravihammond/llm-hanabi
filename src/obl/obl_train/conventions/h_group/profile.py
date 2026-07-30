@@ -1,26 +1,25 @@
-"""One-game training-equivalent selected-action HSM profiler."""
+"""One-game read-only-boundary Hanabi convention profiler."""
 
 from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
+import textwrap
 from dataclasses import dataclass, field
 from time import monotonic, perf_counter_ns
 from typing import Any, Callable, NamedTuple
 
+import distrax
 import jax
 import jax.numpy as jnp
 import jaxmarl
-import optax
-from flax.training.train_state import TrainState
+from flax.traverse_util import unflatten_dict
+from safetensors.flax import load_file
 
 from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
-from obl.obl_train.networks import ActorCritic, BeliefModel, LSTMEncoder
-from obl.obl_train.production_step import (
-    ProductionStepControl,
-    make_production_step,
-)
+from obl.obl_train.networks import ActorCritic
 from obl.obl_train.rollout import batchify
 from obl.obl_train.wrappers import ConventionRewardLogWrapper
 
@@ -28,7 +27,8 @@ from . import api
 from .archive import ArchiveReplaySpine
 from .config import semantic_profile_from_config
 from .contract import (
-    MAX_TRANSITIONS,
+    EvidenceFlag,
+    FocusedMeaning,
     Classifier,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
@@ -50,6 +50,8 @@ from .profile_supervisor import (
     ProfileWorkerPhase,
 )
 from .program import DecisionKind
+from .runtime import evaluate_h_group_profiled_catalogue
+from .workflow_adapters import JAXMARLHSMAdapter
 from .wrapper import HGroupWrapper
 
 
@@ -61,6 +63,7 @@ class ProfileConfig:
     game_index: int = 0
     replay_boundary: int = 0
     model_seed: int = 0
+    policy_checkpoint: str | None = None
     preset_action_ids: tuple[int, ...] | None = None
     num_players: int = 2
     hsm_detail: str | None = None
@@ -71,6 +74,8 @@ class ProfileConfig:
     termination_grace_seconds: float = DEFAULT_TERMINATION_GRACE_SECONDS
 
     def __post_init__(self) -> None:
+        if self.num_players != 2:
+            raise ValueError("the profiler currently supports two-player games")
         if (
             min(
                 self.run_seed,
@@ -81,31 +86,31 @@ class ProfileConfig:
             < 0
         ):
             raise ValueError(
-                "Run Seed, Game Index, Replay Boundary, and Model Seed must be "
-                "non-negative"
+                "run number, game number, turn, and model number must be "
+                "zero or greater"
             )
         if self.preset_action_ids is None:
-            raise ValueError("preset Canonical Action IDs must be supplied")
+            raise ValueError("preset actions must be supplied")
         if len(self.preset_action_ids) != self.replay_boundary:
             raise ValueError(
-                "preset Canonical Action IDs must have exactly Replay Boundary "
-                "entries"
+                "preset actions must contain exactly one action ID for each "
+                "earlier turn"
             )
         if any(
             action_id < 0 or action_id >= 20 for action_id in self.preset_action_ids
         ):
             raise ValueError(
-                "preset Canonical Action IDs must fit the two-player action "
-                "range 0 through 19"
+                "each preset action ID must fit the action range for a "
+                "two-player game (0 through 19)"
             )
-        if self.num_players != 2:
+        if self.replay_boundary > 89:
             raise ValueError(
-                "the fixed-capacity selected-action profiler supports two players"
+                "a two-player game can contain at most 89 actions"
             )
         if self.hsm_detail not in (None, "decisions"):
-            raise ValueError("HSM detail must be 'decisions' when supplied")
-        if self.replay_boundary > MAX_TRANSITIONS:
-            raise ValueError("Replay Boundary exceeds the fixed two-player capacity")
+            raise ValueError(
+                "the only available optional detail is the search-choice list"
+            )
         if self.memory_limit_bytes <= 0:
             raise ValueError("memory limit must be positive")
         timing_limits = (
@@ -136,14 +141,23 @@ class ProfileRun:
 
 
 class _ProfileStepState(NamedTuple):
-    """Current production state plus an asynchronous traversal activity mask."""
+    """Current profiler inputs plus an asynchronous replay activity mask."""
 
-    production: Any
+    environment_state: Any
+    observations: Any
+    rng: jnp.ndarray
     active: jnp.ndarray
 
 
+class _ProfileOperationControl(NamedTuple):
+    """Choose either one replay transition or one read-only catalogue."""
+
+    action_id: jnp.ndarray
+    evaluate_catalogue: jnp.ndarray
+
+
 class _ProfileStepMetrics(NamedTuple):
-    """Small profiler projection that keeps HSM work live without transitions."""
+    """Small profiler projection for replay or read-only catalogue work."""
 
     step_executed: jnp.ndarray
     authority_action_legal: jnp.ndarray
@@ -151,9 +165,6 @@ class _ProfileStepMetrics(NamedTuple):
     hsm_evaluated: jnp.ndarray
     hsm_failure_valid: jnp.ndarray
     acting_roster_player: jnp.ndarray
-    selected_action_id: jnp.ndarray
-    selected_follow: jnp.ndarray
-    selected_violation: jnp.ndarray
     hsm_profile_telemetry: HSMProfileTelemetry
 
 
@@ -162,7 +173,7 @@ def _seconds(start_ns: int, end_ns: int) -> float:
 
 
 def _profile_step_config(num_players: int) -> dict[str, Any]:
-    """Return the fixed inference configuration for one profiler game."""
+    """Return fixed environment and optional-policy configuration."""
 
     return {
         "NUM_ACTORS": num_players,
@@ -189,8 +200,8 @@ def _profile_step_config(num_players: int) -> dict[str, Any]:
 
 def _initialize_profile_environment(
     config: ProfileConfig,
-    implementation: api.HSMImplementation[Any] | None,
-) -> tuple[Any, dict[str, Any], Any, Any]:
+    implementation: api.HSMProfileImplementation[Any] | None,
+) -> tuple[Any, api.HSMProfileImplementation[Any], dict[str, Any], Any, Any]:
     """Initialize one production-wrapped Hanabi game and HSM lane."""
 
     step_config = _profile_step_config(config.num_players)
@@ -211,31 +222,54 @@ def _initialize_profile_environment(
         step_config["NUM_ENVS"],
     )
     observations, environment_state = jax.vmap(environment.reset)(reset_keys)
-    return environment, step_config, observations, environment_state
+    return environment, hsm, step_config, observations, environment_state
 
 
-def _initialize_production_runner(
+def _initialize_profile_state(
+    config: ProfileConfig,
+    environment: Any,
+    observations: Any,
+    environment_state: Any,
+) -> _ProfileStepState:
+    """Initialize replay state without constructing a policy."""
+
+    del environment
+    return _ProfileStepState(
+        environment_state=environment_state,
+        observations=observations,
+        rng=runtime_key_from_game_seed(config.game_seed),
+        active=jnp.asarray(True, dtype=jnp.bool_),
+    )
+
+
+def _sample_policy_proposal(
     config: ProfileConfig,
     environment: Any,
     step_config: dict[str, Any],
-    observations: Any,
-    environment_state: Any,
-) -> tuple[Callable[..., Any], Any]:
-    """Initialize real policy and belief inference state for the shared step."""
+    state: _ProfileStepState,
+) -> int:
+    """Sample one supplied checkpoint at the unchanged inspected boundary."""
 
-    num_actors = step_config["NUM_ACTORS"]
-    done = jnp.ones((num_actors,), dtype=jnp.bool_)
-    previous_action = jnp.full(
-        (num_actors,),
-        environment.action_space(environment.agents[0]).n - 1,
-        dtype=jnp.int32,
+    if config.policy_checkpoint is None:
+        raise ValueError("policy proposal requires an explicit checkpoint")
+    checkpoint_path = os.path.abspath(os.path.expanduser(config.policy_checkpoint))
+    loaded = unflatten_dict(load_file(checkpoint_path), sep=",")
+    params = loaded if "params" in loaded else {"params": loaded}
+    policy_config = {
+        **step_config,
+        "ACTOR_CRITIC_FOLDER": checkpoint_path,
+    }
+    policy = ActorCritic(
+        environment.action_space(environment.agents[0]).n,
+        config=policy_config,
     )
+    num_actors = step_config["NUM_ACTORS"]
     actor_observations = batchify(
-        observations,
+        state.observations,
         environment.agents,
         num_actors,
     )
-    authority_state = environment_state.env_state.env_state
+    authority_state = state.environment_state.env_state.env_state
     available_actions = batchify(
         jax.vmap(environment.get_legal_moves)(authority_state),
         environment.agents,
@@ -243,141 +277,155 @@ def _initialize_production_runner(
     )
     hands = authority_state.player_hands
     flattened_hands = hands.swapaxes(0, 1).reshape((num_actors, -1))
-
-    _, policy_key, belief_key = jax.random.split(
-        jax.random.PRNGKey(config.model_seed),
-        3,
-    )
-    policy = ActorCritic(
-        environment.action_space(environment.agents[0]).n,
-        config=step_config,
-    )
-    policy_hidden = ActorCritic.initialize_hidden_state(
-        step_config["RNN"],
-        step_config["NUM_RNN_LAYERS"],
+    hidden = ActorCritic.initialize_hidden_state(
+        policy_config["RNN"],
+        policy_config["NUM_RNN_LAYERS"],
         num_actors,
-        step_config["LAYER_WIDTH"],
+        policy_config["LAYER_WIDTH"],
     )
-    policy_state = TrainState.create(
-        apply_fn=policy.apply,
-        params=policy.init(
-            policy_key,
-            policy_hidden,
-            (
-                actor_observations[None],
-                flattened_hands[None],
-                done[None],
-                available_actions[None],
-            ),
+    done = jnp.zeros((num_actors,), dtype=jnp.bool_)
+    _, action_logits, _ = policy.apply(
+        params,
+        hidden,
+        (
+            actor_observations[None],
+            flattened_hands[None],
+            done[None],
+            available_actions[None],
         ),
-        tx=optax.sgd(0.0),
     )
-
-    belief = BeliefModel(
-        hidden_size=step_config["LAYER_WIDTH"],
-        num_colors=environment.num_colors,
-        num_ranks=environment.num_ranks,
-        hand_size=environment.hand_size,
-        num_rnn_layers=step_config["NUM_RNN_LAYERS"],
-        num_ff_layers_encoder=0,
-        num_ff_layers_decoder=0,
-        count_based=True,
+    actor_seat = jnp.argmax(authority_state.cur_player_idx, axis=-1)
+    acting_roster_player = jnp.take_along_axis(
+        authority_state.seat_order,
+        actor_seat[:, None],
+        axis=1,
+    )[:, 0].astype(jnp.int32)
+    acting_actor_index = acting_roster_player[0]
+    acting_logits = action_logits.reshape((num_actors, -1))[acting_actor_index]
+    proposal = distrax.Categorical(acting_logits).sample(
+        seed=jax.random.PRNGKey(config.model_seed)
     )
-    belief_hidden = LSTMEncoder.initialize_hidden_state(
-        step_config["NUM_RNN_LAYERS"],
-        num_actors,
-        step_config["LAYER_WIDTH"],
-    )
-    belief_state = TrainState.create(
-        apply_fn=belief.apply,
-        params=belief.init(
-            belief_key,
-            belief_hidden,
-            actor_observations,
-            done,
-            method=BeliefModel.encode,
-        ),
-        tx=optax.sgd(0.0),
-    )
-
-    runner_state = (
-        policy_state,
-        belief_state,
-        environment_state,
-        previous_action,
-        observations,
-        done,
-        policy_hidden,
-        belief_hidden,
-        jnp.asarray(0.0, dtype=jnp.float32),
-        runtime_key_from_game_seed(config.game_seed),
-    )
-    production_step = make_production_step(
-        environment,
-        step_config,
-        h_group_route=True,
-        verifier=None,
-        belief_encode_method=BeliefModel.encode,
-    )
-    return production_step, runner_state
+    return int(jax.device_get(proposal))
 
 
 def _make_profile_step(
-    production_step: Callable[..., Any],
+    environment: Any,
+    implementation: api.HSMProfileImplementation[Any],
+    *,
+    semantic_profile: Any,
 ) -> Callable[
-    [_ProfileStepState, ProductionStepControl],
+    [_ProfileStepState, _ProfileOperationControl],
     tuple[_ProfileStepState, _ProfileStepMetrics],
 ]:
-    """Project the shared production step onto bounded profiler outputs.
+    """Build one compiled replay-or-inspect operation."""
 
-    The production module still owns all policy, belief, Hanabi, and HSM work.
-    This adapter keeps only the current runner and scalar observations required
-    by the profiler, allowing each full rollout ``Transition`` to become dead
-    inside the compiled call. Its activity mask also prevents later preset
-    calls from advancing after an asynchronously observed illegal or terminal
-    turn.
-    """
+    adapter = JAXMARLHSMAdapter(implementation)
 
     def profile_step(
         state: _ProfileStepState,
-        control: ProductionStepControl,
+        control: _ProfileOperationControl,
     ) -> tuple[_ProfileStepState, _ProfileStepMetrics]:
-        def execute(current_production):
-            next_production, transition = production_step(
-                current_production,
-                control,
+        def inspect_boundary(
+            current: _ProfileStepState,
+        ) -> tuple[_ProfileStepState, _ProfileStepMetrics]:
+            lane_state = jax.tree.map(
+                lambda value: value[0],
+                current.environment_state,
             )
-            info = transition.info
-            authority_action_legal = jnp.any(info["authority_action_legal"])
-            returned_episode = jnp.any(info["returned_episode"])
-            hsm_evaluated = jnp.any(info["hsm_evaluated"])
-            hsm_failure_valid = jnp.any(info["hsm_failure_valid"])
-            acting_roster_player = jnp.argmax(info["is_acting_player"]).astype(jnp.int8)
-            selected_action_id = info["hsm_action_time"].selected_action_id[
-                acting_roster_player
-            ]
-            profile_telemetry = jax.tree.map(
-                lambda value: value[acting_roster_player],
-                info["hsm_profile_telemetry"],
+            wrapped_state = lane_state.env_state
+            authority_state = wrapped_state.env_state
+            archive = wrapped_state.hsm_lane.archive
+            legal_moves = environment.get_legal_moves(authority_state)
+            legal_by_agent = jnp.stack(
+                [legal_moves[agent_id] for agent_id in environment.agents]
+            )
+            actor_seat = jnp.argmax(authority_state.cur_player_idx).astype(jnp.int8)
+            acting_roster_player = authority_state.seat_order[actor_seat].astype(
+                jnp.int8
+            )
+            fixed_legal = adapter.project_legal_actions_archive(
+                archive,
+                legal_by_agent[acting_roster_player].astype(jnp.bool_),
+            )
+            perspective = archive.current_player[
+                archive.transition_count
+            ].astype(jnp.int8)
+            _, success, profile_telemetry = evaluate_h_group_profiled_catalogue(
+                implementation,
+                wrapped_state.hsm_lane,
+                perspective_player=perspective,
+                legal_action_mask=fixed_legal,
+                semantic_profile=semantic_profile,
             )
             metrics = _ProfileStepMetrics(
+                step_executed=jnp.asarray(False, dtype=jnp.bool_),
+                authority_action_legal=jnp.asarray(True, dtype=jnp.bool_),
+                returned_episode=jnp.asarray(False, dtype=jnp.bool_),
+                hsm_evaluated=jnp.asarray(True, dtype=jnp.bool_),
+                hsm_failure_valid=~success,
+                acting_roster_player=acting_roster_player,
+                hsm_profile_telemetry=profile_telemetry,
+            )
+            return current, metrics
+
+        def replay_action(
+            current: _ProfileStepState,
+        ) -> tuple[_ProfileStepState, _ProfileStepMetrics]:
+            lane_state = jax.tree.map(
+                lambda value: value[0],
+                current.environment_state,
+            )
+            actions = {
+                agent_id: control.action_id.astype(jnp.int32)
+                for agent_id in environment.agents
+            }
+            next_rng, environment_key = jax.random.split(current.rng)
+            observations, next_lane_state, _, _, info = environment.step(
+                environment_key,
+                lane_state,
+                actions,
+                jnp.asarray(0.0, dtype=jnp.float32),
+                evaluate_hsm=False,
+            )
+            authority_action_legal = jnp.any(info["authority_action_legal"])
+            returned_episode = jnp.any(info["returned_episode"])
+            hsm_failure_valid = jnp.any(info["hsm_failure_valid"])
+            acting_roster_player = jnp.argmax(info["is_acting_player"]).astype(jnp.int8)
+            next_state = _ProfileStepState(
+                environment_state=jax.tree.map(
+                    lambda value: jnp.expand_dims(value, axis=0),
+                    next_lane_state,
+                ),
+                observations=jax.tree.map(
+                    lambda value: jnp.expand_dims(value, axis=0),
+                    observations,
+                ),
+                rng=next_rng,
+                active=(
+                    authority_action_legal
+                    & ~returned_episode
+                    & ~hsm_failure_valid
+                ),
+            )
+            return next_state, _ProfileStepMetrics(
                 step_executed=jnp.asarray(True, dtype=jnp.bool_),
                 authority_action_legal=authority_action_legal,
                 returned_episode=returned_episode,
-                hsm_evaluated=hsm_evaluated,
+                hsm_evaluated=jnp.asarray(False, dtype=jnp.bool_),
                 hsm_failure_valid=hsm_failure_valid,
                 acting_roster_player=acting_roster_player,
-                selected_action_id=selected_action_id,
-                selected_follow=jnp.any(info["hsm_follow"]),
-                selected_violation=jnp.any(info["hsm_violation"]),
-                hsm_profile_telemetry=profile_telemetry,
+                hsm_profile_telemetry=empty_hsm_profile_telemetry(),
             )
-            next_active = (
-                authority_action_legal & ~returned_episode & ~hsm_failure_valid
-            )
-            return _ProfileStepState(next_production, next_active), metrics
 
-        def skip(current_production):
+        def execute(current: _ProfileStepState):
+            return jax.lax.cond(
+                control.evaluate_catalogue,
+                inspect_boundary,
+                replay_action,
+                current,
+            )
+
+        def skip(current: _ProfileStepState):
             metrics = _ProfileStepMetrics(
                 step_executed=jnp.asarray(False, dtype=jnp.bool_),
                 authority_action_legal=jnp.asarray(True, dtype=jnp.bool_),
@@ -385,18 +433,15 @@ def _make_profile_step(
                 hsm_evaluated=jnp.asarray(False, dtype=jnp.bool_),
                 hsm_failure_valid=jnp.asarray(False, dtype=jnp.bool_),
                 acting_roster_player=jnp.asarray(-1, dtype=jnp.int8),
-                selected_action_id=jnp.asarray(-1, dtype=jnp.int8),
-                selected_follow=jnp.asarray(False, dtype=jnp.bool_),
-                selected_violation=jnp.asarray(False, dtype=jnp.bool_),
                 hsm_profile_telemetry=empty_hsm_profile_telemetry(),
             )
-            return _ProfileStepState(current_production, state.active), metrics
+            return current, metrics
 
         return jax.lax.cond(
             state.active,
             execute,
             skip,
-            state.production,
+            state,
         )
 
     return profile_step
@@ -406,19 +451,12 @@ def _step_control(
     *,
     action_id: int | None,
     evaluate_hsm: bool,
-    num_actors: int,
-    num_envs: int,
-) -> ProductionStepControl:
+) -> _ProfileOperationControl:
     """Build fixed-shape runtime controls without inspecting device state."""
 
-    return ProductionStepControl(
-        action_override=jnp.full((num_actors,), -1, dtype=jnp.int32),
-        authority_action_override=jnp.full(
-            (num_envs,),
-            -1 if action_id is None else action_id,
-            dtype=jnp.int32,
-        ),
-        evaluate_hsm=jnp.asarray(evaluate_hsm, dtype=jnp.bool_),
+    return _ProfileOperationControl(
+        action_id=jnp.asarray(-1 if action_id is None else action_id, dtype=jnp.int32),
+        evaluate_catalogue=jnp.asarray(evaluate_hsm, dtype=jnp.bool_),
     )
 
 
@@ -427,43 +465,284 @@ def _render_seconds(value: float | None) -> str:
 
 
 _REGION_LABELS = {
-    "selected_action_hsm": "Selected Action HSM",
-    "observer_replay_projection": "Observer Replay Projection",
-    "chronological_knowledge_compilation": "Chronological Knowledge Construction",
-    "multi_root_semantic_compilation": "Multi-Root Semantic Construction",
-    "exact_solving_result_projection": "Exact Solve / Selected Result Projection",
+    "selected_action_hsm": "Complete convention analysis",
+    "profile_catalogue_hsm": "Complete convention analysis",
+    "observer_replay_projection": "Build the observer's view",
+    "chronological_knowledge_compilation": "Reconstruct knowledge over time",
+    "multi_root_semantic_compilation": "Prepare possible convention meanings",
+    "exact_solving_result_projection": "Solve possibilities and calculate results",
 }
 
 
-_IDENTITY_COLOR_LABELS = ("R", "Y", "G", "W", "B")
+_PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
+_COLOR_NAMES = ("red", "yellow", "green", "white", "blue")
+_PLAIN_RULE_LABELS = {
+    Classifier.FOCUSED_CLUE: "Focused-clue interpretation",
+    Classifier.PLAY_RESPONSE: "Play response",
+    Classifier.PROMPT_RESPONSE: "Prompt response",
+    Classifier.FINESSE_RESPONSE: "Finesse response",
+    Classifier.GOOD_TOUCH: "Good Touch",
+    Classifier.SAVE_PRINCIPLE: "Save principle",
+    Classifier.MCVP: "Minimum clue value",
+    Classifier.EARLY_GAME: "Early-game allowance",
+    Classifier.TRASH_BEFORE_CHOP: "Known trash before the discard position",
+}
+_RULE_PHASES = (
+    (
+        "Sub-convention checks",
+        (
+            Classifier.FOCUSED_CLUE,
+            Classifier.PLAY_RESPONSE,
+            Classifier.PROMPT_RESPONSE,
+            Classifier.FINESSE_RESPONSE,
+        ),
+    ),
+    (
+        "Good Touch and Save checks",
+        (Classifier.GOOD_TOUCH, Classifier.SAVE_PRINCIPLE),
+    ),
+    (
+        "Priority and allowed exceptions",
+        (Classifier.MCVP, Classifier.EARLY_GAME, Classifier.TRASH_BEFORE_CHOP),
+    ),
+)
+_FOCUSED_MEANING_EXPLANATIONS = {
+    FocusedMeaning.PLAY: "A play interpretation remains possible.",
+    FocusedMeaning.FIVE_SAVE: "A rank 5 save interpretation remains possible.",
+    FocusedMeaning.TWO_SAVE: "A rank 2 save interpretation remains possible.",
+    FocusedMeaning.CRITICAL_SAVE: "A critical-card save remains possible.",
+}
+_EVIDENCE_EXPLANATIONS = {
+    EvidenceFlag.TEMPO: "The clue may spend tempo on already known cards.",
+    EvidenceFlag.PLAY_READY: "The play is ready now.",
+    EvidenceFlag.PLAY_WAITING: "The play waits for its required cards.",
+    EvidenceFlag.SAVE_PRINCIPLE_APPLIED: "A save principle applies.",
+    EvidenceFlag.KNOWN_TRASH_DISCARD: "The discarded card is known to be useless.",
+    EvidenceFlag.CHOP_DISCARD: (
+        "This discards the last unclued card in the hand."
+    ),
+}
+_PROFILE_COUNTER_LIMIT_LABELS = {
+    HSMProfileCounter.SELECTED_EXACT_SOLVER_INVOCATIONS: (
+        "complete convention calculations"
+    ),
+    HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES: (
+        "passes used to recheck proven past mistakes"
+    ),
+    HSMProfileCounter.HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS: (
+        "grouped past-turn calculations"
+    ),
+    HSMProfileCounter.HISTORICAL_ROOTS_EVALUATED: (
+        "past decision points checked"
+    ),
+    HSMProfileCounter.DECISION_CHOICE_ATTEMPTS: "possible values tried",
+    HSMProfileCounter.IMMEDIATELY_INCONSISTENT_CHOICES: (
+        "values rejected immediately as contradictory"
+    ),
+    HSMProfileCounter.COMPLETED_RESIDUALS: (
+        "completed remaining search paths"
+    ),
+    HSMProfileCounter.RETAINED_INTERPRETATIONS: (
+        "possible explanations retained"
+    ),
+    HSMProfileCounter.SEMANTIC_CELLS_ATTEMPTED: (
+        "rule-and-card combinations tried"
+    ),
+    HSMProfileCounter.SEMANTIC_CELLS_VERIFIED: (
+        "rule-and-card combinations proved possible"
+    ),
+    HSMProfileCounter.KNOWLEDGE_FRAME_SOLVES: "observer-belief calculations",
+    HSMProfileCounter.CARDINALITY_PASSES_EXECUTED: (
+        "card-count constraint passes run"
+    ),
+    HSMProfileCounter.CARDINALITY_PASSES_AVOIDED: (
+        "card-count constraint passes avoided"
+    ),
+    HSMProfileCounter.MATCHING_REQUESTS: "card-matching questions asked",
+    HSMProfileCounter.MATCHING_TRAVERSALS: (
+        "complete card-matching traversals"
+    ),
+    HSMProfileCounter.COMPLETED_STATE_REUSES: "completed calculations reused",
+    HSMProfileCounter.CACHE_MISSES: "reusable-result lookups missed",
+    HSMProfileCounter.CACHE_FALLBACKS: (
+        "full recalculations after storage filled"
+    ),
+    HSMProfileCounter.PARALLEL_LANE_FORKS: "parallel work branches started",
+    HSMProfileCounter.BACKPRESSURE_DESCENTS: (
+        "times work continued after parallel slots filled"
+    ),
+    HSMProfileCounter.PEAK_ACTIVE_LANES: (
+        "most simultaneous work branches"
+    ),
+}
+_MAJOR_REPORT_SECTIONS = (
+    "RUN CONTEXT",
+    "WHAT HAPPENED",
+    "GAME STATE AND CARD BELIEFS",
+    "ACTIONS EXPLAINED",
+    "TECHNICAL APPENDIX",
+)
+_ANSI_RESET = "\033[0m"
 
 
-def _identity_set(identity_mask: int) -> str:
-    """Render one exact Physical Card Identity mask in canonical order."""
+def _plain_list(values: list[str]) -> str:
+    """Join human-readable alternatives without symbolic shorthand."""
 
-    identities = [
-        f"{_IDENTITY_COLOR_LABELS[identity // 5]}{identity % 5 + 1}"
-        for identity in range(25)
-        if identity_mask & (1 << identity)
+    if not values:
+        return "none"
+    if len(values) == 1:
+        return values[0]
+    if len(values) == 2:
+        return f"{values[0]} or {values[1]}"
+    return f"{', '.join(values[:-1])}, or {values[-1]}"
+
+
+def _identity_possibilities(identity_mask: int) -> str:
+    """Render exact card possibilities in full words."""
+
+    colors = ("red", "yellow", "green", "white", "blue")
+    return _plain_list(
+        [
+            f"{colors[identity // 5]} {identity % 5 + 1}"
+            for identity in range(25)
+            if identity_mask & (1 << identity)
+        ]
+    )
+
+
+def _action_catalogue_rows(
+    telemetry: HSMProfileTelemetry,
+    *,
+    acting_game_player: int,
+    num_players: int,
+    player_names_by_game_player: dict[int, str],
+) -> tuple[str, ...]:
+    """Describe every gameplay action in human reading order."""
+
+    hand_size = 5 if num_players <= 3 else 4
+    actions = [
+        (hand_size + slot, f"Play slot {slot + 1} (ID {hand_size + slot})")
+        for slot in range(hand_size)
     ]
-    return f"[{' '.join(identities)}]"
+    actions.extend(
+        (slot, f"Discard slot {slot + 1} (ID {slot})")
+        for slot in range(hand_size)
+    )
+    color_base = 2 * hand_size
+    rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
+    for relative_target in range(num_players - 1):
+        target = (acting_game_player + relative_target + 1) % num_players
+        target_name = player_names_by_game_player[target]
+        actions.extend(
+            (
+                color_base + relative_target * 5 + color,
+                (
+                    f"Give {target_name} a {color_name} clue "
+                    f"(ID {color_base + relative_target * 5 + color})"
+                ),
+            )
+            for color, color_name in enumerate(_COLOR_NAMES)
+        )
+        actions.extend(
+            (
+                rank_base + relative_target * 5 + rank,
+                (
+                    f"Give {target_name} a rank {rank + 1} clue "
+                    f"(ID {rank_base + relative_target * 5 + rank})"
+                ),
+            )
+            for rank in range(5)
+        )
+    classification = telemetry.action_classification
+    rows = []
+    for action_id, description in actions:
+        if not bool(telemetry.legal_action_mask[action_id]):
+            rows.append(f"{description}  ILLEGAL")
+            continue
+        suffixes = []
+        if bool(classification.final_follow_mask[action_id]):
+            suffixes.append("✓ FOLLOWS")
+        elif bool(classification.final_violation_mask[action_id]):
+            suffixes.append("✗ VIOLATES")
+        if bool(telemetry.policy_action_valid) and action_id == int(
+            telemetry.policy_action_id
+        ):
+            suffixes.append("POLICY WOULD CHOOSE")
+        rows.append(
+            description
+            if not suffixes
+            else f"{description}  {'  '.join(suffixes)}"
+        )
+        rows.extend(_action_calculation_rows(telemetry, action_id))
+    return tuple(rows)
 
 
-def _classification_label(follow: bool, violation: bool) -> str:
-    """Render the compact selected-action classification."""
+def _action_calculation_rows(
+    telemetry: HSMProfileTelemetry,
+    action_id: int,
+) -> tuple[str, ...]:
+    """Explain one legal action through the convention calculation funnel."""
 
-    return {
-        (False, False): "neither",
-        (True, False): "follow",
-        (False, True): "violation",
-        (True, True): "follow and violation",
-    }[(follow, violation)]
+    classification = telemetry.action_classification
+    explanations = [
+        explanation
+        for meaning, explanation in _FOCUSED_MEANING_EXPLANATIONS.items()
+        if bool(classification.focused_meaning_mask[action_id, int(meaning)])
+    ]
+    explanations.extend(
+        explanation
+        for evidence, explanation in _EVIDENCE_EXPLANATIONS.items()
+        if bool(classification.semantic_evidence_mask[action_id, int(evidence)])
+    )
+    rows: list[str] = []
+    if explanations:
+        prefix = (
+            "Several possible explanations remain; evidence: "
+            if len(explanations) > 1
+            else "Evidence: "
+        )
+        rows.append(f"  ├─ {prefix}{' '.join(explanations)}")
 
+    for phase_index, (phase_label, classifiers) in enumerate(_RULE_PHASES):
+        rows.append(f"  ├─ {phase_label}")
+        active_checks = []
+        inactive_count = 0
+        for classifier in classifiers:
+            row = int(classifier)
+            follows = bool(classification.rule_follow_mask[row, action_id])
+            violates = bool(classification.rule_violation_mask[row, action_id])
+            considered = bool(telemetry.rule_candidate_mask[row, action_id])
+            if not (follows or violates or considered):
+                inactive_count += 1
+                continue
+            if follows:
+                result = "follows."
+            elif violates:
+                result = "violates."
+            else:
+                result = "was considered; neither result was established."
+            active_checks.append(f"{_PLAIN_RULE_LABELS[classifier]}: {result}")
 
-def _rule_label(classifier: Classifier) -> str:
-    """Render one stable HSM Classification Row label."""
+        for check_index, check in enumerate(active_checks):
+            has_more = check_index + 1 < len(active_checks) or inactive_count > 0
+            connector = "├─" if has_more else "└─"
+            rows.append(f"  │  {connector} {check}")
+        if inactive_count or not active_checks:
+            rows.append("  │  └─ Other rules: not applicable")
+        if phase_index + 1 < len(_RULE_PHASES):
+            rows.append("  │")
+            rows.append("  ↓")
 
-    return classifier.name.replace("_", " ").title().replace("Mcvp", "MCVP")
+    follows = bool(classification.final_follow_mask[action_id])
+    violates = bool(classification.final_violation_mask[action_id])
+    if follows:
+        result = "follows."
+    elif violates:
+        result = "violates."
+    else:
+        result = "neither a follow nor a violation was established."
+    rows.extend(("  ↓", f"  └─ Final convention result: {result}"))
+    return tuple(rows)
 
 
 def _format_decision_ledger(
@@ -472,25 +751,32 @@ def _format_decision_ledger(
     """Render the bounded per-Decision aggregate ledger."""
 
     ledger = telemetry.decisions
-    rows: list[str] = ["", "HSM DECISION LEDGER"]
+    choice_kinds = {
+        DecisionKind.IDENTITY: "which card identity is possible",
+        DecisionKind.BRANCH: "which convention explanation applies",
+        DecisionKind.WITNESS: "which evidence supports the explanation",
+        DecisionKind.OWNER: "which player owns the expected response",
+        DecisionKind.PROGRESS: "how far a required play sequence has progressed",
+    }
+    rows: list[str] = ["", "DETAILED SEARCH CHOICES", "───────────────────────"]
     overflow_labels = (
-        "Choice Attempts",
-        "Feasible Children",
-        "Contradictory Children",
-        "Completed Residuals",
+        "values tried",
+        "possible continuations",
+        "contradictory continuations",
+        "completed remaining paths",
     )
 
-    def coordinate(value: int) -> str:
-        return "n/a" if value < 0 else str(value)
+    def ordinal_reference(value: int, label: str) -> str:
+        return "not applicable" if value < 0 else f"{label} {value + 1}"
 
     for row, valid in enumerate(ledger.valid):
         if not bool(valid):
             continue
         kind_value = int(ledger.kind[row])
         try:
-            kind = DecisionKind(kind_value).name.replace("_", " ").title()
+            kind = choice_kinds[DecisionKind(kind_value)]
         except ValueError:
-            kind = f"Unknown ({kind_value})"
+            kind = "an unrecognized stored choice"
         overflowed = [
             label
             for index, label in enumerate(overflow_labels)
@@ -498,197 +784,300 @@ def _format_decision_ledger(
         ]
         rows.extend(
             (
-                f"Decision Index: {int(ledger.decision_index[row])}",
-                f"Decision Kind: {kind}",
-                "Associated Coordinate:",
-                f"  Card: {coordinate(int(ledger.card_id[row]))}",
-                f"  Source: {coordinate(int(ledger.source_id[row]))}",
-                f"  Root: {coordinate(int(ledger.root_boundary[row]))}",
-                f"  Rule: {coordinate(int(ledger.rule_id[row]))}",
-                f"Domain Width: {int(ledger.domain_width[row])}",
-                ("Status: " + ("relevant" if bool(ledger.relevant[row]) else "pruned")),
-                f"Choice Attempts: {int(ledger.choice_attempts[row])}",
-                f"Feasible Children: {int(ledger.feasible_children[row])}",
+                f"Search choice {int(ledger.decision_index[row]) + 1}",
+                f"  What it chooses: {kind}",
                 (
-                    "Contradictory Children: "
+                    "  Related card: "
+                    + ordinal_reference(
+                        int(ledger.card_id[row]),
+                        "card tracked throughout this game as",
+                    )
+                ),
+                (
+                    "  Supporting explanation: "
+                    + ordinal_reference(
+                        int(ledger.source_id[row]),
+                        "stored explanation",
+                    )
+                ),
+                (
+                    "  Turn being reconsidered: "
+                    + (
+                        "not applicable"
+                        if int(ledger.root_boundary[row]) < 0
+                        else f"after {int(ledger.root_boundary[row])} actions"
+                    )
+                ),
+                (
+                    "  Convention check: "
+                    + ordinal_reference(
+                        int(ledger.rule_id[row]),
+                        "stored check",
+                    )
+                ),
+                f"  Possible values: {int(ledger.domain_width[row])}",
+                (
+                    "  Needed for this calculation: "
+                    + ("yes" if bool(ledger.relevant[row]) else "no")
+                ),
+                f"  Values tried: {int(ledger.choice_attempts[row])}",
+                f"  Possible continuations: {int(ledger.feasible_children[row])}",
+                (
+                    "  Contradictory continuations: "
                     f"{int(ledger.contradictory_children[row])}"
                 ),
                 (
-                    "Completed Residuals Below Decision: "
+                    "  Completed remaining paths: "
                     f"{int(ledger.completed_residuals[row])}"
                 ),
                 (
-                    "Counter Overflow: "
+                    "  Counts reached their storage limit: "
                     + ("none" if not overflowed else ", ".join(overflowed))
                 ),
                 "",
             )
         )
     rows.append(
-        "Decision ledger truncated: " + ("yes" if bool(ledger.truncated) else "no")
+        "Some search choices omitted because the display limit was reached: "
+        + ("yes" if bool(ledger.truncated) else "no")
     )
     return tuple(rows)
 
 
-def _format_hsm_telemetry_sections(
+def _card_belief_rows(
     telemetry: HSMProfileTelemetry,
     *,
-    acting_roster_player: int,
-    include_decisions: bool,
+    observer_name: str,
 ) -> tuple[str, ...]:
-    """Materialize structured same-run HSM summaries and aggregate card notes."""
+    """Keep every aggregate reason beside the card it describes."""
 
-    program = telemetry.program
-    search = telemetry.search
-    overflowed = [
-        counter.name.replace("_", " ").title()
-        for counter in HSMProfileCounter
-        if bool(search.counter_overflow[int(counter)])
+    rows: list[str] = [
+        f"Whose beliefs are shown: {observer_name}",
+        "These are exact possibilities, not probabilities.",
     ]
-    overflow_label = "none" if not overflowed else ", ".join(overflowed)
-    rule_rows = []
-    for classifier in Classifier:
-        rule_rows.append(
-            f"{_rule_label(classifier)}="
-            + _classification_label(
-                bool(telemetry.rule_follow_mask[int(classifier)]),
-                bool(telemetry.rule_violation_mask[int(classifier)]),
-            )
-        )
-    mistaken_rows = [
-        str(int(telemetry.mistaken_actions.transition_index[row]))
-        for row, valid in enumerate(telemetry.mistaken_actions.valid)
-        if bool(valid)
-    ]
-    mistaken_label = "none" if not mistaken_rows else f"[{' '.join(mistaken_rows)}]"
-    card_rows: list[str] = []
     notes = telemetry.card_notes
     for slot, valid in enumerate(notes.valid):
         if not bool(valid):
             continue
-        card_rows.extend(
+        position = "oldest/rightmost" if slot == 0 else f"position {slot + 1}"
+        rows.extend(
             (
-                f"Card {slot} (Stable Card ID {int(notes.stable_card_id[slot])})",
+                "",
                 (
-                    "  Candidate Identities: "
-                    f"{_identity_set(int(notes.candidate_identity_mask[slot]))}"
-                ),
-                f"  Play Reasons: {_identity_set(int(notes.play_identity_mask[slot]))}",
-                (
-                    "  Ready/Waiting Reasons: "
-                    f"ready={_identity_set(int(notes.ready_play_identity_mask[slot]))}; "
-                    f"waiting={_identity_set(int(notes.waiting_play_identity_mask[slot]))}"
+                    f"Card {slot + 1} in {observer_name}'s hand — {position}; "
+                    f"tracked throughout this game as card "
+                    f"{int(notes.stable_card_id[slot]) + 1}"
                 ),
                 (
-                    "  Save Reasons: "
-                    f"five={_identity_set(int(notes.five_save_identity_mask[slot]))}; "
-                    f"two={_identity_set(int(notes.two_save_identity_mask[slot]))}; "
-                    "critical="
-                    f"{_identity_set(int(notes.critical_save_identity_mask[slot]))}"
+                    "  Possible identities: "
+                    + _identity_possibilities(
+                        int(notes.candidate_identity_mask[slot])
+                    )
                 ),
                 (
-                    "  Prompt Reasons: "
-                    f"{_identity_set(int(notes.prompt_identity_mask[slot]))}"
+                    "  Could be intended to play: "
+                    + _identity_possibilities(int(notes.play_identity_mask[slot]))
                 ),
                 (
-                    "  Finesse Reasons: "
-                    f"{_identity_set(int(notes.finesse_identity_mask[slot]))}"
+                    "  Ready to play now: "
+                    + _identity_possibilities(
+                        int(notes.ready_play_identity_mask[slot])
+                    )
                 ),
                 (
-                    "  Good-Touch Reasons: "
-                    f"{_identity_set(int(notes.good_touch_identity_mask[slot]))}"
+                    "  Waiting for earlier plays: "
+                    + _identity_possibilities(
+                        int(notes.waiting_play_identity_mask[slot])
+                    )
                 ),
-                f"  Trash Reasons: {_identity_set(int(notes.trash_identity_mask[slot]))}",
+                (
+                    "  Could be saved because it may be a 5: "
+                    + _identity_possibilities(
+                        int(notes.five_save_identity_mask[slot])
+                    )
+                ),
+                (
+                    "  Could be saved because it may be a 2: "
+                    + _identity_possibilities(
+                        int(notes.two_save_identity_mask[slot])
+                    )
+                ),
+                (
+                    "  Could be saved because it may be critical: "
+                    + _identity_possibilities(
+                        int(notes.critical_save_identity_mask[slot])
+                    )
+                ),
+                (
+                    "  Could be prompted to play: "
+                    + _identity_possibilities(int(notes.prompt_identity_mask[slot]))
+                ),
+                (
+                    "  Could be indirectly prompted to play: "
+                    + _identity_possibilities(int(notes.finesse_identity_mask[slot]))
+                ),
+                (
+                    "  Supported as a useful clue touch: "
+                    + _identity_possibilities(
+                        int(notes.good_touch_identity_mask[slot])
+                    )
+                ),
+                (
+                    "  Known to be useless if it is: "
+                    + _identity_possibilities(int(notes.trash_identity_mask[slot]))
+                ),
             )
         )
-    if not card_rows:
-        card_rows.append("No valid current-hand card notes.")
-    return (
-        "",
-        "HSM PERSPECTIVE",
-        f"Outer Observer Seat: {int(telemetry.outer_observer_seat)}",
-        f"Acting Roster Player: {acting_roster_player}",
-        f"Historical Actor Frames: {int(telemetry.historical_actor_frames)}",
+    if len(rows) == 2:
+        rows.append("No cards are currently recorded in this hand.")
+    rows.extend(
         (
-            "Independent Outer-Perspective Evaluations: "
+            "",
+            (
+                "Possibilities for different cards may depend on one another; "
+                "this compact summary does not show those pairings."
+            ),
+        )
+    )
+    return tuple(rows)
+
+
+def _game_state_rows(telemetry: HSMProfileTelemetry) -> tuple[str, ...]:
+    """Explain the public game state in ordinary Hanabi language."""
+
+    state = telemetry.game_state
+    colors = ("red", "yellow", "green", "white", "blue")
+    stacks = "  •  ".join(
+        f"{color} {int(state.fireworks[index])}"
+        for index, color in enumerate(colors)
+    )
+    discards = [
+        (
+            f"{colors[identity // 5]} {identity % 5 + 1}"
+            + (
+                ""
+                if int(state.discard_counts[identity]) == 1
+                else f" × {int(state.discard_counts[identity])}"
+            )
+        )
+        for identity in range(25)
+        if int(state.discard_counts[identity]) > 0
+    ]
+    final_turns = int(state.final_turns_remaining)
+    final_round = (
+        "not started"
+        if final_turns < 0
+        else (
+            "finished"
+            if final_turns == 0
+            else f"{final_turns} turn{'s' if final_turns != 1 else ''} remaining"
+        )
+    )
+    return (
+        f"Clue tokens available: {int(state.information_tokens)} of 8",
+        f"Lives remaining: {int(state.life_tokens)} of 3",
+        f"Played stacks: {stacks}",
+        f"Cards waiting in the deck: {int(state.cards_remaining)}",
+        f"Discarded cards: {_plain_list(discards)}",
+        f"Final round: {final_round}",
+    )
+
+
+def _technical_telemetry_rows(
+    telemetry: HSMProfileTelemetry,
+    *,
+    include_decisions: bool,
+) -> tuple[str, ...]:
+    """Translate all same-run work measurements into plain English."""
+
+    program = telemetry.program
+    search = telemetry.search
+    overflowed = [
+        _PROFILE_COUNTER_LIMIT_LABELS[counter]
+        for counter in HSMProfileCounter
+        if bool(search.counter_overflow[int(counter)])
+    ]
+    overflow_label = "none" if not overflowed else ", ".join(overflowed)
+    mistaken_rows = [
+        str(int(telemetry.mistaken_actions.transition_index[row]) + 1)
+        for row, valid in enumerate(telemetry.mistaken_actions.valid)
+        if bool(valid)
+    ]
+    mistaken_label = "none" if not mistaken_rows else ", ".join(mistaken_rows)
+    return (
+        "CONVENTION CALCULATION WORK",
+        "───────────────────────────",
+        (
+            "Past actor viewpoints reconstructed: "
+            f"{int(telemetry.historical_actor_frames)}"
+        ),
+        (
+            "Independent calculations from the observer's viewpoint: "
             f"{int(telemetry.independent_outer_perspective_evaluations)}"
         ),
-        "",
-        "HSM PROGRAM",
-        f"Historical Roots: {int(program.historical_roots)}",
-        f"Current Roots: {int(program.current_roots)}",
-        f"Rule Candidates: {int(program.rule_candidates)}",
-        f"Connections: {int(program.connections)}",
-        f"Obligations: {int(program.obligations)}",
-        f"Represented Decisions: {int(program.represented_decisions)}",
-        f"Relevant Search Decisions: {int(program.relevant_search_decisions)}",
-        f"Pruned Decisions: {int(program.pruned_decisions)}",
-        "",
-        "HSM SEARCH",
+        f"Past decision points reconstructed: {int(program.historical_roots)}",
+        f"Current decision points reconstructed: {int(program.current_roots)}",
+        f"Possible rule checks prepared: {int(program.rule_candidates)}",
+        f"Planned play sequences represented: {int(program.connections)}",
+        f"Expected responses represented: {int(program.obligations)}",
+        f"Uncertain choices represented: {int(program.represented_decisions)}",
         (
-            "Selected Exact Solver Invocations: "
+            "Uncertain choices explored: "
+            f"{int(program.relevant_search_decisions)}"
+        ),
+        f"Choices proved irrelevant: {int(program.pruned_decisions)}",
+        (
+            "Complete convention calculations: "
             f"{int(search.selected_exact_solver_invocations)}"
         ),
         (
-            "Mistaken Action Fixed-Point Passes: "
+            "Passes used to recheck proven past mistakes: "
             f"{int(search.mistaken_action_fixed_point_passes)}"
         ),
         (
-            "Historical Multi-Root Solver Invocations: "
+            "Grouped past-turn calculations: "
             f"{int(search.historical_multi_root_solver_invocations)}"
         ),
-        f"Historical Roots Evaluated: {int(search.historical_roots_evaluated)}",
-        f"Decision Choice Attempts: {int(search.decision_choice_attempts)}",
+        f"Past decision points checked: {int(search.historical_roots_evaluated)}",
+        f"Possible values tried: {int(search.decision_choice_attempts)}",
         (
-            "Immediately Inconsistent Choices: "
+            "Values rejected immediately as contradictory: "
             f"{int(search.immediately_inconsistent_choices)}"
         ),
-        f"Completed Residuals: {int(search.completed_residuals)}",
-        f"Retained Interpretations: {int(search.retained_interpretations)}",
+        f"Completed remaining search paths: {int(search.completed_residuals)}",
+        f"Possible explanations retained: {int(search.retained_interpretations)}",
         "",
-        "PHYSICAL FEASIBILITY",
-        f"Semantic Cells Attempted: {int(search.semantic_cells_attempted)}",
-        f"Semantic Cells Verified: {int(search.semantic_cells_verified)}",
-        f"Knowledge-Frame Solves: {int(search.knowledge_frame_solves)}",
-        ("Cardinality Passes Executed: " f"{int(search.cardinality_passes_executed)}"),
-        f"Cardinality Passes Avoided: {int(search.cardinality_passes_avoided)}",
-        f"Matching Requests: {int(search.matching_requests)}",
-        f"Matching Traversals: {int(search.matching_traversals)}",
+        "CARD POSSIBILITY WORK",
+        "─────────────────────",
+        f"Rule-and-card combinations tried: {int(search.semantic_cells_attempted)}",
+        f"Rule-and-card combinations proved possible: {int(search.semantic_cells_verified)}",
+        f"Observer-belief calculations: {int(search.knowledge_frame_solves)}",
+        f"Card-count constraint passes run: {int(search.cardinality_passes_executed)}",
+        f"Card-count constraint passes avoided: {int(search.cardinality_passes_avoided)}",
+        f"Card-matching questions asked: {int(search.matching_requests)}",
+        f"Complete card-matching traversals: {int(search.matching_traversals)}",
         "",
-        "SEARCH REUSE AND SCHEDULING",
-        f"Completed-State Reuses: {int(search.completed_state_reuses)}",
-        f"Cache Misses: {int(search.cache_misses)}",
-        f"Cache Fallbacks: {int(search.cache_fallbacks)}",
-        f"Parallel Lane Forks: {int(search.parallel_lane_forks)}",
-        f"Backpressure Descents: {int(search.backpressure_descents)}",
-        f"Peak Active Lanes: {int(search.peak_active_lanes)}",
-        f"Counter Overflow: {overflow_label}",
+        "REUSED AND PARALLEL WORK",
+        "────────────────────────",
+        f"Completed calculations reused: {int(search.completed_state_reuses)}",
+        f"Reusable-result lookups missed: {int(search.cache_misses)}",
+        f"Full recalculations after storage filled: {int(search.cache_fallbacks)}",
+        f"Parallel work branches started: {int(search.parallel_lane_forks)}",
+        f"Times work continued after parallel slots filled: {int(search.backpressure_descents)}",
+        f"Most simultaneous work branches: {int(search.peak_active_lanes)}",
+        f"Counts that reached their storage limit: {overflow_label}",
         "",
-        "HSM RESULT",
-        f"Selected Action: {int(telemetry.selected_action_id)}",
+        "RESULT ACCOUNTING",
+        "─────────────────",
+        f"Past actions proven mistaken: {mistaken_label}",
         (
-            "Final Classification: "
-            + _classification_label(
-                bool(telemetry.final_follow),
-                bool(telemetry.final_violation),
-            )
+            "How results are established: an action follows only when every "
+            "remaining explanation agrees; one violating explanation is "
+            "enough to establish a violation."
         ),
-        f"Rule Classification: {'; '.join(rule_rows)}",
-        f"Mistaken Actions: {mistaken_label}",
-        "Result Quantifier: universal Follow / existential Violation",
         (
-            "Diagnostic Capacity Used: "
-            f"{int(telemetry.diagnostic_capacity_used)} "
-            "(aggregate selected-action mode; diagnoses not materialized)"
-        ),
-        "",
-        "HSM CARD BELIEFS",
-        "Perspective: outer observer",
-        "Representation: exact candidate sets, not probabilities",
-        *card_rows,
-        (
-            "Note: aggregate candidate sets do not preserve cross-card diagnosis "
-            "correlation; diagnosis-by-diagnosis worlds are not materialized."
+            "Correlated explanation tables retained: 0 "
+            "(the compact report keeps aggregate possibilities only)"
         ),
         *(_format_decision_ledger(telemetry) if include_decisions else ()),
     )
@@ -698,16 +1087,48 @@ def _format_production_success_report(
     config: ProfileConfig,
     *,
     acting_roster_player: int,
-    selected_action_id: int,
-    selected_follow: bool,
-    selected_violation: bool,
     timings: dict[str, float | None],
     regions: tuple[HSMRegionMeasurement, ...],
     telemetry: HSMProfileTelemetry | None = None,
 ) -> str:
-    """Render one stable report without inventing internal host stages."""
+    """Render one human-first report with a complete technical appendix."""
 
-    selected_result = _classification_label(selected_follow, selected_violation)
+    played_actions = (
+        "none"
+        if not config.preset_action_ids
+        else ", ".join(str(action_id) for action_id in config.preset_action_ids)
+    )
+    policy_context = (
+        "No policy supplied."
+        if config.policy_checkpoint is None
+        else (
+            "Policy proposal: action ID "
+            f"{int(telemetry.policy_action_id)} (sampled once and not played)."
+        )
+    )
+    first_game_player = (
+        int(telemetry.game_state.first_player) if telemetry is not None else 0
+    )
+    game_turn_order = tuple(
+        (first_game_player + offset) % config.num_players
+        for offset in range(config.num_players)
+    )
+    player_names_by_game_player = {
+        game_player: _PLAYER_NAMES[turn_index]
+        for turn_index, game_player in enumerate(game_turn_order)
+    }
+    observer_name = (
+        player_names_by_game_player[int(telemetry.outer_observer_seat)]
+        if telemetry is not None
+        else "unavailable"
+    )
+    acting_game_player = (
+        int(telemetry.game_state.current_player)
+        if telemetry is not None
+        else acting_roster_player
+    )
+    actor_name = player_names_by_game_player[acting_game_player]
+    turn_order = " → ".join(_PLAYER_NAMES[: config.num_players])
     region_rows = tuple(
         (
             f"{_REGION_LABELS.get(measurement.name, measurement.name)}: "
@@ -717,63 +1138,95 @@ def _format_production_success_report(
     )
     return "\n".join(
         (
-            "HSM PROFILER",
+            "HANABI CONVENTION PROFILER",
             "",
-            "RUN",
-            "Result: OK",
-            f"Run Seed: {config.run_seed}",
-            f"Game Index: {config.game_index}",
-            f"Game Seed: {config.game_seed}",
-            f"Replay Boundary: {config.replay_boundary}",
-            "Execution Size: 1 game",
-            "Topology: 2 players",
-            "Selected-Action Capacity: fixed",
-            f"Acting Roster Player: {acting_roster_player}",
-            f"Selected Canonical Action ID: {selected_action_id}",
+            "RUN CONTEXT",
+            "───────────",
+            "Status: completed successfully",
+            f"Reproducible run number: {config.run_seed}",
+            f"Game number within the run: {config.game_index}",
+            f"Reproducible game number: {config.game_seed}",
+            f"Played actions: {played_actions}",
+            f"Inspected state: boundary {config.replay_boundary}",
+            policy_context,
+            f"Players: {config.num_players}",
+            f"Observer: {observer_name}",
+            f"Acting now: {actor_name}",
+            f"Turn order: {turn_order}",
             "",
-            "EXECUTION",
-            "Unified Step Executable Compilations: 1",
-            f"Step Executions: {config.replay_boundary + 1}",
-            "Earlier-Turn HSM Evaluations: 0",
-            "Selected-Action HSM Evaluations: 1",
-            f"Selected Result: {selected_result}",
+            "GAME STATE AND CARD BELIEFS",
+            "───────────────────────────",
+            f"Actions already completed: {config.replay_boundary}",
+            *(_game_state_rows(telemetry) if telemetry is not None else ()),
+            *(
+                _card_belief_rows(
+                    telemetry,
+                    observer_name=observer_name,
+                )
+                if telemetry is not None
+                else ("Card beliefs were not available.",)
+            ),
+            "",
+            "ACTIONS EXPLAINED",
+            "─────────────────",
             (
-                "Executable Reused Across Turns: "
+                f"Observer: {observer_name}  •  Acting now: {actor_name}  •  "
+                f"Turn order: {turn_order}"
+            ),
+            *(
+                _action_catalogue_rows(
+                    telemetry,
+                    acting_game_player=acting_game_player,
+                    num_players=config.num_players,
+                    player_names_by_game_player=player_names_by_game_player,
+                )
+                if telemetry is not None
+                else ()
+            ),
+            "",
+            "TECHNICAL APPENDIX",
+            "──────────────────",
+            "ONE-RUN EXECUTION",
+            "─────────────────",
+            "Games profiled: 1",
+            "Action storage: fixed size",
+            "Compiled step programs built: 1",
+            f"Game steps run: {config.replay_boundary}",
+            "Boundary environment steps run: 0",
+            "Earlier turns analyzed for conventions: 0",
+            "Boundary action catalogues analyzed for conventions: 1",
+            (
+                "Same compiled step reused across turns: "
                 + ("yes" if config.replay_boundary > 0 else "not applicable")
             ),
             "",
-            "HOST TIMING",
-            f"Startup: {_render_seconds(timings['startup'])}",
-            f"Preparation: {_render_seconds(timings['preparation'])}",
-            f"Unified Step Lowering: {_render_seconds(timings['lowering'])}",
-            f"Unified Step Compilation: {_render_seconds(timings['compilation'])}",
-            (
-                "Boundary Advancement: "
-                f"{_render_seconds(timings['boundary_advancement'])}"
-            ),
-            f"Target Step Dispatch: {_render_seconds(timings['target_dispatch'])}",
-            (
-                "Target Completion Wait: "
-                f"{_render_seconds(timings['target_synchronization'])}"
-            ),
-            (
-                "Host Report Materialization: "
-                f"{_render_seconds(timings['materialization'])}"
-            ),
+            "TIME MEASURED BY THIS COMPUTER",
+            "──────────────────────────────",
+            f"Start-up: {_render_seconds(timings['startup'])}",
+            f"Preparing the run: {_render_seconds(timings['preparation'])}",
+            f"Turning the game step into executable work: {_render_seconds(timings['lowering'])}",
+            f"Compiling the game logic: {_render_seconds(timings['compilation'])}",
+            f"Advancing to the requested turn: {_render_seconds(timings['boundary_advancement'])}",
+            f"Starting boundary inspection: {_render_seconds(timings['target_dispatch'])}",
+            f"Waiting for boundary inspection: {_render_seconds(timings['target_synchronization'])}",
+            f"Building this report: {_render_seconds(timings['materialization'])}",
             "",
-            "HSM REGION ATTRIBUTION",
+            "TIME ATTRIBUTED INSIDE COMPILED WORK",
+            "────────────────────────────────────",
             *region_rows,
             (
-                "Note: compiled regions may overlap, fuse, or be reordered; "
-                "their durations are not additive."
+                "Compiled operations can overlap or be rearranged, so these "
+                "times cannot be added together."
             ),
             *(
                 ()
                 if telemetry is None
-                else _format_hsm_telemetry_sections(
-                    telemetry,
-                    acting_roster_player=acting_roster_player,
-                    include_decisions=config.hsm_detail == "decisions",
+                else (
+                    "",
+                    *_technical_telemetry_rows(
+                        telemetry,
+                        include_decisions=config.hsm_detail == "decisions",
+                    ),
                 )
             ),
             "",
@@ -795,96 +1248,127 @@ def _format_production_failure_report(
 ) -> str:
     """Render one complete failure without partial semantic output."""
 
+    failure_labels = {
+        "TRAVERSAL_ILLEGAL_ACTION": "An earlier action was not legal",
+        "EARLY_TERMINAL": "The game ended before the requested turn",
+        "HSM_INVOCATION_COUNT": "The convention calculation ran an unexpected number of times",
+        "HSM_EVALUATION": "Convention calculation failed",
+    }
     timing_rows = (
         ()
         if timings is None
         else (
             "",
-            "HOST TIMING",
-            f"Startup: {_render_seconds(timings['startup'])}",
-            f"Preparation: {_render_seconds(timings['preparation'])}",
-            f"Unified Step Lowering: {_render_seconds(timings['lowering'])}",
-            f"Unified Step Compilation: {_render_seconds(timings['compilation'])}",
+            "TIME MEASURED BY THIS COMPUTER",
+            "──────────────────────────────",
+            f"Start-up: {_render_seconds(timings['startup'])}",
+            f"Preparing the run: {_render_seconds(timings['preparation'])}",
             (
-                "Boundary Advancement: "
+                "Turning the game step into executable work: "
+                f"{_render_seconds(timings['lowering'])}"
+            ),
+            f"Compiling the game logic: {_render_seconds(timings['compilation'])}",
+            (
+                "Advancing to the requested turn: "
                 f"{_render_seconds(timings['boundary_advancement'])}"
             ),
-            f"Target Step Dispatch: {_render_seconds(timings['target_dispatch'])}",
+            f"Starting boundary inspection: {_render_seconds(timings['target_dispatch'])}",
             (
-                "Target Completion Wait: "
+                "Waiting for boundary inspection: "
                 f"{_render_seconds(timings['target_synchronization'])}"
             ),
             (
-                "Host Report Materialization: "
+                "Building this report: "
                 f"{_render_seconds(timings['materialization'])}"
             ),
         )
     )
-    hsm_rows: tuple[str, ...] = ()
+    partial_rows: tuple[str, ...] = ()
     if telemetry is not None:
         phase_value = int(telemetry.failure_phase)
         category_value = int(telemetry.failure_category)
+        phase_labels = {
+            HSMEvaluationPhase.ARCHIVE_PROJECTION: "building the observer's view",
+            HSMEvaluationPhase.SEMANTIC_COMPILATION: "preparing possible convention meanings",
+            HSMEvaluationPhase.EXACT_SOLVING: "checking every remaining possibility",
+            HSMEvaluationPhase.RESULT_PROJECTION: "building the final action results",
+            HSMEvaluationPhase.STRUCTURAL_VALIDATION: "checking the calculation's safety rules",
+        }
+        category_labels = {
+            HSMEvaluationFailureCategory.OBSERVER_EVIDENCE_UNSATISFIABLE: (
+                "The observer's available evidence contradicts itself."
+            ),
+            HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE: (
+                "No complete convention explanation fits the available evidence."
+            ),
+            HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE: (
+                "The stored calculation did not satisfy its safety checks."
+            ),
+        }
         try:
-            phase = HSMEvaluationPhase(phase_value).name.replace("_", " ").title()
+            phase = phase_labels[HSMEvaluationPhase(phase_value)]
         except ValueError:
-            phase = f"Unknown ({phase_value})"
+            phase = "an unrecognized calculation step"
         try:
-            category = (
-                HSMEvaluationFailureCategory(category_value)
-                .name.replace("_", " ")
-                .title()
-            )
+            category = category_labels[HSMEvaluationFailureCategory(category_value)]
         except ValueError:
-            category = f"Unknown ({category_value})"
+            category = "The calculation reported an unrecognized failure."
         overflowed = [
-            counter.name.replace("_", " ").title()
+            _PROFILE_COUNTER_LIMIT_LABELS[counter]
             for counter in HSMProfileCounter
             if bool(telemetry.search.counter_overflow[int(counter)])
         ]
-        hsm_rows = (
+        partial_rows = (
             "",
-            "HSM RESULT",
-            "Result: FAILED",
-            f"Failure Phase: {phase}",
-            f"Failure Category: {category}",
-            f"Failure Reason: {message}",
-            "",
-            "PARTIAL WORK TELEMETRY",
-            "Semantic Result Valid: no",
+            "PARTIAL CALCULATION WORK",
+            "────────────────────────",
+            f"The calculation stopped while: {phase}",
+            f"Why no result was published: {category}",
+            "Card beliefs and action results published: no",
             (
-                "Decision Choice Attempts Before Failure: "
+                "Possible values tried before the failure: "
                 f"{int(telemetry.search.decision_choice_attempts)}"
             ),
             (
-                "Completed Residuals Before Failure: "
+                "Completed search paths before the failure: "
                 f"{int(telemetry.search.completed_residuals)}"
             ),
             (
-                "Counter Overflow: "
+                "Counts that reached their storage limit: "
                 + ("none" if not overflowed else ", ".join(overflowed))
             ),
         )
     return "\n".join(
         (
-            "HSM PROFILER",
+            "HANABI CONVENTION PROFILER",
             "",
-            "RUN",
-            "Result: FAILED",
-            f"Run Seed: {config.run_seed}",
-            f"Game Index: {config.game_index}",
-            f"Game Seed: {config.game_seed}",
-            f"Replay Boundary: {config.replay_boundary}",
-            "Execution Size: 1 game",
-            f"Failure: {failure}",
-            f"Message: {message}",
+            "RUN CONTEXT",
+            "───────────",
+            "Status: could not complete",
+            f"Reproducible run number: {config.run_seed}",
+            f"Game number within the run: {config.game_index}",
+            f"Reproducible game number: {config.game_seed}",
+            f"Requested action count: {config.replay_boundary}",
             "",
-            "EXECUTION",
-            ("Unified Step Executable Compilations: " f"{executable_compilations}"),
-            f"Step Executions: {step_executions}",
-            f"Earlier-Turn HSM Evaluations: {earlier_hsm_evaluations}",
-            f"Selected-Action HSM Evaluations: {target_hsm_evaluations}",
+            "WHAT HAPPENED",
+            "─────────────",
+            failure_labels.get(failure, "The profiler could not complete"),
+            f"Explanation: {message}",
+            "No partial card belief or action result was published.",
+            "",
+            "TECHNICAL APPENDIX",
+            "──────────────────",
+            "ONE-RUN EXECUTION",
+            "─────────────────",
+            f"Compiled step programs built: {executable_compilations}",
+            f"Game steps run: {step_executions}",
+            f"Earlier turns analyzed for conventions: {earlier_hsm_evaluations}",
+            (
+                "Boundary action catalogues analyzed for conventions: "
+                f"{target_hsm_evaluations}"
+            ),
             *timing_rows,
-            *hsm_rows,
+            *partial_rows,
             "",
         )
     )
@@ -962,39 +1446,36 @@ def _finish_failure(
 def run_profile(
     config: ProfileConfig,
     *,
-    implementation: api.HSMImplementation[Any] | None = None,
+    implementation: api.HSMProfileImplementation[Any] | None = None,
     clock_ns: Callable[[], int] = perf_counter_ns,
     phase_callback: Callable[[ProfileWorkerPhase], None] = lambda phase: None,
 ) -> ProfileRun:
-    """Compile one production step, advance one game, and solve one target."""
+    """Replay the preset history and inspect its unchanged boundary once."""
 
     started = clock_ns()
     phase_callback(ProfileWorkerPhase.STARTUP)
-    environment, step_config, observations, environment_state = (
+    environment, hsm, step_config, observations, environment_state = (
         _initialize_profile_environment(config, implementation)
     )
     startup_finished = clock_ns()
 
     phase_callback(ProfileWorkerPhase.PREPARATION)
-    production_step, runner_state = _initialize_production_runner(
+    profile_state = _initialize_profile_state(
         config,
         environment,
-        step_config,
         observations,
         environment_state,
     )
-    profile_step = _make_profile_step(production_step)
-    profile_state = _ProfileStepState(
-        production=runner_state,
-        active=jnp.asarray(True, dtype=jnp.bool_),
+    profile_step = _make_profile_step(
+        environment,
+        hsm,
+        semantic_profile=semantic_profile_from_config({}),
     )
     preparation_finished = clock_ns()
 
     template_control = _step_control(
         action_id=None,
         evaluate_hsm=False,
-        num_actors=step_config["NUM_ACTORS"],
-        num_envs=step_config["NUM_ENVS"],
     )
     jitted_step = jax.jit(profile_step)
     phase_callback(ProfileWorkerPhase.LOWERING)
@@ -1027,8 +1508,6 @@ def run_profile(
             _step_control(
                 action_id=action_id,
                 evaluate_hsm=False,
-                num_actors=step_config["NUM_ACTORS"],
-                num_envs=step_config["NUM_ENVS"],
             ),
         )
         traversal_metrics.append(metrics)
@@ -1069,9 +1548,9 @@ def run_profile(
             config,
             failure="TRAVERSAL_ILLEGAL_ACTION",
             message=(
-                "Canonical Action ID "
+                "Action ID "
                 f"{config.preset_action_ids[illegal_traversal_index]} "
-                "is not authority-legal"
+                "was not legal at that turn."
             ),
             timings=timings,
             step_executions=earlier_step_executions,
@@ -1088,8 +1567,8 @@ def run_profile(
             config,
             failure="EARLY_TERMINAL",
             message=(
-                "JAXMARL terminated before the requested Replay Boundary "
-                f"{config.replay_boundary}"
+                "The game ended before Replay Boundary "
+                f"{config.replay_boundary} could be inspected."
             ),
             timings=timings,
             step_executions=earlier_step_executions,
@@ -1107,8 +1586,6 @@ def run_profile(
         _step_control(
             action_id=None,
             evaluate_hsm=True,
-            num_actors=step_config["NUM_ACTORS"],
-            num_envs=step_config["NUM_ENVS"],
         ),
     )
     target_dispatched = clock_ns()
@@ -1126,30 +1603,14 @@ def run_profile(
     )
 
     target_hsm_evaluations = int(bool(target_metrics.hsm_evaluated))
-    target_action_legal = bool(target_metrics.authority_action_legal)
-    total_step_executions = earlier_step_executions + int(
-        bool(target_metrics.step_executed)
-    )
+    total_step_executions = earlier_step_executions
     phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
     materialization_started = clock_ns()
-    if not target_action_legal:
-        return _finish_failure(
-            config,
-            failure="TARGET_ILLEGAL_ACTION",
-            message="the production policy selected an authority-illegal action",
-            timings=timings,
-            step_executions=total_step_executions,
-            earlier_hsm_evaluations=earlier_hsm_evaluations,
-            target_hsm_evaluations=target_hsm_evaluations,
-            clock_ns=clock_ns,
-            materialization_started=materialization_started,
-            failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
-        )
     if earlier_hsm_evaluations != 0 or target_hsm_evaluations != 1:
         return _finish_failure(
             config,
             failure="HSM_INVOCATION_COUNT",
-            message="the run did not isolate exactly one target HSM evaluation",
+            message="The convention calculation did not run exactly once.",
             timings=timings,
             step_executions=total_step_executions,
             earlier_hsm_evaluations=earlier_hsm_evaluations,
@@ -1162,7 +1623,7 @@ def run_profile(
         return _finish_failure(
             config,
             failure="HSM_EVALUATION",
-            message="selected-action HSM evaluation failed",
+            message="The convention calculation for this turn did not complete.",
             timings=timings,
             step_executions=total_step_executions,
             earlier_hsm_evaluations=earlier_hsm_evaluations,
@@ -1174,16 +1635,30 @@ def run_profile(
         )
 
     acting_roster_player = int(target_metrics.acting_roster_player)
-    selected_action_id = int(target_metrics.selected_action_id)
-    selected_follow = bool(target_metrics.selected_follow)
-    selected_violation = bool(target_metrics.selected_violation)
     telemetry = target_metrics.hsm_profile_telemetry
+    if config.policy_checkpoint is not None:
+        policy_action_id = _sample_policy_proposal(
+            config,
+            environment,
+            step_config,
+            profile_state,
+        )
+        if (
+            policy_action_id < 0
+            or policy_action_id >= telemetry.legal_action_mask.shape[0]
+            or not bool(telemetry.legal_action_mask[policy_action_id])
+        ):
+            raise ValueError(
+                "the supplied policy proposed an action that is not legal at "
+                "the inspected boundary"
+            )
+        telemetry = telemetry.replace(
+            policy_action_valid=jnp.asarray(True, dtype=jnp.bool_),
+            policy_action_id=jnp.asarray(policy_action_id, dtype=jnp.int8),
+        )
     _format_production_success_report(
         config,
         acting_roster_player=acting_roster_player,
-        selected_action_id=selected_action_id,
-        selected_follow=selected_follow,
-        selected_violation=selected_violation,
         timings=timings,
         regions=unavailable_region_measurements(),
         telemetry=telemetry,
@@ -1197,9 +1672,6 @@ def run_profile(
         report=_format_production_success_report(
             config,
             acting_roster_player=acting_roster_player,
-            selected_action_id=selected_action_id,
-            selected_follow=selected_follow,
-            selected_violation=selected_violation,
             timings=timings,
             regions=unavailable_region_measurements(),
             telemetry=telemetry,
@@ -1245,47 +1717,114 @@ def _preset_actions(value: str) -> tuple[int, ...]:
 def parse_profile_args(
     argv: tuple[str, ...] | list[str] | None = None,
 ) -> ProfileConfig:
-    """Parse the installed two-player selected-action profiler command."""
+    """Parse the installed two-player profiler command."""
+
+    arguments = tuple(sys.argv[1:] if argv is None else argv)
+    # Preserve older spellings without advertising implementation-oriented
+    # vocabulary in the reader-facing help.
+    argv = tuple(
+        {
+            "--replay-boundary": "--turn",
+            "--preset-action-ids": "--preset-actions",
+            "--hsm-detail": "--legacy-detail",
+        }.get(argument, argument)
+        for argument in arguments
+    )
 
     parser = argparse.ArgumentParser(
         prog="hsm-profiler",
         description=(
-            "Profile one fixed-capacity two-player production selected-action "
-            "HSM evaluation."
+            "Explain one Hanabi turn: what the observer believes, how every "
+            "action is classified, and how much work the calculation required."
         ),
     )
-    parser.add_argument("--run-seed", type=_non_negative, default=0)
-    parser.add_argument("--game-index", type=_non_negative, default=0)
     parser.add_argument(
-        "--turn",
-        "--replay-boundary",
-        dest="replay_boundary",
+        "--run-seed",
         type=_non_negative,
         default=0,
+        metavar="NUMBER",
+        help="number used to reproduce a series of games (default: 0)",
     )
-    parser.add_argument("--model-seed", type=_non_negative, default=0)
+    parser.add_argument(
+        "--game-index",
+        type=_non_negative,
+        default=0,
+        metavar="NUMBER",
+        help="game within that reproducible series (default: 0)",
+    )
+    parser.add_argument(
+        "--turn",
+        type=_non_negative,
+        default=0,
+        metavar="NUMBER",
+        help="number of earlier actions to replay before the explained turn",
+    )
+    parser.add_argument(
+        "--model-seed",
+        type=_non_negative,
+        default=0,
+        metavar="NUMBER",
+        help=(
+            "number used to reproduce an explicitly supplied policy proposal "
+            "(default: 0)"
+        ),
+    )
+    parser.add_argument(
+        "--policy-checkpoint",
+        default=None,
+        metavar="PATH",
+        help=(
+            "trained policy checkpoint to sample at the inspected state; "
+            "the proposal is not played"
+        ),
+    )
     parser.add_argument(
         "--preset-actions",
-        "--preset-action-ids",
         dest="preset_action_ids",
         type=_preset_actions,
         required=True,
-        help="comma-separated actions for turns before the target boundary",
+        metavar="ACTIONS",
+        help=(
+            "comma-separated action IDs for earlier turns; pass an empty value "
+            "for the first turn"
+        ),
     )
-    parser.add_argument("--num-players", type=int, choices=(2,), default=2)
-    parser.add_argument("--hsm-detail", choices=("decisions",), default=None)
+    parser.add_argument(
+        "--num-players",
+        type=int,
+        choices=(2,),
+        default=2,
+        metavar="COUNT",
+        help="number of players; this command currently supports 2",
+    )
+    parser.add_argument(
+        "--show-search-choices",
+        dest="hsm_detail",
+        action="store_const",
+        const="decisions",
+        default=None,
+        help="Show how uncertain choices were explored.",
+    )
+    parser.add_argument(
+        "--legacy-detail",
+        dest="hsm_detail",
+        choices=("decisions",),
+        help=argparse.SUPPRESS,
+    )
     parser.add_argument(
         "--memory-limit-gib",
         type=_positive_float,
         default=DEFAULT_MEMORY_LIMIT_BYTES / 1024**3,
-        help="combined worker process-tree RSS ceiling (default: 8 GiB)",
+        metavar="GIB",
+        help="combined memory limit for the command (default: 8 GiB)",
     )
     parser.add_argument(
         "--timeout-seconds",
         type=_positive_float,
         default=DEFAULT_TIMEOUT_SECONDS,
+        metavar="SECONDS",
         help=(
-            "whole-command wall-time ceiling "
+            "maximum time allowed for the whole command "
             f"(default: {DEFAULT_TIMEOUT_SECONDS:g} seconds)"
         ),
     )
@@ -1293,27 +1832,31 @@ def parse_profile_args(
         "--heartbeat-interval-seconds",
         type=_positive_float,
         default=DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
-        help="standard-output progress interval (default: 5 seconds)",
+        metavar="SECONDS",
+        help="time between redirected progress updates (default: 5 seconds)",
     )
     parser.add_argument(
         "--sample-interval-seconds",
         type=_positive_float,
         default=DEFAULT_SAMPLE_INTERVAL_SECONDS,
-        help="process-tree sampling interval (default: 0.25 seconds)",
+        metavar="SECONDS",
+        help="time between memory-use checks (default: 0.25 seconds)",
     )
     parser.add_argument(
         "--termination-grace-seconds",
         type=_positive_float,
         default=DEFAULT_TERMINATION_GRACE_SECONDS,
-        help="grace before force termination (default: 2 seconds)",
+        metavar="SECONDS",
+        help="time allowed for a clean stop (default: 2 seconds)",
     )
     args = parser.parse_args(argv)
     try:
         return ProfileConfig(
             run_seed=args.run_seed,
             game_index=args.game_index,
-            replay_boundary=args.replay_boundary,
+            replay_boundary=args.turn,
             model_seed=args.model_seed,
+            policy_checkpoint=args.policy_checkpoint,
             preset_action_ids=args.preset_action_ids,
             num_players=args.num_players,
             hsm_detail=args.hsm_detail,
@@ -1350,19 +1893,19 @@ def _format_supervision_summary(
         observation.phase: observation for observation in result.phase_observations
     }
     labels = (
-        (ProfileWorkerPhase.STARTUP, "Startup"),
-        (ProfileWorkerPhase.PREPARATION, "Preparation"),
-        (ProfileWorkerPhase.LOWERING, "Unified Step Lowering"),
-        (ProfileWorkerPhase.COMPILATION, "Unified Step Compilation"),
-        (ProfileWorkerPhase.BOUNDARY_ADVANCEMENT, "Boundary Advancement"),
-        (ProfileWorkerPhase.TARGET_DISPATCH, "Target Step Dispatch"),
+        (ProfileWorkerPhase.STARTUP, "Starting the game"),
+        (ProfileWorkerPhase.PREPARATION, "Preparing the game state"),
+        (ProfileWorkerPhase.LOWERING, "Preparing executable game logic"),
+        (ProfileWorkerPhase.COMPILATION, "Compiling the game logic"),
+        (ProfileWorkerPhase.BOUNDARY_ADVANCEMENT, "Replaying earlier actions"),
+        (ProfileWorkerPhase.TARGET_DISPATCH, "Starting boundary inspection"),
         (
             ProfileWorkerPhase.TARGET_SYNCHRONIZATION,
-            "Target Completion Wait",
+            "Waiting for boundary inspection",
         ),
         (
             ProfileWorkerPhase.REPORT_MATERIALIZATION,
-            "Host Report Materialization",
+            "Building the explanation",
         ),
     )
     phase_rows = []
@@ -1382,7 +1925,7 @@ def _format_supervision_summary(
             else str(observation.peak_process_count)
         )
         phase_rows.append(
-            f"{label:<29}{duration:>12}{peak_memory:>16}{peak_processes:>16}"
+            f"{label:<32}{duration:>10}{peak_memory:>16}{peak_processes:>16}"
         )
     available = [
         (label, observations[phase].elapsed_seconds)
@@ -1400,30 +1943,165 @@ def _format_supervision_summary(
     return "\n".join(
         (
             "",
-            "SUPERVISION",
-            f"Memory Ceiling: {config.memory_limit_bytes / 1024**3:.3f} GiB",
-            f"Wall-Time Ceiling: {config.timeout_seconds:.3f} s",
-            f"Heartbeat Interval: {config.heartbeat_interval_seconds:.3f} s",
-            f"Sampling Interval: {config.sample_interval_seconds:.3f} s",
-            f"Termination Grace: {config.termination_grace_seconds:.3f} s",
-            f"Whole-Command Elapsed: {result.elapsed_seconds:.3f} s",
+            "RESOURCE SAFETY",
+            "───────────────",
+            f"Memory limit: {config.memory_limit_bytes / 1024**3:.3f} GiB",
+            f"Time limit: {config.timeout_seconds:.3f} s",
+            f"Progress update interval: {config.heartbeat_interval_seconds:.3f} s",
+            f"Resource check interval: {config.sample_interval_seconds:.3f} s",
+            f"Time allowed for a clean shutdown: {config.termination_grace_seconds:.3f} s",
+            f"Whole command time: {result.elapsed_seconds:.3f} s",
             (
-                "Peak Process-Tree Memory: "
+                "Highest memory used while calculating: "
                 f"{result.peak_memory_bytes} bytes "
                 f"({result.peak_memory_bytes / 1024**3:.3f} GiB)"
             ),
-            f"Peak Process-Tree Size: {result.peak_process_count}",
-            "",
-            "PHASE RESOURCE OBSERVATIONS",
             (
-                f"{'Phase':<29}{'Duration':>12}"
-                f"{'Peak Memory':>16}{'Peak Processes':>16}"
+                "Most calculation processes running at once: "
+                f"{result.peak_process_count}"
+            ),
+            "",
+            "RESOURCES BY STEP",
+            "─────────────────",
+            (
+                f"{'Step':<32}{'Time':>10}"
+                f"{'Most memory':>16}{'Most processes':>16}"
             ),
             *phase_rows,
-            f"Slowest Supervised Phase: {slowest}",
+            f"Slowest step: {slowest}",
             "",
         )
     )
+
+
+def _terminal_presentation_enabled(stream: Any) -> bool:
+    """Return whether completed output should use terminal presentation."""
+
+    return bool(
+        hasattr(stream, "isatty")
+        and stream.isatty()
+        and os.environ.get("TERM") not in {None, "dumb"}
+        and "CI" not in os.environ
+    )
+
+
+def _completed_report_width(stream: Any) -> int:
+    """Return the safe visible width for completed terminal output."""
+
+    try:
+        columns = os.get_terminal_size(stream.fileno()).columns
+    except (AttributeError, OSError, ValueError):
+        columns = 80
+    return max(20, columns - 1)
+
+
+def _ansi(text: str, code: str) -> str:
+    return f"\033[{code}m{text}{_ANSI_RESET}"
+
+
+def _style_completed_content(content: str, *, section: str | None) -> str:
+    """Apply the restrained completed-report palette to one wrapped line."""
+
+    if not content:
+        return content
+    if "ILLEGAL" in content:
+        return _ansi(content, "2;37")
+    if "Other rules: not applicable" in content:
+        prefix, phrase = content.split("Other rules: not applicable", 1)
+        return prefix + _ansi("Other rules: not applicable" + phrase, "2;37")
+    if content.isupper() and any(character.isalpha() for character in content):
+        return _ansi(content, "1;37")
+    if set(content.strip()) == {"─"}:
+        return _ansi(content, "34")
+
+    styled = content
+    styled = styled.replace("✓ FOLLOWS", _ansi("✓ FOLLOWS", "32"))
+    styled = styled.replace("✗ VIOLATES", _ansi("✗ VIOLATES", "31"))
+    styled = styled.replace(
+        "POLICY WOULD CHOOSE",
+        _ansi("POLICY WOULD CHOOSE", "1;34"),
+    )
+    if styled != content:
+        return styled
+
+    if ":" in content and not content.lstrip().startswith(("├", "└", "│", "↓")):
+        label, value = content.split(":", 1)
+        label_code = "34" if section == "RUN CONTEXT" else "2;37"
+        return f"{_ansi(label + ':', label_code)}{_ansi(value, '1;37')}"
+    return content
+
+
+def _wrapped_report_lines(line: str, width: int) -> tuple[str, ...]:
+    """Wrap one plain report line while preserving calculation indentation."""
+
+    if not line:
+        return ("",)
+    leading = line[: len(line) - len(line.lstrip())]
+    continuation = leading + ("  " if leading else "")
+    wrapped = textwrap.wrap(
+        line,
+        width=max(1, width),
+        subsequent_indent=continuation,
+        break_long_words=False,
+        break_on_hyphens=False,
+        replace_whitespace=False,
+        drop_whitespace=True,
+    )
+    return tuple(wrapped or ("",))
+
+
+def _render_completed_terminal_report(report: str, stream: Any) -> str:
+    """Panelize and color one completed report for an interactive terminal."""
+
+    width = _completed_report_width(stream)
+    content_width = max(1, width - 2)
+    rendered: list[str] = []
+    current_section: str | None = None
+    skip_rule = False
+
+    def close_panel() -> None:
+        if current_section is not None:
+            rendered.append(_ansi("╰" + "─" * (width - 1), "34"))
+
+    for raw_line in report.splitlines():
+        if raw_line in _MAJOR_REPORT_SECTIONS:
+            close_panel()
+            if rendered and rendered[-1] != "":
+                rendered.append("")
+            current_section = raw_line
+            suffix = max(1, width - len(raw_line) - 4)
+            rendered.append(
+                _ansi("╭─ ", "34")
+                + _ansi(raw_line, "1;37")
+                + _ansi(" " + "─" * suffix, "34")
+            )
+            skip_rule = True
+            continue
+        if skip_rule and set(raw_line) == {"─"}:
+            skip_rule = False
+            continue
+        skip_rule = False
+        if current_section is None:
+            for wrapped in _wrapped_report_lines(raw_line, width):
+                rendered.append(
+                    _ansi(wrapped, "1;37")
+                    if wrapped == "HANABI CONVENTION PROFILER"
+                    else wrapped
+                )
+            continue
+        if not raw_line:
+            rendered.append(_ansi("│", "34"))
+            continue
+        for wrapped in _wrapped_report_lines(raw_line, content_width):
+            rendered.append(
+                _ansi("│ ", "34")
+                + _style_completed_content(
+                    wrapped,
+                    section=current_section,
+                )
+            )
+    close_panel()
+    return "\n".join(rendered) + "\n"
 
 
 def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
@@ -1444,8 +2122,31 @@ def main(argv: tuple[str, ...] | list[str] | None = None) -> int:
     )
     if result.success:
         print(result.worker_stdout, end="", file=sys.stdout)
-        print(result.report, end="", file=sys.stdout)
-        print(_format_supervision_summary(config, result), end="", file=sys.stdout)
+        completed_report = result.report.rstrip("\n") + _format_supervision_summary(
+            config,
+            result,
+        )
+        if _terminal_presentation_enabled(sys.stdout):
+            print(
+                _render_completed_terminal_report(completed_report, sys.stdout),
+                end="",
+                file=sys.stdout,
+            )
+        else:
+            print(completed_report, end="", file=sys.stdout)
     else:
-        print(result.report, end="", file=sys.stderr)
+        resource_summary = (
+            ""
+            if "\nRESOURCE SAFETY\n" in result.report
+            else _format_supervision_summary(config, result)
+        )
+        completed_report = result.report.rstrip("\n") + resource_summary
+        if _terminal_presentation_enabled(sys.stderr):
+            print(
+                _render_completed_terminal_report(completed_report, sys.stderr),
+                end="",
+                file=sys.stderr,
+            )
+        else:
+            print(completed_report, end="", file=sys.stderr)
     return 0 if result.success else 1

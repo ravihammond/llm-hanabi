@@ -25,6 +25,7 @@ from .contract import (
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
     HSMInvariantDefect,
+    HSMProfiledCatalogueComputation,
     HSMProfiledSelectedActionComputation,
     HSMSelectedActionOutcome,
     NULL_CARD_ID,
@@ -34,6 +35,7 @@ from .contract import (
 )
 from .focused_clues import select_focus_slot
 from .outcomes import (
+    profiled_catalogue_preflight_failure,
     structural_preflight_failure_outcome,
 )
 
@@ -226,9 +228,12 @@ class ObserverReplayProjection:
         card_slot: HSM Hand Slots at visible boundaries.
         card_birth_boundary: Birth boundaries known by the evidence boundary.
         card_identity_mask: Evidence-pruned Physical Card Identity domains.
+        information_tokens: Public clue-token count at visible boundaries.
+        life_tokens: Public remaining-life count at visible boundaries.
         fireworks: Public firework progress at visible boundaries.
         discard_counts: Public discard multiplicities at visible boundaries.
         terminal: Public terminal state at visible boundaries.
+        final_turns_remaining: Public final-round countdown at visible boundaries.
         transition_action_kind: Public action kinds before the evidence boundary.
         transition_card_id: Public acted-on Stable Card IDs.
         transition_target_player: Public clue-recipient seats.
@@ -256,9 +261,12 @@ class ObserverReplayProjection:
     card_slot: jnp.ndarray
     card_birth_boundary: jnp.ndarray
     card_identity_mask: jnp.ndarray
+    information_tokens: jnp.ndarray
+    life_tokens: jnp.ndarray
     fireworks: jnp.ndarray
     discard_counts: jnp.ndarray
     terminal: jnp.ndarray
+    final_turns_remaining: jnp.ndarray
     transition_action_kind: jnp.ndarray
     transition_card_id: jnp.ndarray
     transition_target_player: jnp.ndarray
@@ -415,11 +423,32 @@ def project_observer_replay(
             jnp.int16(-1),
         ),
         card_identity_mask=observer_domains,
-        fireworks=jnp.where(boundary_visible[:, None], archive.fireworks, jnp.uint8(0)),
+        information_tokens=jnp.where(
+            boundary_visible,
+            archive.information_tokens,
+            jnp.asarray(0, dtype=archive.information_tokens.dtype),
+        ),
+        life_tokens=jnp.where(
+            boundary_visible,
+            archive.life_tokens,
+            jnp.asarray(0, dtype=archive.life_tokens.dtype),
+        ),
+        fireworks=jnp.where(
+            boundary_visible[:, None],
+            archive.fireworks,
+            jnp.asarray(0, dtype=archive.fireworks.dtype),
+        ),
         discard_counts=jnp.where(
-            boundary_visible[:, None], archive.discard_counts, jnp.uint8(0)
+            boundary_visible[:, None],
+            archive.discard_counts,
+            jnp.asarray(0, dtype=archive.discard_counts.dtype),
         ),
         terminal=jnp.where(boundary_visible, archive.terminal, False),
+        final_turns_remaining=jnp.where(
+            boundary_visible,
+            archive.final_turns_remaining,
+            jnp.int8(-1),
+        ),
         transition_action_kind=jnp.where(
             transition_visible, archive.transition_action_kind, jnp.uint8(0)
         ),
@@ -479,11 +508,19 @@ class ArchiveReplaySpine:
                 infer the archive topology when this is omitted.
         """
 
-        from .manifests import generate_fixed_selected_action_manifest
+        from .manifests import (
+            generate_fixed_profile_catalogue_manifest,
+            generate_fixed_selected_action_manifest,
+        )
 
         self._stage_executor = stage_executor
         self._selected_action_manifest = (
             generate_fixed_selected_action_manifest(selected_action_num_players)
+            if selected_action_num_players is not None
+            else None
+        )
+        self._profile_catalogue_manifest = (
+            generate_fixed_profile_catalogue_manifest(selected_action_num_players)
             if selected_action_num_players is not None
             else None
         )
@@ -1444,6 +1481,7 @@ class ArchiveReplaySpine:
         from .manifests import (
             OutputMode,
             generate_capacity_manifest,
+            generate_fixed_profile_catalogue_manifest,
             generate_fixed_selected_action_manifest,
         )
 
@@ -1467,14 +1505,22 @@ class ArchiveReplaySpine:
             if selected_action_id is None:
                 raise ValueError("selected-action mode requires a selected action ID")
             selected_capacity_manifest = self._selected_action_manifest
+            if _profile_telemetry:
+                selected_capacity_manifest = self._profile_catalogue_manifest
             if selected_capacity_manifest is None:
                 if isinstance(archive.num_players, jax.core.Tracer):
                     raise TypeError(
                         "traced selected-action evaluation requires "
                         "selected_action_num_players to configure a static topology"
                     )
-                selected_capacity_manifest = generate_fixed_selected_action_manifest(
-                    int(archive.num_players)
+                selected_capacity_manifest = (
+                    generate_fixed_profile_catalogue_manifest(
+                        int(archive.num_players)
+                    )
+                    if _profile_telemetry
+                    else generate_fixed_selected_action_manifest(
+                        int(archive.num_players)
+                    )
                 )
             manifest_output_mode = OutputMode.SELECTED_ACTION
             max_transitions = jnp.asarray(
@@ -1575,7 +1621,6 @@ class ArchiveReplaySpine:
                         1,
                         dtype=jnp.int8,
                     ),
-                    selected_action_id=selected_action_id,
                 )
                 return HSMProfiledSelectedActionComputation(
                     outcome=outcome,
@@ -1673,3 +1718,124 @@ class ArchiveReplaySpine:
         )
         assert isinstance(result, HSMProfiledSelectedActionComputation)
         return result
+
+    def evaluate_hsm_profiled_catalogue(
+        self,
+        archive: HSMArchiveState,
+        request: HSMEvaluationRequest,
+    ) -> HSMProfiledCatalogueComputation:
+        """Evaluate every action without requiring a selected action."""
+
+        from .contract import empty_hsm_profile_telemetry
+        from .manifests import generate_fixed_profile_catalogue_manifest
+        from .pipeline import evaluate_profiled_catalogue_jax
+
+        if request.legal_action_mask.shape != (MAX_ACTIONS,) or (
+            request.legal_action_mask.dtype != jnp.dtype(jnp.bool_)
+        ):
+            raise ValueError("legal action mask violates its fixed schema")
+        scalar_schema = (
+            (request.target_boundary, jnp.dtype(jnp.int16)),
+            (request.evidence_boundary, jnp.dtype(jnp.int16)),
+            (request.perspective_player, jnp.dtype(jnp.int8)),
+            (request.action_count, jnp.dtype(jnp.int8)),
+            (request.noop_action_id, jnp.dtype(jnp.int8)),
+        )
+        if any(
+            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
+        ):
+            raise ValueError("evaluation request violates its fixed scalar schema")
+
+        capacity_manifest = self._profile_catalogue_manifest
+        if capacity_manifest is None:
+            if isinstance(archive.num_players, jax.core.Tracer):
+                raise TypeError(
+                    "traced catalogue evaluation requires "
+                    "selected_action_num_players to configure a static topology"
+                )
+            capacity_manifest = generate_fixed_profile_catalogue_manifest(
+                int(archive.num_players)
+            )
+
+        max_transitions = jnp.asarray(
+            capacity_manifest.topology.max_transitions,
+            dtype=jnp.int16,
+        )
+        topology_supported = archive.num_players == jnp.asarray(
+            capacity_manifest.topology.num_players,
+            dtype=archive.num_players.dtype,
+        )
+        expected_action_count = (
+            2 * archive.hand_size + 10 * (archive.num_players - 1) + 1
+        ).astype(jnp.int8)
+        coordinate_valid = (
+            (request.target_boundary >= 0)
+            & (request.evidence_boundary >= request.target_boundary)
+            & (request.evidence_boundary <= archive.transition_count)
+            & (request.perspective_player >= 0)
+            & (request.perspective_player < archive.num_players)
+        )
+        manifest_matches = (request.action_count == expected_action_count) & (
+            request.noop_action_id == request.action_count - 1
+        )
+        within_capacity = (request.evidence_boundary <= max_transitions) & (
+            request.target_boundary <= max_transitions
+        )
+        preflight_valid = (
+            topology_supported & coordinate_valid & manifest_matches & within_capacity
+        )
+        preflight_defect = jnp.where(
+            ~topology_supported,
+            int(HSMInvariantDefect.UNSUPPORTED_TOPOLOGY),
+            jnp.where(
+                ~coordinate_valid,
+                int(HSMInvariantDefect.EVALUATION_COORDINATE_INVALID),
+                jnp.where(
+                    ~manifest_matches,
+                    int(HSMInvariantDefect.CAPACITY_MANIFEST_MISMATCH),
+                    int(HSMInvariantDefect.CAPACITY_EXCEEDED),
+                ),
+            ),
+        ).astype(jnp.uint8)
+
+        def reject(_: None) -> HSMProfiledCatalogueComputation:
+            failure = profiled_catalogue_preflight_failure(
+                generation_id=archive.generation_id,
+                request=request,
+                defect=preflight_defect,
+                topology_id=archive.num_players,
+                capacity_manifest=capacity_manifest,
+            )
+            telemetry = empty_hsm_profile_telemetry().replace(
+                failure_category=failure.category,
+                failure_phase=failure.phase,
+                outer_observer_seat=request.perspective_player,
+                independent_outer_perspective_evaluations=jnp.asarray(
+                    1,
+                    dtype=jnp.int8,
+                ),
+            )
+            return HSMProfiledCatalogueComputation(
+                success_valid=jnp.asarray(False, dtype=jnp.bool_),
+                failure_valid=jnp.asarray(True, dtype=jnp.bool_),
+                failure=failure,
+                telemetry=telemetry,
+            )
+
+        def evaluate(_: None) -> HSMProfiledCatalogueComputation:
+            return evaluate_profiled_catalogue_jax(
+                archive,
+                request,
+                capacity_manifest=capacity_manifest,
+            )
+
+        if isinstance(preflight_valid, jax.core.Tracer):
+            return jax.lax.cond(
+                preflight_valid,
+                evaluate,
+                reject,
+                operand=None,
+            )
+        if not bool(preflight_valid):
+            return reject(None)
+        return evaluate(None)
