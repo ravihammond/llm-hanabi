@@ -156,6 +156,24 @@ class ProfileRun:
         return json.dumps(self.structured_result, sort_keys=True)
 
 
+@dataclass(frozen=True)
+class _IdentityContext:
+    """Host-side player identities indexed by physical HSM Seat ID."""
+
+    names_by_seat: tuple[str, ...]
+    roster_player_by_seat: tuple[int, ...]
+    observer_seat: int
+    acting_seat: int
+
+    def label(self, seat: int) -> str:
+        """Return a coordinate-explicit identity label for one Seat ID."""
+
+        return (
+            f"{self.names_by_seat[seat]} — seat {seat} — "
+            f"Player {self.roster_player_by_seat[seat]}"
+        )
+
+
 class _ProfileStepState(NamedTuple):
     """Current profiler inputs plus an asynchronous replay activity mask."""
 
@@ -630,9 +648,9 @@ def _identity_possibilities(identity_mask: int) -> str:
 def _action_catalogue_rows(
     telemetry: HSMProfileTelemetry,
     *,
-    acting_game_player: int,
+    acting_seat: int,
     num_players: int,
-    player_names_by_game_player: dict[int, str],
+    player_names_by_seat: tuple[str, ...],
 ) -> tuple[str, ...]:
     """Describe every gameplay action in human reading order."""
 
@@ -648,8 +666,8 @@ def _action_catalogue_rows(
     color_base = 2 * hand_size
     rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
     for relative_target in range(num_players - 1):
-        target = (acting_game_player + relative_target + 1) % num_players
-        target_name = player_names_by_game_player[target]
+        target_seat = (acting_seat + relative_target + 1) % num_players
+        target_name = player_names_by_seat[target_seat]
         actions.extend(
             (
                 color_base + relative_target * 5 + color,
@@ -864,12 +882,15 @@ def _format_decision_ledger(
 def _card_belief_rows(
     telemetry: HSMProfileTelemetry,
     *,
-    observer_name: str,
+    identity_context: _IdentityContext,
 ) -> tuple[str, ...]:
     """Keep every aggregate reason beside the card it describes."""
 
+    observer_name = identity_context.names_by_seat[identity_context.observer_seat]
     rows: list[str] = [
-        f"Whose beliefs are shown: {observer_name}",
+        f"Perspective: {identity_context.label(identity_context.observer_seat)}",
+        f"Hand shown: {observer_name}'s own hidden hand",
+        "Other players' physical hands are shown in GAME STATE.",
         "These are exact possibilities, not probabilities.",
     ]
     notes = telemetry.card_notes
@@ -1118,7 +1139,7 @@ def _technical_telemetry_rows(
 def _format_production_success_report(
     config: ProfileConfig,
     *,
-    acting_roster_player: int,
+    identity_context: _IdentityContext,
     timings: dict[str, float | None],
     regions: tuple[HSMRegionMeasurement, ...],
     telemetry: HSMProfileTelemetry | None = None,
@@ -1139,28 +1160,10 @@ def _format_production_success_report(
             f"{int(telemetry.policy_action_id)} (sampled once and not played)."
         )
     )
-    first_game_player = (
-        int(telemetry.game_state.first_player) if telemetry is not None else 0
-    )
-    game_turn_order = tuple(
-        (first_game_player + offset) % config.num_players
-        for offset in range(config.num_players)
-    )
-    player_names_by_game_player = {
-        game_player: _PLAYER_NAMES[turn_index]
-        for turn_index, game_player in enumerate(game_turn_order)
-    }
-    observer_name = (
-        player_names_by_game_player[int(telemetry.outer_observer_seat)]
-        if telemetry is not None
-        else "unavailable"
-    )
-    acting_game_player = (
-        int(telemetry.game_state.current_player)
-        if telemetry is not None
-        else acting_roster_player
-    )
-    actor_name = player_names_by_game_player[acting_game_player]
+    observer_name = identity_context.names_by_seat[identity_context.observer_seat]
+    actor_name = identity_context.names_by_seat[identity_context.acting_seat]
+    observer_label = identity_context.label(identity_context.observer_seat)
+    actor_label = identity_context.label(identity_context.acting_seat)
     turn_order = " → ".join(_PLAYER_NAMES[: config.num_players])
     region_rows = tuple(
         (
@@ -1183,8 +1186,8 @@ def _format_production_success_report(
             f"Inspected state: boundary {config.replay_boundary}",
             policy_context,
             f"Players: {config.num_players}",
-            f"Observer: {observer_name}",
-            f"Acting now: {actor_name}",
+            f"Observer: {observer_label}",
+            f"Acting now: {actor_label}",
             f"Turn order: {turn_order}",
             "",
             "GAME STATE",
@@ -1198,7 +1201,7 @@ def _format_production_success_report(
             *(
                 _card_belief_rows(
                     telemetry,
-                    observer_name=observer_name,
+                    identity_context=identity_context,
                 )
                 if telemetry is not None
                 else ("Card beliefs were not available.",)
@@ -1207,15 +1210,16 @@ def _format_production_success_report(
             "ACTIONS",
             "───────",
             (
-                f"Observer: {observer_name}  •  Acting now: {actor_name}  •  "
+                f"Observer: {observer_label}  •  "
+                f"Acting now: {actor_label}  •  "
                 f"Turn order: {turn_order}"
             ),
             *(
                 _action_catalogue_rows(
                     telemetry,
-                    acting_game_player=acting_game_player,
+                    acting_seat=identity_context.acting_seat,
                     num_players=config.num_players,
-                    player_names_by_game_player=player_names_by_game_player,
+                    player_names_by_seat=identity_context.names_by_seat,
                 )
                 if telemetry is not None
                 else ()
@@ -1416,6 +1420,7 @@ def _compact_authority_game_rows(
     profile_state: _ProfileStepState,
     config: ProfileConfig,
     telemetry: HSMProfileTelemetry,
+    identity_context: _IdentityContext,
 ) -> tuple[str, ...]:
     """Materialize the synchronized, unchanged JAXMARL authority state."""
 
@@ -1428,22 +1433,40 @@ def _compact_authority_game_rows(
         raise AssertionError(
             "synchronized authority turn does not match the Replay Boundary"
         )
-    first_player = int(telemetry.game_state.first_player)
-    names_by_player = {
-        (first_player + offset) % config.num_players: _PLAYER_NAMES[offset]
-        for offset in range(config.num_players)
-    }
-    seat_names = tuple(
-        names_by_player[int(authority_state.seat_order[seat])]
-        for seat in range(config.num_players)
-    )
     return format_compact_game_state(
         environment,
         authority_state,
         turn=authority_turn,
         replay_boundary=config.replay_boundary,
         final_round=int(telemetry.game_state.final_turns_remaining),
-        player_names=seat_names,
+        player_names=identity_context.names_by_seat,
+    )
+
+
+def _identity_context(
+    profile_state: _ProfileStepState,
+    config: ProfileConfig,
+    telemetry: HSMProfileTelemetry,
+) -> _IdentityContext:
+    """Materialize the shared host-side identity coordinates for the report."""
+
+    batched_authority_state = profile_state.environment_state.env_state.env_state
+    authority_state = jax.device_get(
+        jax.tree.map(lambda value: value[0], batched_authority_state)
+    )
+    first_seat = int(telemetry.game_state.first_player)
+    names_by_seat = [""] * config.num_players
+    for offset in range(config.num_players):
+        seat = (first_seat + offset) % config.num_players
+        names_by_seat[seat] = _PLAYER_NAMES[offset]
+    return _IdentityContext(
+        names_by_seat=tuple(names_by_seat),
+        roster_player_by_seat=tuple(
+            int(authority_state.seat_order[seat])
+            for seat in range(config.num_players)
+        ),
+        observer_seat=int(telemetry.outer_observer_seat),
+        acting_seat=int(telemetry.game_state.current_player),
     )
 
 
@@ -1771,7 +1794,6 @@ def run_profile(
             telemetry=target_metrics.hsm_profile_telemetry,
         )
 
-    acting_roster_player = int(target_metrics.acting_roster_player)
     telemetry = target_metrics.hsm_profile_telemetry
     if config.policy_checkpoint is not None:
         policy_action_id = _sample_policy_proposal(
@@ -1793,16 +1815,18 @@ def run_profile(
             policy_action_valid=jnp.asarray(True, dtype=jnp.bool_),
             policy_action_id=jnp.asarray(policy_action_id, dtype=jnp.int8),
         )
+    identity_context = _identity_context(profile_state, config, telemetry)
     game_rows = _compact_authority_game_rows(
         environment,
         profile_state,
         config,
         telemetry,
+        identity_context,
     )
     regions = unavailable_region_measurements()
     _format_production_success_report(
         config,
-        acting_roster_player=acting_roster_player,
+        identity_context=identity_context,
         timings=timings,
         regions=regions,
         telemetry=telemetry,
@@ -1816,7 +1840,7 @@ def run_profile(
         success=True,
         report=_format_production_success_report(
             config,
-            acting_roster_player=acting_roster_player,
+            identity_context=identity_context,
             timings=timings,
             regions=regions,
             telemetry=telemetry,

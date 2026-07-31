@@ -1386,7 +1386,8 @@ def test_report_names_players_and_orders_every_action_for_the_actor() -> None:
 
     assert run.success
     assert (
-        "Observer: Alice  •  Acting now: Alice  •  "
+        "Observer: Alice — seat 0 — Player 1  •  "
+        "Acting now: Alice — seat 0 — Player 1  •  "
         "Turn order: Alice → Bob"
     ) in run.report
     action_lines = [
@@ -1537,8 +1538,33 @@ def test_success_report_separates_authority_state_from_hsm_beliefs() -> None:
     )
     positions = [run.report.index(heading) for heading in headings]
     assert positions == sorted(positions)
-    assert "Observer: Alice" in run.report[positions[0] : positions[1]]
-    assert "Acting now: Alice" in run.report[positions[0] : positions[1]]
+    run_context = run.report[positions[0] : positions[1]]
+    game_state = run.report[positions[1] : positions[2]]
+    actions = run.report[positions[3] : positions[4]]
+    assert "Observer: Alice — seat 0 — Player 1" in run_context
+    assert "Acting now: Alice — seat 0 — Player 1" in run_context
+    current_name = re.search(
+        r"^(\w+) — Player \d+ seat \d+ <- current player$",
+        game_state,
+        re.MULTILINE,
+    )
+    run_actor_name = re.search(
+        r"^Acting now: (\w+) — seat \d+ — Player \d+$",
+        run_context,
+        re.MULTILINE,
+    )
+    actions_actor_name = re.search(
+        r"Acting now: (\w+) — seat \d+ — Player \d+  •",
+        actions,
+    )
+    assert current_name is not None
+    assert run_actor_name is not None
+    assert actions_actor_name is not None
+    assert (
+        current_name.group(1)
+        == run_actor_name.group(1)
+        == actions_actor_name.group(1)
+    )
     assert (
         "Authority game state; physical hands show debug truth."
         in run.report[positions[1] : positions[2]]
@@ -1637,8 +1663,8 @@ def test_game_state_renders_synchronized_authority_truth_before_hsm_beliefs() ->
         "Hand format: slot actual-card || literal-hints|JAXMARL possibilities"
         in game_panel
     )
-    assert "Alice — Player " in game_panel
-    assert " <- current player" in game_panel
+    assert "Alice — Player 1 seat 0 <- current player" in game_panel
+    assert "Bob — Player 0 seat 1" in game_panel
     assert " || XX|RYGWB12345" in game_panel
     assert "Deck order" not in game_panel
     assert "(ID " not in game_panel
@@ -1678,7 +1704,9 @@ def test_default_report_appends_same_run_hsm_telemetry_and_card_beliefs() -> Non
     )
 
     assert run.success
-    assert "Whose beliefs are shown: Alice" in run.report
+    assert "Perspective: Alice — seat 0 — Player 1" in run.report
+    assert "Hand shown: Alice's own hidden hand" in run.report
+    assert "Other players' physical hands are shown in GAME STATE." in run.report
     assert "These are exact possibilities, not probabilities." in run.report
     assert "Possible identities: R1 or Y2" in run.report
     assert "Could be intended to play: R1" in run.report
@@ -1813,7 +1841,12 @@ def test_success_report_distinguishes_host_timing_from_hsm_regions() -> None:
 
     report = hsm_profile._format_production_success_report(
         ProfileConfig(replay_boundary=1, preset_action_ids=(5,)),
-        acting_roster_player=0,
+        identity_context=hsm_profile._IdentityContext(
+            names_by_seat=("Alice", "Bob"),
+            roster_player_by_seat=(0, 1),
+            observer_seat=0,
+            acting_seat=0,
+        ),
         timings={
             "startup": 0.1,
             "preparation": 0.2,
@@ -2281,10 +2314,27 @@ def test_real_installed_boundary_zero_profile(
     assert "These are exact possibilities, not probabilities." in completed.stdout
     assert "\nACTIONS\n" in completed.stdout
     player_names = ("Alice", "Bob", "Cathy", "Donald", "Emily")
+    current_identity = re.search(
+        r"^Alice — Player (\d+) seat 0 <- current player$",
+        completed.stdout,
+        re.MULTILINE,
+    )
+    actions_identity = re.search(
+        (
+            r"^Observer: Alice — seat 0 — Player (\d+)  •  "
+            r"Acting now: Alice — seat 0 — Player (\d+)  •  "
+            f"Turn order: {' → '.join(player_names[:num_players])}$"
+        ),
+        completed.stdout,
+        re.MULTILINE,
+    )
+    assert current_identity is not None
+    assert actions_identity is not None
     assert (
-        "Observer: Alice  •  Acting now: Alice  •  "
-        f"Turn order: {' → '.join(player_names[:num_players])}"
-    ) in completed.stdout
+        current_identity.group(1)
+        == actions_identity.group(1)
+        == actions_identity.group(2)
+    )
     assert f"Play slot 1 (ID {hand_size})" in completed.stdout
     assert f"Give Bob a red clue (ID {2 * hand_size})" in completed.stdout
     action_headers = [
