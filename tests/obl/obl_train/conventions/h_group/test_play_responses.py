@@ -110,6 +110,108 @@ def _discard(card_id: int) -> CanonicalTransition:
     )
 
 
+def test_unsupported_legal_play_is_a_closed_world_violation() -> None:
+    """A game-legal play needs a Play, Prompt, or Finesse permission."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(138, dtype=jnp.uint32),
+        boundary_zero_game=_game((10, 11, 12, 13, 14, 0, 1, 2, 3, 4)),
+    )
+    legal_plays = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5:10].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal_plays,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    classification = result.action_classification
+    assert not bool(
+        jnp.any(
+            classification.rule_follow_mask[
+                jnp.asarray(
+                    (
+                        int(Classifier.PLAY_RESPONSE),
+                        int(Classifier.PROMPT_RESPONSE),
+                        int(Classifier.FINESSE_RESPONSE),
+                    )
+                ),
+                5:10,
+            ]
+        )
+    )
+    assert bool(
+        jnp.all(
+            classification.rule_violation_mask[Classifier.PLAY_RESPONSE, 5:10]
+        )
+    )
+    assert not bool(
+        jnp.any(
+            classification.rule_violation_mask[
+                jnp.asarray(
+                    (
+                        int(Classifier.PROMPT_RESPONSE),
+                        int(Classifier.FINESSE_RESPONSE),
+                    )
+                ),
+                5:10,
+            ]
+        )
+    )
+    assert bool(jnp.all(classification.final_violation_mask[5:10]))
+    assert not bool(jnp.any(classification.final_follow_mask[5:10]))
+
+
+def test_good_touch_side_card_with_only_playable_identities_is_due_to_play() -> None:
+    """A non-focus Good Touch deduction can establish an ordinary Play."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(139, dtype=jnp.uint32),
+        boundary_zero_game=_game((10, 11, 12, 13, 14, 0, 5, 1, 2, 3)),
+    )
+    archive = h_group.record_transition(implementation, archive, _rank_clue(1, 0))
+    side_card_play = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[6].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=side_card_play,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    classification = result.action_classification
+    assert not bool(
+        jnp.any(
+            result.play_connections.valid
+            & (result.play_connections.focus_card_id == 6)
+        )
+    )
+    assert int(result.card_notes.candidate_identity_mask[1]) == sum(
+        1 << identity for identity in (0, 5, 10, 15, 20)
+    )
+    assert bool(classification.rule_follow_mask[Classifier.PLAY_RESPONSE, 6])
+    assert not bool(
+        classification.rule_violation_mask[Classifier.PLAY_RESPONSE, 6]
+    )
+    assert bool(classification.final_follow_mask[6])
+    assert not bool(classification.final_violation_mask[6])
+
+
 def test_recorded_ready_play_positively_classifies_the_response() -> None:
     """A recipient can follow an established ready Play without outcome leakage."""
 

@@ -38,6 +38,7 @@ from .contract import (
     HSMApplicationSubjectKind,
     HSMEvaluationRequest,
     HSMFullDiagnosticComputation,
+    ModeledSelfBeliefs,
     HSMPhysicalGuard,
     HSMDiagnoses,
     HSMConsensusProjection,
@@ -1098,7 +1099,70 @@ def _project_candidate_clues(
     side_supported = (post_clue_identity_mask != 0) & (
         post_clue_identity_mask & ~side_supported_mask[:, None] == 0
     )
-    side_ok = jnp.all(~side_new | side_supported, axis=1)
+    marginal_side_ok = jnp.all(~side_new | side_supported, axis=1)
+
+    # Good Touch concerns the counterfactual set of every card that would be
+    # clued after this action, not independent recipient-card marginals. The
+    # recipient and every other non-actor hand are visible to the clue giver;
+    # the giver's own already-clued cards retain their observer-relative
+    # Candidate Identity Masks.
+    all_hands = archive.hand_card_ids[request.target_boundary]
+    all_hand_valid = all_hands >= 0
+    all_safe_hands = jnp.clip(all_hands, 0, MAX_CARDS - 1)
+    all_hand_identities = _representative_identity(archive, all_safe_hands)
+    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+    already_clued = all_hand_valid & previously_touched_by_card[all_safe_hands]
+    candidate_touches = (
+        player_axis[None, :, None] == recipient[:, None, None]
+    ) & touched[:, None, :]
+    post_clue_clued = already_clued[None, :, :] | candidate_touches
+    visible_post_clue = post_clue_clued & (
+        player_axis[None, :, None] != acting_player
+    )
+
+    new_identity_bits = jnp.left_shift(
+        jnp.uint32(1), identities.astype(jnp.uint32)
+    )
+    visible_duplicate = jnp.any(
+        visible_post_clue[:, None, :, :]
+        & (
+            all_hand_identities[None, None, :, :]
+            == identities[:, :, None, None]
+        )
+        & (all_hands[None, None, :, :] != cards[:, :, None, None]),
+        axis=(2, 3),
+    )
+    actor_cards = result.card_notes.stable_card_id
+    actor_safe_cards = jnp.clip(actor_cards, 0, MAX_CARDS - 1)
+    actor_already_clued = (
+        result.card_notes.valid & previously_touched_by_card[actor_safe_cards]
+    )
+    hidden_actor_duplicate = jnp.any(
+        actor_already_clued[None, None, :]
+        & (actor_cards[None, None, :] != cards[:, :, None])
+        & (
+            result.card_notes.candidate_identity_mask[None, None, :]
+            & new_identity_bits[:, :, None]
+            != 0
+        ),
+        axis=2,
+    )
+    newly_touched_already_played = (
+        fireworks[identities // 5] > identities % 5
+    )
+    # Physical equality is observer-legal only from the clue giver's view. A
+    # different perspective keeps the giver-visible hands symbolic instead of
+    # leaking their actual identities into historical replay.
+    counterfactual_bad_touch = jnp.any(
+        newly_touched
+        & (
+            newly_touched_already_played
+            | visible_duplicate
+            | hidden_actor_duplicate
+        ),
+        axis=1,
+    ) & (request.perspective_player == acting_player)
+    side_ok = marginal_side_ok & ~counterfactual_bad_touch
     good_touch = peer_meaning & side_ok
 
     literal_recipient_mask = pre_clue_literal_mask
@@ -1175,6 +1239,7 @@ def _project_candidate_clues(
     ).replace(
         focused_meaning_mask=focused_meanings,
         semantic_evidence_mask=evidence,
+        clue_focus_slot=jnp.where(clue_valid, focus_slot, -1).astype(jnp.int8),
     )
     connection_actions = jnp.nonzero(
         clue_valid & play, size=result.play_connections.valid.shape[0], fill_value=0
@@ -1357,11 +1422,26 @@ def _project_play_responses(
     ready_connection = connections.valid & jnp.all(
         ~prerequisite_valid | prerequisite_fulfilled, axis=1
     )
-    ready_slot = jnp.any(
+    ready_connection_slot = jnp.any(
         ready_connection[:, None]
         & (connection_focus[:, None] == current_hand[None, :]),
         axis=0,
     )
+    immediately_playable = (
+        archive.fireworks[
+            request.target_boundary,
+            identity_axis // 5,
+        ]
+        == identity_axis % 5
+    )
+    immediately_playable_mask = jnp.bitwise_or.reduce(
+        jnp.where(immediately_playable, identity_bits, jnp.uint32(0))
+    )
+    candidate_masks = result.card_notes.candidate_identity_mask
+    every_identity_playable = (candidate_masks != 0) & (
+        candidate_masks & ~immediately_playable_mask == 0
+    )
+    due_slot = ready_connection_slot | every_identity_playable
     save_peer = (
         (result.card_notes.five_save_identity_mask != 0)
         | (result.card_notes.two_save_identity_mask != 0)
@@ -1371,7 +1451,7 @@ def _project_play_responses(
         result.action_classification.available
         & action_in_topology
         & request.legal_action_mask[safe_action_ids]
-        & ready_slot
+        & due_slot
         & ~save_peer
     )
     play_follow = (
@@ -1446,7 +1526,6 @@ def _project_discards(
     has_known_trash = jnp.any(known_trash)
     has_chop = chop_slot < archive.hand_size
     discard_target = jnp.where(has_known_trash, known_trash, chop & has_chop)
-    target_established = has_known_trash | has_chop
 
     if include_history:
         historical_hands = archive.hand_card_ids[
@@ -1546,7 +1625,7 @@ def _project_discards(
     )
 
     follows = discard_legal & discard_target
-    violations = discard_legal & target_established & ~discard_target
+    violations = discard_legal & ~discard_target
     follow_mask = jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(follows)
     violation_mask = (
         jnp.zeros_like(request.legal_action_mask).at[slot_axis].set(violations)
@@ -2340,6 +2419,39 @@ def _project_obligation_responses(
         action_classification=classification,
         card_notes=card_notes,
     )
+
+
+@jit
+def _project_closed_world_play_violations(
+    archive: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+) -> HSMResult:
+    """Reject legal plays lacking every supported H-Group response."""
+
+    action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
+    hand_size = archive.hand_size.astype(jnp.int32)
+    legal_play = (
+        result.action_classification.available
+        & request.legal_action_mask
+        & (action_axis >= hand_size)
+        & (action_axis < 2 * hand_size)
+    )
+    rule_follow = result.action_classification.rule_follow_mask
+    valid_play = (
+        rule_follow[int(Classifier.PLAY_RESPONSE)]
+        | rule_follow[int(Classifier.PROMPT_RESPONSE)]
+        | rule_follow[int(Classifier.FINESSE_RESPONSE)]
+    )
+    rule_violation = result.action_classification.rule_violation_mask.at[
+        int(Classifier.PLAY_RESPONSE)
+    ].set(legal_play & ~valid_play)
+    classification = _resolve_action_rules(
+        result.action_classification,
+        rule_follow,
+        rule_violation,
+    )
+    return result.replace(action_classification=classification)
 
 
 @struct.dataclass
@@ -4216,6 +4328,12 @@ def _compile_action_license_opportunities(
         opportunity_action_id = jnp.asarray(0, dtype=jnp.int32)
         override_active = active & (safe_retained_action == safe_action)
         response_action_ids = jnp.reshape(safe_retained_action, (1,))
+    projected_good_touch_violation = lax.dynamic_index_in_dim(
+        rule_violation[int(Classifier.GOOD_TOUCH)],
+        opportunity_action_id,
+        axis=0,
+        keepdims=False,
+    )
     rule_override = jnp.zeros(rule_follow.shape, dtype=jnp.bool_)
     rule_override = rule_override.at[
         int(Classifier.FOCUSED_CLUE), opportunity_action_id
@@ -4293,12 +4411,30 @@ def _compile_action_license_opportunities(
         .set(side_supported_masks, mode="drop")
     )
     every_side_has_supported_identity = jnp.all(~side_new | (side_supported_masks != 0))
+    correlated_bad_touch = (
+        projected_good_touch_violation
+        & (follow_domain != 0)
+        & every_side_has_supported_identity
+    )
+    correlated_violation_domain = jnp.where(
+        correlated_bad_touch,
+        focus_not_save_domain,
+        jnp.uint32(0),
+    )
     good_touch_clause_valid = (
         jnp.zeros((_LICENSE_CONTRIBUTION_COUNT,), dtype=jnp.bool_)
         .at[0]
-        .set(active & (follow_domain != 0) & every_side_has_supported_identity)
+        .set(
+            active
+            & (follow_domain != 0)
+            & every_side_has_supported_identity
+            & ~correlated_bad_touch
+        )
         .at[1]
-        .set(active & (violation_domain != 0))
+        .set(
+            active
+            & ((violation_domain != 0) | (correlated_violation_domain != 0))
+        )
         .at[2 + slot_axis]
         .set(
             active
@@ -4332,7 +4468,9 @@ def _compile_action_license_opportunities(
     good_touch_identity_masks = good_touch_identity_masks.at[0].set(
         follow_clause_identity_masks
     )
-    good_touch_identity_masks = good_touch_identity_masks.at[1, 0].set(violation_domain)
+    good_touch_identity_masks = good_touch_identity_masks.at[1, 0].set(
+        violation_domain | correlated_violation_domain
+    )
     good_touch_identity_masks = good_touch_identity_masks.at[2 + slot_axis, 0].set(
         focus_not_save_domain
     )
@@ -6399,6 +6537,16 @@ def _project_base_knowledge(
     )
     result = _project_obligation_responses(archive, request, result, semantic_actor)
     result = lax.cond(
+        jnp.any(legal_play),
+        lambda current: _project_closed_world_play_violations(
+            archive,
+            request,
+            current,
+        ),
+        lambda current: current,
+        result,
+    )
+    result = lax.cond(
         jnp.any(legal_discard),
         lambda current: _project_discards(
             archive,
@@ -6462,6 +6610,14 @@ def _project_boundary_zero_base_knowledge(
         no_disabled_sources,
         include_history=False,
     )
+    result = _project_play_responses(
+        archive,
+        request,
+        result,
+        semantic_actor,
+    )
+    result = _project_obligation_responses(archive, request, result, semantic_actor)
+    result = _project_closed_world_play_violations(archive, request, result)
     result = _project_discards(
         archive,
         request,
@@ -7102,6 +7258,137 @@ def project_profiled_catalogue_knowledge(
     )
     assert isinstance(result, HSMResult)
     return result
+
+
+def project_modeled_self_beliefs(
+    projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    compilation: ChronologicalKnowledgeCompilation,
+    result: HSMResult,
+) -> tuple[HSMResult, ModeledSelfBeliefs]:
+    """Project every player's modeled self-beliefs within one outer perspective.
+
+    Current-action counterfactual meanings are deliberately excluded. The
+    projection retains exact Candidate Identity Masks and accepted historical
+    annotations, while adding its Knowledge Frame and matching work to the
+    result's same-run diagnostics.
+    """
+
+    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
+    player_valid = player_axis < projection.num_players
+    hand_card_ids = projection.hand_card_ids[request.target_boundary]
+    hand_valid = (hand_card_ids >= 0) & player_valid[:, None]
+    current_frame_ids = _knowledge_frame_id(
+        jnp.broadcast_to(request.target_boundary, player_axis.shape),
+        player_axis,
+        projection.num_players,
+        KnowledgeFrameKind.CURRENT_ACTOR,
+    )
+
+    def solve_player(coordinate):
+        valid, frame_id, cards, cards_valid = coordinate
+
+        def solve(_):
+            solution = solve_knowledge_frame(
+                compilation.program,
+                frame_id,
+                compilation.solver_state,
+            )
+            masks = jnp.where(
+                cards_valid,
+                solution.identity_domains[jnp.maximum(cards, 0)],
+                jnp.uint32(0),
+            )
+            work = jnp.asarray(
+                (
+                    solution.matching_requests,
+                    solution.complete_matching_traversals,
+                    solution.exact_reused_results,
+                    solution.supported_edges,
+                    solution.avoided_duplicate_work,
+                ),
+                dtype=jnp.int32,
+            )
+            return masks, work
+
+        return lax.cond(
+            valid,
+            solve,
+            lambda _: (
+                jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32),
+                jnp.zeros((5,), dtype=jnp.int32),
+            ),
+            operand=None,
+        )
+
+    candidate_masks, per_player_work = lax.map(
+        solve_player,
+        (player_valid, current_frame_ids, hand_card_ids, hand_valid),
+    )
+    seed_notes = empty_hsm_result(
+        generation_id=projection.generation_id,
+        request=request,
+    ).card_notes
+
+    def annotate_player(coordinate):
+        player, cards_valid, cards, masks = coordinate
+        notes = seed_notes.replace(
+            valid=cards_valid,
+            stable_card_id=jnp.where(cards_valid, cards, jnp.int8(-1)),
+            candidate_identity_mask=masks,
+        )
+        notes = _project_historical_card_notes(
+            projection,
+            request,
+            notes,
+            result.mistaken_actions.valid,
+            player,
+        )
+        historical = empty_hsm_result(
+            generation_id=projection.generation_id,
+            request=request,
+        ).replace(card_notes=notes)
+        historical = _project_historical_connections(
+            projection,
+            request,
+            historical,
+            result.mistaken_actions.valid,
+            player,
+        )
+        return _project_obligation_responses(
+            projection,
+            request,
+            historical,
+            player,
+        ).card_notes
+
+    notes = lax.map(
+        annotate_player,
+        (player_axis, hand_valid, hand_card_ids, candidate_masks),
+    )
+    work_totals = jnp.sum(per_player_work, axis=0, dtype=jnp.int32)
+    frame_solves = jnp.sum(player_valid, dtype=jnp.int32)
+    extra_work = empty_knowledge_work_counts().replace(
+        frame_solve_requests=frame_solves,
+        frame_cache_misses=frame_solves,
+        matching_requests=work_totals[0],
+        complete_matching_traversals=work_totals[1],
+        exact_matching_reused_results=work_totals[2],
+        supported_identity_edges=work_totals[3],
+        matching_avoided_duplicate_work=work_totals[4],
+    )
+    return (
+        result.replace(
+            solver_diagnostics=_merge_knowledge_work_diagnostics(
+                result.solver_diagnostics,
+                extra_work,
+            )
+        ),
+        ModeledSelfBeliefs(
+            player_valid=player_valid,
+            card_notes=notes,
+        ),
+    )
 
 
 def project_boundary_zero_knowledge(

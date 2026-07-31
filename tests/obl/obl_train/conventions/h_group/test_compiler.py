@@ -693,6 +693,81 @@ def test_profiled_catalogue_reports_action_local_boundary_zero_search() -> None:
     ]
     assert bool(jnp.all(valid_note_masks != 0))
     assert bool(jnp.all(jax.lax.population_count(valid_note_masks) > 1))
+    modeled = telemetry.modeled_self_beliefs
+    assert modeled.player_valid.tolist() == [True, True, False, False, False]
+    assert modeled.card_notes.valid[:2].tolist() == [[True] * 5, [True] * 5]
+    assert not bool(jnp.any(modeled.card_notes.valid[2:]))
+    assert bool(
+        jnp.array_equal(
+            modeled.card_notes.stable_card_id[:2],
+            archive.hand_card_ids[0, :2],
+        )
+    )
+    assert bool(
+        jnp.all(modeled.card_notes.candidate_identity_mask[:2] != 0)
+    )
+    assert bool(
+        jnp.all(
+            jax.lax.population_count(
+                modeled.card_notes.candidate_identity_mask[:2]
+            )
+            > 1
+        )
+    )
+    assert bool(
+        jnp.array_equal(
+            telemetry.card_notes.candidate_identity_mask,
+            modeled.card_notes.candidate_identity_mask[1],
+        )
+    )
+    assert int(telemetry.independent_outer_perspective_evaluations) == 1
+    assert int(telemetry.search.knowledge_frame_solves) >= 2
+
+
+@pytest.mark.jax
+def test_profiled_catalogue_retains_historical_annotations_for_each_modeled_hand() -> None:
+    """Accepted clues annotate the targeted player's modeled self-beliefs."""
+
+    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(19, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        CanonicalTransition(
+            action_kind=jnp.asarray(ActionKind.REVEAL_COLOR, dtype=jnp.uint8),
+            card_id=jnp.asarray(-1, dtype=jnp.int8),
+            target_player=jnp.asarray(0, dtype=jnp.int8),
+            clue_value=jnp.asarray(0, dtype=jnp.int8),
+            clue_is_color=jnp.asarray(True, dtype=jnp.bool_),
+        ),
+    )
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 20,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    computation = implementation.evaluate_hsm_profiled_catalogue(archive, request)
+    modeled = computation.telemetry.modeled_self_beliefs.card_notes
+    targeted_annotations = (
+        modeled.play_identity_mask[0]
+        | modeled.five_save_identity_mask[0]
+        | modeled.two_save_identity_mask[0]
+        | modeled.critical_save_identity_mask[0]
+        | modeled.good_touch_identity_mask[0]
+    )
+
+    assert bool(computation.success_valid)
+    assert bool(jnp.any(targeted_annotations != 0))
+    assert int(computation.telemetry.independent_outer_perspective_evaluations) == 1
 
 
 def test_evaluation_rejects_an_exceeded_reachable_bound_before_compilation() -> None:

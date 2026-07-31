@@ -186,6 +186,193 @@ def test_immediate_play_clue_is_classified_and_projected() -> None:
     assert not bool(classification.final_violation_mask[15])
 
 
+def test_candidate_clue_rejects_two_touched_copies_of_one_identity() -> None:
+    """Counterfactual Good Touch preserves duplicate-card correlations."""
+
+    result = _evaluate(_game((10, 11, 12, 13, 14, 5, 5, 6, 7, 8)), 15)
+    classification = result.action_classification
+
+    assert bool(classification.focused_meaning_mask[15, FocusedMeaning.PLAY])
+    assert bool(classification.rule_follow_mask[Classifier.FOCUSED_CLUE, 15])
+    assert not bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 15])
+    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 15])
+    assert not bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 15])
+    assert bool(classification.final_violation_mask[15])
+    assert not bool(classification.final_follow_mask[15])
+
+
+def test_historical_clue_rejects_two_touched_copies_of_one_identity() -> None:
+    """Replay applies the same correlated duplicate rule as a candidate clue."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(140, dtype=jnp.uint32),
+        boundary_zero_game=_game((10, 11, 12, 13, 14, 5, 5, 6, 7, 8)),
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    assert int(result.mistaken_actions.count) == 1
+    assert bool(result.mistaken_actions.valid[0])
+    assert bool(
+        result.mistaken_actions.rule_violation_mask[0, Classifier.GOOD_TOUCH]
+    )
+    assert not bool(
+        jnp.any(
+            result.play_connections.valid
+            & (result.play_connections.source_transition_index == 0)
+        )
+    )
+
+
+def test_historical_duplicate_does_not_use_recipients_hidden_physical_truth() -> None:
+    """Replay keeps a hidden duplicate symbolic outside the giver's perspective."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(144, dtype=jnp.uint32),
+        boundary_zero_game=_game((10, 11, 12, 13, 14, 5, 5, 6, 7, 8)),
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    assert not bool(result.mistaken_actions.valid[0])
+
+
+def test_candidate_clue_rejects_identity_already_clued_in_another_hand() -> None:
+    """Post-clue Good Touch includes cards previously clued elsewhere."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(141, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (10, 11, 12, 13, 14, 0, 6, 7, 8, 9, 0, 16, 17, 18, 19),
+            num_players=3,
+        ),
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(2, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 4))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[20].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(3, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert bool(classification.focused_meaning_mask[20, FocusedMeaning.PLAY])
+    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 20])
+    assert not bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 20])
+    assert bool(classification.final_violation_mask[20])
+
+
+def test_candidate_clue_rejects_possible_duplicate_in_givers_hidden_hand() -> None:
+    """The giver's observer-legal hidden domain participates in Good Touch."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(142, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (0, 6, 7, 8, 9, 5, 11, 12, 13, 14, 5, 16, 17, 18, 19),
+            num_players=3,
+        ),
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(2, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 4))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[20].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(3, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert int(result.card_notes.candidate_identity_mask[0]) & (1 << 5)
+    assert bool(classification.focused_meaning_mask[20, FocusedMeaning.PLAY])
+    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 20])
+    assert not bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 20])
+    assert bool(classification.final_violation_mask[20])
+
+
+def test_candidate_clue_rejects_new_touch_of_already_played_identity() -> None:
+    """Counterfactual Good Touch rejects newly clued played cards."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(143, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (0, 6, 7, 8, 9, 5, 0, 11, 12, 14, 5, 16, 17, 18, 19),
+            num_players=3,
+        ),
+    )
+    archive = h_group.record_transition(implementation, archive, _play(0))
+    archive = h_group.record_transition(implementation, archive, _clue(2, 4))
+    archive = h_group.record_transition(implementation, archive, _clue(1, 4))
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[20].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(3, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert bool(classification.focused_meaning_mask[20, FocusedMeaning.PLAY])
+    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 20])
+    assert not bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 20])
+    assert bool(classification.final_violation_mask[20])
+
+
 @pytest.mark.parametrize(
     ("num_players", "dealt_identities"),
     (

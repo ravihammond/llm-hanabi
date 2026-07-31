@@ -456,7 +456,10 @@ def _solve_and_project_profiled_catalogue(
 ) -> HSMProfiledCatalogueComputation:
     """Solve and retain the complete profiler catalogue without a selection."""
 
-    from .compiler import project_profiled_catalogue_knowledge
+    from .compiler import (
+        project_modeled_self_beliefs,
+        project_profiled_catalogue_knowledge,
+    )
     from .contract import HSMProfiledCatalogueComputation
     from .outcomes import profiled_catalogue_status
 
@@ -468,6 +471,12 @@ def _solve_and_project_profiled_catalogue(
             multi_root,
             capacity_manifest,
         )
+        result, modeled_self_beliefs = project_modeled_self_beliefs(
+            projection,
+            request,
+            compilation,
+            result,
+        )
         success_valid, failure = profiled_catalogue_status(
             result,
             request,
@@ -478,6 +487,7 @@ def _solve_and_project_profiled_catalogue(
             request,
             multi_root,
             projection,
+            modeled_self_beliefs,
             success_valid=success_valid,
             failure=failure,
         )
@@ -494,6 +504,7 @@ def _profile_telemetry_from_result(
     request: Any,
     multi_root: Any,
     projection: Any,
+    modeled_self_beliefs: Any | None = None,
     *,
     success_valid: jnp.ndarray,
     failure: Any,
@@ -510,6 +521,8 @@ def _profile_telemetry_from_result(
     from .solver import profile_decision_coordinates
 
     telemetry = empty_hsm_profile_telemetry()
+    if modeled_self_beliefs is None:
+        modeled_self_beliefs = telemetry.modeled_self_beliefs
     program = multi_root.program
     roots = multi_root.roots
     historical_roots = roots.valid & (roots.root_boundary < request.target_boundary)
@@ -745,6 +758,7 @@ def _profile_telemetry_from_result(
         rule_candidate_mask=rule_candidate_mask,
         mistaken_actions=result.mistaken_actions,
         card_notes=result.card_notes,
+        modeled_self_beliefs=modeled_self_beliefs,
         capacity_diagnostics=result.capacity_diagnostics,
     )
 

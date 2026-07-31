@@ -23,7 +23,10 @@ from flax.traverse_util import unflatten_dict
 from safetensors.flax import load_file
 
 from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
-from obl.obl_train.hanabi_render import format_compact_game_state
+from obl.obl_train.hanabi_render import (
+    format_card_identity,
+    format_profiler_game_state,
+)
 from obl.obl_train.networks import ActorCritic
 from obl.obl_train.rollout import batchify
 from obl.obl_train.wrappers import ConventionRewardLogWrapper
@@ -172,6 +175,23 @@ class _IdentityContext:
             f"{self.names_by_seat[seat]} — seat {seat} — "
             f"Player {self.roster_player_by_seat[seat]}"
         )
+
+
+@dataclass(frozen=True)
+class _AuthorityCardSnapshot:
+    """Display-only Physical Truth Overlay for one HSM Hand Slot."""
+
+    slot: int
+    physical_identity: str
+
+
+@dataclass(frozen=True)
+class _AuthorityHandSnapshot:
+    """Display-only Physical Truth Overlay for one named Seat ID."""
+
+    player_name: str
+    seat: int
+    cards: tuple[_AuthorityCardSnapshot, ...]
 
 
 class _ProfileStepState(NamedTuple):
@@ -510,52 +530,6 @@ _REGION_LABELS = {
 
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("red", "yellow", "green", "white", "blue")
-_PLAIN_RULE_LABELS = {
-    Classifier.FOCUSED_CLUE: "Focused-clue interpretation",
-    Classifier.PLAY_RESPONSE: "Play response",
-    Classifier.PROMPT_RESPONSE: "Prompt response",
-    Classifier.FINESSE_RESPONSE: "Finesse response",
-    Classifier.GOOD_TOUCH: "Good Touch",
-    Classifier.SAVE_PRINCIPLE: "Save principle",
-    Classifier.MCVP: "Minimum clue value",
-    Classifier.EARLY_GAME: "Early-game allowance",
-    Classifier.TRASH_BEFORE_CHOP: "Known trash before the discard position",
-}
-_RULE_PHASES = (
-    (
-        "Sub-convention checks",
-        (
-            Classifier.FOCUSED_CLUE,
-            Classifier.PLAY_RESPONSE,
-            Classifier.PROMPT_RESPONSE,
-            Classifier.FINESSE_RESPONSE,
-        ),
-    ),
-    (
-        "Good Touch and Save checks",
-        (Classifier.GOOD_TOUCH, Classifier.SAVE_PRINCIPLE),
-    ),
-    (
-        "Priority and allowed exceptions",
-        (Classifier.MCVP, Classifier.EARLY_GAME, Classifier.TRASH_BEFORE_CHOP),
-    ),
-)
-_FOCUSED_MEANING_EXPLANATIONS = {
-    FocusedMeaning.PLAY: "A play interpretation remains possible.",
-    FocusedMeaning.FIVE_SAVE: "A rank 5 save interpretation remains possible.",
-    FocusedMeaning.TWO_SAVE: "A rank 2 save interpretation remains possible.",
-    FocusedMeaning.CRITICAL_SAVE: "A critical-card save remains possible.",
-}
-_EVIDENCE_EXPLANATIONS = {
-    EvidenceFlag.TEMPO: "The clue may spend tempo on already known cards.",
-    EvidenceFlag.PLAY_READY: "The play is ready now.",
-    EvidenceFlag.PLAY_WAITING: "The play waits for its required cards.",
-    EvidenceFlag.SAVE_PRINCIPLE_APPLIED: "A save principle applies.",
-    EvidenceFlag.KNOWN_TRASH_DISCARD: "The discarded card is known to be useless.",
-    EvidenceFlag.CHOP_DISCARD: (
-        "This discards the last unclued card in the hand."
-    ),
-}
 _PROFILE_COUNTER_LIMIT_LABELS = {
     HSMProfileCounter.EXACT_SOLVER_INVOCATIONS: (
         "complete convention calculations"
@@ -619,29 +593,28 @@ _MAJOR_REPORT_SECTIONS = (
 )
 _ANSI_RESET = "\033[0m"
 
-
-def _plain_list(values: list[str]) -> str:
-    """Join human-readable alternatives without symbolic shorthand."""
-
-    if not values:
-        return "none"
-    if len(values) == 1:
-        return values[0]
-    if len(values) == 2:
-        return f"{values[0]} or {values[1]}"
-    return f"{', '.join(values[:-1])}, or {values[-1]}"
+_CARD_ANNOTATIONS = (
+    ("Could be intended to play", "play_identity_mask"),
+    ("Ready to play", "ready_play_identity_mask"),
+    ("Waiting for earlier plays", "waiting_play_identity_mask"),
+    ("Could be saved because it may be a 5", "five_save_identity_mask"),
+    ("Could be saved because it may be a 2", "two_save_identity_mask"),
+    ("Could be saved because it may be critical", "critical_save_identity_mask"),
+    ("Could be prompted to play", "prompt_identity_mask"),
+    ("Could be indirectly prompted to play", "finesse_identity_mask"),
+    ("Supported as a useful clue touch", "good_touch_identity_mask"),
+    ("Known to be useless if it is", "trash_identity_mask"),
+)
 
 
 def _identity_possibilities(identity_mask: int) -> str:
     """Render exact card possibilities in compact card shorthand."""
 
     colors = ("R", "Y", "G", "W", "B")
-    return _plain_list(
-        [
-            f"{colors[identity // 5]}{identity % 5 + 1}"
-            for identity in range(25)
-            if identity_mask & (1 << identity)
-        ]
+    return ",".join(
+        f"{colors[identity // 5]}{identity % 5 + 1}"
+        for identity in range(25)
+        if identity_mask & (1 << identity)
     )
 
 
@@ -651,16 +624,17 @@ def _action_catalogue_rows(
     acting_seat: int,
     num_players: int,
     player_names_by_seat: tuple[str, ...],
+    authority_hands: tuple[_AuthorityHandSnapshot, ...],
 ) -> tuple[str, ...]:
     """Describe every gameplay action in human reading order."""
 
     hand_size = 5 if num_players <= 3 else 4
     actions = [
-        (hand_size + slot, f"Play slot {slot + 1} (ID {hand_size + slot})")
+        (slot, f"Discard card {slot + 1} ({slot})")
         for slot in range(hand_size)
     ]
     actions.extend(
-        (slot, f"Discard slot {slot + 1} (ID {slot})")
+        (hand_size + slot, f"Play card {slot + 1} ({hand_size + slot})")
         for slot in range(hand_size)
     )
     color_base = 2 * hand_size
@@ -672,8 +646,8 @@ def _action_catalogue_rows(
             (
                 color_base + relative_target * 5 + color,
                 (
-                    f"Give {target_name} a {color_name} clue "
-                    f"(ID {color_base + relative_target * 5 + color})"
+                    f"Clue {color_name.title()} to {target_name} "
+                    f"({color_base + relative_target * 5 + color})"
                 ),
             )
             for color, color_name in enumerate(_COLOR_NAMES)
@@ -682,8 +656,8 @@ def _action_catalogue_rows(
             (
                 rank_base + relative_target * 5 + rank,
                 (
-                    f"Give {target_name} a rank {rank + 1} clue "
-                    f"(ID {rank_base + relative_target * 5 + rank})"
+                    f"Clue {rank + 1} to {target_name} "
+                    f"({rank_base + relative_target * 5 + rank})"
                 ),
             )
             for rank in range(5)
@@ -708,76 +682,113 @@ def _action_catalogue_rows(
             if not suffixes
             else f"{description}  {'  '.join(suffixes)}"
         )
-        rows.extend(_action_calculation_rows(telemetry, action_id))
+        rows.extend(
+            _action_calculation_rows(
+                telemetry,
+                action_id,
+                hand_size=hand_size,
+                acting_seat=acting_seat,
+                num_players=num_players,
+                authority_hands=authority_hands,
+            )
+        )
     return tuple(rows)
 
 
 def _action_calculation_rows(
     telemetry: HSMProfileTelemetry,
     action_id: int,
+    *,
+    hand_size: int,
+    acting_seat: int,
+    num_players: int,
+    authority_hands: tuple[_AuthorityHandSnapshot, ...],
 ) -> tuple[str, ...]:
-    """Explain one legal action through the convention calculation funnel."""
+    """Render the fixed Boolean meanings relevant to one legal action."""
+
+    def glyph(established: Any) -> str:
+        return "✓" if bool(established) else "✗"
 
     classification = telemetry.action_classification
-    explanations = [
-        explanation
-        for meaning, explanation in _FOCUSED_MEANING_EXPLANATIONS.items()
-        if bool(classification.focused_meaning_mask[action_id, int(meaning)])
-    ]
-    explanations.extend(
-        explanation
-        for evidence, explanation in _EVIDENCE_EXPLANATIONS.items()
-        if bool(classification.semantic_evidence_mask[action_id, int(evidence)])
-    )
-    rows: list[str] = []
-    if explanations:
-        prefix = (
-            "Several possible explanations remain; evidence: "
-            if len(explanations) > 1
-            else "Evidence: "
+    if action_id < hand_size:
+        target_values = (
+            ("Known trash", EvidenceFlag.KNOWN_TRASH_DISCARD),
+            ("Chop", EvidenceFlag.CHOP_DISCARD),
         )
-        rows.append(f"  ├─ {prefix}{' '.join(explanations)}")
+        check_values = (
+            ("Trash before chop", Classifier.TRASH_BEFORE_CHOP),
+            ("Early Game", Classifier.EARLY_GAME),
+        )
+        targets = ", ".join(
+            f"{label} "
+            f"{glyph(classification.semantic_evidence_mask[action_id, int(flag)])}"
+            for label, flag in target_values
+        )
+        checks = ", ".join(
+            f"{label} {glyph(classification.rule_follow_mask[int(row), action_id])}"
+            for label, row in check_values
+        )
+        return (f"  Target: {targets}", f"  Checks: {checks}")
 
-    for phase_index, (phase_label, classifiers) in enumerate(_RULE_PHASES):
-        rows.append(f"  ├─ {phase_label}")
-        active_checks = []
-        inactive_count = 0
-        for classifier in classifiers:
-            row = int(classifier)
-            follows = bool(classification.rule_follow_mask[row, action_id])
-            violates = bool(classification.rule_violation_mask[row, action_id])
-            considered = bool(telemetry.rule_candidate_mask[row, action_id])
-            if not (follows or violates or considered):
-                inactive_count += 1
-                continue
-            if follows:
-                result = "follows."
-            elif violates:
-                result = "violates."
-            else:
-                result = "was considered; neither result was established."
-            active_checks.append(f"{_PLAIN_RULE_LABELS[classifier]}: {result}")
+    if hand_size <= action_id < 2 * hand_size:
+        response_values = (
+            ("Play", Classifier.PLAY_RESPONSE),
+            ("Prompt", Classifier.PROMPT_RESPONSE),
+            ("Finesse", Classifier.FINESSE_RESPONSE),
+        )
+        responses = ", ".join(
+            f"{label} {glyph(classification.rule_follow_mask[int(row), action_id])}"
+            for label, row in response_values
+        )
+        return (f"  Responses: {responses}",)
 
-        for check_index, check in enumerate(active_checks):
-            has_more = check_index + 1 < len(active_checks) or inactive_count > 0
-            connector = "├─" if has_more else "└─"
-            rows.append(f"  │  {connector} {check}")
-        if inactive_count or not active_checks:
-            rows.append("  │  └─ Other rules: not applicable")
-        if phase_index + 1 < len(_RULE_PHASES):
-            rows.append("  │")
-            rows.append("  ↓")
-
-    follows = bool(classification.final_follow_mask[action_id])
-    violates = bool(classification.final_violation_mask[action_id])
-    if follows:
-        result = "follows."
-    elif violates:
-        result = "violates."
-    else:
-        result = "neither a follow nor a violation was established."
-    rows.extend(("  ↓", f"  └─ Final convention result: {result}"))
-    return tuple(rows)
+    color_base = 2 * hand_size
+    rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
+    relative_action = (
+        action_id - color_base
+        if action_id < rank_base
+        else action_id - rank_base
+    )
+    recipient_seat = (acting_seat + relative_action // 5 + 1) % num_players
+    focus_slot = int(classification.clue_focus_slot[action_id])
+    recipient_hand = next(
+        hand for hand in authority_hands if hand.seat == recipient_seat
+    )
+    physical_identity = next(
+        card.physical_identity
+        for card in recipient_hand.cards
+        if card.slot == focus_slot
+    )
+    meaning_values = (
+        ("Play", FocusedMeaning.PLAY),
+        ("5 Save", FocusedMeaning.FIVE_SAVE),
+        ("2 Save", FocusedMeaning.TWO_SAVE),
+        ("Critical Save", FocusedMeaning.CRITICAL_SAVE),
+    )
+    meanings = ", ".join(
+        f"{label} "
+        f"{glyph(classification.focused_meaning_mask[action_id, int(meaning)])}"
+        for label, meaning in meaning_values
+    )
+    veto_values = [
+        ("Good Touch", Classifier.GOOD_TOUCH),
+        ("Save Principle", Classifier.SAVE_PRINCIPLE),
+    ]
+    mcvp_row = int(Classifier.MCVP)
+    if bool(
+        telemetry.rule_candidate_mask[mcvp_row, action_id]
+        | classification.rule_follow_mask[mcvp_row, action_id]
+        | classification.rule_violation_mask[mcvp_row, action_id]
+    ):
+        veto_values.append(("MCVP", Classifier.MCVP))
+    vetoes = ", ".join(
+        f"{label} {glyph(classification.rule_follow_mask[int(row), action_id])}"
+        for label, row in veto_values
+    )
+    return (
+        f"  Focus: Card {focus_slot + 1} ({physical_identity}), {meanings}",
+        f"  Veto: {vetoes}",
+    )
 
 
 def _format_decision_ledger(
@@ -883,100 +894,49 @@ def _card_belief_rows(
     telemetry: HSMProfileTelemetry,
     *,
     identity_context: _IdentityContext,
+    authority_hands: tuple[_AuthorityHandSnapshot, ...],
 ) -> tuple[str, ...]:
-    """Keep every aggregate reason beside the card it describes."""
+    """Render exact modeled self-beliefs with active aggregate annotations."""
 
     observer_name = identity_context.names_by_seat[identity_context.observer_seat]
-    rows: list[str] = [
-        f"Perspective: {identity_context.label(identity_context.observer_seat)}",
-        f"Hand shown: {observer_name}'s own hidden hand",
-        "Other players' physical hands are shown in GAME STATE.",
-        "These are exact possibilities, not probabilities.",
-    ]
-    notes = telemetry.card_notes
-    for slot, valid in enumerate(notes.valid):
-        if not bool(valid):
+    rows: list[str] = [f"Perspective: {observer_name}"]
+    modeled = telemetry.modeled_self_beliefs
+    notes = modeled.card_notes
+    for hand in authority_hands:
+        if not bool(modeled.player_valid[hand.seat]):
             continue
-        position = "oldest/rightmost" if slot == 0 else f"position {slot + 1}"
-        rows.extend(
-            (
-                "",
-                (
-                    f"Card {slot + 1} in {observer_name}'s hand — {position}; "
-                    f"tracked throughout this game as card "
-                    f"{int(notes.stable_card_id[slot]) + 1}"
-                ),
-                (
-                    "  Possible identities: "
-                    + _identity_possibilities(
-                        int(notes.candidate_identity_mask[slot])
-                    )
-                ),
-                (
-                    "  Could be intended to play: "
-                    + _identity_possibilities(int(notes.play_identity_mask[slot]))
-                ),
-                (
-                    "  Ready to play now: "
-                    + _identity_possibilities(
-                        int(notes.ready_play_identity_mask[slot])
-                    )
-                ),
-                (
-                    "  Waiting for earlier plays: "
-                    + _identity_possibilities(
-                        int(notes.waiting_play_identity_mask[slot])
-                    )
-                ),
-                (
-                    "  Could be saved because it may be a 5: "
-                    + _identity_possibilities(
-                        int(notes.five_save_identity_mask[slot])
-                    )
-                ),
-                (
-                    "  Could be saved because it may be a 2: "
-                    + _identity_possibilities(
-                        int(notes.two_save_identity_mask[slot])
-                    )
-                ),
-                (
-                    "  Could be saved because it may be critical: "
-                    + _identity_possibilities(
-                        int(notes.critical_save_identity_mask[slot])
-                    )
-                ),
-                (
-                    "  Could be prompted to play: "
-                    + _identity_possibilities(int(notes.prompt_identity_mask[slot]))
-                ),
-                (
-                    "  Could be indirectly prompted to play: "
-                    + _identity_possibilities(int(notes.finesse_identity_mask[slot]))
-                ),
-                (
-                    "  Supported as a useful clue touch: "
-                    + _identity_possibilities(
-                        int(notes.good_touch_identity_mask[slot])
-                    )
-                ),
-                (
-                    "  Known to be useless if it is: "
-                    + _identity_possibilities(int(notes.trash_identity_mask[slot]))
-                ),
+        rows.extend(("", f"Hand: {hand.player_name}", ""))
+        physical_by_slot = {
+            card.slot: card.physical_identity for card in hand.cards
+        }
+        for slot, valid in enumerate(notes.valid[hand.seat]):
+            if not bool(valid):
+                continue
+            rows.append(f"Card {slot} ({physical_by_slot[slot]}):")
+            rows.append(
+                "  Belief: "
+                + _identity_possibilities(
+                    int(notes.candidate_identity_mask[hand.seat, slot])
+                )
             )
-        )
-    if len(rows) == 2:
-        rows.append("No cards are currently recorded in this hand.")
-    rows.extend(
-        (
-            "",
-            (
-                "Possibilities for different cards may depend on one another; "
-                "this compact summary does not show those pairings."
-            ),
-        )
-    )
+            masks = [
+                int(getattr(notes, field)[hand.seat, slot])
+                for _label, field in _CARD_ANNOTATIONS
+            ]
+            specific_play = masks[1] | masks[2]
+            if masks[0] & ~specific_play == 0:
+                masks[0] = 0
+            play_save_coverage = masks[0] | masks[1] | masks[2]
+            play_save_coverage |= masks[3] | masks[4] | masks[5]
+            if masks[8] & ~play_save_coverage == 0:
+                masks[8] = 0
+            for (label, _field), mask in zip(
+                _CARD_ANNOTATIONS,
+                masks,
+                strict=True,
+            ):
+                if mask:
+                    rows.append(f"  {label}: {_identity_possibilities(mask)}")
     return tuple(rows)
 
 
@@ -1144,6 +1104,7 @@ def _format_production_success_report(
     regions: tuple[HSMRegionMeasurement, ...],
     telemetry: HSMProfileTelemetry | None = None,
     game_rows: tuple[str, ...] = (),
+    authority_hands: tuple[_AuthorityHandSnapshot, ...] = (),
 ) -> str:
     """Render one human-first report with a complete technical appendix."""
 
@@ -1160,8 +1121,6 @@ def _format_production_success_report(
             f"{int(telemetry.policy_action_id)} (sampled once and not played)."
         )
     )
-    observer_name = identity_context.names_by_seat[identity_context.observer_seat]
-    actor_name = identity_context.names_by_seat[identity_context.acting_seat]
     observer_label = identity_context.label(identity_context.observer_seat)
     actor_label = identity_context.label(identity_context.acting_seat)
     turn_order = " → ".join(_PLAYER_NAMES[: config.num_players])
@@ -1192,16 +1151,15 @@ def _format_production_success_report(
             "",
             "GAME STATE",
             "──────────",
-            "Authority game state; physical hands show debug truth.",
             *game_rows,
             "",
             "HSM CARD BELIEFS",
             "────────────────",
-            f"Observer-relative HSM beliefs for {observer_name}",
             *(
                 _card_belief_rows(
                     telemetry,
                     identity_context=identity_context,
+                    authority_hands=authority_hands,
                 )
                 if telemetry is not None
                 else ("Card beliefs were not available.",)
@@ -1209,17 +1167,14 @@ def _format_production_success_report(
             "",
             "ACTIONS",
             "───────",
-            (
-                f"Observer: {observer_label}  •  "
-                f"Acting now: {actor_label}  •  "
-                f"Turn order: {turn_order}"
-            ),
+            f"Actor: {identity_context.names_by_seat[identity_context.acting_seat]}",
             *(
                 _action_catalogue_rows(
                     telemetry,
                     acting_seat=identity_context.acting_seat,
                     num_players=config.num_players,
                     player_names_by_seat=identity_context.names_by_seat,
+                    authority_hands=authority_hands,
                 )
                 if telemetry is not None
                 else ()
@@ -1433,13 +1388,43 @@ def _compact_authority_game_rows(
         raise AssertionError(
             "synchronized authority turn does not match the Replay Boundary"
         )
-    return format_compact_game_state(
+    return format_profiler_game_state(
         environment,
         authority_state,
         turn=authority_turn,
-        replay_boundary=config.replay_boundary,
-        final_round=int(telemetry.game_state.final_turns_remaining),
         player_names=identity_context.names_by_seat,
+    )
+
+
+def _authority_hand_snapshot(
+    environment: Any,
+    profile_state: _ProfileStepState,
+    config: ProfileConfig,
+    identity_context: _IdentityContext,
+) -> tuple[_AuthorityHandSnapshot, ...]:
+    """Materialize display-only physical truth by Seat ID and HSM Hand Slot."""
+
+    batched_authority_state = profile_state.environment_state.env_state.env_state
+    authority_state = jax.device_get(
+        jax.tree.map(lambda value: value[0], batched_authority_state)
+    )
+    hands = np.asarray(authority_state.player_hands)
+    return tuple(
+        _AuthorityHandSnapshot(
+            player_name=identity_context.names_by_seat[seat],
+            seat=seat,
+            cards=tuple(
+                _AuthorityCardSnapshot(
+                    slot=slot,
+                    physical_identity=format_card_identity(
+                        environment,
+                        hands[seat, slot],
+                    ),
+                )
+                for slot in range(int(environment.hand_size))
+            ),
+        )
+        for seat in range(config.num_players)
     )
 
 
@@ -1823,6 +1808,12 @@ def run_profile(
         telemetry,
         identity_context,
     )
+    authority_hands = _authority_hand_snapshot(
+        environment,
+        profile_state,
+        config,
+        identity_context,
+    )
     regions = unavailable_region_measurements()
     _format_production_success_report(
         config,
@@ -1831,6 +1822,7 @@ def run_profile(
         regions=regions,
         telemetry=telemetry,
         game_rows=game_rows,
+        authority_hands=authority_hands,
     )
     timings["materialization"] = _seconds(
         materialization_started,
@@ -1845,6 +1837,7 @@ def run_profile(
             regions=regions,
             telemetry=telemetry,
             game_rows=game_rows,
+            authority_hands=authority_hands,
         ),
         timings=timings,
         hsm_search_counters={
@@ -2212,9 +2205,6 @@ def _style_completed_content(content: str, *, section: str | None) -> str:
         return content
     if "ILLEGAL" in content:
         return _ansi(content, "2;37")
-    if "Other rules: not applicable" in content:
-        prefix, phrase = content.split("Other rules: not applicable", 1)
-        return prefix + _ansi("Other rules: not applicable" + phrase, "2;37")
     if (
         content.isupper()
         and any(character.isalpha() for character in content)
@@ -2224,14 +2214,41 @@ def _style_completed_content(content: str, *, section: str | None) -> str:
         return _ansi(content, "1;37")
     if set(content.strip()) == {"─"}:
         return _ansi(content, "34")
+    if section == "HSM CARD BELIEFS" and content.startswith("Hand: "):
+        return _ansi(content, "1;37")
+    if section == "HSM CARD BELIEFS" and re.match(r"Card \d+ \(", content):
+        return _style_card_shorthand(_ansi(content, "1;37"))
 
-    styled = content
-    styled = styled.replace("✓ FOLLOWS", _ansi("✓ FOLLOWS", "32"))
-    styled = styled.replace("✗ VIOLATES", _ansi("✗ VIOLATES", "31"))
+    follow_marker = "\0HSM_FOLLOWS\0"
+    violation_marker = "\0HSM_VIOLATES\0"
+    styled = content.replace("✓ FOLLOWS", follow_marker)
+    styled = styled.replace("✗ VIOLATES", violation_marker)
+    styled = styled.replace("✓", _ansi("✓", "32"))
+    styled = styled.replace("✗", _ansi("✗", "31"))
+    styled = styled.replace(follow_marker, _ansi("✓ FOLLOWS", "32"))
+    styled = styled.replace(violation_marker, _ansi("✗ VIOLATES", "31"))
     styled = styled.replace(
         "POLICY WOULD CHOOSE",
         _ansi("POLICY WOULD CHOOSE", "1;34"),
     )
+    if section == "ACTIONS":
+        clue_codes = {
+            "Red": "1;31",
+            "Yellow": "1;33",
+            "Green": "1;32",
+            "White": "1;97",
+            "Blue": "1;34",
+        }
+        styled = re.sub(
+            r"(?<=Clue )(Red|Yellow|Green|White|Blue)(?= to )",
+            lambda match: _ansi(match.group(0), clue_codes[match.group(0)]),
+            styled,
+        )
+        styled = re.sub(
+            r"(?<=Clue )([1-5])(?= to )",
+            lambda match: _ansi(match.group(0), "1;97"),
+            styled,
+        )
     if styled != content:
         return _style_card_shorthand(styled)
 
@@ -2249,6 +2266,27 @@ def _wrapped_report_lines(line: str, width: int) -> tuple[str, ...]:
         return ("",)
     leading = line[: len(line) - len(line.lstrip())]
     continuation = leading + ("  " if leading else "")
+    identity_list = re.fullmatch(
+        r"(?P<prefix>\s*[^:]+: )(?P<identities>[RYGWB][1-5](?:,[RYGWB][1-5])*)",
+        line,
+    )
+    if identity_list is not None:
+        prefix = identity_list.group("prefix")
+        identities = identity_list.group("identities").split(",")
+        pieces = tuple(
+            identity + ("," if index < len(identities) - 1 else "")
+            for index, identity in enumerate(identities)
+        )
+        rows: list[str] = []
+        current = prefix
+        for piece in pieces:
+            if len(current) + len(piece) > width and current != prefix:
+                rows.append(current)
+                current = continuation + piece
+            else:
+                current += piece
+        rows.append(current)
+        return tuple(rows)
     wrapped = textwrap.wrap(
         line,
         width=max(1, width),
@@ -2268,11 +2306,19 @@ def _render_completed_terminal_report(report: str, stream: Any) -> str:
     content_width = max(1, width - 2)
     rendered: list[str] = []
     current_section: str | None = None
+    pending_blank_lines = 0
     skip_rule = False
 
     def close_panel() -> None:
+        nonlocal pending_blank_lines
+        pending_blank_lines = 0
         if current_section is not None:
             rendered.append(_ansi("╰" + "─" * (width - 1), "34"))
+
+    def flush_blank_lines() -> None:
+        nonlocal pending_blank_lines
+        rendered.extend(_ansi("│", "34") for _ in range(pending_blank_lines))
+        pending_blank_lines = 0
 
     for raw_line in report.splitlines():
         if raw_line in _MAJOR_REPORT_SECTIONS:
@@ -2301,8 +2347,9 @@ def _render_completed_terminal_report(report: str, stream: Any) -> str:
                 )
             continue
         if not raw_line:
-            rendered.append(_ansi("│", "34"))
+            pending_blank_lines += 1
             continue
+        flush_blank_lines()
         for wrapped in _wrapped_report_lines(raw_line, content_width):
             rendered.append(
                 _ansi("│ ", "34")

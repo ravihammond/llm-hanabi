@@ -32,6 +32,7 @@ from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from obl.obl_train.conventions.h_group.contract import (
     Classifier,
     EvidenceFlag,
+    FocusedMeaning,
     HSMProfileCounter,
     HSMSelectedActionOutcome,
     SelectedActionMode,
@@ -1027,6 +1028,13 @@ def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
     )
     assert not bool(telemetry.decisions.truncated)
     assert telemetry.card_notes.candidate_identity_mask.shape == (5,)
+    assert telemetry.modeled_self_beliefs.player_valid.shape == (5,)
+    assert telemetry.modeled_self_beliefs.card_notes.valid.shape == (5, 5)
+    assert telemetry.modeled_self_beliefs.card_notes.candidate_identity_mask.shape == (
+        5,
+        5,
+    )
+    assert not bool(jnp.any(telemetry.modeled_self_beliefs.player_valid))
     assert telemetry.legal_action_mask.shape == (MAX_ACTIONS,)
     assert telemetry.action_classification.final_follow_mask.shape == (
         MAX_ACTIONS,
@@ -1034,6 +1042,8 @@ def test_profile_telemetry_sidecar_has_fixed_bounded_storage() -> None:
     assert telemetry.action_classification.final_violation_mask.shape == (
         MAX_ACTIONS,
     )
+    assert telemetry.action_classification.clue_focus_slot.shape == (MAX_ACTIONS,)
+    assert bool(jnp.all(telemetry.action_classification.clue_focus_slot == -1))
     assert telemetry.rule_candidate_mask.shape[1] == MAX_ACTIONS
     assert telemetry.game_state.fireworks.shape == (5,)
     assert telemetry.game_state.discard_counts.shape == (25,)
@@ -1058,9 +1068,11 @@ class _FastSelectedHSM(ArchiveReplaySpine):
         *,
         succeed: bool = True,
         overflow_counter: HSMProfileCounter | None = None,
+        mcvp_enabled: bool = False,
     ) -> None:
         self._succeed = succeed
         self._overflow_counter = overflow_counter
+        self._mcvp_enabled = mcvp_enabled
 
     def _result(self, archive, request, selected_action_id):
         result = empty_hsm_result(
@@ -1086,7 +1098,8 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                     classification.rule_follow_mask.at[
                         int(Classifier.PLAY_RESPONSE),
                         selected_action_id,
-                    ].set(self._succeed)
+                    ]
+                    .set(self._succeed)
                 ),
                 rule_violation_mask=(
                     classification.rule_violation_mask.at[
@@ -1098,7 +1111,8 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                     classification.semantic_evidence_mask.at[
                         selected_action_id,
                         int(EvidenceFlag.PLAY_READY),
-                    ].set(self._succeed)
+                    ]
+                    .set(self._succeed)
                 ),
             ),
             solver_diagnostics=result.solver_diagnostics.replace(
@@ -1136,6 +1150,43 @@ class _FastSelectedHSM(ArchiveReplaySpine):
         selected_action_id = jnp.asarray(5, dtype=jnp.int8)
         result = self._result(archive, request, selected_action_id)
         outcome = selected_action_outcome(result, request, selected_action_id)
+        action_axis = jnp.arange(result.action_classification.action_valid.size)
+        classification = result.action_classification
+        catalogue_classification = classification.replace(
+            final_follow_mask=(
+                classification.final_follow_mask.at[0]
+                .set(self._succeed)
+                .at[15]
+                .set(self._succeed)
+            ),
+            rule_follow_mask=(
+                classification.rule_follow_mask.at[
+                    int(Classifier.TRASH_BEFORE_CHOP), 0
+                ]
+                .set(self._succeed)
+                .at[int(Classifier.EARLY_GAME), 0]
+                .set(self._succeed)
+                .at[int(Classifier.GOOD_TOUCH), 15]
+                .set(self._succeed)
+                .at[int(Classifier.MCVP), 15]
+                .set(self._succeed and self._mcvp_enabled)
+            ),
+            focused_meaning_mask=(
+                classification.focused_meaning_mask.at[
+                    15, int(FocusedMeaning.PLAY)
+                ].set(self._succeed)
+            ),
+            semantic_evidence_mask=(
+                classification.semantic_evidence_mask.at[
+                    0, int(EvidenceFlag.KNOWN_TRASH_DISCARD)
+                ].set(self._succeed)
+            ),
+            clue_focus_slot=jnp.where(
+                request.legal_action_mask & (action_axis >= 10) & (action_axis < 20),
+                jnp.asarray(0, dtype=jnp.int8),
+                classification.clue_focus_slot,
+            ),
+        )
         notes = result.card_notes.replace(
             valid=result.card_notes.valid.at[0].set(True),
             stable_card_id=result.card_notes.stable_card_id.at[0].set(3),
@@ -1173,6 +1224,8 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                 violation_action_id,
             ]
             .set(self._succeed)
+            .at[int(Classifier.MCVP), 15]
+            .set(self._succeed and self._mcvp_enabled)
         )
         counter_overflow = telemetry.search.counter_overflow
         if self._overflow_counter is not None:
@@ -1264,10 +1317,22 @@ class _FastSelectedHSM(ArchiveReplaySpine):
                 truncated=jnp.asarray(True),
             ),
             legal_action_mask=request.legal_action_mask,
-            action_classification=result.action_classification,
+            action_classification=catalogue_classification,
             rule_candidate_mask=rule_candidate_mask,
             mistaken_actions=outcome.success.mistaken_actions,
             card_notes=notes,
+            modeled_self_beliefs=telemetry.modeled_self_beliefs.replace(
+                player_valid=(
+                    telemetry.modeled_self_beliefs.player_valid.at[:2].set(True)
+                ),
+                card_notes=jax.tree.map(
+                    lambda padded, acting: (
+                        padded.at[0].set(acting).at[1].set(acting)
+                    ),
+                    telemetry.modeled_self_beliefs.card_notes,
+                    notes,
+                ),
+            ),
             capacity_diagnostics=result.capacity_diagnostics,
         )
         return HSMProfiledCatalogueComputation(
@@ -1321,7 +1386,7 @@ def test_explicit_policy_proposes_an_action_without_playing_it(tmp_path: Path) -
     assert "Boundary environment steps run: 0" in run.report
     assert "Acting now: Alice" in run.report
     assert "Board: score 0/25, clues 8/8, lives 3/3, deck 40" in run.report
-    assert "Play slot 1 (ID 5)  ✓ FOLLOWS  POLICY WOULD CHOOSE" in run.report
+    assert "Play card 1 (5)  ✓ FOLLOWS  POLICY WOULD CHOOSE" in run.report
     assert run.report.count("POLICY WOULD CHOOSE") == 1
     assert "No policy supplied." not in run.report
     assert "CHOSEN ACTION" not in run.report
@@ -1385,11 +1450,15 @@ def test_report_names_players_and_orders_every_action_for_the_actor() -> None:
     )
 
     assert run.success
-    assert (
-        "Observer: Alice — seat 0 — Player 1  •  "
-        "Acting now: Alice — seat 0 — Player 1  •  "
-        "Turn order: Alice → Bob"
-    ) in run.report
+    actions = run.report[
+        run.report.index("ACTIONS") : run.report.index("TECHNICAL APPENDIX")
+    ]
+    assert "Actor: Alice" in actions
+    assert "Observer:" not in actions
+    assert "Acting now:" not in actions
+    assert "Turn order:" not in actions
+    assert "seat" not in actions
+    assert "Player 1" not in actions
     action_lines = [
         re.sub(
             r"  (?:(?:ILLEGAL|✓ FOLLOWS|✗ VIOLATES)"
@@ -1397,30 +1466,30 @@ def test_report_names_players_and_orders_every_action_for_the_actor() -> None:
             "",
             line.strip(),
         )
-        for line in run.report.splitlines()
-        if "(ID " in line
+        for line in actions.splitlines()
+        if re.match(r"^(?:Discard card|Play card|Clue )", line)
     ]
     assert action_lines == [
-        "Play slot 1 (ID 5)",
-        "Play slot 2 (ID 6)",
-        "Play slot 3 (ID 7)",
-        "Play slot 4 (ID 8)",
-        "Play slot 5 (ID 9)",
-        "Discard slot 1 (ID 0)",
-        "Discard slot 2 (ID 1)",
-        "Discard slot 3 (ID 2)",
-        "Discard slot 4 (ID 3)",
-        "Discard slot 5 (ID 4)",
-        "Give Bob a red clue (ID 10)",
-        "Give Bob a yellow clue (ID 11)",
-        "Give Bob a green clue (ID 12)",
-        "Give Bob a white clue (ID 13)",
-        "Give Bob a blue clue (ID 14)",
-        "Give Bob a rank 1 clue (ID 15)",
-        "Give Bob a rank 2 clue (ID 16)",
-        "Give Bob a rank 3 clue (ID 17)",
-        "Give Bob a rank 4 clue (ID 18)",
-        "Give Bob a rank 5 clue (ID 19)",
+        "Discard card 1 (0)",
+        "Discard card 2 (1)",
+        "Discard card 3 (2)",
+        "Discard card 4 (3)",
+        "Discard card 5 (4)",
+        "Play card 1 (5)",
+        "Play card 2 (6)",
+        "Play card 3 (7)",
+        "Play card 4 (8)",
+        "Play card 5 (9)",
+        "Clue Red to Bob (10)",
+        "Clue Yellow to Bob (11)",
+        "Clue Green to Bob (12)",
+        "Clue White to Bob (13)",
+        "Clue Blue to Bob (14)",
+        "Clue 1 to Bob (15)",
+        "Clue 2 to Bob (16)",
+        "Clue 3 to Bob (17)",
+        "Clue 4 to Bob (18)",
+        "Clue 5 to Bob (19)",
     ]
 
 
@@ -1435,22 +1504,22 @@ def test_action_catalogue_distinguishes_legality_and_convention_results() -> Non
 
     assert run.success
     lines = run.report.splitlines()
-    assert lines.count("Discard slot 1 (ID 0)  ILLEGAL") == 1
-    illegal_index = lines.index("Discard slot 1 (ID 0)  ILLEGAL")
-    assert lines[illegal_index + 1] == "Discard slot 2 (ID 1)  ILLEGAL"
+    assert lines.count("Discard card 1 (0)  ILLEGAL") == 1
+    illegal_index = lines.index("Discard card 1 (0)  ILLEGAL")
+    assert lines[illegal_index + 1] == "Discard card 2 (1)  ILLEGAL"
     assert all("CHOSEN ACTION" not in line for line in lines)
     assert all("POLICY WOULD CHOOSE" not in line for line in lines)
     assert any("✓ FOLLOWS" in line for line in lines)
     assert any("✗ VIOLATES" in line for line in lines)
     assert any(
-        re.fullmatch(r"Play slot [1-5] \(ID [5-9]\)", line)
+        re.fullmatch(r"Play card [1-5] \([5-9]\)", line)
         for line in lines
     )
 
 
 @pytest.mark.jax
-def test_every_legal_action_expands_a_plain_english_calculation() -> None:
-    """Legal entries keep checks, evidence, uncertainty, and result together."""
+def test_legal_plays_show_only_response_booleans() -> None:
+    """A legal play exposes its three response meanings without a funnel."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1459,64 +1528,129 @@ def test_every_legal_action_expands_a_plain_english_calculation() -> None:
 
     assert run.success
     lines = run.report.splitlines()
-    legal_entries = [
-        index
-        for index, line in enumerate(lines)
-        if "(ID " in line and "ILLEGAL" not in line
-    ]
-    assert legal_entries
-    assert sum("Sub-convention checks" in line for line in lines) == len(
-        legal_entries
-    )
-    assert sum("Good Touch and Save checks" in line for line in lines) == len(
-        legal_entries
-    )
-    assert sum("Priority and allowed exceptions" in line for line in lines) == len(
-        legal_entries
-    )
-    assert sum("Final convention result:" in line for line in lines) == len(
-        legal_entries
-    )
-
     followed_index = next(
         index for index, line in enumerate(lines) if line.startswith(
-            "Play slot 1 (ID 5)"
+            "Play card 1 (5)"
         )
     )
     next_entry = next(
         (
             index
             for index in range(followed_index + 1, len(lines))
-            if "(ID " in lines[index]
+            if re.match(r"^(?:Discard card|Play card|Clue )", lines[index])
         ),
         len(lines),
     )
     followed_calculation = "\n".join(lines[followed_index:next_entry])
-    assert "Play response: follows." in followed_calculation
-    assert "Evidence: The play is ready now." in followed_calculation
-    assert "Final convention result: follows." in followed_calculation
-
-    neutral_index = next(
-        index
-        for index in legal_entries
-        if re.fullmatch(r"Play slot [1-5] \(ID [5-9]\)", lines[index])
+    assert followed_calculation == (
+        "Play card 1 (5)  ✓ FOLLOWS\n"
+        "  Responses: Play ✓, Prompt ✗, Finesse ✗"
     )
-    next_entry = next(
-        (
-            index
-            for index in range(neutral_index + 1, len(lines))
-            if "(ID " in lines[index]
-        ),
-        len(lines),
-    )
-    neutral_calculation = "\n".join(lines[neutral_index:next_entry])
-    assert "Other rules: not applicable" in neutral_calculation
-    assert (
-        "Final convention result: neither a follow nor a violation "
-        "was established."
-    ) in neutral_calculation
+    assert "Sub-convention checks" not in followed_calculation
+    assert "Final convention result:" not in followed_calculation
     assert "rule_follow_mask" not in run.report
     assert "PLAY_RESPONSE" not in run.report
+    neutral_index = lines.index("Play card 4 (8)")
+    assert lines[neutral_index + 1] == (
+        "  Responses: Play ✗, Prompt ✗, Finesse ✗"
+    )
+
+
+@pytest.mark.jax
+def test_legal_discards_show_target_and_check_booleans() -> None:
+    """A legal discard exposes target evidence and discard checks only."""
+
+    run = run_profile(
+        ProfileConfig(replay_boundary=1, preset_action_ids=(15,)),
+        implementation=_FastSelectedHSM(),
+    )
+
+    assert run.success
+    lines = run.report.splitlines()
+    discard_index = lines.index("Discard card 1 (0)  ✓ FOLLOWS")
+    assert lines[discard_index : discard_index + 3] == [
+        "Discard card 1 (0)  ✓ FOLLOWS",
+        "  Target: Known trash ✓, Chop ✗",
+        "  Checks: Trash before chop ✓, Early Game ✓",
+    ]
+    neutral_index = lines.index("Discard card 2 (1)")
+    assert lines[neutral_index + 1 : neutral_index + 3] == [
+        "  Target: Known trash ✗, Chop ✗",
+        "  Checks: Trash before chop ✗, Early Game ✗",
+    ]
+
+
+@pytest.mark.jax
+def test_legal_clues_show_focus_meanings_and_veto_booleans() -> None:
+    """A legal clue resolves its focus through the recipient truth overlay."""
+
+    run = run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        implementation=_FastSelectedHSM(),
+    )
+
+    assert run.success, run.report
+    lines = run.report.splitlines()
+    clue_index = lines.index("Clue 1 to Bob (15)  ✓ FOLLOWS")
+    assert lines[clue_index : clue_index + 3] == [
+        "Clue 1 to Bob (15)  ✓ FOLLOWS",
+        (
+            "  Focus: Card 1 (W3), Play ✓, 5 Save ✗, 2 Save ✗, "
+            "Critical Save ✗"
+        ),
+        "  Veto: Good Touch ✓, Save Principle ✗",
+    ]
+    assert "MCVP" not in "\n".join(lines[clue_index : clue_index + 3])
+    neutral_index = lines.index("Clue Yellow to Bob (11)")
+    assert lines[neutral_index + 1 : neutral_index + 3] == [
+        (
+            "  Focus: Card 1 (W3), Play ✗, 5 Save ✗, 2 Save ✗, "
+            "Critical Save ✗"
+        ),
+        "  Veto: Good Touch ✗, Save Principle ✗",
+    ]
+
+
+@pytest.mark.jax
+def test_legal_clue_appends_active_mcvp_to_its_veto_row() -> None:
+    """An enabled applicable MCVP check shares the compact Veto row."""
+
+    run = run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+        implementation=_FastSelectedHSM(mcvp_enabled=True),
+    )
+
+    assert run.success, run.report
+    lines = run.report.splitlines()
+    clue_index = lines.index("Clue 1 to Bob (15)  ✓ FOLLOWS")
+    assert lines[clue_index + 2] == (
+        "  Veto: Good Touch ✓, Save Principle ✗, MCVP ✓"
+    )
+
+
+@pytest.mark.jax
+def test_same_run_catalogue_retains_focus_for_every_legal_clue() -> None:
+    """The real compiler carries each selected clue focus into its report."""
+
+    run = run_profile(
+        ProfileConfig(replay_boundary=0, preset_action_ids=()),
+    )
+
+    assert run.success, run.report
+    lines = run.report.splitlines()
+    legal_clue_indices = [
+        index
+        for index, line in enumerate(lines)
+        if line.startswith("Clue ") and "ILLEGAL" not in line
+    ]
+    assert legal_clue_indices
+    assert all(
+        re.fullmatch(
+            r"  Focus: Card [1-5] \([RYGWB][1-5]\), .+",
+            lines[index + 1],
+        )
+        for index in legal_clue_indices
+    )
 
 
 @pytest.mark.jax
@@ -1553,10 +1687,7 @@ def test_success_report_separates_authority_state_from_hsm_beliefs() -> None:
         run_context,
         re.MULTILINE,
     )
-    actions_actor_name = re.search(
-        r"Acting now: (\w+) — seat \d+ — Player \d+  •",
-        actions,
-    )
+    actions_actor_name = re.search(r"^Actor: (\w+)$", actions, re.MULTILINE)
     assert current_name is not None
     assert run_actor_name is not None
     assert actions_actor_name is not None
@@ -1565,15 +1696,9 @@ def test_success_report_separates_authority_state_from_hsm_beliefs() -> None:
         == run_actor_name.group(1)
         == actions_actor_name.group(1)
     )
-    assert (
-        "Authority game state; physical hands show debug truth."
-        in run.report[positions[1] : positions[2]]
-    )
-    assert (
-        "Observer-relative HSM beliefs for Alice"
-        in run.report[positions[2] : positions[3]]
-    )
-    assert "Possible identities: R1 or Y2" in run.report
+    assert "Turn 0\n" in run.report[positions[1] : positions[2]]
+    assert "Perspective: Alice" in run.report[positions[2] : positions[3]]
+    assert "Belief: R1,Y2" in run.report
     assert "Exact solver invocations: 1" in run.report[positions[4] :]
     assert "Possible rule checks prepared: 3" in run.report[positions[4] :]
     assert "Possible explanations retained: 4" in run.report[positions[4] :]
@@ -1642,7 +1767,7 @@ def test_storage_limit_names_are_translated_without_enum_vocabulary() -> None:
 
 @pytest.mark.jax
 def test_game_state_renders_synchronized_authority_truth_before_hsm_beliefs() -> None:
-    """The physical snapshot is complete and does not expose undealt order."""
+    """The profiler physical snapshot keeps only its selected debug fields."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1654,15 +1779,15 @@ def test_game_state_renders_synchronized_authority_truth_before_hsm_beliefs() ->
         run.report.index("GAME STATE") :
         run.report.index("HSM CARD BELIEFS")
     ]
-    assert "Turn 0  •  Replay Boundary 0  •  0 actions completed" in game_panel
+    assert "Turn 0\n" in game_panel
     assert "Board: score 0/25, clues 8/8, lives 3/3, deck 40" in game_panel
     assert "Fireworks: R0 Y0 G0 W0 B0" in game_panel
     assert "Discards: none" in game_panel
-    assert "Final round: not started" in game_panel
-    assert (
-        "Hand format: slot actual-card || literal-hints|JAXMARL possibilities"
-        in game_panel
-    )
+    assert "Authority game state" not in game_panel
+    assert "Replay Boundary" not in game_panel
+    assert "actions completed" not in game_panel
+    assert "Final round:" not in game_panel
+    assert "Hand format:" not in game_panel
     assert "Alice — Player 1 seat 0 <- current player" in game_panel
     assert "Bob — Player 0 seat 1" in game_panel
     assert " || XX|RYGWB12345" in game_panel
@@ -1696,7 +1821,7 @@ def test_failed_report_is_plain_english_and_withholds_semantic_results() -> None
 
 @pytest.mark.jax
 def test_default_report_appends_same_run_hsm_telemetry_and_card_beliefs() -> None:
-    """The default report preserves every measurement in reader-facing terms."""
+    """The report groups compact modeled self-beliefs under one perspective."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1704,17 +1829,23 @@ def test_default_report_appends_same_run_hsm_telemetry_and_card_beliefs() -> Non
     )
 
     assert run.success
-    assert "Perspective: Alice — seat 0 — Player 1" in run.report
-    assert "Hand shown: Alice's own hidden hand" in run.report
-    assert "Other players' physical hands are shown in GAME STATE." in run.report
-    assert "These are exact possibilities, not probabilities." in run.report
-    assert "Possible identities: R1 or Y2" in run.report
-    assert "Could be intended to play: R1" in run.report
-    assert "Ready to play now: R1" in run.report
+    beliefs = run.report[
+        run.report.index("HSM CARD BELIEFS") : run.report.index("ACTIONS")
+    ]
+    assert "Perspective: Alice" in beliefs
+    assert "Hand: Alice\n\nCard 0 (G2):\n  Belief: R1,Y2" in beliefs
+    assert "Hand: Bob\n\nCard 0 (W3):\n  Belief: R1,Y2" in beliefs
+    assert "Ready to play: R1" in beliefs
     assert "Waiting for earlier plays: Y2" in run.report
     assert "Could be saved because it may be a 5: Y2" in run.report
     assert "Could be prompted to play: R1" in run.report
     assert "Could be indirectly prompted to play: Y2" in run.report
+    assert "Could be intended to play:" not in beliefs
+    assert "none" not in beliefs
+    assert "Hand shown:" not in beliefs
+    assert "Other players' physical hands" not in beliefs
+    assert "exact possibilities" not in beliefs
+    assert "tracked throughout" not in beliefs
     assert "Past actor viewpoints reconstructed: 0" in run.report
     assert "Independent calculations from the observer's viewpoint: 1" in run.report
     assert "Past decision points reconstructed: 0" in run.report
@@ -1990,7 +2121,7 @@ def test_installed_command_routes_supervised_success_to_stdout(
     assert output.err == ""
 
 
-@pytest.mark.parametrize("terminal_columns", (80, 120))
+@pytest.mark.parametrize("terminal_columns", (60, 80, 120))
 def test_installed_command_styles_the_completed_report_at_terminal_width(
     tmp_path,
     monkeypatch,
@@ -2011,15 +2142,26 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
                 "RUN CONTEXT\\n───────────\\nObserver: Alice\\n\\n"
                 "GAME STATE\\n──────────\\n"
                 "Fireworks: R0 Y0 G0 W0 B0\\n"
-                "Discards: R1 B4\\n"
+                "Discards: R1 B4\\n\\n"
                 "  0 G4 || XX|RYGWB12345\\n\\n"
                 "HSM CARD BELIEFS\\n────────────────\\n"
-                "Possible identities: R1 or Y2\\n\\n"
+                "Perspective: Alice\\n\\n"
+                "Hand: Alice\\n\\n"
+                "Card 0 (G4):\\n"
+                "  Belief: R1,R2,R3,R4,R5,Y1,Y2,Y3,Y4,Y5,G1,G2,G3,G4,G5,"
+                "W1,W2,W3,W4,W5,B1,B2,B3,B4,B5\\n\\n"
                 "ACTIONS\\n───────\\n"
-                "Discard slot 1 (ID 0)  ILLEGAL\\n"
-                "Play slot 1 (ID 5)  ✓ FOLLOWS  POLICY WOULD CHOOSE\\n"
-                "  │  └─ Other rules: not applicable\\n"
-                "Play slot 2 (ID 6)  ✗ VIOLATES\\n\\n"
+                "Actor: Alice\\n"
+                "Discard card 1 (0)  ILLEGAL\\n"
+                "Play card 1 (5)  ✓ FOLLOWS  POLICY WOULD CHOOSE\\n"
+                "  Responses: Play ✓, Prompt ✗, Finesse ✗\\n"
+                "Play card 2 (6)  ✗ VIOLATES\\n"
+                "  Responses: Play ✗, Prompt ✓, Finesse ✗\\n"
+                "Clue Red to Bob (10)\\n"
+                "  Focus: Card 1 (Y1), Play ✗, 5 Save ✗, 2 Save ✗, "
+                "Critical Save ✗\\n"
+                "  Veto: Good Touch ✓, Save Principle ✗\\n"
+                "Clue 1 to Bob (15)  ✓ FOLLOWS\\n\\n"
                 "TECHNICAL APPENDIX\\n──────────────────\\n"
                 "Exact solver invocations: 1\\n', "
                 f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
@@ -2062,13 +2204,18 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     assert "\x1b[1;37mRUN CONTEXT\x1b[0m" in rendered
     assert "\x1b[32m✓ FOLLOWS\x1b[0m" in rendered
     assert "\x1b[31m✗ VIOLATES\x1b[0m" in rendered
-    assert "\x1b[2;37mDiscard slot 1 (ID 0)  ILLEGAL\x1b[0m" in rendered
-    assert "\x1b[2;37mOther rules: not applicable\x1b[0m" in rendered
+    assert "\x1b[2;37mDiscard card 1 (0)  ILLEGAL\x1b[0m" in rendered
+    assert "Play \x1b[32m✓\x1b[0m, Prompt \x1b[31m✗\x1b[0m" in rendered
+    assert "Clue \x1b[1;31mRed\x1b[0m to Bob (10)" in rendered
+    assert "Clue \x1b[1;97m1\x1b[0m to Bob (15)" in rendered
+    assert "(15)" in rendered
     assert "\x1b[1;31mR1\x1b[0m" in rendered
     assert "\x1b[1;33mY2\x1b[0m" in rendered
     assert "\x1b[1;32mG4\x1b[0m" in rendered
     assert "\x1b[1;97mW0\x1b[0m" in rendered
     assert "\x1b[1;34mB4\x1b[0m" in rendered
+    assert "\x1b[1;37mHand: Alice\x1b[0m" in rendered
+    assert "\x1b[1;37mCard 0 " in rendered
     assert "╭─" in plain
     assert "╰" in plain
     assert all(
@@ -2077,8 +2224,33 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     assert max(map(len, plain.splitlines())) == terminal_columns - 1
     assert "Hanabi Convention Profiler" in plain
     assert "Preparing executable game logic" in plain
-    assert "Convention calculations: available" in plain
+    if terminal_columns >= 80:
+        assert "Convention calculations: available" in plain
     assert "HSM CARD BELIEFS" in plain
+    belief_start = next(
+        index
+        for index, line in enumerate(plain.splitlines())
+        if "Belief: R1,R2" in line
+    )
+    belief_lines = plain.splitlines()[belief_start : belief_start + 2]
+    assert all(", " not in line for line in belief_lines)
+    if terminal_columns in (60, 80):
+        assert belief_lines[0].endswith(",")
+        assert re.match(r"│     [RYGWB][1-5]", belief_lines[1])
+    if terminal_columns == 60:
+        focus_start = next(
+            index
+            for index, line in enumerate(plain.splitlines())
+            if "Focus: Card 1 (Y1)" in line
+        )
+        assert re.match(
+            r"│     Critical Save ✗",
+            plain.splitlines()[focus_start + 1],
+        )
+    assert "\u2502\n\u2570" not in plain
+    assert "Discards: R1 B4\n\u2502\n\u2502   0 G4" in plain
+    assert "Other rules: not applicable" not in plain
+    assert "Final convention result:" not in plain
     assert "Unified Step Lowering" not in plain
     assert "Semantic Cells" not in plain
 
@@ -2311,37 +2483,22 @@ def test_real_installed_boundary_zero_profile(
     assert "Passes used to recheck proven past mistakes: 0" in completed.stdout
     assert "\nGAME STATE\n" in completed.stdout
     assert "\nHSM CARD BELIEFS\n" in completed.stdout
-    assert "These are exact possibilities, not probabilities." in completed.stdout
+    assert "Perspective: Alice" in completed.stdout
     assert "\nACTIONS\n" in completed.stdout
-    player_names = ("Alice", "Bob", "Cathy", "Donald", "Emily")
     current_identity = re.search(
         r"^Alice — Player (\d+) seat 0 <- current player$",
         completed.stdout,
         re.MULTILINE,
     )
-    actions_identity = re.search(
-        (
-            r"^Observer: Alice — seat 0 — Player (\d+)  •  "
-            r"Acting now: Alice — seat 0 — Player (\d+)  •  "
-            f"Turn order: {' → '.join(player_names[:num_players])}$"
-        ),
-        completed.stdout,
-        re.MULTILINE,
-    )
     assert current_identity is not None
-    assert actions_identity is not None
-    assert (
-        current_identity.group(1)
-        == actions_identity.group(1)
-        == actions_identity.group(2)
-    )
-    assert f"Play slot 1 (ID {hand_size})" in completed.stdout
-    assert f"Give Bob a red clue (ID {2 * hand_size})" in completed.stdout
+    assert re.search(r"^Actor: Alice$", completed.stdout, re.MULTILINE)
+    assert f"Play card 1 ({hand_size})" in completed.stdout
+    assert f"Clue Red to Bob ({2 * hand_size})" in completed.stdout
     action_headers = [
         line
         for line in completed.stdout.splitlines()
         if re.fullmatch(
-            r"(?:Play|Discard|Give) .+ \(ID \d+\)(?:  .+)?",
+            r"(?:Play card|Discard card|Clue) .+ \(\d+\)(?:  .+)?",
             line,
         )
     ]
@@ -2354,8 +2511,27 @@ def test_real_installed_boundary_zero_profile(
     assert "No policy supplied." in completed.stdout
     assert "CHOSEN ACTION" not in completed.stdout
     assert "POLICY WOULD CHOOSE" not in completed.stdout
-    assert completed.stdout.count("Sub-convention checks") == len(legal_headers)
-    assert completed.stdout.count("Final convention result:") == len(legal_headers)
+    assert "Sub-convention checks" not in completed.stdout
+    assert "Final convention result:" not in completed.stdout
+    lines = completed.stdout.splitlines()
+    if num_players == 2:
+        assert all(
+            f"Play card {slot + 1} ({hand_size + slot})  ✗ VIOLATES" in lines
+            for slot in range(hand_size)
+        )
+        assert "Clue 1 to Bob (15)  ✗ VIOLATES" in lines
+        duplicate_clue_index = lines.index("Clue 1 to Bob (15)  ✗ VIOLATES")
+        assert lines[duplicate_clue_index + 2] == (
+            "  Veto: Good Touch ✗, Save Principle ✗"
+        )
+    for header in legal_headers:
+        detail = lines[lines.index(header) + 1]
+        if header.startswith("Discard card"):
+            assert detail.startswith("  Target: ")
+        elif header.startswith("Play card"):
+            assert detail.startswith("  Responses: ")
+        else:
+            assert detail.startswith("  Focus: Card ")
     assert "RESOURCE SAFETY" in completed.stdout
     assert "\nHSM SEARCH\n" in completed.stdout
     assert "\nHSM CARD FEASIBILITY\n" in completed.stdout

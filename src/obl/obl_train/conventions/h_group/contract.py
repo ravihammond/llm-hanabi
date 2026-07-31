@@ -359,6 +359,19 @@ class CardNotes:
 
 
 @struct.dataclass
+class ModeledSelfBeliefs:
+    """Profiler-only modeled self-beliefs for every physical Seat ID.
+
+    Attributes:
+        player_valid: Valid physical Seat IDs in the configured topology.
+        card_notes: Modeled notes indexed by Seat ID and HSM Hand Slot.
+    """
+
+    player_valid: jnp.ndarray
+    card_notes: CardNotes
+
+
+@struct.dataclass
 class PlayConnections:
     """Complete bounded Play paths and their ordered prerequisites.
 
@@ -431,6 +444,7 @@ class ActionClassification:
         rule_violation_mask: Per-classifier convention-violating actions.
         focused_meaning_mask: Peer focused meanings by action.
         semantic_evidence_mask: Explanatory evidence flags by action.
+        clue_focus_slot: Selected HSM Hand Slot for each legal clue, or -1.
     """
 
     available: jnp.ndarray
@@ -441,6 +455,7 @@ class ActionClassification:
     rule_violation_mask: jnp.ndarray
     focused_meaning_mask: jnp.ndarray
     semantic_evidence_mask: jnp.ndarray
+    clue_focus_slot: jnp.ndarray
 
 
 @struct.dataclass
@@ -669,10 +684,11 @@ class HSMProfileTelemetry:
     """Same-run fixed-shape sidecar for one profiler convention computation.
 
     This sidecar contains the authority's legal actions, aggregate action
-    classifications, aggregate card notes, and bounded search statistics. It
-    optionally annotates a separately evaluated policy proposal. It deliberately
-    contains no selected-action HSM outcome, HSM Diagnosis rows, or correlated
-    physical worlds.
+    classifications with action-indexed clue focus slots, acting-player card
+    notes, all-player modeled self-beliefs, and bounded search statistics. It
+    optionally annotates a separately evaluated policy proposal. It
+    deliberately contains no selected-action HSM outcome, HSM Diagnosis rows,
+    or correlated physical worlds.
     """
 
     semantic_result_valid: jnp.ndarray
@@ -693,6 +709,7 @@ class HSMProfileTelemetry:
     mistaken_actions: MistakenActions
     diagnostic_capacity_used: jnp.ndarray
     card_notes: CardNotes
+    modeled_self_beliefs: ModeledSelfBeliefs
     capacity_diagnostics: CapacityDiagnostics
 
 
@@ -1185,6 +1202,7 @@ def empty_hsm_result(
             semantic_evidence_mask=jnp.zeros(
                 (MAX_ACTIONS, NUM_EVIDENCE_FLAGS), dtype=jnp.bool_
             ),
+            clue_focus_slot=jnp.full((MAX_ACTIONS,), -1, dtype=jnp.int8),
         ),
         mistaken_actions=MistakenActions(
             count=jnp.asarray(0, dtype=jnp.int16),
@@ -1291,6 +1309,16 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
     hand_valid = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_)
     hand_ids = jnp.full((MAX_HAND_SIZE,), NULL_CARD_ID, dtype=jnp.int8)
     hand_masks = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32)
+    modeled_player_valid = jnp.zeros((MAX_PLAYERS,), dtype=jnp.bool_)
+    modeled_hand_valid = jnp.zeros(
+        (MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_
+    )
+    modeled_hand_ids = jnp.full(
+        (MAX_PLAYERS, MAX_HAND_SIZE), NULL_CARD_ID, dtype=jnp.int8
+    )
+    modeled_hand_masks = jnp.zeros(
+        (MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint32
+    )
     decision_valid = jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.bool_)
     decision_int16 = jnp.full(
         (MAX_HSM_PROFILE_DECISIONS,),
@@ -1408,6 +1436,7 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
                 (MAX_ACTIONS, NUM_EVIDENCE_FLAGS),
                 dtype=jnp.bool_,
             ),
+            clue_focus_slot=jnp.full((MAX_ACTIONS,), -1, dtype=jnp.int8),
         ),
         rule_candidate_mask=jnp.zeros(
             (NUM_CLASSIFIERS, MAX_ACTIONS),
@@ -1451,6 +1480,24 @@ def empty_hsm_profile_telemetry() -> HSMProfileTelemetry:
             finesse_identity_mask=hand_masks,
             good_touch_identity_mask=hand_masks,
             trash_identity_mask=hand_masks,
+        ),
+        modeled_self_beliefs=ModeledSelfBeliefs(
+            player_valid=modeled_player_valid,
+            card_notes=CardNotes(
+                valid=modeled_hand_valid,
+                stable_card_id=modeled_hand_ids,
+                candidate_identity_mask=modeled_hand_masks,
+                play_identity_mask=modeled_hand_masks,
+                ready_play_identity_mask=modeled_hand_masks,
+                waiting_play_identity_mask=modeled_hand_masks,
+                five_save_identity_mask=modeled_hand_masks,
+                two_save_identity_mask=modeled_hand_masks,
+                critical_save_identity_mask=modeled_hand_masks,
+                prompt_identity_mask=modeled_hand_masks,
+                finesse_identity_mask=modeled_hand_masks,
+                good_touch_identity_mask=modeled_hand_masks,
+                trash_identity_mask=modeled_hand_masks,
+            ),
         ),
         capacity_diagnostics=CapacityDiagnostics(
             within_proven_capacity=jnp.asarray(False, dtype=jnp.bool_),

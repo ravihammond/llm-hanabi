@@ -97,6 +97,41 @@ def format_compact_game_state(
     return tuple(rows)
 
 
+def format_profiler_game_state(
+    env: Any,
+    state: Any,
+    *,
+    turn: int,
+    player_names: Sequence[str],
+    theme: Any | None = None,
+) -> tuple[str, ...]:
+    """Render the profiler's deliberately minimal authority snapshot.
+
+    Args:
+        env: JAXMARL Hanabi environment metadata.
+        state: Synchronized raw JAXMARL state at the inspected boundary.
+        turn: Authority turn displayed in the snapshot.
+        player_names: Stable names in physical seat order.
+        theme: Optional presentation theme with compact-renderer hooks.
+
+    Returns:
+        Plain-width rows containing turn, board, and physical hands.
+    """
+
+    render_theme = theme if theme is not None else PlainCompactTheme()
+    return (
+        f"Turn {int(turn)}",
+        *_format_board_lines(env, state, render_theme),
+        "",
+        *_format_hand_lines(
+            env,
+            state,
+            render_theme,
+            player_names=player_names,
+        ),
+    )
+
+
 def format_card_identity(
     env: Any,
     card: Any,

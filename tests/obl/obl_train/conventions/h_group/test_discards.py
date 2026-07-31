@@ -575,8 +575,8 @@ def test_chop_discard_uses_every_standard_hand_geometry(num_players: int) -> Non
     )
 
 
-def test_fully_clued_hand_has_no_ordinary_discard_target() -> None:
-    """A hand with every card touched has neither chop nor discard row."""
+def test_fully_clued_hand_makes_every_legal_discard_violate() -> None:
+    """A hand with every card touched has no permitted discard target."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -604,9 +604,11 @@ def test_fully_clued_hand_has_no_ordinary_discard_target() -> None:
     assert not bool(
         jnp.any(classification.rule_follow_mask[Classifier.TRASH_BEFORE_CHOP, :5])
     )
-    assert not bool(
-        jnp.any(classification.rule_violation_mask[Classifier.TRASH_BEFORE_CHOP, :5])
+    assert bool(
+        jnp.all(classification.rule_violation_mask[Classifier.TRASH_BEFORE_CHOP, :5])
     )
+    assert bool(jnp.all(classification.final_violation_mask[:5]))
+    assert not bool(jnp.any(classification.final_follow_mask[:5]))
     assert not bool(
         jnp.any(classification.semantic_evidence_mask[:5, EvidenceFlag.CHOP_DISCARD])
     )

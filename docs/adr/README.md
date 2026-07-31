@@ -21,9 +21,11 @@ This directory records durable architectural choices whose reversal would be cos
 | [0013](0013-full-hsm-diagnostics-fail-on-bounded-materialization-overflow.md) | Accepted | Full HSM Diagnostics Fail on Bounded Materialization Overflow |
 | [0014](0014-sandcastle-publishes-git-history-as-a-verified-transaction.md) | Accepted | Sandcastle Publishes Git History as a Verified Transaction |
 | [0015](0015-hsm-profiler-retains-same-run-fixed-shape-telemetry.md) | Superseded by 0016 | HSM Profiler Retains Same-Run Fixed-Shape Telemetry |
-| [0016](0016-hsm-profiler-explains-the-complete-action-space.md) | Accepted; amended by 0017 and 0018 | HSM Profiler Explains the Complete Action Space |
+| [0016](0016-hsm-profiler-explains-the-complete-action-space.md) | Accepted; amended by 0017, 0018, 0019, and 0020 | HSM Profiler Explains the Complete Action Space |
 | [0017](0017-hsm-profiler-inspects-read-only-boundaries.md) | Accepted; amended by 0018 | HSM Profiler Inspects Read-Only Boundaries |
 | [0018](0018-hsm-profiler-factors-the-complete-action-catalogue.md) | Accepted | HSM Profiler Factors the Complete-Action Catalogue |
+| [0019](0019-hsm-profiler-presents-compact-multi-hand-beliefs.md) | Accepted | HSM Profiler Presents Compact Multi-Hand Beliefs |
+| [0020](0020-hsm-profiler-presents-compact-action-meanings.md) | Accepted | HSM Profiler Presents Compact Action Meanings |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 

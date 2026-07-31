@@ -439,16 +439,17 @@ def _assert_complete_bounded_report(
         ),
         f"\nInspected state: boundary {replay_boundary}\n",
         "\nNo policy supplied.\n",
-        (
-            f"\nTurn {replay_boundary}  •  Replay Boundary {replay_boundary}  •  "
-            f"{replay_boundary} action"
-        ),
+        f"\nTurn {replay_boundary}\n",
         "\nPlayers: 2\n",
         "\nObserver: Alice\n",
         "\nActing now: Alice\n",
         "\nGAME STATE\n",
         "\nHSM CARD BELIEFS\n",
-        "\nThese are exact possibilities, not probabilities.\n",
+        "\nPerspective: Alice\n",
+        "\nHand: Alice\n",
+        "\nHand: Bob\n",
+        "\nCard 0 (",
+        "\n  Belief: ",
         "\nACTIONS\n",
         "Play slot 1 (ID 5)",
         "\nTECHNICAL APPENDIX\n",
@@ -535,16 +536,25 @@ Status: completed successfully
 Played actions: none
 Inspected state: boundary 0
 No policy supplied.
-Turn 0  •  Replay Boundary 0  •  0 actions completed
+Turn 0
 Players: 2
 Observer: Alice
 Acting now: Alice
 
 GAME STATE
-Authority game state; physical hands show debug truth.
 
 HSM CARD BELIEFS
-These are exact possibilities, not probabilities.
+Perspective: Alice
+
+Hand: Alice
+
+Card 0 (G2):
+  Belief: R1,R2
+
+Hand: Bob
+
+Card 0 (W3):
+  Belief: R1,R2
 
 ACTIONS
 Play slot 1 (ID 5)
