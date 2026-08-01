@@ -12,6 +12,7 @@ from llm_hanabi.game_seed_contract import GAME_SEED_CONTRACT_VERSION
 
 from hanabi_live import timing
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
+from hanabi_live.config import attach_layout
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
 from hanabi_live.hsm_diagnostics import (
     LiveHSMRunDiagnostics,
@@ -106,8 +107,17 @@ def _hsm_player_names_by_seat(payload: dict[str, Any]) -> list[str]:
     names = []
     for seat, roster_index in enumerate(payload["seeded_initial_layout"]["seat_order"]):
         player = players[int(roster_index)]
-        names.append(str(player.get("display_name") or f"Player {seat + 1}"))
+        names.append(_player_name_for_seat(payload, player=player, seat=seat))
     return names
+
+
+def _player_name_for_seat(payload: dict, *, player: dict, seat: int) -> str:
+    """Return the configured presentation name for one physical seat."""
+
+    game = payload["game"]
+    if game.get("identity_display") == "seat_names":
+        return str(game["seat_display_names"][seat])
+    return str(player.get("display_name") or f"Player {seat + 1}")
 
 
 @dataclass
@@ -133,9 +143,11 @@ class BotGameMirror:
         """Initialize a mirror from explicit start_game metadata."""
 
         assignment = start_game["roster_player_to_seat_id"]
-        roster_index = str(start_game["roster_index"])
+        controlled_roster_index = str(
+            start_game.get("controlled_roster_index", start_game["roster_index"])
+        )
         current_seat_id = start_game["current_seat_id"]
-        if assignment[roster_index] != current_seat_id:
+        if assignment[controlled_roster_index] != current_seat_id:
             message = "Bot seat assignment does not match start_game payload."
             raise BotFailureError(
                 message,
@@ -381,6 +393,11 @@ def _start_game_payload(
 ) -> dict:
     layout = payload["seeded_initial_layout"]
     roster_index = player["roster_index"]
+    current_seat_id = payload.get("controller_seat_assignments", {}).get(
+        player["roster_player_id"],
+        layout["roster_player_to_seat_id"][str(roster_index)],
+    )
+    seat_index = int(str(current_seat_id).removeprefix("seat_"))
     return {
         "game_id": created_game.game_id,
         "seed": payload["game"]["seed"],
@@ -391,7 +408,8 @@ def _start_game_payload(
         "roster_player_to_seat_id": layout["roster_player_to_seat_id"],
         "roster_player_id": player["roster_player_id"],
         "roster_index": roster_index,
-        "current_seat_id": layout["roster_player_to_seat_id"][str(roster_index)],
+        "controlled_roster_index": int(layout["seat_order"][seat_index]),
+        "current_seat_id": current_seat_id,
         "runtime": copy.deepcopy(player.get("runtime")),
         "known_roster_player_ids": [
             roster_player["roster_player_id"]
@@ -455,6 +473,12 @@ def _write_failure_artifact(
 
 def _players_by_seat(payload: dict) -> list[dict]:
     layout = payload["seeded_initial_layout"]
+    controller_by_seat = {
+        seat_id: controller_id
+        for controller_id, seat_id in payload.get(
+            "controller_seat_assignments", {}
+        ).items()
+    }
     players = []
     for seat_index, roster_index in enumerate(layout["seat_order"]):
         roster_player = payload["roster_players"][roster_index]
@@ -463,8 +487,17 @@ def _players_by_seat(payload: dict) -> list[dict]:
             "roster_player_id": roster_player["roster_player_id"],
             "type": roster_player["type"],
         }
+        controller_id = controller_by_seat.get(f"seat_{seat_index}")
+        if controller_id is not None:
+            player["controller_roster_player_id"] = controller_id
         if "runtime" in roster_player:
             player["runtime"] = copy.deepcopy(roster_player["runtime"])
+        if payload["game"].get("identity_display") == "seat_names":
+            player["display_name"] = _player_name_for_seat(
+                payload,
+                player=roster_player,
+                seat=seat_index,
+            )
         players.append(player)
     return players
 
@@ -579,6 +612,7 @@ def run_single_game_live_slice(
                 "player": player,
                 "bridge": bridge,
                 "mirror": mirror,
+                "controlled_roster_index": start_game["controlled_roster_index"],
                 "requires_policy_inputs": requires_policy_inputs,
                 "last_policy_tick_key": None,
             }
@@ -621,7 +655,10 @@ def run_single_game_live_slice(
                 )
                 return replay_path
 
-            raw_roster_player_id = status.get("current_turn_roster_player_id")
+            raw_roster_player_id = status.get(
+                "current_turn_controller_roster_player_id",
+                status.get("current_turn_roster_player_id"),
+            )
             roster_player_id = (
                 None if raw_roster_player_id is None else str(raw_roster_player_id)
             )
@@ -652,7 +689,7 @@ def run_single_game_live_slice(
                 elif record["requires_policy_inputs"]:
                     action_request_payload.update(
                         record["mirror"].policy_action_request_payload(
-                            roster_index=record["player"]["roster_index"],
+                            roster_index=record["controlled_roster_index"],
                         )
                     )
                 action = bridge.request_action(legal_actions, **action_request_payload)
@@ -910,6 +947,7 @@ def _start_persistent_attempt_bots(
             "player": player,
             "bridge": bridge,
             "mirror": mirror,
+            "controlled_roster_index": start_game["controlled_roster_index"],
             "requires_policy_inputs": requires_policy_inputs,
             "last_policy_tick_key": None,
         }
@@ -1059,7 +1097,10 @@ def _run_persistent_attempt(
             sleeper(poll_interval_seconds)
             continue
 
-        raw_roster_player_id = status.get("current_turn_roster_player_id")
+        raw_roster_player_id = status.get(
+            "current_turn_controller_roster_player_id",
+            status.get("current_turn_roster_player_id"),
+        )
         roster_player_id = (
             None if raw_roster_player_id is None else str(raw_roster_player_id)
         )
@@ -1089,7 +1130,7 @@ def _run_persistent_attempt(
             elif record["requires_policy_inputs"]:
                 action_request_payload.update(
                     record["mirror"].policy_action_request_payload(
-                        roster_index=record["player"]["roster_index"],
+                        roster_index=record["controlled_roster_index"],
                     )
                 )
             action = record["bridge"].request_action(
@@ -1161,7 +1202,7 @@ def _apply_persistent_restart(
             game_seed,
             num_players=len(payload["roster_players"]),
         )
-        next_payload["seeded_initial_layout"] = layout.to_dict()
+        next_payload = attach_layout(next_payload, layout)
 
     restart_payload = {
         "request_id": int(restart_request["request_id"]),
@@ -1169,6 +1210,10 @@ def _apply_persistent_restart(
         "game_seed": game_seed,
         "seeded_initial_layout": copy.deepcopy(next_payload["seeded_initial_layout"]),
     }
+    if "controller_seat_assignments" in next_payload:
+        restart_payload["controller_seat_assignments"] = copy.deepcopy(
+            next_payload["controller_seat_assignments"]
+        )
     restart_status = control_client.restart_single_game(session_id, restart_payload)
     archive_generation_id = restart_status.get("hsm_archive_generation_id")
     if require_hsm_generation and (
@@ -1214,7 +1259,7 @@ def _advance_trained_bot_policy_state_for_turn(
         if send_policy_observation is None:
             continue
         policy_payload = record["mirror"].policy_action_request_payload(
-            roster_index=record["player"]["roster_index"],
+            roster_index=record["controlled_roster_index"],
         )
         send_policy_observation(**policy_payload)
         record["last_policy_tick_key"] = tick_key

@@ -34,6 +34,110 @@ def _valid_deck() -> list[tuple[int, int]]:
     return deck
 
 
+def test_unified_command_synthesizes_a_five_seat_manual_game(
+    tmp_path: Path, monkeypatch
+) -> None:
+    artifact_path = tmp_path / "unified.json"
+
+    monkeypatch.setattr(
+        cli,
+        "resolve_seeded_initial_layout",
+        lambda _seed, *, num_players: SeededInitialLayout(
+            deck_order=[],
+            seat_order=list(range(num_players)),
+            roster_player_to_seat_id={
+                seat: f"seat_{seat}" for seat in range(num_players)
+            },
+        ),
+    )
+
+    exit_code = cli.main(
+        [
+            "--unified",
+            "--num-players",
+            "5",
+            "--write-artifact",
+            str(artifact_path),
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["mode"] == "single_game"
+    assert payload["game"]["identity_display"] == "seat_names"
+    assert payload["game"]["seat_display_names"] == [
+        "Alice",
+        "Bob",
+        "Cathy",
+        "Donald",
+        "Emily",
+    ]
+    assert [player["type"] for player in payload["roster_players"]] == [
+        "human",
+        "human",
+        "human",
+        "human",
+        "human",
+    ]
+    assert [player["required_seat"] for player in payload["roster_players"]] == [
+        0,
+        1,
+        2,
+        3,
+        4,
+    ]
+    assert [player["runtime"] for player in payload["roster_players"]] == [
+        {"kind": "human", "location": "local"},
+        {"kind": "human", "location": "local"},
+        {"kind": "human", "location": "local"},
+        {"kind": "human", "location": "local"},
+        {"kind": "human", "location": "local"},
+    ]
+
+
+def test_unified_command_marks_the_session_and_includes_felix_for_six_players(
+    tmp_path: Path, monkeypatch
+) -> None:
+    artifact_path = tmp_path / "unified-six.json"
+    monkeypatch.setattr(
+        cli,
+        "resolve_seeded_initial_layout",
+        lambda _seed, *, num_players: SeededInitialLayout(
+            deck_order=[],
+            seat_order=list(range(num_players)),
+            roster_player_to_seat_id={
+                seat: f"seat_{seat}" for seat in range(num_players)
+            },
+        ),
+    )
+
+    assert (
+        cli.main(
+            [
+                "--unified",
+                "--num-players",
+                "6",
+                "--write-artifact",
+                str(artifact_path),
+                "--no-start-stack",
+            ]
+        )
+        == 0
+    )
+
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert payload["unified"] is True
+    assert payload["game"]["seat_display_names"] == [
+        "Alice",
+        "Bob",
+        "Cathy",
+        "Donald",
+        "Emily",
+        "Felix",
+    ]
+
+
 def test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -65,6 +169,13 @@ def test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report(
     fake_docker = docker_dir / "docker"
     fake_docker.write_text(
         "#!/bin/sh\n"
+        'if [ "$1" = "inspect" ]; then\n'
+        "  printf '%s\\n' \"$FAKE_SOURCE_FINGERPRINT\"\n"
+        "  exit 0\n"
+        "fi\n"
+        'case "$*" in\n'
+        '  *"ps -q hanabi-live-server"*) echo "server-container"; exit 0 ;;\n'
+        "esac\n"
         'for argument in "$@"; do\n'
         '  if [ "$argument" = "up" ]; then\n'
         '    : > "$FAKE_DOCKER_UP_MARKER"\n'
@@ -79,6 +190,12 @@ def test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report(
         f"{docker_dir}{os.pathsep}{os.environ.get('PATH', '')}",
     )
     monkeypatch.setenv("FAKE_DOCKER_UP_MARKER", str(compose_up_marker))
+    monkeypatch.setenv("FAKE_SOURCE_FINGERPRINT", "profile-test-source")
+    monkeypatch.setattr(
+        stack_module,
+        "source_fingerprint",
+        lambda _repo: "profile-test-source",
+    )
 
     with socket.socket() as port_reservation:
         port_reservation.bind(("127.0.0.1", 0))
@@ -167,8 +284,8 @@ def test_profile_runs_real_startup_to_bot_readiness_and_prints_one_report(
     for phase in (
         "config.load",
         "config.resolve",
-        "previous_stack.inspect",
-        "stack.stop_existing",
+        "stack.preflight",
+        "stack.inspect_existing",
         "stack.compose_up",
         "stack.wait_control_api",
         "session.create",
@@ -208,14 +325,103 @@ def test_profile_does_not_repeat_stack_cleanup_after_play_cleanup_started(
     exit_code = cli.main(["profile", "--config", "profile.yaml"])
 
     assert exit_code == 1
-    assert stack.stop_calls == 2  # Cold preparation plus normal play cleanup.
+    assert stack.stop_calls == 1  # Normal play cleanup is the sole cleanup owner.
     captured = capsys.readouterr()
     assert captured.err == ""
     assert (
         sum(line.startswith("shutdown.stack ") for line in captured.out.splitlines())
         == 1
     )
-    assert "Slowest teardown phase: shutdown.stack" in captured.out
+
+
+def test_profile_does_not_repeat_stack_cleanup_after_stack_owned_start_failure(
+    monkeypatch,
+) -> None:
+    class FakeStack:
+        def __init__(self) -> None:
+            self.stop_calls = 0
+
+        def stop(self) -> None:
+            self.stop_calls += 1
+
+    stack = FakeStack()
+
+    def fail_during_stack_start(args) -> None:
+        assert not args._stack_started
+        raise RuntimeError("compose up failed")
+
+    monkeypatch.setattr(cli, "_build_stack", lambda _args: stack)
+    monkeypatch.setattr(cli, "_run_play", fail_during_stack_start)
+
+    assert cli.main(["profile", "--config", "profile.yaml"]) == 1
+    assert stack.stop_calls == 0
+
+
+def test_profile_records_session_creation_failure_cleanup_owner(monkeypatch) -> None:
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self) -> None:
+            self.stop_calls = 0
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            self.stop_calls += 1
+
+    class FailingClient:
+        def __init__(self, *, base_url: str, admin_token: str) -> None:
+            pass
+
+        def create_single_game(self, payload: dict) -> object:
+            raise RuntimeError("create failed")
+
+    stack = FakeStack()
+    args = cli.argparse.Namespace(
+        control_port=8081,
+        profile=True,
+        _stack_started=False,
+        _profile_cleanup_started=False,
+    )
+    monkeypatch.setattr(cli, "ResearchControlClient", FailingClient)
+
+    with pytest.raises(RuntimeError, match="create failed"):
+        cli._start_stack_and_create_single_game(args, {}, stack=stack)
+
+    assert args._stack_started
+    assert args._profile_cleanup_started
+    assert stack.stop_calls == 1
+
+
+def test_pregame_creation_failure_stops_the_started_stack(monkeypatch) -> None:
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self) -> None:
+            self.stop_calls = 0
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            self.stop_calls += 1
+
+    class FailingClient:
+        def __init__(self, *, base_url: str, admin_token: str) -> None:
+            pass
+
+        def create_pregame_table(self, payload: dict) -> object:
+            raise RuntimeError("create table failed")
+
+    stack = FakeStack()
+    args = cli.argparse.Namespace(control_port=8081, profile=False)
+    monkeypatch.setattr(cli, "ResearchControlClient", FailingClient)
+
+    with pytest.raises(RuntimeError, match="create table failed"):
+        cli._start_stack_and_create_pregame_table(args, {}, stack=stack)
+
+    assert stack.stop_calls == 1
 
 
 def test_profile_compose_failure_prints_one_partial_report_and_cleans_up_once(
@@ -291,14 +497,11 @@ def test_profile_compose_failure_prints_one_partial_report_and_cleans_up_once(
     assert (
         "OPERATIONALLY READY                              NOT REACHED" in captured.out
     )
-    assert (
-        sum(line.startswith("shutdown.stack ") for line in captured.out.splitlines())
-        == 1
-    )
-    assert "Slowest teardown phase: shutdown.stack" in captured.out
+    assert "shutdown.stack " not in captured.out
+    assert "stack.compose_down" in captured.out
     assert "process.exit" in captured.out
     docker_commands = docker_log.read_text(encoding="utf-8").splitlines()
-    assert sum(" down " in f" {command} " for command in docker_commands) == 3
+    assert sum(" down " in f" {command} " for command in docker_commands) == 1
 
 
 def test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report(
@@ -333,6 +536,13 @@ def test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report(
     fake_docker.write_text(
         "#!/bin/sh\n"
         'printf \'%s\\n\' "$*" >> "$FAKE_DOCKER_LOG"\n'
+        'if [ "$1" = "inspect" ]; then\n'
+        "  printf '%s\\n' \"$FAKE_SOURCE_FINGERPRINT\"\n"
+        "  exit 0\n"
+        "fi\n"
+        'case "$*" in\n'
+        '  *"ps -q hanabi-live-server"*) echo "server-container"; exit 0 ;;\n'
+        "esac\n"
         "remote=0\n"
         "up=0\n"
         'for argument in "$@"; do\n'
@@ -354,6 +564,12 @@ def test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report(
     )
     monkeypatch.setenv("FAKE_DOCKER_LOG", str(docker_log))
     monkeypatch.setenv("FAKE_DOCKER_UP_MARKER", str(compose_up_marker))
+    monkeypatch.setenv("FAKE_SOURCE_FINGERPRINT", "profile-test-source")
+    monkeypatch.setattr(
+        stack_module,
+        "source_fingerprint",
+        lambda _repo: "profile-test-source",
+    )
     with socket.socket() as port_reservation:
         port_reservation.bind(("127.0.0.1", 0))
         control_port = int(port_reservation.getsockname()[1])
@@ -426,13 +642,10 @@ def test_profile_tunnel_failure_keeps_stack_cleanup_inside_the_report(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert "Failure phase: tunnel.start" in captured.out
-    assert (
-        sum(line.startswith("shutdown.stack ") for line in captured.out.splitlines())
-        == 1
-    )
-    assert "Slowest teardown phase: shutdown.stack" in captured.out
+    assert "shutdown.stack " not in captured.out
+    assert "stack.compose_down" in captured.out
     docker_commands = docker_log.read_text(encoding="utf-8").splitlines()
-    assert sum(" down " in f" {command} " for command in docker_commands) == 3
+    assert sum(" down " in f" {command} " for command in docker_commands) == 1
 
 
 def test_play_prints_overview_before_resolving_seeded_layout(
@@ -594,9 +807,7 @@ def test_setup_reporter_reveals_tasks_in_running_order_for_interactive_terminal(
     assert "Verify public tunnel" not in text
     assert "Start Cloudflare tunnel" in text
     assert "Start Hanabi.live stack" in text
-    assert text.rfind("Start Cloudflare tunnel") < text.rfind(
-        "Start Hanabi.live stack"
-    )
+    assert text.rfind("Start Cloudflare tunnel") < text.rfind("Start Hanabi.live stack")
 
 
 def test_build_command_builds_compose_images(monkeypatch) -> None:
@@ -613,6 +824,8 @@ def test_build_command_builds_compose_images(monkeypatch) -> None:
         [
             "docker",
             "compose",
+            "--project-name",
+            "llm-hanabi",
             "--env-file",
             "configs/hanabi_live/hanabi-live.local.env",
             "-f",
@@ -813,6 +1026,7 @@ def test_local_model_bot_configs_run_through_compose_stack(
     layout_seeds: list[int] = []
     created_payloads: list[dict] = []
     started_ports: list[int] = []
+    stopped_ports: list[int] = []
     live_slice_timeouts: list[float | None] = []
 
     def fake_layout(seed: int, *, num_players: int):
@@ -836,6 +1050,9 @@ def test_local_model_bot_configs_run_through_compose_stack(
 
         def start(self) -> None:
             started_ports.append(self.control_port)
+
+        def stop(self, **_kwargs: object) -> None:
+            stopped_ports.append(self.control_port)
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -891,6 +1108,7 @@ def test_local_model_bot_configs_run_through_compose_stack(
     output = capsys.readouterr().out
     assert "generated seed:" in output
     assert started_ports == [8081, 8081]
+    assert stopped_ports == [8081, 8081]
     assert live_slice_timeouts == [None, None]
     assert len(layout_seeds) == 2
     assert created_payloads[0]["game"]["seed"] == layout_seeds[0]
@@ -899,15 +1117,14 @@ def test_local_model_bot_configs_run_through_compose_stack(
     assert created_payloads[1]["game"]["game_index"] == 0
     assert created_payloads[1]["game"]["game_seed"] == layout_seeds[1]
     assert [
-        payload["roster_players"][1]["runtime"]["path"]
-        for payload in created_payloads
+        payload["roster_players"][1]["runtime"]["path"] for payload in created_payloads
     ] == [
         "src/obl/obl_train/outputs/2026-06-16/06-16-12",
         "src/obl/obl_train/outputs/2026-06-16/06-16-12",
     ]
 
 
-def test_play_replaces_existing_stack_when_no_admin_token(
+def test_play_delegates_existing_stack_replacement_to_stack_start(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -988,11 +1205,11 @@ players:
     )
 
     assert exit_code == 0
-    assert lifecycle == ["stopped", "started"]
+    assert lifecycle == ["started", "stopped"]
     output = capsys.readouterr()
     assert "stopping existing stack" not in output.out
-    assert "Previous Session Cleanup" in output.out
-    assert "Stop previous Hanabi.live services" in output.out
+    assert "Previous Session Cleanup" not in output.out
+    assert "Stop previous Hanabi.live services" not in output.out
     assert "Startup" in output.out
     assert "\nSetup\n" not in output.out
     assert "Start Hanabi.live stack" in output.out
@@ -1000,7 +1217,7 @@ players:
     assert "single_game_1300" in output.out
 
 
-def test_play_replaces_existing_stack_even_with_admin_token(
+def test_play_delegates_existing_stack_replacement_even_with_admin_token(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     config_path = tmp_path / "play.yaml"
@@ -1081,11 +1298,11 @@ players:
     )
 
     assert exit_code == 0
-    assert lifecycle == ["stopped", "started"]
+    assert lifecycle == ["started", "stopped"]
     output = capsys.readouterr()
     assert "stopping existing stack" not in output.out
-    assert "Previous Session Cleanup" in output.out
-    assert "Stop previous Hanabi.live services" in output.out
+    assert "Previous Session Cleanup" not in output.out
+    assert "Stop previous Hanabi.live services" not in output.out
     assert "Start Hanabi.live stack" in output.out
     assert "Create single game" in output.out
     assert "single_game_1301" in output.out
@@ -1173,16 +1390,66 @@ players:
     }
 
 
+def test_play_prints_physical_seat_names_and_writes_controller_binding(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    config_path = tmp_path / "seat-names.yaml"
+    artifact_path = tmp_path / "resolved.json"
+    config_path.write_text(
+        """
+mode: single_game
+game:
+  seed: 100
+  identity_display: seat_names
+  seat_display_names: [Alice, Bob]
+players:
+  - human:
+      location: local
+      required_seat: 0
+  - random
+""".strip(),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        cli,
+        "resolve_seeded_initial_layout",
+        lambda seed, *, num_players: SeededInitialLayout(
+            deck_order=[(0, 0)],
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
+        ),
+    )
+
+    exit_code = cli.main(
+        [
+            "play",
+            "--config",
+            str(config_path),
+            "--identity-display",
+            "seat_names",
+            "--write-artifact",
+            str(artifact_path),
+            "--no-start-stack",
+        ]
+    )
+
+    assert exit_code == 0
+    assert "physical seats: 0 Alice, 1 Bob" in capsys.readouterr().out
+    payload = json.loads(artifact_path.read_text())
+    assert payload["controller_seat_assignments"] == {
+        "roster_player_0": "seat_0",
+        "roster_player_1": "seat_1",
+    }
+
+
 def test_play_uses_configured_seeded_initial_layout_without_recomputing(
     tmp_path: Path, monkeypatch
 ) -> None:
     config_path = tmp_path / "play.yaml"
     artifact_path = tmp_path / "resolved.json"
     configured_layout = {
-        "deck_order": [
-            {"color": color, "rank": rank}
-            for color, rank in _valid_deck()
-        ],
+        "deck_order": [{"color": color, "rank": rank} for color, rank in _valid_deck()],
         "seat_order": [1, 0],
         "roster_player_to_seat_id": {"0": "seat_1", "1": "seat_0"},
     }
@@ -1246,8 +1513,13 @@ players:
         assert num_players == 4
         return SeededInitialLayout(
             deck_order=[],
-            seat_order=[],
-            roster_player_to_seat_id={},
+            seat_order=[0, 1, 2, 3],
+            roster_player_to_seat_id={
+                0: "seat_0",
+                1: "seat_1",
+                2: "seat_2",
+                3: "seat_3",
+            },
         )
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
@@ -1298,8 +1570,8 @@ players:
         assert num_players == 3
         return SeededInitialLayout(
             deck_order=[],
-            seat_order=[],
-            roster_player_to_seat_id={},
+            seat_order=[0, 1, 2],
+            roster_player_to_seat_id={0: "seat_0", 1: "seat_1", 2: "seat_2"},
         )
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
@@ -1360,8 +1632,8 @@ players:
         assert num_players == 2
         return SeededInitialLayout(
             deck_order=[],
-            seat_order=[],
-            roster_player_to_seat_id={},
+            seat_order=[0, 1],
+            roster_player_to_seat_id={0: "seat_0", 1: "seat_1"},
         )
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
@@ -1403,8 +1675,8 @@ players:
         assert num_players == 2
         return SeededInitialLayout(
             deck_order=[],
-            seat_order=[],
-            roster_player_to_seat_id={},
+            seat_order=[0, 1],
+            roster_player_to_seat_id={0: "seat_0", 1: "seat_1"},
         )
 
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
@@ -1451,6 +1723,7 @@ players:
         )
 
     started: list[object] = []
+    stopped: list[object] = []
     created_payloads: list[dict] = []
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
 
@@ -1463,6 +1736,9 @@ players:
 
         def start(self) -> None:
             started.append(self)
+
+        def stop(self, **_kwargs: object) -> None:
+            stopped.append(self)
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -1516,6 +1792,7 @@ players:
 
     assert exit_code == 0
     assert len(started) == 1
+    assert stopped == started
     assert live_slice_delays == [cli.DEFAULT_BOT_ACTION_DELAY_SECONDS]
     assert created_payloads[0]["game"]["game_seed"] == 300
     assert created_payloads[0]["seeded_initial_layout"]["seat_order"] == [1, 0]
@@ -1524,6 +1801,154 @@ players:
     assert "single_game_300" in output
     assert "  join Local Human: http://127.0.0.1:8081/join/roster_player_0" in output
     assert f"replay written: {tmp_path / 'replay.json'}" in output
+
+
+def test_unified_command_opens_only_the_unified_browser_link(
+    tmp_path: Path, monkeypatch
+) -> None:
+    opened_urls: list[str] = []
+    stack_stops: list[str] = []
+
+    monkeypatch.setattr(
+        cli,
+        "resolve_seeded_initial_layout",
+        lambda _seed, *, num_players: SeededInitialLayout(
+            deck_order=[],
+            seat_order=list(range(num_players)),
+            roster_player_to_seat_id={
+                seat: f"seat_{seat}" for seat in range(num_players)
+            },
+        ),
+    )
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, compose_file, control_port):
+            assert compose_file == Path("docker-compose.hanabi-live.yml")
+            assert control_port == 8081
+
+        def start(self) -> None:
+            pass
+
+        def stop(self, **_kwargs: object) -> None:
+            stack_stops.append("stop")
+
+    class FakeClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            assert base_url == "http://127.0.0.1:8081"
+            assert admin_token
+
+        def create_single_game(self, payload: dict) -> object:
+            assert payload["unified"] is True
+            return cli.CreatedSingleGame(
+                game_id="single_game_unified",
+                mode="single_game",
+                game_seed=payload["game"]["game_seed"],
+                layout_source="payload",
+                seat_order=[0, 1],
+                join_links={},
+                unified_join_link="http://127.0.0.1:1212/join/unified",
+                capabilities=("unified_manual_v1",),
+            )
+
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(cli, "run_persistent_single_game", lambda **_kwargs: None)
+    monkeypatch.setattr(cli.webbrowser, "open", opened_urls.append)
+
+    assert cli.main(["--unified", "--num-players", "2"]) == 0
+
+    assert opened_urls == ["http://127.0.0.1:1212/join/unified"]
+    assert stack_stops == ["stop"]
+
+
+def test_unified_command_fails_closed_before_opening_browser(
+    monkeypatch, capsys
+) -> None:
+    opened_urls: list[str] = []
+    stack_stops: list[str] = []
+    monkeypatch.setattr(
+        cli,
+        "resolve_seeded_initial_layout",
+        lambda _seed, *, num_players: SeededInitialLayout(
+            deck_order=[],
+            seat_order=list(range(num_players)),
+            roster_player_to_seat_id={
+                seat: f"seat_{seat}" for seat in range(num_players)
+            },
+        ),
+    )
+
+    class FakeStack:
+        control_base_url = "http://127.0.0.1:8081"
+
+        def __init__(self, *, compose_file, control_port):
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            stack_stops.append("stop")
+
+    class IncompatibleClient:
+        def __init__(self, *, base_url: str, admin_token: str):
+            pass
+
+        def create_single_game(self, payload: dict) -> object:
+            return cli.CreatedSingleGame(
+                game_id="single_game_legacy",
+                mode="single_game",
+                game_seed=payload["game"]["game_seed"],
+                layout_source="payload",
+                seat_order=[0, 1],
+                join_links={"roster_player_0": "http://127.0.0.1:1212/join/alice"},
+            )
+
+    monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
+    monkeypatch.setattr(cli, "ResearchControlClient", IncompatibleClient)
+    monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
+    monkeypatch.setattr(cli, "run_persistent_single_game", lambda **_kwargs: None)
+    monkeypatch.setattr(cli.webbrowser, "open", opened_urls.append)
+
+    assert cli.main(["--unified", "--num-players", "2"]) == 1
+    assert opened_urls == []
+    assert stack_stops == ["stop"]
+    error_output = capsys.readouterr().err
+    assert "running Hanabi.live image or protocol is stale" in error_output
+    assert "Saved Replay" not in error_output
+
+
+def test_top_level_help_discovers_the_unified_command(capsys) -> None:
+    with pytest.raises(SystemExit) as help_exit:
+        cli.main(["--help"])
+
+    assert help_exit.value.code == 0
+    help_output = capsys.readouterr().out
+    assert "hanabi-live --unified --num-players 5" in help_output
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        ["--config", "custom.yaml"],
+        ["--player1", "random"],
+        ["--set", "players.0=random"],
+        ["--mode", "pregame_table"],
+    ],
+)
+def test_unified_command_rejects_configuration_and_roster_overrides(
+    override: list[str], capsys
+) -> None:
+    exit_code = cli.main(["--unified", "--num-players", "5", *override])
+
+    assert exit_code == 2
+    assert (
+        "--unified constructs its game without configuration overrides"
+        in capsys.readouterr().err
+    )
 
 
 def test_play_mints_willflame_join_sessions_after_game_creation(
@@ -1562,6 +1987,9 @@ players:
 
         def start(self) -> None:
             sequence.append("stack_start")
+
+        def stop(self, **_kwargs: object) -> None:
+            sequence.append("stack_stop")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -1666,6 +2094,7 @@ players:
         "willflame_healthy",
         "live_slice",
         "willflame_shutdown",
+        "stack_stop",
     ]
 
 
@@ -1695,6 +2124,9 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
 
         def start(self) -> None:
             sequence.append("stack_start")
+
+        def stop(self, **_kwargs: object) -> None:
+            sequence.append("stack_stop")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -1807,6 +2239,7 @@ def test_top_level_player_flags_default_to_single_game_with_generated_seed(
         "willflame_healthy",
         "live_slice",
         "willflame_shutdown",
+        "stack_stop",
     ]
     assert "generated seed: 4242" in capsys.readouterr().out
 
@@ -1974,6 +2407,9 @@ players:
         def start(self) -> None:
             sequence.append("base_stack_start")
 
+        def stop(self, **_kwargs: object) -> None:
+            sequence.append("base_stack_stop")
+
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
             assert base_url == "http://127.0.0.1:8081"
@@ -2073,6 +2509,7 @@ players:
         "willflame_healthy",
         "live_slice",
         "willflame_shutdown",
+        "base_stack_stop",
     ]
     output = capsys.readouterr().out
     willflame_setup = output.find("Start Willflame bots")
@@ -2158,6 +2595,44 @@ def test_play_opens_every_local_human_magic_join_link(monkeypatch) -> None:
     ]
 
 
+def test_unified_browser_open_helper_never_falls_back_to_player_links(
+    monkeypatch,
+) -> None:
+    opened_urls: list[str] = []
+    created_game = cli.CreatedSingleGame(
+        game_id="single_game_legacy",
+        mode="single_game",
+        game_seed=300,
+        layout_source="payload",
+        seat_order=[0, 1],
+        join_links={
+            "roster_player_0": "http://127.0.0.1:1212/join/alice",
+            "roster_player_1": "http://127.0.0.1:1212/join/bob",
+        },
+    )
+    payload = {
+        "unified": True,
+        "roster_players": [
+            {
+                "roster_player_id": "roster_player_0",
+                "type": "human",
+                "location": "local",
+            },
+            {
+                "roster_player_id": "roster_player_1",
+                "type": "human",
+                "location": "local",
+            },
+        ],
+    }
+    monkeypatch.setattr(cli.webbrowser, "open", opened_urls.append)
+
+    with pytest.raises(cli.UnifiedProtocolError, match="protocol is stale"):
+        cli._open_local_human_links(created_game, payload)
+
+    assert opened_urls == []
+
+
 def test_play_local_human_only_single_game_opens_two_links_and_waits(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -2230,9 +2705,7 @@ players:
     monkeypatch.setattr(cli, "resolve_seeded_initial_layout", fake_layout)
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
-    monkeypatch.setattr(
-        cli, "run_persistent_single_game", interrupt_persistent_runner
-    )
+    monkeypatch.setattr(cli, "run_persistent_single_game", interrupt_persistent_runner)
     monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened_urls.append(url))
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
@@ -2250,12 +2723,10 @@ players:
     assert "Create single game" in output.out
     assert "single_game_500" in output.out
     assert (
-        "  join Local Human 1: http://127.0.0.1:8081/join/local-human-0"
-        in output.out
+        "  join Local Human 1: http://127.0.0.1:8081/join/local-human-0" in output.out
     )
     assert (
-        "  join Local Human 2: http://127.0.0.1:8081/join/local-human-1"
-        in output.out
+        "  join Local Human 2: http://127.0.0.1:8081/join/local-human-1" in output.out
     )
     assert "Keep this terminal open while the session is active." in output.out
     assert "Press Ctrl-C when finished to shut down the game." in output.out
@@ -2304,6 +2775,9 @@ players:
 
         def start(self) -> None:
             lifecycle.append("stack_started")
+
+        def stop(self, **_kwargs: object) -> None:
+            lifecycle.append("stack_stopped")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -2373,11 +2847,11 @@ players:
     assert "stack_started" in lifecycle
     assert lifecycle.index("tunnel_started") < lifecycle.index("tunnel_verified")
     assert lifecycle.index("tunnel_verified") < lifecycle.index("tunnel_shutdown")
+    assert lifecycle.index("tunnel_shutdown") < lifecycle.index("stack_stopped")
     output = capsys.readouterr().out
     assert f"{'Ravi':<16} http://127.0.0.1:8081/join/local-human" in output
     assert (
-        f"{'Alicia':<16} "
-        "https://quiet-river-123.trycloudflare.com/join/remote-human"
+        f"{'Alicia':<16} " "https://quiet-river-123.trycloudflare.com/join/remote-human"
     ) in output
     assert "Remote Human URL:" not in output
     assert "/models/random" not in output
@@ -2477,9 +2951,7 @@ players:
     monkeypatch.setattr(cli, "DockerComposeStack", FakeStack)
     monkeypatch.setattr(cli, "ResearchControlClient", FakeClient)
     monkeypatch.setattr(cli, "CloudflareQuickTunnel", FakeTunnel)
-    monkeypatch.setattr(
-        cli, "run_persistent_single_game", interrupt_persistent_runner
-    )
+    monkeypatch.setattr(cli, "run_persistent_single_game", interrupt_persistent_runner)
     monkeypatch.setattr(cli.webbrowser, "open", open_browser)
     monkeypatch.setattr(cli.secrets, "token_urlsafe", lambda _n: "token")
 
@@ -2527,6 +2999,84 @@ def test_play_cleanup_stops_owned_stack_when_tunnel_shutdown_is_interrupted() ->
         )
 
     assert events == ["tunnel_shutdown", "stack_stopped"]
+
+
+def test_play_cleanup_stops_owned_stack_after_normal_completion() -> None:
+    events: list[object] = []
+
+    class FakeTunnel:
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+
+    class FakeWillflameRuntime:
+        def shutdown(self) -> None:
+            events.append("willflame_shutdown")
+
+    class FakeStack:
+        def stop(self, **kwargs: object) -> None:
+            events.append(("stack_stopped", kwargs))
+
+    cli._cleanup_play_session(
+        tunnel=FakeTunnel(),
+        willflame_runtime=FakeWillflameRuntime(),
+        stack=FakeStack(),
+        interrupted=False,
+        owns_stack=True,
+    )
+
+    assert events == [
+        "tunnel_shutdown",
+        "willflame_shutdown",
+        (
+            "stack_stopped",
+            {"include_remote_profile": False, "remove_orphans": False},
+        ),
+    ]
+
+
+def test_willflame_start_failure_shuts_remote_access_and_owned_stack(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    events: list[object] = []
+
+    class FakeTunnel:
+        def shutdown(self) -> None:
+            events.append("tunnel_shutdown")
+
+    class FakeStack:
+        def stop(self, **kwargs: object) -> None:
+            events.append(("stack_stopped", kwargs))
+
+    def fail_willflame_start(*_args, **_kwargs):
+        raise RuntimeError("willflame failed")
+
+    monkeypatch.setattr(
+        cli,
+        "_start_willflame_runtime_for_session",
+        fail_willflame_start,
+    )
+    args = cli.argparse.Namespace(profile=False)
+
+    with pytest.raises(RuntimeError, match="willflame failed"):
+        cli._start_willflame_runtime_with_session_cleanup(
+            args,
+            control_client=object(),
+            session_id="single_game_1",
+            payload={},
+            replay_dir=tmp_path,
+            tunnel=FakeTunnel(),
+            stack=FakeStack(),
+            owns_stack=True,
+        )
+
+    assert events == [
+        "tunnel_shutdown",
+        (
+            "stack_stopped",
+            {"include_remote_profile": False, "remove_orphans": True},
+        ),
+    ]
 
 
 def test_play_cleanup_starts_owned_shutdown_tasks_concurrently(monkeypatch) -> None:
@@ -2805,6 +3355,9 @@ players:
         def start(self) -> None:
             events.append("stack_start")
 
+        def stop(self, **_kwargs: object) -> None:
+            events.append("stack_stop")
+
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
             assert base_url == "http://127.0.0.1:8081"
@@ -2867,6 +3420,7 @@ players:
     output = capsys.readouterr()
     assert exit_code == 0
     assert events.index("tunnel_start") < events.index("tunnel_verify")
+    assert events.index("tunnel_shutdown") < events.index("stack_stop")
     assert "https://quiet-river-123.trycloudflare.com/join/remote-human" in output.out
     assert "NGROK_AUTHTOKEN" not in output.out
     assert "NGROK_AUTHTOKEN" not in output.err
@@ -2922,6 +3476,9 @@ players:
             if tunnel_started.wait(timeout=0.2):
                 events.append("tunnel_raced_stack_start")
             events.append("stack_start_end")
+
+        def stop(self, **_kwargs: object) -> None:
+            events.append("stack_stop")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -2988,6 +3545,7 @@ players:
     assert events.index("tunnel_verify") > events.index("create_game")
     assert events.index("summary_remote_link") > events.index("create_game")
     assert events.index("summary_remote_link") > events.index("tunnel_verify")
+    assert events.index("tunnel_shutdown") < events.index("stack_stop")
     assert opened_urls == ["http://127.0.0.1:8081/join/local-human"]
     output = capsys.readouterr().out
     assert "Status: ready" in output
@@ -3055,6 +3613,9 @@ players:
         def start(self) -> None:
             events.append("stack_start")
 
+        def stop(self, **_kwargs: object) -> None:
+            events.append("stack_stop")
+
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
             assert base_url == "http://127.0.0.1:8081"
@@ -3119,6 +3680,7 @@ players:
     assert events.count("tunnel_shutdown") == 1
     assert events.index("tunnel_verify") < events.index("live_slice")
     assert events.index("live_slice") < events.index("tunnel_shutdown")
+    assert events.index("tunnel_shutdown") < events.index("stack_stop")
     output = capsys.readouterr().out
     assert "Remote human links" in output
     assert (
@@ -3126,8 +3688,7 @@ players:
         "https://quiet-river-123.trycloudflare.com/join/remote-human-a"
     ) in output
     assert (
-        f"{'Zach':<16} "
-        "https://quiet-river-123.trycloudflare.com/join/remote-human-b"
+        f"{'Zach':<16} " "https://quiet-river-123.trycloudflare.com/join/remote-human-b"
     ) in output
     assert output.count("https://quiet-river-123.trycloudflare.com/join/") == 2
     assert "remote-human-a" in output
@@ -3174,6 +3735,9 @@ players:
             events.append("stack_failed")
             raise RuntimeError("stack startup failed")
 
+        def stop(self) -> None:
+            events.append("stack_stop")
+
     class LateStartingTunnel:
         public_base_url = "https://quiet-river-123.trycloudflare.com"
 
@@ -3213,6 +3777,7 @@ players:
     )
 
     assert exit_code == 1
+    # Stack.start owns cleanup and ownership-release for its own failure path.
     assert events == ["stack_failed"]
     assert len(tunnel_instances) == 1
     assert not tunnel_instances[0].running
@@ -3310,6 +3875,7 @@ def test_remote_join_access_retries_unreachable_cloudflare_url(monkeypatch) -> N
 def test_play_does_not_start_tunnel_for_bot_only_single_game(
     tmp_path, monkeypatch, capsys
 ) -> None:
+    stack_stops: list[str] = []
     config_path = tmp_path / "play.yaml"
     config_path.write_text("""
 mode: single_game
@@ -3335,6 +3901,9 @@ players:
 
         def start(self) -> None:
             return None
+
+        def stop(self, **_kwargs: object) -> None:
+            stack_stops.append("stop")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -3374,6 +3943,7 @@ players:
     exit_code = cli.main(["play", "--config", str(config_path), "--no-browser"])
 
     assert exit_code == 0
+    assert stack_stops == ["stop"]
     output = capsys.readouterr().out
     assert "Create single game" in output
     assert "single_game_303" in output
@@ -3383,6 +3953,7 @@ players:
 def test_play_runs_random_bot_live_slice_and_writes_replay(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
+    stack_stops: list[str] = []
     config_path = tmp_path / "single_game_local_random_bot.yaml"
     replay_dir = tmp_path / "replays"
     config_path.write_text("""
@@ -3413,6 +3984,9 @@ players:
 
         def start(self) -> None:
             return None
+
+        def stop(self, **_kwargs: object) -> None:
+            stack_stops.append("stop")
 
     class FakeClient:
         submitted_actions: list[dict] = []
@@ -3502,6 +4076,7 @@ players:
     )
 
     assert exit_code == 130
+    assert stack_stops == ["stop"]
     output = capsys.readouterr().out
     assert "  join Local Human: http://127.0.0.1:8081/join/local-human" in output
     assert "replay written:" in output
@@ -3522,12 +4097,14 @@ players:
         {
             "seat_id": "seat_0",
             "roster_player_id": "roster_player_1",
+            "controller_roster_player_id": "roster_player_1",
             "type": "bot",
             "runtime": {"kind": "random"},
         },
         {
             "seat_id": "seat_1",
             "roster_player_id": "roster_player_0",
+            "controller_roster_player_id": "roster_player_0",
             "type": "human",
             "runtime": {"kind": "human", "location": "local"},
         },
@@ -3618,6 +4195,7 @@ players:
 def test_play_creates_pregame_table_and_runs_repeated_slice(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
+    stack_stops: list[str] = []
     config_path = tmp_path / "pregame_table.yaml"
     replay_dir = tmp_path / "replays"
     config_path.write_text("""
@@ -3650,6 +4228,9 @@ players:
 
         def start(self) -> None:
             return None
+
+        def stop(self, **_kwargs: object) -> None:
+            stack_stops.append("stop")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -3708,6 +4289,7 @@ players:
     )
 
     assert exit_code == 0
+    assert stack_stops == ["stop"]
     assert created_payloads[0]["mode"] == "pregame_table"
     assert created_payloads[0]["game"]["game_index"] == 0
     assert repeated_runs[0]["created_table"].table_id == "pregame_table_800"
@@ -3771,6 +4353,9 @@ players:
 
         def start(self) -> None:
             lifecycle.append("stack_started")
+
+        def stop(self, **_kwargs: object) -> None:
+            lifecycle.append("stack_stopped")
 
     class FakeClient:
         def __init__(self, *, base_url: str, admin_token: str):
@@ -3855,6 +4440,7 @@ players:
     assert lifecycle.index("tunnel_started") < lifecycle.index("tunnel_verified")
     assert lifecycle.index("tunnel_verified") < lifecycle.index("pregame_slice_started")
     assert lifecycle.index("pregame_slice_started") < lifecycle.index("tunnel_shutdown")
+    assert lifecycle.index("tunnel_shutdown") < lifecycle.index("stack_stopped")
     assert [payload["game_seed"] for payload in published_layouts] == [900, 901]
     output = capsys.readouterr().out
     assert "Remote human link" in output

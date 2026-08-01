@@ -31,6 +31,9 @@ data_output/
 artifacts/
 
 third_party/hanabi-live/.git
+third_party/hanabi-live/.husky/_/
+third_party/hanabi-live/hanabi-live
 third_party/hanabi-live/logs/
+third_party/hanabi-live/packages/data/src/version.js
 third_party/hanabi-live/public/css/main.*.min.css
 third_party/hanabi-live/public/js/bundles/*

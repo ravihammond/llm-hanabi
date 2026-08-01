@@ -36,6 +36,8 @@ from hanabi_live.control_api import (
     CreatedSingleGame,
     OpenedReplay,
     ResearchControlClient,
+    UnifiedProtocolError,
+    validate_unified_create_response,
 )
 from hanabi_live.pregame_table import run_pregame_table_acceptance_slice
 from hanabi_live.replay import ReplayOpenError, load_saved_replay
@@ -51,6 +53,7 @@ from hanabi_live.willflame import (
 
 _PLAY_DEFAULT_COMMANDS = {"play", "replay", "doctor"}
 _DEFAULT_PLAY_CONFIG = {"mode": "single_game", "game": {}}
+_UNIFIED_SEAT_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily", "Felix")
 _ACTIVE_SETUP_REPORTER = None
 _ACTIVE_SETUP_REPORTER_LOCK = threading.RLock()
 # Two-character frames trace left -> top -> right -> bottom.
@@ -109,6 +112,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ReplayOpenError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except UnifiedProtocolError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except ControlApiError as exc:
         print(
             f"error: failed to import/open Saved Replay via local control API: {exc}",
@@ -125,8 +131,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _run_play(args: argparse.Namespace) -> int:
+    _validate_unified_args(args)
     with timing.span("config.load"):
-        config = _load_play_config(args.config)
+        config = (
+            _unified_play_config(getattr(args, "num_players", None))
+            if getattr(args, "unified", False)
+            else _load_play_config(args.config)
+        )
     named_overrides = {
         "mode": args.mode,
         "anonymous": args.anonymous,
@@ -169,15 +180,10 @@ def _run_play(args: argparse.Namespace) -> int:
         raise ConfigError("--pregame-games must be a positive integer.")
 
     startup_stack = None
-    previous_session_cleanup = None
     if not args.no_start_stack:
         startup_stack = _build_stack(args)
-        previous_session_cleanup = _begin_previous_session_cleanup(startup_stack)
 
     _print_play_overview(resolved, seed_was_generated=seed_was_generated)
-    if previous_session_cleanup is not None:
-        _finish_previous_session_cleanup(previous_session_cleanup)
-        previous_session_cleanup = None
     if "seeded_initial_layout" in resolved:
         payload = copy.deepcopy(resolved)
     else:
@@ -217,12 +223,17 @@ def _run_play(args: argparse.Namespace) -> int:
                     )
                 )
                 tunnel = None
-            willflame_runtime, willflame_specs = _start_willflame_runtime_for_session(
-                args,
-                control_client=control_client,
-                session_id=created_game.game_id,
-                payload=payload,
-                replay_dir=Path(args.replay_dir),
+            willflame_runtime, willflame_specs = (
+                _start_willflame_runtime_with_session_cleanup(
+                    args,
+                    control_client=control_client,
+                    session_id=created_game.game_id,
+                    payload=payload,
+                    replay_dir=Path(args.replay_dir),
+                    tunnel=tunnel,
+                    stack=stack,
+                    owns_stack=owns_stack,
+                )
             )
         interrupted = False
         try:
@@ -297,12 +308,17 @@ def _run_play(args: argparse.Namespace) -> int:
                     )
                 )
                 tunnel = None
-            willflame_runtime, willflame_specs = _start_willflame_runtime_for_session(
-                args,
-                control_client=control_client,
-                session_id=created_table.table_id,
-                payload=payload,
-                replay_dir=Path(args.replay_dir),
+            willflame_runtime, willflame_specs = (
+                _start_willflame_runtime_with_session_cleanup(
+                    args,
+                    control_client=control_client,
+                    session_id=created_table.table_id,
+                    payload=payload,
+                    replay_dir=Path(args.replay_dir),
+                    tunnel=tunnel,
+                    stack=stack,
+                    owns_stack=owns_stack,
+                )
             )
         interrupted = False
         try:
@@ -359,12 +375,7 @@ def _run_profile(args: argparse.Namespace) -> int:
     """Measure one real Single Game startup and its normal teardown path."""
 
     stack = _build_stack(args)
-    try:
-        stack.stop()
-    except BaseException as exc:
-        return _print_profile_preparation_failure(exc)
-
-    timing.enable(initial_state="prepared-cold")
+    timing.enable(initial_state="stack-owned-lifecycle")
     exit_code = 0
     suppressed_output = io.StringIO()
     play_args = _profile_play_args(args)
@@ -378,7 +389,7 @@ def _run_profile(args: argparse.Namespace) -> int:
             except BaseException as exc:
                 timing.fail("profile.lifecycle", exc)
                 exit_code = _profile_failure_exit_code(exc)
-                if not play_args._profile_cleanup_started:
+                if play_args._stack_started and not play_args._profile_cleanup_started:
                     try:
                         with timing.span("shutdown.stack"):
                             stack.stop()
@@ -415,22 +426,11 @@ def _profile_play_args(args: argparse.Namespace) -> argparse.Namespace:
         "game_timeout": None,
         "bot_action_delay": DEFAULT_BOT_ACTION_DELAY_SECONDS,
         "profile": True,
+        "_stack_started": False,
         "_profile_cleanup_started": False,
     }
     values.update({f"player{player_number}": None for player_number in range(1, 7)})
     return argparse.Namespace(**values)
-
-
-def _print_profile_preparation_failure(error: BaseException) -> int:
-    timing.enable(initial_state="preparation-failed")
-    try:
-        timing.fail("prepare.clean_state", error)
-        timing.mark("process.exit")
-        report = timing.render()
-    finally:
-        timing.disable()
-    print(report)
-    return _profile_failure_exit_code(error)
 
 
 def _profile_failure_exit_code(error: BaseException) -> int:
@@ -465,28 +465,6 @@ class _ShutdownTask:
     done_detail: str
     warning: str
     action: Callable[[], None]
-
-
-class _PreviousSessionCleanup:
-    def __init__(self, stack: DockerComposeStack) -> None:
-        self.stack = stack
-        self.checked = threading.Event()
-        self._lock = threading.Lock()
-        self._has_previous_services = False
-        self._executor = ThreadPoolExecutor(max_workers=1)
-        self.future = self._executor.submit(_run_previous_session_cleanup, self)
-
-    def mark_checked(self, has_previous_services: bool) -> None:
-        with self._lock:
-            self._has_previous_services = has_previous_services
-        self.checked.set()
-
-    def has_previous_services(self) -> bool:
-        with self._lock:
-            return self._has_previous_services
-
-    def shutdown_executor(self) -> None:
-        self._executor.shutdown(wait=True)
 
 
 class _SetupReporter:
@@ -640,64 +618,6 @@ def _setup_tasks_for_payload(payload: dict) -> list[_SetupTask]:
     return tasks
 
 
-def _begin_previous_session_cleanup(
-    stack: DockerComposeStack,
-) -> _PreviousSessionCleanup:
-    return _PreviousSessionCleanup(stack)
-
-
-def _run_previous_session_cleanup(
-    cleanup: _PreviousSessionCleanup,
-) -> bool:
-    try:
-        with timing.span("previous_stack.inspect"):
-            has_previous_services = _stack_has_existing_services(cleanup.stack)
-    except BaseException:
-        cleanup.mark_checked(False)
-        raise
-    cleanup.mark_checked(has_previous_services)
-    if not has_previous_services:
-        return False
-    with timing.span("previous_stack.stop"):
-        cleanup.stack.stop()
-    return True
-
-
-def _finish_previous_session_cleanup(
-    cleanup: _PreviousSessionCleanup,
-) -> None:
-    cleanup.checked.wait()
-    if not cleanup.has_previous_services():
-        try:
-            cleanup.future.result()
-        finally:
-            cleanup.shutdown_executor()
-        return
-
-    _print_section("Previous Session Cleanup")
-    reporter = _SetupReporter(
-        [_SetupTask("previous_services", "Stop previous Hanabi.live services")]
-    )
-    reporter.start()
-    try:
-        reporter.update("previous_services", "running", "stopping services")
-        cleanup.future.result()
-        reporter.update("previous_services", "done", "stopped")
-    except Exception:
-        reporter.update("previous_services", "failed", "cleanup failed")
-        raise
-    finally:
-        reporter.finish()
-        cleanup.shutdown_executor()
-
-
-def _stack_has_existing_services(stack: DockerComposeStack) -> bool:
-    checker = getattr(stack, "has_existing_services", None)
-    if callable(checker):
-        return bool(checker())
-    return _stack_is_running(stack)
-
-
 def _setup_update(task_id: str, status: str, detail: str | None = None) -> None:
     with _ACTIVE_SETUP_REPORTER_LOCK:
         reporter = _ACTIVE_SETUP_REPORTER
@@ -769,6 +689,11 @@ def _print_play_overview(payload: dict, *, seed_was_generated: bool) -> None:
         _print_key_value("generated seed", str(game["seed"]))
     _print_key_value("resolved Game Seed", str(game["game_seed"]))
     _print_key_value("players", _player_summary(payload))
+    if game.get("identity_display") == "seat_names":
+        seat_names = ", ".join(
+            f"{seat} {name}" for seat, name in enumerate(game["seat_display_names"])
+        )
+        _print_key_value("physical seats", seat_names)
 
 
 def _player_summary(payload: dict) -> str:
@@ -885,6 +810,49 @@ def _load_play_config(config_path: str | None) -> dict:
     return load_config(Path(config_path))
 
 
+def _unified_play_config(num_players: int | None) -> dict:
+    if num_players is None:
+        raise ConfigError("--unified requires --num-players.")
+    if not 2 <= num_players <= len(_UNIFIED_SEAT_NAMES):
+        raise ConfigError("--num-players must be between 2 and 6.")
+    return {
+        "mode": "single_game",
+        "unified": True,
+        "game": {
+            "identity_display": "seat_names",
+            "seat_display_names": list(_UNIFIED_SEAT_NAMES[:num_players]),
+        },
+        "players": [
+            {"human": {"location": "local", "required_seat": seat}}
+            for seat in range(num_players)
+        ],
+    }
+
+
+def _validate_unified_args(args: argparse.Namespace) -> None:
+    if not getattr(args, "unified", False):
+        if getattr(args, "num_players", None) is not None:
+            raise ConfigError("--num-players requires --unified.")
+        return
+    has_player_override = any(
+        getattr(args, f"player{player_number}") is not None
+        for player_number in range(1, 7)
+    )
+    if any(
+        (
+            args.config is not None,
+            args.mode is not None,
+            args.identity_display is not None,
+            args.anonymous is not None,
+            bool(args.set_overrides),
+            has_player_override,
+        )
+    ):
+        raise ConfigError(
+            "--unified constructs its game without configuration overrides."
+        )
+
+
 def _run_replay_open(args: argparse.Namespace) -> int:
     replay = load_saved_replay(Path(args.path))
     opened = _start_stack_and_open_replay(args, replay)
@@ -901,17 +869,22 @@ def _run_build(args: argparse.Namespace) -> int:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="hanabi-live")
+    parser = argparse.ArgumentParser(
+        prog="hanabi-live",
+        epilog="Unified manual game: hanabi-live --unified --num-players 5",
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     play = subparsers.add_parser("play")
+    play.add_argument("--unified", action="store_true")
+    play.add_argument("--num-players", type=int)
     play.add_argument("--config")
     play.add_argument("--mode", choices=["single_game", "pregame_table"])
     play.add_argument("--seed", type=int)
     play.add_argument("--game-index", type=int)
     play.add_argument(
         "--identity-display",
-        choices=["anonymous", "show_display_names"],
+        choices=["anonymous", "seat_names", "show_display_names"],
     )
     play.add_argument(
         "--anonymous",
@@ -981,8 +954,16 @@ def _start_stack_and_create_single_game(
         admin_token=admin_token,
     )
     _setup_update("session", "running", "creating")
-    with timing.span("session.create"):
-        created_game = client.create_single_game(payload)
+    try:
+        with timing.span("session.create"):
+            created_game = client.create_single_game(payload)
+        if payload.get("unified") is True:
+            validate_unified_create_response(created_game)
+    except BaseException:
+        if owns_stack:
+            _mark_profile_cleanup_started(args)
+            _stop_stack_after_setup_failure(stack)
+        raise
     _setup_update("session", "done", created_game.game_id)
     return created_game, client, stack, owns_stack
 
@@ -1008,8 +989,14 @@ def _start_stack_and_create_pregame_table(
         admin_token=admin_token,
     )
     _setup_update("session", "running", "creating")
-    with timing.span("session.create"):
-        created_table = client.create_pregame_table(payload)
+    try:
+        with timing.span("session.create"):
+            created_table = client.create_pregame_table(payload)
+    except BaseException:
+        if owns_stack:
+            _mark_profile_cleanup_started(args)
+            _stop_stack_after_setup_failure(stack)
+        raise
     _setup_update("session", "done", created_table.table_id)
     return created_table, client, stack, owns_stack
 
@@ -1034,10 +1021,8 @@ def _prepare_control_api_stack(
     if stack is None:
         stack = _build_stack(args)
     existing_token = os.environ.get("HANABI_LIVE_ADMIN_TOKEN")
-    if _stack_is_running(stack):
-        if replace_existing:
-            _replace_existing_control_api_stack(stack)
-        elif existing_token:
+    if not replace_existing and _stack_is_running(stack):
+        if existing_token:
             _setup_update("stack", "done", f"reusing {stack.control_base_url}")
             return stack, existing_token, False
         else:
@@ -1057,32 +1042,17 @@ def _prepare_control_api_stack(
         try:
             _setup_update("stack", "running", "starting local server")
             stack.start()
+            if hasattr(args, "_stack_started"):
+                args._stack_started = True
             _setup_update("stack", "done", stack.control_base_url)
-        except KeyboardInterrupt:
-            if not getattr(args, "profile", False):
-                _stop_stack_after_interrupt(stack)
-            raise
-        except Exception:
+        except BaseException:
             _setup_update("stack", "failed", "startup failed")
-            if not getattr(args, "profile", False):
-                _stop_stack_after_setup_failure(stack)
             raise
     finally:
         _restore_env_var("HANABI_LIVE_ADMIN_TOKEN", prior_token)
         _restore_env_var("HANABI_LIVE_LOCALHOST_PORT", prior_localhost_port)
         _restore_env_var("LOCALHOST_PORT", prior_fork_localhost_port)
     return stack, admin_token, True
-
-
-def _replace_existing_control_api_stack(stack: DockerComposeStack) -> None:
-    _setup_update("stack", "running", "stopping existing stack")
-    with timing.span("stack.stop_existing"):
-        stack.stop()
-    if _stack_is_running(stack):
-        raise RuntimeError(
-            "Local Hanabi.live control API is still running after stop; "
-            "stop it manually or set HANABI_LIVE_ADMIN_TOKEN to reuse it."
-        )
 
 
 def _build_stack(args: argparse.Namespace) -> DockerComposeStack:
@@ -1162,7 +1132,8 @@ def _start_remote_human_setup(
     try:
         remote_access = _start_remote_join_access(tunnel)
     except BaseException:
-        if owns_stack and not getattr(args, "profile", False):
+        if owns_stack:
+            _mark_profile_cleanup_started(args)
             _stop_stack_after_setup_failure(stack)
         raise
 
@@ -1184,18 +1155,11 @@ def _created_session_id(
     return created_session.table_id
 
 
-def _stop_stack_after_interrupt(
-    stack: DockerComposeStack,
-) -> None:
-    prior_sigint_handler = signal.getsignal(signal.SIGINT)
-    try:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        _stop_stack_with_shutdown_reporter(
-            stack,
-            running_detail="Ctrl-C received",
-        )
-    finally:
-        signal.signal(signal.SIGINT, prior_sigint_handler)
+def _mark_profile_cleanup_started(args: argparse.Namespace) -> None:
+    """Record that an in-profile failure path already owns stack cleanup."""
+
+    if getattr(args, "profile", False):
+        args._profile_cleanup_started = True
 
 
 def _cleanup_play_session(
@@ -1221,6 +1185,16 @@ def _cleanup_play_session(
             continue
         try:
             resource.shutdown()
+        except BaseException as exc:
+            if first_base_exception is None:
+                first_base_exception = exc
+    if owns_stack:
+        try:
+            with timing.span("shutdown.stack"):
+                stack.stop(
+                    include_remote_profile=tunnel is None,
+                    remove_orphans=willflame_runtime is None,
+                )
         except BaseException as exc:
             if first_base_exception is None:
                 first_base_exception = exc
@@ -1548,6 +1522,38 @@ def _start_willflame_runtime_for_session(
         raise
 
 
+def _start_willflame_runtime_with_session_cleanup(
+    args: argparse.Namespace,
+    *,
+    control_client: ResearchControlClient,
+    session_id: str,
+    payload: dict,
+    replay_dir: Path,
+    tunnel: RemoteJoinAccess | None,
+    stack: DockerComposeStack,
+    owns_stack: bool,
+) -> tuple[DockerComposeWillflameRuntime | None, list[WillflameRuntimeSpec]]:
+    """Start Willflame or release every already-started session resource."""
+
+    try:
+        return _start_willflame_runtime_for_session(
+            args,
+            control_client=control_client,
+            session_id=session_id,
+            payload=payload,
+            replay_dir=replay_dir,
+        )
+    except BaseException:
+        _mark_profile_cleanup_started(args)
+        _cleanup_play_session(
+            tunnel=tunnel,
+            stack=stack,
+            interrupted=False,
+            owns_stack=owns_stack,
+        )
+        raise
+
+
 def _control_client_admin_token(control_client: ResearchControlClient) -> str | None:
     token = getattr(control_client, "admin_token", None)
     if token is None:
@@ -1699,6 +1705,9 @@ def _join_link_rows(
     tunnel: RemoteJoinAccess | None,
     locations: set[str] | None = None,
 ) -> list[tuple[str, str]]:
+    unified_join_link = _validated_unified_join_link(created_game, payload)
+    if unified_join_link is not None:
+        return [("Unified manual game", unified_join_link)]
     human_players = {
         player["roster_player_id"]: player
         for player in payload["roster_players"]
@@ -1709,9 +1718,8 @@ def _join_link_rows(
         player = human_players.get(roster_player_id)
         if player is None:
             spectator = payload.get("hsm_debug_spectator")
-            if (
-                isinstance(spectator, dict)
-                and roster_player_id == spectator.get("identity")
+            if isinstance(spectator, dict) and roster_player_id == spectator.get(
+                "identity"
             ):
                 rows.append(("HSM Debug Spectator", join_link))
             continue
@@ -1742,6 +1750,10 @@ def _join_link_player_label(player: dict) -> str:
 def _open_local_human_links(
     created_game: CreatedSingleGame | CreatedPregameTable, payload: dict
 ) -> None:
+    unified_join_link = _validated_unified_join_link(created_game, payload)
+    if unified_join_link is not None:
+        webbrowser.open(unified_join_link)
+        return
     local_human_ids = {
         player["roster_player_id"]
         for player in payload["roster_players"]
@@ -1750,6 +1762,24 @@ def _open_local_human_links(
     for roster_player_id, join_link in sorted(created_game.join_links.items()):
         if roster_player_id in local_human_ids:
             webbrowser.open(join_link)
+
+
+def _validated_unified_join_link(
+    created_game: CreatedSingleGame | CreatedPregameTable,
+    payload: dict,
+) -> str | None:
+    """Return the sole unified link, failing closed for incompatible responses."""
+
+    if payload.get("unified") is not True:
+        return None
+    if not isinstance(created_game, CreatedSingleGame):
+        raise UnifiedProtocolError(
+            "Unified mode requires a Single Game response; "
+            "the running Hanabi.live image or protocol is stale."
+        )
+    validate_unified_create_response(created_game)
+    assert created_game.unified_join_link is not None
+    return created_game.unified_join_link
 
 
 def _rewrite_join_link(join_link: str, public_base_url: str) -> str:

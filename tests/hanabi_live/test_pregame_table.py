@@ -129,10 +129,14 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
         )
 
     published_layouts: list[dict[str, Any]] = []
+    payload = _payload()
+    payload["roster_players"][0]["required_seat"] = 0
+    payload["game"]["identity_display"] = "seat_names"
+    payload["game"]["seat_display_names"] = ["Alice", "Bob"]
 
     manifest_path = run_pregame_table_acceptance_slice(
         created_table=created_table,
-        payload=_payload(),
+        payload=payload,
         replay_dir=tmp_path,
         games_to_complete=2,
         layout_resolver=fake_layout,
@@ -167,12 +171,20 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
     second_replay = json.loads(replay_paths[1].read_text())
     assert first_replay["seeded_initial_layout"]["seat_order"] == [1, 0]
     assert second_replay["seeded_initial_layout"]["seat_order"] == [0, 1]
+    assert [player["display_name"] for player in first_replay["players_by_seat"]] == [
+        "Alice",
+        "Bob",
+    ]
+    assert [player["display_name"] for player in second_replay["players_by_seat"]] == [
+        "Alice",
+        "Bob",
+    ]
 
     assert len(RecordingBridge.instances) == 1
     bridge = RecordingBridge.instances[0]
     assert [payload["game_index"] for payload in bridge.start_games] == [0, 1]
     assert [payload["game_seed"] for payload in bridge.start_games] == [700, 701]
-    assert bridge.start_games[0]["current_seat_id"] == "seat_0"
+    assert bridge.start_games[0]["current_seat_id"] == "seat_1"
     assert bridge.start_games[1]["current_seat_id"] == "seat_1"
     assert len(bridge.end_games) == 2
     assert bridge.shutdown_count == 1
@@ -199,6 +211,12 @@ def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
             "seat_order": [0, 1],
             "roster_player_to_seat_id": {"0": "seat_0", "1": "seat_1"},
         },
+    ]
+    assert [
+        published["controller_seat_assignments"] for published in published_layouts
+    ] == [
+        {"roster_player_0": "seat_0", "roster_player_1": "seat_1"},
+        {"roster_player_0": "seat_0", "roster_player_1": "seat_1"},
     ]
 
 

@@ -21,7 +21,7 @@ from hanabi_live.layout import (
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 
 SUPPORTED_MODES = {"single_game", "pregame_table"}
-IDENTITY_DISPLAY_MODES = {"anonymous", "show_display_names"}
+IDENTITY_DISPLAY_MODES = {"anonymous", "seat_names", "show_display_names"}
 HUMAN_LOCATIONS = {"local", "remote"}
 PLAYER_KINDS = {"human", "random", "model", "willflame"}
 PLAYER_DISPLAY_NAME_KEYS = ("name", "display_name")
@@ -135,13 +135,36 @@ def resolve_play_config(
     )
     roster_players = _resolve_players(
         mutable_config.get("players"),
-        reveal_identities=not game["anonymous"],
+        reveal_identities=game["identity_display"] == "show_display_names",
     )
+    required_seats = [
+        int(player["required_seat"])
+        for player in roster_players
+        if "required_seat" in player
+    ]
+    if any(seat >= len(roster_players) for seat in required_seats):
+        raise ConfigError(
+            "human.required_seat must identify a configured physical seat."
+        )
+    if len(set(required_seats)) != len(required_seats):
+        raise ConfigError("human.required_seat values must be unique.")
+    if game["identity_display"] == "seat_names":
+        seat_display_names = game["seat_display_names"]
+        if len(seat_display_names) != len(roster_players):
+            raise ConfigError(
+                "game.seat_display_names must contain exactly one name per "
+                "physical seat."
+            )
     resolved = {
         "mode": mode,
         "game": game,
         "roster_players": roster_players,
     }
+    unified = mutable_config.get("unified", False)
+    if not isinstance(unified, bool):
+        raise ConfigError("unified must be a boolean.")
+    if unified:
+        resolved["unified"] = True
     hsm_debug_spectator = mutable_config.get("hsm_debug_spectator", False)
     if not isinstance(hsm_debug_spectator, bool):
         raise ConfigError("hsm_debug_spectator must be a boolean.")
@@ -216,7 +239,7 @@ def resolve_play_config(
             )
         except ValueError as exc:
             raise ConfigError(f"seeded_initial_layout is invalid: {exc}") from exc
-        resolved["seeded_initial_layout"] = layout.to_dict()
+        resolved = attach_layout(resolved, layout)
     return resolved
 
 
@@ -227,7 +250,49 @@ def attach_layout(
 
     payload = copy.deepcopy(dict(resolved_config))
     payload["seeded_initial_layout"] = layout.to_dict()
+    payload["controller_seat_assignments"] = _controller_seat_assignments(
+        payload["roster_players"],
+        layout,
+    )
     return payload
+
+
+def _controller_seat_assignments(
+    roster_players: list[dict[str, Any]], layout: SeededInitialLayout
+) -> dict[str, str]:
+    """Resolve configured controllers onto seats after layout resolution."""
+
+    natural_seat_by_roster_index = {
+        roster_index: seat_index
+        for seat_index, roster_index in enumerate(layout.seat_order)
+    }
+    constrained = {
+        str(player["roster_player_id"]): int(player["required_seat"])
+        for player in roster_players
+        if "required_seat" in player
+    }
+    assignments = {
+        controller_id: f"seat_{seat_index}"
+        for controller_id, seat_index in constrained.items()
+    }
+    reserved_seats = set(constrained.values())
+    unconstrained = sorted(
+        (
+            natural_seat_by_roster_index[int(player["roster_index"])],
+            str(player["roster_player_id"]),
+        )
+        for player in roster_players
+        if "required_seat" not in player
+    )
+    available_seats = (
+        seat_index
+        for seat_index in range(len(roster_players))
+        if seat_index not in reserved_seats
+    )
+    # Preserve the natural controller order across the seats left by constraints.
+    for (_, controller_id), seat_index in zip(unconstrained, available_seats):
+        assignments[controller_id] = f"seat_{seat_index}"
+    return assignments
 
 
 def generate_seed() -> int:
@@ -319,7 +384,7 @@ def _resolve_game(
             f"game.seed + game.game_index must be an unsigned 32-bit integer "
             f"no greater than {MAX_GAME_SEED}."
         )
-    return {
+    resolved_game = {
         "seed": seed,
         "game_index": game_index,
         "game_seed": game_seed,
@@ -327,6 +392,21 @@ def _resolve_game(
         "anonymous": anonymous,
         "chat_enabled": chat_enabled,
     }
+    if identity_display != "seat_names" and "seat_display_names" in raw_game:
+        raise ConfigError(
+            "game.seat_display_names requires identity_display: seat_names."
+        )
+    if identity_display == "seat_names":
+        raw_seat_display_names = raw_game.get("seat_display_names")
+        if not isinstance(raw_seat_display_names, list) or any(
+            not isinstance(name, str) or not name.strip()
+            for name in raw_seat_display_names
+        ):
+            raise ConfigError(
+                "game.seat_display_names must be a list of non-empty strings."
+            )
+        resolved_game["seat_display_names"] = list(raw_seat_display_names)
+    return resolved_game
 
 
 def _resolve_identity_display(
@@ -488,7 +568,12 @@ def _resolve_human_player(
     elif isinstance(raw_settings, Mapping):
         _reject_unknown_player_settings(
             raw_settings,
-            allowed={"location", "hsm_debug", "hsm_physical_truth"},
+            allowed={
+                "location",
+                "hsm_debug",
+                "hsm_physical_truth",
+                "required_seat",
+            },
             field_name=f"players.{roster_index}.human",
         )
         location = raw_settings.get("location", "local")
@@ -533,6 +618,11 @@ def _resolve_human_player(
         player["hsm_debug_capability"] = capability
     if physical_truth:
         player["hsm_physical_truth_grant"] = True
+    if isinstance(raw_settings, Mapping) and "required_seat" in raw_settings:
+        player["required_seat"] = _coerce_non_negative_int(
+            raw_settings["required_seat"],
+            f"players.{roster_index}.human.required_seat",
+        )
     return player
 
 

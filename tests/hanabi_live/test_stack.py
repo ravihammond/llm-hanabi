@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import subprocess
 import sys
 import time
@@ -16,6 +17,8 @@ from hanabi_live.stack import (
     DockerComposeStack,
     DockerHealthError,
     DockerStackError,
+    DockerStackOwnershipError,
+    _project_resource_ids,
 )
 
 
@@ -26,6 +29,49 @@ def _as_compose_runner(
         return command_runner(command)
 
     return run
+
+
+def _compose_service_lookup_command(
+    env_file: Path,
+    compose_file: Path,
+) -> list[str]:
+    project_name = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+    ).compose_project_name
+    return [
+        "docker",
+        "compose",
+        "--project-name",
+        project_name,
+        "--env-file",
+        str(env_file),
+        "-f",
+        str(compose_file),
+        "--profile",
+        "remote",
+        "ps",
+        "-a",
+        "-q",
+    ]
+
+
+@pytest.fixture(autouse=True)
+def _stable_stack_source_fingerprint(monkeypatch) -> None:
+    """Keep stack lifecycle tests independent of a temporary Git checkout."""
+
+    monkeypatch.setattr(
+        stack_module,
+        "source_fingerprint",
+        lambda _repo: "test-source-fingerprint",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        stack_module,
+        "_project_resource_ids",
+        lambda _runner, _project: frozenset(),
+        raising=False,
+    )
 
 
 def test_repo_compose_file_builds_hanabi_live_targets_from_one_dockerfile() -> None:
@@ -55,7 +101,10 @@ def test_hanabi_live_docker_context_excludes_host_build_outputs() -> None:
     assert "**/node_modules/" in patterns
     assert "artifacts/" in patterns
     assert "third_party/hanabi-live/.git" in patterns
+    assert "third_party/hanabi-live/.husky/_/" in patterns
+    assert "third_party/hanabi-live/hanabi-live" in patterns
     assert "third_party/hanabi-live/logs/" in patterns
+    assert "third_party/hanabi-live/packages/data/src/version.js" in patterns
     assert "third_party/hanabi-live/public/js/bundles/*" in patterns
     assert "third_party/hanabi-live/public/css/main.*.min.css" in patterns
 
@@ -212,26 +261,13 @@ def test_stack_start_reports_compose_progress_as_nested_semantic_spans(
     finally:
         timing.disable()
 
-    assert quiet_calls == []
+    assert quiet_calls == [_compose_service_lookup_command(env_file, compose_file)]
     assert compose_calls == [
         [
             "docker",
             "compose",
-            "--progress",
-            "json",
-            "--env-file",
-            str(env_file),
-            "-f",
-            str(compose_file),
-            "--profile",
-            "remote",
-            "down",
-            "--remove-orphans",
-            "-v",
-        ],
-        [
-            "docker",
-            "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -240,6 +276,7 @@ def test_stack_start_reports_compose_progress_as_nested_semantic_spans(
             str(compose_file),
             "up",
             "-d",
+            "--build",
         ],
     ]
     expected_details = [
@@ -439,12 +476,16 @@ def test_stack_stop_streams_supported_resource_timing(
         ]
     )
     monkeypatch.setattr(timing.time, "perf_counter_ns", lambda: next(clock_values))
+    quiet_calls: list[list[str]] = []
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        quiet_calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
     stack = DockerComposeStack(
         compose_file=compose_file,
         env_file=env_file,
-        command_runner=lambda command: (_ for _ in ()).throw(
-            AssertionError(f"unexpected quiet command: {command}")
-        ),
+        command_runner=run_quiet,
         compose_runner=run_compose,
     )
 
@@ -462,6 +503,8 @@ def test_stack_stop_streams_supported_resource_timing(
         [
             "docker",
             "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -475,6 +518,7 @@ def test_stack_stop_streams_supported_resource_timing(
             "-v",
         ]
     ]
+    assert quiet_calls == [_compose_service_lookup_command(env_file, compose_file)]
     expected_details = [
         "stack.compose.server_stop",
         "stack.compose.db_stop",
@@ -558,7 +602,9 @@ def test_makefile_exposes_only_compose_hanabi_live_runner_targets() -> None:
         in makefile
     )
     assert "$(HANABI_LIVE_COMPOSE) up -d --build" in makefile
-    assert "$(HANABI_LIVE_COMPOSE) --profile remote down --remove-orphans -v" in makefile
+    assert (
+        "$(HANABI_LIVE_COMPOSE) --profile remote down --remove-orphans -v" in makefile
+    )
     assert "hanabi-live-native-up" not in makefile
     assert "hanabi-live-native-api" not in makefile
     assert "hanabi-live-native-down" not in makefile
@@ -582,9 +628,9 @@ def test_client_build_dependencies_exclude_legacy_criticalcss_chain() -> None:
     build_script = Path(
         "third_party/hanabi-live/packages/client/build_client.sh"
     ).read_text(encoding="utf-8")
-    css_builder = Path("third_party/hanabi-live/packages/client/build_css.cjs").read_text(
-        encoding="utf-8"
-    )
+    css_builder = Path(
+        "third_party/hanabi-live/packages/client/build_css.cjs"
+    ).read_text(encoding="utf-8")
 
     legacy_css_packages = {
         "grunt",
@@ -596,7 +642,7 @@ def test_client_build_dependencies_exclude_legacy_criticalcss_chain() -> None:
     assert legacy_css_packages.isdisjoint(client_package_json["devDependencies"])
     assert package_json["dependencies"]["clean-css"] == "5.3.3"
     assert client_package_json["devDependencies"]["clean-css"] == "5.3.3"
-    assert "node \"$DIR/build_css.cjs\"" in build_script
+    assert 'node "$DIR/build_css.cjs"' in build_script
     assert "npx grunt" not in build_script
     assert "grunt-criticalcss" not in build_script
     assert "clean-css" in css_builder
@@ -634,15 +680,15 @@ def test_research_magic_join_token_is_tab_scoped_through_websocket() -> None:
     websocket_init = Path(
         "third_party/hanabi-live/packages/client/src/websocketInit.ts"
     ).read_text(encoding="utf-8")
-    login = Path("third_party/hanabi-live/packages/client/src/lobby/login.ts").read_text(
-        encoding="utf-8"
-    )
+    login = Path(
+        "third_party/hanabi-live/packages/client/src/lobby/login.ts"
+    ).read_text(encoding="utf-8")
     url_parser = Path(
         "third_party/hanabi-live/packages/client/src/lobby/url.ts"
     ).read_text(encoding="utf-8")
 
     assert 'urlParams.get("researchMagicJoin")' in websocket_init
-    assert 'researchMagicJoin=${encodeURIComponent(researchMagicJoin)}' in (
+    assert "researchMagicJoin=${encodeURIComponent(researchMagicJoin)}" in (
         websocket_init
     )
     assert 'urlParams.has("researchMagicJoin")' in login
@@ -678,9 +724,12 @@ def test_hanabi_live_go_wrapper_runs_go_inside_docker() -> None:
 
     assert "set -Eeuo pipefail" in wrapper
     assert 'GO_IMAGE="${HANABI_LIVE_GO_IMAGE:-golang:1.17-buster}"' in wrapper
-    assert 'CACHE_DIR="${HANABI_LIVE_GO_CACHE_DIR:-$ROOT_DIR/.local/hanabi-live-go-cache}"' in wrapper
+    assert (
+        'CACHE_DIR="${HANABI_LIVE_GO_CACHE_DIR:-$ROOT_DIR/.local/hanabi-live-go-cache}"'
+        in wrapper
+    )
     assert "docker run" in wrapper
-    assert "--workdir \"$CONTAINER_WORKDIR\"" in wrapper
+    assert '--workdir "$CONTAINER_WORKDIR"' in wrapper
     assert 'go "$@"' in wrapper
 
 
@@ -731,9 +780,7 @@ def test_repo_compose_server_waits_for_healthy_database() -> None:
 
     server = compose["services"]["hanabi-live-server"]
 
-    assert server["depends_on"] == {
-        "hanabi-live-db": {"condition": "service_healthy"}
-    }
+    assert server["depends_on"] == {"hanabi-live-db": {"condition": "service_healthy"}}
 
 
 def test_repo_compose_control_api_lives_in_hanabi_live_server() -> None:
@@ -854,9 +901,27 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
         stack.start()
 
     assert calls == [
+        _compose_service_lookup_command(env_file, compose_file),
         [
             "docker",
             "compose",
+            "--project-name",
+            stack.compose_project_name,
+            "--progress",
+            "json",
+            "--env-file",
+            str(env_file),
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
+            "--build",
+        ],
+        [
+            "docker",
+            "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -869,18 +934,7 @@ def test_stack_reports_health_check_failures(tmp_path: Path) -> None:
             "--remove-orphans",
             "-v",
         ],
-        [
-            "docker",
-            "compose",
-            "--progress",
-            "json",
-            "--env-file",
-            str(env_file),
-            "-f",
-            str(compose_file),
-            "up",
-            "-d",
-        ],
+        _compose_service_lookup_command(env_file, compose_file),
     ]
 
 
@@ -910,6 +964,8 @@ def test_stack_stop_can_skip_remote_profile_and_orphan_removal(
         [
             "docker",
             "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -918,7 +974,8 @@ def test_stack_stop_can_skip_remote_profile_and_orphan_removal(
             str(compose_file),
             "down",
             "-v",
-        ]
+        ],
+        _compose_service_lookup_command(env_file, compose_file),
     ]
 
 
@@ -961,24 +1018,12 @@ def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> 
     assert sleeps == [0.5]
     assert health_results == []
     assert calls == [
+        _compose_service_lookup_command(env_file, compose_file),
         [
             "docker",
             "compose",
-            "--progress",
-            "json",
-            "--env-file",
-            str(env_file),
-            "-f",
-            str(compose_file),
-            "--profile",
-            "remote",
-            "down",
-            "--remove-orphans",
-            "-v",
-        ],
-        [
-            "docker",
-            "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -987,6 +1032,7 @@ def test_stack_waits_for_control_api_health_after_compose_up(tmp_path: Path) -> 
             str(compose_file),
             "up",
             "-d",
+            "--build",
         ],
     ]
 
@@ -1010,6 +1056,8 @@ def test_stack_detects_existing_compose_services_before_start(tmp_path: Path) ->
         [
             "docker",
             "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--env-file",
             str(env_file),
             "-f",
@@ -1023,7 +1071,875 @@ def test_stack_detects_existing_compose_services_before_start(tmp_path: Path) ->
     ]
 
 
-def test_stack_start_reuses_compose_images_by_default(tmp_path: Path) -> None:
+def test_stack_ownership_blocks_a_second_project_owner_until_stop(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+
+    def build_stack(calls: list[list[str]]) -> DockerComposeStack:
+        port_results = iter((True, False))
+
+        def runner(command: list[str]) -> subprocess.CompletedProcess:
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        return DockerComposeStack(
+            compose_file=compose_file,
+            env_file=env_file,
+            command_runner=runner,
+            compose_runner=_as_compose_runner(runner),
+            health_checker=lambda _url: True,
+            port_checker=lambda _host, _port: next(port_results),
+        )
+
+    first_calls: list[list[str]] = []
+    second_calls: list[list[str]] = []
+    first = build_stack(first_calls)
+    second = build_stack(second_calls)
+
+    first.start()
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from pathlib import Path\n"
+                "from hanabi_live.stack import (\n"
+                "    DockerComposeStack, DockerStackOwnershipError,\n"
+                ")\n"
+                "def forbidden(command):\n"
+                "    raise AssertionError(f'unexpected command: {command}')\n"
+                "stack = DockerComposeStack(\n"
+                f"    compose_file=Path({str(compose_file)!r}),\n"
+                f"    env_file=Path({str(env_file)!r}),\n"
+                "    command_runner=forbidden,\n"
+                ")\n"
+                "try:\n"
+                "    stack.start()\n"
+                "except DockerStackOwnershipError as error:\n"
+                "    print(error)\n"
+                "else:\n"
+                "    raise AssertionError('second process unexpectedly acquired ownership')\n"
+            ),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert f"already owned by PID {os.getpid()}" in child.stdout
+    assert "pytest" in child.stdout
+    assert second_calls == []
+
+    first.stop()
+    second.start()
+    second.stop()
+
+
+def test_stack_ownership_uses_top_level_compose_project_name(tmp_path: Path) -> None:
+    first_dir = tmp_path / "first-checkout"
+    second_dir = tmp_path / "second-checkout"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    compose_text = "name: Unified_Manual\nservices: {}\n"
+
+    def build_stack(directory: Path, calls: list[list[str]]) -> DockerComposeStack:
+        compose_file = directory / "compose.yml"
+        env_file = directory / "hanabi-live.env"
+        compose_file.write_text(compose_text)
+        env_file.write_text("HANABI_LIVE_PORT=1212\n")
+        port_results = iter((True, False))
+
+        def runner(command: list[str]) -> subprocess.CompletedProcess:
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        return DockerComposeStack(
+            compose_file=compose_file,
+            env_file=env_file,
+            command_runner=runner,
+            compose_runner=_as_compose_runner(runner),
+            health_checker=lambda _url: True,
+            port_checker=lambda _host, _port: next(port_results),
+        )
+
+    first_calls: list[list[str]] = []
+    second_calls: list[list[str]] = []
+    first = build_stack(first_dir, first_calls)
+    second = build_stack(second_dir, second_calls)
+
+    assert first.compose_project_name == "unified_manual"
+    assert second.compose_project_name == "unified_manual"
+    first.start()
+    try:
+        with pytest.raises(DockerStackError, match="already owned"):
+            second.start()
+        assert second_calls == []
+    finally:
+        first.stop()
+
+
+def test_stack_ownership_uses_compose_project_name_from_env_file(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text('COMPOSE_PROJECT_NAME="Unified_Manual"\n')
+
+    stack = DockerComposeStack(compose_file=compose_file, env_file=env_file)
+
+    assert stack.compose_project_name == "unified_manual"
+
+
+def test_compose_commands_force_the_lock_project_identity(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("COMPOSE_PROJECT_NAME", raising=False)
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("name: ${PROJECT_SUFFIX:-Unified_Manual}\nservices: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    commands: list[list[str]] = []
+
+    def run(command: list[str]) -> subprocess.CompletedProcess:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run,
+    )
+
+    stack.build()
+
+    assert commands[0][0:4] == [
+        "docker",
+        "compose",
+        "--project-name",
+        stack.compose_project_name,
+    ]
+    assert "COMPOSE_PROJECT_NAME" not in os.environ
+
+
+def test_stack_health_failure_cleans_partial_project_and_releases_owner(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    lifecycle: list[str] = []
+    service_results = iter(("", ""))
+    port_results = iter((True, False))
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        assert "ps" in command
+        lifecycle.append("inspect")
+        return subprocess.CompletedProcess(command, 0, next(service_results), "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        lifecycle.append("down" if "down" in command else "up")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    failed = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        health_checker=lambda _url: False,
+        port_checker=lambda _host, _port: next(port_results),
+        startup_timeout_seconds=0,
+    )
+
+    with pytest.raises(DockerHealthError, match="Health check failed"):
+        failed.start()
+
+    assert lifecycle == ["inspect", "up", "down", "inspect"]
+
+    replacement_calls: list[list[str]] = []
+    replacement_port_results = iter((True, False))
+    replacement = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: replacement_calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+        compose_runner=_as_compose_runner(
+            lambda command: replacement_calls.append(command)
+            or subprocess.CompletedProcess(command, 0, "", "")
+        ),
+        health_checker=lambda _url: True,
+        port_checker=lambda _host, _port: next(replacement_port_results),
+    )
+    replacement.start()
+    replacement.stop()
+
+
+def test_stack_keyboard_interrupt_cleans_partial_project_and_releases_owner(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    lifecycle: list[str] = []
+    service_results = iter(("", ""))
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        lifecycle.append("inspect")
+        return subprocess.CompletedProcess(command, 0, next(service_results), "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        if "down" in command:
+            lifecycle.append("down")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        lifecycle.append("up")
+        raise KeyboardInterrupt
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        port_checker=lambda _host, _port: True,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        stack.start()
+
+    assert lifecycle == ["inspect", "up", "down", "inspect"]
+
+    replacement_calls: list[list[str]] = []
+    replacement = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: replacement_calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+        compose_runner=lambda command, *, on_event: replacement_calls.append(command)
+        or subprocess.CompletedProcess(command, 0, "", ""),
+    )
+    replacement.stop()
+
+
+def test_stack_port_failure_releases_owner_without_redundant_cleanup(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    lifecycle: list[str] = []
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        lifecycle.append("inspect")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=lambda command, *, on_event: (_ for _ in ()).throw(
+            AssertionError(f"unexpected Compose command: {command}")
+        ),
+        port_checker=lambda _host, _port: False,
+    )
+
+    with pytest.raises(DockerStackError, match="is unavailable"):
+        stack.start()
+
+    assert lifecycle == ["inspect"]
+
+    replacement = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: subprocess.CompletedProcess(
+            command,
+            0,
+            "",
+            "",
+        ),
+        compose_runner=lambda command, *, on_event: subprocess.CompletedProcess(
+            command,
+            0,
+            "",
+            "",
+        ),
+    )
+    replacement.stop()
+
+
+def test_stack_builds_and_verifies_the_current_vendored_source_fingerprint(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services:\n  hanabi-live-server: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    fingerprint = "current-dirty-source-fingerprint"
+    fingerprint_paths: list[Path] = []
+    quiet_calls: list[list[str]] = []
+    compose_calls: list[list[str]] = []
+    port_results = iter((True, False))
+
+    def fingerprint_source(repo: Path) -> str:
+        fingerprint_paths.append(repo)
+        return fingerprint
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        quiet_calls.append(command)
+        if command[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, f"{fingerprint}\n", "")
+        if command[-2:] == ["-q", "hanabi-live-server"]:
+            return subprocess.CompletedProcess(command, 0, "server-container\n", "")
+        assert "ps" in command
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        compose_calls.append(command)
+        if "up" in command:
+            assert os.environ["HANABI_LIVE_SOURCE_FINGERPRINT"] == fingerprint
+        else:
+            assert os.environ["HANABI_LIVE_SOURCE_FINGERPRINT"] == "preexisting"
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(stack_module, "source_fingerprint", fingerprint_source)
+    monkeypatch.setenv("HANABI_LIVE_SOURCE_FINGERPRINT", "preexisting")
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        health_checker=lambda _url: True,
+        port_checker=lambda _host, _port: next(port_results),
+    )
+
+    try:
+        stack.start()
+        assert os.environ["HANABI_LIVE_SOURCE_FINGERPRINT"] == "preexisting"
+    finally:
+        stack.stop()
+
+    source_tree = tmp_path / "third_party" / "hanabi-live"
+    assert fingerprint_paths == [source_tree, source_tree]
+    assert compose_calls[0][-2:] == ["-d", "--build"]
+    assert ["docker", "inspect"] == quiet_calls[-2][:2]
+    assert any(
+        "io.llm-hanabi.hanabi-live.source-fingerprint" in argument
+        for argument in quiet_calls[-2]
+    )
+
+
+def test_stack_rejects_a_source_change_during_build_and_cleans_up(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services:\n  hanabi-live-server: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    fingerprints = iter(("before-build", "after-build"))
+    lifecycle: list[str] = []
+
+    monkeypatch.setattr(
+        stack_module,
+        "source_fingerprint",
+        lambda _repo: next(fingerprints),
+    )
+    monkeypatch.delenv("HANABI_LIVE_SOURCE_FINGERPRINT", raising=False)
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        assert "ps" in command
+        lifecycle.append("inspect")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        lifecycle.append("down" if "down" in command else "up")
+        if "up" in command:
+            assert os.environ["HANABI_LIVE_SOURCE_FINGERPRINT"] == "before-build"
+        else:
+            assert "HANABI_LIVE_SOURCE_FINGERPRINT" not in os.environ
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        port_checker=lambda _host, _port: True,
+        startup_timeout_seconds=0,
+    )
+
+    with pytest.raises(DockerStackError, match="source changed during the image build"):
+        stack.start()
+
+    assert lifecycle == ["inspect", "up", "down", "inspect"]
+    assert "HANABI_LIVE_SOURCE_FINGERPRINT" not in os.environ
+
+
+def test_stack_rejects_a_stale_built_source_label_and_releases_owner(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services:\n  hanabi-live-server: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    lifecycle: list[str] = []
+
+    monkeypatch.setattr(
+        stack_module,
+        "source_fingerprint",
+        lambda _repo: "current-source",
+    )
+    monkeypatch.delenv("HANABI_LIVE_SOURCE_FINGERPRINT", raising=False)
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        if command[:2] == ["docker", "inspect"]:
+            lifecycle.append("label_inspect")
+            return subprocess.CompletedProcess(command, 0, "stale-source\n", "")
+        if command[-2:] == ["-q", "hanabi-live-server"]:
+            lifecycle.append("server_lookup")
+            return subprocess.CompletedProcess(command, 0, "server-container\n", "")
+        assert "ps" in command
+        lifecycle.append("namespace_inspect")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        lifecycle.append("down" if "down" in command else "up")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        port_checker=lambda _host, _port: True,
+        startup_timeout_seconds=0,
+    )
+
+    with pytest.raises(DockerStackError, match="built source fingerprint mismatch"):
+        stack.start()
+
+    assert lifecycle == [
+        "namespace_inspect",
+        "up",
+        "server_lookup",
+        "label_inspect",
+        "down",
+        "namespace_inspect",
+    ]
+    assert "HANABI_LIVE_SOURCE_FINGERPRINT" not in os.environ
+
+    replacement = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: subprocess.CompletedProcess(
+            command,
+            0,
+            "",
+            "",
+        ),
+        compose_runner=lambda command, *, on_event: subprocess.CompletedProcess(
+            command,
+            0,
+            "",
+            "",
+        ),
+    )
+    replacement.stop()
+
+
+def test_stack_start_inspects_cleans_once_and_verifies_before_compose_up(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    lifecycle: list[str] = []
+    service_results = iter(("existing-container\n", "", ""))
+    port_results = iter((True, False))
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        assert "ps" in command
+        lifecycle.append("inspect")
+        return subprocess.CompletedProcess(command, 0, next(service_results), "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        if "down" in command:
+            lifecycle.append("down")
+        else:
+            assert "up" in command
+            lifecycle.append("up")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        health_checker=lambda _url: True,
+        port_checker=lambda _host, _port: next(port_results),
+    )
+
+    try:
+        stack.start()
+        assert lifecycle == ["inspect", "down", "inspect", "up"]
+    finally:
+        stack.stop()
+    assert lifecycle == [
+        "inspect",
+        "down",
+        "inspect",
+        "up",
+        "down",
+        "inspect",
+    ]
+
+
+def test_stack_cleans_orphaned_project_resources_without_service_containers(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    lifecycle: list[str] = []
+    orphan_results = iter(
+        (frozenset({"network:project_default"}), frozenset(), frozenset())
+    )
+    port_results = iter((True, False))
+
+    monkeypatch.setattr(
+        stack_module,
+        "_project_resource_ids",
+        lambda _runner, _project: next(orphan_results),
+    )
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        assert "ps" in command
+        lifecycle.append("inspect")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        lifecycle.append("down" if "down" in command else "up")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        health_checker=lambda _url: True,
+        port_checker=lambda _host, _port: next(port_results),
+    )
+
+    stack.start()
+    stack.stop()
+
+    assert lifecycle == ["inspect", "down", "inspect", "up", "down", "inspect"]
+
+
+def test_project_resource_lookup_uses_compose_ownership_labels() -> None:
+    calls: list[list[str]] = []
+    results = iter(("network-id\n", "volume-name\n"))
+
+    def run(command: list[str]) -> subprocess.CompletedProcess:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, next(results), "")
+
+    assert _project_resource_ids(run, "unified_manual") == frozenset(
+        {"network:network-id", "volume:volume-name"}
+    )
+    assert calls == [
+        [
+            "docker",
+            "network",
+            "ls",
+            "--filter",
+            "label=com.docker.compose.project=unified_manual",
+            "-q",
+        ],
+        [
+            "docker",
+            "volume",
+            "ls",
+            "--filter",
+            "label=com.docker.compose.project=unified_manual",
+            "-q",
+        ],
+    ]
+
+
+@pytest.mark.parametrize("retry_succeeds", [True, False])
+def test_stack_start_retries_once_after_owned_compose_name_collision(
+    tmp_path: Path,
+    retry_succeeds: bool,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services:\n  research-db: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    lifecycle: list[str] = []
+    service_results = iter(("", "", ""))
+    collision_inspections = 0
+    up_attempts = 0
+    port_results = iter((True, False))
+    stack: DockerComposeStack
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        nonlocal collision_inspections
+        if command[:2] == ["docker", "inspect"]:
+            collision_inspections += 1
+            lifecycle.append(
+                "collision_inspect"
+                if collision_inspections == 1
+                else "collision_verify"
+            )
+            if collision_inspections == 1:
+                labels = {
+                    "com.docker.compose.project": stack.compose_project_name,
+                    "com.docker.compose.service": "research-db",
+                }
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    json.dumps(labels),
+                    "",
+                )
+            return subprocess.CompletedProcess(command, 1, "", "No such object")
+        assert "ps" in command
+        lifecycle.append("namespace_inspect")
+        return subprocess.CompletedProcess(command, 0, next(service_results), "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        nonlocal up_attempts
+        if "down" in command:
+            lifecycle.append("down")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        up_attempts += 1
+        lifecycle.append(f"up_{up_attempts}")
+        if up_attempts == 1:
+            container_name = f"/{stack.compose_project_name}-research-db-1"
+            return subprocess.CompletedProcess(
+                command,
+                1,
+                "",
+                "Error response from daemon: Conflict. The container name "
+                f'"{container_name}" is already in use by container "abc123".',
+            )
+        if retry_succeeds:
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(
+            command,
+            1,
+            "",
+            "Error response from daemon: Conflict. The container name is still "
+            "in use.",
+        )
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        health_checker=lambda _url: True,
+        port_checker=lambda _host, _port: next(port_results),
+    )
+
+    expected_retry_lifecycle = [
+        "namespace_inspect",
+        "up_1",
+        "collision_inspect",
+        "down",
+        "namespace_inspect",
+        "collision_verify",
+        "up_2",
+    ]
+    if retry_succeeds:
+        try:
+            stack.start()
+            assert lifecycle == expected_retry_lifecycle
+        finally:
+            stack.stop()
+    else:
+        with pytest.raises(DockerStackError, match="startup failed"):
+            stack.start()
+        assert lifecycle == [
+            *expected_retry_lifecycle,
+            "down",
+            "namespace_inspect",
+        ]
+    assert up_attempts == 2
+
+
+@pytest.mark.parametrize("foreign_kind", ["project", "service"])
+def test_stack_foreign_collision_preserves_container_and_releases_owner(
+    tmp_path: Path,
+    foreign_kind: str,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services:\n  hanabi-live-db: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    compose_lifecycle: list[str] = []
+    compose_calls: list[list[str]] = []
+    quiet_calls: list[list[str]] = []
+    service_results = iter(("", ""))
+    stack: DockerComposeStack
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        quiet_calls.append(command)
+        if command[:2] == ["docker", "inspect"]:
+            labels = {
+                "com.docker.compose.project": (
+                    "foreign-project"
+                    if foreign_kind == "project"
+                    else stack.compose_project_name
+                ),
+                "com.docker.compose.service": (
+                    "hanabi-live-db" if foreign_kind == "project" else "foreign-service"
+                ),
+            }
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                json.dumps(labels),
+                "",
+            )
+        assert "ps" in command
+        return subprocess.CompletedProcess(command, 0, next(service_results), "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        compose_calls.append(command)
+        if "down" in command:
+            compose_lifecycle.append("down")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        compose_lifecycle.append("up")
+        service = "hanabi-live-db" if foreign_kind == "project" else "foreign-service"
+        container_name = f"/{stack.compose_project_name}-{service}-1"
+        return subprocess.CompletedProcess(
+            command,
+            1,
+            "",
+            "Error response from daemon: Conflict. The container name "
+            f'"{container_name}" is already in use by container "foreign".',
+        )
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        port_checker=lambda _host, _port: True,
+    )
+
+    with pytest.raises(
+        DockerStackError,
+        match="not owned by Compose project.*refusing automatic cleanup",
+    ):
+        stack.start()
+
+    assert compose_lifecycle == ["up", "down"]
+    assert "--remove-orphans" not in compose_calls[-1]
+    assert not any(call[:2] == ["docker", "rm"] for call in quiet_calls)
+
+    replacement_port_results = iter((True, False))
+    replacement = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=lambda command: subprocess.CompletedProcess(
+            command,
+            0,
+            "",
+            "",
+        ),
+        compose_runner=lambda command, *, on_event: subprocess.CompletedProcess(
+            command,
+            0,
+            "",
+            "",
+        ),
+        health_checker=lambda _url: True,
+        port_checker=lambda _host, _port: next(replacement_port_results),
+    )
+    replacement.start()
+    replacement.stop()
+
+
+def test_stack_revalidates_collision_ownership_on_the_bounded_retry(
+    tmp_path: Path,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    env_file = tmp_path / "hanabi-live.env"
+    compose_file.write_text("services:\n  research-db: {}\n")
+    env_file.write_text("HANABI_LIVE_PORT=1212\n")
+    label_inspections = 0
+    up_attempts = 0
+    compose_calls: list[list[str]] = []
+    stack: DockerComposeStack
+
+    def run_quiet(command: list[str]) -> subprocess.CompletedProcess:
+        nonlocal label_inspections
+        if command[:3] == ["docker", "inspect", "--format"]:
+            label_inspections += 1
+            labels = {
+                "com.docker.compose.project": (
+                    stack.compose_project_name
+                    if label_inspections == 1
+                    else "foreign-project"
+                ),
+                "com.docker.compose.service": "research-db",
+            }
+            return subprocess.CompletedProcess(command, 0, json.dumps(labels), "")
+        if command[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(command, 1, "", "No such object")
+        assert "ps" in command
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def run_compose(command: list[str], *, on_event) -> subprocess.CompletedProcess:
+        nonlocal up_attempts
+        compose_calls.append(command)
+        if "down" in command:
+            return subprocess.CompletedProcess(command, 0, "", "")
+        up_attempts += 1
+        container_name = f"/{stack.compose_project_name}-research-db-1"
+        return subprocess.CompletedProcess(
+            command,
+            1,
+            "",
+            "Error response from daemon: Conflict. The container name "
+            f'"{container_name}" is already in use by container "collision-{up_attempts}".',
+        )
+
+    stack = DockerComposeStack(
+        compose_file=compose_file,
+        env_file=env_file,
+        command_runner=run_quiet,
+        compose_runner=run_compose,
+        port_checker=lambda _host, _port: True,
+    )
+
+    with pytest.raises(DockerStackOwnershipError, match="refusing automatic cleanup"):
+        stack.start()
+
+    assert up_attempts == 2
+    assert label_inspections == 2
+    cleanup_commands = [command for command in compose_calls if "down" in command]
+    assert len(cleanup_commands) == 2
+    assert "--remove-orphans" not in cleanup_commands[-1]
+
+
+def test_stack_start_builds_current_compose_images(tmp_path: Path) -> None:
     compose_file = tmp_path / "compose.yml"
     env_file = tmp_path / "hanabi-live.env"
     compose_file.write_text("services: {}\n")
@@ -1047,24 +1963,12 @@ def test_stack_start_reuses_compose_images_by_default(tmp_path: Path) -> None:
     stack.start()
 
     assert calls == [
+        _compose_service_lookup_command(env_file, compose_file),
         [
             "docker",
             "compose",
-            "--progress",
-            "json",
-            "--env-file",
-            str(env_file),
-            "-f",
-            str(compose_file),
-            "--profile",
-            "remote",
-            "down",
-            "--remove-orphans",
-            "-v",
-        ],
-        [
-            "docker",
-            "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -1073,6 +1977,7 @@ def test_stack_start_reuses_compose_images_by_default(tmp_path: Path) -> None:
             str(compose_file),
             "up",
             "-d",
+            "--build",
         ],
     ]
 
@@ -1097,6 +2002,8 @@ def test_stack_build_builds_compose_images_on_demand(tmp_path: Path) -> None:
         [
             "docker",
             "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--env-file",
             str(env_file),
             "-f",
@@ -1160,7 +2067,7 @@ def test_stack_reports_unavailable_control_port(tmp_path: Path) -> None:
         stack.start()
 
 
-def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
+def test_stack_cleans_existing_services_even_when_control_api_is_already_healthy(
     tmp_path: Path,
 ) -> None:
     compose_file = tmp_path / "compose.yml"
@@ -1169,9 +2076,12 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
     env_file.write_text("HANABI_LIVE_PORT=1212\n")
     calls: list[list[str]] = []
     port_results = [True, False]
+    service_results = iter(("existing-container\n", ""))
 
     def runner(command: list[str]) -> subprocess.CompletedProcess:
         calls.append(command)
+        if "ps" in command:
+            return subprocess.CompletedProcess(command, 0, next(service_results), "")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     stack = DockerComposeStack(
@@ -1187,9 +2097,12 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
     stack.start()
 
     assert calls == [
+        _compose_service_lookup_command(env_file, compose_file),
         [
             "docker",
             "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -1202,9 +2115,12 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
             "--remove-orphans",
             "-v",
         ],
+        _compose_service_lookup_command(env_file, compose_file),
         [
             "docker",
             "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -1213,6 +2129,7 @@ def test_stack_resets_before_starting_even_when_control_api_is_already_healthy(
             str(compose_file),
             "up",
             "-d",
+            "--build",
         ],
     ]
 
@@ -1247,7 +2164,7 @@ def test_stack_start_reports_constituent_lifecycle_phases(tmp_path: Path) -> Non
 
     phase_offsets = [
         report.index("stack.preflight"),
-        report.index("stack.stop_existing"),
+        report.index("stack.inspect_existing"),
         report.index("stack.compose_up"),
         report.index("stack.wait_control_api"),
     ]
@@ -1278,6 +2195,8 @@ def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:
         [
             "docker",
             "compose",
+            "--project-name",
+            stack.compose_project_name,
             "--progress",
             "json",
             "--env-file",
@@ -1289,5 +2208,6 @@ def test_compose_stack_stop_runs_down_with_volumes(tmp_path: Path) -> None:
             "down",
             "--remove-orphans",
             "-v",
-        ]
+        ],
+        _compose_service_lookup_command(env_file, compose_file),
     ]

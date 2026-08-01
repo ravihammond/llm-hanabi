@@ -48,7 +48,9 @@ RUN cp .env.example .env && server/build_server.sh
 FROM debian:bookworm-slim AS server
 
 ARG HANABI_LIVE_COMMIT
+ARG HANABI_LIVE_SOURCE_FINGERPRINT
 LABEL org.opencontainers.image.revision="${HANABI_LIVE_COMMIT}"
+LABEL io.llm-hanabi.hanabi-live.source-fingerprint="${HANABI_LIVE_SOURCE_FINGERPRINT}"
 
 ENTRYPOINT ["/root/hanabi-live/hanabi-live"]
 

@@ -62,6 +62,170 @@ def test_research_control_client_posts_authorized_single_game_payload(
     assert captured["timeout"] == 10
 
 
+def test_research_control_client_returns_the_unified_browser_join_link(
+    monkeypatch,
+) -> None:
+    def fake_urlopen(_request, *, timeout):
+        assert timeout == 10
+        return _FakeResponse(b"""
+            {
+              "game_id": "single_game_102",
+              "mode": "single_game",
+              "game_seed": 102,
+              "layout_source": "payload",
+              "seat_order": [0, 1],
+              "join_links": {},
+              "unified_join_link": "http://127.0.0.1:1212/join/unified",
+              "capabilities": ["unified_manual_v1"]
+            }
+            """)
+
+    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
+    client = ResearchControlClient(
+        base_url="http://127.0.0.1:8081", admin_token="secret"
+    )
+
+    created = client.create_single_game({"mode": "single_game", "unified": True})
+
+    assert created.unified_join_link == "http://127.0.0.1:1212/join/unified"
+    assert created.capabilities == ("unified_manual_v1",)
+
+
+def test_research_control_client_rejects_unified_response_without_capability(
+    monkeypatch,
+) -> None:
+    def fake_urlopen(_request, *, timeout):
+        assert timeout == 10
+        return _FakeResponse(b"""
+            {
+              "game_id": "single_game_legacy",
+              "mode": "single_game",
+              "game_seed": 102,
+              "layout_source": "payload",
+              "seat_order": [0, 1],
+              "join_links": {},
+              "unified_join_link": "http://127.0.0.1:1212/join/unified"
+            }
+            """)
+
+    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
+    client = ResearchControlClient(
+        base_url="http://127.0.0.1:8081", admin_token="secret"
+    )
+
+    with pytest.raises(ControlApiError, match="unified_manual_v1.*stale"):
+        client.create_single_game({"mode": "single_game", "unified": True})
+
+
+def test_research_control_client_rejects_unified_response_without_bearer_link(
+    monkeypatch,
+) -> None:
+    def fake_urlopen(_request, *, timeout):
+        assert timeout == 10
+        return _FakeResponse(b"""
+            {
+              "game_id": "single_game_incompatible",
+              "mode": "single_game",
+              "game_seed": 102,
+              "layout_source": "payload",
+              "seat_order": [0, 1],
+              "join_links": {},
+              "capabilities": ["unified_manual_v1"]
+            }
+            """)
+
+    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
+    client = ResearchControlClient(
+        base_url="http://127.0.0.1:8081", admin_token="secret"
+    )
+
+    with pytest.raises(ControlApiError, match="one nonempty unified bearer link"):
+        client.create_single_game({"mode": "single_game", "unified": True})
+
+
+def test_research_control_client_rejects_unified_response_with_player_links(
+    monkeypatch,
+) -> None:
+    def fake_urlopen(_request, *, timeout):
+        assert timeout == 10
+        return _FakeResponse(b"""
+            {
+              "game_id": "single_game_incompatible",
+              "mode": "single_game",
+              "game_seed": 102,
+              "layout_source": "payload",
+              "seat_order": [0, 1],
+              "join_links": {
+                "roster_player_0": "http://127.0.0.1:1212/join/alice"
+              },
+              "unified_join_link": "http://127.0.0.1:1212/join/unified",
+              "capabilities": ["unified_manual_v1"]
+            }
+            """)
+
+    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
+    client = ResearchControlClient(
+        base_url="http://127.0.0.1:8081", admin_token="secret"
+    )
+
+    with pytest.raises(ControlApiError, match="no ordinary player join links"):
+        client.create_single_game({"mode": "single_game", "unified": True})
+
+
+def test_research_control_client_rejects_malformed_unified_capabilities(
+    monkeypatch,
+) -> None:
+    def fake_urlopen(_request, *, timeout):
+        assert timeout == 10
+        return _FakeResponse(b"""
+            {
+              "game_id": "single_game_incompatible",
+              "mode": "single_game",
+              "game_seed": 102,
+              "layout_source": "payload",
+              "seat_order": [0, 1],
+              "join_links": {},
+              "unified_join_link": "http://127.0.0.1:1212/join/unified",
+              "capabilities": {"unified_manual_v1": false}
+            }
+            """)
+
+    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
+    client = ResearchControlClient(
+        base_url="http://127.0.0.1:8081", admin_token="secret"
+    )
+
+    with pytest.raises(ControlApiError, match="capabilities.*list of strings"):
+        client.create_single_game({"mode": "single_game", "unified": True})
+
+
+def test_research_control_client_rejects_non_http_unified_bearer_link(
+    monkeypatch,
+) -> None:
+    def fake_urlopen(_request, *, timeout):
+        assert timeout == 10
+        return _FakeResponse(b"""
+            {
+              "game_id": "single_game_incompatible",
+              "mode": "single_game",
+              "game_seed": 102,
+              "layout_source": "payload",
+              "seat_order": [0, 1],
+              "join_links": {},
+              "unified_join_link": "javascript:openPlayerTabs()",
+              "capabilities": ["unified_manual_v1"]
+            }
+            """)
+
+    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
+    client = ResearchControlClient(
+        base_url="http://127.0.0.1:8081", admin_token="secret"
+    )
+
+    with pytest.raises(ControlApiError, match=r"HTTP\(S\) URL"):
+        client.create_single_game({"mode": "single_game", "unified": True})
+
+
 def test_research_control_client_mints_bot_join_session(monkeypatch) -> None:
     captured = {}
 

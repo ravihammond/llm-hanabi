@@ -8,6 +8,7 @@ from typing import Any, Callable
 from llm_hanabi.game_seed_contract import MAX_GAME_SEED
 
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
+from hanabi_live.config import attach_layout
 from hanabi_live.control_api import CreatedPregameTable, CreatedSingleGame
 from hanabi_live.layout import SeededInitialLayout
 from hanabi_live.single_game import (
@@ -77,6 +78,9 @@ def run_pregame_table_acceptance_slice(
                         "game_index": game_payload["game"]["game_index"],
                         "game_seed": game_payload["game"]["game_seed"],
                         "seeded_initial_layout": game_payload["seeded_initial_layout"],
+                        "controller_seat_assignments": game_payload[
+                            "controller_seat_assignments"
+                        ],
                     }
                 )
             if willflame_runtime is not None and not willflame_started:
@@ -168,7 +172,7 @@ def _resolve_table_game(
         "game_index": game_index,
         "game_seed": game_seed,
     }
-    game_payload["seeded_initial_layout"] = layout.to_dict()
+    game_payload = attach_layout(game_payload, layout)
     game_id = f"{created_table.table_id}_game_{game_index}"
     created_game = CreatedSingleGame(
         game_id=game_id,
@@ -183,10 +187,19 @@ def _resolve_table_game(
 
 def _drive_pregame_smoke_game(bot_records: list[dict], payload: dict) -> list[dict]:
     actions = []
+    players_by_id = {
+        player["roster_player_id"]: player for player in payload["roster_players"]
+    }
+    controller_by_seat = {
+        seat_id: players_by_id[controller_id]
+        for controller_id, seat_id in payload["controller_seat_assignments"].items()
+    }
     for turn_index, roster_index in enumerate(
         payload["seeded_initial_layout"]["seat_order"]
     ):
         roster_player = payload["roster_players"][roster_index]
+        seat_id = f"seat_{turn_index}"
+        controller = controller_by_seat[seat_id]
         event = {
             "type": "turn_started",
             "turn_index": turn_index,
@@ -196,13 +209,10 @@ def _drive_pregame_smoke_game(bot_records: list[dict], payload: dict) -> list[di
             record["mirror"].apply_public_event(event)
             record["bridge"].send_public_event(event)
 
-        legal_actions = _pregame_legal_actions_for_player(roster_player)
-        if (
-            roster_player["type"] == "bot"
-            and _bot_runtime_kind(roster_player) != "willflame"
-        ):
+        legal_actions = _pregame_legal_actions_for_player(controller)
+        if controller["type"] == "bot" and _bot_runtime_kind(controller) != "willflame":
             bridge = _pregame_bridge_for_player(
-                bot_records, roster_player["roster_player_id"]
+                bot_records, controller["roster_player_id"]
             )
             action = bridge.request_action(legal_actions)
         else:
@@ -211,9 +221,8 @@ def _drive_pregame_smoke_game(bot_records: list[dict], payload: dict) -> list[di
             {
                 "turn_index": turn_index,
                 "roster_player_id": roster_player["roster_player_id"],
-                "seat_id": payload["seeded_initial_layout"]["roster_player_to_seat_id"][
-                    str(roster_index)
-                ],
+                "controller_roster_player_id": controller["roster_player_id"],
+                "seat_id": seat_id,
                 "legal_actions": legal_actions,
                 "action": action,
             }

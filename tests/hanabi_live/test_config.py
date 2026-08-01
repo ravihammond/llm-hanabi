@@ -4,8 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from hanabi_live.config import ConfigError, parse_player_override, resolve_play_config
-from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS
+from hanabi_live.config import (
+    ConfigError,
+    attach_layout,
+    load_config,
+    parse_player_override,
+    resolve_play_config,
+)
+from hanabi_live.layout import CARD_COUNTS_BY_RANK, NUM_COLORS, SeededInitialLayout
 
 
 def _players() -> list[object]:
@@ -118,6 +124,147 @@ def test_single_game_generates_seed_and_defaults_game_settings() -> None:
     ]
 
 
+def test_config_resolves_physical_seat_names_and_a_human_required_seat() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {
+                "seed": 123,
+                "identity_display": "seat_names",
+                "seat_display_names": [
+                    "Alice",
+                    "Bob",
+                    "Cathy",
+                    "Donald",
+                    "Emily",
+                    "Felix",
+                ],
+            },
+            "players": [
+                {"human": {"location": "local", "required_seat": 0}},
+                "random",
+                "random",
+                "random",
+                "random",
+                "random",
+            ],
+        }
+    )
+
+    assert resolved["game"]["identity_display"] == "seat_names"
+    assert resolved["game"]["seat_display_names"] == [
+        "Alice",
+        "Bob",
+        "Cathy",
+        "Donald",
+        "Emily",
+        "Felix",
+    ]
+    assert resolved["roster_players"][0]["required_seat"] == 0
+    assert "display_name" not in resolved["roster_players"][0]
+
+
+def test_five_player_live_config_uses_canonical_physical_seat_names() -> None:
+    config_path = (
+        Path(__file__).resolve().parents[2] / "configs/hanabi_live/5_player.yaml"
+    )
+
+    resolved = resolve_play_config(load_config(config_path))
+
+    assert resolved["game"]["game_seed"] == 0
+    assert resolved["game"]["identity_display"] == "seat_names"
+    assert resolved["game"]["seat_display_names"] == [
+        "Alice",
+        "Bob",
+        "Cathy",
+        "Donald",
+        "Emily",
+    ]
+    assert resolved["roster_players"][0]["required_seat"] == 0
+
+
+def test_config_rejects_incomplete_or_inactive_physical_seat_names() -> None:
+    with pytest.raises(ConfigError, match="exactly one name per physical seat"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {
+                    "seed": 123,
+                    "identity_display": "seat_names",
+                    "seat_display_names": ["Alice"],
+                },
+                "players": _players(),
+            }
+        )
+
+    with pytest.raises(ConfigError, match="requires identity_display: seat_names"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {
+                    "seed": 123,
+                    "identity_display": "show_display_names",
+                    "seat_display_names": ["Alice", "Bob"],
+                },
+                "players": _players(),
+            }
+        )
+
+
+def test_config_rejects_unavailable_or_duplicate_required_human_seats() -> None:
+    with pytest.raises(ConfigError, match="must identify a configured physical seat"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 123},
+                "players": [
+                    {"human": {"required_seat": 2}},
+                    "random",
+                ],
+            }
+        )
+
+    with pytest.raises(ConfigError, match="required_seat values must be unique"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 123},
+                "players": [
+                    {"human": {"required_seat": 1}},
+                    {"human": {"required_seat": 1}},
+                ],
+            }
+        )
+
+
+def test_attach_layout_binds_controllers_without_changing_the_seeded_layout() -> None:
+    resolved = resolve_play_config(
+        {
+            "mode": "single_game",
+            "game": {"seed": 123},
+            "players": [
+                {"human": {"required_seat": 0}},
+                "random",
+                "random",
+            ],
+        }
+    )
+    layout = SeededInitialLayout(
+        deck_order=[(0, 0), (1, 1)],
+        seat_order=[1, 0, 2],
+        roster_player_to_seat_id={0: "seat_1", 1: "seat_0", 2: "seat_2"},
+    )
+
+    payload = attach_layout(resolved, layout)
+
+    assert payload["seeded_initial_layout"] == layout.to_dict()
+    assert payload["controller_seat_assignments"] == {
+        "roster_player_0": "seat_0",
+        "roster_player_1": "seat_1",
+        "roster_player_2": "seat_2",
+    }
+
+
 def test_single_game_omitted_game_block_generates_seed_and_defaults_index() -> None:
     resolved = resolve_play_config(
         {"mode": "single_game", "players": _players()},
@@ -134,7 +281,10 @@ def test_config_can_supply_validated_seeded_initial_layout() -> None:
         {
             "mode": "single_game",
             "game": {"seed": 123},
-            "players": _players(),
+            "players": [
+                {"human": {"required_seat": 0}},
+                {"model": "/models/bot"},
+            ],
             "seeded_initial_layout": {
                 "deck_order": _valid_deck(),
                 "seat_order": [1, 0],
@@ -147,6 +297,10 @@ def test_config_can_supply_validated_seeded_initial_layout() -> None:
     assert resolved["seeded_initial_layout"]["roster_player_to_seat_id"] == {
         "0": "seat_1",
         "1": "seat_0",
+    }
+    assert resolved["controller_seat_assignments"] == {
+        "roster_player_0": "seat_0",
+        "roster_player_1": "seat_1",
     }
 
 

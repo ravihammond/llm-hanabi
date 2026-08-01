@@ -177,6 +177,13 @@ def test_hsm_boundary_legal_projection_waits_until_single_game_starts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _human_payload()
+    payload["game"]["identity_display"] = "seat_names"
+    payload["game"]["seat_display_names"] = ["Alice", "Bob"]
+    payload["roster_players"][0]["required_seat"] = 0
+    payload["controller_seat_assignments"] = {
+        "roster_player_0": "seat_0",
+        "roster_player_1": "seat_1",
+    }
     legal_actions = ['{"type":0,"target":0,"value":0}']
     statuses = [
         {
@@ -225,10 +232,18 @@ def test_hsm_boundary_legal_projection_waits_until_single_game_starts(
             raise KeyboardInterrupt
 
     diagnostics = FakeDiagnostics()
+    diagnostic_player_names: list[list[str]] = []
     monkeypatch.setattr(
         single_game_module,
         "_create_hsm_diagnostics",
         lambda **_kwargs: diagnostics,
+    )
+    monkeypatch.setattr(
+        single_game_module,
+        "service_hsm_snapshot_requests",
+        lambda _requests, **kwargs: diagnostic_player_names.append(
+            list(kwargs["player_names"])
+        ),
     )
 
     with pytest.raises(KeyboardInterrupt):
@@ -250,6 +265,7 @@ def test_hsm_boundary_legal_projection_waits_until_single_game_starts(
         )
 
     assert diagnostics.published_legal_actions == [legal_actions]
+    assert diagnostic_player_names == [["Alice", "Bob"], ["Alice", "Bob"]]
 
 
 def test_missing_initial_hsm_generation_disables_only_diagnostics(
@@ -302,6 +318,13 @@ def test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt(
     tmp_path: Path,
 ) -> None:
     payload = _human_payload()
+    payload["game"]["identity_display"] = "seat_names"
+    payload["game"]["seat_display_names"] = ["Alice", "Bob"]
+    payload["roster_players"][0]["required_seat"] = 0
+    payload["controller_seat_assignments"] = {
+        "roster_player_0": "seat_0",
+        "roster_player_1": "seat_1",
+    }
     statuses: list[dict] = [
         {
             "game_finished": True,
@@ -380,6 +403,7 @@ def test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt(
                 "game_index": 2,
                 "game_seed": 102,
                 "seeded_initial_layout": payload["seeded_initial_layout"],
+                "controller_seat_assignments": payload["controller_seat_assignments"],
             },
         )
     ]
@@ -396,17 +420,38 @@ def test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt(
         replay["seeded_initial_layout"] == payload["seeded_initial_layout"]
         for replay in replays
     )
+    assert all(
+        [player["display_name"] for player in replay["players_by_seat"]]
+        == ["Alice", "Bob"]
+        for replay in replays
+    )
+    assert all(
+        [
+            (player["roster_player_id"], player["controller_roster_player_id"])
+            for player in replay["players_by_seat"]
+        ]
+        == [
+            ("roster_player_1", "roster_player_0"),
+            ("roster_player_0", "roster_player_1"),
+        ]
+        for replay in replays
+    )
 
 
 def test_active_next_game_discards_partial_attempt_and_reuses_reset_bot(
     tmp_path: Path,
 ) -> None:
     payload = _human_payload()
+    payload["roster_players"][0]["required_seat"] = 0
     payload["roster_players"][1] = {
         "roster_index": 1,
         "roster_player_id": "roster_player_1",
         "type": "bot",
         "runtime": {"kind": "random"},
+    }
+    payload["controller_seat_assignments"] = {
+        "roster_player_0": "seat_0",
+        "roster_player_1": "seat_1",
     }
     statuses: list[dict] = [
         {
@@ -420,7 +465,8 @@ def test_active_next_game_discards_partial_attempt_and_reuses_reset_bot(
             "actions": [],
             "canonical_public_events": [],
             "restart_request": None,
-            "current_turn_roster_player_id": "roster_player_1",
+            "current_turn_roster_player_id": "roster_player_0",
+            "current_turn_controller_roster_player_id": "roster_player_1",
             "legal_actions": ["discard_slot_0"],
         },
         {
@@ -490,8 +536,8 @@ def test_active_next_game_discards_partial_attempt_and_reuses_reset_bot(
         assert num_players == 2
         return SeededInitialLayout(
             deck_order=[(4, 4), (3, 3), (2, 2)],
-            seat_order=[0, 1],
-            roster_player_to_seat_id={0: "seat_0", 1: "seat_1"},
+            seat_order=[1, 0],
+            roster_player_to_seat_id={0: "seat_1", 1: "seat_0"},
         )
 
     client = FakeControlClient()
@@ -519,9 +565,10 @@ def test_active_next_game_discards_partial_attempt_and_reuses_reset_bot(
     assert resolved_seeds == [103]
     assert [start["game_seed"] for start in bridge.starts] == [102, 103]
     assert [start["current_seat_id"] for start in bridge.starts] == [
-        "seat_0",
+        "seat_1",
         "seat_1",
     ]
+    assert [start["controlled_roster_index"] for start in bridge.starts] == [0, 0]
     assert [end["terminal_reason"] for end in bridge.ends] == [
         "restarted",
         "completed",
@@ -533,6 +580,10 @@ def test_active_next_game_discards_partial_attempt_and_reuses_reset_bot(
     ]
     assert client.restarts[0]["game_index"] == 3
     assert client.restarts[0]["game_seed"] == 103
+    assert client.restarts[0]["controller_seat_assignments"] == {
+        "roster_player_0": "seat_0",
+        "roster_player_1": "seat_1",
+    }
     replay_paths = sorted(tmp_path.glob("*.json"))
     assert [path.name for path in replay_paths] == [
         "single_game_102_game_0003_attempt_0001.json"

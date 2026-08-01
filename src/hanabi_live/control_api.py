@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 from urllib import error, request
+from urllib.parse import urlparse
 
 
 class ControlApiError(RuntimeError):
@@ -21,6 +22,13 @@ class ControlApiError(RuntimeError):
         self.retryable = retryable
 
 
+class UnifiedProtocolError(ControlApiError):
+    """Raised when the running server cannot honor unified manual mode."""
+
+
+UNIFIED_MANUAL_CAPABILITY = "unified_manual_v1"
+
+
 @dataclass(frozen=True)
 class CreatedSingleGame:
     """A created layout-injected Single Game session."""
@@ -33,6 +41,41 @@ class CreatedSingleGame:
     join_links: dict[str, str]
     table_id: int | None = None
     hsm_archive_generation_id: int = 0
+    unified_join_link: str | None = None
+    capabilities: tuple[str, ...] = ()
+
+
+def validate_unified_create_response(created: CreatedSingleGame) -> None:
+    """Fail closed unless a create response implements unified manual v1."""
+
+    if UNIFIED_MANUAL_CAPABILITY not in created.capabilities:
+        raise UnifiedProtocolError(
+            "Control API does not advertise unified_manual_v1; "
+            "the running Hanabi.live image or protocol is stale."
+        )
+    unified_join_link = created.unified_join_link
+    parsed_join_link = (
+        urlparse(unified_join_link.strip())
+        if isinstance(unified_join_link, str)
+        else None
+    )
+    if not (
+        isinstance(unified_join_link, str)
+        and unified_join_link == unified_join_link.strip()
+        and parsed_join_link is not None
+        and parsed_join_link.scheme in {"http", "https"}
+        and parsed_join_link.netloc
+    ):
+        raise UnifiedProtocolError(
+            "Unified creation requires one nonempty unified bearer link with an "
+            "HTTP(S) URL; "
+            "the running Hanabi.live image or protocol is stale."
+        )
+    if created.join_links != {}:
+        raise UnifiedProtocolError(
+            "Unified creation requires no ordinary player join links; "
+            "the running Hanabi.live image or protocol is stale."
+        )
 
 
 @dataclass(frozen=True)
@@ -85,9 +128,28 @@ class ResearchControlClient:
     def create_single_game(self, payload: dict[str, Any]) -> CreatedSingleGame:
         """Create a layout-injected Single Game through the control API."""
 
-        return CreatedSingleGame(
-            **self._post_json("/research/single-game", payload, "single_game creation")
+        response = self._post_json(
+            "/research/single-game", payload, "single_game creation"
         )
+        raw_capabilities = response.get("capabilities", [])
+        if not isinstance(raw_capabilities, list) or any(
+            not isinstance(capability, str) or not capability
+            for capability in raw_capabilities
+        ):
+            error_type = (
+                UnifiedProtocolError
+                if payload.get("unified") is True
+                else ControlApiError
+            )
+            raise error_type(
+                "Control API capabilities must be a list of strings, all nonempty."
+            )
+        capabilities = tuple(raw_capabilities)
+        response["capabilities"] = capabilities
+        created = CreatedSingleGame(**response)
+        if payload.get("unified") is True:
+            validate_unified_create_response(created)
+        return created
 
     def create_pregame_table(self, payload: dict[str, Any]) -> CreatedPregameTable:
         """Create a private Pregame Table through the control API."""

@@ -165,19 +165,32 @@ def test_adr_index_has_contiguous_numbered_entries() -> None:
     for path in adr_paths:
         text = path.read_text(encoding="utf-8")
         assert text.startswith("---\nstatus: ")
-        status = text.splitlines()[1].removeprefix("status: ")
+        _, frontmatter_text, _ = text.split("---", 2)
+        frontmatter = yaml.safe_load(frontmatter_text)
+        status = frontmatter["status"]
         title = next(
             line.removeprefix("# ")
             for line in text.splitlines()
             if line.startswith("# ")
         )
-        display_status = (
-            "Accepted"
-            if status == "accepted"
-            else f"Superseded by {status.removeprefix('superseded by ADR-')}"
+        if status == "accepted":
+            display_status = "Accepted"
+        elif status == "superseded":
+            display_status = f"Superseded by {frontmatter['superseded_by']}"
+        else:
+            display_status = (
+                f"Superseded by {status.removeprefix('superseded by ADR-')}"
+            )
+        row_prefix = f"| [{path.name[:4]}]({path.name}) | "
+        row = next(
+            (line for line in index.splitlines() if line.startswith(row_prefix)),
+            None,
         )
-        assert (
-            f"| [{path.name[:4]}]({path.name}) | {display_status} | {title} |" in index
+        assert row is not None
+        assert row.endswith(f" | {title} |")
+        indexed_status = row.removeprefix(row_prefix).split(" | ", 1)[0]
+        assert indexed_status == display_status or indexed_status.startswith(
+            f"{display_status};"
         )
 
 
@@ -192,6 +205,11 @@ def _model_path(player: object) -> str:
 
 def _is_superseded_adr(path: Path) -> bool:
     adr_dir = REPO_ROOT / "docs" / "adr"
-    return path.parent == adr_dir and path.read_text(encoding="utf-8").startswith(
-        "---\nstatus: superseded by ADR-"
-    )
+    if path.parent != adr_dir:
+        return False
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith("---\n"):
+        return False
+    _, frontmatter_text, _ = text.split("---", 2)
+    frontmatter = yaml.safe_load(frontmatter_text)
+    return str(frontmatter.get("status", "")).startswith("superseded")

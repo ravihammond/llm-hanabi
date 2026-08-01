@@ -1,6 +1,6 @@
 ---
 status: superseded
-superseded_by: 0016
+superseded_by: "0016"
 ---
 
 # HSM Profiler Retains Same-Run Fixed-Shape Telemetry

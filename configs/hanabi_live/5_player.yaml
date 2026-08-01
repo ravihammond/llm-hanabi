@@ -1,18 +1,22 @@
 mode: single_game
-seed: 0
+game:
+    seed: 0
+    identity_display: seat_names
+    seat_display_names:
+        - Alice
+        - Bob
+        - Cathy
+        - Donald
+        - Emily
 players:
-    - willflame:
-          name: Donald
-          level: 1
-    - willflame:
-          name: Cathy
-          level: 1
     - human:
-          name: Alice
           location: local
+          required_seat: 0
     - willflame:
-          name: Bob
           level: 1
     - willflame:
-          name: Emily
+          level: 1
+    - willflame:
+          level: 1
+    - willflame:
           level: 1
