@@ -1,14 +1,17 @@
 mode: single_game
 players:
-        - willflame:
-                  name: "Willflame 1"
-                  level: 1
-        - willflame:
-                  name: "Willflame 2"
-                  level: 1
-        - willflame:
-                  name: "Willflame 3"
-                  level: 1
-        - human:
-                  location: local
-                  name: Ravi
+  - human:
+      name: Alice
+      location: local
+  - willflame:
+      name: Bob
+      level: 1
+  - willflame:
+      name: Cathy
+      level: 1
+  - willflame:
+      name: Donald
+      level: 1
+  - willflame:
+      name: Emily
+      level: 1

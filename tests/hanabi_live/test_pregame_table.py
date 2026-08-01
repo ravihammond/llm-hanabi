@@ -74,6 +74,34 @@ class RecordingBridge:
         self.shutdown_count += 1
 
 
+def test_pregame_table_rejects_a_game_seed_range_that_would_alias(
+    tmp_path: Path,
+) -> None:
+    payload = _payload()
+    payload["game"]["seed"] = 4_294_967_295
+    created_table = CreatedPregameTable(
+        table_id="pregame_table_max_seed",
+        mode="pregame_table",
+        seed=4_294_967_295,
+        current_game_index=0,
+        join_links={},
+        ready_status={},
+        uses_public_lobby=False,
+    )
+
+    with pytest.raises(ValueError, match="unsigned 32-bit"):
+        run_pregame_table_acceptance_slice(
+            created_table=created_table,
+            payload=payload,
+            replay_dir=tmp_path,
+            games_to_complete=2,
+            layout_resolver=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("invalid range must fail before layout resolution")
+            ),
+            bot_factory=RecordingBridge,
+        )
+
+
 def test_pregame_table_repeats_games_with_stable_bot_and_manifest(
     tmp_path: Path,
 ) -> None:

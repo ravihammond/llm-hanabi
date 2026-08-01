@@ -304,6 +304,10 @@ _Avoid_: Period before any discard, no-discard opening
 The clue-legality principle that checks every newly touched card: a newly touched focus is justified by its supported Play or Save meaning, while a newly touched non-focused card must have a supported future-play explanation or be known Trash. Known-Trash side touches are always permitted.
 _Avoid_: Focus-only clue validation
 
+**Save Principle**:
+The priority rule that recognizes an authority-valid clue which newly protects the recipient's meaningful pre-clue chop with a supported direct or connected Play or Save meaning when no known-Trash discard is available. It may override side Bad Touch, but never focus Bad Touch, an already clued or obligated focus, a non-chop focus, or a known-Trash focus.
+_Avoid_: Generic clue usefulness, combined Good Touch exception
+
 **Play Connection**:
 The complete ordered prerequisite relationship retained by one Play explanation and required before its target card becomes ready. Its current readiness or loss of support is derived by replay rather than stored as connection state.
 _Avoid_: Individual prerequisite edge, connector guess

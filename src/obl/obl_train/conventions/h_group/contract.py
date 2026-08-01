@@ -24,13 +24,16 @@ MAX_TRANSITIONS = 89
 MAX_BOUNDARIES = MAX_TRANSITIONS + 1
 MAX_CONNECTIONS = MAX_CARDS
 MAX_OBLIGATIONS = MAX_CARDS
-MAX_DIAGNOSES = 32
-MAX_DIAGNOSIS_GUARD_CLAUSES = 32
+# Complete Prompt/Finesse replay can retain 68 semantic signatures, while
+# independent obligations require hundreds of correlated Physical Guard
+# clauses. These bounds keep both correctness-bearing structures lossless.
+MAX_DIAGNOSES = 72
+MAX_DIAGNOSIS_GUARD_CLAUSES = 512
 # Frozen shared compiler declaration axis used by the compact semantic reducer.
 MAX_DIAGNOSTIC_OUTPUTS = 2124
 NUM_CLASSIFIERS = 9
 NUM_FOCUSED_MEANINGS = 4
-NUM_EVIDENCE_FLAGS = 6
+NUM_EVIDENCE_FLAGS = 8
 STANDARD_IDENTITY_COPY_COUNTS = (3, 2, 2, 2, 1) * 5
 MAX_HSM_PROFILE_DECISIONS = 1474
 HSM_PROFILE_COUNTER_COUNT = 21
@@ -92,6 +95,8 @@ class EvidenceFlag(IntEnum):
     SAVE_PRINCIPLE_APPLIED = 3
     KNOWN_TRASH_DISCARD = 4
     CHOP_DISCARD = 5
+    PLAY_PROMPT = 6
+    PLAY_FINESSE = 7
 
 
 class HSMProfileCounter(IntEnum):
@@ -156,6 +161,8 @@ class HSMApplicationMeaning(IntEnum):
     EVIDENCE_SAVE_PRINCIPLE_APPLIED = 51
     EVIDENCE_KNOWN_TRASH_DISCARD = 52
     EVIDENCE_CHOP_DISCARD = 53
+    EVIDENCE_PLAY_PROMPT = 54
+    EVIDENCE_PLAY_FINESSE = 55
 
 
 class HSMApplicationSubjectKind(IntEnum):

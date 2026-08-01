@@ -55,8 +55,23 @@ def test_standard_hanabi_axes_are_frozen() -> None:
     assert MAX_TRANSITIONS == 89
     assert NUM_CLASSIFIERS == len(Classifier) == 9
     assert NUM_FOCUSED_MEANINGS == len(FocusedMeaning) == 4
-    assert NUM_EVIDENCE_FLAGS == len(EvidenceFlag) == 6
+    assert NUM_EVIDENCE_FLAGS == len(EvidenceFlag) == 8
     assert "DELAYED" not in " ".join(member.name for member in FocusedMeaning)
+
+
+def test_play_connections_are_action_evidence_not_focused_meanings() -> None:
+    """Direct, Prompt, and Finesse explain one focused Play meaning."""
+
+    assert tuple(FocusedMeaning) == (
+        FocusedMeaning.PLAY,
+        FocusedMeaning.FIVE_SAVE,
+        FocusedMeaning.TWO_SAVE,
+        FocusedMeaning.CRITICAL_SAVE,
+    )
+    assert EvidenceFlag.PLAY_READY in EvidenceFlag
+    assert EvidenceFlag.PLAY_PROMPT in EvidenceFlag
+    assert EvidenceFlag.PLAY_FINESSE in EvidenceFlag
+    assert NUM_EVIDENCE_FLAGS == len(EvidenceFlag) == 8
 
 
 def test_public_inputs_are_numeric_fixed_shape_pytrees() -> None:

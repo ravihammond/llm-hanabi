@@ -840,6 +840,17 @@ def test_worker_config_round_trip_preserves_preset_run_coordinates() -> None:
     assert decode_profile_config(command[3]) == config
 
 
+def test_profile_coordinates_must_resolve_to_an_unsigned_32_bit_game_seed() -> None:
+    """Displayed profiler coordinates cannot alias another public Game Seed."""
+
+    with pytest.raises(ValueError, match="unsigned 32-bit"):
+        ProfileConfig(
+            run_seed=4_294_967_295,
+            game_index=1,
+            preset_action_ids=(),
+        )
+
+
 @pytest.mark.parametrize(
     ("num_players", "highest_action_id", "maximum_replay_boundary"),
     (
@@ -1179,10 +1190,13 @@ class _FastSelectedHSM(ArchiveReplaySpine):
             semantic_evidence_mask=(
                 classification.semantic_evidence_mask.at[
                     0, int(EvidenceFlag.KNOWN_TRASH_DISCARD)
-                ].set(self._succeed)
+                ]
+                .set(self._succeed)
+                .at[15, int(EvidenceFlag.PLAY_FINESSE)]
+                .set(self._succeed)
             ),
             clue_focus_slot=jnp.where(
-                request.legal_action_mask & (action_axis >= 10) & (action_axis < 20),
+                request.legal_action_mask & (action_axis >= 8),
                 jnp.asarray(0, dtype=jnp.int8),
                 classification.clue_focus_slot,
             ),
@@ -1366,6 +1380,34 @@ def test_runner_inspects_the_boundary_without_playing_or_selecting_an_action() -
 
 
 @pytest.mark.jax
+def test_profiler_game_seed_zero_uses_the_canonical_five_player_layout() -> None:
+    """The profiler displays the same physical Game Seed 0 as Hanabi.live."""
+
+    run = run_profile(
+        ProfileConfig(
+            run_seed=0,
+            game_index=0,
+            replay_boundary=0,
+            preset_action_ids=(),
+            num_players=5,
+        ),
+        implementation=_FastSelectedHSM(),
+    )
+
+    assert run.success, run.report
+    expected_hands = {
+        "Alice": ("W3", "G5", "G4", "G1"),
+        "Bob": ("Y2", "R3", "B1", "G1"),
+        "Cathy": ("R4", "W4", "W3", "W2"),
+        "Donald": ("Y1", "B2", "Y3", "B3"),
+        "Emily": ("Y4", "R4", "G3", "B3"),
+    }
+    for player_name, cards in expected_hands.items():
+        hand = run.report.split(f"{player_name} — Player ", 1)[1].split("\n", 5)
+        assert tuple(line.split()[1] for line in hand[1:5]) == cards
+
+
+@pytest.mark.jax
 def test_explicit_policy_proposes_an_action_without_playing_it(tmp_path: Path) -> None:
     """A supplied checkpoint annotates the unchanged boundary exactly once."""
 
@@ -1386,7 +1428,7 @@ def test_explicit_policy_proposes_an_action_without_playing_it(tmp_path: Path) -
     assert "Boundary environment steps run: 0" in run.report
     assert "Acting now: Alice" in run.report
     assert "Board: score 0/25, clues 8/8, lives 3/3, deck 40" in run.report
-    assert "Play card 1 (5)  ✓ FOLLOWS  POLICY WOULD CHOOSE" in run.report
+    assert "Play card 0 (5)  ✓ FOLLOWS  POLICY WOULD CHOOSE" in run.report
     assert run.report.count("POLICY WOULD CHOOSE") == 1
     assert "No policy supplied." not in run.report
     assert "CHOSEN ACTION" not in run.report
@@ -1441,8 +1483,8 @@ def test_runner_reuses_one_compiled_step_and_evaluates_only_the_target(
 
 
 @pytest.mark.jax
-def test_report_names_players_and_orders_every_action_for_the_actor() -> None:
-    """The report presents the complete action space in human reading order."""
+def test_report_names_players_and_orders_legal_actions_for_the_actor() -> None:
+    """The report presents legal actions in human reading order."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1454,6 +1496,7 @@ def test_report_names_players_and_orders_every_action_for_the_actor() -> None:
         run.report.index("ACTIONS") : run.report.index("TECHNICAL APPENDIX")
     ]
     assert "Actor: Alice" in actions
+    assert "Actor: Alice\n\nPlay card 0 (5)" in actions
     assert "Observer:" not in actions
     assert "Acting now:" not in actions
     assert "Turn order:" not in actions
@@ -1461,7 +1504,7 @@ def test_report_names_players_and_orders_every_action_for_the_actor() -> None:
     assert "Player 1" not in actions
     action_lines = [
         re.sub(
-            r"  (?:(?:ILLEGAL|✓ FOLLOWS|✗ VIOLATES)"
+            r"  (?:(?:✓ FOLLOWS|✗ VIOLATES)"
             r"(?:  POLICY WOULD CHOOSE)?|POLICY WOULD CHOOSE)$",
             "",
             line.strip(),
@@ -1470,32 +1513,23 @@ def test_report_names_players_and_orders_every_action_for_the_actor() -> None:
         if re.match(r"^(?:Discard card|Play card|Clue )", line)
     ]
     assert action_lines == [
-        "Discard card 1 (0)",
-        "Discard card 2 (1)",
-        "Discard card 3 (2)",
-        "Discard card 4 (3)",
-        "Discard card 5 (4)",
-        "Play card 1 (5)",
-        "Play card 2 (6)",
-        "Play card 3 (7)",
-        "Play card 4 (8)",
-        "Play card 5 (9)",
-        "Clue Red to Bob (10)",
+        "Play card 0 (5)",
+        "Play card 1 (6)",
+        "Play card 2 (7)",
+        "Play card 3 (8)",
+        "Play card 4 (9)",
         "Clue Yellow to Bob (11)",
-        "Clue Green to Bob (12)",
         "Clue White to Bob (13)",
-        "Clue Blue to Bob (14)",
         "Clue 1 to Bob (15)",
         "Clue 2 to Bob (16)",
         "Clue 3 to Bob (17)",
         "Clue 4 to Bob (18)",
-        "Clue 5 to Bob (19)",
     ]
 
 
 @pytest.mark.jax
-def test_action_catalogue_distinguishes_legality_and_convention_results() -> None:
-    """Every action has its exact legality and convention outcome in one place."""
+def test_action_catalogue_omits_illegal_actions() -> None:
+    """The report includes only actions the actor can legally take."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1503,16 +1537,18 @@ def test_action_catalogue_distinguishes_legality_and_convention_results() -> Non
     )
 
     assert run.success
-    lines = run.report.splitlines()
-    assert lines.count("Discard card 1 (0)  ILLEGAL") == 1
-    illegal_index = lines.index("Discard card 1 (0)  ILLEGAL")
-    assert lines[illegal_index + 1] == "Discard card 2 (1)  ILLEGAL"
+    actions = run.report[
+        run.report.index("ACTIONS") : run.report.index("TECHNICAL APPENDIX")
+    ]
+    lines = actions.splitlines()
+    assert "ILLEGAL" not in actions
+    assert "Discard card 0 (0)" not in actions
     assert all("CHOSEN ACTION" not in line for line in lines)
     assert all("POLICY WOULD CHOOSE" not in line for line in lines)
     assert any("✓ FOLLOWS" in line for line in lines)
     assert any("✗ VIOLATES" in line for line in lines)
     assert any(
-        re.fullmatch(r"Play card [1-5] \([5-9]\)", line)
+        re.fullmatch(r"Play card [0-4] \([5-9]\)", line)
         for line in lines
     )
 
@@ -1530,7 +1566,7 @@ def test_legal_plays_show_only_response_booleans() -> None:
     lines = run.report.splitlines()
     followed_index = next(
         index for index, line in enumerate(lines) if line.startswith(
-            "Play card 1 (5)"
+            "Play card 0 (5)"
         )
     )
     next_entry = next(
@@ -1543,14 +1579,14 @@ def test_legal_plays_show_only_response_booleans() -> None:
     )
     followed_calculation = "\n".join(lines[followed_index:next_entry])
     assert followed_calculation == (
-        "Play card 1 (5)  ✓ FOLLOWS\n"
+        "Play card 0 (5)  ✓ FOLLOWS\n"
         "  Responses: Play ✓, Prompt ✗, Finesse ✗"
     )
     assert "Sub-convention checks" not in followed_calculation
     assert "Final convention result:" not in followed_calculation
     assert "rule_follow_mask" not in run.report
     assert "PLAY_RESPONSE" not in run.report
-    neutral_index = lines.index("Play card 4 (8)")
+    neutral_index = lines.index("Play card 3 (8)")
     assert lines[neutral_index + 1] == (
         "  Responses: Play ✗, Prompt ✗, Finesse ✗"
     )
@@ -1567,13 +1603,13 @@ def test_legal_discards_show_target_and_check_booleans() -> None:
 
     assert run.success
     lines = run.report.splitlines()
-    discard_index = lines.index("Discard card 1 (0)  ✓ FOLLOWS")
+    discard_index = lines.index("Discard card 0 (0)  ✓ FOLLOWS")
     assert lines[discard_index : discard_index + 3] == [
-        "Discard card 1 (0)  ✓ FOLLOWS",
+        "Discard card 0 (0)  ✓ FOLLOWS",
         "  Target: Known trash ✓, Chop ✗",
         "  Checks: Trash before chop ✓, Early Game ✓",
     ]
-    neutral_index = lines.index("Discard card 2 (1)")
+    neutral_index = lines.index("Discard card 1 (1)")
     assert lines[neutral_index + 1 : neutral_index + 3] == [
         "  Target: Known trash ✗, Chop ✗",
         "  Checks: Trash before chop ✗, Early Game ✗",
@@ -1581,8 +1617,8 @@ def test_legal_discards_show_target_and_check_booleans() -> None:
 
 
 @pytest.mark.jax
-def test_legal_clues_show_focus_meanings_and_veto_booleans() -> None:
-    """A legal clue resolves its focus through the recipient truth overlay."""
+def test_legal_clues_separate_focus_meanings_play_connection_and_checks() -> None:
+    """A legal clue explains its focus, meaning, connection, and checks."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1592,28 +1628,26 @@ def test_legal_clues_show_focus_meanings_and_veto_booleans() -> None:
     assert run.success, run.report
     lines = run.report.splitlines()
     clue_index = lines.index("Clue 1 to Bob (15)  ✓ FOLLOWS")
-    assert lines[clue_index : clue_index + 3] == [
+    assert lines[clue_index : clue_index + 5] == [
         "Clue 1 to Bob (15)  ✓ FOLLOWS",
-        (
-            "  Focus: Card 1 (W3), Play ✓, 5 Save ✗, 2 Save ✗, "
-            "Critical Save ✗"
-        ),
-        "  Veto: Good Touch ✓, Save Principle ✗",
+        "  Focus: Card 0 (W3)",
+        "  Meaning: Play ✓, 5 Save ✗, 2 Save ✗, Critical Save ✗",
+        "  Play via: Direct ✗, Prompt ✗, Finesse ✓",
+        "  Checks: Good Touch ✓, Save Principle ✗",
     ]
-    assert "MCVP" not in "\n".join(lines[clue_index : clue_index + 3])
+    assert "MCVP" not in "\n".join(lines[clue_index : clue_index + 5])
     neutral_index = lines.index("Clue Yellow to Bob (11)")
-    assert lines[neutral_index + 1 : neutral_index + 3] == [
-        (
-            "  Focus: Card 1 (W3), Play ✗, 5 Save ✗, 2 Save ✗, "
-            "Critical Save ✗"
-        ),
-        "  Veto: Good Touch ✗, Save Principle ✗",
+    assert lines[neutral_index + 1 : neutral_index + 5] == [
+        "  Focus: Card 0 (W3)",
+        "  Meaning: Play ✗, 5 Save ✗, 2 Save ✗, Critical Save ✗",
+        "  Play via: Direct ✗, Prompt ✗, Finesse ✗",
+        "  Checks: Good Touch ✗, Save Principle ✗",
     ]
 
 
 @pytest.mark.jax
-def test_legal_clue_appends_active_mcvp_to_its_veto_row() -> None:
-    """An enabled applicable MCVP check shares the compact Veto row."""
+def test_legal_clue_appends_active_mcvp_to_its_checks_row() -> None:
+    """An enabled applicable MCVP check shares the Checks row."""
 
     run = run_profile(
         ProfileConfig(replay_boundary=0, preset_action_ids=()),
@@ -1623,8 +1657,8 @@ def test_legal_clue_appends_active_mcvp_to_its_veto_row() -> None:
     assert run.success, run.report
     lines = run.report.splitlines()
     clue_index = lines.index("Clue 1 to Bob (15)  ✓ FOLLOWS")
-    assert lines[clue_index + 2] == (
-        "  Veto: Good Touch ✓, Save Principle ✗, MCVP ✓"
+    assert lines[clue_index + 4] == (
+        "  Checks: Good Touch ✓, Save Principle ✗, MCVP ✓"
     )
 
 
@@ -1641,12 +1675,12 @@ def test_same_run_catalogue_retains_focus_for_every_legal_clue() -> None:
     legal_clue_indices = [
         index
         for index, line in enumerate(lines)
-        if line.startswith("Clue ") and "ILLEGAL" not in line
+        if line.startswith("Clue ")
     ]
     assert legal_clue_indices
     assert all(
         re.fullmatch(
-            r"  Focus: Card [1-5] \([RYGWB][1-5]\), .+",
+            r"  Focus: Card [0-4] \([RYGWB][1-5]\)",
             lines[index + 1],
         )
         for index in legal_clue_indices
@@ -1724,6 +1758,7 @@ def test_profile_publishes_json_ready_counts_rates_capacity_and_timings() -> Non
     result = json.loads(run.json_result)
 
     assert result["schema_version"] == 1
+    assert result["coordinates"]["game_seed_contract_version"] == 1
     assert result["coordinates"]["replay_boundary"] == 0
     assert result["hsm"]["program"]["represented_decisions"] == 4
     assert result["hsm"]["search"]["exact_solver_invocations"] == 1
@@ -2151,16 +2186,16 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
                 "  Belief: R1,R2,R3,R4,R5,Y1,Y2,Y3,Y4,Y5,G1,G2,G3,G4,G5,"
                 "W1,W2,W3,W4,W5,B1,B2,B3,B4,B5\\n\\n"
                 "ACTIONS\\n───────\\n"
-                "Actor: Alice\\n"
-                "Discard card 1 (0)  ILLEGAL\\n"
-                "Play card 1 (5)  ✓ FOLLOWS  POLICY WOULD CHOOSE\\n"
+                "Actor: Alice\\n\\n"
+                "Play card 0 (5)  ✓ FOLLOWS  POLICY WOULD CHOOSE\\n"
                 "  Responses: Play ✓, Prompt ✗, Finesse ✗\\n"
-                "Play card 2 (6)  ✗ VIOLATES\\n"
+                "Play card 1 (6)  ✗ VIOLATES\\n"
                 "  Responses: Play ✗, Prompt ✓, Finesse ✗\\n"
                 "Clue Red to Bob (10)\\n"
-                "  Focus: Card 1 (Y1), Play ✗, 5 Save ✗, 2 Save ✗, "
-                "Critical Save ✗\\n"
-                "  Veto: Good Touch ✓, Save Principle ✗\\n"
+                "  Focus: Card 0 (Y1)\\n"
+                "  Meaning: Play ✗, 5 Save ✗, 2 Save ✗, Critical Save ✗\\n"
+                "  Play via: Direct ✗, Prompt ✗, Finesse ✓\\n"
+                "  Checks: Good Touch ✓, Save Principle ✗\\n"
                 "Clue 1 to Bob (15)  ✓ FOLLOWS\\n\\n"
                 "TECHNICAL APPENDIX\\n──────────────────\\n"
                 "Exact solver invocations: 1\\n', "
@@ -2204,8 +2239,12 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
     assert "\x1b[1;37mRUN CONTEXT\x1b[0m" in rendered
     assert "\x1b[32m✓ FOLLOWS\x1b[0m" in rendered
     assert "\x1b[31m✗ VIOLATES\x1b[0m" in rendered
-    assert "\x1b[2;37mDiscard card 1 (0)  ILLEGAL\x1b[0m" in rendered
-    assert "Play \x1b[32m✓\x1b[0m, Prompt \x1b[31m✗\x1b[0m" in rendered
+    assert (
+        "\x1b[2;37m  Responses: Play \x1b[0m\x1b[32m✓\x1b[0m"
+        in rendered
+    )
+    assert "\x1b[2;37m  Focus: Card 0 (Y1)\x1b[0m" in rendered
+    assert "(\x1b[1;33mY1\x1b[0m)" not in rendered
     assert "Clue \x1b[1;31mRed\x1b[0m to Bob (10)" in rendered
     assert "Clue \x1b[1;97m1\x1b[0m to Bob (15)" in rendered
     assert "(15)" in rendered
@@ -2238,15 +2277,12 @@ def test_installed_command_styles_the_completed_report_at_terminal_width(
         assert belief_lines[0].endswith(",")
         assert re.match(r"│     [RYGWB][1-5]", belief_lines[1])
     if terminal_columns == 60:
-        focus_start = next(
+        meaning_start = next(
             index
             for index, line in enumerate(plain.splitlines())
-            if "Focus: Card 1 (Y1)" in line
+            if "Meaning: Play ✗" in line
         )
-        assert re.match(
-            r"│     Critical Save ✗",
-            plain.splitlines()[focus_start + 1],
-        )
+        assert "Critical Save ✗" in plain.splitlines()[meaning_start]
     assert "\u2502\n\u2570" not in plain
     assert "Discards: R1 B4\n\u2502\n\u2502   0 G4" in plain
     assert "Other rules: not applicable" not in plain
@@ -2432,21 +2468,20 @@ def test_installed_unexpected_error_withholds_code_details_in_plain_english(
 
 @pytest.mark.jax
 @pytest.mark.parametrize(
-    ("num_players", "hand_size", "action_count"),
+    ("num_players", "hand_size"),
     (
-        (2, 5, 21),
-        (3, 5, 31),
-        (4, 4, 39),
-        (5, 4, 49),
+        (2, 5),
+        (3, 5),
+        (4, 4),
+        (5, 4),
     ),
 )
 def test_real_installed_boundary_zero_profile(
     tmp_path: Path,
     num_players: int,
     hand_size: int,
-    action_count: int,
 ) -> None:
-    """The installed pure-JAX profiler covers every standard topology."""
+    """The installed pure-JAX profiler renders each topology's legal actions."""
 
     json_output = tmp_path / "profile.json"
     completed = subprocess.run(
@@ -2492,8 +2527,8 @@ def test_real_installed_boundary_zero_profile(
     )
     assert current_identity is not None
     assert re.search(r"^Actor: Alice$", completed.stdout, re.MULTILINE)
-    assert f"Play card 1 ({hand_size})" in completed.stdout
-    assert f"Clue Red to Bob ({2 * hand_size})" in completed.stdout
+    assert f"Play card 0 ({hand_size})" in completed.stdout
+    assert "ILLEGAL" not in completed.stdout
     action_headers = [
         line
         for line in completed.stdout.splitlines()
@@ -2502,10 +2537,12 @@ def test_real_installed_boundary_zero_profile(
             line,
         )
     ]
-    legal_headers = [line for line in action_headers if "ILLEGAL" not in line]
-    assert len(action_headers) == action_count - 1
+    assert any(
+        line.startswith("Clue ") and " to Bob " in line
+        for line in action_headers
+    )
     assert (
-        f"Exact solver invocations: {len(legal_headers)}"
+        f"Exact solver invocations: {len(action_headers)}"
         in completed.stdout
     )
     assert "No policy supplied." in completed.stdout
@@ -2516,13 +2553,13 @@ def test_real_installed_boundary_zero_profile(
     lines = completed.stdout.splitlines()
     if num_players == 2:
         assert all(
-            f"Play card {slot + 1} ({hand_size + slot})  ✗ VIOLATES" in lines
+            f"Play card {slot} ({hand_size + slot})  ✗ VIOLATES" in lines
             for slot in range(hand_size)
         )
         assert "Clue 1 to Bob (15)  ✗ VIOLATES" in lines
         duplicate_clue_index = lines.index("Clue 1 to Bob (15)  ✗ VIOLATES")
-        assert lines[duplicate_clue_index + 2] == (
-            "  Veto: Good Touch ✗, Save Principle ✗"
+        assert lines[duplicate_clue_index + 4] == (
+            "  Checks: Good Touch ✗, Save Principle ✗"
         )
     for header in legal_headers:
         detail = lines[lines.index(header) + 1]

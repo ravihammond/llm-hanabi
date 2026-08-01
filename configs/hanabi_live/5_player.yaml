@@ -1,0 +1,18 @@
+mode: single_game
+seed: 0
+players:
+    - willflame:
+          name: Donald
+          level: 1
+    - willflame:
+          name: Cathy
+          level: 1
+    - human:
+          name: Alice
+          location: local
+    - willflame:
+          name: Bob
+          level: 1
+    - willflame:
+          name: Emily
+          level: 1

@@ -73,10 +73,10 @@ def test_main_passes_all_num_games_and_batch_size_to_local_eval(monkeypatch) -> 
                 "game_seed": 0,
                 "game_index": 0,
                 "num_games": 17,
-                    "joint_policy_batch_size": 4,
-                    "render": False,
-                    "hsm_performance": False,
-                },
+                "joint_policy_batch_size": 4,
+                "render": False,
+                "hsm_performance": False,
+            },
         )
     ]
 
@@ -159,8 +159,7 @@ def test_select_checkpoint_paths_keeps_all_for_all_selector(tmp_path: Path) -> N
     ]
 
     assert (
-        eval_folder.select_checkpoint_paths(checkpoint_paths, "all")
-        == checkpoint_paths
+        eval_folder.select_checkpoint_paths(checkpoint_paths, "all") == checkpoint_paths
     )
 
 
@@ -285,8 +284,7 @@ def test_run_remote_folder_eval_gpu_sets_cuda_visible_devices(
     assert calls[0][0][0] == "ssh"
     assert "CUDA_VISIBLE_DEVICES=0,1" in calls[-1][0][-1]
     assert all(
-        call[0][:3] != ["bash", "scripts/mutagen_sync.sh", "arrakis"]
-        for call in calls
+        call[0][:3] != ["bash", "scripts/mutagen_sync.sh", "arrakis"] for call in calls
     )
 
 
@@ -320,10 +318,7 @@ def test_remote_eval_command_sets_persistent_jax_compile_cache() -> None:
         explicit_config=False,
     )
 
-    assert (
-        "JAX_COMPILATION_CACHE_DIR=$HOME/.cache/jax/llm-hanabi "
-        in command[-1]
-    )
+    assert "JAX_COMPILATION_CACHE_DIR=$HOME/.cache/jax/llm-hanabi " in command[-1]
     assert "mkdir -p $HOME/.cache/jax/llm-hanabi" in command[-1]
     assert "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 " in command[-1]
     assert "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=-1 " in command[-1]
@@ -384,6 +379,27 @@ def test_run_remote_folder_eval_all_copies_all_checkpoints(
     assert str(checkpoint_dir / "seed_1.safetensors") in checkpoint_rsync
     assert str(seed_two_path) in checkpoint_rsync
     assert "--all" in calls[-1][0][-1]
+
+
+def test_run_folder_eval_rejects_game_seed_aliases_before_loading_models(
+    tmp_path: Path,
+) -> None:
+    """Evaluation public Game Seed coordinates cannot wrap modulo 2^32."""
+
+    with pytest.raises(ValueError, match="unsigned 32-bit"):
+        eval_folder.run_folder_eval(
+            tmp_path,
+            game_seed=4_294_967_295,
+            game_index=1,
+            num_games=1,
+        )
+    with pytest.raises(ValueError, match="unsigned 32-bit"):
+        eval_folder.run_folder_eval(
+            tmp_path,
+            game_seed=4_294_967_295,
+            game_index=0,
+            num_games=2,
+        )
 
 
 def test_run_folder_eval_calls_cross_play_once_for_folder(

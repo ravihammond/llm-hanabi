@@ -11,7 +11,9 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-BOT_ENGINE = ROOT / "third_party" / "willflame-bot" / "src" / "conventions" / "h-group.js"
+BOT_ENGINE = (
+    ROOT / "third_party" / "willflame-bot" / "src" / "conventions" / "h-group.js"
+)
 
 pytestmark = pytest.mark.jax
 
@@ -39,7 +41,16 @@ def test_eval_driver_smoke_runs_real_loop_and_writes_results(tmp_path) -> None:
     _require_willflame_toolchain()
     from willflame_interface import eval_driver
 
-    params_path = ROOT / "src" / "obl" / "obl_train" / "proxy_eval" / "bc_test_proxies" / "bc_proxy_1" / "proxy_1.safetensors"
+    params_path = (
+        ROOT
+        / "src"
+        / "obl"
+        / "obl_train"
+        / "proxy_eval"
+        / "bc_test_proxies"
+        / "bc_proxy_1"
+        / "proxy_1.safetensors"
+    )
     policy_config = tmp_path / "bc_policy.yaml"
     policy_config.write_text(
         "\n".join(
@@ -84,11 +95,17 @@ def test_eval_driver_smoke_runs_real_loop_and_writes_results(tmp_path) -> None:
     assert isinstance(data["standard_error"], float)
     assert isinstance(data["bomb_out_rate"], float)
     assert data["crash_count"] == 0
-    assert data["per_seat"]["bot_seat_1"]["scores"] == [game.score for game in result.games]
-    assert [game["score"] for game in data["games"]] == [game.score for game in result.games]
+    assert data["per_seat"]["bot_seat_1"]["scores"] == [
+        game.score for game in result.games
+    ]
+    assert [game["score"] for game in data["games"]] == [
+        game.score for game in result.games
+    ]
 
 
-def test_run_eval_uses_external_bot_url_without_spawning_adapter(monkeypatch, tmp_path) -> None:
+def test_run_eval_uses_external_bot_url_without_spawning_adapter(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     output_path = tmp_path / "results.json"
@@ -126,7 +143,9 @@ def test_run_eval_uses_external_bot_url_without_spawning_adapter(monkeypatch, tm
     assert '"bot_seat": 0' in output_path.read_text()
 
 
-def test_run_eval_writes_default_structured_results_artifact(monkeypatch, tmp_path) -> None:
+def test_run_eval_writes_default_structured_results_artifact(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     monkeypatch.chdir(tmp_path)
@@ -181,7 +200,9 @@ def test_run_eval_writes_default_structured_results_artifact(monkeypatch, tmp_pa
     ]
 
 
-def test_run_eval_defaults_to_both_bot_seats_with_per_seat_aggregation(monkeypatch, tmp_path, capsys) -> None:
+def test_run_eval_defaults_to_both_bot_seats_with_per_seat_aggregation(
+    monkeypatch, tmp_path, capsys
+) -> None:
     from willflame_interface import eval_driver
 
     output_path = tmp_path / "results.json"
@@ -234,7 +255,43 @@ def test_run_eval_defaults_to_both_bot_seats_with_per_seat_aggregation(monkeypat
     assert "bot_seat 1: 2/2 mean=22.000" in stdout
 
 
-def test_run_eval_default_game_budget_covers_both_bot_seats(monkeypatch, tmp_path) -> None:
+def test_run_eval_uses_each_consecutive_public_game_seed_directly(
+    monkeypatch, tmp_path
+) -> None:
+    from willflame_interface import eval_driver
+
+    reset_key_data = []
+    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
+
+    def play_one_game(**kwargs):
+        reset_key_data.append(
+            np.asarray(eval_driver.jax.random.key_data(kwargs["rng"])).tolist()
+        )
+        return eval_driver.GameResult(
+            game_index=kwargs["game_index"],
+            policy_seat=kwargs["policy_seat"],
+            bot_seat=1 - kwargs["policy_seat"],
+            score=0,
+            bombed=False,
+            turns=0,
+        )
+
+    monkeypatch.setattr(eval_driver, "_play_one_game", play_one_game)
+
+    eval_driver.run_eval(
+        policy_config=tmp_path / "policy.yaml",
+        bot_url="ws://127.0.0.1:12345",
+        num_games=3,
+        run_seed=0,
+        output_path=tmp_path / "results.json",
+    )
+
+    assert reset_key_data == [[0, 0], [0, 1], [0, 2]]
+
+
+def test_run_eval_default_game_budget_covers_both_bot_seats(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     bot_seats = []
@@ -267,7 +324,9 @@ def test_run_eval_default_game_budget_covers_both_bot_seats(monkeypatch, tmp_pat
     assert result.per_seat["bot_seat_1"].requested_games == 1
 
 
-def test_run_eval_combined_summary_uses_completed_games_after_crashes(monkeypatch, tmp_path) -> None:
+def test_run_eval_combined_summary_uses_completed_games_after_crashes(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
@@ -305,7 +364,9 @@ def test_run_eval_combined_summary_uses_completed_games_after_crashes(monkeypatc
     assert result.bomb_out_rate == pytest.approx(2 / 3)
 
 
-def test_run_eval_writes_per_seat_crashes_and_scores_to_results(monkeypatch, tmp_path) -> None:
+def test_run_eval_writes_per_seat_crashes_and_scores_to_results(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     output_path = tmp_path / "results.json"
@@ -343,7 +404,9 @@ def test_run_eval_writes_per_seat_crashes_and_scores_to_results(monkeypatch, tmp
     assert data["per_seat"]["bot_seat_1"]["scores"] == [24]
 
 
-def test_run_eval_accepts_odd_default_game_budget_with_near_even_seat_split(monkeypatch, tmp_path) -> None:
+def test_run_eval_accepts_odd_default_game_budget_with_near_even_seat_split(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     bot_seats = []
@@ -418,7 +481,10 @@ def test_run_eval_accepts_sampled_action_selection_alias(monkeypatch, tmp_path) 
     monkeypatch.setattr(
         eval_driver,
         "_build_policy",
-        lambda policy_config, *, env, action_selection: captured.setdefault("selection", action_selection) or object(),
+        lambda policy_config, *, env, action_selection: captured.setdefault(
+            "selection", action_selection
+        )
+        or object(),
     )
     monkeypatch.setattr(
         eval_driver,
@@ -445,7 +511,9 @@ def test_run_eval_accepts_sampled_action_selection_alias(monkeypatch, tmp_path) 
     assert captured["selection"] == "sample"
 
 
-def test_run_eval_terminates_spawned_adapter_on_game_error(monkeypatch, tmp_path) -> None:
+def test_run_eval_terminates_spawned_adapter_on_game_error(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     class FakeProcess:
@@ -488,7 +556,9 @@ def test_run_eval_terminates_spawned_adapter_on_game_error(monkeypatch, tmp_path
     assert not output_path.exists()
 
 
-def test_run_eval_terminates_spawned_adapter_after_success(monkeypatch, tmp_path) -> None:
+def test_run_eval_terminates_spawned_adapter_after_success(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     class FakeProcess:
@@ -538,7 +608,9 @@ def test_run_eval_terminates_spawned_adapter_after_success(monkeypatch, tmp_path
     assert not process.killed
 
 
-def test_run_eval_terminates_spawned_adapter_on_startup_error(monkeypatch, tmp_path) -> None:
+def test_run_eval_terminates_spawned_adapter_on_startup_error(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     class FakeProcess:
@@ -565,7 +637,9 @@ def test_run_eval_terminates_spawned_adapter_on_startup_error(monkeypatch, tmp_p
     monkeypatch.setattr(
         eval_driver,
         "_wait_for_server",
-        lambda *args, **kwargs: (_ for _ in ()).throw(TimeoutError("adapter did not start")),
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            TimeoutError("adapter did not start")
+        ),
     )
 
     with pytest.raises(RuntimeError) as exc_info:
@@ -581,7 +655,9 @@ def test_run_eval_terminates_spawned_adapter_on_startup_error(monkeypatch, tmp_p
     assert not process.killed
 
 
-def test_run_eval_excludes_bot_crash_and_continues_by_default(monkeypatch, tmp_path) -> None:
+def test_run_eval_excludes_bot_crash_and_continues_by_default(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     calls = []
@@ -660,7 +736,9 @@ def test_run_eval_reports_action_context_for_bot_crash(monkeypatch, tmp_path) ->
 
     monkeypatch.setattr(eval_driver, "HanabiEnv", lambda *args, **kwargs: FakeEnv())
     monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
-    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy())
+    monkeypatch.setattr(
+        eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy()
+    )
     monkeypatch.setattr(eval_driver, "extract_deck_order", lambda state: [(0, 0)] * 50)
 
     with pytest.raises(eval_driver.WillFlameGameCrash) as exc_info:
@@ -679,7 +757,9 @@ def test_run_eval_reports_action_context_for_bot_crash(monkeypatch, tmp_path) ->
     assert "adapter returned error" in message
 
 
-def test_run_eval_excludes_bot_action_timeout_and_continues(monkeypatch, tmp_path) -> None:
+def test_run_eval_excludes_bot_action_timeout_and_continues(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     class FakeState:
@@ -736,7 +816,9 @@ def test_run_eval_excludes_bot_action_timeout_and_continues(monkeypatch, tmp_pat
 
     monkeypatch.setattr(eval_driver, "HanabiEnv", lambda *args, **kwargs: FakeEnv())
     monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
-    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy())
+    monkeypatch.setattr(
+        eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy()
+    )
     monkeypatch.setattr(eval_driver, "extract_deck_order", lambda state: [(0, 0)] * 50)
 
     result = eval_driver.run_eval(
@@ -752,7 +834,9 @@ def test_run_eval_excludes_bot_action_timeout_and_continues(monkeypatch, tmp_pat
     assert result.mean == 2.0
 
 
-def test_run_eval_does_not_exclude_local_bridge_error_as_bot_crash(monkeypatch, tmp_path) -> None:
+def test_run_eval_does_not_exclude_local_bridge_error_as_bot_crash(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     class FakeState:
@@ -793,12 +877,16 @@ def test_run_eval_does_not_exclude_local_bridge_error_as_bot_crash(monkeypatch, 
 
     monkeypatch.setattr(eval_driver, "HanabiEnv", lambda *args, **kwargs: FakeEnv())
     monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
-    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy())
+    monkeypatch.setattr(
+        eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy()
+    )
     monkeypatch.setattr(eval_driver, "extract_deck_order", lambda state: [(0, 0)] * 50)
     monkeypatch.setattr(
         eval_driver,
         "jax_action_to_bot",
-        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("bridge desynchronised")),
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            ValueError("bridge desynchronised")
+        ),
     )
 
     output_path = tmp_path / "results.json"
@@ -814,7 +902,9 @@ def test_run_eval_does_not_exclude_local_bridge_error_as_bot_crash(monkeypatch, 
     assert not output_path.exists()
 
 
-def test_run_eval_excludes_adapter_notify_error_and_continues(monkeypatch, tmp_path) -> None:
+def test_run_eval_excludes_adapter_notify_error_and_continues(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     class FakeState:
@@ -863,14 +953,22 @@ def test_run_eval_excludes_adapter_notify_error_and_continues(monkeypatch, tmp_p
         def notify_action(self, *, actor, action):
             type(self).attempts += 1
             if type(self).attempts == 1:
-                raise eval_driver.WillFlameAdapterError("bot engine crashed while applying action")
+                raise eval_driver.WillFlameAdapterError(
+                    "bot engine crashed while applying action"
+                )
             return {"type": "action-applied"}
 
     monkeypatch.setattr(eval_driver, "HanabiEnv", lambda *args, **kwargs: FakeEnv())
     monkeypatch.setattr(eval_driver, "WillFlameClient", FakeClient)
-    monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy())
+    monkeypatch.setattr(
+        eval_driver, "_build_policy", lambda *args, **kwargs: FakePolicy()
+    )
     monkeypatch.setattr(eval_driver, "extract_deck_order", lambda state: [(0, 0)] * 50)
-    monkeypatch.setattr(eval_driver, "jax_action_to_bot", lambda *args, **kwargs: {"type": 2, "target": 1, "value": 0})
+    monkeypatch.setattr(
+        eval_driver,
+        "jax_action_to_bot",
+        lambda *args, **kwargs: {"type": 2, "target": 1, "value": 0},
+    )
 
     result = eval_driver.run_eval(
         policy_config=tmp_path / "policy.yaml",
@@ -885,13 +983,17 @@ def test_run_eval_excludes_adapter_notify_error_and_continues(monkeypatch, tmp_p
     assert result.mean == 1.0
 
 
-def test_play_one_game_ticks_policy_hidden_state_on_bot_and_policy_turns(monkeypatch) -> None:
+def test_play_one_game_ticks_policy_hidden_state_on_bot_and_policy_turns(
+    monkeypatch,
+) -> None:
     from willflame_interface import eval_driver
 
     class FakeState:
         def __init__(self, *, actor: int, terminal: bool = False) -> None:
             self.terminal = terminal
-            self.cur_player_idx = np.asarray([1 if seat == actor else 0 for seat in range(2)])
+            self.cur_player_idx = np.asarray(
+                [1 if seat == actor else 0 for seat in range(2)]
+            )
             self.fireworks = [[1, 1]]
             self.out_of_lives = False
 
@@ -917,7 +1019,13 @@ def test_play_one_game_ticks_policy_hidden_state_on_bot_and_policy_turns(monkeyp
             self.step_calls += 1
             if self.step_calls == 1:
                 return self._obs(1), FakeState(actor=0), {}, {"__all__": False}, {}
-            return self._obs(2), FakeState(actor=0, terminal=True), {}, {"__all__": True}, {}
+            return (
+                self._obs(2),
+                FakeState(actor=0, terminal=True),
+                {},
+                {"__all__": True},
+                {},
+            )
 
         def _obs(self, turn: int):
             return {
@@ -997,7 +1105,9 @@ def test_play_one_game_ticks_policy_hidden_state_on_bot_and_policy_turns(monkeyp
     assert result.score == 2
 
 
-def test_run_eval_writes_model_and_seed_identity_to_results(monkeypatch, tmp_path) -> None:
+def test_run_eval_writes_model_and_seed_identity_to_results(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     output_path = tmp_path / "results.json"
@@ -1006,7 +1116,9 @@ def test_run_eval_writes_model_and_seed_identity_to_results(monkeypatch, tmp_pat
     synthesized_policy = tmp_path / "synthesized.yaml"
 
     monkeypatch.setattr(eval_driver, "_build_policy", lambda *args, **kwargs: object())
-    monkeypatch.setattr(eval_driver, "_resolve_policy_config", lambda **kwargs: synthesized_policy)
+    monkeypatch.setattr(
+        eval_driver, "_resolve_policy_config", lambda **kwargs: synthesized_policy
+    )
     monkeypatch.setattr(
         eval_driver,
         "_play_one_game",
@@ -1035,7 +1147,9 @@ def test_run_eval_writes_model_and_seed_identity_to_results(monkeypatch, tmp_pat
     assert data["seed_file"] == str(seed_file)
 
 
-def test_run_eval_checkpoint_source_resolves_relative_model_paths(monkeypatch, tmp_path) -> None:
+def test_run_eval_checkpoint_source_resolves_relative_model_paths(
+    monkeypatch, tmp_path
+) -> None:
     from willflame_interface import eval_driver
 
     captured = {}
@@ -1108,6 +1222,8 @@ def test_main_prints_summary_when_all_games_are_excluded(monkeypatch, capsys) ->
         ),
     )
 
-    eval_driver.main(["--policy-config", "policy.yaml", "--bot-url", "ws://127.0.0.1:12345"])
+    eval_driver.main(
+        ["--policy-config", "policy.yaml", "--bot-url", "ws://127.0.0.1:12345"]
+    )
 
     assert "n/a +/- n/a" in capsys.readouterr().out

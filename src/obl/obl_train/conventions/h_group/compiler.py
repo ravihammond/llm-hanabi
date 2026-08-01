@@ -45,6 +45,7 @@ from .contract import (
     HSMResult,
     MistakenActions,
     ObligationKind,
+    Obligations,
     SolverDiagnostics,
     empty_hsm_result,
 )
@@ -697,6 +698,7 @@ def _project_candidate_clues(
     program: GuardedTemporalConstraintProgram,
     roots: CompiledSemanticRootIndex,
     disabled_source_transitions: jnp.ndarray,
+    historical_obligations: Obligations,
     *,
     include_history: bool = True,
 ) -> HSMResult:
@@ -831,17 +833,25 @@ def _project_candidate_clues(
     prerequisite_observable = (card_owner[None, None, :] != acting_player) | (
         actor_knows_prerequisite
     )
+    prerequisite_identity_possible = (
+        archive.card_identity_mask[None, None, :]
+        & prerequisite_identity_bits[:, :, None]
+        != 0
+    )
+    prerequisite_known_ready = (
+        unambiguous_ready_play[None, None, :]
+        | actor_knows_prerequisite
+        | (
+            (card_owner[None, None, :] != acting_player)
+            & prerequisite_identity_possible
+        )
+    )
     prerequisite_matches = (
         previously_touched_by_card[None, None, :]
         & card_in_hand[None, None, :]
-        & unambiguous_ready_play[None, None, :]
+        & prerequisite_known_ready
         & prerequisite_observable
-        & (
-            _representative_identity(archive, jnp.arange(MAX_CARDS, dtype=jnp.int8))[
-                None, None, :
-            ]
-            == prerequisite_identity[:, :, None]
-        )
+        & prerequisite_identity_possible
         & (card_axis[None, None, :] != focus_card_id[:, None, None])
     )
     prompt_prerequisite_card_ids = jnp.min(
@@ -1153,17 +1163,23 @@ def _project_candidate_clues(
     # Physical equality is observer-legal only from the clue giver's view. A
     # different perspective keeps the giver-visible hands symbolic instead of
     # leaking their actual identities into historical replay.
-    counterfactual_bad_touch = jnp.any(
-        newly_touched
-        & (
-            newly_touched_already_played
-            | visible_duplicate
-            | hidden_actor_duplicate
-        ),
+    counterfactual_bad_touch_by_slot = newly_touched & (
+        newly_touched_already_played
+        | visible_duplicate
+        | hidden_actor_duplicate
+    )
+    counterfactual_bad_touch_by_slot &= (
+        request.perspective_player == acting_player
+    )
+    focus_bad_touch = ~peer_meaning | jnp.any(
+        focus_selector & counterfactual_bad_touch_by_slot,
         axis=1,
-    ) & (request.perspective_player == acting_player)
-    side_ok = marginal_side_ok & ~counterfactual_bad_touch
-    good_touch = peer_meaning & side_ok
+    )
+    side_bad_touch = ~marginal_side_ok | jnp.any(
+        side_new & counterfactual_bad_touch_by_slot,
+        axis=1,
+    )
+    good_touch = ~focus_bad_touch & ~side_bad_touch
 
     literal_recipient_mask = pre_clue_literal_mask
     known_trash = (
@@ -1173,13 +1189,43 @@ def _project_candidate_clues(
     )
     recipient_has_known_trash = jnp.any(known_trash, axis=1)
 
-    save_meaning = five_save | two_save | critical_save
-    protected_play = ready_play & (visible_focus_copies == 1)
+    focus_newly_touched = jnp.any(focus_selector & newly_touched, axis=1)
+    focus_known_trash = jnp.any(focus_selector & known_trash, axis=1)
+    historical_obligation_axis = jnp.arange(
+        historical_obligations.valid.size,
+        dtype=jnp.int32,
+    )
+    historical_candidate_index = jnp.clip(
+        historical_obligations.current_candidate_index,
+        0,
+        MAX_HAND_SIZE - 1,
+    )
+    historical_candidate_card = historical_obligations.candidate_card_ids[
+        historical_obligation_axis,
+        historical_candidate_index,
+    ]
+    focus_already_gotten = jnp.any(
+        historical_obligations.valid[None, :]
+        & (focus_card_id[:, None] == historical_candidate_card[None, :]),
+        axis=1,
+    )
+    protective_meaning = (
+        ready_play
+        | prompt_connection
+        | finesse_connection
+        | five_save
+        | two_save
+        | critical_save
+    )
     save_principle = (
-        focus_on_chop
+        clue_valid
+        & focus_on_chop
+        & focus_newly_touched
+        & ~focus_bad_touch
+        & ~focus_already_gotten
+        & ~focus_known_trash
         & ~recipient_has_known_trash
-        & (save_meaning | protected_play)
-        & ~good_touch
+        & protective_meaning
     )
     tempo = play & ~jnp.any(newly_touched, axis=1) & ~connection_package
     valuable_new = jnp.any(
@@ -1193,7 +1239,9 @@ def _project_candidate_clues(
     focused_follow = clue_valid & peer_meaning
     focused_violation = clue_valid & ~peer_meaning
     good_touch_follow = clue_valid & good_touch
-    good_touch_violation = clue_valid & ~good_touch & ~save_principle
+    good_touch_violation = clue_valid & (
+        focus_bad_touch | (side_bad_touch & ~save_principle)
+    )
     save_follow = clue_valid & save_principle
     mcvp_enabled = request.semantic_profile.mcvp_enabled
     mcvp_follow = clue_valid & mcvp_enabled & mcvp_follow
@@ -1230,6 +1278,12 @@ def _project_candidate_clues(
     evidence = evidence.at[:, int(EvidenceFlag.PLAY_READY)].set(clue_valid & ready_play)
     evidence = evidence.at[:, int(EvidenceFlag.PLAY_WAITING)].set(
         clue_valid & waiting_play
+    )
+    evidence = evidence.at[:, int(EvidenceFlag.PLAY_PROMPT)].set(
+        clue_valid & prompt_connection
+    )
+    evidence = evidence.at[:, int(EvidenceFlag.PLAY_FINESSE)].set(
+        clue_valid & finesse_connection
     )
     evidence = evidence.at[:, int(EvidenceFlag.TEMPO)].set(clue_valid & tempo)
     evidence = evidence.at[:, int(EvidenceFlag.SAVE_PRINCIPLE_APPLIED)].set(save_follow)
@@ -1701,7 +1755,6 @@ def _project_historical_connections(
         focus = archive.focus_card_id[source]
         safe_focus = jnp.clip(focus, 0, MAX_CARDS - 1)
         focus_domain = archive.card_identity_mask[safe_focus]
-        focus_domain_is_singleton = _identity_domain_is_singleton(focus_domain)
         identity = _representative_identity(archive, safe_focus)
         color = identity // 5
         rank = identity % 5
@@ -1770,13 +1823,20 @@ def _project_historical_connections(
         finesse_card = finesse_hand[jnp.clip(finesse_slot, 0, MAX_HAND_SIZE - 1)]
         safe_finesse_card = jnp.clip(finesse_card, 0, MAX_CARDS - 1)
         target = archive.transition_target_player[source]
+        # The outer observer may own this hidden connector. Preserve a
+        # source-actor-visible Finesse as a guarded possibility until the exact
+        # solver resolves the connector identity.
         finesse_found = (
             prerequisite_needed
             & (prerequisite_axis == 0)
-            & ~prompt_found
+            & (owner_count == 0)
             & (finesse_owner != target)
             & (finesse_card >= 0)
-            & (archive.card_identity_mask[safe_finesse_card] == prerequisite_bits)
+            & (
+                archive.card_identity_mask[safe_finesse_card]
+                & prerequisite_bits
+                != 0
+            )
         )
         found = prompt_found | finesse_found
         selected_owner = jnp.where(prompt_found, prompt_owner, finesse_owner)
@@ -1805,6 +1865,14 @@ def _project_historical_connections(
                 MAX_CARDS,
             ),
             axis=1,
+        )
+        # A Prompt candidate in the outer observer's own hand is not physical
+        # truth, but its source-time literal domain is still a guarded possible
+        # witness. Keep that Stable Card ID so exact solving can resolve it.
+        selected_card = jnp.where(
+            prompt_found,
+            ordered_candidates[:, 0],
+            selected_card,
         )
         selected_card = jnp.where(finesse_found, finesse_card, selected_card)
         ready = prerequisite_count == 0
@@ -1896,14 +1964,15 @@ def _project_historical_connections(
         semantic_prerequisite_count = jnp.where(
             observer_ready, jnp.int16(0), prerequisite_count
         )
-        unambiguous_waiting = waiting & focus_domain_is_singleton
+        guarded_ready = ready & (focus_domain != 0)
+        guarded_waiting = waiting & (focus_domain != 0)
         established = (
             past_clue[source]
             & (focus >= 0)
             & (
                 observer_ready
-                | (ready & focus_domain_is_singleton)
-                | unambiguous_waiting
+                | guarded_ready
+                | guarded_waiting
             )
             & good_touch
         )
@@ -6434,6 +6503,71 @@ def _aggregate_projected_action_semantics(
     )
 
 
+def _append_valid_rows(prefix: Any, suffix: Any) -> Any:
+    """Append one canonically packed fixed-shape carrier to another."""
+
+    prefix_count = jnp.sum(prefix.valid, dtype=jnp.int32)
+    suffix_count = jnp.sum(suffix.valid, dtype=jnp.int32)
+    row_axis = jnp.arange(prefix.valid.size, dtype=jnp.int32)
+    suffix_row = jnp.clip(row_axis - prefix_count, 0, suffix.valid.size - 1)
+    use_suffix = (row_axis >= prefix_count) & (
+        row_axis < prefix_count + suffix_count
+    )
+
+    def append_leaf(
+        prefix_value: jnp.ndarray,
+        suffix_value: jnp.ndarray,
+    ) -> jnp.ndarray:
+        row_mask = use_suffix.reshape(
+            (use_suffix.size,) + (1,) * (prefix_value.ndim - 1)
+        )
+        return jnp.where(row_mask, suffix_value[suffix_row], prefix_value)
+
+    return jax.tree_util.tree_map(append_leaf, prefix, suffix)
+
+
+def _append_historical_semantics(
+    candidate_result: HSMResult,
+    historical_result: HSMResult,
+) -> HSMResult:
+    """Keep current candidate rows first and append surviving history once."""
+
+    connections = _append_valid_rows(
+        candidate_result.play_connections,
+        historical_result.play_connections,
+    )
+    obligations = _append_valid_rows(
+        candidate_result.obligations,
+        historical_result.obligations,
+    )
+    # Count before fixed-axis truncation so an over-capacity append cannot look
+    # valid merely because the destination carrier is already full.
+    connection_count = (
+        candidate_result.capacity_diagnostics.connection_count.astype(jnp.int32)
+        + historical_result.capacity_diagnostics.connection_count.astype(jnp.int32)
+    )
+    obligation_count = (
+        candidate_result.capacity_diagnostics.obligation_count.astype(jnp.int32)
+        + historical_result.capacity_diagnostics.obligation_count.astype(jnp.int32)
+    )
+    capacity = candidate_result.capacity_diagnostics.replace(
+        within_proven_capacity=(
+            candidate_result.capacity_diagnostics.within_proven_capacity
+            & historical_result.capacity_diagnostics.within_proven_capacity
+            & (connection_count <= connections.valid.size)
+            & (obligation_count <= obligations.valid.size)
+        ),
+        connection_count=connection_count.astype(jnp.int8),
+        obligation_count=obligation_count.astype(jnp.int8),
+    )
+    return candidate_result.replace(
+        card_notes=historical_result.card_notes,
+        play_connections=connections,
+        obligations=obligations,
+        capacity_diagnostics=capacity,
+    )
+
+
 def _project_base_knowledge(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
@@ -6477,7 +6611,10 @@ def _project_base_knowledge(
         semantic_actor,
     )
     classification = result.action_classification.replace(
-        available=~archive.terminal[request.target_boundary]
+        available=(
+            ~archive.terminal[request.target_boundary]
+            & (semantic_actor == request.perspective_player)
+        )
     )
     card_count = jnp.sum(
         (archive.card_birth_boundary >= 0)
@@ -6504,6 +6641,13 @@ def _project_base_knowledge(
     legal_clue = request.legal_action_mask & (
         (action_axis >= 2 * hand_size) & (action_axis < request.noop_action_id)
     )
+    historical_result = _project_historical_connections(
+        archive,
+        request,
+        result,
+        disabled_source_transitions,
+        semantic_actor,
+    )
     result = lax.cond(
         jnp.any(legal_clue),
         lambda current: _project_candidate_clues(
@@ -6513,16 +6657,14 @@ def _project_base_knowledge(
             compilation.program,
             compilation.roots,
             disabled_source_transitions,
+            historical_result.obligations,
         ),
         lambda current: current,
         result,
     )
-    result = _project_historical_connections(
-        archive,
-        request,
+    result = _append_historical_semantics(
         result,
-        disabled_source_transitions,
-        semantic_actor,
+        historical_result,
     )
     result = lax.cond(
         jnp.any(legal_play),
@@ -6586,7 +6728,10 @@ def _project_boundary_zero_base_knowledge(
         candidate_identity_mask=compilation.candidate_identity_masks,
     )
     classification = result.action_classification.replace(
-        available=~archive.terminal[0]
+        available=(
+            ~archive.terminal[0]
+            & (semantic_actor == request.perspective_player)
+        )
     )
     card_count = jnp.sum(
         archive.card_birth_boundary == 0,
@@ -6608,6 +6753,7 @@ def _project_boundary_zero_base_knowledge(
         compilation.program,
         compilation.roots,
         no_disabled_sources,
+        result.obligations,
         include_history=False,
     )
     result = _project_play_responses(

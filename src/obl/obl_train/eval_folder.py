@@ -20,6 +20,11 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 from safetensors.flax import load_file
 
+from llm_hanabi.game_seed import (
+    game_seed_from_run_coordinates,
+    validate_game_seed_range,
+)
+
 OBL_TRAIN_DIR = Path(__file__).resolve().parent
 if str(OBL_TRAIN_DIR) not in sys.path:
     sys.path.insert(0, str(OBL_TRAIN_DIR))
@@ -299,14 +304,10 @@ def select_checkpoint_paths(
         raise ValueError("--model-seed must be an integer seed or 'all'") from exc
 
     matches = [
-        path
-        for path in checkpoint_paths
-        if _checkpoint_matches_model_seed(path, seed)
+        path for path in checkpoint_paths if _checkpoint_matches_model_seed(path, seed)
     ]
     if not matches:
-        raise FileNotFoundError(
-            f"No .safetensors checkpoint matched model seed {seed}"
-        )
+        raise FileNotFoundError(f"No .safetensors checkpoint matched model seed {seed}")
     if len(matches) > 1:
         matched_paths = "\n".join(f"  {path}" for path in matches)
         raise ValueError(
@@ -355,6 +356,9 @@ def run_folder_eval(
     Returns:
         A one-item list containing the aggregate SP/XP summary.
     """
+
+    first_game_seed = game_seed_from_run_coordinates(game_seed, game_index)
+    validate_game_seed_range(first_game_seed, num_games)
 
     folder = Path(checkpoint_folder).expanduser().resolve()
     config = load_eval_config(folder, config_path)
@@ -882,9 +886,7 @@ def _to_float_list(values: Any) -> list[float]:
 def _extract_score_raws(result: Sequence[Any]) -> tuple[Any | None, Any | None]:
     score_result = (
         result[:-1]
-        if result
-        and isinstance(result[-1], dict)
-        and "hsm_performance" in result[-1]
+        if result and isinstance(result[-1], dict) and "hsm_performance" in result[-1]
         else result
     )
     if len(score_result) >= 10:
@@ -906,7 +908,9 @@ def _extract_hsm_performance(result: Sequence[Any]) -> dict[str, Any] | None:
     return None
 
 
-def _score_sems_from_raws(raw_scores: Any | None, expected_count: int) -> list[float] | None:
+def _score_sems_from_raws(
+    raw_scores: Any | None, expected_count: int
+) -> list[float] | None:
     if raw_scores is None:
         return None
     scores = np.asarray(jax.device_get(raw_scores), dtype=float)

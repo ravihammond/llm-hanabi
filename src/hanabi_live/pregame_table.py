@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from llm_hanabi.game_seed_contract import MAX_GAME_SEED
+
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedPregameTable, CreatedSingleGame
 from hanabi_live.layout import SeededInitialLayout
@@ -33,6 +35,15 @@ def run_pregame_table_acceptance_slice(
     willflame_runtime_started: bool = False,
 ) -> Path:
     """Run a local Pregame Table repeated-game smoke path and write artifacts."""
+
+    first_game_seed = int(payload["game"]["seed"])
+    if games_to_complete < 0:
+        raise ValueError("games_to_complete must be non-negative.")
+    if games_to_complete and first_game_seed + games_to_complete - 1 > MAX_GAME_SEED:
+        raise ValueError(
+            "Pregame Table Game Seed range must stay within the unsigned "
+            f"32-bit range ending at {MAX_GAME_SEED}."
+        )
 
     replay_dir.mkdir(parents=True, exist_ok=True)
     bot_players = [
@@ -200,9 +211,9 @@ def _drive_pregame_smoke_game(bot_records: list[dict], payload: dict) -> list[di
             {
                 "turn_index": turn_index,
                 "roster_player_id": roster_player["roster_player_id"],
-                "seat_id": payload["seeded_initial_layout"][
-                    "roster_player_to_seat_id"
-                ][str(roster_index)],
+                "seat_id": payload["seeded_initial_layout"]["roster_player_to_seat_id"][
+                    str(roster_index)
+                ],
                 "legal_actions": legal_actions,
                 "action": action,
             }

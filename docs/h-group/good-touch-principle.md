@@ -1,5 +1,11 @@
 # Good Touch Principle (GTP)
 
+For HSM action classification, focus Bad Touch and side Bad Touch are distinct.
+The focused card must itself have a valid, non-redundant Play or Save meaning.
+A newly touched side card must have a supported future-play explanation or be
+known Trash. Save Principle can override unavoidable side Bad Touch for an
+urgent focus, but it cannot override a Bad Touch on the focus itself.
+
 - When cluing cards, we follow _Good Touch Principle_ - **we only touch cards that will eventually be played**.
   - It would be a _Bad Touch_ if someone touched a card that was already played on the stacks or was already clued in someone else's hand.
 - _Good Touch Principle_ is a powerful building block for logic and reasoning. If everyone only touches good cards, then players can greatly narrow down the possibilities for the clued cards in their hand!

@@ -623,7 +623,6 @@ def test_config_rejects_float_seed_and_game_index() -> None:
                 "players": _players(),
             }
         )
-
     with pytest.raises(
         ConfigError, match="game.game_index must be a non-negative integer"
     ):
@@ -631,6 +630,17 @@ def test_config_rejects_float_seed_and_game_index() -> None:
             {
                 "mode": "single_game",
                 "game": {"seed": 1, "game_index": 2.2},
+                "players": _players(),
+            }
+        )
+
+
+def test_config_rejects_game_seed_coordinates_outside_uint32() -> None:
+    with pytest.raises(ConfigError, match="unsigned 32-bit"):
+        resolve_play_config(
+            {
+                "mode": "single_game",
+                "game": {"seed": 4_294_967_295, "game_index": 1},
                 "players": _players(),
             }
         )

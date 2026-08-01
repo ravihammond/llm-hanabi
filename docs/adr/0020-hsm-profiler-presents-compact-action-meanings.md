@@ -1,9 +1,19 @@
 ---
 status: accepted
 amends: 0016
+amended_by:
+  - 0021
+  - 0022
 ---
 
 # HSM Profiler Presents Compact Action Meanings
+
+ADR 0021 supersedes this record's one-based card coordinates, combined clue
+detail row, `Veto` label, and card-identity coloring inside explanations. Its
+complete action ordering, header classifications, and same-run projection
+remain in force.
+
+ADR 0022 supersedes this record's header-only presentation of illegal actions.
 
 This decision changes only the completed profiler's `ACTIONS` section. `RUN
 CONTEXT`, `GAME STATE`, `HSM CARD BELIEFS`, and `TECHNICAL APPENDIX` retain

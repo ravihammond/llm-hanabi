@@ -17,6 +17,7 @@ from jaxmarl import make
 from jaxmarl.wrappers.baselines import LogWrapper
 
 from llm_hanabi.game_seed import (
+    key_from_game_seed,
     keys_from_game_seed_range,
     runtime_key_from_game_seed_key,
 )
@@ -1652,7 +1653,7 @@ def main():
 
     env = LogWrapper(base_env)
 
-    rng0 = jax.random.PRNGKey(args.seed)
+    rng0 = key_from_game_seed(args.seed)
     obs0, env_state0 = env.reset(rng0)
     legal0 = env.get_legal_moves(unwrap_state(env_state0))
     first_agent = list(env.agents)[0]

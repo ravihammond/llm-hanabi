@@ -22,7 +22,12 @@ import numpy as np
 from flax.traverse_util import unflatten_dict
 from safetensors.flax import load_file
 
-from llm_hanabi.game_seed import key_from_game_seed, runtime_key_from_game_seed
+from llm_hanabi.game_seed import (
+    game_seed_from_run_coordinates,
+    keys_from_game_seed_range,
+    runtime_key_from_game_seed,
+)
+from llm_hanabi.game_seed_contract import GAME_SEED_CONTRACT_VERSION
 from obl.obl_train.hanabi_render import (
     format_card_identity,
     format_profiler_game_state,
@@ -98,6 +103,7 @@ class ProfileConfig:
                 "run number, game number, turn, and model number must be "
                 "zero or greater"
             )
+        game_seed_from_run_coordinates(self.run_seed, self.game_index)
         if self.preset_action_ids is None:
             raise ValueError("preset actions must be supplied")
         if len(self.preset_action_ids) != self.replay_boundary:
@@ -138,7 +144,7 @@ class ProfileConfig:
     def game_seed(self) -> int:
         """Return the reproducible Game Seed selected by this run."""
 
-        return self.run_seed + self.game_index
+        return game_seed_from_run_coordinates(self.run_seed, self.game_index)
 
 
 @dataclass(frozen=True)
@@ -271,8 +277,8 @@ def _initialize_profile_environment(
             profile_hsm_telemetry=True,
         )
     )
-    reset_keys = jax.random.split(
-        key_from_game_seed(config.game_seed),
+    reset_keys = keys_from_game_seed_range(
+        config.game_seed,
         step_config["NUM_ENVS"],
     )
     observations, environment_state = jax.vmap(environment.reset)(reset_keys)
@@ -630,11 +636,11 @@ def _action_catalogue_rows(
 
     hand_size = 5 if num_players <= 3 else 4
     actions = [
-        (slot, f"Discard card {slot + 1} ({slot})")
+        (slot, f"Discard card {slot} ({slot})")
         for slot in range(hand_size)
     ]
     actions.extend(
-        (hand_size + slot, f"Play card {slot + 1} ({hand_size + slot})")
+        (hand_size + slot, f"Play card {slot} ({hand_size + slot})")
         for slot in range(hand_size)
     )
     color_base = 2 * hand_size
@@ -666,7 +672,6 @@ def _action_catalogue_rows(
     rows = []
     for action_id, description in actions:
         if not bool(telemetry.legal_action_mask[action_id]):
-            rows.append(f"{description}  ILLEGAL")
             continue
         suffixes = []
         if bool(classification.final_follow_mask[action_id]):
@@ -770,7 +775,17 @@ def _action_calculation_rows(
         f"{glyph(classification.focused_meaning_mask[action_id, int(meaning)])}"
         for label, meaning in meaning_values
     )
-    veto_values = [
+    play_connection_values = (
+        ("Direct", EvidenceFlag.PLAY_READY),
+        ("Prompt", EvidenceFlag.PLAY_PROMPT),
+        ("Finesse", EvidenceFlag.PLAY_FINESSE),
+    )
+    play_connections = ", ".join(
+        f"{label} "
+        f"{glyph(classification.semantic_evidence_mask[action_id, int(flag)])}"
+        for label, flag in play_connection_values
+    )
+    check_values = [
         ("Good Touch", Classifier.GOOD_TOUCH),
         ("Save Principle", Classifier.SAVE_PRINCIPLE),
     ]
@@ -780,14 +795,16 @@ def _action_calculation_rows(
         | classification.rule_follow_mask[mcvp_row, action_id]
         | classification.rule_violation_mask[mcvp_row, action_id]
     ):
-        veto_values.append(("MCVP", Classifier.MCVP))
-    vetoes = ", ".join(
+        check_values.append(("MCVP", Classifier.MCVP))
+    checks = ", ".join(
         f"{label} {glyph(classification.rule_follow_mask[int(row), action_id])}"
-        for label, row in veto_values
+        for label, row in check_values
     )
     return (
-        f"  Focus: Card {focus_slot + 1} ({physical_identity}), {meanings}",
-        f"  Veto: {vetoes}",
+        f"  Focus: Card {focus_slot} ({physical_identity})",
+        f"  Meaning: {meanings}",
+        f"  Play via: {play_connections}",
+        f"  Checks: {checks}",
     )
 
 
@@ -1168,6 +1185,7 @@ def _format_production_success_report(
             "ACTIONS",
             "───────",
             f"Actor: {identity_context.names_by_seat[identity_context.acting_seat]}",
+            "",
             *(
                 _action_catalogue_rows(
                     telemetry,
@@ -1494,6 +1512,7 @@ def _profile_structured_result(
             "run_seed": config.run_seed,
             "game_index": config.game_index,
             "game_seed": config.game_seed,
+            "game_seed_contract_version": GAME_SEED_CONTRACT_VERSION,
             "replay_boundary": config.replay_boundary,
             "num_players": config.num_players,
             "observer_player": int(telemetry.outer_observer_seat),
@@ -2205,6 +2224,14 @@ def _style_completed_content(content: str, *, section: str | None) -> str:
         return content
     if "ILLEGAL" in content:
         return _ansi(content, "2;37")
+    if section == "ACTIONS" and content.startswith(" "):
+        return "".join(
+            _ansi(part, "32" if part == "✓" else "31")
+            if part in {"✓", "✗"}
+            else _ansi(part, "2;37")
+            for part in re.split(r"([✓✗])", content)
+            if part
+        )
     if (
         content.isupper()
         and any(character.isalpha() for character in content)

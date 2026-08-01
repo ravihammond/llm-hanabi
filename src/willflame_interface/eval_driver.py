@@ -20,6 +20,11 @@ import jax.numpy as jnp
 import numpy as np
 from jaxmarl.environments.hanabi.hanabi import HanabiEnv
 
+from llm_hanabi.game_seed import (
+    keys_from_game_seed_range,
+    runtime_key_from_game_seed_key,
+)
+
 from willflame_interface.bridge import (
     ACTION_END,
     HandOrderTracker,
@@ -147,10 +152,12 @@ def run_eval(
             except Exception as exc:
                 stdout, stderr = _terminate_process(process)
                 process = None
-                raise RuntimeError(_format_adapter_failure(str(exc), stdout, stderr)) from exc
+                raise RuntimeError(
+                    _format_adapter_failure(str(exc), stdout, stderr)
+                ) from exc
             bot_url = f"ws://127.0.0.1:{port}"
 
-        rng = jax.random.PRNGKey(run_seed)
+        game_seed_keys = keys_from_game_seed_range(run_seed, num_games)
         policy_seat_schedule = _policy_seat_schedule(
             num_games=num_games,
             policy_seat=policy_seat,
@@ -159,7 +166,7 @@ def run_eval(
         seat_requested_games = _bot_seat_requested_games(policy_seat_schedule)
         seat_crash_counts = {seat: 0 for seat in seat_requested_games}
         for game_index, game_policy_seat in enumerate(policy_seat_schedule):
-            rng, game_rng = jax.random.split(rng)
+            game_rng = game_seed_keys[game_index]
             try:
                 result = _play_one_game(
                     game_index=game_index,
@@ -179,7 +186,9 @@ def run_eval(
                     raise
                 continue
             results.append(result)
-            _print_progress(result, results, crashes, seat_requested_games=seat_requested_games)
+            _print_progress(
+                result, results, crashes, seat_requested_games=seat_requested_games
+            )
 
         aggregate = _aggregate_results(
             results=results,
@@ -192,7 +201,9 @@ def run_eval(
             action_selection=action_selection,
             run_seed=run_seed,
             policy_config=str(policy_config_path),
-            checkpoint_dir=str(Path(checkpoint_dir)) if checkpoint_dir is not None else None,
+            checkpoint_dir=(
+                str(Path(checkpoint_dir)) if checkpoint_dir is not None else None
+            ),
             seed_file=str(Path(seed_file)) if seed_file is not None else None,
             adapter_pid=adapter_pid,
             crash_count=crashes,
@@ -282,7 +293,9 @@ def _play_one_game(
     verbose: bool,
 ) -> GameResult:
     bot_seat = 1 - policy_seat
-    obs, state = env.reset(rng)
+    reset_key = rng
+    rng = runtime_key_from_game_seed_key(reset_key)
+    obs, state = env.reset(reset_key)
     deck = pairs_to_bot_deck(extract_deck_order(state))
     tracker = HandOrderTracker(deck_size=len(deck))
     legal_moves = env.get_legal_moves(state)
@@ -338,7 +351,9 @@ def _play_one_game(
                 bot_action = jax_action_to_bot(jax_action, actor=actor, tracker=tracker)
 
             if verbose:
-                print(f"game={game_index} turn={turns} actor={actor} action={jax_action} bot={bot_action}")
+                print(
+                    f"game={game_index} turn={turns} actor={actor} action={jax_action} bot={bot_action}"
+                )
 
             if bot_action["type"] == ACTION_END:
                 break
@@ -444,7 +459,9 @@ def _aggregate_results(
             seats = [1 - policy_seat]
         else:
             seats = sorted({game.bot_seat for game in results})
-        seat_requested_games = {seat: sum(game.bot_seat == seat for game in results) for seat in seats}
+        seat_requested_games = {
+            seat: sum(game.bot_seat == seat for game in results) for seat in seats
+        }
     if seat_crash_counts is None:
         seat_crash_counts = {seat: 0 for seat in seat_requested_games}
     per_seat = {
@@ -505,20 +522,33 @@ def _aggregate_seat_results(
     )
 
 
-def _score_summary(results: list[GameResult]) -> tuple[float | None, float | None, float | None]:
+def _score_summary(
+    results: list[GameResult],
+) -> tuple[float | None, float | None, float | None]:
     scores = np.asarray([game.score for game in results], dtype=np.float32)
     mean = float(np.mean(scores)) if len(scores) else None
-    sem = float(np.std(scores, ddof=1) / np.sqrt(len(scores))) if len(scores) > 1 else 0.0 if len(scores) else None
-    bomb_out_rate = float(np.mean([game.bombed for game in results])) if results else None
+    sem = (
+        float(np.std(scores, ddof=1) / np.sqrt(len(scores)))
+        if len(scores) > 1
+        else 0.0 if len(scores) else None
+    )
+    bomb_out_rate = (
+        float(np.mean([game.bombed for game in results])) if results else None
+    )
     return mean, sem, bomb_out_rate
 
 
-def _combined_seat_summary(seats: Iterable[SeatAggregate]) -> tuple[float | None, float | None, float | None]:
+def _combined_seat_summary(
+    seats: Iterable[SeatAggregate],
+) -> tuple[float | None, float | None, float | None]:
     completed_seats = [seat for seat in seats if seat.mean is not None]
     if not completed_seats:
         return None, None, None
     mean = float(np.mean([seat.mean for seat in completed_seats]))
-    sem = float(np.sqrt(sum((seat.standard_error or 0.0) ** 2 for seat in completed_seats)) / len(completed_seats))
+    sem = float(
+        np.sqrt(sum((seat.standard_error or 0.0) ** 2 for seat in completed_seats))
+        / len(completed_seats)
+    )
     bomb_out_rate = float(np.mean([seat.bomb_out_rate for seat in completed_seats]))
     return mean, sem, bomb_out_rate
 
@@ -564,12 +594,12 @@ def _results_artifact_path(output_path: str | Path | None, result: EvalResult) -
 
     # Prefer the most specific model identity available, then include run
     # parameters that distinguish otherwise similar result artifacts.
-    model_path = result.seed_file or result.policy_config or result.checkpoint_dir or "policy"
+    model_path = (
+        result.seed_file or result.policy_config or result.checkpoint_dir or "policy"
+    )
     model_id = _filename_slug(Path(model_path).stem or Path(model_path).name)
     seat_id = (
-        f"bot-seat-{result.bot_seat}"
-        if result.bot_seat is not None
-        else "both-seats"
+        f"bot-seat-{result.bot_seat}" if result.bot_seat is not None else "both-seats"
     )
     filename = (
         f"{model_id}-seed-{result.run_seed}-level-{result.level}-"
@@ -579,7 +609,10 @@ def _results_artifact_path(output_path: str | Path | None, result: EvalResult) -
 
 
 def _filename_slug(value: str) -> str:
-    slug = "".join(character if character.isalnum() or character in ("-", "_", ".") else "_" for character in value)
+    slug = "".join(
+        character if character.isalnum() or character in ("-", "_", ".") else "_"
+        for character in value
+    )
     return slug.strip("._") or "policy"
 
 
@@ -685,7 +718,9 @@ def _bot_seat_key(seat: int) -> str:
     return f"bot_seat_{seat}"
 
 
-def _policy_seat_schedule(*, num_games: int, policy_seat: int | None, bot_seat: int | None) -> list[int]:
+def _policy_seat_schedule(
+    *, num_games: int, policy_seat: int | None, bot_seat: int | None
+) -> list[int]:
     if policy_seat is not None:
         return [policy_seat] * num_games
     if bot_seat is not None:
@@ -736,7 +771,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     seat.add_argument("--policy-seat", type=int, choices=[0, 1])
     seat.add_argument("--bot-seat", type=int, choices=[0, 1])
     parser.add_argument("--level", type=int, default=1)
-    parser.add_argument("--action-selection", choices=["greedy", "sample", "sampled"], default="greedy")
+    parser.add_argument(
+        "--action-selection", choices=["greedy", "sample", "sampled"], default="greedy"
+    )
     parser.add_argument("--run-seed", type=int, default=0)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--verbose", action="store_true")

@@ -25,10 +25,11 @@ def resolve_seeded_initial_layout(
 
         with contextlib.redirect_stdout(io.StringIO()):
             from jaxmarl.environments.hanabi import Hanabi
+        from llm_hanabi.game_seed import key_from_game_seed
 
     with timing.span("layout.resolve"):
         env = Hanabi(num_agents=num_players, shuffle_player_order=True)
-        _, state = env.reset(jax.random.PRNGKey(seed))
+        _, state = env.reset(key_from_game_seed(seed))
         if not hasattr(state, "seat_order"):
             raise RuntimeError(
                 "Active JAXMARL Hanabi state does not expose seat_order."

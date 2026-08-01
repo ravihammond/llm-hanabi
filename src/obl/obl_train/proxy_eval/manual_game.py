@@ -326,7 +326,7 @@ def main():
     env = LogWrapper(base_env)
 
     # Infer action_dim
-    rng0 = jax.random.PRNGKey(seed)
+    rng0 = key_from_game_seed(seed)
     obs0, env_state0 = env.reset(rng0)
     legal0 = env.get_legal_moves(unwrap_state(env_state0))
     first_agent = list(env.agents)[0]

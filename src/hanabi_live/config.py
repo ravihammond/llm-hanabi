@@ -10,6 +10,8 @@ from typing import Any
 
 import yaml
 
+from llm_hanabi.game_seed_contract import MAX_GAME_SEED
+
 from hanabi_live.hsm_capability import HSM_DEBUG_CAPABILITIES
 from hanabi_live.layout import (
     SeededInitialLayout,
@@ -312,6 +314,11 @@ def _resolve_game(
         raise ConfigError("game.chat_enabled must be a boolean.")
 
     game_seed = seed + game_index
+    if game_seed > MAX_GAME_SEED:
+        raise ConfigError(
+            f"game.seed + game.game_index must be an unsigned 32-bit integer "
+            f"no greater than {MAX_GAME_SEED}."
+        )
     return {
         "seed": seed,
         "game_index": game_index,

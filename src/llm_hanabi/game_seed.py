@@ -1,13 +1,36 @@
 from __future__ import annotations
 
+from numbers import Integral
+
 import jax
 import jax.numpy as jnp
+
+from llm_hanabi.game_seed_contract import (
+    GAME_SEED_CONTRACT_VERSION,
+    GAME_SEED_PRNG_IMPLEMENTATION,
+    MAX_GAME_SEED,
+    MIN_GAME_SEED,
+    game_seed_contract_metadata,
+)
 
 
 def key_from_game_seed(seed: int) -> jax.Array:
     """Return the JAXMARL reset key for a public Game Seed."""
 
-    return jax.random.PRNGKey(int(seed))
+    game_seed = _validate_game_seed(seed)
+    return jax.random.key(game_seed, impl=GAME_SEED_PRNG_IMPLEMENTATION)
+
+
+def game_seed_from_run_coordinates(run_seed: int, game_index: int) -> int:
+    """Return the public Game Seed at a non-negative offset in a run."""
+
+    first_game_seed = _validate_game_seed(run_seed)
+    if isinstance(game_index, bool) or not isinstance(game_index, Integral):
+        raise ValueError("Game Index must be a non-negative integer.")
+    offset = int(game_index)
+    if offset < 0:
+        raise ValueError("Game Index must be non-negative.")
+    return _validate_game_seed(first_game_seed + offset)
 
 
 def runtime_key_from_game_seed(seed: int) -> jax.Array:
@@ -25,5 +48,45 @@ def runtime_key_from_game_seed_key(game_seed_key: jax.Array) -> jax.Array:
 def keys_from_game_seed_range(first_seed: int, count: int) -> jax.Array:
     """Return Game Seed keys for consecutive public Game Seeds."""
 
-    seeds = jnp.arange(int(first_seed), int(first_seed) + int(count))
-    return jax.vmap(jax.random.PRNGKey)(seeds)
+    first_game_seed, batch_size = validate_game_seed_range(first_seed, count)
+
+    seeds = jnp.arange(
+        first_game_seed,
+        first_game_seed + batch_size,
+        dtype=jnp.uint32,
+    )
+    return jax.vmap(
+        lambda seed: jax.random.key(seed, impl=GAME_SEED_PRNG_IMPLEMENTATION)
+    )(seeds)
+
+
+def validate_game_seed_range(first_seed: int, count: int) -> tuple[int, int]:
+    """Validate a consecutive public Game Seed range.
+
+    Returns:
+        The normalized first Game Seed and number of games.
+    """
+
+    first_game_seed = _validate_game_seed(first_seed)
+    if isinstance(count, bool) or not isinstance(count, Integral):
+        raise ValueError("Game Seed batch count must be a non-negative integer.")
+    batch_size = int(count)
+    if batch_size < 0:
+        raise ValueError("Game Seed batch count must be non-negative.")
+    if batch_size:
+        _validate_game_seed(first_game_seed + batch_size - 1)
+    return first_game_seed, batch_size
+
+
+def _validate_game_seed(seed: int) -> int:
+    """Validate and normalize one public unsigned 32-bit Game Seed."""
+
+    if isinstance(seed, bool) or not isinstance(seed, Integral):
+        raise ValueError("Game Seed must be an unsigned 32-bit integer.")
+    normalized = int(seed)
+    if not MIN_GAME_SEED <= normalized <= MAX_GAME_SEED:
+        raise ValueError(
+            "Game Seed must be an unsigned 32-bit integer "
+            f"between {MIN_GAME_SEED} and {MAX_GAME_SEED}."
+        )
+    return normalized

@@ -41,7 +41,11 @@ from obl.obl_train.production_step import (
     ProductionStepControl,
     make_production_step,
 )
-from llm_hanabi.game_seed import runtime_key_from_game_seed_key
+from llm_hanabi.game_seed import (
+    key_from_game_seed,
+    keys_from_game_seed_range,
+    runtime_key_from_game_seed_key,
+)
 import copy
 from functools import partial
 # ABC_ means either pytree with all leaves having shape ABC, or a jnp.ndarray whose shape begins with ABC
@@ -353,9 +357,9 @@ def make_train(config, run_name, wandb_run_name):
 
         # INIT ENV
         # Reset NUM_ENVS independent environments.
-        reset_seed_key = rng
+        reset_seed_key = key_from_game_seed(config["SEED"])
         rng = runtime_key_from_game_seed_key(reset_seed_key)
-        rng_E_ = jax.random.split(reset_seed_key, config["NUM_ENVS"])
+        rng_E_ = keys_from_game_seed_range(config["SEED"], config["NUM_ENVS"])
         obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
         # All actors start as "done" to ensure RNN/reset behaviour is correct.
         done_B = jnp.ones((config["NUM_ACTORS"]), dtype=bool)

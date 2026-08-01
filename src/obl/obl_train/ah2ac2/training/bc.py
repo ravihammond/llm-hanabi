@@ -24,7 +24,10 @@ from jaxmarl.wrappers.baselines import save_params
 from ah2ac2.nn.multi_layer_lstm import MultiLayerLstm
 from ah2ac2.datasets.dataset import HanabiLiveGamesDataset
 from ah2ac2.datasets.dataloader import HanabiLiveGamesDataloader
-from llm_hanabi.game_seed import runtime_key_from_game_seed_key
+from llm_hanabi.game_seed import (
+    keys_from_game_seed_range,
+    runtime_key_from_game_seed_key,
+)
 
 
 def batchify(x, agent_list):
@@ -503,9 +506,9 @@ def train_and_evaluate(config: ml_collections.ConfigDict):
         )
 
         # Evaluate on self play on fixed decks.
-        fixed_decks_keys = jax.random.split(
-            jax.random.PRNGKey(config.seed), config.self_play_eval_num_games
-        )  # We are doing some redundant work here, but readability is better.
+        fixed_decks_keys = keys_from_game_seed_range(
+            config.seed, config.self_play_eval_num_games
+        )
         self_play_scores_fixed_decks, self_play_bomb_one, bombed_info = evaluate_self_play_vjit(
             fixed_decks_keys, train_state
         )

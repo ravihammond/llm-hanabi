@@ -22,6 +22,7 @@ def _saved_replay() -> dict:
         "seed": 400,
         "game_index": 7,
         "game_seed": 407,
+        "game_seed_contract_version": 1,
         "seeded_initial_layout": {
             "deck_order": _valid_deck(),
             "seat_order": [1, 0],
@@ -142,6 +143,7 @@ def test_replay_open_reports_missing_seeded_initial_layout_before_stack_start(
             "seed": 400,
             "game_index": 7,
             "game_seed": 407,
+            "game_seed_contract_version": 1,
             "players_by_seat": [
                 {"seat_id": "seat_0", "roster_player_id": "roster_player_0"},
                 {"seat_id": "seat_1", "roster_player_id": "roster_player_1"},
@@ -185,6 +187,29 @@ def test_replay_open_reports_missing_game_seed_metadata_before_stack_start(
     assert exit_code == 2
     assert replay_path.read_text(encoding="utf-8") == original_text
     assert "Saved Replay must include game_seed" in capsys.readouterr().err
+
+
+def test_replay_open_reports_missing_game_seed_contract_version(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    replay_path = tmp_path / "replay.json"
+    replay = _saved_replay()
+    del replay["game_seed_contract_version"]
+    replay_path.write_text(json.dumps(replay), encoding="utf-8")
+
+    monkeypatch.setattr(
+        cli,
+        "DockerComposeStack",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            AssertionError("invalid replay should not start the stack")
+        ),
+    )
+
+    assert cli.main(["replay", "open", str(replay_path)]) == 2
+    assert (
+        "Saved Replay must include game_seed_contract_version"
+        in capsys.readouterr().err
+    )
 
 
 def test_replay_open_reports_import_failure_without_mutating_replay_file(

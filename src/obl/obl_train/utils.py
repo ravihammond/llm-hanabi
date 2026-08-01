@@ -143,8 +143,8 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         concrete_game_seed = game_seed + game_index
         game_seed_keys = keys_from_game_seed_range(concrete_game_seed, num_rollouts)
         rngs = jnp.broadcast_to(
-            game_seed_keys[None, :, :],
-            (len(joint_policy_index_tuples), num_rollouts, 2),
+            game_seed_keys[None, :],
+            (len(joint_policy_index_tuples), num_rollouts),
         )
     else:
         rng, _rng = jax.random.split(rng)
@@ -1159,9 +1159,9 @@ def evaluate_belief_models(bm_train_state, agent_params, conv_idx, config):
     def rollout(belief_model_params, agent_params):
         
         rng = jax.random.PRNGKey(42)
-        reset_seed_key = rng
+        reset_seed_key = key_from_game_seed(42)
         rng = runtime_key_from_game_seed_key(reset_seed_key)
-        rng_E_ = jax.random.split(reset_seed_key, config["NUM_ENVS"])
+        rng_E_ = keys_from_game_seed_range(42, config["NUM_ENVS"])
         obs_EO_, env_state_E_ = jax.vmap(env.reset)(rng_E_)
         hidden_state_LBW_ = agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], config["NUM_ACTORS"], config["LAYER_WIDTH"])
         bm_hidden_state_LBW_ = LSTMEncoder.initialize_hidden_state(

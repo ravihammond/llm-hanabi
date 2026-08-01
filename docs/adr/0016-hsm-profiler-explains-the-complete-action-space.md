@@ -5,6 +5,8 @@ amended_by:
   - 0018
   - 0019
   - 0020
+  - 0021
+  - 0022
 ---
 
 # HSM Profiler Explains the Complete Action Space
@@ -28,6 +30,12 @@ same-run fixed-shape telemetry decisions remain in force.
 ADR 0020 supersedes this record's play-first ordering, verbose action names,
 repeated action context, and generic calculation funnel. Its complete-action
 scope and authoritative header classifications remain in force.
+
+ADR 0021 supersedes the remaining one-based card coordinates and dense clue
+explanations while preserving this record's complete-action scope.
+
+ADR 0022 preserves complete-action calculation while limiting the displayed
+`ACTIONS` catalogue to authority-legal actions.
 
 At the time of this decision, the installed profiler retained its existing
 two-player execution scope. ADR 0018 subsequently parameterized that scope.

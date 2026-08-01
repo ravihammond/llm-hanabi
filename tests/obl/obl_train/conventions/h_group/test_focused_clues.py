@@ -186,6 +186,18 @@ def test_immediate_play_clue_is_classified_and_projected() -> None:
     assert not bool(classification.final_violation_mask[15])
 
 
+def test_save_principle_protects_direct_play_on_chop() -> None:
+    """A newly clued ready Play gets the recipient's urgent chop."""
+
+    result = _evaluate(_game((10, 11, 12, 13, 14, 0, 6, 7, 8, 9)), 10)
+    classification = result.action_classification
+
+    assert bool(classification.focused_meaning_mask[10, FocusedMeaning.PLAY])
+    assert bool(classification.semantic_evidence_mask[10, EvidenceFlag.PLAY_READY])
+    assert bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 10])
+    assert bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 10])
+
+
 def test_candidate_clue_rejects_two_touched_copies_of_one_identity() -> None:
     """Counterfactual Good Touch preserves duplicate-card correlations."""
 
@@ -337,8 +349,8 @@ def test_candidate_clue_rejects_possible_duplicate_in_givers_hidden_hand() -> No
     assert bool(classification.final_violation_mask[20])
 
 
-def test_candidate_clue_rejects_new_touch_of_already_played_identity() -> None:
-    """Counterfactual Good Touch rejects newly clued played cards."""
+def test_save_principle_overrides_already_played_side_touch() -> None:
+    """An urgent direct-Play focus can override a played side card."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -368,9 +380,10 @@ def test_candidate_clue_rejects_new_touch_of_already_played_identity() -> None:
     classification = result.action_classification
 
     assert bool(classification.focused_meaning_mask[20, FocusedMeaning.PLAY])
-    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 20])
-    assert not bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 20])
-    assert bool(classification.final_violation_mask[20])
+    assert not bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 20])
+    assert not bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 20])
+    assert bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 20])
+    assert bool(classification.final_follow_mask[20])
 
 
 @pytest.mark.parametrize(
@@ -493,6 +506,21 @@ def test_waiting_play_projects_one_ordered_prerequisite() -> None:
             26, EvidenceFlag.PLAY_WAITING
         ]
     )
+    assert bool(
+        result.action_classification.semantic_evidence_mask[
+            26, EvidenceFlag.PLAY_PROMPT
+        ]
+    )
+    assert not bool(
+        result.action_classification.semantic_evidence_mask[
+            26, EvidenceFlag.PLAY_FINESSE
+        ]
+    )
+    assert bool(
+        result.action_classification.rule_follow_mask[
+            Classifier.SAVE_PRINCIPLE, 26
+        ]
+    )
     assert bool(result.play_connections.valid[0])
     assert int(result.play_connections.focus_card_id[0]) == 6
     assert int(result.play_connections.prerequisite_count[0]) == 1
@@ -503,6 +531,49 @@ def test_waiting_play_projects_one_ordered_prerequisite() -> None:
     assert int(result.obligations.focus_card_id[0]) == 6
     assert int(result.obligations.candidate_count[0]) == 1
     assert int(result.obligations.candidate_card_ids[0, 0]) == 5
+
+
+def test_save_principle_protects_prompt_connected_play_on_chop() -> None:
+    """A Prompt-connected Play can newly get the recipient's chop."""
+
+    game = _game(
+        (10, 11, 12, 13, 14, 0, 1, 2, 3, 4, 20, 21, 22, 23, 24),
+        num_players=3,
+    )
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(1, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(2, 4))
+    action_id = 15
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert bool(classification.focused_meaning_mask[action_id, FocusedMeaning.PLAY])
+    assert bool(
+        classification.semantic_evidence_mask[action_id, EvidenceFlag.PLAY_PROMPT]
+    )
+    assert not bool(
+        classification.focused_meaning_mask[action_id, FocusedMeaning.TWO_SAVE]
+    )
+    assert bool(
+        classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, action_id]
+    )
 
 
 def test_public_full_diagnostic_preserves_correlated_waiting_play_rows() -> None:
@@ -907,6 +978,16 @@ def test_waiting_play_projects_a_concrete_finesse_obligation(
             action_id, EvidenceFlag.PLAY_WAITING
         ]
     )
+    assert not bool(
+        result.action_classification.semantic_evidence_mask[
+            action_id, EvidenceFlag.PLAY_PROMPT
+        ]
+    )
+    assert bool(
+        result.action_classification.semantic_evidence_mask[
+            action_id, EvidenceFlag.PLAY_FINESSE
+        ]
+    )
     assert bool(result.obligations.valid[0])
     assert int(result.obligations.kind[0]) == int(ObligationKind.FINESSE)
     assert int(result.obligations.owner_player[0]) == 1
@@ -915,6 +996,66 @@ def test_waiting_play_projects_a_concrete_finesse_obligation(
 
     # Two-player Hanabi has no third seat to own this concrete Finesse; its
     # distinctive connector limit is therefore not applicable to this scenario.
+
+
+def test_save_principle_protects_finesse_connected_play_on_chop() -> None:
+    """A new Finesse-connected Play gets an otherwise urgent chop card."""
+
+    game = _game(
+        (
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            0,
+            1,
+            5,
+            6,
+            7,
+            8,
+        ),
+        num_players=3,
+    )
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    action_id = 15
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert bool(classification.focused_meaning_mask[action_id, FocusedMeaning.PLAY])
+    assert bool(
+        classification.semantic_evidence_mask[action_id, EvidenceFlag.PLAY_FINESSE]
+    )
+    assert bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, action_id])
+    assert bool(
+        classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, action_id]
+    )
+    assert bool(
+        classification.semantic_evidence_mask[
+            action_id, EvidenceFlag.SAVE_PRINCIPLE_APPLIED
+        ]
+    )
 
 
 def test_finesse_position_skips_already_touched_leftmost_cards() -> None:
@@ -1291,8 +1432,8 @@ def test_save_principle_does_not_override_when_known_trash_is_discard_target() -
     assert bool(classification.final_violation_mask[19])
 
 
-def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
-    """A second visible playable copy removes the emergency Play protection."""
+def test_save_principle_protects_nonunique_direct_play_on_chop() -> None:
+    """An unclued visible copy does not make an urgent focus a Bad Touch."""
 
     game = _game(
         (10, 11, 12, 13, 14, 0, 2, 5, 6, 7, 0, 15, 16, 17, 18),
@@ -1307,8 +1448,8 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
 
     # The red clue focuses player 1's chop red 1 and newly touches an
-    # unsupported red 3. Player 2 visibly holds the other red 1, so the focus
-    # is not a unique playable card protected by Save Principle.
+    # unsupported red 3. Player 2 visibly holds an unclued copy of the red 1;
+    # this removes neither the Play meaning nor the chop's urgency.
     result = _evaluate_hsm(
         implementation,
         archive,
@@ -1323,9 +1464,105 @@ def test_save_principle_requires_playable_chop_to_be_unique_to_giver() -> None:
     classification = result.action_classification
 
     assert bool(classification.focused_meaning_mask[10, FocusedMeaning.PLAY])
-    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 10])
-    assert not bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 10])
-    assert bool(classification.final_violation_mask[10])
+    assert not bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 10])
+    assert not bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 10])
+    assert bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 10])
+    assert bool(classification.final_follow_mask[10])
+
+
+def test_save_principle_cannot_override_bad_touch_on_focus() -> None:
+    """An already-clued duplicate makes the newly touched focus invalid."""
+
+    game = _game(
+        (0, 2, 5, 6, 7, 10, 11, 12, 13, 14, 0, 15, 16, 17, 18),
+        num_players=3,
+    )
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(2, 0))
+    action_id = 15
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+
+    assert bool(classification.focused_meaning_mask[action_id, FocusedMeaning.PLAY])
+    assert bool(
+        classification.rule_violation_mask[Classifier.GOOD_TOUCH, action_id]
+    )
+    assert not bool(
+        classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, action_id]
+    )
+    assert bool(classification.final_violation_mask[action_id])
+
+
+def test_save_principle_treats_surviving_finesse_as_an_invisible_clue() -> None:
+    """A later literal clue does not newly protect an obligated card."""
+
+    game = _game(
+        (10, 11, 12, 13, 14, 20, 21, 22, 23, 0, 1, 5, 6, 7, 8),
+        num_players=3,
+    )
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(130, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = h_group.record_transition(implementation, archive, _color_clue(2, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 4))
+    archive = h_group.record_transition(implementation, archive, _color_clue(1, 4))
+    action_id = 10
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
+
+    result = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(3, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    classification = result.action_classification
+    current_candidates = jnp.take_along_axis(
+        result.obligations.candidate_card_ids,
+        jnp.clip(
+            result.obligations.current_candidate_index,
+            0,
+            MAX_HAND_SIZE - 1,
+        )[:, None],
+        axis=1,
+    )[:, 0]
+
+    assert bool(
+        jnp.any(
+            result.obligations.valid
+            & (result.obligations.kind == int(ObligationKind.FINESSE))
+            & (current_candidates == 9)
+        )
+    )
+    assert int(classification.clue_focus_slot[action_id]) == 4
+    assert bool(classification.focused_meaning_mask[action_id, FocusedMeaning.PLAY])
+    assert not bool(
+        classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, action_id]
+    )
 
 
 def test_universal_mistaken_clue_disables_its_source_semantics() -> None:

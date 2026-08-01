@@ -207,11 +207,11 @@ def test_selected_action_manifest_omits_every_diagnostic_structure() -> None:
     assert selected.correctness.consensus_rows == 0
     assert selected.correctness.diagnostic_payload_rows == 0
     assert full.correctness.diagnoses > 0
-    assert full.correctness.materialized_diagnoses == 32
-    assert full.correctness.guard_clauses_per_diagnosis == 32
-    assert full.correctness.full_signatures == 32
+    assert full.correctness.materialized_diagnoses == 72
+    assert full.correctness.guard_clauses_per_diagnosis == 512
+    assert full.correctness.full_signatures == 72
     assert full.correctness.diagnoses > full.correctness.full_signatures
-    assert full.correctness.symbolic_diagnosis_guards == 32 * 32 * 50
+    assert full.correctness.symbolic_diagnosis_guards == 72 * 512 * 50
     assert full.correctness.symbolic_diagnosis_guards < full.correctness.diagnoses
     assert full.correctness.consensus_rows > 0
     assert full.correctness.diagnostic_payload_rows > 0
@@ -288,7 +288,7 @@ def test_manifest_byte_accounting_matches_actual_fixed_shape_pytrees() -> None:
 
 
 def test_full_storage_owns_exact_bounded_guards_and_both_outcome_branches() -> None:
-    """The 32×32 guard decision is real storage, not scalar arithmetic."""
+    """The 72×512 guard decision is real storage, not scalar arithmetic."""
 
     manifest = h_group_manifests.generate_capacity_manifest(
         5,
@@ -300,12 +300,12 @@ def test_full_storage_owns_exact_bounded_guards_and_both_outcome_branches() -> N
         manifest.correctness,
     )
 
-    assert storage.output.diagnoses.valid.shape == (32,)
-    assert storage.output.diagnoses.physical_guard.valid.shape == (32, 32)
-    assert storage.output.diagnoses.physical_guard.card_valid.shape == (32, 32, 50)
+    assert storage.output.diagnoses.valid.shape == (72,)
+    assert storage.output.diagnoses.physical_guard.valid.shape == (72, 512)
+    assert storage.output.diagnoses.physical_guard.card_valid.shape == (72, 512, 50)
     assert storage.output.diagnoses.physical_guard.identity_domain_mask.shape == (
-        32,
-        32,
+        72,
+        512,
         50,
     )
     assert storage.failure.capacity_manifest_id.shape == (32,)
@@ -335,7 +335,7 @@ def test_full_storage_owns_exact_bounded_guards_and_both_outcome_branches() -> N
     assert storage.work_arena_fork_count.shape == ()
     assert storage.work_arena_backpressure_count.shape == ()
     assert manifest.correctness.diagnoses > 32
-    assert manifest.correctness_bytes.total < 100_000_000
+    assert manifest.correctness_bytes.total < 200_000_000
 
 
 @pytest.mark.parametrize(

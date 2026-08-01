@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from llm_hanabi.game_seed_contract import GAME_SEED_CONTRACT_VERSION
+
 from hanabi_live import timing
 from hanabi_live.bot_protocol import BotFailureError, SubprocessBotBridge
 from hanabi_live.control_api import CreatedSingleGame, ResearchControlClient
@@ -413,6 +415,7 @@ def _replay_payload(
         "seed": game["seed"],
         "game_index": game["game_index"],
         "game_seed": game["game_seed"],
+        "game_seed_contract_version": GAME_SEED_CONTRACT_VERSION,
         "seeded_initial_layout": payload["seeded_initial_layout"],
         "players_by_seat": _players_by_seat(payload),
         "actions": actions,

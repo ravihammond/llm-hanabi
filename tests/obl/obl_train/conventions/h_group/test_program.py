@@ -441,10 +441,16 @@ def test_empty_program_is_a_numeric_canonically_padded_pytree() -> None:
         assert not bool(jnp.any(storage.valid))
 
 
-def test_maximum_program_reaches_every_final_row_and_validates_references() -> None:
+@pytest.mark.parametrize("output_mode", tuple(h_group_manifests.OutputMode))
+def test_maximum_program_reaches_every_final_row_and_validates_references(
+    output_mode: h_group_manifests.OutputMode,
+) -> None:
     """The generated maximum shape exercises all rows and child ranges."""
 
-    manifest = h_group_manifests.generate_capacity_manifest(2)
+    manifest = h_group_manifests.generate_capacity_manifest(
+        2,
+        output_mode=output_mode,
+    )
     program = h_group_program.maximum_constraint_program(manifest)
 
     h_group_program.validate_constraint_program(program, manifest)

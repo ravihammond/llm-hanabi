@@ -1001,8 +1001,12 @@ def maximum_constraint_program(
             )
         ),
         obligations=program.obligations.replace(
-            witness_start=jnp.arange(
-                program.obligations.valid.shape[0], dtype=jnp.int32
+            # Selected-action manifests intentionally retain one sentinel
+            # witness. Reuse it across maximum-shape obligation rows; child
+            # ranges need to be representable, not globally disjoint.
+            witness_start=(
+                jnp.arange(program.obligations.valid.shape[0], dtype=jnp.int32)
+                % witness_count
             ),
             witness_count=jnp.ones(program.obligations.valid.shape, dtype=jnp.int32),
         ),
@@ -1049,8 +1053,6 @@ def maximum_constraint_program(
         ),
         provenance=_maximum_provenance(program.provenance),
     )
-    if witness_count < program.obligations.valid.shape[0]:
-        raise ValueError("witness capacity cannot cover maximum obligations")
     return program
 
 

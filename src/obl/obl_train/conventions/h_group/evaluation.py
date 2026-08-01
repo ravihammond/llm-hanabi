@@ -28,24 +28,29 @@ from .workflow_adapters import JAXMARLHSMAdapter
 def evaluation_generation_id(game_seed_key: jnp.ndarray) -> jnp.ndarray:
     """Derive a nonzero Archive Generation ID from a JAX Game Seed key.
 
-    ``jax.random.PRNGKey(seed)`` stores the public seed in its second word; its
-    first word is normally zero and therefore cannot distinguish evaluation
-    games. Evaluation Game Seeds are constrained to the supported signed
-    integer range, so adding one gives each seed a distinct nonzero identity.
+    The canonical typed key stores the public seed in the second word of its
+    key data. Adding one gives each supported Game Seed a distinct nonzero
+    identity, with the maximum seed mapped to the maximum unsigned value.
 
     Args:
-        game_seed_key: Two-word JAX key used for the authoritative reset.
+        game_seed_key: Typed or legacy JAX key used for the authoritative reset.
 
     Returns:
         Nonzero generation-scoped cache and Replay Boundary identity.
 
     Raises:
-        ValueError: If the key does not have the fixed JAX key shape.
+        ValueError: If the value is not one scalar JAX key.
     """
 
-    if game_seed_key.shape != (2,) or game_seed_key.dtype != jnp.dtype(jnp.uint32):
-        raise ValueError("Game Seed key must be a two-word uint32 JAX key")
-    candidate = game_seed_key[1] + jnp.asarray(1, dtype=jnp.uint32)
+    if jax.dtypes.issubdtype(game_seed_key.dtype, jax.dtypes.prng_key):
+        if game_seed_key.shape != ():
+            raise ValueError("Game Seed key must be one scalar typed JAX key")
+        key_data = jax.random.key_data(game_seed_key)
+    else:
+        key_data = game_seed_key
+    if key_data.shape != (2,) or key_data.dtype != jnp.dtype(jnp.uint32):
+        raise ValueError("Game Seed key must contain two uint32 words")
+    candidate = key_data[1] + jnp.asarray(1, dtype=jnp.uint32)
     return jnp.where(
         candidate == 0,
         jnp.asarray(jnp.iinfo(jnp.uint32).max, dtype=jnp.uint32),
@@ -539,9 +544,8 @@ def hsm_performance_result(totals: HSMPerformanceTotals) -> dict[str, object]:
         )
         for coordinate in totals.search.__dataclass_fields__
     }
-    cache_denominator = (
-        integer(totals.search.completed_state_reuses)
-        + integer(totals.search.cache_misses)
+    cache_denominator = integer(totals.search.completed_state_reuses) + integer(
+        totals.search.cache_misses
     )
     return {
         "decision_count": integer(totals.decision_count),
@@ -620,7 +624,9 @@ def reduce_hsm_performance_totals(
     for coordinate in totals.search.__dataclass_fields__:
         value = getattr(totals.search, coordinate)
         if coordinate == "counter_overflow":
-            search_values[coordinate] = jnp.any(value, axis=tuple(range(value.ndim - 1)))
+            search_values[coordinate] = jnp.any(
+                value, axis=tuple(range(value.ndim - 1))
+            )
         elif coordinate == "peak_active_lanes":
             search_values[coordinate] = jnp.max(value)
         else:

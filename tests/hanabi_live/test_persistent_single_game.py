@@ -391,6 +391,7 @@ def test_human_run_saves_unique_same_seed_replays_and_waits_for_interrupt(
     replays = [json.loads(path.read_text()) for path in replay_paths]
     assert [replay["final_score"] for replay in replays] == [10, 11]
     assert [replay["game_index"] for replay in replays] == [2, 2]
+    assert [replay["game_seed_contract_version"] for replay in replays] == [1, 1]
     assert all(
         replay["seeded_initial_layout"] == payload["seeded_initial_layout"]
         for replay in replays

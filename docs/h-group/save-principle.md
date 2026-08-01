@@ -1,5 +1,17 @@
 # Save Principle
 
+For HSM action classification, Save Principle means that a clue newly protects
+an urgent discard target. The clue must focus and newly touch the recipient's
+pre-clue chop, the focus must not already be literally clued or gotten through
+a surviving Prompt or Finesse obligation, neither the focus nor an earlier
+discard option may be known Trash, and the focus must have a supported direct,
+Prompt-connected, or Finesse-connected Play meaning or a supported 5 Save,
+2 Save, or Critical Save meaning.
+
+A finessed card is treated as having an invisible clue for this decision even
+while it remains physically unclued. Save Principle may override unavoidable
+Bad Touch on non-focused side cards, but never Bad Touch on the focus itself.
+
 - Earlier, we explained that the team must save certain types of cards with _Save Clues_.
 - But above and beyond this, we also agree that we must "get" all of the playable cards. In other words, **we don't let each other discard playable cards!**
 - So, the **full list** of what we must **not discard** is the following:

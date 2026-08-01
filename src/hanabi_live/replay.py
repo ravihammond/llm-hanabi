@@ -37,6 +37,7 @@ def validate_saved_replay(replay: dict[str, Any]) -> None:
     _require_int_field(replay, "seed")
     _require_int_field(replay, "game_index")
     _require_int_field(replay, "game_seed")
+    _require_int_field(replay, "game_seed_contract_version")
     try:
         layout = seeded_initial_layout_from_mapping(replay.get("seeded_initial_layout"))
     except ValueError as exc:
