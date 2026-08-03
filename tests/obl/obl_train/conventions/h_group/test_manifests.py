@@ -77,7 +77,11 @@ def test_shared_manifest_is_the_elementwise_topology_maximum() -> None:
     """One shared compiled layout safely covers all supported player counts."""
 
     manifests = tuple(
-        h_group_manifests.generate_capacity_manifest(players) for players in range(2, 6)
+        h_group_manifests.generate_capacity_manifest(
+            players,
+            output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
+        )
+        for players in range(2, 6)
     )
     shared = h_group_manifests.generate_shared_capacity_manifest()
 
@@ -93,6 +97,21 @@ def test_shared_manifest_is_the_elementwise_topology_maximum() -> None:
     )
 
 
+def test_short_history_action_licenses_use_reachable_root_actions() -> None:
+    """Historical singleton actions do not multiply the current action plane."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(
+        3,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+        target_boundary=7,
+        evidence_boundary=7,
+    )
+
+    assert manifest.compiler.table_rows[
+        h_group_manifests.ProgramTable.ACTION_LICENSES
+    ] == 5_769
+
+
 def test_frame_local_relations_cover_every_five_player_knowledge_frame() -> None:
     """Every frame can own restrictions, exact queries, and source availability."""
 
@@ -100,12 +119,9 @@ def test_frame_local_relations_cover_every_five_player_knowledge_frame() -> None
 
     ontic_restrictions = 73 * 50
     observer_restrictions = 73 * 5 * 4 * 50
-    # The old ``49 * 4`` term covered one action/hand-slot plane but omitted
-    # the 72 reachable transition roots.  Each root may own a distinct
-    # canonical counterfactual clue restriction.  The compiler subsequently
-    # compacts only valid root/action/occupied-slot opportunities into this
-    # reviewed bounded arena.
-    counterfactual_clue_restrictions = 72 * 49 * 4
+    # Every historical root retains one accepted clue, while only the current
+    # root can expose all forty clue actions.
+    counterfactual_clue_restrictions = (72 + 40) * 4
     assert manifest.compiler.table_rows[
         h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS
     ] == (ontic_restrictions + observer_restrictions + counterfactual_clue_restrictions)

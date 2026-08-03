@@ -53,8 +53,82 @@ from .identity import (
 MANIFEST_SCHEMA_VERSION = 3
 MANIFEST_DIGEST_ALGORITHM = "sha256"
 UNREACHABLE_HISTORY_SUPERSET_TRANSITIONS = 108
+
+
+def license_contribution_count(hand_size: int) -> int:
+    """Return the ordinary DNF row bound for one action and classifier.
+
+    The rows contain Follow, focus Bad Touch, and one unary side-card Bad Touch
+    per slot. Correlated Good Touch duplicate pairs have a separate emission
+    domain so they do not multiply every classifier's dense carrier.
+
+    Args:
+        hand_size: Static hand size for the selected topology.
+
+    Returns:
+        Maximum ordinary action-license contributions per classifier.
+    """
+
+    return 2 + hand_size
+
+
+def correlated_duplicate_predicate_count(
+    num_players: int,
+    hand_size: int,
+) -> int:
+    """Return the observer-relative correlated-duplicate clause bound.
+
+    Args:
+        num_players: Number of players in the selected topology.
+        hand_size: Static hand size for the selected topology.
+
+    Returns:
+        Five clue-compatible identities for each canonical uncertain pair.
+        In two-player games the outer observer can only be the giver or clue
+        recipient, so only unordered same-hand pairs are reachable. With at
+        least three players, a recipient card can pair with every card in a
+        distinct outer observer's hidden hand.
+    """
+
+    if num_players == 2:
+        return 5 * hand_size * (hand_size - 1) // 2
+    return 5 * hand_size * hand_size
+
+
+def selected_action_license_count(num_players: int, hand_size: int) -> int:
+    """Return every exact license row needed for one selected action.
+
+    Args:
+        num_players: Number of players in the selected topology.
+        hand_size: Static hand size for the selected topology.
+
+    Returns:
+        Ordinary classifier rows, correlated Good Touch pair clauses, and the
+        guarded physical-semantic variants for one selected clue root.
+    """
+
+    return (
+        NUM_CLASSIFIERS * license_contribution_count(hand_size)
+        + correlated_duplicate_predicate_count(num_players, hand_size)
+        + guarded_clue_action_license_count(num_players)
+    )
+
+
+def guarded_clue_action_license_count(num_players: int) -> int:
+    """Return guarded license rows paired with one selected clue root."""
+
+    clue_identity_lanes = 5
+    physical_semantic_variants = num_players + 1
+    guarded_contributions = 3
+    return (
+        clue_identity_lanes
+        * physical_semantic_variants
+        * guarded_contributions
+    )
 UNREACHABLE_HISTORY_SUPERSET_BOUNDARIES = 109
-MAX_SPECIALIZED_HISTORY_BOUNDARY = 8
+# Bound the reviewed family of request-specific full-diagnostic executables;
+# later histories retain one topology-wide capacity and executable identity.
+MAX_SPECIALIZED_HISTORY_BOUNDARY = 9
 # Work Arena width is a static XLA shape, not an unbounded runtime knob.  This
 # reviewed ceiling makes every compiled lane array part of capacity generation
 # and prevents an executable from allocating storage outside its manifest.
@@ -137,6 +211,8 @@ class ProgramTable(IntEnum):
     EVIDENCE_AVAILABILITY = 14
     PROVENANCE = 15
     OUTPUT_CONTRIBUTIONS = 16
+    PHYSICAL_PREDICATE_SETS = 17
+    PREDICATE_FORMULAS = 18
 
 
 class LoopDomain(IntEnum):
@@ -161,6 +237,11 @@ class LoopDomain(IntEnum):
     SELECTED_ACTIONS = 16
     SELECTED_CLUE_BRANCHES = 17
     SELECTED_SENTINELS = 18
+    CORRELATED_DUPLICATE_PREDICATES = 19
+    SEMANTIC_ROOT_ACTIONS = 20
+    CLUE_ROOT_ACTIONS = 21
+    CLUE_IDENTITY_LANES = 22
+    PHYSICAL_SEMANTIC_VARIANTS = 23
 
 
 class CompilerEmissionSite(IntEnum):
@@ -193,6 +274,10 @@ class CompilerEmissionSite(IntEnum):
     CONNECTION_OUTPUT_CONTRIBUTION = 24
     OBLIGATION_OUTPUT_CONTRIBUTION = 25
     COUNTERFACTUAL_CLUE_IDENTITY_RESTRICTION = 26
+    GOOD_TOUCH_CORRELATED_DUPLICATE_LICENSE = 27
+    PHYSICAL_PREDICATE_SET = 28
+    PREDICATE_FORMULA = 29
+    GUARDED_CLUE_ACTION_LICENSE = 30
 
 
 class PropagatorSite(IntEnum):
@@ -211,6 +296,8 @@ class PropagatorSite(IntEnum):
     SOURCE_PROVENANCE = 10
     EVIDENCE_AVAILABILITY = 11
     OUTPUT_AGGREGATION = 12
+    PHYSICAL_PREDICATE_SET = 13
+    PREDICATE_FORMULA = 14
 
 
 @dataclass(frozen=True)
@@ -652,7 +739,7 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.COUNTERFACTUAL_CLUE_IDENTITY_RESTRICTION,
         ProgramTable.IDENTITY_RESTRICTIONS,
-        (LoopDomain.TRANSITIONS, LoopDomain.ACTIONS, LoopDomain.HAND_SLOTS),
+        (LoopDomain.CLUE_ROOT_ACTIONS, LoopDomain.HAND_SLOTS),
     ),
     CompilerManifestEntry(
         CompilerEmissionSite.EXACT_KNOWLEDGE_QUERY,
@@ -707,10 +794,17 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
         CompilerEmissionSite.ACTION_LICENSE,
         ProgramTable.ACTION_LICENSES,
         (
-            LoopDomain.TRANSITIONS,
-            LoopDomain.ACTIONS,
+            LoopDomain.SEMANTIC_ROOT_ACTIONS,
             LoopDomain.CLASSIFIERS,
             LoopDomain.LICENSE_CONTRIBUTIONS,
+        ),
+    ),
+    CompilerManifestEntry(
+        CompilerEmissionSite.GOOD_TOUCH_CORRELATED_DUPLICATE_LICENSE,
+        ProgramTable.ACTION_LICENSES,
+        (
+            LoopDomain.CLUE_ROOT_ACTIONS,
+            LoopDomain.CORRELATED_DUPLICATE_PREDICATES,
         ),
     ),
     CompilerManifestEntry(
@@ -737,7 +831,7 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.ACTION_OUTPUT_CONTRIBUTION,
         ProgramTable.OUTPUT_CONTRIBUTIONS,
-        (LoopDomain.TRANSITIONS, LoopDomain.ACTIONS, LoopDomain.CLASSIFIERS),
+        (LoopDomain.SEMANTIC_ROOT_ACTIONS, LoopDomain.CLASSIFIERS),
     ),
     CompilerManifestEntry(
         CompilerEmissionSite.CARD_OUTPUT_CONTRIBUTION,
@@ -753,6 +847,31 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
         CompilerEmissionSite.OBLIGATION_OUTPUT_CONTRIBUTION,
         ProgramTable.OUTPUT_CONTRIBUTIONS,
         (LoopDomain.TRANSITIONS, LoopDomain.HAND_SLOTS, LoopDomain.WITNESS_KINDS),
+    ),
+    CompilerManifestEntry(
+        CompilerEmissionSite.PHYSICAL_PREDICATE_SET,
+        ProgramTable.PHYSICAL_PREDICATE_SETS,
+        (
+            LoopDomain.CLUE_ROOT_ACTIONS,
+            LoopDomain.CLUE_IDENTITY_LANES,
+            LoopDomain.PHYSICAL_SEMANTIC_VARIANTS,
+        ),
+    ),
+    CompilerManifestEntry(
+        CompilerEmissionSite.PREDICATE_FORMULA,
+        ProgramTable.PREDICATE_FORMULAS,
+        (LoopDomain.SELECTED_SENTINELS,),
+        child_reference_arity=2,
+    ),
+    CompilerManifestEntry(
+        CompilerEmissionSite.GUARDED_CLUE_ACTION_LICENSE,
+        ProgramTable.ACTION_LICENSES,
+        (
+            LoopDomain.CLUE_ROOT_ACTIONS,
+            LoopDomain.CLUE_IDENTITY_LANES,
+            LoopDomain.PHYSICAL_SEMANTIC_VARIANTS,
+        ),
+        rows_per_iteration=3,
     ),
 )
 
@@ -796,6 +915,33 @@ def _selected_action_manifest_entry(
                 LoopDomain.SELECTED_ACTIONS,
                 LoopDomain.CLASSIFIERS,
                 LoopDomain.LICENSE_CONTRIBUTIONS,
+            ),
+        )
+    if entry.site is CompilerEmissionSite.GOOD_TOUCH_CORRELATED_DUPLICATE_LICENSE:
+        return replace(
+            entry,
+            loop_domains=(
+                LoopDomain.BOUNDARIES,
+                LoopDomain.SELECTED_ACTIONS,
+                LoopDomain.CORRELATED_DUPLICATE_PREDICATES,
+            ),
+        )
+    if entry.site is CompilerEmissionSite.PHYSICAL_PREDICATE_SET:
+        return replace(
+            entry,
+            loop_domains=(
+                LoopDomain.SELECTED_CLUE_BRANCHES,
+                LoopDomain.CLUE_IDENTITY_LANES,
+                LoopDomain.PHYSICAL_SEMANTIC_VARIANTS,
+            ),
+        )
+    if entry.site is CompilerEmissionSite.GUARDED_CLUE_ACTION_LICENSE:
+        return replace(
+            entry,
+            loop_domains=(
+                LoopDomain.SELECTED_CLUE_BRANCHES,
+                LoopDomain.CLUE_IDENTITY_LANES,
+                LoopDomain.PHYSICAL_SEMANTIC_VARIANTS,
             ),
         )
     return entry
@@ -859,6 +1005,18 @@ PROPAGATOR_MANIFEST: tuple[PropagatorManifestEntry, ...] = (
     PropagatorManifestEntry(
         PropagatorSite.OUTPUT_AGGREGATION, (ProgramTable.OUTPUT_CONTRIBUTIONS,), 1, 0
     ),
+    PropagatorManifestEntry(
+        PropagatorSite.PHYSICAL_PREDICATE_SET,
+        (ProgramTable.PHYSICAL_PREDICATE_SETS,),
+        1,
+        0,
+    ),
+    PropagatorManifestEntry(
+        PropagatorSite.PREDICATE_FORMULA,
+        (ProgramTable.PREDICATE_FORMULAS,),
+        1,
+        0,
+    ),
 )
 
 
@@ -883,10 +1041,28 @@ def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
         LoopDomain.EVIDENCE_FLAGS: NUM_EVIDENCE_FLAGS,
         LoopDomain.PLAY_PREREQUISITES: 4,
         LoopDomain.CARD_NOTE_KINDS: 12,
-        # One Follow clause, one focus-only Violation clause, and at most one
-        # side-card Violation clause per hand slot. Each clause is internally
-        # conjunctive; these bounded rows form the rule's DNF.
-        LoopDomain.LICENSE_CONTRIBUTIONS: topology.hand_size + 2,
+        LoopDomain.LICENSE_CONTRIBUTIONS: license_contribution_count(
+            topology.hand_size
+        ),
+        LoopDomain.CORRELATED_DUPLICATE_PREDICATES: (
+            correlated_duplicate_predicate_count(
+                topology.num_players,
+                topology.hand_size,
+            )
+        ),
+        # Every prior root retains its one accepted action. Only the current
+        # root exposes the complete authority action plane.
+        LoopDomain.SEMANTIC_ROOT_ACTIONS: (
+            topology.max_transitions + topology.action_count
+        ),
+        # Duplicate-pair and counterfactual-clue rows exist only for clues.
+        LoopDomain.CLUE_ROOT_ACTIONS: (
+            topology.max_transitions + clue_action_count
+        ),
+        # Every clue has five color/rank identity lanes.
+        LoopDomain.CLUE_IDENTITY_LANES: 5,
+        # One observer-relative variant per player plus the ontic variant.
+        LoopDomain.PHYSICAL_SEMANTIC_VARIANTS: topology.num_players + 1,
         # Each historical root and the current root packs at most one retained
         # action into the selected-action license table.
         LoopDomain.SELECTED_ACTIONS: 1,
@@ -919,9 +1095,13 @@ def _emission_domain_sizes(
     """Return request-relevant loop bounds for one reviewed emission site."""
 
     sizes = _domain_sizes(topology)
+    clue_actions = (topology.num_players - 1) * 10
+    sizes[LoopDomain.SEMANTIC_ROOT_ACTIONS] = (
+        history.target_bound + topology.action_count
+    )
+    sizes[LoopDomain.CLUE_ROOT_ACTIONS] = history.target_bound + clue_actions
     if not history.specialized or LoopDomain.TRANSITIONS not in entry.loop_domains:
         return sizes
-    clue_actions = (topology.num_players - 1) * 10
     current_root_units = (
         clue_actions + topology.hand_size * NUM_FOCUSED_MEANINGS - 1
     ) // (topology.hand_size * NUM_FOCUSED_MEANINGS)

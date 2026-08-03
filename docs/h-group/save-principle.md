@@ -9,8 +9,15 @@ Prompt-connected, or Finesse-connected Play meaning or a supported 5 Save,
 2 Save, or Critical Save meaning.
 
 A finessed card is treated as having an invisible clue for this decision even
-while it remains physically unclued. Save Principle may override unavoidable
-Bad Touch on non-focused side cards, but never Bad Touch on the focus itself.
+while it remains physically unclued. Good Touch and Save Principle are
+reported independently: urgent protection can establish Save Principle while
+a side card is Bad Touch, but it does not erase that violation. The HSM's
+violation-wins hierarchy still classifies the final action as violating.
+
+The strategic examples below retain the guide's traditional language about
+choosing a necessary save despite Good Touch. In compiler output, that choice
+is represented by simultaneous Save-Principle follow evidence and a distinct
+Good-Touch violation, not by one rule overriding the other.
 
 - Earlier, we explained that the team must save certain types of cards with _Save Clues_.
 - But above and beyond this, we also agree that we must "get" all of the playable cards. In other words, **we don't let each other discard playable cards!**

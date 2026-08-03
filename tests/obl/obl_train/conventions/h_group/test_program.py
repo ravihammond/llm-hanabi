@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from math import prod
 
 import jax
@@ -220,6 +220,228 @@ def test_action_license_physical_predicates_form_a_maximum_arity_conjunction() -
     assert tuple(
         int(value) for value in program.action_licenses.physical_card_ids[0]
     ) == (0, 1, 2, 3, 4)
+
+
+def _physical_predicate_set_program():
+    """Build one two-clause MATCH/EXCLUDE physical predicate set."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(2)
+    program = h_group_program.empty_constraint_program(manifest)
+    predicates = program.physical_predicate_sets.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.physical_predicate_sets.valid.at[0].set(True),
+        clause_count=program.physical_predicate_sets.clause_count.at[0].set(2),
+        atom_count=(
+            program.physical_predicate_sets.atom_count.at[0, :2].set(
+                jnp.asarray((2, 1), dtype=jnp.int32)
+            )
+        ),
+        physical_card_ids=(
+            program.physical_predicate_sets.physical_card_ids
+            .at[0, 0, :2]
+            .set(jnp.asarray((0, 1), dtype=jnp.int32))
+            .at[0, 1, 0]
+            .set(2)
+        ),
+        identity_masks=(
+            program.physical_predicate_sets.identity_masks
+            .at[0, 0, :2]
+            .set(jnp.asarray((1, 1), dtype=jnp.uint32))
+            .at[0, 1, 0]
+            .set(jnp.uint32(2))
+        ),
+        polarity=(
+            program.physical_predicate_sets.polarity.at[0, 0, :2].set(
+                jnp.asarray(
+                    (
+                        h_group_program.PhysicalPredicatePolarity.MATCH,
+                        h_group_program.PhysicalPredicatePolarity.EXCLUDE,
+                    ),
+                    dtype=jnp.uint8,
+                )
+            )
+        ),
+    )
+    return manifest, program.replace(physical_predicate_sets=predicates)
+
+
+def test_physical_predicate_set_validates_canonical_dnf_storage() -> None:
+    """One fixed-shape set represents OR clauses containing signed atoms."""
+
+    manifest, program = _physical_predicate_set_program()
+
+    h_group_program.validate_constraint_program(program, manifest)
+    assert int(h_group_program.compiled_program_invariant_defect(program)) == int(
+        h_group_program.CompiledProgramInvariantDefect.VALID
+    )
+    assert program.physical_predicate_sets.atom_count[0, :2].tolist() == [2, 1]
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    (
+        pytest.param("clause-count", "clause count", id="clause-count"),
+        pytest.param("empty-clause", "atom count", id="empty-clause"),
+        pytest.param("atom-count", "atom count", id="atom-count"),
+        pytest.param("card", "Stable Card", id="card"),
+        pytest.param("mask", "identity mask", id="mask"),
+        pytest.param("polarity", "polarity", id="polarity"),
+        pytest.param("clause-padding", "clause padding", id="clause-padding"),
+        pytest.param("atom-padding", "atom padding", id="atom-padding"),
+        pytest.param("duplicate-card", "distinct Stable Cards", id="duplicate-card"),
+    ),
+)
+def test_physical_predicate_set_rejects_noncanonical_structure(
+    defect: str,
+    message: str,
+) -> None:
+    """DNF counts, atoms, enum values, uniqueness, and padding are structural."""
+
+    manifest, program = _physical_predicate_set_program()
+    predicates = program.physical_predicate_sets
+    if defect == "clause-count":
+        predicates = predicates.replace(
+            clause_count=predicates.clause_count.at[0].set(0)
+        )
+    elif defect == "empty-clause":
+        predicates = predicates.replace(
+            atom_count=predicates.atom_count.at[0, 1].set(0)
+        )
+    elif defect == "atom-count":
+        predicates = predicates.replace(
+            atom_count=predicates.atom_count.at[0, 0].set(
+                predicates.physical_card_ids.shape[2] + 1
+            )
+        )
+    elif defect == "card":
+        predicates = predicates.replace(
+            physical_card_ids=predicates.physical_card_ids.at[0, 0, 0].set(50)
+        )
+    elif defect == "mask":
+        predicates = predicates.replace(
+            identity_masks=predicates.identity_masks.at[0, 0, 0].set(0)
+        )
+    elif defect == "polarity":
+        predicates = predicates.replace(
+            polarity=predicates.polarity.at[0, 0, 0].set(2)
+        )
+    elif defect == "clause-padding":
+        predicates = predicates.replace(
+            atom_count=predicates.atom_count.at[0, 2].set(1)
+        )
+    elif defect == "atom-padding":
+        predicates = predicates.replace(
+            physical_card_ids=predicates.physical_card_ids.at[0, 0, 2].set(3)
+        )
+    else:
+        predicates = predicates.replace(
+            physical_card_ids=predicates.physical_card_ids.at[0, 0, 1].set(0)
+        )
+    malformed = program.replace(physical_predicate_sets=predicates)
+
+    with pytest.raises(ValueError, match=message):
+        h_group_program.validate_constraint_program(malformed, manifest)
+    assert int(h_group_program.compiled_program_invariant_defect(malformed)) == int(
+        h_group_program.CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE
+    )
+
+
+def _predicate_formula_program():
+    """Build all formula kinds over one physical set and one Source."""
+
+    manifest, program = _physical_predicate_set_program()
+    table_rows = list(manifest.compiler.table_rows)
+    table_rows[h_group_manifests.ProgramTable.PREDICATE_FORMULAS] = 5
+    manifest = replace(
+        manifest,
+        compiler=h_group_manifests.CompilerCapacityManifest(
+            table_rows=tuple(table_rows)
+        ),
+    )
+    program = h_group_program.empty_constraint_program(manifest).replace(
+        physical_predicate_sets=program.physical_predicate_sets,
+    )
+    sources = program.sources.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.sources.valid.at[0].set(True),
+        source_transition_index=program.sources.source_transition_index.at[0].set(0),
+        available_from_boundary=program.sources.available_from_boundary.at[0].set(1),
+    )
+    formulas = program.predicate_formulas.replace(
+        count=jnp.asarray(5, dtype=jnp.int32),
+        valid=program.predicate_formulas.valid.at[:5].set(True),
+        kind=program.predicate_formulas.kind.at[:5].set(
+            jnp.asarray(
+                (
+                    h_group_program.PredicateFormulaKind.PHYSICAL_SET,
+                    h_group_program.PredicateFormulaKind.SOURCE_ACTIVE,
+                    h_group_program.PredicateFormulaKind.NOT,
+                    h_group_program.PredicateFormulaKind.AND,
+                    h_group_program.PredicateFormulaKind.OR,
+                ),
+                dtype=jnp.uint8,
+            )
+        ),
+        physical_predicate_set_id=(
+            program.predicate_formulas.physical_predicate_set_id.at[0].set(0)
+        ),
+        source_id=program.predicate_formulas.source_id.at[1].set(0),
+        left_id=(
+            program.predicate_formulas.left_id.at[2].set(0).at[3].set(0).at[4].set(2)
+        ),
+        right_id=program.predicate_formulas.right_id.at[3].set(1).at[4].set(3),
+    )
+    return manifest, program.replace(sources=sources, predicate_formulas=formulas)
+
+
+def test_predicate_formulas_validate_typed_topological_rows() -> None:
+    """Every formula kind has canonical operands and backward-only references."""
+
+    manifest, program = _predicate_formula_program()
+
+    h_group_program.validate_constraint_program(program, manifest)
+    assert int(h_group_program.compiled_program_invariant_defect(program)) == int(
+        h_group_program.CompiledProgramInvariantDefect.VALID
+    )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    (
+        "physical-leaf-extra-source",
+        "source-leaf-dangling",
+        "not-forward",
+        "and-missing-right",
+        "or-forward",
+        "unknown-kind",
+    ),
+)
+def test_predicate_formulas_reject_malformed_or_forward_references(
+    defect: str,
+) -> None:
+    """Typed leaves and operators cannot carry ambiguous or cyclic operands."""
+
+    manifest, program = _predicate_formula_program()
+    formulas = program.predicate_formulas
+    if defect == "physical-leaf-extra-source":
+        formulas = formulas.replace(source_id=formulas.source_id.at[0].set(0))
+    elif defect == "source-leaf-dangling":
+        formulas = formulas.replace(source_id=formulas.source_id.at[1].set(1))
+    elif defect == "not-forward":
+        formulas = formulas.replace(left_id=formulas.left_id.at[2].set(4))
+    elif defect == "and-missing-right":
+        formulas = formulas.replace(right_id=formulas.right_id.at[3].set(-1))
+    elif defect == "or-forward":
+        formulas = formulas.replace(right_id=formulas.right_id.at[4].set(4))
+    else:
+        formulas = formulas.replace(kind=formulas.kind.at[4].set(5))
+    malformed = program.replace(predicate_formulas=formulas)
+
+    with pytest.raises(ValueError, match="predicate formula"):
+        h_group_program.validate_constraint_program(malformed, manifest)
+    assert int(h_group_program.compiled_program_invariant_defect(malformed)) == int(
+        h_group_program.CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE
+    )
 
 
 @pytest.mark.parametrize(
@@ -503,6 +725,45 @@ def test_program_validation_rejects_dangling_required_reference() -> None:
     with pytest.raises(ValueError, match="required reference"):
         h_group_program.validate_constraint_program(
             program.replace(guards=guards), manifest
+        )
+
+
+def test_output_connection_references_are_optional_and_structurally_validated() -> None:
+    """Semantic outputs may name one real Play Connection or use the sentinel."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(2)
+    program = _one_decision_program()
+    outputs = program.output_contributions.replace(
+        count=jnp.asarray(1, dtype=jnp.int32),
+        valid=program.output_contributions.valid.at[0].set(True),
+        positive=program.output_contributions.positive.at[0].set(True),
+        target_index=program.output_contributions.target_index.at[0].set(0),
+    )
+    valid = program.replace(output_contributions=outputs)
+
+    assert outputs.connection_id.dtype == jnp.int32
+    assert bool(jnp.all(outputs.connection_id == h_group_program.NULL_ROW_ID))
+    h_group_program.validate_constraint_program(valid, manifest)
+    assert int(h_group_program.compiled_program_invariant_defect(valid)) == int(
+        h_group_program.CompiledProgramInvariantDefect.VALID
+    )
+
+    dangling_outputs = outputs.replace(connection_id=outputs.connection_id.at[0].set(0))
+    dangling = program.replace(output_contributions=dangling_outputs)
+    with pytest.raises(
+        ValueError, match="output_contributions.connection_id.*dangling"
+    ):
+        h_group_program.validate_constraint_program(dangling, manifest)
+    assert int(h_group_program.compiled_program_invariant_defect(dangling)) == int(
+        h_group_program.CompiledProgramInvariantDefect.MALFORMED_COMPILED_STRUCTURE
+    )
+
+    noncanonical_outputs = outputs.replace(
+        connection_id=outputs.connection_id.at[-1].set(0)
+    )
+    with pytest.raises(ValueError, match="connection_id violates canonical padding"):
+        h_group_program.validate_constraint_program(
+            program.replace(output_contributions=noncanonical_outputs), manifest
         )
 
 

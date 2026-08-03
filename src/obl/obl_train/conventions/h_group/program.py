@@ -13,6 +13,8 @@ from flax import struct
 from .contract import (
     MAX_CARDS,
     MAX_HAND_SIZE,
+    MAX_PHYSICAL_PREDICATE_ATOMS,
+    MAX_PHYSICAL_PREDICATE_CLAUSES,
     MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
     NUM_FOCUSED_MEANINGS,
@@ -78,6 +80,23 @@ class LicenseKind(IntEnum):
 
     FOLLOW = 0
     VIOLATION = 1
+
+
+class PhysicalPredicatePolarity(IntEnum):
+    """Whether one physical atom requires membership or non-membership."""
+
+    MATCH = 0
+    EXCLUDE = 1
+
+
+class PredicateFormulaKind(IntEnum):
+    """Canonical typed nodes in a topologically ordered predicate formula."""
+
+    PHYSICAL_SET = 0
+    SOURCE_ACTIVE = 1
+    NOT = 2
+    AND = 3
+    OR = 4
 
 
 class OutputKind(IntEnum):
@@ -276,6 +295,11 @@ class PlayConnectionTable:
         prerequisite_count: Number of ordered prerequisite rows.
         progress_decision_id: Decision for replay-derived progress.
         guard_id: Optional activating Guard row.
+        physical_predicate_set_count: Number of conjunctive physical sets.
+        physical_predicate_set_ids: Referenced physical predicate sets.
+        physical_predicate_set_expected: Required truth of each referenced set.
+        formula_id: Optional shared Predicate Formula row.
+        formula_expected: Required truth of the shared Predicate Formula.
         focus_identity_mask: Candidate identities for the focused card.
     """
 
@@ -288,6 +312,11 @@ class PlayConnectionTable:
     prerequisite_count: jnp.ndarray
     progress_decision_id: jnp.ndarray
     guard_id: jnp.ndarray
+    physical_predicate_set_count: jnp.ndarray
+    physical_predicate_set_ids: jnp.ndarray
+    physical_predicate_set_expected: jnp.ndarray
+    formula_id: jnp.ndarray
+    formula_expected: jnp.ndarray
     focus_identity_mask: jnp.ndarray
 
 
@@ -435,6 +464,11 @@ class ActionLicenseTable:
             padding uses the null sentinel.
         physical_identity_masks: Allowed identities for each declared physical
             predicate. Padding uses the empty mask.
+        physical_predicate_set_count: Number of conjunctive physical sets.
+        physical_predicate_set_ids: Referenced physical predicate sets.
+        physical_predicate_set_expected: Required truth of each referenced set.
+        formula_id: Optional shared Predicate Formula row.
+        formula_expected: Required truth of the shared Predicate Formula.
         kind: Numeric follow or violation license kind.
     """
 
@@ -452,6 +486,11 @@ class ActionLicenseTable:
     physical_predicate_count: jnp.ndarray
     physical_card_ids: jnp.ndarray
     physical_identity_masks: jnp.ndarray
+    physical_predicate_set_count: jnp.ndarray
+    physical_predicate_set_ids: jnp.ndarray
+    physical_predicate_set_expected: jnp.ndarray
+    formula_id: jnp.ndarray
+    formula_expected: jnp.ndarray
     kind: jnp.ndarray
 
 
@@ -543,6 +582,13 @@ class OutputContributionTable:
         identity_decision_id: Optional contributing Identity Decision row.
         physical_card_id: Optional Stable Card whose exact physical assignment
             controls this contribution's identity-valued semantic application.
+        connection_id: Optional associated Play Connection row whose correlated
+            semantic package owns this contribution.
+        physical_predicate_set_count: Number of conjunctive physical sets.
+        physical_predicate_set_ids: Referenced physical predicate sets.
+        physical_predicate_set_expected: Required truth of each referenced set.
+        formula_id: Optional shared Predicate Formula row.
+        formula_expected: Required truth of the shared Predicate Formula.
         guard_id: Optional activating Guard row.
         provenance_id: Optional supporting Provenance row. Root-local physical
             contributions need no derived provenance.
@@ -567,6 +613,12 @@ class OutputContributionTable:
     target_index: jnp.ndarray
     identity_decision_id: jnp.ndarray
     physical_card_id: jnp.ndarray
+    connection_id: jnp.ndarray
+    physical_predicate_set_count: jnp.ndarray
+    physical_predicate_set_ids: jnp.ndarray
+    physical_predicate_set_expected: jnp.ndarray
+    formula_id: jnp.ndarray
+    formula_expected: jnp.ndarray
     guard_id: jnp.ndarray
     provenance_id: jnp.ndarray
     source_id: jnp.ndarray
@@ -580,6 +632,61 @@ class OutputContributionTable:
     application_subject_kind: jnp.ndarray
     application_subject_id: jnp.ndarray
     application_provenance_id: jnp.ndarray
+
+
+@struct.dataclass
+class PhysicalPredicateSetTable:
+    """Canonical fixed-shape disjunctions of signed physical identity atoms.
+
+    Each valid row is an OR of a nonempty clause prefix. Each active clause is
+    an AND of a nonempty atom prefix. A MATCH atom requires its Stable Card to
+    belong to ``identity_masks``; an EXCLUDE atom requires non-membership.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        clause_count: Number of disjunctive clauses in each set.
+        atom_count: Number of conjunctive atoms in each clause.
+        physical_card_ids: Stable Card owning each atom.
+        identity_masks: Identity subset tested by each atom.
+        polarity: MATCH or EXCLUDE for each atom.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    clause_count: jnp.ndarray
+    atom_count: jnp.ndarray
+    physical_card_ids: jnp.ndarray
+    identity_masks: jnp.ndarray
+    polarity: jnp.ndarray
+
+
+@struct.dataclass
+class PredicateFormulaTable:
+    """Topologically ordered shared Boolean formulas over semantic leaves.
+
+    Every row uses exactly the operands defined by its ``kind``. Physical-set
+    and Source leaves carry one typed reference, NOT carries ``left_id``, and
+    AND/OR carry both child IDs. Operator children always precede their parent,
+    which makes evaluation fixed-shape and cycle-free.
+
+    Attributes:
+        count: Length of the valid row prefix.
+        valid: Explicit row-validity prefix.
+        kind: Numeric :class:`PredicateFormulaKind`.
+        physical_predicate_set_id: Physical-set leaf reference or null.
+        source_id: Source-active leaf reference or null.
+        left_id: Unary/binary left child or null.
+        right_id: Binary right child or null.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    kind: jnp.ndarray
+    physical_predicate_set_id: jnp.ndarray
+    source_id: jnp.ndarray
+    left_id: jnp.ndarray
+    right_id: jnp.ndarray
 
 
 @struct.dataclass
@@ -604,6 +711,8 @@ class GuardedTemporalConstraintProgram:
         evidence_availability: Frame-specific evidence availability.
         provenance: Acyclic source-guarded provenance.
         output_contributions: Fixed-result reducer contributions.
+        physical_predicate_sets: Shared physical DNF predicates.
+        predicate_formulas: Shared typed Boolean predicate formulas.
     """
 
     decisions: DecisionTable
@@ -623,6 +732,8 @@ class GuardedTemporalConstraintProgram:
     evidence_availability: EvidenceAvailabilityTable
     provenance: ProvenanceTable
     output_contributions: OutputContributionTable
+    physical_predicate_sets: PhysicalPredicateSetTable
+    predicate_formulas: PredicateFormulaTable
 
 
 def _base(capacity: int) -> dict[str, jnp.ndarray]:
@@ -716,6 +827,13 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         prerequisite_count=jnp.zeros(capacity, jnp.int32),
         progress_decision_id=_refs(capacity),
         guard_id=_refs(capacity),
+        physical_predicate_set_count=jnp.zeros(capacity, jnp.int32),
+        physical_predicate_set_ids=_refs(capacity, MAX_HAND_SIZE),
+        physical_predicate_set_expected=jnp.ones(
+            (capacity, MAX_HAND_SIZE), dtype=jnp.bool_
+        ),
+        formula_id=_refs(capacity),
+        formula_expected=jnp.ones((capacity,), dtype=jnp.bool_),
         focus_identity_mask=jnp.zeros(capacity, jnp.uint32),
     )
     capacity = capacities[ProgramTable.PLAY_PREREQUISITES]
@@ -793,6 +911,13 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
             (capacity, MAX_HAND_SIZE),
             jnp.uint32,
         ),
+        physical_predicate_set_count=jnp.zeros(capacity, jnp.int32),
+        physical_predicate_set_ids=_refs(capacity, MAX_HAND_SIZE),
+        physical_predicate_set_expected=jnp.ones(
+            (capacity, MAX_HAND_SIZE), dtype=jnp.bool_
+        ),
+        formula_id=_refs(capacity),
+        formula_expected=jnp.ones((capacity,), dtype=jnp.bool_),
         kind=jnp.zeros(capacity, jnp.uint8),
     )
     capacity = capacities[ProgramTable.SOURCES]
@@ -832,6 +957,14 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         target_index=_refs(capacity),
         identity_decision_id=_refs(capacity),
         physical_card_id=_refs(capacity),
+        connection_id=_refs(capacity),
+        physical_predicate_set_count=jnp.zeros(capacity, jnp.int32),
+        physical_predicate_set_ids=_refs(capacity, MAX_HAND_SIZE),
+        physical_predicate_set_expected=jnp.ones(
+            (capacity, MAX_HAND_SIZE), dtype=jnp.bool_
+        ),
+        formula_id=_refs(capacity),
+        formula_expected=jnp.ones((capacity,), dtype=jnp.bool_),
         guard_id=_refs(capacity),
         provenance_id=_refs(capacity),
         source_id=_refs(capacity),
@@ -845,6 +978,50 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         application_subject_kind=jnp.zeros((capacity,), dtype=jnp.uint8),
         application_subject_id=jnp.full((capacity,), -1, dtype=jnp.int16),
         application_provenance_id=jnp.full((capacity,), -1, dtype=jnp.int32),
+    )
+    capacity = capacities[ProgramTable.PHYSICAL_PREDICATE_SETS]
+    physical_predicates = PhysicalPredicateSetTable(
+        **_base(capacity),
+        clause_count=jnp.zeros((capacity,), dtype=jnp.int32),
+        atom_count=jnp.zeros(
+            (capacity, MAX_PHYSICAL_PREDICATE_CLAUSES),
+            dtype=jnp.int32,
+        ),
+        physical_card_ids=jnp.full(
+            (
+                capacity,
+                MAX_PHYSICAL_PREDICATE_CLAUSES,
+                MAX_PHYSICAL_PREDICATE_ATOMS,
+            ),
+            NULL_ROW_ID,
+            dtype=jnp.int32,
+        ),
+        identity_masks=jnp.zeros(
+            (
+                capacity,
+                MAX_PHYSICAL_PREDICATE_CLAUSES,
+                MAX_PHYSICAL_PREDICATE_ATOMS,
+            ),
+            dtype=jnp.uint32,
+        ),
+        polarity=jnp.full(
+            (
+                capacity,
+                MAX_PHYSICAL_PREDICATE_CLAUSES,
+                MAX_PHYSICAL_PREDICATE_ATOMS,
+            ),
+            int(PhysicalPredicatePolarity.MATCH),
+            dtype=jnp.uint8,
+        ),
+    )
+    capacity = capacities[ProgramTable.PREDICATE_FORMULAS]
+    predicate_formulas = PredicateFormulaTable(
+        **_base(capacity),
+        kind=jnp.zeros((capacity,), dtype=jnp.uint8),
+        physical_predicate_set_id=_refs(capacity),
+        source_id=_refs(capacity),
+        left_id=_refs(capacity),
+        right_id=_refs(capacity),
     )
     return GuardedTemporalConstraintProgram(
         decisions,
@@ -864,6 +1041,8 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
         evidence,
         provenance,
         outputs,
+        physical_predicates,
+        predicate_formulas,
     )
 
 
@@ -900,6 +1079,75 @@ def _make_valid(table: Any) -> Any:
         }:
             updates[field.name] = jnp.zeros_like(value)
     return table.replace(**updates)
+
+
+def _with_one_physical_predicate_set_reference(table: Any) -> Any:
+    """Populate the shared optional-set conjunction with one canonical ref."""
+
+    capacity = table.valid.shape[0]
+    return table.replace(
+        physical_predicate_set_count=jnp.ones((capacity,), dtype=jnp.int32),
+        physical_predicate_set_ids=(
+            jnp.full(
+                (capacity, MAX_HAND_SIZE),
+                NULL_ROW_ID,
+                dtype=jnp.int32,
+            ).at[:, 0].set(0)
+        ),
+        physical_predicate_set_expected=jnp.ones(
+            (capacity, MAX_HAND_SIZE), dtype=jnp.bool_
+        ),
+    )
+
+
+def _maximum_physical_predicate_sets(
+    table: PhysicalPredicateSetTable,
+) -> PhysicalPredicateSetTable:
+    """Populate every set row with one canonical always-representable atom."""
+
+    capacity = table.valid.shape[0]
+    atom_shape = table.physical_card_ids.shape
+    return table.replace(
+        clause_count=jnp.ones((capacity,), dtype=jnp.int32),
+        atom_count=(
+            jnp.zeros(
+                (capacity, MAX_PHYSICAL_PREDICATE_CLAUSES),
+                dtype=jnp.int32,
+            ).at[:, 0].set(1)
+        ),
+        physical_card_ids=(
+            jnp.full(atom_shape, NULL_ROW_ID, dtype=jnp.int32).at[:, 0, 0].set(0)
+        ),
+        identity_masks=(
+            jnp.zeros(atom_shape, dtype=jnp.uint32).at[:, 0, 0].set(
+                jnp.uint32((1 << NUM_IDENTITIES) - 1)
+            )
+        ),
+        polarity=jnp.full(
+            atom_shape,
+            int(PhysicalPredicatePolarity.MATCH),
+            dtype=jnp.uint8,
+        ),
+    )
+
+
+def _maximum_predicate_formulas(
+    table: PredicateFormulaTable,
+) -> PredicateFormulaTable:
+    """Populate every formula row as one canonical physical-set leaf."""
+
+    capacity = table.valid.shape[0]
+    return table.replace(
+        kind=jnp.full(
+            (capacity,),
+            int(PredicateFormulaKind.PHYSICAL_SET),
+            dtype=jnp.uint8,
+        ),
+        physical_predicate_set_id=jnp.zeros((capacity,), dtype=jnp.int32),
+        source_id=_refs(capacity),
+        left_id=_refs(capacity),
+        right_id=_refs(capacity),
+    )
 
 
 def maximum_constraint_program(
@@ -979,7 +1227,9 @@ def maximum_constraint_program(
                 dtype=jnp.uint32,
             ),
         ),
-        play_connections=program.play_connections.replace(
+        play_connections=_with_one_physical_predicate_set_reference(
+            program.play_connections
+        ).replace(
             prerequisite_start=jnp.arange(connection_count, dtype=jnp.int32) * 4,
             prerequisite_count=jnp.full((connection_count,), 4, dtype=jnp.int32),
             focus_identity_mask=jnp.full(
@@ -1010,7 +1260,9 @@ def maximum_constraint_program(
             ),
             witness_count=jnp.ones(program.obligations.valid.shape, dtype=jnp.int32),
         ),
-        action_licenses=program.action_licenses.replace(
+        action_licenses=_with_one_physical_predicate_set_reference(
+            program.action_licenses
+        ).replace(
             source_id=jnp.full_like(program.action_licenses.source_id, NULL_ROW_ID),
             required_source_count=jnp.zeros_like(
                 program.action_licenses.required_source_count,
@@ -1029,6 +1281,15 @@ def maximum_constraint_program(
             physical_identity_masks=jnp.zeros_like(
                 program.action_licenses.physical_identity_masks,
             ),
+        ),
+        output_contributions=_with_one_physical_predicate_set_reference(
+            program.output_contributions
+        ),
+        physical_predicate_sets=_maximum_physical_predicate_sets(
+            program.physical_predicate_sets
+        ),
+        predicate_formulas=_maximum_predicate_formulas(
+            program.predicate_formulas
         ),
         sources=program.sources.replace(
             source_transition_index=jnp.arange(source_count, dtype=jnp.int32).astype(
@@ -1120,6 +1381,370 @@ def _validate_nonempty_mask(
         raise ValueError(f"{label} is empty or exceeds its declared axis")
 
 
+def _predicate_formula_reference_malformed(
+    table: Any,
+    row_count: jnp.ndarray,
+    formula_count: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether one consumer has a malformed optional formula gate."""
+
+    row_axis = jnp.arange(table.valid.shape[0], dtype=jnp.int32)
+    row_active = row_axis < row_count
+    formula_id = table.formula_id.astype(jnp.int32)
+    in_range = (formula_id >= 0) & (formula_id < formula_count)
+    absent = formula_id == NULL_ROW_ID
+    return jnp.any(
+        row_active
+        & (
+            (~absent & ~in_range)
+            | (absent & ~table.formula_expected.astype(jnp.bool_))
+        )
+    )
+
+
+def _predicate_formulas_malformed(
+    table: PredicateFormulaTable,
+    formula_count: jnp.ndarray,
+    predicate_set_count: jnp.ndarray,
+    source_count: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether typed formula operands violate their canonical shape."""
+
+    row_axis = jnp.arange(table.valid.shape[0], dtype=jnp.int32)
+    active = row_axis < formula_count
+    kind = table.kind.astype(jnp.int32)
+    physical = kind == int(PredicateFormulaKind.PHYSICAL_SET)
+    source = kind == int(PredicateFormulaKind.SOURCE_ACTIVE)
+    unary = kind == int(PredicateFormulaKind.NOT)
+    binary = (kind == int(PredicateFormulaKind.AND)) | (
+        kind == int(PredicateFormulaKind.OR)
+    )
+    known_kind = physical | source | unary | binary
+    physical_id = table.physical_predicate_set_id.astype(jnp.int32)
+    source_id = table.source_id.astype(jnp.int32)
+    left_id = table.left_id.astype(jnp.int32)
+    right_id = table.right_id.astype(jnp.int32)
+    null_physical = physical_id == NULL_ROW_ID
+    null_source = source_id == NULL_ROW_ID
+    null_left = left_id == NULL_ROW_ID
+    null_right = right_id == NULL_ROW_ID
+    physical_valid = (physical_id >= 0) & (physical_id < predicate_set_count)
+    source_valid = (source_id >= 0) & (source_id < source_count)
+    left_precedes = (left_id >= 0) & (left_id < row_axis)
+    right_precedes = (right_id >= 0) & (right_id < row_axis)
+    typed_operands_valid = (
+        (
+            physical
+            & physical_valid
+            & null_source
+            & null_left
+            & null_right
+        )
+        | (
+            source
+            & null_physical
+            & source_valid
+            & null_left
+            & null_right
+        )
+        | (
+            unary
+            & null_physical
+            & null_source
+            & left_precedes
+            & null_right
+        )
+        | (
+            binary
+            & null_physical
+            & null_source
+            & left_precedes
+            & right_precedes
+        )
+    )
+    return jnp.any(active & (~known_kind | ~typed_operands_valid))
+
+
+def _validate_predicate_formula_references(
+    table: Any,
+    row_count: int,
+    formula_count: int,
+    label: str,
+) -> None:
+    """Validate one consumer's optional shared Predicate Formula gate."""
+
+    formula_ids = table.formula_id[:row_count].astype(jnp.int32)
+    expected = table.formula_expected[:row_count].astype(jnp.bool_)
+    in_range = (formula_ids >= 0) & (formula_ids < formula_count)
+    absent = formula_ids == NULL_ROW_ID
+    if bool(jnp.any(~absent & ~in_range)):
+        raise ValueError(f"{label} contains a dangling predicate formula")
+    if bool(jnp.any(absent & ~expected)):
+        raise ValueError(f"{label} absent predicate formula must expect true")
+
+
+def _validate_predicate_formulas(
+    table: PredicateFormulaTable,
+    formula_count: int,
+    predicate_set_count: int,
+    source_count: int,
+) -> None:
+    """Validate typed, canonical, backward-only Predicate Formula rows."""
+
+    for row in range(formula_count):
+        kind = int(table.kind[row])
+        physical_id = int(table.physical_predicate_set_id[row])
+        source_id = int(table.source_id[row])
+        left_id = int(table.left_id[row])
+        right_id = int(table.right_id[row])
+        if kind == int(PredicateFormulaKind.PHYSICAL_SET):
+            valid = (
+                0 <= physical_id < predicate_set_count
+                and source_id == NULL_ROW_ID
+                and left_id == NULL_ROW_ID
+                and right_id == NULL_ROW_ID
+            )
+        elif kind == int(PredicateFormulaKind.SOURCE_ACTIVE):
+            valid = (
+                physical_id == NULL_ROW_ID
+                and 0 <= source_id < source_count
+                and left_id == NULL_ROW_ID
+                and right_id == NULL_ROW_ID
+            )
+        elif kind == int(PredicateFormulaKind.NOT):
+            valid = (
+                physical_id == NULL_ROW_ID
+                and source_id == NULL_ROW_ID
+                and 0 <= left_id < row
+                and right_id == NULL_ROW_ID
+            )
+        elif kind in (
+            int(PredicateFormulaKind.AND),
+            int(PredicateFormulaKind.OR),
+        ):
+            valid = (
+                physical_id == NULL_ROW_ID
+                and source_id == NULL_ROW_ID
+                and 0 <= left_id < row
+                and 0 <= right_id < row
+            )
+        else:
+            valid = False
+        if not valid:
+            raise ValueError(
+                f"predicate formula row {row} has malformed typed operands"
+            )
+
+
+def _physical_predicate_reference_malformed(
+    table: Any,
+    row_count: jnp.ndarray,
+    predicate_set_count: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether one table has malformed predicate-set conjunctions."""
+
+    row_axis = jnp.arange(table.valid.shape[0], dtype=jnp.int32)
+    row_active = row_axis < row_count
+    reference_count = table.physical_predicate_set_count.astype(jnp.int32)
+    reference_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    declared = reference_axis[None, :] < reference_count[:, None]
+    reference_ids = table.physical_predicate_set_ids.astype(jnp.int32)
+    expected = table.physical_predicate_set_expected.astype(jnp.bool_)
+    sorted_references = jnp.sort(
+        jnp.where(declared, reference_ids, predicate_set_count),
+        axis=-1,
+    )
+    duplicate_reference = jnp.any(
+        (sorted_references[:, 1:] == sorted_references[:, :-1])
+        & (sorted_references[:, 1:] < predicate_set_count),
+        axis=-1,
+    )
+    return (
+        jnp.any(
+            row_active
+            & ((reference_count < 0) | (reference_count > MAX_HAND_SIZE))
+        )
+        | jnp.any(
+            row_active[:, None]
+            & declared
+            & ((reference_ids < 0) | (reference_ids >= predicate_set_count))
+        )
+        | jnp.any(
+            row_active[:, None]
+            & ~declared
+            & ((reference_ids != NULL_ROW_ID) | ~expected)
+        )
+        | jnp.any(row_active & duplicate_reference)
+    )
+
+
+def _physical_predicate_sets_malformed(
+    table: PhysicalPredicateSetTable,
+    set_count: jnp.ndarray,
+) -> jnp.ndarray:
+    """Return whether physical DNF rows violate fixed-shape invariants."""
+
+    set_axis = jnp.arange(table.valid.shape[0], dtype=jnp.int32)
+    set_active = set_axis < set_count
+    clause_count = table.clause_count.astype(jnp.int32)
+    clause_axis = jnp.arange(
+        MAX_PHYSICAL_PREDICATE_CLAUSES,
+        dtype=jnp.int32,
+    )
+    clause_active = clause_axis[None, :] < clause_count[:, None]
+    atom_count = table.atom_count.astype(jnp.int32)
+    atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
+    atom_active = clause_active[:, :, None] & (
+        atom_axis[None, None, :] < atom_count[:, :, None]
+    )
+    card_ids = table.physical_card_ids.astype(jnp.int32)
+    identity_masks = table.identity_masks.astype(jnp.uint32)
+    polarity = table.polarity.astype(jnp.uint8)
+    declared_identity_mask = jnp.uint32((1 << NUM_IDENTITIES) - 1)
+    canonical_padding = (
+        (card_ids == NULL_ROW_ID)
+        & (identity_masks == jnp.uint32(0))
+        & (polarity == int(PhysicalPredicatePolarity.MATCH))
+    )
+    sorted_cards = jnp.sort(
+        jnp.where(atom_active, card_ids, MAX_CARDS),
+        axis=-1,
+    )
+    duplicate_card = jnp.any(
+        (sorted_cards[..., 1:] == sorted_cards[..., :-1])
+        & (sorted_cards[..., 1:] < MAX_CARDS),
+        axis=-1,
+    )
+    return (
+        jnp.any(
+            set_active
+            & (
+                (clause_count < 1)
+                | (clause_count > MAX_PHYSICAL_PREDICATE_CLAUSES)
+            )
+        )
+        | jnp.any(
+            set_active[:, None]
+            & clause_active
+            & ((atom_count < 1) | (atom_count > MAX_PHYSICAL_PREDICATE_ATOMS))
+        )
+        | jnp.any(set_active[:, None] & ~clause_active & (atom_count != 0))
+        | jnp.any(
+            set_active[:, None, None]
+            & atom_active
+            & (
+                (card_ids < 0)
+                | (card_ids >= MAX_CARDS)
+                | (identity_masks == 0)
+                | ((identity_masks & ~declared_identity_mask) != 0)
+                | (polarity >= len(PhysicalPredicatePolarity))
+            )
+        )
+        | jnp.any(
+            set_active[:, None, None] & ~atom_active & ~canonical_padding
+        )
+        | jnp.any(set_active[:, None] & clause_active & duplicate_card)
+    )
+
+
+def _validate_physical_predicate_references(
+    table: Any,
+    row_count: int,
+    predicate_set_count: int,
+    label: str,
+) -> None:
+    """Validate one fixed-width conjunction of physical predicate sets."""
+
+    counts = table.physical_predicate_set_count[:row_count].astype(jnp.int32)
+    if bool(jnp.any((counts < 0) | (counts > MAX_HAND_SIZE))):
+        raise ValueError(f"{label} predicate set count exceeds fixed arity")
+    axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)
+    declared = axis[None, :] < counts[:, None]
+    reference_ids = table.physical_predicate_set_ids[:row_count].astype(jnp.int32)
+    expected = table.physical_predicate_set_expected[:row_count].astype(jnp.bool_)
+    if bool(
+        jnp.any(
+            declared
+            & ((reference_ids < 0) | (reference_ids >= predicate_set_count))
+        )
+    ):
+        raise ValueError(f"{label} contains a dangling physical predicate set")
+    if bool(jnp.any(~declared & ((reference_ids != NULL_ROW_ID) | ~expected))):
+        raise ValueError(f"{label} predicate set padding must be canonical")
+    for row in range(row_count):
+        count = int(counts[row])
+        if len(set(int(value) for value in reference_ids[row, :count])) != count:
+            raise ValueError(
+                f"{label} predicate set references must use distinct rows"
+            )
+
+
+def _validate_physical_predicate_sets(
+    table: PhysicalPredicateSetTable,
+    set_count: int,
+) -> None:
+    """Validate canonical fixed-shape DNF storage with precise host errors."""
+
+    declared_identity_mask = jnp.uint32((1 << NUM_IDENTITIES) - 1)
+    for set_id in range(set_count):
+        clause_count = int(table.clause_count[set_id])
+        if clause_count < 1 or clause_count > MAX_PHYSICAL_PREDICATE_CLAUSES:
+            raise ValueError("physical predicate set clause count exceeds fixed arity")
+        for clause_id in range(MAX_PHYSICAL_PREDICATE_CLAUSES):
+            atom_count = int(table.atom_count[set_id, clause_id])
+            clause_active = clause_id < clause_count
+            if clause_active and (
+                atom_count < 1 or atom_count > MAX_PHYSICAL_PREDICATE_ATOMS
+            ):
+                raise ValueError(
+                    "physical predicate set atom count exceeds fixed arity"
+                )
+            if not clause_active and atom_count != 0:
+                raise ValueError("physical predicate set clause padding is not empty")
+            active_atoms = atom_count if clause_active else 0
+            cards = table.physical_card_ids[set_id, clause_id]
+            masks = table.identity_masks[set_id, clause_id].astype(jnp.uint32)
+            polarity = table.polarity[set_id, clause_id].astype(jnp.uint8)
+            if active_atoms:
+                if bool(
+                    jnp.any(
+                        (cards[:active_atoms] < 0)
+                        | (cards[:active_atoms] >= MAX_CARDS)
+                    )
+                ):
+                    raise ValueError(
+                        "physical predicate set contains an invalid Stable Card"
+                    )
+                if bool(
+                    jnp.any(
+                        (masks[:active_atoms] == 0)
+                        | ((masks[:active_atoms] & ~declared_identity_mask) != 0)
+                    )
+                ):
+                    raise ValueError(
+                        "physical predicate set contains an invalid identity mask"
+                    )
+                if bool(
+                    jnp.any(polarity[:active_atoms] >= len(PhysicalPredicatePolarity))
+                ):
+                    raise ValueError(
+                        "physical predicate set contains an invalid polarity"
+                    )
+                if len(set(int(card) for card in cards[:active_atoms])) != active_atoms:
+                    raise ValueError(
+                        "physical predicate set clauses require distinct Stable Cards"
+                    )
+            if not bool(
+                jnp.all(cards[active_atoms:] == NULL_ROW_ID)
+                & jnp.all(masks[active_atoms:] == jnp.uint32(0))
+                & jnp.all(
+                    polarity[active_atoms:]
+                    == int(PhysicalPredicatePolarity.MATCH)
+                )
+            ):
+                raise ValueError("physical predicate set atom padding is not canonical")
+
+
 def compiled_program_invariant_defect(
     program: GuardedTemporalConstraintProgram,
 ) -> jnp.ndarray:
@@ -1196,6 +1821,7 @@ def compiled_program_invariant_defect(
         ("provenance", "evidence_id", "evidence_availability", False),
         ("provenance", "output_row_id", "output_contributions", True),
         ("output_contributions", "identity_decision_id", "decisions", False),
+        ("output_contributions", "connection_id", "play_connections", False),
         ("output_contributions", "guard_id", "guards", False),
         ("output_contributions", "provenance_id", "provenance", False),
         ("output_contributions", "source_id", "sources", False),
@@ -1208,6 +1834,32 @@ def compiled_program_invariant_defect(
         if not required:
             valid_reference |= values == NULL_ROW_ID
         malformed |= jnp.any(active & ~valid_reference)
+
+    for table_name in (
+        "play_connections",
+        "action_licenses",
+        "output_contributions",
+    ):
+        malformed |= _physical_predicate_reference_malformed(
+            getattr(program, table_name),
+            counts[table_name],
+            counts["physical_predicate_sets"],
+        )
+        malformed |= _predicate_formula_reference_malformed(
+            getattr(program, table_name),
+            counts[table_name],
+            counts["predicate_formulas"],
+        )
+    malformed |= _physical_predicate_sets_malformed(
+        program.physical_predicate_sets,
+        counts["physical_predicate_sets"],
+    )
+    malformed |= _predicate_formulas_malformed(
+        program.predicate_formulas,
+        counts["predicate_formulas"],
+        counts["physical_predicate_sets"],
+        counts["sources"],
+    )
 
     licenses = program.action_licenses
     license_active = (
@@ -1508,6 +2160,7 @@ def validate_constraint_program(
         ("provenance", "evidence_id", "evidence_availability", False),
         ("provenance", "output_row_id", "output_contributions", True),
         ("output_contributions", "identity_decision_id", "decisions", False),
+        ("output_contributions", "connection_id", "play_connections", False),
         ("output_contributions", "guard_id", "guards", False),
         ("output_contributions", "provenance_id", "provenance", False),
         ("output_contributions", "source_id", "sources", False),
@@ -1521,6 +2174,34 @@ def validate_constraint_program(
             f"{table_name}.{field_name}",
             required=required,
         )
+
+    for table_name in (
+        "play_connections",
+        "action_licenses",
+        "output_contributions",
+    ):
+        _validate_physical_predicate_references(
+            getattr(program, table_name),
+            counts[table_name],
+            counts["physical_predicate_sets"],
+            table_name,
+        )
+        _validate_predicate_formula_references(
+            getattr(program, table_name),
+            counts[table_name],
+            counts["predicate_formulas"],
+            table_name,
+        )
+    _validate_physical_predicate_sets(
+        program.physical_predicate_sets,
+        counts["physical_predicate_sets"],
+    )
+    _validate_predicate_formulas(
+        program.predicate_formulas,
+        counts["predicate_formulas"],
+        counts["physical_predicate_sets"],
+        counts["sources"],
+    )
 
     enum_specs = (
         (

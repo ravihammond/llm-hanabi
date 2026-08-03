@@ -86,6 +86,8 @@ def _game(dealt_identities: tuple[int, ...], num_players: int = 2) -> BoundaryZe
 
 
 def _evaluate(game: BoundaryZeroGame, action_id: int) -> h_group.HSMResult:
+    """Evaluate one candidate action at Replay Boundary zero."""
+
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
         implementation,
@@ -93,14 +95,17 @@ def _evaluate(game: BoundaryZeroGame, action_id: int) -> h_group.HSMResult:
         boundary_zero_game=game,
     )
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
+    num_players = int(game.num_players)
+    hand_size = int(game.hand_size)
+    action_count = 2 * hand_size + 10 * (num_players - 1) + 1
     return _evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(0, dtype=jnp.int16),
         evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
         perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        action_count=jnp.asarray(action_count, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(action_count - 1, dtype=jnp.int8),
         legal_action_mask=legal,
         semantic_profile=h_group.semantic_profile_from_config({}),
     )
@@ -186,6 +191,47 @@ def test_immediate_play_clue_is_classified_and_projected() -> None:
     assert not bool(classification.final_violation_mask[15])
 
 
+def test_clean_clue_without_focused_meaning_passes_good_touch_independently() -> None:
+    """Good Touch describes touched cards, not whether focus has a meaning."""
+
+    # Seed 4, five players: action 9 is Alice's yellow clue to Bob. The touched
+    # card remains useful, but the focus has no Play or Save interpretation.
+    game = _game(
+        (
+            12,
+            12,
+            11,
+            5,
+            8,
+            18,
+            23,
+            20,
+            7,
+            9,
+            3,
+            0,
+            0,
+            13,
+            15,
+            1,
+            0,
+            10,
+            17,
+            20,
+        ),
+        num_players=5,
+    )
+
+    classification = _evaluate(game, 9).action_classification
+
+    assert not bool(jnp.any(classification.focused_meaning_mask[9]))
+    assert bool(classification.rule_violation_mask[Classifier.FOCUSED_CLUE, 9])
+    assert bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 9])
+    assert not bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 9])
+    assert bool(classification.final_violation_mask[9])
+    assert not bool(classification.final_follow_mask[9])
+
+
 def test_save_principle_protects_direct_play_on_chop() -> None:
     """A newly clued ready Play gets the recipient's urgent chop."""
 
@@ -261,7 +307,7 @@ def test_historical_duplicate_does_not_use_recipients_hidden_physical_truth() ->
     )
     archive = h_group.record_transition(implementation, archive, _clue(1, 0))
 
-    result = _evaluate_hsm(
+    outcome = _public_evaluate_hsm(
         implementation,
         archive,
         target_boundary=jnp.asarray(1, dtype=jnp.int16),
@@ -271,9 +317,150 @@ def test_historical_duplicate_does_not_use_recipients_hidden_physical_truth() ->
         noop_action_id=jnp.asarray(20, dtype=jnp.int8),
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True),
         semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
     )
+    assert bool(outcome.success_valid)
+    result = outcome.success.result
 
     assert not bool(result.mistaken_actions.valid[0])
+    source_action = 15
+    hindsight = _public_evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=(
+            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[source_action]
+            .set(True)
+        ),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+    assert bool(hindsight.success_valid), {
+        "category": int(hindsight.failure.category),
+        "phase": int(hindsight.failure.phase),
+        "primary_defect": int(
+            hindsight.failure.invariant_failure.primary_defect
+        ),
+        "defect_count": int(hindsight.failure.invariant_failure.count),
+    }
+    diagnoses = hindsight.success.diagnoses
+    source_good_touch_follow = diagnoses.action_classification.rule_follow_mask[
+        :, Classifier.GOOD_TOUCH, source_action
+    ]
+    source_good_touch_violation = (
+        diagnoses.action_classification.rule_violation_mask[
+            :, Classifier.GOOD_TOUCH, source_action
+        ]
+    )
+    assert bool(jnp.any(diagnoses.valid & source_good_touch_follow))
+    assert bool(jnp.any(diagnoses.valid & source_good_touch_violation))
+
+
+def test_historical_duplicate_in_outer_observers_gotten_hand_stays_correlated(
+) -> None:
+    """A hidden gotten card partitions historical Good Touch diagnoses."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(145, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (
+                0,
+                6,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                0,
+                16,
+                17,
+                18,
+                19,
+            ),
+            num_players=3,
+        ),
+    )
+    # Player 0 first gets player 2's Stable Card 10 with a rank-1 clue. At the
+    # next boundary player 1 sees that card's identity while clueing player 0's
+    # visible red 1. Player 2 must retain both observer-legal identity worlds
+    # for their own card even though its hidden physical identity is red 1.
+    archive = h_group.record_transition(implementation, archive, _clue(2, 0))
+    archive = h_group.record_transition(implementation, archive, _clue(0, 0))
+    source_action = 25
+
+    outcome = _public_evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=(
+            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[source_action]
+            .set(True)
+        ),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+    result = require_full_diagnostic_success(
+        outcome,
+        consumer="cross-hand historical Good Touch test",
+    )
+    diagnoses = outcome.success.diagnoses
+    valid = diagnoses.valid
+    good_touch_follow = diagnoses.action_classification.rule_follow_mask[
+        :, Classifier.GOOD_TOUCH, source_action
+    ]
+    good_touch_violation = diagnoses.action_classification.rule_violation_mask[
+        :, Classifier.GOOD_TOUCH, source_action
+    ]
+    final_follow = diagnoses.action_classification.final_follow_mask[
+        :, source_action
+    ]
+    final_violation = diagnoses.action_classification.final_violation_mask[
+        :, source_action
+    ]
+
+    assert int(result.card_notes.candidate_identity_mask[0]) & (1 << 0)
+    assert int(result.card_notes.candidate_identity_mask[0]) & (1 << 5)
+    assert bool(jnp.any(valid & good_touch_follow & final_follow))
+    assert bool(jnp.any(valid & good_touch_violation & final_violation))
+    assert not bool(jnp.any(valid & good_touch_follow & good_touch_violation))
+
+    guards = diagnoses.physical_guard
+    outer_hidden_domains = guards.identity_domain_mask[:, :, 10]
+    valid_clauses = valid[:, None] & guards.valid
+    duplicate_red_one = (outer_hidden_domains & jnp.uint32(1 << 0)) != 0
+    nonduplicate_rank_one_mask = (1 << 5) | (1 << 10) | (1 << 15) | (1 << 20)
+    nonduplicate_rank_one = (
+        outer_hidden_domains & jnp.uint32(nonduplicate_rank_one_mask)
+    ) != 0
+    assert bool(
+        jnp.all(
+            ~(valid & good_touch_follow)[:, None]
+            | ~valid_clauses
+            | (~duplicate_red_one & nonduplicate_rank_one)
+        )
+    )
+    assert bool(
+        jnp.all(
+            ~(valid & good_touch_violation)[:, None]
+            | ~valid_clauses
+            | (duplicate_red_one & ~nonduplicate_rank_one)
+        )
+    )
 
 
 def test_candidate_clue_rejects_identity_already_clued_in_another_hand() -> None:
@@ -349,8 +536,8 @@ def test_candidate_clue_rejects_possible_duplicate_in_givers_hidden_hand() -> No
     assert bool(classification.final_violation_mask[20])
 
 
-def test_save_principle_overrides_already_played_side_touch() -> None:
-    """An urgent direct-Play focus can override a played side card."""
+def test_save_principle_does_not_override_played_side_bad_touch() -> None:
+    """An urgent direct-Play focus does not erase a played side-card violation."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -381,9 +568,10 @@ def test_save_principle_overrides_already_played_side_touch() -> None:
 
     assert bool(classification.focused_meaning_mask[20, FocusedMeaning.PLAY])
     assert not bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 20])
-    assert not bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 20])
+    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 20])
     assert bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 20])
-    assert bool(classification.final_follow_mask[20])
+    assert not bool(classification.final_follow_mask[20])
+    assert bool(classification.final_violation_mask[20])
 
 
 @pytest.mark.parametrize(
@@ -998,6 +1186,181 @@ def test_waiting_play_projects_a_concrete_finesse_obligation(
     # distinctive connector limit is therefore not applicable to this scenario.
 
 
+def test_waiting_play_searches_all_intervening_finesse_owners() -> None:
+    """Current and replayed finesse ownership can skip the giver's successor."""
+
+    game = _game(
+        (
+            12,
+            12,
+            11,
+            5,
+            8,
+            18,
+            23,
+            20,
+            7,
+            9,
+            3,
+            0,
+            0,
+            13,
+            15,
+            1,
+            0,
+            10,
+            17,
+            20,
+        ),
+        num_players=5,
+    )
+    action_id = 39
+    current = _evaluate(game, action_id)
+    classification = current.action_classification
+
+    assert bool(classification.focused_meaning_mask[action_id, FocusedMeaning.PLAY])
+    assert bool(
+        classification.semantic_evidence_mask[action_id, EvidenceFlag.PLAY_WAITING]
+    )
+    assert bool(
+        classification.semantic_evidence_mask[action_id, EvidenceFlag.PLAY_FINESSE]
+    )
+    assert bool(classification.final_follow_mask[action_id])
+    current_obligation = int(
+        jnp.argmax(
+            current.obligations.valid
+            & (current.obligations.kind == int(ObligationKind.FINESSE))
+        )
+    )
+    assert bool(current.obligations.valid[current_obligation])
+    assert int(current.obligations.owner_player[current_obligation]) == 2
+    assert int(current.obligations.focus_card_id[current_obligation]) == 15
+    assert int(current.obligations.candidate_card_ids[current_obligation, 0]) == 11
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(142, dtype=jnp.uint32),
+        boundary_zero_game=game,
+    )
+    archive = h_group.record_transition(implementation, archive, _clue(3, 1))
+    source_legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[action_id].set(True)
+    hindsight = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(49, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(48, dtype=jnp.int8),
+        legal_action_mask=source_legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    assert bool(hindsight.action_classification.final_follow_mask[action_id]), {
+        "rule_follow": hindsight.action_classification.rule_follow_mask[
+            :, action_id
+        ].tolist(),
+        "rule_violation": hindsight.action_classification.rule_violation_mask[
+            :, action_id
+        ].tolist(),
+    }
+    assert not bool(hindsight.action_classification.final_violation_mask[action_id])
+
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[4].set(True)
+    replayed = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(1, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(1, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(49, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(48, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    replayed_obligation = int(
+        jnp.argmax(
+            replayed.obligations.valid
+            & (replayed.obligations.source_transition_index == 0)
+            & (replayed.obligations.kind == int(ObligationKind.FINESSE))
+        )
+    )
+    assert bool(replayed.obligations.valid[replayed_obligation]), {
+        "obligation_valid": replayed.obligations.valid.tolist(),
+        "obligation_source": replayed.obligations.source_transition_index.tolist(),
+        "connection_valid": replayed.play_connections.valid.tolist(),
+        "connection_source": replayed.play_connections.source_transition_index.tolist(),
+        "mistaken": replayed.mistaken_actions.valid.tolist(),
+    }
+    assert int(replayed.obligations.owner_player[replayed_obligation]) == 2
+    assert int(replayed.obligations.focus_card_id[replayed_obligation]) == 15
+    assert int(replayed.obligations.candidate_card_ids[replayed_obligation, 0]) == 11
+
+
+def test_waiting_play_rejects_ambiguous_intervening_finesse_owners() -> None:
+    """Two qualifying intervening finesse positions do not choose a witness."""
+
+    result = _evaluate(
+        _game(
+            (
+                12,
+                12,
+                11,
+                5,
+                8,
+                18,
+                23,
+                0,
+                7,
+                9,
+                3,
+                0,
+                0,
+                13,
+                15,
+                1,
+                20,
+                10,
+                17,
+                20,
+            ),
+            num_players=5,
+        ),
+        39,
+    )
+
+    assert not bool(
+        result.action_classification.focused_meaning_mask[39, FocusedMeaning.PLAY]
+    )
+    assert not bool(
+        result.action_classification.semantic_evidence_mask[
+            39, EvidenceFlag.PLAY_FINESSE
+        ]
+    )
+    assert not bool(jnp.any(result.obligations.valid))
+    assert bool(result.action_classification.final_violation_mask[39])
+
+
+def test_two_player_clue_has_no_finesse_owner_between_giver_and_recipient() -> None:
+    """The giver and recipient cannot own a Finesse in a two-player game."""
+
+    result = _evaluate(
+        _game((10, 11, 12, 13, 14, 15, 1, 17, 18, 0)),
+        16,
+    )
+
+    assert not bool(
+        result.action_classification.focused_meaning_mask[16, FocusedMeaning.PLAY]
+    )
+    assert not bool(
+        result.action_classification.semantic_evidence_mask[
+            16, EvidenceFlag.PLAY_FINESSE
+        ]
+    )
+    assert not bool(jnp.any(result.obligations.valid))
+    assert bool(result.action_classification.final_violation_mask[16])
+
+
 def test_save_principle_protects_finesse_connected_play_on_chop() -> None:
     """A new Finesse-connected Play gets an otherwise urgent chop card."""
 
@@ -1253,41 +1616,49 @@ def test_known_trash_side_touch_is_retained_without_future_play_promise() -> Non
     assert int(result.card_notes.good_touch_identity_mask[2]) == 0
 
 
-def test_good_touch_rejects_side_card_without_prior_future_play_support() -> None:
-    """A clue's own acceptance cannot manufacture support for a new side touch."""
+@pytest.mark.parametrize(
+    ("focus_identity", "side_identity", "action_id"),
+    (
+        pytest.param(20, 23, 14, id="blue-one-to-blue-four"),
+        pytest.param(0, 3, 10, id="red-one-to-red-four"),
+        pytest.param(0, 1, 10, id="red-one-to-red-two"),
+    ),
+)
+def test_good_touch_accepts_useful_side_card_without_prior_prerequisite_clues(
+    focus_identity: int,
+    side_identity: int,
+    action_id: int,
+) -> None:
+    """A useful side card need not have its prerequisite chain already gotten."""
 
-    implementation = h_group.ArchiveReplaySpine()
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(130, dtype=jnp.uint32),
-        boundary_zero_game=_game((10, 11, 12, 13, 14, 4, 5, 2, 0, 6)),
-    )
-    archive = h_group.record_transition(implementation, archive, _clue(1, 4))
-    archive = h_group.record_transition(implementation, archive, _color_clue(0, 2))
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
-
-    # Color red leaves the untouched slot 1 as chop, focuses the last new card
-    # (the playable red 1), and also newly touches a red 3. No red 2 has
-    # previously been obtained, so the red 3 has no independently supported
-    # future-play path at the pre-clue boundary.
-    result = _evaluate_hsm(
-        implementation,
-        archive,
-        target_boundary=jnp.asarray(2, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=legal,
-        semantic_profile=h_group.semantic_profile_from_config({}),
+    result = _evaluate(
+        _game(
+            (
+                10,
+                11,
+                12,
+                13,
+                14,
+                focus_identity,
+                side_identity,
+                5,
+                6,
+                7,
+            )
+        ),
+        action_id,
     )
     classification = result.action_classification
 
-    assert bool(classification.focused_meaning_mask[10, FocusedMeaning.PLAY])
-    assert bool(classification.rule_follow_mask[Classifier.FOCUSED_CLUE, 10])
-    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 10])
-    assert not bool(classification.final_follow_mask[10])
-    assert bool(classification.final_violation_mask[10])
+    assert int(classification.clue_focus_slot[action_id]) == 0
+    assert bool(classification.focused_meaning_mask[action_id, FocusedMeaning.PLAY])
+    assert bool(classification.rule_follow_mask[Classifier.FOCUSED_CLUE, action_id])
+    assert bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, action_id])
+    assert not bool(
+        classification.rule_violation_mask[Classifier.GOOD_TOUCH, action_id]
+    )
+    assert bool(classification.final_follow_mask[action_id])
+    assert not bool(classification.final_violation_mask[action_id])
 
 
 def test_good_touch_requires_receiver_to_know_a_trash_side_touch() -> None:
@@ -1359,8 +1730,8 @@ def test_tempo_is_default_legal_but_enabled_mcvp_rejects_it() -> None:
     assert bool(enabled.final_violation_mask[15])
 
 
-def test_save_principle_neutralizes_bad_good_touch_for_urgent_chop_save() -> None:
-    """An urgent 5 Save survives an unsupported newly touched side 5."""
+def test_save_principle_does_not_neutralize_independent_bad_touch() -> None:
+    """An urgent 5 Save and a side-card Bad Touch remain independent facts."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -1388,12 +1759,13 @@ def test_save_principle_neutralizes_bad_good_touch_for_urgent_chop_save() -> Non
 
     assert bool(classification.focused_meaning_mask[19, FocusedMeaning.FIVE_SAVE])
     assert not bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 19])
-    assert not bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 19])
+    assert bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 19])
     assert bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 19])
     assert bool(
         classification.semantic_evidence_mask[19, EvidenceFlag.SAVE_PRINCIPLE_APPLIED]
     )
-    assert bool(classification.final_follow_mask[19])
+    assert not bool(classification.final_follow_mask[19])
+    assert bool(classification.final_violation_mask[19])
 
 
 def test_save_principle_does_not_override_when_known_trash_is_discard_target() -> None:
@@ -1433,7 +1805,7 @@ def test_save_principle_does_not_override_when_known_trash_is_discard_target() -
 
 
 def test_save_principle_protects_nonunique_direct_play_on_chop() -> None:
-    """An unclued visible copy does not make an urgent focus a Bad Touch."""
+    """A future-use side card and urgent focus independently pass their rules."""
 
     game = _game(
         (10, 11, 12, 13, 14, 0, 2, 5, 6, 7, 0, 15, 16, 17, 18),
@@ -1448,7 +1820,7 @@ def test_save_principle_protects_nonunique_direct_play_on_chop() -> None:
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[10].set(True)
 
     # The red clue focuses player 1's chop red 1 and newly touches an
-    # unsupported red 3. Player 2 visibly holds an unclued copy of the red 1;
+    # future-use red 3. Player 2 visibly holds an unclued copy of the red 1;
     # this removes neither the Play meaning nor the chop's urgency.
     result = _evaluate_hsm(
         implementation,
@@ -1464,7 +1836,7 @@ def test_save_principle_protects_nonunique_direct_play_on_chop() -> None:
     classification = result.action_classification
 
     assert bool(classification.focused_meaning_mask[10, FocusedMeaning.PLAY])
-    assert not bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 10])
+    assert bool(classification.rule_follow_mask[Classifier.GOOD_TOUCH, 10])
     assert not bool(classification.rule_violation_mask[Classifier.GOOD_TOUCH, 10])
     assert bool(classification.rule_follow_mask[Classifier.SAVE_PRINCIPLE, 10])
     assert bool(classification.final_follow_mask[10])
@@ -1565,8 +1937,8 @@ def test_save_principle_treats_surviving_finesse_as_an_invisible_clue() -> None:
     )
 
 
-def test_universal_mistaken_clue_disables_its_source_semantics() -> None:
-    """A universally violating historical clue is disabled without preference."""
+def test_useful_future_side_card_preserves_historical_source_semantics() -> None:
+    """A reachable side card keeps its historical direct-Play source valid."""
 
     game = _game(
         (10, 11, 12, 13, 14, 0, 2, 5, 6, 7, 0, 15, 16, 17, 18),
@@ -1597,10 +1969,9 @@ def test_universal_mistaken_clue_disables_its_source_semantics() -> None:
         semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
-    assert int(result.mistaken_actions.count) == 1
-    assert bool(result.mistaken_actions.valid[0])
-    assert int(result.mistaken_actions.transition_index[0]) == 0
-    assert not bool(
+    assert int(result.mistaken_actions.count) == 0
+    assert not bool(result.mistaken_actions.valid[0])
+    assert bool(
         jnp.any(
             result.play_connections.valid
             & (result.play_connections.source_transition_index == 0)
@@ -1661,15 +2032,50 @@ def test_ambiguous_hindsight_violation_is_not_a_universal_mistake() -> None:
         output_mode=h_group.FullDiagnosticMode(),
     )
 
-    assert bool(hindsight.success_valid)
+    failure_report = hindsight.failure.invariant_failure
+    failure_rows = tuple(
+        (
+            int(failure_report.defect[index]),
+            int(failure_report.rule_index[index]),
+            int(failure_report.subject_index[index]),
+        )
+        for index in range(int(failure_report.count))
+    )
+    assert bool(hindsight.success_valid), (
+        int(hindsight.failure.category),
+        int(hindsight.failure.phase),
+        failure_rows,
+        int(hindsight.failure.unsatisfiable_core.count),
+    )
     diagnoses = hindsight.success.diagnoses
     valid = diagnoses.valid
     follow = diagnoses.action_classification.final_follow_mask[:, 10]
     violation = diagnoses.action_classification.final_violation_mask[:, 10]
+    focused_play = diagnoses.action_classification.focused_meaning_mask[
+        :, 10, FocusedMeaning.PLAY
+    ]
+    good_touch_follow = diagnoses.action_classification.rule_follow_mask[
+        :, Classifier.GOOD_TOUCH, 10
+    ]
+    save_principle_follow = diagnoses.action_classification.rule_follow_mask[
+        :, Classifier.SAVE_PRINCIPLE, 10
+    ]
+    save_principle_evidence = diagnoses.action_classification.semantic_evidence_mask[
+        :, 10, EvidenceFlag.SAVE_PRINCIPLE_APPLIED
+    ]
     assert int(diagnoses.count) >= 2
     assert bool(jnp.any(valid & follow & ~violation))
     assert bool(jnp.any(valid & violation & ~follow))
     assert not bool(jnp.any(valid & follow & violation))
+    assert not bool(jnp.any(valid & violation & focused_play))
+    assert bool(jnp.all(~valid | ~follow | focused_play))
+    assert bool(jnp.all(~valid | good_touch_follow))
+    assert bool(jnp.all(~valid | (save_principle_follow == focused_play)))
+    assert bool(
+        jnp.all(~valid | (save_principle_evidence == save_principle_follow))
+    )
+    assert bool(jnp.any(valid & good_touch_follow & save_principle_follow))
+    assert bool(jnp.any(valid & good_touch_follow & ~save_principle_follow))
 
     oracle_partition = _bounded_color_clue_hindsight_oracle()
     host = h_group.materialize_full_diagnostic(hindsight.success)
@@ -1689,6 +2095,20 @@ def test_ambiguous_hindsight_violation_is_not_a_universal_mistake() -> None:
             for row in diagnosis.classifications
             if row.action_id == 10 and row.classifier == "hierarchy-resolved"
         )
+        good_touch = next(
+            row
+            for row in diagnosis.classifications
+            if row.action_id == 10 and row.classifier == "good-touch"
+        )
+        save_principle = next(
+            row
+            for row in diagnosis.classifications
+            if row.action_id == 10 and row.classifier == "save-principle"
+        )
+        assert good_touch.follow
+        assert not good_touch.violation
+        assert save_principle.follow == play_application
+        assert not save_principle.violation
         canonical_partition.add(
             (
                 play_application,
@@ -1699,7 +2119,12 @@ def test_ambiguous_hindsight_violation_is_not_a_universal_mistake() -> None:
         focus_beliefs = tuple(
             belief for belief in diagnosis.card_beliefs if belief.stable_card_id == 5
         )
-        assert bool(focus_beliefs) == play_application
+        assert len(focus_beliefs) == 1
+        has_play_note = any(
+            reason.reason == "play"
+            for reason in focus_beliefs[0].reason_identity_masks
+        )
+        assert has_play_note == play_application
 
     assert canonical_partition == set(oracle_partition)
     assert len(host.diagnoses) == len(oracle_partition)
@@ -1730,7 +2155,20 @@ def test_ambiguous_hindsight_violation_is_not_a_universal_mistake() -> None:
         output_mode=h_group.SelectedActionMode(),
         selected_action_id=jnp.asarray(10, dtype=jnp.int8),
     )
-    assert bool(selected.success_valid)
+    selected_failure = selected.failure.invariant_failure
+    assert bool(selected.success_valid), (
+        int(selected.failure.category),
+        int(selected.failure.phase),
+        tuple(
+            (
+                int(selected_failure.defect[index]),
+                int(selected_failure.rule_index[index]),
+                int(selected_failure.subject_index[index]),
+            )
+            for index in range(int(selected_failure.count))
+        ),
+        int(selected.failure.unsatisfiable_core.count),
+    )
     assert not bool(selected.success.final_follow)
     assert bool(selected.success.final_violation)
 
@@ -1826,11 +2264,11 @@ def test_mistaken_actions_cascade_without_ranking_genuine_alternatives() -> None
                 14,
                 0,
                 2,
+                2,
                 5,
                 6,
-                7,
-                1,
                 0,
+                1,
                 17,
                 18,
                 19,
@@ -1839,8 +2277,8 @@ def test_mistaken_actions_cascade_without_ranking_genuine_alternatives() -> None
         ),
     )
     # The first clue focuses a ready red 1 but violates Good Touch because it
-    # also touches an unsupported red 3. Before that source is disabled, it can
-    # appear to supply the red-1 prerequisite for the second rank-2 clue.
+    # also touches two duplicate red 3s. Before that source is disabled, its
+    # Play note can appear to supply the red-1 Prompt for the second clue.
     archive = h_group.record_transition(
         implementation,
         archive,
@@ -1885,6 +2323,12 @@ def test_mistaken_actions_cascade_without_ranking_genuine_alternatives() -> None
         True,
         False,
     )
+    assert bool(full_mistakes.rule_violation_mask[0, Classifier.GOOD_TOUCH])
+    assert not bool(
+        full_mistakes.rule_violation_mask[0, Classifier.FOCUSED_CLUE]
+    )
+    assert bool(full_mistakes.rule_violation_mask[1, Classifier.FOCUSED_CLUE])
+    assert not bool(full_mistakes.rule_violation_mask[1, Classifier.GOOD_TOUCH])
     assert all(
         bool(jnp.array_equal(full_value, selected_value))
         for full_value, selected_value in zip(

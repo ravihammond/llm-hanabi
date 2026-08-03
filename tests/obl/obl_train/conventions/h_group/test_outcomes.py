@@ -6,6 +6,7 @@ from dataclasses import fields
 
 import jax
 import jax.numpy as jnp
+import pytest
 
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.contract import (
@@ -23,6 +24,7 @@ from obl.obl_train.conventions.h_group.contract import (
 from obl.obl_train.conventions.h_group.outcomes import (
     empty_full_diagnostic_computation,
     full_diagnostic_outcome,
+    require_full_diagnostic_success,
     selected_action_outcome,
 )
 
@@ -420,6 +422,11 @@ def test_diagnosis_capacity_overflow_is_typed_and_publishes_no_partial_rows() ->
     assert not bool(
         jnp.any(outcome.success.diagnoses.action_classification.rule_follow_mask)
     )
+    with pytest.raises(
+        ValueError,
+        match=r"HSM category 3; primary invariant defect 1",
+    ):
+        require_full_diagnostic_success(outcome, consumer="outcome test")
 
 
 def test_structural_report_retains_every_overlapping_rule_coordinate() -> None:

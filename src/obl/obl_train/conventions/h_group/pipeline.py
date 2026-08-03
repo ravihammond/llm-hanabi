@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from time import perf_counter_ns
 from typing import TYPE_CHECKING, Any, Callable, Protocol
 
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from .contract import (
         FullDiagnosticMode,
         HSMEvaluationRequest,
+        HSMExactFullDiagnosticComputation,
         HSMFullDiagnosticOutcome,
         HSMProfiledCatalogueComputation,
         HSMProfiledSelectedActionComputation,
@@ -292,6 +294,7 @@ def _compile_multi_root_semantics(
         compile_multi_root_semantics,
         compiled_program_invariant_defect,
     )
+    from .manifests import selected_action_license_count
 
     with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
         multi_root = compile_multi_root_semantics(
@@ -299,8 +302,11 @@ def _compile_multi_root_semantics(
             compilation,
             request,
             selected_action_id=selected_action_id,
-            selected_license_contribution_count=(
-                capacity_manifest.topology.hand_size + 2
+            selected_license_capacity=(
+                selected_action_license_count(
+                    capacity_manifest.topology.num_players,
+                    capacity_manifest.topology.hand_size,
+                )
                 if selected_action_id is not None
                 else None
             ),
@@ -332,31 +338,88 @@ def _compile_boundary_zero_semantics(
         return multi_root, compiled_program_invariant_defect(multi_root)
 
 
+def _current_root_action_license_capacity(
+    legal_action_mask: jax.Array,
+    *,
+    noop_action_id: int,
+    num_players: int,
+    hand_size: int,
+) -> int:
+    """Return the request-local exact license bound for the current root."""
+
+    from .contract import MAX_ACTIONS, NUM_CLASSIFIERS
+    from .manifests import (
+        correlated_duplicate_predicate_count,
+        license_contribution_count,
+    )
+
+    legal_action_mask = jnp.asarray(legal_action_mask, dtype=jnp.bool_)
+    if legal_action_mask.shape != (MAX_ACTIONS,):
+        raise ValueError("legal action mask must match the fixed action axis")
+    if not 0 <= noop_action_id <= MAX_ACTIONS:
+        raise ValueError("NOOP action ID is outside the fixed action axis")
+
+    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int32)
+    semantic_legal = legal_action_mask & (action_axis < noop_action_id)
+    clue_legal = semantic_legal & (action_axis >= 2 * hand_size)
+    legal_action_count = int(jnp.sum(semantic_legal, dtype=jnp.int32))
+    legal_clue_count = int(jnp.sum(clue_legal, dtype=jnp.int32))
+    return max(
+        1,
+        legal_action_count
+        * NUM_CLASSIFIERS
+        * license_contribution_count(hand_size)
+        + legal_clue_count
+        * correlated_duplicate_predicate_count(num_players, hand_size),
+    )
+
+
+def _bind_full_diagnostic_exact_operation(
+    operation: Callable[..., Any],
+    *,
+    request: HSMEvaluationRequest,
+    capacity_manifest: CapacityManifest,
+) -> Callable[..., Any]:
+    """Bind request-local current-root proof bounds to the exact stage."""
+
+    hand_size = capacity_manifest.topology.hand_size
+    return partial(
+        operation,
+        current_license_capacity=_current_root_action_license_capacity(
+            request.legal_action_mask,
+            noop_action_id=int(request.noop_action_id),
+            num_players=capacity_manifest.topology.num_players,
+            hand_size=hand_size,
+        ),
+        current_physical_predicate_width=hand_size,
+    )
+
+
 def _solve_and_project_full_diagnostic(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     *,
+    current_license_capacity: int,
+    current_physical_predicate_width: int,
     capacity_manifest: CapacityManifest,
-) -> HSMFullDiagnosticOutcome:
+) -> HSMExactFullDiagnosticComputation:
     """Solve and publish exact full diagnostics."""
 
     from .compiler import project_compiled_full_diagnostic
-    from .outcomes import full_diagnostic_outcome
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        computation = project_compiled_full_diagnostic(
+        return project_compiled_full_diagnostic(
             projection,
             request,
             compilation,
             multi_root,
             capacity_manifest,
-        )
-        return full_diagnostic_outcome(
-            computation,
-            request,
-            capacity_manifest=capacity_manifest,
+            current_license_capacity=current_license_capacity,
+            current_physical_predicate_width=(
+                current_physical_predicate_width
+            ),
         )
 
 
@@ -366,26 +429,55 @@ def _solve_and_project_boundary_zero_full_diagnostic(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     *,
+    current_license_capacity: int,
+    current_physical_predicate_width: int,
     capacity_manifest: CapacityManifest,
-) -> HSMFullDiagnosticOutcome:
+) -> HSMExactFullDiagnosticComputation:
     """Solve and publish exact Boundary-0 full diagnostics."""
 
     from .compiler import project_boundary_zero_full_diagnostic
-    from .outcomes import full_diagnostic_outcome
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        computation = project_boundary_zero_full_diagnostic(
+        return project_boundary_zero_full_diagnostic(
             projection,
             request,
             compilation,
             multi_root,
             capacity_manifest,
+            current_license_capacity=current_license_capacity,
+            current_physical_predicate_width=(
+                current_physical_predicate_width
+            ),
         )
-        return full_diagnostic_outcome(
-            computation,
-            request,
-            capacity_manifest=capacity_manifest,
-        )
+
+
+def _publish_full_diagnostic_exact_computation(
+    computation: HSMExactFullDiagnosticComputation,
+    request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> HSMFullDiagnosticOutcome:
+    """Expand and publish synchronized exact data outside the executable.
+
+    Args:
+        computation: Compact synchronized result from the fourth stage.
+        request: Evaluation coordinate that produced the exact result.
+        capacity_manifest: Static capacity identity for failure publication.
+
+    Returns:
+        Unchanged public full-diagnostic outcome.
+    """
+
+    from .outcomes import (
+        full_diagnostic_outcome,
+        materialize_full_diagnostic_computation,
+    )
+
+    return full_diagnostic_outcome(
+        materialize_full_diagnostic_computation(computation, request),
+        request,
+        capacity_manifest=capacity_manifest,
+    )
 
 
 def _solve_and_project_selected_action(
@@ -1102,7 +1194,9 @@ def evaluate_hsm_staged(
     begin_request = getattr(executor, "begin_request", None)
     if begin_request is not None:
         begin_request()
-    boundary_zero = int(request.target_boundary) == 0
+    boundary_zero = (
+        int(request.target_boundary) == 0 and int(request.evidence_boundary) == 0
+    )
     chronological_operation = (
         _compile_boundary_zero_chronological_knowledge
         if boundary_zero
@@ -1144,13 +1238,23 @@ def evaluate_hsm_staged(
                 if boundary_zero
                 else _solve_and_project_full_diagnostic
             )
-            return executor.execute(
+            solve_operation = _bind_full_diagnostic_exact_operation(
+                solve_operation,
+                request=request,
+                capacity_manifest=capacity_manifest,
+            )
+            exact_computation = executor.execute(
                 HSMExecutionStage.EXACT_SOLVING_RESULT_PROJECTION,
                 solve_operation,
                 projection,
                 request,
                 compilation,
                 multi_root,
+                capacity_manifest=capacity_manifest,
+            )
+            return _publish_full_diagnostic_exact_computation(
+                exact_computation,
+                request,
                 capacity_manifest=capacity_manifest,
             )
         defect = multi_root_defect

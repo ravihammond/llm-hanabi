@@ -869,7 +869,7 @@ def test_command_accepts_every_standard_player_topology(
 
     config = parse_profile_args(
         (
-            "--run-seed",
+            "--seed",
             "9",
             "--game-index",
             "4",
@@ -982,6 +982,8 @@ def test_command_help_explains_options_in_plain_english(capsys) -> None:
     output = capsys.readouterr()
     assert exit_info.value.code == 0
     assert "Explain one Hanabi turn" in output.out
+    assert "--seed NUMBER" in output.out
+    assert "--run-seed" not in output.out
     assert "--policy-checkpoint" in output.out
     assert "the proposal is not played" in output.out
     assert "--show-search-choices" in output.out

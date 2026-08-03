@@ -467,12 +467,13 @@ classification, reward, cost, payload identity, or cache identity.
 
 Capacity manifests are topology-specific for two through five players and
 output-mode-specific for full-diagnostic and selected-action executables.
-Full-diagnostic manifests may specialize short Replay Boundaries. The
-production selected-action path uses one topology-wide fixed-capacity manifest;
-the Replay Boundary changes active masks and values, not array shapes or
-executable identity. The profiler selects the fixed profile-catalogue manifest
-for its configured two-, three-, four-, or five-player topology: complete
-action-program compiler capacity with the compact, diagnosis-free
+Full-diagnostic manifests specialize the reviewed short-history family through
+Replay Boundary 9; longer histories retain topology-wide capacity. The
+production selected-action path uses one topology-wide fixed-capacity
+manifest; the Replay Boundary changes active masks and values, not array shapes
+or executable identity. The profiler selects the fixed profile-catalogue
+manifest for its configured two-, three-, four-, or five-player topology:
+complete action-program compiler capacity with the compact, diagnosis-free
 selected-output contract. This gives each profiler topology a distinct
 generated manifest identity without introducing a diagnostic output mode or
 changing ordinary training capacity.

@@ -17,7 +17,10 @@ from .contract import (
     MAX_CARDS,
     MAX_DIAGNOSES,
     MAX_DIAGNOSIS_GUARD_CLAUSES,
+    MAX_HAND_SIZE,
     MAX_HSM_PROFILE_DECISIONS,
+    MAX_PHYSICAL_PREDICATE_ATOMS,
+    MAX_PHYSICAL_PREDICATE_CLAUSES,
     MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
     NUM_IDENTITIES,
@@ -32,6 +35,9 @@ from .program import (
     KnowledgeFrameKind,
     KnowledgeQueryKind,
     LicenseKind,
+    PhysicalPredicatePolarity,
+    PhysicalPredicateSetTable,
+    PredicateFormulaKind,
 )
 
 _FULL_IDENTITY_MASK = (1 << NUM_IDENTITIES) - 1
@@ -673,18 +679,17 @@ class ExactDiagnosisTable:
     semantic signature. The rule-agnostic solver compares every signature field
     exactly; it does not rank or discard a compatible interpretation.
 
-    Each guard clause stores one complete Decision-domain residual plus the
-    exact Knowledge-Frame identity domains proven feasible for that residual.
-    Clauses are a disjunction, while values inside one clause remain conjoined
-    with the compiled program. Independent masks are therefore never widened
-    into a false Cartesian product.
+    Each guard clause stores the exact Knowledge-Frame identity domains proven
+    feasible for one residual. Clauses are a disjunction, while values inside
+    one clause remain conjoined with the compiled program. Independent masks
+    are therefore never widened into a false Cartesian product. Search-only
+    Decision residuals are intentionally absent from this public-proof seam.
 
     Attributes:
         count: Number of materialized semantic signatures.
         valid: Valid diagnosis rows.
         guard_clause_count: Exact DNF clauses owned by each diagnosis.
         guard_clause_valid: Valid clause rows for each diagnosis.
-        guard_decision_domain: Complete compact Decision-domain residuals.
         guard_identity_domain: Exact feasible identity domains per clause.
         rule_follow_mask: Per-diagnosis compiler-declared Follow rows.
         rule_violation_mask: Per-diagnosis compiler-declared Violation rows.
@@ -700,7 +705,6 @@ class ExactDiagnosisTable:
     valid: jnp.ndarray
     guard_clause_count: jnp.ndarray
     guard_clause_valid: jnp.ndarray
-    guard_decision_domain: jnp.ndarray
     guard_identity_domain: jnp.ndarray
     rule_follow_mask: jnp.ndarray
     rule_violation_mask: jnp.ndarray
@@ -729,6 +733,10 @@ class ExactSolveResult:
             a full solve, or the union of action-local universal rows for a
             catalogue.
         output_identity_mask: Feasible identity support for active output rows.
+        supported_output_active: Output rows active in at least one retained
+            interpretation, or one action-local catalogue solve.
+        supported_output_identity_mask: Feasible identity support across all
+            interpretations that activate each supported output row.
         action_local_solver_invocation_count: Action-local exact searches
             combined into this result. Full-diagnostic solving leaves it zero.
         decision_count: Number of finite decisions represented by the solve.
@@ -751,6 +759,8 @@ class ExactSolveResult:
     final_violation_mask: jnp.ndarray
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
+    supported_output_active: jnp.ndarray
+    supported_output_identity_mask: jnp.ndarray
     action_local_solver_invocation_count: jnp.ndarray
     decision_count: jnp.ndarray
     propagation_count: jnp.ndarray
@@ -866,6 +876,8 @@ class _ExactSelectedSolveWithOutputs:
     selected: ExactSelectedSolveResult
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
+    supported_output_active: jnp.ndarray
+    supported_output_identity_mask: jnp.ndarray
 
 
 @struct.dataclass
@@ -881,6 +893,7 @@ class _SelectedInterpretationAggregate:
     universal_final_violation: jnp.ndarray
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
+    supported_output_active: jnp.ndarray
 
 
 @struct.dataclass
@@ -903,6 +916,7 @@ class _InterpretationAggregate:
     final_violation: jnp.ndarray
     output_active: jnp.ndarray
     output_identity_mask: jnp.ndarray
+    supported_output_active: jnp.ndarray
     diagnoses: ExactDiagnosisTable
 
 
@@ -1195,14 +1209,6 @@ def _empty_exact_diagnoses(
         guard_clause_valid=jnp.zeros(
             (diagnosis_capacity, guard_clause_capacity), dtype=jnp.bool_
         ),
-        guard_decision_domain=jnp.zeros(
-            (
-                diagnosis_capacity,
-                guard_clause_capacity,
-                program.decisions.valid.size,
-            ),
-            dtype=jnp.uint32,
-        ),
         guard_identity_domain=jnp.zeros(
             (diagnosis_capacity, guard_clause_capacity, MAX_CARDS),
             dtype=jnp.uint32,
@@ -1278,194 +1284,42 @@ def _diagnosis_signature_matches(
     )
 
 
-def _physical_only_branch_decisions(
-    program: GuardedTemporalConstraintProgram,
-) -> jnp.ndarray:
-    """Return branch decisions used only to partition physical feasibility.
-
-    Such a branch may be searched because it guards a frame restriction, while
-    no semantic table, Action License, or requested output observes its value.
-    Two witnessed clauses may safely widen that one coordinate when their
-    complete identity domains are equal. Branches referenced by semantic rows
-    remain explicit DNF alternatives.
-    """
-
-    semantic_guards = jnp.zeros_like(program.guards.valid)
-    semantic_decisions = jnp.zeros_like(program.decisions.valid)
-
-    def include(current, references, active):
-        references = references.reshape((-1,))
-        active = active.reshape((-1,))
-        safe = jnp.maximum(references, 0)
-        return current.at[safe].max(active & (references >= 0), mode="drop")
-
-    semantic_tables = (
-        program.evidence_availability,
-        program.provenance,
-        program.focused_interpretations,
-        program.play_connections,
-        program.play_prerequisites,
-        program.witnesses,
-        program.obligations,
-        program.progress,
-        program.action_licenses,
-        program.output_contributions,
-    )
-    for table in semantic_tables:
-        if hasattr(table, "guard_id"):
-            semantic_guards = include(
-                semantic_guards,
-                table.guard_id,
-                table.valid,
-            )
-
-    safe_guard_decisions = jnp.maximum(program.guards.decision_id, 0)
-    semantic_decisions = semantic_decisions.at[safe_guard_decisions].max(
-        semantic_guards & program.guards.valid & (program.guards.decision_id >= 0),
-        mode="drop",
-    )
-    direct_references = (
-        (program.focused_interpretations, "meaning_decision_id"),
-        (program.play_connections, "identity_decision_id"),
-        (program.play_connections, "progress_decision_id"),
-        (program.play_prerequisites, "identity_decision_id"),
-        (program.play_prerequisites, "witness_decision_id"),
-        (program.witnesses, "owner_decision_id"),
-        (program.witnesses, "identity_decision_id"),
-        (program.obligations, "owner_decision_id"),
-        (program.obligations, "progress_decision_id"),
-        (program.progress, "progress_decision_id"),
-        (program.action_licenses, "decision_id"),
-        (program.provenance, "inherited_decision_id"),
-        (program.output_contributions, "identity_decision_id"),
-    )
-    for table, field in direct_references:
-        semantic_decisions = include(
-            semantic_decisions,
-            getattr(table, field),
-            table.valid,
-        )
-
-    return (
-        program.decisions.valid
-        & (program.decisions.kind == int(DecisionKind.BRANCH))
-        & ~semantic_decisions
-    )
-
-
 def _insert_exact_guard_clause(
     diagnoses: ExactDiagnosisTable,
     *,
     diagnosis_index: jnp.ndarray,
-    decision_domains: jnp.ndarray,
     identity_domains: jnp.ndarray,
-    physical_only_branch: jnp.ndarray,
 ) -> tuple[ExactDiagnosisTable, jnp.ndarray]:
-    """Insert one exact DNF clause with bounded, lossless reduction.
+    """Insert one exact DNF clause with lossless domain subsumption.
 
-    Exact subsumption removes a redundant narrower clause without widening the
-    represented set. Two non-subsuming clauses combine only when their complete
-    identity domains match and exactly one physical-only Branch coordinate
-    differs. Repeating that single-clause reduction to a fixed point lets
-    ``00, 01, 10, 11`` become ``**`` regardless of leaf discovery order,
-    without constructing an invalid cross-product over independent semantic
-    decisions.
+    Clauses in one diagnosis already share the complete public semantic
+    signature and remain conjoined with the same canonical physical program.
+    A clause whose per-card identity domains contain another clause therefore
+    absorbs that narrower clause. Incomparable domains stay separate; in
+    particular, this function never unions masks across physical worlds.
 
     Args:
         diagnoses: Exact diagnosis table being reduced.
         diagnosis_index: Diagnosis row owning the clause.
-        decision_domains: Complete decision-domain residual for the new clause.
         identity_domains: Complete physical identity domains for the new clause.
-        physical_only_branch: Decisions safe to combine as semantic don't-cares.
 
     Returns:
         The updated table and whether the fixed clause capacity was exceeded.
     """
 
     clause_valid = diagnoses.guard_clause_valid[diagnosis_index]
-    clause_decisions = diagnoses.guard_decision_domain[diagnosis_index]
     clause_identities = diagnoses.guard_identity_domain[diagnosis_index]
-    clause_capacity = clause_valid.size
-
-    def continue_reduction(carry):
-        _, _, _, absorbed, active, iteration = carry
-        return active & ~absorbed & (iteration < clause_capacity)
-
-    def reduce_one(carry):
-        (
-            current_valid,
-            candidate_decisions,
-            candidate_identities,
-            _,
-            _,
-            iteration,
-        ) = carry
-        identity_equal = current_valid & jnp.all(
-            clause_identities == candidate_identities[None, :],
-            axis=1,
-        )
-        existing_covers_candidate = identity_equal & jnp.all(
-            (clause_decisions | candidate_decisions[None, :]) == clause_decisions,
-            axis=1,
-        )
-        candidate_covers_existing = identity_equal & jnp.all(
-            (clause_decisions | candidate_decisions[None, :])
-            == candidate_decisions[None, :],
-            axis=1,
-        )
-        decision_difference = clause_decisions != candidate_decisions[None, :]
-        difference_count = jnp.sum(decision_difference, axis=1, dtype=jnp.int32)
-        combinable = (
-            identity_equal
-            & (difference_count == 1)
-            & jnp.all(
-                ~decision_difference | physical_only_branch[None, :],
-                axis=1,
-            )
-        )
-
-        absorbed = jnp.any(existing_covers_candidate)
-        reducible = candidate_covers_existing | combinable
-        has_reducible = jnp.any(reducible)
-        selected = jnp.argmax(reducible)
-        should_reduce = ~absorbed & has_reducible
-        selected_decisions = clause_decisions[selected]
-        next_candidate = jnp.where(
-            should_reduce,
-            candidate_decisions | selected_decisions,
-            candidate_decisions,
-        )
-        next_valid = current_valid.at[selected].set(
-            current_valid[selected] & ~should_reduce
-        )
-        return (
-            next_valid,
-            next_candidate,
-            candidate_identities,
-            absorbed,
-            should_reduce,
-            iteration + jnp.int32(1),
-        )
-
-    (
-        reduced_valid,
-        reduced_decisions,
-        reduced_identities,
-        absorbed,
-        _,
-        _,
-    ) = lax.while_loop(
-        continue_reduction,
-        reduce_one,
-        (
-            clause_valid,
-            decision_domains,
-            identity_domains,
-            jnp.asarray(False),
-            jnp.asarray(True),
-            jnp.asarray(0, dtype=jnp.int32),
-        ),
+    existing_covers_candidate = clause_valid & jnp.all(
+        (clause_identities | identity_domains[None, :]) == clause_identities,
+        axis=1,
     )
+    candidate_covers_existing = clause_valid & jnp.all(
+        (clause_identities | identity_domains[None, :])
+        == identity_domains[None, :],
+        axis=1,
+    )
+    absorbed = jnp.any(existing_covers_candidate)
+    reduced_valid = clause_valid & ~(~absorbed & candidate_covers_existing)
     free = ~reduced_valid
     has_free = jnp.any(free)
     insert = ~absorbed & has_free
@@ -1473,15 +1327,9 @@ def _insert_exact_guard_clause(
     reduced_valid = reduced_valid.at[insert_index].set(
         reduced_valid[insert_index] | insert
     )
-    clause_decisions = lax.cond(
-        insert,
-        lambda value: value.at[insert_index].set(reduced_decisions),
-        lambda value: value,
-        clause_decisions,
-    )
     clause_identities = lax.cond(
         insert,
-        lambda value: value.at[insert_index].set(reduced_identities),
+        lambda value: value.at[insert_index].set(identity_domains),
         lambda value: value,
         clause_identities,
     )
@@ -1492,9 +1340,6 @@ def _insert_exact_guard_clause(
         guard_clause_valid=diagnoses.guard_clause_valid.at[diagnosis_index].set(
             reduced_valid
         ),
-        guard_decision_domain=diagnoses.guard_decision_domain.at[diagnosis_index].set(
-            clause_decisions
-        ),
         guard_identity_domain=diagnoses.guard_identity_domain.at[diagnosis_index].set(
             clause_identities
         ),
@@ -1504,8 +1349,6 @@ def _insert_exact_guard_clause(
 
 def _retain_exact_diagnosis(
     diagnoses: ExactDiagnosisTable,
-    program: GuardedTemporalConstraintProgram,
-    state: SolverState,
     identity_domains: jnp.ndarray,
     follow: jnp.ndarray,
     violation: jnp.ndarray,
@@ -1569,9 +1412,7 @@ def _retain_exact_diagnosis(
         return _insert_exact_guard_clause(
             table,
             diagnosis_index=safe_target,
-            decision_domains=state.decision_domains,
             identity_domains=identity_domains,
-            physical_only_branch=_physical_only_branch_decisions(program),
         )
 
     updated, clause_capacity_exceeded = lax.cond(
@@ -2138,6 +1979,10 @@ def _empty_selected_completed_state_index(
             output_identity_mask=jnp.zeros(
                 (capacity, output_capacity),
                 dtype=jnp.uint32,
+            ),
+            supported_output_active=jnp.zeros(
+                (capacity, output_capacity),
+                dtype=jnp.bool_,
             ),
         ),
         route_valid=jnp.zeros((capacity,), dtype=jnp.bool_),
@@ -2781,6 +2626,223 @@ def _physical_predicate_conjunction_holds(
     return jnp.all(~declared | supported, axis=-1)
 
 
+def physical_predicate_set_truth(
+    predicate_sets: PhysicalPredicateSetTable,
+    physical_identity_domains: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return possible and proven truth for every canonical physical DNF set.
+
+    MATCH and EXCLUDE atoms are evaluated three-valuedly against symbolic card
+    domains. A set can therefore remain possible without being proven before
+    exact semantic partitioning. Once every referenced atom has induced an
+    exact cell, the two results coincide.
+
+    Args:
+        predicate_sets: Fixed-shape OR-of-AND physical predicates.
+        physical_identity_domains: Candidate Identity Mask by Stable Card ID.
+
+    Returns:
+        Boolean vectors ``(possible, proven)`` on the predicate-set row axis.
+    """
+
+    set_axis = jnp.arange(predicate_sets.valid.size, dtype=jnp.int32)
+    set_active = predicate_sets.valid & (set_axis < predicate_sets.count)
+    clause_axis = jnp.arange(
+        MAX_PHYSICAL_PREDICATE_CLAUSES,
+        dtype=jnp.int32,
+    )
+    clause_active = clause_axis[None, :] < predicate_sets.clause_count[:, None]
+    atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
+    atom_active = clause_active[:, :, None] & (
+        atom_axis[None, None, :] < predicate_sets.atom_count[:, :, None]
+    )
+    safe_cards = jnp.clip(predicate_sets.physical_card_ids, 0, MAX_CARDS - 1)
+    domains = physical_identity_domains[safe_cards]
+    masks = predicate_sets.identity_masks
+    matches_possible = (domains & masks) != 0
+    matches_proven = (domains != 0) & ((domains & ~masks) == 0)
+    excludes_possible = (domains & ~masks) != 0
+    excludes_proven = (domains != 0) & ((domains & masks) == 0)
+    excludes = predicate_sets.polarity == int(PhysicalPredicatePolarity.EXCLUDE)
+    atom_possible = jnp.where(excludes, excludes_possible, matches_possible)
+    atom_proven = jnp.where(excludes, excludes_proven, matches_proven)
+    clause_possible = clause_active & jnp.all(
+        ~atom_active | atom_possible,
+        axis=-1,
+    )
+    clause_proven = clause_active & jnp.all(
+        ~atom_active | atom_proven,
+        axis=-1,
+    )
+    return (
+        set_active & jnp.any(clause_possible, axis=-1),
+        set_active & jnp.any(clause_proven, axis=-1),
+    )
+
+
+@struct.dataclass
+class PredicateFormulaTruth:
+    """Three-valued truth for every shared Predicate Formula row."""
+
+    possible: jnp.ndarray
+    proven: jnp.ndarray
+
+
+def predicate_formula_truth(
+    program: GuardedTemporalConstraintProgram,
+    frame_id: jnp.ndarray,
+    state: SolverState,
+    physical_identity_domains: jnp.ndarray,
+) -> PredicateFormulaTruth:
+    """Evaluate the canonical topological formula table once.
+
+    ``possible`` means that at least one assignment in the symbolic physical
+    cell satisfies the row; ``proven`` means every assignment does. Source
+    availability is exact in one frame, while physical leaves inherit the
+    three-valued truth of their shared DNF set.
+    """
+
+    formulas = program.predicate_formulas
+    set_possible, set_proven = physical_predicate_set_truth(
+        program.physical_predicate_sets,
+        physical_identity_domains,
+    )
+    initial = (
+        jnp.zeros_like(formulas.valid),
+        jnp.zeros_like(formulas.valid),
+    )
+
+    def evaluate(row_id: jnp.ndarray, truth):
+        possible, proven = truth
+        kind = formulas.kind[row_id].astype(jnp.int32)
+        safe_set = jnp.clip(
+            formulas.physical_predicate_set_id[row_id],
+            0,
+            set_possible.size - 1,
+        )
+        safe_source = jnp.clip(
+            formulas.source_id[row_id],
+            0,
+            program.sources.valid.size - 1,
+        )
+        safe_left = jnp.clip(formulas.left_id[row_id], 0, formulas.valid.size - 1)
+        safe_right = jnp.clip(
+            formulas.right_id[row_id],
+            0,
+            formulas.valid.size - 1,
+        )
+        source_active = _source_is_active(
+            program,
+            state,
+            safe_source,
+            frame_id,
+        )
+        left_possible = possible[safe_left]
+        left_proven = proven[safe_left]
+        right_possible = possible[safe_right]
+        right_proven = proven[safe_right]
+        row_possible = jnp.select(
+            (
+                kind == int(PredicateFormulaKind.PHYSICAL_SET),
+                kind == int(PredicateFormulaKind.SOURCE_ACTIVE),
+                kind == int(PredicateFormulaKind.NOT),
+                kind == int(PredicateFormulaKind.AND),
+                kind == int(PredicateFormulaKind.OR),
+            ),
+            (
+                set_possible[safe_set],
+                source_active,
+                ~left_proven,
+                left_possible & right_possible,
+                left_possible | right_possible,
+            ),
+            default=False,
+        )
+        row_proven = jnp.select(
+            (
+                kind == int(PredicateFormulaKind.PHYSICAL_SET),
+                kind == int(PredicateFormulaKind.SOURCE_ACTIVE),
+                kind == int(PredicateFormulaKind.NOT),
+                kind == int(PredicateFormulaKind.AND),
+                kind == int(PredicateFormulaKind.OR),
+            ),
+            (
+                set_proven[safe_set],
+                source_active,
+                ~left_possible,
+                left_proven & right_proven,
+                left_proven | right_proven,
+            ),
+            default=False,
+        )
+        active = formulas.valid[row_id]
+        return (
+            possible.at[row_id].set(active & row_possible),
+            proven.at[row_id].set(active & row_proven),
+        )
+
+    possible, proven = lax.fori_loop(0, formulas.count, evaluate, initial)
+    return PredicateFormulaTruth(possible=possible, proven=proven)
+
+
+def _predicate_formula_gate_holds(
+    truth: PredicateFormulaTruth,
+    formula_id: jnp.ndarray,
+    expected: jnp.ndarray,
+) -> jnp.ndarray:
+    """Resolve optional expected formula references in an exact semantic cell."""
+
+    in_range = (formula_id >= 0) & (formula_id < truth.possible.size)
+    safe_formula = jnp.clip(formula_id, 0, truth.possible.size - 1)
+    expected_holds = jnp.where(
+        expected,
+        truth.proven[safe_formula],
+        ~truth.possible[safe_formula],
+    )
+    return (formula_id < 0) | (in_range & expected_holds)
+
+
+def _physical_predicate_set_conjunction_truth(
+    predicate_sets: PhysicalPredicateSetTable,
+    reference_count: jnp.ndarray,
+    predicate_set_ids: jnp.ndarray,
+    predicate_set_expected: jnp.ndarray,
+    physical_identity_domains: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Evaluate a fixed-width conjunction of expected predicate-set truths."""
+
+    set_possible, set_proven = physical_predicate_set_truth(
+        predicate_sets,
+        physical_identity_domains,
+    )
+    reference_axis = jnp.arange(predicate_set_ids.shape[-1], dtype=jnp.int32)
+    declared = reference_axis < reference_count.astype(jnp.int32)[..., None]
+    in_range = (predicate_set_ids >= 0) & (
+        predicate_set_ids < predicate_sets.valid.size
+    )
+    safe_ids = jnp.clip(predicate_set_ids, 0, predicate_sets.valid.size - 1)
+    expected = predicate_set_expected.astype(jnp.bool_)
+    reference_possible = jnp.where(
+        expected,
+        set_possible[safe_ids],
+        ~set_proven[safe_ids],
+    )
+    reference_proven = jnp.where(
+        expected,
+        set_proven[safe_ids],
+        ~set_possible[safe_ids],
+    )
+    valid_count = (reference_count >= 0) & (
+        reference_count <= predicate_set_ids.shape[-1]
+    )
+    return (
+        valid_count
+        & jnp.all(~declared | (in_range & reference_possible), axis=-1),
+        valid_count
+        & jnp.all(~declared | (in_range & reference_proven), axis=-1),
+    )
+
+
 def _evidence_is_available(
     program: GuardedTemporalConstraintProgram,
     state: SolverState,
@@ -2919,6 +2981,268 @@ def _propagate_cardinalities(
     return domains, consistent, passes
 
 
+@struct.dataclass
+class _PlayConnectionPackageStaticRelations:
+    """Program-static indices for canonical Play Connection packages."""
+
+    prerequisite_connection_exists: jnp.ndarray
+    safe_connection_decisions: jnp.ndarray
+    safe_prerequisite_decisions: jnp.ndarray
+    safe_connection_cards: jnp.ndarray
+    safe_prerequisite_cards: jnp.ndarray
+    owned_prerequisite: jnp.ndarray
+
+
+@struct.dataclass
+class _ExactStaticPlan:
+    """Program-static structure shared by every exact semantic cell."""
+
+    output_destination_order: jnp.ndarray
+    connection_packages: _PlayConnectionPackageStaticRelations
+
+
+def _compile_play_connection_package_static_relations(
+    program: GuardedTemporalConstraintProgram,
+) -> _PlayConnectionPackageStaticRelations:
+    """Compile structural Play Connection relations once per exact program."""
+
+    connections = program.play_connections
+    prerequisites = program.play_prerequisites
+    connection_axis = jnp.arange(connections.valid.size, dtype=jnp.int32)
+    prerequisite_axis = jnp.arange(prerequisites.valid.size, dtype=jnp.int32)
+    safe_prerequisite_connections = jnp.clip(
+        prerequisites.connection_id,
+        0,
+        connections.valid.size - 1,
+    )
+    prerequisite_connection_exists = (
+        (prerequisites.connection_id >= 0)
+        & (prerequisites.connection_id < connections.valid.size)
+        & connections.valid[safe_prerequisite_connections]
+    )
+    owned_prerequisite = (
+        prerequisites.valid[None, :]
+        & prerequisite_connection_exists[None, :]
+        & (
+            prerequisite_axis[None, :]
+            >= connections.prerequisite_start[:, None]
+        )
+        & (
+            prerequisite_axis[None, :]
+            < (
+                connections.prerequisite_start
+                + connections.prerequisite_count
+            )[:, None]
+        )
+        & (prerequisites.connection_id[None, :] == connection_axis[:, None])
+    )
+    return _PlayConnectionPackageStaticRelations(
+        prerequisite_connection_exists=prerequisite_connection_exists,
+        safe_connection_decisions=jnp.maximum(
+            connections.identity_decision_id,
+            0,
+        ),
+        safe_prerequisite_decisions=jnp.maximum(
+            prerequisites.identity_decision_id,
+            0,
+        ),
+        safe_connection_cards=jnp.maximum(connections.focus_card_id, 0),
+        safe_prerequisite_cards=jnp.maximum(prerequisites.card_id, 0),
+        owned_prerequisite=owned_prerequisite,
+    )
+
+
+def _compile_exact_static_plan(
+    program: GuardedTemporalConstraintProgram,
+) -> _ExactStaticPlan:
+    """Compile exact reducer structure that is invariant across search cells."""
+
+    outputs = program.output_contributions
+    row_ids = jnp.arange(outputs.valid.shape[0], dtype=jnp.int32)
+    return _ExactStaticPlan(
+        output_destination_order=jnp.lexsort(
+            (
+                row_ids,
+                outputs.auxiliary_index,
+                outputs.target_index,
+                outputs.kind.astype(jnp.int32),
+                ~outputs.valid,
+            )
+        ),
+        connection_packages=(
+            _compile_play_connection_package_static_relations(program)
+        ),
+    )
+
+
+@struct.dataclass
+class _PlayConnectionPackageRelations:
+    """Resolved predicates shared by connection propagation and projection."""
+
+    connection_active: jnp.ndarray
+    focus_card_id: jnp.ndarray
+    focus_identity_mask: jnp.ndarray
+    prerequisite_active: jnp.ndarray
+    prerequisite_card_id: jnp.ndarray
+    prerequisite_identity_mask: jnp.ndarray
+    owned_prerequisite: jnp.ndarray
+
+
+def _play_connection_package_relations(
+    program: GuardedTemporalConstraintProgram,
+    frame_id: jnp.ndarray,
+    state: SolverState,
+    physical_identity_domains: jnp.ndarray,
+    static_relations: _PlayConnectionPackageStaticRelations | None = None,
+    formula_truth: PredicateFormulaTruth | None = None,
+) -> _PlayConnectionPackageRelations:
+    """Resolve canonical focus-and-prerequisite Play Connection packages.
+
+    The returned masks are observer-relative compiler domains narrowed only by
+    their declared Identity Decisions. No archive physical identity is read.
+    Consumers may therefore use this one representation both to propagate a
+    Knowledge Frame and to test a verified exact symbolic cell.
+    """
+
+    connections = program.play_connections
+    prerequisites = program.play_prerequisites
+    static_relations = (
+        _compile_play_connection_package_static_relations(program)
+        if static_relations is None
+        else static_relations
+    )
+    card_valid = physical_identity_domains != 0
+    focus_identity_mask = connections.focus_identity_mask & jnp.where(
+        connections.identity_decision_id >= 0,
+        state.decision_domains[static_relations.safe_connection_decisions],
+        jnp.uint32(_FULL_IDENTITY_MASK),
+    )
+    prerequisite_identity_mask = prerequisites.identity_mask & jnp.where(
+        prerequisites.identity_decision_id >= 0,
+        state.decision_domains[static_relations.safe_prerequisite_decisions],
+        jnp.uint32(_FULL_IDENTITY_MASK),
+    )
+    connection_predicate_sets_proven = _physical_predicate_set_conjunction_truth(
+        program.physical_predicate_sets,
+        connections.physical_predicate_set_count,
+        connections.physical_predicate_set_ids,
+        connections.physical_predicate_set_expected,
+        physical_identity_domains,
+    )[1]
+    formula_truth = (
+        predicate_formula_truth(
+            program,
+            frame_id,
+            state,
+            physical_identity_domains,
+        )
+        if formula_truth is None
+        else formula_truth
+    )
+    connection_formula_active = _predicate_formula_gate_holds(
+        formula_truth,
+        connections.formula_id,
+        connections.formula_expected,
+    )
+    connection_active = (
+        connections.valid
+        & card_valid[static_relations.safe_connection_cards]
+        & connection_predicate_sets_proven
+        & connection_formula_active
+        & jax.vmap(
+            lambda guard_id: _guard_is_true(
+                program,
+                state.decision_domains,
+                guard_id,
+            )
+        )(connections.guard_id)
+        & jax.vmap(
+            lambda source_id: _source_is_active(
+                program,
+                state,
+                source_id,
+                frame_id,
+            )
+        )(connections.source_id)
+    )
+    prerequisite_active = (
+        prerequisites.valid
+        & static_relations.prerequisite_connection_exists
+        & card_valid[static_relations.safe_prerequisite_cards]
+        & jax.vmap(
+            lambda guard_id: _guard_is_true(
+                program,
+                state.decision_domains,
+                guard_id,
+            )
+        )(prerequisites.guard_id)
+        & jax.vmap(
+            lambda source_id: _source_is_active(
+                program,
+                state,
+                source_id,
+                frame_id,
+            )
+        )(prerequisites.source_id)
+    )
+    return _PlayConnectionPackageRelations(
+        connection_active=connection_active,
+        focus_card_id=static_relations.safe_connection_cards,
+        focus_identity_mask=focus_identity_mask,
+        prerequisite_active=prerequisite_active,
+        prerequisite_card_id=static_relations.safe_prerequisite_cards,
+        prerequisite_identity_mask=prerequisite_identity_mask,
+        owned_prerequisite=static_relations.owned_prerequisite,
+    )
+
+
+def _play_connection_package_holds(
+    program: GuardedTemporalConstraintProgram,
+    frame_id: jnp.ndarray,
+    state: SolverState,
+    physical_identity_domains: jnp.ndarray,
+    static_relations: _PlayConnectionPackageStaticRelations | None = None,
+    formula_truth: PredicateFormulaTruth | None = None,
+) -> jnp.ndarray:
+    """Return which canonical Play Connection packages hold in one exact cell."""
+
+    relations = _play_connection_package_relations(
+        program,
+        frame_id,
+        state,
+        physical_identity_domains,
+        static_relations,
+        formula_truth,
+    )
+    focus_supported = (
+        physical_identity_domains[relations.focus_card_id]
+        & relations.focus_identity_mask
+    ) != 0
+    prerequisite_supported = (
+        physical_identity_domains[relations.prerequisite_card_id]
+        & relations.prerequisite_identity_mask
+    ) != 0
+    active_owned_prerequisite = (
+        relations.owned_prerequisite
+        & relations.prerequisite_active[None, :]
+    )
+    complete_package = jnp.sum(
+        active_owned_prerequisite,
+        axis=1,
+        dtype=jnp.int32,
+    ) == program.play_connections.prerequisite_count
+    prerequisites_supported = jnp.all(
+        ~active_owned_prerequisite | prerequisite_supported[None, :],
+        axis=1,
+    )
+    return (
+        relations.connection_active
+        & focus_supported
+        & complete_package
+        & prerequisites_supported
+    )
+
+
 def _apply_identity_relations(
     program: GuardedTemporalConstraintProgram,
     frame_id: jnp.ndarray,
@@ -2936,32 +3260,55 @@ def _apply_identity_relations(
         mask_field: str,
         decision_field: str,
         provenance_field: str | None = None,
+        row_enabled: jnp.ndarray | None = None,
+        row_active: jnp.ndarray | None = None,
+        resolved_masks: jnp.ndarray | None = None,
     ):
         cards = getattr(table, card_field)
         masks = getattr(table, mask_field)
         decision_ids = getattr(table, decision_field)
+        if row_enabled is None:
+            row_enabled = jnp.ones_like(table.valid)
 
         def apply_row(index, domains):
             card = cards[index]
             safe_card = jnp.maximum(card, 0)
             decision = decision_ids[index]
             safe_decision = jnp.maximum(decision, 0)
-            relation_mask = masks[index].astype(jnp.uint32) & jnp.where(
-                decision >= 0,
-                state.decision_domains[safe_decision],
-                jnp.uint32(_FULL_IDENTITY_MASK),
-            )
+            if resolved_masks is None:
+                relation_mask = masks[index].astype(jnp.uint32) & jnp.where(
+                    decision >= 0,
+                    state.decision_domains[safe_decision],
+                    jnp.uint32(_FULL_IDENTITY_MASK),
+                )
+            else:
+                relation_mask = resolved_masks[index]
             provenance_id = (
                 jnp.asarray(-1, dtype=jnp.int32)
                 if provenance_field is None
                 else getattr(table, provenance_field)[index]
             )
             safe_provenance = jnp.maximum(provenance_id, 0)
+            base_active = (
+                card_valid[safe_card]
+                & _guard_is_true(
+                    program,
+                    state.decision_domains,
+                    table.guard_id[index],
+                )
+                & _source_is_active(
+                    program,
+                    state,
+                    table.source_id[index],
+                    frame_id,
+                )
+                if row_active is None
+                else row_active[index]
+            )
             active = (
                 table.valid[index]
-                & card_valid[safe_card]
-                & _guard_is_true(program, state.decision_domains, table.guard_id[index])
-                & _source_is_active(program, state, table.source_id[index], frame_id)
+                & row_enabled[index]
+                & base_active
                 & ((provenance_id < 0) | provenance_active[safe_provenance])
             )
             narrowed = (domains[safe_card] & relation_mask).astype(jnp.uint32)
@@ -2971,17 +3318,56 @@ def _apply_identity_relations(
 
         return lax.fori_loop(0, table.count, apply_row, identity_domains)
 
+    connections = program.play_connections
+    prerequisites = program.play_prerequisites
+    connection_axis = jnp.arange(connections.valid.size, dtype=jnp.int32)
+    safe_prerequisite_connections = jnp.clip(
+        prerequisites.connection_id,
+        0,
+        connections.valid.size - 1,
+    )
+    prerequisite_connection_exists = (
+        (prerequisites.connection_id >= 0)
+        & (prerequisites.connection_id < connections.valid.size)
+        & connections.valid[safe_prerequisite_connections]
+    )
+
+    # Historical clue lanes share one accepted-source guard.  Each connection
+    # and its prerequisite slice is a disjunctive package; different Sources
+    # remain independent conjuncts.
+    packaged_connections = (
+        connections.valid
+        & (connections.guard_id >= 0)
+    )
+    packaged_prerequisites = (
+        prerequisites.valid
+        & prerequisite_connection_exists
+        & packaged_connections[safe_prerequisite_connections]
+    )
+    relations = _play_connection_package_relations(
+        program,
+        frame_id,
+        state,
+        identity_domains,
+    )
+
     identity_domains = apply_table(
-        program.play_connections,
+        connections,
         "focus_card_id",
         "focus_identity_mask",
         "identity_decision_id",
+        row_enabled=~packaged_connections,
+        row_active=relations.connection_active,
+        resolved_masks=relations.focus_identity_mask,
     )
     identity_domains = apply_table(
-        program.play_prerequisites,
+        prerequisites,
         "card_id",
         "identity_mask",
         "identity_decision_id",
+        row_enabled=~packaged_prerequisites,
+        row_active=relations.prerequisite_active,
+        resolved_masks=relations.prerequisite_identity_mask,
     )
     identity_domains = apply_table(
         program.witnesses,
@@ -2989,6 +3375,120 @@ def _apply_identity_relations(
         "identity_mask",
         "identity_decision_id",
         "provenance_id",
+    )
+
+    connection_masks = relations.focus_identity_mask
+    prerequisite_masks = relations.prerequisite_identity_mask
+    safe_connection_cards = relations.focus_card_id
+    safe_prerequisite_cards = relations.prerequisite_card_id
+    connection_active = packaged_connections & relations.connection_active
+    prerequisite_active = packaged_prerequisites & relations.prerequisite_active
+    owned_prerequisite = (
+        relations.owned_prerequisite & prerequisite_active[None, :]
+    )
+    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
+    prerequisite_for_card = (
+        owned_prerequisite[:, :, None]
+        & (safe_prerequisite_cards[None, :, None] == card_axis[None, None, :])
+    )
+    package_mentions_card = jnp.any(prerequisite_for_card, axis=1)
+    package_card_masks = jnp.bitwise_and.reduce(
+        jnp.where(
+            prerequisite_for_card,
+            prerequisite_masks[None, :, None],
+            jnp.uint32(_FULL_IDENTITY_MASK),
+        ),
+        axis=1,
+    )
+    same_package_group = (
+        packaged_connections[:, None]
+        & packaged_connections[None, :]
+        & (connections.source_id[:, None] == connections.source_id[None, :])
+        & (connections.guard_id[:, None] == connections.guard_id[None, :])
+        & (
+            connections.focus_card_id[:, None]
+            == connections.focus_card_id[None, :]
+        )
+    )
+    earlier_connection = connection_axis[None, :] < connection_axis[:, None]
+    package_group_leader = packaged_connections & ~jnp.any(
+        same_package_group & earlier_connection,
+        axis=1,
+    )
+
+    def apply_package_group(index, domains):
+        group = same_package_group[index]
+        focus_card = safe_connection_cards[index]
+        focus_compatible = (
+            (domains[safe_connection_cards] & connection_masks) != 0
+        )
+        prerequisites_compatible = jnp.all(
+            ~package_mentions_card
+            | ((domains[None, :] & package_card_masks) != 0),
+            axis=1,
+        )
+        compatible = (
+            group
+            & connection_active
+            & focus_compatible
+            & prerequisites_compatible
+        )
+        focus_support = jnp.bitwise_or.reduce(
+            jnp.where(compatible, connection_masks, jnp.uint32(0))
+        )
+        group_mentions_card = jnp.any(
+            group[:, None] & package_mentions_card,
+            axis=0,
+        )
+        # A compatible package that omits a card leaves that card unconstrained.
+        package_card_support = jnp.where(
+            package_mentions_card,
+            package_card_masks,
+            jnp.uint32(_FULL_IDENTITY_MASK),
+        )
+        prerequisite_support = jnp.bitwise_or.reduce(
+            jnp.where(
+                compatible[:, None],
+                package_card_support,
+                jnp.uint32(0),
+            ),
+            axis=0,
+        )
+        narrowed = jnp.where(
+            group_mentions_card,
+            domains & prerequisite_support,
+            domains,
+        )
+        narrowed = narrowed.at[focus_card].set(
+            narrowed[focus_card] & focus_support
+        )
+        group_active = package_group_leader[index] & connection_active[index]
+        return jnp.where(group_active, narrowed, domains)
+
+    # Package compatibility is domain-dependent, so independent source groups
+    # are propagated to a monotone fixed point rather than relying on row order.
+    def package_condition(loop_state):
+        iteration, _, changed = loop_state
+        return changed & (iteration < MAX_CARDS * NUM_IDENTITIES)
+
+    def package_body(loop_state):
+        iteration, domains, _ = loop_state
+        narrowed = lax.fori_loop(
+            0,
+            connections.count,
+            apply_package_group,
+            domains,
+        )
+        return iteration + jnp.int32(1), narrowed, jnp.any(narrowed != domains)
+
+    _, identity_domains, _ = lax.while_loop(
+        package_condition,
+        package_body,
+        (
+            jnp.asarray(0, dtype=jnp.int32),
+            identity_domains,
+            jnp.asarray(True, dtype=jnp.bool_),
+        ),
     )
     return identity_domains
 
@@ -3972,6 +4472,8 @@ def _interpretation_reducers(
     frame_id: jnp.ndarray,
     state: SolverState,
     physical_identity_domains: jnp.ndarray | None = None,
+    *,
+    static_plan: _ExactStaticPlan | None = None,
 ) -> tuple[
     jnp.ndarray,
     jnp.ndarray,
@@ -3989,6 +4491,25 @@ def _interpretation_reducers(
     beliefs from being unioned into an impossible diagnosis.
     """
 
+    static_plan = (
+        _compile_exact_static_plan(program)
+        if static_plan is None
+        else static_plan
+    )
+    semantic_domains = (
+        jnp.full(
+            (MAX_CARDS,),
+            jnp.uint32(_FULL_IDENTITY_MASK),
+        )
+        if physical_identity_domains is None
+        else physical_identity_domains
+    )
+    formula_truth = predicate_formula_truth(
+        program,
+        frame_id,
+        state,
+        semantic_domains,
+    )
     licenses = program.action_licenses
     safe_guards = jnp.maximum(licenses.guard_id, 0)
     guard_active = (licenses.guard_id < 0) | (
@@ -4018,6 +4539,22 @@ def _interpretation_reducers(
             physical_identity_domains,
         )
     )
+    license_predicate_sets_active = (
+        licenses.physical_predicate_set_count == 0
+        if physical_identity_domains is None
+        else _physical_predicate_set_conjunction_truth(
+            program.physical_predicate_sets,
+            licenses.physical_predicate_set_count,
+            licenses.physical_predicate_set_ids,
+            licenses.physical_predicate_set_expected,
+            physical_identity_domains,
+        )[1]
+    )
+    license_formula_active = _predicate_formula_gate_holds(
+        formula_truth,
+        licenses.formula_id,
+        licenses.formula_expected,
+    )
     active = (
         licenses.valid
         & guard_active
@@ -4025,6 +4562,8 @@ def _interpretation_reducers(
         & required_sources_active
         & decision_active
         & license_physical_active
+        & license_predicate_sets_active
+        & license_formula_active
     )
     safe_actions = jnp.maximum(licenses.action_id, 0)
     safe_classifiers = jnp.maximum(licenses.classifier_id, 0)
@@ -4059,22 +4598,60 @@ def _interpretation_reducers(
     output_provenance_active = (outputs.provenance_id < 0) | provenance_active[
         safe_provenance
     ]
+    output_predicate_sets_active = (
+        outputs.physical_predicate_set_count == 0
+        if physical_identity_domains is None
+        else _physical_predicate_set_conjunction_truth(
+            program.physical_predicate_sets,
+            outputs.physical_predicate_set_count,
+            outputs.physical_predicate_set_ids,
+            outputs.physical_predicate_set_expected,
+            physical_identity_domains,
+        )[1]
+    )
+    output_formula_active = _predicate_formula_gate_holds(
+        formula_truth,
+        outputs.formula_id,
+        outputs.formula_expected,
+    )
+    safe_output_connections = jnp.maximum(outputs.connection_id, 0)
+    has_connection_package = outputs.connection_id >= 0
+    connection_package_holds = _play_connection_package_holds(
+        program,
+        frame_id,
+        state,
+        semantic_domains,
+        static_plan.connection_packages,
+        formula_truth,
+    )
     output_contribution_active = (
         outputs.valid
         & output_guard_active
         & output_source_active
         & output_provenance_active
+        & output_predicate_sets_active
+        & output_formula_active
+        & (
+            ~has_connection_package
+            | connection_package_holds[safe_output_connections]
+        )
     )
     safe_identity_decisions = jnp.maximum(outputs.identity_decision_id, 0)
     selected_identity_mask = jnp.where(
-        outputs.identity_decision_id >= 0,
-        state.decision_domains[safe_identity_decisions],
+        has_connection_package,
         outputs.identity_mask,
+        jnp.where(
+            outputs.identity_decision_id >= 0,
+            state.decision_domains[safe_identity_decisions],
+            outputs.identity_mask,
+        ),
     )
     if physical_identity_domains is not None:
         safe_physical_cards = jnp.maximum(outputs.physical_card_id, 0)
         physical_domain = physical_identity_domains[safe_physical_cards]
-        has_physical_subject = outputs.physical_card_id >= 0
+        has_physical_subject = (
+            (outputs.physical_card_id >= 0) & ~has_connection_package
+        )
         selected_identity_mask = jnp.where(
             has_physical_subject,
             selected_identity_mask & physical_domain,
@@ -4090,19 +4667,9 @@ def _interpretation_reducers(
         & ((outputs.physical_card_id < 0) | (contributed_identity_mask != 0))
     )
 
-    # Sort once by destination, reduce each contiguous group, then scatter the
-    # result back to compiler row order. This avoids quadratic pairwise row
-    # comparisons at every retained interpretation.
-    row_ids = jnp.arange(outputs.valid.shape[0], dtype=jnp.int32)
-    order = jnp.lexsort(
-        (
-            row_ids,
-            outputs.auxiliary_index,
-            outputs.target_index,
-            outputs.kind.astype(jnp.int32),
-            ~outputs.valid,
-        )
-    )
+    # The exact plan groups destinations once per compiled program. Each cell
+    # only reduces the dynamic activation and identity masks in that order.
+    order = static_plan.output_destination_order
     ordered_valid = outputs.valid[order]
     ordered_kind = outputs.kind[order]
     ordered_target = outputs.target_index[order]
@@ -4227,12 +4794,128 @@ def _interpretation_reducers(
     output_identity_mask = (
         jnp.zeros_like(outputs.identity_mask).at[order].set(reduced_masks)
     )
+    violation = scatter_kind(LicenseKind.VIOLATION)
+    follow = scatter_kind(LicenseKind.FOLLOW) & ~violation
     return (
-        scatter_kind(LicenseKind.FOLLOW),
-        scatter_kind(LicenseKind.VIOLATION),
+        follow,
+        violation,
         application_active,
         output_active,
         output_identity_mask,
+    )
+
+
+def _referenced_physical_predicate_sets(
+    predicate_sets: PhysicalPredicateSetTable,
+    references: tuple[
+        tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
+        ...,
+    ],
+) -> jnp.ndarray:
+    """Return the set rows referenced by active semantic consumers."""
+
+    referenced = jnp.zeros_like(predicate_sets.valid)
+    for row_valid, reference_count, reference_ids in references:
+        reference_axis = jnp.arange(reference_ids.shape[-1], dtype=jnp.int32)
+        declared = reference_axis[None, :] < reference_count[:, None]
+        in_range = (reference_ids >= 0) & (reference_ids < predicate_sets.valid.size)
+        safe_ids = jnp.clip(reference_ids, 0, predicate_sets.valid.size - 1)
+        referenced = referenced.at[safe_ids].max(
+            row_valid[:, None] & declared & in_range,
+            mode="drop",
+        )
+    return referenced & predicate_sets.valid
+
+
+def _formula_referenced_physical_predicate_sets(
+    predicate_sets: PhysicalPredicateSetTable,
+    formulas: Any,
+    references: tuple[tuple[jnp.ndarray, jnp.ndarray], ...],
+) -> jnp.ndarray:
+    """Return physical leaves transitively reached from formula consumers."""
+
+    referenced_formulas = jnp.zeros_like(formulas.valid)
+    for row_valid, formula_ids in references:
+        in_range = (formula_ids >= 0) & (formula_ids < formulas.valid.size)
+        safe_ids = jnp.clip(formula_ids, 0, formulas.valid.size - 1)
+        referenced_formulas = referenced_formulas.at[safe_ids].max(
+            row_valid & in_range,
+            mode="drop",
+        )
+
+    def include_children(offset: jnp.ndarray, referenced: jnp.ndarray):
+        row_id = formulas.valid.size - offset - 1
+        kind = formulas.kind[row_id].astype(jnp.int32)
+        active = (
+            referenced[row_id]
+            & formulas.valid[row_id]
+            & (row_id < formulas.count)
+        )
+        unary = kind == int(PredicateFormulaKind.NOT)
+        binary = (kind == int(PredicateFormulaKind.AND)) | (
+            kind == int(PredicateFormulaKind.OR)
+        )
+        left_id = formulas.left_id[row_id]
+        right_id = formulas.right_id[row_id]
+        left_in_range = (left_id >= 0) & (left_id < row_id)
+        right_in_range = (right_id >= 0) & (right_id < row_id)
+        referenced = referenced.at[jnp.maximum(left_id, 0)].max(
+            active & (unary | binary) & left_in_range,
+            mode="drop",
+        )
+        return referenced.at[jnp.maximum(right_id, 0)].max(
+            active & binary & right_in_range,
+            mode="drop",
+        )
+
+    referenced_formulas = lax.fori_loop(
+        0,
+        formulas.valid.size,
+        include_children,
+        referenced_formulas,
+    )
+    physical_ids = formulas.physical_predicate_set_id.astype(jnp.int32)
+    physical_in_range = (physical_ids >= 0) & (
+        physical_ids < predicate_sets.valid.size
+    )
+    safe_physical_ids = jnp.clip(
+        physical_ids,
+        0,
+        predicate_sets.valid.size - 1,
+    )
+    physical_leaf = (
+        referenced_formulas
+        & formulas.valid
+        & (jnp.arange(formulas.valid.size, dtype=jnp.int32) < formulas.count)
+        & (formulas.kind == int(PredicateFormulaKind.PHYSICAL_SET))
+        & physical_in_range
+    )
+    return (
+        jnp.zeros_like(predicate_sets.valid)
+        .at[safe_physical_ids]
+        .max(physical_leaf, mode="drop")
+        & predicate_sets.valid
+    )
+
+
+def _physical_predicate_set_semantic_atoms(
+    predicate_sets: PhysicalPredicateSetTable,
+    referenced_sets: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Flatten referenced DNF atoms for exact physical cell partitioning."""
+
+    clause_axis = jnp.arange(
+        MAX_PHYSICAL_PREDICATE_CLAUSES,
+        dtype=jnp.int32,
+    )
+    clause_active = clause_axis[None, :] < predicate_sets.clause_count[:, None]
+    atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
+    atom_active = atom_axis[None, None, :] < predicate_sets.atom_count[:, :, None]
+    valid = referenced_sets[:, None, None] & clause_active[:, :, None] & atom_active
+    return (
+        valid.reshape(-1),
+        predicate_sets.physical_card_ids.reshape(-1),
+        predicate_sets.identity_masks.reshape(-1),
     )
 
 
@@ -4245,29 +4928,130 @@ def _compile_exact_semantic_program(
 
     outputs = program.output_contributions
     licenses = program.action_licenses
+    output_row_requested = outputs.valid
+    license_row_requested = licenses.valid
     output_valid = (
-        outputs.valid & (outputs.physical_card_id >= 0) & (outputs.identity_mask != 0)
+        output_row_requested
+        & (outputs.connection_id < 0)
+        & (outputs.physical_card_id >= 0)
+        & (outputs.identity_mask != 0)
+    )
+    connections = program.play_connections
+    prerequisites = program.play_prerequisites
+    safe_output_connections = jnp.clip(
+        outputs.connection_id,
+        0,
+        connections.valid.size - 1,
+    )
+    package_output_valid = (
+        outputs.valid
+        & (outputs.connection_id >= 0)
+        & (outputs.connection_id < connections.valid.size)
     )
     predicate_axis = jnp.arange(
         licenses.physical_card_ids.shape[1],
         dtype=jnp.int32,
     )
     license_valid = (
-        licenses.valid[:, None]
+        license_row_requested[:, None]
         & (predicate_axis[None, :] < licenses.physical_predicate_count[:, None])
         & (licenses.physical_card_ids >= 0)
         & (licenses.physical_identity_masks != 0)
     )
     if selected_action_id is not None:
         license_valid &= licenses.action_id[:, None] == selected_action_id
+        license_row_requested &= licenses.action_id == selected_action_id
         # The selected executable has no diagnosis output surface.
         output_valid &= False
-    valid = jnp.concatenate((output_valid, license_valid.reshape(-1)))
+        package_output_valid &= False
+        output_row_requested &= False
+    referenced_connection = (
+        jnp.zeros_like(connections.valid)
+        .at[safe_output_connections]
+        .max(package_output_valid, mode="drop")
+    )
+    connection_predicate_valid = (
+        connections.valid
+        & referenced_connection
+        & (connections.focus_card_id >= 0)
+        & (connections.focus_identity_mask != 0)
+    )
+    safe_prerequisite_connections = jnp.clip(
+        prerequisites.connection_id,
+        0,
+        connections.valid.size - 1,
+    )
+    prerequisite_predicate_valid = (
+        prerequisites.valid
+        & (prerequisites.connection_id >= 0)
+        & referenced_connection[safe_prerequisite_connections]
+        & (prerequisites.card_id >= 0)
+        & (prerequisites.identity_mask != 0)
+    )
+    referenced_sets = _referenced_physical_predicate_sets(
+        program.physical_predicate_sets,
+        (
+            (
+                license_row_requested,
+                licenses.physical_predicate_set_count,
+                licenses.physical_predicate_set_ids,
+            ),
+            (
+                output_row_requested,
+                outputs.physical_predicate_set_count,
+                outputs.physical_predicate_set_ids,
+            ),
+            (
+                connections.valid & referenced_connection,
+                connections.physical_predicate_set_count,
+                connections.physical_predicate_set_ids,
+            ),
+        ),
+    )
+    referenced_sets |= _formula_referenced_physical_predicate_sets(
+        program.physical_predicate_sets,
+        program.predicate_formulas,
+        (
+            (license_row_requested, licenses.formula_id),
+            (output_row_requested, outputs.formula_id),
+            (
+                connections.valid & referenced_connection,
+                connections.formula_id,
+            ),
+        ),
+    )
+    set_atom_valid, set_atom_cards, set_atom_masks = (
+        _physical_predicate_set_semantic_atoms(
+            program.physical_predicate_sets,
+            referenced_sets,
+        )
+    )
+    valid = jnp.concatenate(
+        (
+            output_valid,
+            connection_predicate_valid,
+            prerequisite_predicate_valid,
+            license_valid.reshape(-1),
+            set_atom_valid,
+        )
+    )
     cards = jnp.concatenate(
-        (outputs.physical_card_id, licenses.physical_card_ids.reshape(-1))
+        (
+            outputs.physical_card_id,
+            connections.focus_card_id,
+            prerequisites.card_id,
+            licenses.physical_card_ids.reshape(-1),
+            set_atom_cards,
+        )
     ).astype(jnp.int32)
     masks = jnp.concatenate(
-        (outputs.identity_mask, licenses.physical_identity_masks.reshape(-1))
+        (
+            outputs.identity_mask,
+            connections.focus_identity_mask,
+            prerequisites.identity_mask,
+            licenses.physical_identity_masks.reshape(-1),
+            set_atom_masks,
+        )
     ).astype(jnp.uint32)
     capacity = valid.size
     count = jnp.sum(valid, dtype=jnp.int32)
@@ -4367,6 +5151,20 @@ def _selected_interpretation_reducers(
     """Evaluate only rule rows contributing to one selected action."""
 
     licenses = program.action_licenses
+    semantic_domains = (
+        jnp.full(
+            (MAX_CARDS,),
+            jnp.uint32(_FULL_IDENTITY_MASK),
+        )
+        if physical_identity_domains is None
+        else physical_identity_domains
+    )
+    formula_truth = predicate_formula_truth(
+        program,
+        frame_id,
+        state,
+        semantic_domains,
+    )
     safe_guards = jnp.maximum(licenses.guard_id, 0)
     guard_active = (licenses.guard_id < 0) | (
         program.guards.valid[safe_guards]
@@ -4395,6 +5193,22 @@ def _selected_interpretation_reducers(
             physical_identity_domains,
         )
     )
+    license_predicate_sets_active = (
+        licenses.physical_predicate_set_count == 0
+        if physical_identity_domains is None
+        else _physical_predicate_set_conjunction_truth(
+            program.physical_predicate_sets,
+            licenses.physical_predicate_set_count,
+            licenses.physical_predicate_set_ids,
+            licenses.physical_predicate_set_expected,
+            physical_identity_domains,
+        )[1]
+    )
+    license_formula_active = _predicate_formula_gate_holds(
+        formula_truth,
+        licenses.formula_id,
+        licenses.formula_expected,
+    )
     active = (
         licenses.valid
         & (licenses.action_id == selected_action_id)
@@ -4403,6 +5217,8 @@ def _selected_interpretation_reducers(
         & required_sources_active
         & decision_active
         & license_physical_active
+        & license_predicate_sets_active
+        & license_formula_active
     )
     safe_classifiers = jnp.maximum(licenses.classifier_id, 0)
     positive = active & licenses.positive
@@ -4422,7 +5238,9 @@ def _selected_interpretation_reducers(
         )
         return asserted & ~retracted
 
-    return reduce_kind(LicenseKind.FOLLOW), reduce_kind(LicenseKind.VIOLATION)
+    violation = reduce_kind(LicenseKind.VIOLATION)
+    follow = reduce_kind(LicenseKind.FOLLOW) & ~violation
+    return follow, violation
 
 
 def _future_relevant_decisions(
@@ -4957,8 +5775,6 @@ def profile_decision_coordinates(
 
 
 def _retain_completed_contribution(
-    program: GuardedTemporalConstraintProgram,
-    state: SolverState,
     aggregate: _InterpretationAggregate,
     *,
     identity_domains: jnp.ndarray,
@@ -4974,11 +5790,9 @@ def _retain_completed_contribution(
 
     The reducer preserves universal Follow/output facts, existential Violation
     and identity support, and the correlation between a diagnosis signature and
-    the incoming Decision and Physical Card domains.
+    its Physical Card domains.
 
     Args:
-        program: Compiled program defining semantic rows and diagnosis fields.
-        state: Incoming route whose Decision domains form the Physical Guard.
         aggregate: Fixed reducer state accumulated so far.
         identity_domains: Exact feasible Physical Card domains for this world.
         follow: Rule-level Follow classifications for this world.
@@ -5002,8 +5816,6 @@ def _retain_completed_contribution(
     next_diagnoses = (
         _retain_exact_diagnosis(
             aggregate.diagnoses,
-            program,
-            state,
             identity_domains,
             follow,
             violation,
@@ -5032,6 +5844,11 @@ def _retain_completed_contribution(
             first,
             output_identity_mask,
             aggregate.output_identity_mask | output_identity_mask,
+        ),
+        supported_output_active=jnp.where(
+            first,
+            output_active,
+            aggregate.supported_output_active | output_active,
         ),
         diagnoses=next_diagnoses,
     )
@@ -5098,8 +5915,6 @@ def _store_completed_contribution(
 
 
 def _replay_completed_contributions(
-    program: GuardedTemporalConstraintProgram,
-    state: SolverState,
     aggregate: _InterpretationAggregate,
     index: CompletedStateIndex,
     *,
@@ -5107,11 +5922,9 @@ def _replay_completed_contributions(
     collect_semantic_output: bool,
     materialize_diagnoses: bool,
 ) -> _InterpretationAggregate:
-    """Apply every saved exact contribution to a distinct incoming guard.
+    """Apply every saved exact contribution for one completed state.
 
     Args:
-        program: Compiled program defining semantic and diagnosis fields.
-        state: Distinct incoming route whose complete guard must be retained.
         aggregate: Fixed reducer state accumulated so far.
         index: Completed-state index containing reusable contributions.
         state_id: Exactly matched completed-state row.
@@ -5129,8 +5942,6 @@ def _replay_completed_contributions(
         return lax.cond(
             valid,
             lambda value: _retain_completed_contribution(
-                program,
-                state,
                 value,
                 identity_domains=index.contribution_identity_domains[row],
                 follow=index.contribution_follow[row],
@@ -5151,6 +5962,7 @@ def _replay_completed_contributions(
 def _stream_verified_frame_candidates(
     program: GuardedTemporalConstraintProgram,
     semantic_program: ExactSemanticProgram,
+    static_plan: _ExactStaticPlan,
     frame_id: jnp.ndarray,
     state: SolverState,
     aggregate: _InterpretationAggregate,
@@ -5170,6 +5982,7 @@ def _stream_verified_frame_candidates(
     Args:
         program: Compiled Guarded Temporal Constraint Program.
         semantic_program: Output-distinguishing physical predicates.
+        static_plan: Program-static exact reducer structure.
         frame_id: Knowledge Frame verified by the residual solve.
         state: Completely propagated incoming solver route.
         aggregate: Fixed result reducers accumulated so far.
@@ -5242,8 +6055,6 @@ def _stream_verified_frame_candidates(
     ) -> tuple[_InterpretationAggregate, CompletedStateIndex]:
         current_aggregate, current_index = value
         replayed = _replay_completed_contributions(
-            program,
-            state,
             current_aggregate,
             current_index,
             state_id=matched_state_id,
@@ -5276,6 +6087,9 @@ def _stream_verified_frame_candidates(
         index.knowledge_work,
     )
     index = index.replace(knowledge_work=knowledge_work)
+    # Knowledge Query answers depend on the residual state, not on which
+    # physical semantic cell is being verified below.
+    query_answers_hold = _knowledge_query_answers_hold(program, state)
     semantic_card = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
     semantic_axis = jnp.arange(
         semantic_program.physical_card_id.size,
@@ -5307,6 +6121,7 @@ def _stream_verified_frame_candidates(
                 frame_id,
                 state,
                 physical_identity_domains,
+                static_plan=static_plan,
             )
         else:
             leaf_follow = jnp.zeros_like(current_aggregate.follow)
@@ -5322,8 +6137,6 @@ def _stream_verified_frame_candidates(
         ):
             retained_aggregate, retained_index, failed = current
             retained_aggregate = _retain_completed_contribution(
-                program,
-                state,
                 retained_aggregate,
                 identity_domains=physical_identity_domains,
                 follow=leaf_follow,
@@ -5393,7 +6206,7 @@ def _stream_verified_frame_candidates(
                     state,
                     constrained,
                 )
-                & _knowledge_query_answers_hold(program, state)
+                & query_answers_hold
             )
             return retain_verified(
                 value,
@@ -5474,7 +6287,7 @@ def _stream_verified_frame_candidates(
         verified = (
             solution.satisfiable
             & _has_verified_frame_candidate(program, frame_id, state, solution)
-            & _knowledge_query_answers_hold(program, state)
+            & query_answers_hold
         )
         return retain_verified(value, verified, solution.identity_domains)
 
@@ -5658,6 +6471,7 @@ def _enumerate_exact_program(
         if semantic_program is None
         else semantic_program
     )
+    static_plan = _compile_exact_static_plan(program)
     search_mask = (
         program.decisions.valid
         & (relevant | ~jnp.asarray(enable_relevance_pruning))
@@ -5698,6 +6512,9 @@ def _enumerate_exact_program(
         output_identity_mask=jnp.zeros_like(
             program.output_contributions.identity_mask
         ),
+        supported_output_active=jnp.zeros_like(
+            program.output_contributions.valid
+        ),
         diagnoses=_empty_exact_diagnoses(
             program,
             diagnosis_capacity=diagnosis_capacity,
@@ -5731,6 +6548,7 @@ def _enumerate_exact_program(
             lambda current: _stream_verified_frame_candidates(
                 program,
                 semantic_program,
+                static_plan,
                 frame_id,
                 solved,
                 current[0],
@@ -5801,6 +6619,12 @@ def _enumerate_exact_program(
     violation = aggregate.violation
     output_active = aggregate.output_active
     output_masks = aggregate.output_identity_mask
+    supported_output_active = aggregate.supported_output_active
+    supported_output_masks = jnp.where(
+        supported_output_active,
+        aggregate.output_identity_mask,
+        jnp.uint32(0),
+    )
     # Exact device rows retain discovery order. Canonical presentation order is
     # a host concern: sorting shared-manifest-sized diagnosis and guard tables
     # here creates thousands of sequential XLA sorts and changes no semantics.
@@ -5888,6 +6712,8 @@ def _enumerate_exact_program(
         final_violation_mask=final_violation,
         output_active=output_active,
         output_identity_mask=output_masks,
+        supported_output_active=supported_output_active,
+        supported_output_identity_mask=supported_output_masks,
         action_local_solver_invocation_count=jnp.asarray(0, dtype=jnp.int32),
         decision_count=represented_decision_count,
         propagation_count=propagation_count,
@@ -6457,6 +7283,14 @@ def _merge_selected_contribution(
                 contribution.output_identity_mask,
                 current.output_identity_mask | contribution.output_identity_mask,
             ),
+            supported_output_active=jnp.where(
+                first,
+                contribution.supported_output_active,
+                (
+                    current.supported_output_active
+                    | contribution.supported_output_active
+                ),
+            ),
         )
 
     return lax.cond(
@@ -6586,6 +7420,9 @@ def _enumerate_selected_program_with_work(
         program,
         selected_action_id=selected_action_id,
     )
+    static_plan = (
+        _compile_exact_static_plan(program) if collect_outputs else None
+    )
     output_capacity = program.output_contributions.valid.size if collect_outputs else 0
     empty = _SelectedInterpretationAggregate(
         count=jnp.asarray(0, dtype=jnp.int32),
@@ -6597,6 +7434,7 @@ def _enumerate_selected_program_with_work(
         universal_final_violation=jnp.asarray(False),
         output_active=jnp.zeros((output_capacity,), dtype=jnp.bool_),
         output_identity_mask=jnp.zeros((output_capacity,), dtype=jnp.uint32),
+        supported_output_active=jnp.zeros((output_capacity,), dtype=jnp.bool_),
     )
 
     def compute_leaf_contribution(
@@ -6611,6 +7449,11 @@ def _enumerate_selected_program_with_work(
             frame_id,
             state,
             work,
+        )
+        query_answers_hold = (
+            _knowledge_query_answers_hold(program, state)
+            if knowledge_queries_enabled
+            else jnp.asarray(True)
         )
         semantic_axis = jnp.arange(
             semantic_program.physical_card_id.size,
@@ -6650,11 +7493,6 @@ def _enumerate_selected_program_with_work(
                 current_work.semantic_cells_attempted,
                 jnp.int32(1),
             )
-            query_answers_hold = (
-                _knowledge_query_answers_hold(program, state)
-                if knowledge_queries_enabled
-                else jnp.asarray(True)
-            )
             verified = (
                 state.consistent
                 & constrained.satisfiable
@@ -6693,6 +7531,7 @@ def _enumerate_selected_program_with_work(
                         frame_id,
                         state,
                         constrained.identity_domains,
+                        static_plan=static_plan,
                     )
                 )
             else:
@@ -6736,6 +7575,11 @@ def _enumerate_selected_program_with_work(
                         first,
                         output_identity_mask,
                         value.output_identity_mask | output_identity_mask,
+                    ),
+                    supported_output_active=jnp.where(
+                        first,
+                        output_active,
+                        value.supported_output_active | output_active,
                     ),
                 )
 
@@ -7140,6 +7984,12 @@ def _enumerate_selected_program_with_work(
             aggregate.output_identity_mask,
             jnp.uint32(0),
         ),
+        supported_output_active=aggregate.supported_output_active,
+        supported_output_identity_mask=jnp.where(
+            aggregate.supported_output_active,
+            aggregate.output_identity_mask,
+            jnp.uint32(0),
+        ),
     )
     return result, completed_index.knowledge_work
 
@@ -7176,6 +8026,8 @@ def _enumerate_selected_program(
 
 def _compile_root_license_semantic_program(
     licenses: ActionLicenseTable,
+    predicate_sets: PhysicalPredicateSetTable,
+    predicate_formulas: Any | None = None,
     *,
     root_boundary: jnp.ndarray,
     legal_action_mask: jnp.ndarray,
@@ -7226,14 +8078,61 @@ def _compile_root_license_semantic_program(
         & (predicate_axis[None, :] < licenses.physical_predicate_count[safe_row, None])
         & (physical_card_ids >= 0)
         & (physical_identity_masks != 0)
-    ).reshape(-1)
+    )
+    license_row_valid = jnp.any(valid, axis=1) | (
+        absolute_in_range
+        & (relative_row < license_count)
+        & licenses.valid[safe_row]
+        & (licenses.root_boundary[safe_row] == root_boundary)
+        & (licenses.action_id[safe_row] >= 0)
+        & (licenses.action_id[safe_row] < MAX_ACTIONS)
+        & legal_action_mask[
+            jnp.clip(licenses.action_id[safe_row], 0, MAX_ACTIONS - 1)
+        ]
+        & (
+            (licenses.physical_predicate_set_count[safe_row] > 0)
+            | (licenses.formula_id[safe_row] >= 0)
+        )
+    )
+    referenced_sets = _referenced_physical_predicate_sets(
+        predicate_sets,
+        (
+            (
+                license_row_valid,
+                licenses.physical_predicate_set_count[safe_row],
+                licenses.physical_predicate_set_ids[safe_row],
+            ),
+        ),
+    )
+    if predicate_formulas is not None:
+        referenced_sets |= _formula_referenced_physical_predicate_sets(
+            predicate_sets,
+            predicate_formulas,
+            (
+                (
+                    license_row_valid,
+                    licenses.formula_id[safe_row],
+                ),
+            ),
+        )
+    set_atom_valid, set_atom_cards, set_atom_masks = (
+        _physical_predicate_set_semantic_atoms(
+            predicate_sets,
+            referenced_sets,
+        )
+    )
+    valid = jnp.concatenate((valid.reshape(-1), set_atom_valid))
     capacity = valid.size
     count = jnp.sum(valid, dtype=jnp.int32)
     selected = jnp.nonzero(valid, size=capacity, fill_value=0)[0]
     axis = jnp.arange(capacity, dtype=jnp.int32)
     prefix_valid = axis < count
-    cards = physical_card_ids.reshape(-1)[selected]
-    masks = physical_identity_masks.reshape(-1)[selected]
+    cards = jnp.concatenate(
+        (physical_card_ids.reshape(-1), set_atom_cards)
+    )[selected]
+    masks = jnp.concatenate(
+        (physical_identity_masks.reshape(-1), set_atom_masks)
+    )[selected]
     return ExactSemanticProgram(
         count=count,
         physical_card_id=jnp.where(prefix_valid, cards, -1),
@@ -7362,6 +8261,12 @@ def _multi_root_rule_violation(
     empty = jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
     end = jnp.minimum(license_start + license_count, licenses.valid.size)
     transition_count = source_transition_mask.shape[0]
+    formula_truth = predicate_formula_truth(
+        program,
+        frame_id,
+        state,
+        physical_identity_domains,
+    )
 
     def reduce_license(row_id, reducers):
         asserted, retracted = reducers
@@ -7437,6 +8342,18 @@ def _multi_root_rule_violation(
             licenses.physical_identity_masks[row_id],
             physical_identity_domains,
         )
+        predicate_sets_active = _physical_predicate_set_conjunction_truth(
+            program.physical_predicate_sets,
+            licenses.physical_predicate_set_count[row_id],
+            licenses.physical_predicate_set_ids[row_id],
+            licenses.physical_predicate_set_expected[row_id],
+            physical_identity_domains,
+        )[1]
+        formula_active = _predicate_formula_gate_holds(
+            formula_truth,
+            licenses.formula_id[row_id],
+            licenses.formula_expected[row_id],
+        )
         action_id = licenses.action_id[row_id]
         classifier_id = licenses.classifier_id[row_id]
         safe_action = jnp.clip(action_id, 0, MAX_ACTIONS - 1)
@@ -7458,6 +8375,8 @@ def _multi_root_rule_violation(
             & source_active
             & required_sources_active
             & physical_active
+            & predicate_sets_active
+            & formula_active
             & (licenses.kind[row_id] == int(LicenseKind.VIOLATION))
         )
         asserted = asserted.at[safe_classifier, safe_action].max(
@@ -7503,6 +8422,11 @@ def _stream_multi_root_symbolic_cells(
         state,
         work,
     )
+    query_answers_hold = (
+        _knowledge_query_answers_hold(program, state)
+        if knowledge_queries_enabled
+        else jnp.asarray(True)
+    )
     semantic_axis = jnp.arange(
         semantic_program.physical_card_id.size,
         dtype=jnp.int32,
@@ -7540,11 +8464,6 @@ def _stream_multi_root_symbolic_cells(
         attempted, attempted_overflow = _saturating_add_with_overflow(
             current_work.semantic_cells_attempted,
             jnp.int32(1),
-        )
-        query_answers_hold = (
-            _knowledge_query_answers_hold(program, state)
-            if knowledge_queries_enabled
-            else jnp.asarray(True)
         )
         verified = (
             state.consistent
@@ -7804,6 +8723,8 @@ def _enumerate_multi_root_program(
     semantic_programs = lax.map(
         lambda coordinate: _compile_root_license_semantic_program(
             licenses,
+            program.physical_predicate_sets,
+            program.predicate_formulas,
             root_boundary=coordinate[0],
             legal_action_mask=coordinate[1],
             license_start=coordinate[2],
@@ -8295,6 +9216,12 @@ def solve_exact_catalogue_program(
         output_identity_mask=jnp.zeros_like(
             program.output_contributions.identity_mask
         ),
+        supported_output_active=jnp.zeros_like(
+            program.output_contributions.valid
+        ),
+        supported_output_identity_mask=jnp.zeros_like(
+            program.output_contributions.identity_mask
+        ),
         action_local_solver_invocation_count=jnp.asarray(0, dtype=jnp.int32),
         decision_count=jnp.sum(program.decisions.valid, dtype=jnp.int32),
         propagation_count=jnp.asarray(0, dtype=jnp.int32),
@@ -8417,6 +9344,14 @@ def solve_exact_catalogue_program(
                     output_identity_mask=(
                         active.output_identity_mask
                         | selected_with_outputs.output_identity_mask
+                    ),
+                    supported_output_active=(
+                        active.supported_output_active
+                        | selected_with_outputs.supported_output_active
+                    ),
+                    supported_output_identity_mask=(
+                        active.supported_output_identity_mask
+                        | selected_with_outputs.supported_output_identity_mask
                     ),
                     action_local_solver_invocation_count=(
                         active.action_local_solver_invocation_count + jnp.int32(1)

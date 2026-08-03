@@ -16,6 +16,7 @@ from .contract import (
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
     HSMEvaluationRequest,
+    HSMExactFullDiagnosticComputation,
     HSMFullDiagnosticOutcome,
     HSMFullDiagnosticComputation,
     HSMFullDiagnosticPayload,
@@ -553,6 +554,76 @@ def empty_full_diagnostic_computation(
     )
 
 
+def materialize_full_diagnostic_computation(
+    exact: HSMExactFullDiagnosticComputation,
+    request: HSMEvaluationRequest,
+) -> HSMFullDiagnosticComputation:
+    """Expand compact exact clauses into the frozen public guard contract.
+
+    This adapter runs only after the exact executable has synchronized. The
+    diagnosis-by-clause-by-application tensors therefore remain absent from
+    exact compilation and control flow while the public payload stays stable.
+
+    Args:
+        exact: Compact exact-stage result with correctness-bearing clauses.
+        request: Evaluation coordinate supplying public guard metadata.
+
+    Returns:
+        Complete public computation with fixed-shape Physical Guards.
+    """
+
+    diagnoses = exact.diagnoses
+    clauses = diagnoses.physical_guard_clauses
+    applications = diagnoses.convention_applications
+    clause_valid = diagnoses.valid[:, None] & clauses.valid
+    application_valid = (
+        clause_valid[:, :, None] & applications.valid[:, None, :]
+    )
+    application_applicable = (
+        application_valid & applications.applicable[:, None, :]
+    )
+    identity_domain_mask = jnp.where(
+        clause_valid[:, :, None],
+        clauses.identity_domain_mask,
+        jnp.uint32(0),
+    )
+    card_valid = identity_domain_mask != 0
+    physical_guard = HSMPhysicalGuard(
+        count=clauses.count,
+        valid=clause_valid,
+        application_valid=application_valid,
+        application_applicable=application_applicable,
+        card_valid=card_valid,
+        identity_domain_mask=identity_domain_mask,
+        physical_feasibility_proven=clause_valid,
+        evidence_boundary=jnp.where(
+            clause_valid,
+            request.evidence_boundary,
+            jnp.asarray(-1, dtype=jnp.int16),
+        ),
+        semantic_profile_id=jnp.where(
+            clause_valid,
+            request.semantic_profile.profile_id,
+            jnp.asarray(0, dtype=jnp.uint32),
+        ),
+    )
+    return HSMFullDiagnosticComputation(
+        result=exact.result,
+        diagnoses=HSMDiagnoses(
+            count=diagnoses.count,
+            valid=diagnoses.valid,
+            convention_applications=applications,
+            physical_guard=physical_guard,
+            card_notes=diagnoses.card_notes,
+            play_connections=diagnoses.play_connections,
+            obligations=diagnoses.obligations,
+            action_classification=diagnoses.action_classification,
+        ),
+        consensus=exact.consensus,
+        capacity_exceeded=exact.capacity_exceeded,
+    )
+
+
 def full_diagnostic_outcome(
     computation: HSMFullDiagnosticComputation,
     request: HSMEvaluationRequest,
@@ -924,7 +995,10 @@ def require_full_diagnostic_success(
     if not isinstance(outcome.success_valid, jax.core.Tracer) and not bool(
         outcome.success_valid
     ):
+        primary_defect = int(outcome.failure.invariant_failure.primary_defect)
         raise ValueError(
-            f"{consumer} failed with HSM category {int(outcome.failure.category)}"
+            f"{consumer} failed with HSM category "
+            f"{int(outcome.failure.category)}; primary invariant defect "
+            f"{primary_defect}"
         )
     return outcome.success.result

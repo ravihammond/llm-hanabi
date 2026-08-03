@@ -32,10 +32,13 @@ recipient has no known-Trash discard, and the focus has a direct,
 Prompt-connected, or Finesse-connected Play meaning or a supported 5 Save,
 2 Save, or Critical Save meaning.
 
-Good Touch distinguishes a defective focus from defective side touches. Save
-Principle may neutralize side Bad Touch when urgent protection applies. It
-never neutralizes focus Bad Touch. A merely visible, unclued second copy does
-not by itself make the focus a Bad Touch or remove urgent protection.
+Good Touch independently classifies the quality of every newly touched card;
+it does not decide whether the focus has a Play or Save meaning. Save
+Principle may be established alongside side-card Bad Touch, but it never
+neutralizes that independent violation. The ordinary violation-wins hierarchy
+therefore keeps the final action violating whenever Good Touch fails. A merely
+visible, unclued second copy does not by itself make the focus a Bad Touch or
+remove urgent protection.
 
 This decision supersedes ADR 0020's one-based card coordinates, combined clue
 detail row, `Veto` label, and card-identity coloring inside explanation rows.

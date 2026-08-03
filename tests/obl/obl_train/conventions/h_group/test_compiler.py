@@ -21,16 +21,20 @@ from obl.obl_train.conventions.h_group.contract import (
     MAX_DIAGNOSTIC_OUTPUTS,
     MAX_HAND_SIZE,
     MAX_PLAYERS,
+    MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
+    NUM_FOCUSED_MEANINGS,
     NUM_IDENTITIES,
     ActionKind,
     BoundaryZeroGame,
     CanonicalTransition,
+    Classifier,
     GroundedRepair,
     HSMEvaluationFailureCategory,
     HSMEvaluationPhase,
     HSMEvaluationRequest,
     HSMInvariantDefect,
+    ObligationKind,
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.compiler import (
@@ -93,6 +97,48 @@ def test_active_row_map_scatter_preserves_sparse_coordinates() -> None:
     assert mapped.tolist() == [-1, 10, -1, 30]
 
 
+def test_append_valid_rows_packs_sparse_prefix_and_suffix_without_overwrite() -> None:
+    """Sparse candidate rows stay ordered ahead of packed historical rows."""
+
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    padding = empty_hsm_result(
+        generation_id=jnp.asarray(1, dtype=jnp.uint32),
+        request=request,
+    ).obligations
+    prefix = padding.replace(
+        valid=padding.valid.at[jnp.asarray((0, 2))].set(True),
+        source_transition_index=padding.source_transition_index.at[
+            jnp.asarray((0, 2))
+        ].set(jnp.asarray((10, 20), dtype=jnp.int16)),
+        focus_card_id=padding.focus_card_id.at[jnp.asarray((0, 2))].set(
+            jnp.asarray((1, 2), dtype=jnp.int8)
+        ),
+    )
+    suffix = padding.replace(
+        valid=padding.valid.at[jnp.asarray((1, 3))].set(True),
+        source_transition_index=padding.source_transition_index.at[
+            jnp.asarray((1, 3))
+        ].set(jnp.asarray((30, 40), dtype=jnp.int16)),
+        focus_card_id=padding.focus_card_id.at[jnp.asarray((1, 3))].set(
+            jnp.asarray((3, 4), dtype=jnp.int8)
+        ),
+    )
+
+    appended = hsm_compiler._append_valid_rows(prefix, suffix)
+
+    assert appended.valid[:5].tolist() == [True, True, True, True, False]
+    assert appended.source_transition_index[:5].tolist() == [10, 20, 30, 40, -1]
+    assert appended.focus_card_id[:5].tolist() == [1, 2, 3, 4, -1]
+
+
 def test_semantic_compiler_accepts_only_observer_replay_projection() -> None:
     """Semantic compilation cannot receive the omniscient archive contract."""
 
@@ -113,6 +159,43 @@ def test_observer_replay_projection_omits_omniscient_identity_sources() -> None:
     assert "card_identity_mask" in projection_fields
     assert "card_identity" not in projection_fields
     assert "draw_pile_identity" not in projection_fields
+
+
+def test_terminal_boundary_timeline_retains_the_final_transition_touch() -> None:
+    """The final transition contributes to the terminal Replay Boundary."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(181, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(),
+    )
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    projection = project_observer_replay(archive, request)
+    final_card_id = jnp.asarray(7, dtype=jnp.int32)
+    projection = projection.replace(
+        touched_card_mask=jnp.zeros_like(projection.touched_card_mask).at[
+            MAX_TRANSITIONS - 1,
+            final_card_id,
+        ].set(True)
+    )
+
+    literal_gotten = hsm_compiler._literal_gotten_by_boundary(
+        projection,
+        MAX_TRANSITIONS,
+    )
+
+    assert literal_gotten.shape == (MAX_BOUNDARIES, MAX_CARDS)
+    assert not bool(literal_gotten[MAX_TRANSITIONS - 1, final_card_id])
+    assert bool(literal_gotten[MAX_TRANSITIONS, final_card_id])
 
 
 def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
@@ -458,6 +541,448 @@ def _boundary_zero_game(
     )
 
 
+def _two_direct_clue_projection() -> tuple[
+    h_group.ObserverReplayProjection,
+    HSMEvaluationRequest,
+]:
+    """Return two accepted direct clues under one later-evidence projection."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(74, dtype=jnp.uint32),
+        boundary_zero_game=_boundary_zero_game(
+            dealt_identities=(0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+        ),
+    )
+    source_clues = (
+        (0, ActionKind.REVEAL_COLOR, 0, True),
+        # Every rank-1 identity is ready at boundary 1, so the hidden target
+        # retains one lane-independent Direct Play meaning.
+        (1, ActionKind.REVEAL_RANK, 0, False),
+    )
+    for target_player, action_kind, clue_value, clue_is_color in source_clues:
+        archive = h_group.record_transition(
+            implementation,
+            archive,
+            CanonicalTransition(
+                action_kind=jnp.asarray(
+                    action_kind,
+                    dtype=jnp.uint8,
+                ),
+                card_id=jnp.asarray(-1, dtype=jnp.int8),
+                target_player=jnp.asarray(target_player, dtype=jnp.int8),
+                clue_value=jnp.asarray(clue_value, dtype=jnp.int8),
+                clue_is_color=jnp.asarray(clue_is_color, dtype=jnp.bool_),
+            ),
+        )
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    return project_observer_replay(archive, request), request
+
+
+@pytest.mark.jax
+def test_package_outputs_retain_one_compiler_declared_connection() -> None:
+    """Historical payloads share one package; current payloads need no new guard."""
+
+    projection, request = _two_direct_clue_projection()
+    manifest = h_group_manifests.generate_capacity_manifest(
+        2,
+        target_boundary=2,
+        evidence_boundary=2,
+    )
+    compilation = compile_chronological_knowledge(projection, request, manifest)
+    compiled = hsm_compiler.compile_multi_root_semantics(
+        projection,
+        compilation,
+        request,
+    )
+    result = empty_hsm_result(
+        generation_id=projection.generation_id,
+        request=request,
+    )
+    source_transitions = jnp.asarray(
+        (0, int(request.target_boundary)),
+        dtype=jnp.int16,
+    )
+    provenance_ids = jnp.asarray((10, 11), dtype=jnp.int16)
+    focus_cards = jnp.asarray((5, 7), dtype=jnp.int8)
+    prerequisite_cards = jnp.asarray((6, 8), dtype=jnp.int8)
+    focus_masks = jnp.asarray((1, 4), dtype=jnp.uint32)
+    prerequisite_masks = jnp.asarray((2, 8), dtype=jnp.uint32)
+    connections = result.play_connections.replace(
+        valid=result.play_connections.valid.at[:2].set(True),
+        source_transition_index=(
+            result.play_connections.source_transition_index.at[:2].set(
+                source_transitions
+            )
+        ),
+        available_from_boundary=(
+            result.play_connections.available_from_boundary.at[:2].set(
+                source_transitions + jnp.int16(1)
+            )
+        ),
+        provenance_id=result.play_connections.provenance_id.at[:2].set(
+            provenance_ids
+        ),
+        focus_card_id=result.play_connections.focus_card_id.at[:2].set(focus_cards),
+        focus_identity_mask=result.play_connections.focus_identity_mask.at[:2].set(
+            focus_masks
+        ),
+        prerequisite_count=result.play_connections.prerequisite_count.at[:2].set(1),
+        prerequisite_card_ids=(
+            result.play_connections.prerequisite_card_ids.at[:2, 0].set(
+                prerequisite_cards
+            )
+        ),
+        prerequisite_identity_masks=(
+            result.play_connections.prerequisite_identity_masks.at[:2, 0].set(
+                prerequisite_masks
+            )
+        ),
+    )
+    obligations = result.obligations.replace(
+        valid=result.obligations.valid.at[:2].set(True),
+        source_transition_index=result.obligations.source_transition_index.at[:2].set(
+            source_transitions
+        ),
+        available_from_boundary=result.obligations.available_from_boundary.at[:2].set(
+            source_transitions + jnp.int16(1)
+        ),
+        provenance_id=result.obligations.provenance_id.at[:2].set(provenance_ids),
+        kind=result.obligations.kind.at[:2].set(int(ObligationKind.PROMPT)),
+        owner_player=result.obligations.owner_player.at[:2].set(
+            jnp.asarray((0, 1), dtype=jnp.int8)
+        ),
+        focus_card_id=result.obligations.focus_card_id.at[:2].set(focus_cards),
+        focus_identity_mask=result.obligations.focus_identity_mask.at[:2].set(
+            focus_masks
+        ),
+        candidate_count=result.obligations.candidate_count.at[:2].set(1),
+        current_candidate_index=(
+            result.obligations.current_candidate_index.at[:2].set(0)
+        ),
+        candidate_card_ids=result.obligations.candidate_card_ids.at[:2, 0].set(
+            prerequisite_cards
+        ),
+        candidate_identity_masks=(
+            result.obligations.candidate_identity_masks.at[:2, 0].set(
+                prerequisite_masks
+            )
+        ),
+    )
+    result = result.replace(
+        play_connections=connections,
+        obligations=obligations,
+    )
+
+    captured: list[h_group_program.GuardedTemporalConstraintProgram] = []
+
+    class ProgramCaptured(Exception):
+        """Stop immediately after the compiler hands off its exact program."""
+
+    def capture_program(exact_program, **_kwargs):
+        captured.append(exact_program)
+        raise ProgramCaptured
+
+    with pytest.raises(ProgramCaptured):
+        hsm_compiler._aggregate_projected_action_semantics(
+            compiled,
+            projection,
+            request,
+            result,
+            None,
+            materialize_diagnoses=True,
+            disabled_source_transitions=jnp.zeros(
+                (MAX_TRANSITIONS,),
+                dtype=jnp.bool_,
+            ),
+            correctness_capacities=manifest.correctness,
+            current_license_capacity=compiled.program.action_licenses.valid.size,
+            current_physical_predicate_width=(
+                compiled.program.action_licenses.physical_card_ids.shape[1]
+            ),
+            exact_solver=capture_program,
+        )
+
+    assert len(captured) == 1
+    outputs = captured[0].output_contributions
+    package_output = outputs.valid & (
+        (outputs.kind == int(h_group_program.OutputKind.PLAY_CONNECTION))
+        | (outputs.kind == int(h_group_program.OutputKind.OBLIGATION))
+    )
+    historical_output = package_output & (outputs.source_transition_index == 0)
+    current_output = package_output & (
+        outputs.source_transition_index == request.target_boundary
+    )
+
+    assert int(jnp.sum(historical_output)) == 4
+    assert set(outputs.kind[historical_output].tolist()) == {
+        int(h_group_program.OutputKind.PLAY_CONNECTION),
+        int(h_group_program.OutputKind.OBLIGATION),
+    }
+    historical_connection_ids = set(outputs.connection_id[historical_output].tolist())
+    assert len(historical_connection_ids) == 1
+    assert next(iter(historical_connection_ids)) >= 0
+    assert bool(jnp.all(outputs.physical_card_id[historical_output] == -1))
+
+    assert int(jnp.sum(current_output)) == 4
+    assert bool(jnp.all(outputs.connection_id[current_output] == -1))
+    assert bool(jnp.all(outputs.physical_card_id[current_output] == -1))
+
+
+@pytest.mark.jax
+@pytest.mark.parametrize("earlier_boundary", (0, 1))
+def test_historical_semantic_tape_matches_fresh_earlier_replay(
+    earlier_boundary: int,
+) -> None:
+    """One outer tape selects the same semantics as a freshly replayed prefix."""
+
+    projection, outer_request = _two_direct_clue_projection()
+    disabled_sources = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
+    tape = hsm_compiler._compile_historical_semantic_tape(
+        projection,
+        outer_request.target_boundary,
+        disabled_sources,
+        transition_capacity=2,
+    )
+    boundary = jnp.asarray(earlier_boundary, dtype=jnp.int16)
+    request = outer_request.replace(target_boundary=boundary)
+    seed_result = empty_hsm_result(
+        generation_id=projection.generation_id,
+        request=request,
+    )
+
+    selected = hsm_compiler._project_historical_connections_at_boundary(
+        tape,
+        boundary,
+        seed_result,
+    )
+    fresh = hsm_compiler._project_historical_connections(
+        projection,
+        request,
+        seed_result,
+        disabled_sources,
+        transition_capacity=2,
+    )
+
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, selected.result, fresh.result)
+    )
+    assert jax.tree_util.tree_all(
+        jax.tree.map(jnp.array_equal, selected.target, fresh.target)
+    )
+    assert jnp.array_equal(
+        selected.ready_play_source_by_card,
+        fresh.ready_play_source_by_card,
+    )
+    assert jax.tree_util.tree_all(
+        jax.tree.map(
+            lambda selected_value, fresh_value: jnp.array_equal(
+                selected_value[:earlier_boundary],
+                fresh_value[:earlier_boundary],
+            ),
+            selected.sources,
+            fresh.sources,
+        )
+    )
+    assert jnp.array_equal(
+        selected.timeline.focus_card_id[:earlier_boundary],
+        fresh.timeline.focus_card_id[:earlier_boundary],
+    )
+    assert jnp.array_equal(
+        selected.timeline.already_gotten_before[: earlier_boundary + 1],
+        fresh.timeline.already_gotten_before[: earlier_boundary + 1],
+    )
+    assert jnp.array_equal(
+        selected.timeline.effective_identity_mask_before[: earlier_boundary + 1],
+        fresh.timeline.effective_identity_mask_before[: earlier_boundary + 1],
+    )
+
+
+@pytest.mark.jax
+def test_historical_semantic_tape_does_not_project_a_later_clue_backward() -> None:
+    """A source compiled into the tape appears only after its own transition."""
+
+    projection, outer_request = _two_direct_clue_projection()
+    disabled_sources = jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_)
+    tape = hsm_compiler._compile_historical_semantic_tape(
+        projection,
+        outer_request.target_boundary,
+        disabled_sources,
+        transition_capacity=2,
+    )
+
+    def project(boundary_value: int) -> hsm_compiler.HistoricalSemanticReplay:
+        boundary = jnp.asarray(boundary_value, dtype=jnp.int16)
+        request = outer_request.replace(target_boundary=boundary)
+        return hsm_compiler._project_historical_connections_at_boundary(
+            tape,
+            boundary,
+            empty_hsm_result(
+                generation_id=projection.generation_id,
+                request=request,
+            ),
+        )
+
+    before_later_clue = project(1)
+    after_later_clue = project(2)
+    later_source = jnp.asarray(1, dtype=jnp.int16)
+    before_connections = before_later_clue.result.play_connections
+    after_connections = after_later_clue.result.play_connections
+
+    assert not bool(jnp.any(before_later_clue.target.connection_supported[1]))
+    assert bool(jnp.any(after_later_clue.target.connection_supported[1]))
+    assert not bool(
+        jnp.any(
+            before_connections.valid
+            & (before_connections.source_transition_index == later_source)
+        )
+    )
+    assert bool(
+        jnp.any(
+            after_connections.valid
+            & (after_connections.source_transition_index == later_source)
+        )
+    )
+
+
+def test_action_license_packing_keeps_duplicate_pairs_in_their_root_slice() -> None:
+    """Correlated Good Touch rows pack canonically inside their owning root."""
+
+    ordinary_shape = (2, 1, NUM_CLASSIFIERS, 1)
+    ordinary_valid = jnp.zeros(ordinary_shape, dtype=jnp.bool_)
+    ordinary_valid = ordinary_valid.at[0, 0, int(Classifier.FOCUSED_CLUE), 0].set(
+        True
+    )
+    ordinary_valid = ordinary_valid.at[1, 0, int(Classifier.SAVE_PRINCIPLE), 0].set(
+        True
+    )
+    ordinary = hsm_compiler.ActionLicenseOpportunities(
+        valid=ordinary_valid,
+        positive=ordinary_valid,
+        kind=jnp.zeros(ordinary_shape, dtype=jnp.uint8),
+        decision_id=jnp.full(ordinary_shape, -1, dtype=jnp.int32),
+        guard_id=jnp.full(ordinary_shape, -1, dtype=jnp.int32),
+        source_transition_index=jnp.full(ordinary_shape, -1, dtype=jnp.int16),
+        required_source_count=jnp.zeros(ordinary_shape, dtype=jnp.int32),
+        required_source_transition_indices=jnp.full(
+            ordinary_shape + (MAX_HAND_SIZE,),
+            -1,
+            dtype=jnp.int16,
+        ),
+        physical_predicate_count=jnp.zeros(ordinary_shape, dtype=jnp.int32),
+        physical_card_ids=jnp.full(
+            ordinary_shape + (MAX_HAND_SIZE,),
+            -1,
+            dtype=jnp.int32,
+        ),
+        physical_identity_masks=jnp.zeros(
+            ordinary_shape + (MAX_HAND_SIZE,),
+            dtype=jnp.uint32,
+        ),
+        focused_meaning_valid=jnp.zeros(
+            (2, 1, NUM_FOCUSED_MEANINGS),
+            dtype=jnp.bool_,
+        ),
+        focused_meaning_physical_card_id=jnp.full(
+            (2, 1, NUM_FOCUSED_MEANINGS),
+            -1,
+            dtype=jnp.int32,
+        ),
+        focused_meaning_identity_mask=jnp.zeros(
+            (2, 1, NUM_FOCUSED_MEANINGS),
+            dtype=jnp.uint32,
+        ),
+    )
+    duplicate_shape = (2, 1, 1)
+    opportunities = hsm_compiler.RootActionLicenseOpportunities(
+        ordinary=ordinary,
+        correlated_good_touch_duplicates=(
+            hsm_compiler.CorrelatedGoodTouchDuplicateOpportunities(
+                valid=jnp.zeros(duplicate_shape, dtype=jnp.bool_).at[0, 0, 0].set(
+                    True
+                ),
+                new_card_id=jnp.full(duplicate_shape, -1, dtype=jnp.int32).at[
+                    0, 0, 0
+                ].set(3),
+                gotten_card_id=jnp.full(duplicate_shape, -1, dtype=jnp.int32).at[
+                    0, 0, 0
+                ].set(7),
+                identity_mask=jnp.zeros(duplicate_shape, dtype=jnp.uint32).at[
+                    0, 0, 0
+                ].set(jnp.uint32(1 << 5)),
+            )
+        ),
+    )
+    license_template = h_group_program.empty_constraint_program(
+        h_group_manifests.generate_fixed_selected_action_manifest(2)
+    ).action_licenses
+
+    packed = hsm_compiler._pack_action_license_opportunities(
+        opportunities,
+        action_license_template=license_template,
+        root_boundaries=jnp.asarray((4, 9), dtype=jnp.int16),
+        action_ids_by_root=jnp.asarray(((11,), (12,)), dtype=jnp.int16),
+        source_by_transition=jnp.full(
+            (MAX_TRANSITIONS,),
+            -1,
+            dtype=jnp.int32,
+        ),
+    )
+
+    assert packed.root_start.tolist() == [0, 2]
+    assert packed.root_count.tolist() == [2, 1]
+    assert packed.table.root_boundary[:3].tolist() == [4, 4, 9]
+    assert packed.table.action_id[:3].tolist() == [11, 11, 12]
+    duplicate_row = 1
+    assert int(packed.table.classifier_id[duplicate_row]) == int(
+        Classifier.GOOD_TOUCH
+    )
+    assert int(packed.table.kind[duplicate_row]) == int(
+        h_group_program.LicenseKind.VIOLATION
+    )
+    assert bool(packed.table.positive[duplicate_row])
+    assert int(packed.table.physical_predicate_count[duplicate_row]) == 2
+    assert packed.table.physical_card_ids[duplicate_row].tolist() == [
+        3,
+        7,
+        -1,
+        -1,
+        -1,
+    ]
+    assert packed.table.physical_identity_masks[duplicate_row].tolist() == [
+        1 << 5,
+        1 << 5,
+        0,
+        0,
+        0,
+    ]
+    assert int(packed.table.count) == 3
+    assert packed.table.valid[:5].tolist() == [True, True, True, False, False]
+    assert not bool(jnp.any(packed.table.valid[3:]))
+    assert not bool(jnp.any(packed.table.positive[3:]))
+    assert bool(jnp.all(packed.table.root_boundary[3:] == -1))
+    assert bool(jnp.all(packed.table.action_id[3:] == -1))
+    assert bool(jnp.all(packed.table.classifier_id[3:] == -1))
+    assert bool(jnp.all(packed.table.decision_id[3:] == -1))
+    assert bool(jnp.all(packed.table.guard_id[3:] == -1))
+    assert bool(jnp.all(packed.table.source_id[3:] == -1))
+    assert not bool(jnp.any(packed.table.required_source_count[3:]))
+    assert bool(jnp.all(packed.table.required_source_ids[3:] == -1))
+    assert not bool(jnp.any(packed.table.physical_predicate_count[3:]))
+    assert bool(jnp.all(packed.table.physical_card_ids[3:] == -1))
+    assert not bool(jnp.any(packed.table.physical_identity_masks[3:]))
+    assert not bool(jnp.any(packed.table.kind[3:]))
+
+
 @pytest.mark.jax
 def test_selected_action_license_opportunities_are_constructed_at_width_one() -> None:
     """Selected licenses equal one dense column without staging the dense carrier."""
@@ -495,31 +1020,70 @@ def test_selected_action_license_opportunities_are_constructed_at_width_one() ->
     )
     acting_player = projection.transition_actor[0]
     retained_action_id = jnp.asarray(10, dtype=jnp.int8)
+    historical_replay = hsm_compiler._project_historical_connections(
+        projection,
+        request,
+        result,
+        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_),
+        transition_capacity=1,
+    )
 
     dense = hsm_compiler._compile_action_license_opportunities(
         projection,
         request,
         result,
         acting_player,
+        historical_replay,
     )
     selected = hsm_compiler._compile_action_license_opportunities(
         projection,
         request,
         result,
         acting_player,
+        historical_replay,
         retained_action_id=retained_action_id,
     )
-    expected = jax.tree.map(
-        lambda value: value[:, :, 10:11],
-        dense,
+    ordinary = dense.ordinary
+    duplicate_pairs = dense.correlated_good_touch_duplicates
+    expected = dense.replace(
+        ordinary=ordinary.replace(
+            valid=ordinary.valid[:, :, 10:11],
+            positive=ordinary.positive[:, :, 10:11],
+            kind=ordinary.kind[:, :, 10:11],
+            decision_id=ordinary.decision_id[:, :, 10:11],
+            guard_id=ordinary.guard_id[:, :, 10:11],
+            source_transition_index=ordinary.source_transition_index[:, :, 10:11],
+            required_source_count=ordinary.required_source_count[:, :, 10:11],
+            required_source_transition_indices=(
+                ordinary.required_source_transition_indices[:, :, 10:11]
+            ),
+            physical_predicate_count=(
+                ordinary.physical_predicate_count[:, :, 10:11]
+            ),
+            physical_card_ids=ordinary.physical_card_ids[:, :, 10:11],
+            physical_identity_masks=ordinary.physical_identity_masks[:, :, 10:11],
+            focused_meaning_valid=ordinary.focused_meaning_valid[10:11],
+            focused_meaning_physical_card_id=(
+                ordinary.focused_meaning_physical_card_id[10:11]
+            ),
+            focused_meaning_identity_mask=(
+                ordinary.focused_meaning_identity_mask[10:11]
+            ),
+        ),
+        correlated_good_touch_duplicates=duplicate_pairs.replace(
+            valid=duplicate_pairs.valid[:, 10:11],
+            new_card_id=duplicate_pairs.new_card_id[:, 10:11],
+            gotten_card_id=duplicate_pairs.gotten_card_id[:, 10:11],
+            identity_mask=duplicate_pairs.identity_mask[:, 10:11],
+        ),
     )
 
-    assert dense.valid.shape == (
+    assert ordinary.valid.shape == (
         MAX_HAND_SIZE + 2,
         NUM_CLASSIFIERS,
         MAX_ACTIONS,
     )
-    assert selected.valid.shape == (
+    assert selected.ordinary.valid.shape == (
         MAX_HAND_SIZE + 2,
         NUM_CLASSIFIERS,
         1,
@@ -527,19 +1091,33 @@ def test_selected_action_license_opportunities_are_constructed_at_width_one() ->
     assert jax.tree_util.tree_all(jax.tree.map(jnp.array_equal, selected, expected))
 
     traced = jax.make_jaxpr(
-        lambda replay, evaluation, projected, actor, action: (
+        lambda replay, evaluation, projected, actor, history, action: (
             hsm_compiler._compile_action_license_opportunities(
                 replay,
                 evaluation,
                 projected,
                 actor,
+                history,
                 retained_action_id=action,
             )
         )
-    )(projection, request, result, acting_player, retained_action_id)
+    )(
+        projection,
+        request,
+        result,
+        acting_player,
+        historical_replay,
+        retained_action_id,
+    )
     forbidden_dense_shapes = {
         (MAX_HAND_SIZE + 2, NUM_CLASSIFIERS, MAX_ACTIONS),
         (MAX_HAND_SIZE + 2, NUM_CLASSIFIERS, MAX_ACTIONS, MAX_HAND_SIZE),
+        (hsm_compiler._CORRELATED_DUPLICATE_PREDICATE_COUNT, MAX_ACTIONS),
+        (
+            hsm_compiler._CORRELATED_DUPLICATE_PREDICATE_COUNT,
+            MAX_ACTIONS,
+            MAX_HAND_SIZE,
+        ),
     }
     pending = [traced]
     while pending:

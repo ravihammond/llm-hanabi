@@ -22,12 +22,18 @@ MAX_ACTIONS = 49
 MAX_CARDS = 50
 MAX_TRANSITIONS = 89
 MAX_BOUNDARIES = MAX_TRANSITIONS + 1
+# A source can see at most every card outside their own hand. Physical
+# predicate sets retain one clause per possible owner/chop alternative and one
+# atom per source-visible card without allocating archive-wide Cartesian rows.
+MAX_PHYSICAL_PREDICATE_CLAUSES = MAX_PLAYERS
+MAX_PHYSICAL_PREDICATE_ATOMS = (MAX_PLAYERS - 1) * MAX_HAND_SIZE
 MAX_CONNECTIONS = MAX_CARDS
 MAX_OBLIGATIONS = MAX_CARDS
-# Complete Prompt/Finesse replay can retain 68 semantic signatures, while
-# independent obligations require hundreds of correlated Physical Guard
-# clauses. These bounds keep both correctness-bearing structures lossless.
-MAX_DIAGNOSES = 72
+# Complete advanced-Prompt replay currently retains 78 distinct semantic
+# signatures, including correlated Card Note domains. The reviewed device
+# bound leaves room for the additional hidden-source partitions, while the
+# independent obligation worlds require hundreds of Physical Guard clauses.
+MAX_DIAGNOSES = 96
 MAX_DIAGNOSIS_GUARD_CLAUSES = 512
 # Frozen shared compiler declaration axis used by the compact semantic reducer.
 MAX_DIAGNOSTIC_OUTPUTS = 2124
@@ -820,6 +826,25 @@ class HSMPhysicalGuard:
 
 
 @struct.dataclass
+class HSMExactPhysicalGuardClauses:
+    """Compact exact guard clauses returned by the exact executable.
+
+    Public application conjunctions and request metadata are derived after the
+    exact executable has synchronized. This carrier therefore retains only the
+    correctness-bearing clause data that cannot be reconstructed on the host.
+
+    Attributes:
+        count: Number of valid clauses for every diagnosis.
+        valid: Valid clause rows.
+        identity_domain_mask: Exact residual identity domain for each card row.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    identity_domain_mask: jnp.ndarray
+
+
+@struct.dataclass
 class HSMDiagnoses:
     """Fixed-shape complete diagnoses materialized by full-diagnostic mode.
 
@@ -842,6 +867,35 @@ class HSMDiagnoses:
     valid: jnp.ndarray
     convention_applications: ConventionApplications
     physical_guard: HSMPhysicalGuard
+    card_notes: CardNotes
+    play_connections: PlayConnections
+    obligations: Obligations
+    action_classification: ActionClassification
+
+
+@struct.dataclass
+class HSMExactDiagnoses:
+    """Compact diagnosis rows returned by the exact executable.
+
+    The semantic diagnosis fields already have their final public values.
+    Physical guard clauses remain compact until host publication constructs
+    the frozen diagnosis-by-clause-by-application contract.
+
+    Attributes:
+        count: Number of valid diagnosis rows.
+        valid: Validity mask for padded diagnosis rows.
+        convention_applications: Exact application assignments by diagnosis.
+        physical_guard_clauses: Compact correctness-bearing physical clauses.
+        card_notes: Correlated card notes for each diagnosis.
+        play_connections: Correlated Play Connections.
+        obligations: Correlated Connection Obligations.
+        action_classification: Correlated HSM Classification Rows.
+    """
+
+    count: jnp.ndarray
+    valid: jnp.ndarray
+    convention_applications: ConventionApplications
+    physical_guard_clauses: HSMExactPhysicalGuardClauses
     card_notes: CardNotes
     play_connections: PlayConnections
     obligations: Obligations
@@ -893,6 +947,23 @@ class HSMFullDiagnosticComputation:
 
     result: HSMResult
     diagnoses: HSMDiagnoses
+    consensus: HSMConsensusProjection
+    capacity_exceeded: jnp.ndarray
+
+
+@struct.dataclass
+class HSMExactFullDiagnosticComputation:
+    """Compact exact-stage result awaiting host publication expansion.
+
+    Attributes:
+        result: Aggregate public HSM result.
+        diagnoses: Compact correlated exact diagnosis rows.
+        consensus: Claims shared by every materialized diagnosis.
+        capacity_exceeded: Whether diagnosis/guard materialization overflowed.
+    """
+
+    result: HSMResult
+    diagnoses: HSMExactDiagnoses
     consensus: HSMConsensusProjection
     capacity_exceeded: jnp.ndarray
 

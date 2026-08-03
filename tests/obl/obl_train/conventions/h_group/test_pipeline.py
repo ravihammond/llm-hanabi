@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import fields
+from functools import partial
 from typing import Any
 
 import jax
@@ -11,7 +12,9 @@ import pytest
 
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import compiler as h_group_compiler
+from obl.obl_train.conventions.h_group import contract as h_group_contract
 from obl.obl_train.conventions.h_group import manifests as h_group_manifests
+from obl.obl_train.conventions.h_group import outcomes as h_group_outcomes
 from obl.obl_train.conventions.h_group import pipeline as pipeline_module
 from obl.obl_train.conventions.h_group import program as h_group_program
 from obl.obl_train.conventions.h_group import solver as h_group_solver
@@ -21,6 +24,7 @@ from obl.obl_train.conventions.h_group.contract import (
     HSMInvariantDefect,
     MAX_ACTIONS,
     MAX_HAND_SIZE,
+    MAX_PLAYERS,
     MAX_TRANSITIONS,
     NUM_CLASSIFIERS,
     empty_hsm_result,
@@ -121,6 +125,79 @@ def _selected_request(boundary: jax.Array) -> h_group.HSMEvaluationRequest:
     )
 
 
+def _tiny_exact_diagnostic_computation(
+    request: h_group.HSMEvaluationRequest,
+) -> Any:
+    """Build a small compact carrier for host-publication seam tests."""
+
+    result = empty_hsm_result(
+        generation_id=jnp.asarray(176, dtype=jnp.uint32),
+        request=request,
+    )
+
+    def add_diagnosis_axis(tree: Any) -> Any:
+        return jax.tree.map(
+            lambda value: jnp.broadcast_to(value, (2,) + value.shape),
+            tree,
+        )
+
+    application_valid = jnp.asarray(
+        ((True, True, False), (True, False, False)),
+        dtype=jnp.bool_,
+    )
+    application_applicable = jnp.asarray(
+        ((True, False, False), (False, False, False)),
+        dtype=jnp.bool_,
+    )
+    application_axis = jnp.arange(3, dtype=jnp.int16)
+    application_indices = jnp.broadcast_to(application_axis, (2, 3))
+    applications = h_group_contract.ConventionApplications(
+        count=jnp.asarray((2, 1), dtype=jnp.int16),
+        valid=application_valid,
+        applicable=application_applicable,
+        source_transition_index=application_indices,
+        historical_actor=application_indices.astype(jnp.int8),
+        outer_observer=application_indices.astype(jnp.int8),
+        rule_id=application_indices,
+        meaning_id=application_indices,
+        subject_kind=application_indices.astype(jnp.uint8),
+        subject_id=application_indices,
+        provenance_id=application_indices.astype(jnp.int32),
+    )
+    clauses = h_group_contract.HSMExactPhysicalGuardClauses(
+        count=jnp.asarray((1, 2), dtype=jnp.int32),
+        valid=jnp.asarray(((True, False), (True, True)), dtype=jnp.bool_),
+        identity_domain_mask=jnp.asarray(
+            (
+                ((1, 0), (2, 4)),
+                ((0, 8), (16, 0)),
+            ),
+            dtype=jnp.uint32,
+        ),
+    )
+    diagnoses = h_group_contract.HSMExactDiagnoses(
+        count=jnp.asarray(2, dtype=jnp.int32),
+        valid=jnp.asarray((True, True), dtype=jnp.bool_),
+        convention_applications=applications,
+        physical_guard_clauses=clauses,
+        card_notes=add_diagnosis_axis(result.card_notes),
+        play_connections=add_diagnosis_axis(result.play_connections),
+        obligations=add_diagnosis_axis(result.obligations),
+        action_classification=add_diagnosis_axis(result.action_classification),
+    )
+    return h_group_contract.HSMExactFullDiagnosticComputation(
+        result=result,
+        diagnoses=diagnoses,
+        consensus=h_group_contract.HSMConsensusProjection(
+            card_notes=result.card_notes,
+            play_connections=result.play_connections,
+            obligations=result.obligations,
+            action_classification=result.action_classification,
+        ),
+        capacity_exceeded=jnp.asarray(False),
+    )
+
+
 def _jaxpr_primitive_names(value: Any) -> set[str]:
     """Recursively collect primitive names without stringifying a huge JAXPR."""
 
@@ -211,6 +288,51 @@ def test_full_diagnostic_manifest_still_specializes_short_history() -> None:
     assert specialized.manifest_id != general.manifest_id
 
 
+def test_full_diagnostic_manifest_specializes_reviewed_boundary_nine() -> None:
+    """The reviewed short-history family includes Replay Boundary nine."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(
+        3,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+        target_boundary=9,
+        evidence_boundary=9,
+    )
+
+    assert manifest.history == h_group_manifests.StaticHistoryClass(
+        target_bound=9,
+        evidence_bound=9,
+        specialized=True,
+    )
+    assert manifest.topology.max_transitions == 9
+    assert manifest.topology.max_boundaries == 10
+    assert manifest.compiler.table_rows[h_group_manifests.ProgramTable.SOURCES] == 9
+    assert (
+        manifest.compiler.table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES]
+        == 3_970
+    )
+
+
+def test_full_diagnostic_manifest_uses_general_capacity_after_reviewed_cutoff() -> (
+    None
+):
+    """Replay Boundary ten retains the topology-wide executable contract."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(
+        3,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+        target_boundary=10,
+        evidence_boundary=10,
+    )
+
+    assert manifest.history == h_group_manifests.StaticHistoryClass(
+        target_bound=80,
+        evidence_bound=80,
+        specialized=False,
+    )
+    assert manifest.topology.max_transitions == 80
+    assert manifest.topology.max_boundaries == 81
+
+
 def test_selected_action_manifest_is_fixed_across_replay_boundaries() -> None:
     """Replay Boundary is runtime data for one selected-action executable."""
 
@@ -261,8 +383,10 @@ def test_fixed_selected_manifest_models_only_selected_output_work() -> None:
     )
     license_bound = (
         manifest.topology.max_boundaries
-        * NUM_CLASSIFIERS
-        * (manifest.topology.hand_size + 2)
+        * h_group_manifests.selected_action_license_count(
+            manifest.topology.num_players,
+            manifest.topology.hand_size,
+        )
     )
 
     assert all(rows[table] <= MAX_HAND_SIZE for table in inactive_selected_tables)
@@ -291,7 +415,10 @@ def test_selected_license_working_sets_use_the_manifest_root_bound() -> None:
             jnp.uint32(1)
         ),
     )
-    root_license_capacity = NUM_CLASSIFIERS * (manifest.topology.hand_size + 2)
+    root_license_capacity = h_group_manifests.selected_action_license_count(
+        manifest.topology.num_players,
+        manifest.topology.hand_size,
+    )
     selected_rows = licenses.valid & (licenses.action_id == 5)
 
     selected = h_group_compiler._compact_action_licenses(
@@ -302,6 +429,7 @@ def test_selected_license_working_sets_use_the_manifest_root_bound() -> None:
     )
     semantic = h_group_solver._compile_root_license_semantic_program(
         licenses,
+        program.physical_predicate_sets,
         root_boundary=jnp.asarray(0, dtype=jnp.int16),
         legal_action_mask=jnp.arange(MAX_ACTIONS) == 5,
         license_start=jnp.asarray(10, dtype=jnp.int32),
@@ -317,7 +445,10 @@ def test_selected_license_working_sets_use_the_manifest_root_bound() -> None:
     )
     assert int(selected.count) == 3
     assert semantic.physical_card_id.shape == (
-        root_license_capacity * manifest.topology.hand_size,
+        root_license_capacity * manifest.topology.hand_size
+        + program.physical_predicate_sets.valid.size
+        * h_group_contract.MAX_PHYSICAL_PREDICATE_CLAUSES
+        * h_group_contract.MAX_PHYSICAL_PREDICATE_ATOMS,
     )
     assert int(semantic.count) == 3
 
@@ -337,9 +468,16 @@ def test_selected_opportunity_carrier_has_one_action_column() -> None:
         )
     )
 
-    assert opportunities.valid.shape == (
+    assert opportunities.ordinary.valid.shape == (
         MAX_HAND_SIZE + 2,
         NUM_CLASSIFIERS,
+        1,
+    )
+    assert opportunities.correlated_good_touch_duplicates.valid.shape == (
+        h_group_manifests.correlated_duplicate_predicate_count(
+            MAX_PLAYERS,
+            MAX_HAND_SIZE,
+        ),
         1,
     )
 
@@ -507,10 +645,10 @@ def test_mistaken_fixed_point_counts_actual_passes_and_historical_roots() -> Non
 @pytest.mark.parametrize(
     ("num_players", "guards", "action_licenses", "sources"),
     (
-        (2, 99, 5_670, 89),
-        (3, 100, 5_103, 80),
-        (4, 109, 4_320, 79),
-        (5, 112, 3_942, 72),
+        (2, 99, 10_170, 89),
+        (3, 100, 15_228, 80),
+        (4, 109, 10_720, 79),
+        (5, 112, 9_782, 72),
     ),
 )
 def test_fixed_selected_manifest_proves_each_supported_topology(
@@ -530,18 +668,271 @@ def test_fixed_selected_manifest_proves_each_supported_topology(
     assert rows[h_group_manifests.ProgramTable.SOURCES] == sources
 
 
-def test_full_diagnostic_uses_the_retained_four_stage_executor() -> None:
+def test_good_touch_duplicate_licenses_have_a_dedicated_capacity_domain() -> None:
+    """Correlated duplicate clauses do not cross-product every classifier."""
+
+    hand_size = 5
+
+    assert h_group_manifests.license_contribution_count(hand_size) == 7
+    assert h_group_manifests.correlated_duplicate_predicate_count(3, hand_size) == 125
+    assert h_group_manifests.selected_action_license_count(3, hand_size) == (
+        NUM_CLASSIFIERS * 7 + 125
+    )
+
+
+def test_historical_multi_root_solver_scans_one_action_license_domain() -> None:
+    """Each historical root scans only its single selected action's licenses."""
+
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    sentinel = object()
+
+    def recording_solver(*args: Any, **kwargs: Any) -> object:
+        calls.append((args, kwargs))
+        return sentinel
+
+    solver = h_group_compiler._bounded_historical_multi_root_solver(
+        recording_solver,
+        num_players=2,
+        hand_size=MAX_HAND_SIZE,
+    )
+
+    result = solver("program", root_valid="roots")
+
+    assert result is sentinel
+    assert calls == [
+        (
+            ("program",),
+            {
+                "root_valid": "roots",
+                "license_row_capacity": 113,
+                "physical_predicate_width": MAX_HAND_SIZE,
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("legal_action_ids", "expected_capacity"),
+    (
+        ((), 1),
+        ((5,), 63),
+        ((10,), 113),
+        ((5, 10, 20, 48), 176),
+    ),
+)
+def test_current_root_license_capacity_uses_only_legal_semantic_actions(
+    legal_action_ids: tuple[int, ...],
+    expected_capacity: int,
+) -> None:
+    """The host bound covers plays and clues but excludes NOOP and padding."""
+
+    legal_action_mask = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[
+        jnp.asarray(legal_action_ids, dtype=jnp.int32)
+    ].set(True)
+
+    capacity = pipeline_module._current_root_action_license_capacity(
+        legal_action_mask,
+        noop_action_id=20,
+        num_players=2,
+        hand_size=MAX_HAND_SIZE,
+    )
+
+    assert capacity == expected_capacity
+
+
+def test_exact_stage_binding_compacts_current_root_without_truncation() -> None:
+    """The host proof bound reaches the production target-root compactor."""
+
+    manifest = h_group_manifests.generate_capacity_manifest(
+        2,
+        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
+        target_boundary=1,
+        evidence_boundary=1,
+    )
+    request = _selected_request(jnp.asarray(1, dtype=jnp.int16)).replace(
+        legal_action_mask=(jnp.arange(MAX_ACTIONS, dtype=jnp.int32) == 10),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+    )
+    licenses = h_group_program.empty_constraint_program(manifest).action_licenses
+    source_rows = slice(10, 13)
+    licenses = licenses.replace(
+        count=jnp.asarray(3, dtype=jnp.int32),
+        valid=licenses.valid.at[source_rows].set(True),
+        root_boundary=licenses.root_boundary.at[source_rows].set(1),
+        action_id=licenses.action_id.at[source_rows].set(10),
+        physical_predicate_count=licenses.physical_predicate_count.at[
+            source_rows
+        ].set(1),
+        physical_card_ids=licenses.physical_card_ids.at[source_rows, 0].set(
+            jnp.arange(3, dtype=jnp.int32)
+        ),
+        physical_identity_masks=licenses.physical_identity_masks.at[
+            source_rows, 0
+        ].set(jnp.uint32(1)),
+    )
+    target_rows = licenses.valid & (licenses.root_boundary == 1)
+    calls: list[tuple[int, int]] = []
+
+    def exact_operation(
+        current_licenses: h_group_program.ActionLicenseTable,
+        selected_rows: jax.Array,
+        *,
+        current_license_capacity: int,
+        current_physical_predicate_width: int,
+        capacity_manifest: h_group_manifests.CapacityManifest,
+    ) -> tuple[h_group_program.ActionLicenseTable, jax.Array]:
+        assert capacity_manifest is manifest
+        calls.append(
+            (current_license_capacity, current_physical_predicate_width)
+        )
+        return h_group_compiler._compact_current_root_action_licenses(
+            current_licenses,
+            selected_rows,
+            capacity=current_license_capacity,
+            physical_predicate_width=current_physical_predicate_width,
+        )
+
+    bound_operation = pipeline_module._bind_full_diagnostic_exact_operation(
+        exact_operation,
+        request=request,
+        capacity_manifest=manifest,
+    )
+    compacted, within_capacity = bound_operation(
+        licenses,
+        target_rows,
+        capacity_manifest=manifest,
+    )
+
+    assert calls == [(113, MAX_HAND_SIZE)]
+    assert compacted.valid.shape == (113,)
+    assert compacted.physical_card_ids.shape == (113, MAX_HAND_SIZE)
+    assert int(compacted.count) == 3
+    assert bool(within_capacity)
+
+
+def test_host_materializes_physical_guard_cartesian_from_compact_exact_data() -> None:
+    """The exact carrier omits public Cartesian rows reconstructed on host."""
+
+    request = _selected_request(jnp.asarray(0, dtype=jnp.int16))
+    exact = _tiny_exact_diagnostic_computation(request)
+
+    assert all(
+        getattr(leaf, "shape", None) != (2, 2, 3)
+        for leaf in jax.tree.leaves(exact)
+    )
+
+    materialized = h_group_outcomes.materialize_full_diagnostic_computation(
+        exact,
+        request,
+    )
+    guard = materialized.diagnoses.physical_guard
+
+    assert guard.application_valid.tolist() == [
+        [[True, True, False], [False, False, False]],
+        [[True, False, False], [True, False, False]],
+    ]
+    assert guard.application_applicable.tolist() == [
+        [[True, False, False], [False, False, False]],
+        [[False, False, False], [False, False, False]],
+    ]
+    assert guard.card_valid.tolist() == [
+        [[True, False], [False, False]],
+        [[False, True], [True, False]],
+    ]
+    assert guard.identity_domain_mask.tolist() == [
+        [[1, 0], [0, 0]],
+        [[0, 8], [16, 0]],
+    ]
+    assert guard.physical_feasibility_proven.tolist() == [
+        [True, False],
+        [True, True],
+    ]
+    assert guard.evidence_boundary.tolist() == [[0, -1], [0, 0]]
+    profile_id = int(request.semantic_profile.profile_id)
+    assert guard.semantic_profile_id.tolist() == [
+        [profile_id, 0],
+        [profile_id, profile_id],
+    ]
+    assert materialized.diagnoses.convention_applications is (
+        exact.diagnoses.convention_applications
+    )
+
+
+def test_full_diagnostic_publication_occurs_after_the_exact_executor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fourth executable returns compact data before host publication."""
+
+    projection = object()
+    chronological = object()
+    multi_root = object()
+    exact = object()
+    published = object()
+    publication_calls: list[tuple[Any, Any, Any]] = []
+
+    def publish_exact(
+        computation: Any,
+        request: Any,
+        *,
+        capacity_manifest: Any,
+    ) -> Any:
+        publication_calls.append((computation, request, capacity_manifest))
+        return published
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "_publish_full_diagnostic_exact_computation",
+        publish_exact,
+        raising=False,
+    )
+    executor = _RecordingStageExecutor(
+        projection,
+        (chronological, jnp.asarray(0, dtype=jnp.uint8)),
+        (multi_root, jnp.asarray(0, dtype=jnp.uint8)),
+        exact,
+    )
+    implementation, archive = _boundary_zero_archive(executor=executor)
+
+    result = h_group.evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=jnp.ones((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+        output_mode=h_group.FullDiagnosticMode(),
+    )
+
+    assert result is published
+    assert len(publication_calls) == 1
+    assert publication_calls[0][0] is exact
+    assert publication_calls[0][2] is executor.calls[-1][3]
+    assert [call[0] for call in executor.calls] == list(HSMExecutionStage)
+
+
+def test_full_diagnostic_uses_the_retained_four_stage_executor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The live-diagnostic API remains host staged under its existing ADR."""
 
     projection = object()
     chronological = object()
     multi_root = object()
+    exact = object()
     outcome = object()
+    monkeypatch.setattr(
+        pipeline_module,
+        "_publish_full_diagnostic_exact_computation",
+        lambda *args, **kwargs: outcome,
+    )
     executor = _RecordingStageExecutor(
         projection,
         (chronological, jnp.asarray(0, dtype=jnp.uint8)),
         (multi_root, jnp.asarray(0, dtype=jnp.uint8)),
-        outcome,
+        exact,
     )
     implementation, archive = _boundary_zero_archive(executor=executor)
 
@@ -560,12 +951,21 @@ def test_full_diagnostic_uses_the_retained_four_stage_executor() -> None:
 
     assert result is outcome
     assert [call[0] for call in executor.calls] == list(HSMExecutionStage)
-    assert [call[1] for call in executor.calls] == [
+    operations = [call[1] for call in executor.calls]
+    assert operations[:3] == [
         pipeline_module._project_observer_replay,
         pipeline_module._compile_boundary_zero_chronological_knowledge,
         pipeline_module._compile_boundary_zero_semantics,
-        pipeline_module._solve_and_project_boundary_zero_full_diagnostic,
     ]
+    assert isinstance(operations[3], partial)
+    assert (
+        operations[3].func
+        is pipeline_module._solve_and_project_boundary_zero_full_diagnostic
+    )
+    assert operations[3].keywords == {
+        "current_license_capacity": 1760,
+        "current_physical_predicate_width": MAX_HAND_SIZE,
+    }
 
 
 def test_selected_action_bypasses_the_host_stage_executor(

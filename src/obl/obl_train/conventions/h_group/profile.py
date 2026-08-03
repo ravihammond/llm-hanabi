@@ -1912,6 +1912,7 @@ def parse_profile_args(
     # vocabulary in the reader-facing help.
     argv = tuple(
         {
+            "--run-seed": "--seed",
             "--replay-boundary": "--turn",
             "--preset-action-ids": "--preset-actions",
             "--hsm-detail": "--legacy-detail",
@@ -1927,7 +1928,8 @@ def parse_profile_args(
         ),
     )
     parser.add_argument(
-        "--run-seed",
+        "--seed",
+        dest="run_seed",
         type=_non_negative,
         default=0,
         metavar="NUMBER",

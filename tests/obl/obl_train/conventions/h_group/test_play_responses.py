@@ -5,6 +5,8 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import compiler as hsm_compiler
+from obl.obl_train.conventions.h_group.archive import project_observer_replay
 from obl.obl_train.conventions.h_group.outcomes import (
     require_full_diagnostic_success,
 )
@@ -17,7 +19,9 @@ from obl.obl_train.conventions.h_group.contract import (
     BoundaryZeroGame,
     CanonicalTransition,
     Classifier,
+    HSMEvaluationRequest,
     ObligationKind,
+    empty_hsm_result,
 )
 
 _public_evaluate_hsm = h_group.evaluate_hsm
@@ -52,12 +56,16 @@ def _game(dealt_identities: tuple[int, ...], num_players: int = 2) -> BoundaryZe
     hand_valid = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
     for player in range(num_players):
         start = player * hand_size
-        hands = hands.at[player, :hand_size].set(deck[start : start + hand_size])
+        hands = hands.at[player, :hand_size].set(
+            jnp.asarray(deck[start : start + hand_size], dtype=jnp.uint8)
+        )
         hand_valid = hand_valid.at[player, :hand_size].set(True)
     dealt = num_players * hand_size
     draw = jnp.zeros((MAX_CARDS,), dtype=jnp.uint8)
     draw_valid = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
-    draw = draw.at[: 50 - dealt].set(deck[dealt:])
+    draw = draw.at[: 50 - dealt].set(
+        jnp.asarray(deck[dealt:], dtype=jnp.uint8)
+    )
     draw_valid = draw_valid.at[: 50 - dealt].set(True)
     return BoundaryZeroGame(
         num_players=jnp.asarray(num_players, dtype=jnp.int8),
@@ -402,7 +410,7 @@ def test_clue_recipient_owned_prompt_uses_the_shared_response_schema() -> None:
 
 
 def test_candidates_split_across_players_do_not_create_a_prompt() -> None:
-    """Prompt ownership must resolve to one player, not several possible owners."""
+    """A valid 2-Save does not invent a Play from split Prompt owners."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -416,13 +424,14 @@ def test_candidates_split_across_players_do_not_create_a_prompt() -> None:
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 0))
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 0))
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 1))
+    archive = h_group.record_transition(implementation, archive, _play(0))
 
     result = _evaluate_hsm(
         implementation,
         archive,
-        target_boundary=jnp.asarray(3, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(3, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        target_boundary=jnp.asarray(4, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(4, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
         action_count=jnp.asarray(31, dtype=jnp.int8),
         noop_action_id=jnp.asarray(30, dtype=jnp.int8),
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
@@ -437,6 +446,20 @@ def test_candidates_split_across_players_do_not_create_a_prompt() -> None:
         int(result.obligations.source_transition_index[row])
         for row in jnp.where(result.obligations.valid)[0].tolist()
     ]
+    focus_note = next(
+        row
+        for row in jnp.where(result.card_notes.valid)[0].tolist()
+        if int(result.card_notes.stable_card_id[row]) == 6
+    )
+    assert int(result.card_notes.two_save_identity_mask[focus_note]) & (1 << 1)
+    assert int(result.card_notes.play_identity_mask[focus_note]) == 0
+    assert int(result.card_notes.waiting_play_identity_mask[focus_note]) == 0
+    assert not bool(
+        jnp.any(
+            result.mistaken_actions.valid
+            & (result.mistaken_actions.transition_index == 2)
+        )
+    )
 
 
 def test_prompt_is_preferred_when_finesse_could_explain_the_prerequisite() -> None:
@@ -794,6 +817,30 @@ def test_prompt_candidates_are_ordered_left_to_right_within_unique_owner() -> No
     )
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 0))
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
+    prompt_clue_action = 26
+    action_time = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(2, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(2, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=(
+            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[prompt_clue_action]
+            .set(True)
+        ),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    action_connection = int(jnp.argmax(action_time.play_connections.valid))
+    assert int(
+        action_time.play_connections.prerequisite_card_ids[action_connection, 0]
+    ) == 6
+    assert action_time.obligations.candidate_card_ids[
+        action_connection, :2
+    ].tolist() == [6, 5]
+
     archive = h_group.record_transition(implementation, archive, _rank_clue(1, 1))
     archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[6].set(True)
@@ -823,8 +870,11 @@ def test_prompt_candidates_are_ordered_left_to_right_within_unique_owner() -> No
     )
 
 
-def test_successful_nonmatching_prompt_play_advances_to_next_candidate() -> None:
-    """A successful off-color candidate advances rather than breaking Prompt."""
+def _advanced_prompt_archive() -> tuple[
+    h_group.ArchiveReplaySpine,
+    h_group.HSMArchiveState,
+]:
+    """Build a replay whose Prompt advanced past one nonmatching candidate."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -835,13 +885,23 @@ def test_successful_nonmatching_prompt_play_advances_to_next_candidate() -> None
             num_players=3,
         ),
     )
-    archive = h_group.record_transition(implementation, archive, _rank_clue(1, 0))
-    archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
-    archive = h_group.record_transition(implementation, archive, _rank_clue(1, 1))
-    archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
-    archive = h_group.record_transition(implementation, archive, _play(6))
-    archive = h_group.record_transition(implementation, archive, _rank_clue(0, 4))
-    archive = h_group.record_transition(implementation, archive, _rank_clue(2, 4))
+    for transition in (
+        _rank_clue(1, 0),
+        _rank_clue(2, 4),
+        _rank_clue(1, 1),
+        _rank_clue(2, 4),
+        _play(6),
+        _rank_clue(0, 4),
+        _rank_clue(2, 4),
+    ):
+        archive = h_group.record_transition(implementation, archive, transition)
+    return implementation, archive
+
+
+def test_successful_nonmatching_prompt_play_advances_to_next_candidate() -> None:
+    """A successful off-color candidate advances rather than breaking Prompt."""
+
+    implementation, archive = _advanced_prompt_archive()
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
 
     result = _evaluate_hsm(
@@ -866,6 +926,141 @@ def test_successful_nonmatching_prompt_play_advances_to_next_candidate() -> None
     assert bool(
         result.action_classification.rule_follow_mask[Classifier.PROMPT_RESPONSE, 5]
     )
+
+
+def test_resolved_prompt_candidate_keeps_its_source_identity_meaning() -> None:
+    """Evidence grounds only the live candidate in a surviving Prompt."""
+
+    _, archive = _advanced_prompt_archive()
+    request = HSMEvaluationRequest(
+        target_boundary=jnp.asarray(7, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(7, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    projection = project_observer_replay(archive, request)
+    result = empty_hsm_result(
+        generation_id=archive.generation_id,
+        request=request,
+    )
+    obligations = result.obligations.replace(
+        valid=result.obligations.valid.at[0].set(True),
+        focus_card_id=result.obligations.focus_card_id.at[0].set(7),
+        focus_identity_mask=result.obligations.focus_identity_mask.at[0].set(64),
+        candidate_count=result.obligations.candidate_count.at[0].set(2),
+        current_candidate_index=result.obligations.current_candidate_index.at[0].set(
+            1
+        ),
+        candidate_card_ids=result.obligations.candidate_card_ids.at[0, :2].set(
+            jnp.asarray((6, 5), dtype=jnp.int8)
+        ),
+        candidate_identity_masks=(
+            result.obligations.candidate_identity_masks.at[0, :2].set(
+                jnp.asarray((32, 32), dtype=jnp.uint32)
+            )
+        ),
+    )
+
+    grounded = hsm_compiler._apply_evidence_grounding(
+        projection,
+        request,
+        result.replace(obligations=obligations),
+    )
+
+    assert int(projection.card_identity_mask[6] & jnp.uint32(32)) == 0
+    assert int(grounded.obligations.candidate_identity_masks[0, 0]) == 32
+    assert int(grounded.obligations.candidate_identity_masks[0, 1]) == 32
+
+
+def test_advanced_prompt_candidate_drives_later_focus_and_replay() -> None:
+    """The current Prompt candidate acts as an invisible clue in later geometry."""
+
+    implementation, archive = _advanced_prompt_archive()
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _rank_clue(2, 0),
+    )
+    yellow_to_bob = 16
+    current = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(8, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(8, dtype=jnp.int16),
+        perspective_player=jnp.asarray(2, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=(
+            jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[yellow_to_bob].set(True)
+        ),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+
+    # Bob's Y1 is the advanced Prompt candidate and his Y2 is the source focus;
+    # both are already gotten, so the newly drawn Y3 in slot 4 receives focus.
+    assert int(current.action_classification.clue_focus_slot[yellow_to_bob]) == 4
+    source_two = next(
+        row
+        for row in jnp.where(current.obligations.valid)[0].tolist()
+        if int(current.obligations.source_transition_index[row]) == 2
+    )
+    current_candidate = int(
+        current.obligations.candidate_card_ids[
+            source_two,
+            current.obligations.current_candidate_index[source_two],
+        ]
+    )
+    assert current_candidate == 5
+
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _color_clue(1, 1),
+    )
+    replayed = _evaluate_hsm(
+        implementation,
+        archive,
+        target_boundary=jnp.asarray(9, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(9, dtype=jnp.int16),
+        perspective_player=jnp.asarray(1, dtype=jnp.int8),
+        action_count=jnp.asarray(31, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(30, dtype=jnp.int8),
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
+        semantic_profile=h_group.semantic_profile_from_config({}),
+    )
+    source_eight_rows = [
+        row
+        for row in jnp.where(replayed.play_connections.valid)[0].tolist()
+        if int(replayed.play_connections.source_transition_index[row]) == 8
+    ]
+    source_eight_focuses = {
+        int(replayed.play_connections.focus_card_id[row])
+        for row in source_eight_rows
+    }
+
+    assert source_eight_focuses == {15}
+    for row in source_eight_rows:
+        prerequisite_count = int(
+            replayed.play_connections.prerequisite_count[row]
+        )
+        assert bool(
+            jnp.all(
+                replayed.play_connections.prerequisite_card_ids[
+                    row, prerequisite_count:
+                ]
+                == -1
+            )
+        )
+        assert not bool(
+            jnp.any(
+                replayed.play_connections.prerequisite_identity_masks[
+                    row, prerequisite_count:
+                ]
+            )
+        )
 
 
 def test_later_literal_evidence_retracts_a_dependent_prompt_path() -> None:
@@ -925,8 +1120,8 @@ def test_later_literal_evidence_retracts_a_dependent_prompt_path() -> None:
     ]
 
 
-def test_other_physical_copy_can_elide_a_removed_prerequisite() -> None:
-    """Stack progress preserves a path after its original connector was removed."""
+def test_other_physical_copy_cannot_revive_a_removed_prerequisite() -> None:
+    """Stack progress cannot replace the source's discarded connector."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -954,13 +1149,16 @@ def test_other_physical_copy_can_elide_a_removed_prerequisite() -> None:
         semantic_profile=h_group.semantic_profile_from_config({}),
     )
 
-    row = next(
-        row
-        for row in jnp.where(result.play_connections.valid)[0].tolist()
-        if int(result.play_connections.source_transition_index[row]) == 0
+    source_zero = result.play_connections.valid & (
+        result.play_connections.source_transition_index == 0
     )
-    assert int(result.play_connections.prerequisite_card_ids[row, 0]) == 9
-    assert not bool(jnp.any(result.obligations.valid))
+    assert not bool(jnp.any(source_zero))
+    assert not bool(
+        jnp.any(
+            result.obligations.valid
+            & (result.obligations.source_transition_index == 0)
+        )
+    )
 
 
 def test_later_outcome_does_not_rewrite_historical_response_classification() -> None:
