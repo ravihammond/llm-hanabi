@@ -69,16 +69,16 @@ The first configured human Roster Player, solely authorized to choose how the cu
 _Avoid_: Table owner, current player, replay leader
 
 **HSM Debug Participant**:
-A human Roster Player whose run-scoped authorization permits optional HSM inspection at their own observer perspective or, when explicitly configured, at switchable player perspectives without granting authority to act for another player.
-_Avoid_: Lead human, debug player, admin player
+The historical live-session role for a human Roster Player authorized to inspect HSM. HSM live debug is unavailable in the two-path phase, so this role grants no HSM calculation pathway.
+_Avoid_: Supported HSM consumer, lead human, admin player
 
 **HSM Debug Spectator**:
-A seatless, read-only live-session participant with run-scoped authorization to inspect HSM diagnostics from switchable player perspectives without gaining Roster Player, Restart Controller, action, chat-as-player, or Grounded Repair authority.
-_Avoid_: Debug participant, ordinary spectator, admin spectator
+The historical seatless live-session role for read-only HSM inspection. HSM live debug is unavailable in the two-path phase, and this role is not a profiler or training consumer.
+_Avoid_: Profiler observer, ordinary spectator, supported HSM consumer
 
 **HSM Debug Capability**:
-The server-enforced, run-scoped authorization level assigned by resolved configuration to a human participant or dedicated debug spectator.
-_Avoid_: UI flag, debug mode toggle, admin token
+The historical server authorization vocabulary for removed HSM live debug. Retaining configuration provenance does not enable an HSM calculation, worker, cache, or transport.
+_Avoid_: Supported runtime mode, profiler permission, UI-only toggle
 
 **Single-Game Attendance Lock**:
 The session rule that keeps every joined human Roster Player attached to the current Single Game until run shutdown; lobby and unattend transitions are unavailable.
@@ -225,60 +225,64 @@ Literal or grounded physical evidence available by an evidence Replay Boundary t
 _Avoid_: Archive truth, hindsight omniscience, inferred compliance
 
 **HSM Result**:
-The complete observer-relative HSM interpretation for one target Replay Boundary, evidence boundary, and player perspective, produced by the single evaluation path shared by training, evaluation, and live diagnostics.
-_Avoid_: HSMTurnResult, separate diagnostic result, workflow-specific HSM result
+The workflow-owned projection of the shared HSM engine: Follow and Violation for one already authority-legal selected training action, or the installed profiler command's legal-action catalogue and detail. There is no generic public HSM Result object or diagnostic result shared across workflows.
+_Avoid_: HSMTurnResult, shared diagnostic DTO, generic evaluator result
 
 **HSM Debug Perspective**:
-The selected Roster Player whose Observer Replay Projection and observer-relative HSM diagnostics are being inspected, independently of who owns the debug session.
-_Avoid_: Acting player, camera seat, impersonated player
+The historical name for the observer coordinate of removed live diagnostics. The installed profiler selects an observer directly and does not create a live HSM debug session.
+_Avoid_: Profiler pathway, acting player, camera seat, impersonated player
 
 **Physical Truth Overlay**:
-An explicitly enabled omniscient debug display of authority-known card identities that never changes the selected HSM Debug Perspective, HSM result, historical knowledge, classification, reward, or cost.
-_Avoid_: Revealed perspective, corrected HSM, omniscient classification
+Profiler display data containing authority-known card identities, added only after observer-relative HSM calculation and never allowed to change HSM Card Beliefs, historical knowledge, classification, reward, or cost.
+_Avoid_: Solver input, revealed perspective, corrected HSM, omniscient classification
 
 **HSM Historical Viewpoint**:
-A diagnostic interpretation of a target Replay Boundary using only grounded evidence available at that same boundary, from one selected HSM Debug Perspective.
-_Avoid_: Original HSM version, recorded action-time classification, hindsight view
+The historical name for a removed diagnostic view using evidence available at its target Replay Boundary. Neither supported pathway publishes this view as a result object.
+_Avoid_: Action-Time Classification Record, profiler observer, supported result
 
 **HSM Hindsight Viewpoint**:
-A diagnostic reinterpretation of immutable history from one selected HSM Debug Perspective, using evidence legally available by a selected later Replay Boundary to prune impossible observer-relative worlds and reconsider convention meanings from their originating events. It neither exposes still-secret identities nor grants later evidence to historical actors.
-_Avoid_: Rewritten history, retroactive knowledge, omniscient classification
+The historical name for a removed diagnostic reinterpretation using later Observer-Legal Evidence. It is not a supported profiler mode and never grants later evidence to historical actors.
+_Avoid_: Profiler option, rewritten history, retroactive knowledge, omniscient classification
 
 **Action-Time Classification Record**:
-The immutable selected-action classification captured before a Canonical Transition and retained as the result actually used by training or live diagnostics at that time.
-_Avoid_: Recomputed classification, hindsight classification, Diagnostic Snapshot
+The immutable Follow and Violation pair captured by selected-action training before its Canonical Transition is recorded. It contains no beliefs, explanations, search detail, failure payload, or profiler telemetry.
+_Avoid_: Recomputed classification, profiler result, Diagnostic Snapshot
 
 **Diagnostic Snapshot**:
-A cached HSM Result for one target Replay Boundary, evidence boundary, and HSM Debug Perspective, containing one or more HSM Diagnoses and retained separately from the immutable Action-Time Classification Record.
-_Avoid_: Saved Replay, action-time classification, solver branch
+The historical name for the removed cached full-diagnostic HSM payload. A Diagnostic Snapshot is not produced by either supported H-Group pathway.
+_Avoid_: Profiler report, Action-Time Classification Record, supported runtime result
 
 **HSM Diagnosis**:
-One complete evidence-compatible semantic world after shared Mistaken Actions have been applied, preserving a convention-source applicability assignment together with its correlated card beliefs, connections, obligations, and action classifications.
-_Avoid_: Diagnostic Snapshot, unguarded aggregate, source assignment alone
+The historical name for one materialized correlated semantic world in the removed full-diagnostic pathway. The shared engine may enumerate feasible worlds privately, but neither supported pathway publishes or retains HSM Diagnosis objects.
+_Avoid_: Feasible-world iterator, HSM Card Beliefs, profiler explanation
 
 **HSM Consensus Projection**:
-The explicitly labelled portion of an HSM Result that is true in every surviving HSM Diagnosis, excluding existential unions and diagnosis-dependent classifications.
-_Avoid_: Merged interpretation, best diagnosis, minimum-relaxation result
+The historical name for the removed projection across materialized HSM Diagnoses. Hierarchy-resolved Follow and Violation and profiler explanations are reduced directly from the shared semantic solve and are not an HSM Consensus Projection.
+_Avoid_: Follow/Violation reduction, profiler summary, merged interpretation
 
 **HSM Evaluation Failure**:
-A typed failure outcome produced instead of an HSM Result when Observer-Legal Evidence is physically unsatisfiable, the compiled semantic program is unsatisfiable, or a structural invariant fails; no partial HSM Result or Action-Time Classification Record is published.
-_Avoid_: Empty HSM Result, partial diagnosis, Mistaken Action
+A command-owned profiler failure when replay input, Observer-Legal Evidence, solving, worker execution, or supervision prevents a complete report. Training carries no rich HSM Evaluation Failure value, and no failure publishes partial classifications or beliefs.
+_Avoid_: Training result variant, empty HSM Result, Mistaken Action
 
 **HSM Unsatisfiable Core**:
-One deterministic subset-minimal set of logical facts and constraints proving an observer-evidence or semantic-program contradiction, with stable coordinates back to its originating transition, H-Group rule, affected action, Stable Card, Play Connection, or Connection Obligation, and evidence availability.
-_Avoid_: Smallest possible core, search trace, structural error
+Privacy-safe contradiction evidence that the profiler may render from its completed action-local solve. Its private representation is not a training payload, public solver type, or separately callable diagnostic calculation.
+_Avoid_: Training failure state, public solver result, second explanation pass
 
 **HSM Invariant Failure**:
-The non-logical HSM Evaluation Failure payload for malformed compiled structure or exceeded correctness-bearing capacity, distinct from an HSM Unsatisfiable Core.
-_Avoid_: Convention violation, unsatisfiable core, partial result
+The historical rich payload for a structural HSM defect. The current training pathway fails normally without carrying this payload; the profiler reports a private structured command failure without exposing an HSM Invariant Failure runtime type.
+_Avoid_: Convention violation, HSM Unsatisfiable Core, training result variant
 
 **HSM Profiler Run**:
-A one-game performance run that replays exactly its explicit preset history without convention evaluation, stops at the resulting Replay Boundary, performs exactly one read-only diagnosis-free complete-action calculation there, and explains the observer's beliefs and every action before reporting whole-program timing and non-additive named-region attribution. An explicitly supplied policy may add one hypothetical proposal without advancing the game.
-_Avoid_: Training run, live HSM debugging, warm benchmark
+A one-game installed-command run that replays exactly its explicit preset history without convention evaluation, stops at the resulting Replay Boundary, and performs one read-only catalogue inspection there. It independently solves every authority-legal action and owns beliefs, explanations, search detail, timings, sampled resources, and optimization telemetry from those same solves.
+_Avoid_: Selected-action profile, training run, live HSM debugging, policy proposal
 
 **HSM Profile Telemetry**:
-The fixed-shape, saturating, same-run sidecar retained from an HSM Profiler Run's single complete-action calculation, containing structured program/search work, a bounded optional per-Decision ledger, observer coordinates, public game state, legal actions, aggregate all-action classifications, aggregate HSM Card Notes, and a separately valid optional policy proposal without HSM Diagnosis worlds or a selected-action HSM result.
-_Avoid_: Search event stream, second diagnostic evaluation, diagnosis table, probability distribution
+Command-owned, fixed-shape and bounded same-run measurements derived from the profiler's authoritative action-local solves, including exact work counters, derived rates, synchronized phase timings, sampled process-tree resources, and explicitly bounded search-choice or witness detail. Its internal tensors and transport are private, and it is never a training or evaluation sidecar.
+_Avoid_: Selected-action telemetry, public engine DTO, second diagnostic evaluation
+
+**HSM Card Beliefs**:
+The profiler's compact observer-relative presentation of exact Candidate Identity Masks and surviving convention reasons for current cards. They are derived from the same solves as action classifications, preserve cross-card uncertainty without claiming independent probabilities, and exclude Physical Truth Overlay data.
+_Avoid_: CardNotes DTO, neural probability, physical hand, HSM Diagnosis table
 
 **Counterfactual Post-Clue Projection**:
 The transient observer-relative knowledge state formed by hypothetically applying a candidate clue's literal information and jointly supported HSM interpretation before classifying that clue. It is not a Replay Boundary and excludes reveal, draw, turn-advance, and future-event consequences.

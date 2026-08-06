@@ -1,15 +1,14 @@
 ---
-status: accepted
-amended_by:
-  - 0017
-  - 0018
-  - 0019
-  - 0020
-  - 0021
-  - 0022
+status: superseded
+superseded_by: "0023"
 ---
 
 # HSM Profiler Explains the Complete Action Space
+
+ADR 0023 supersedes this record. The installed profiler still explains every
+authority-legal action from the same action-local solves, but policy proposals,
+selected-action projection, public result/telemetry schemas, and fixed report
+layout are no longer supported contracts.
 
 ADR 0017 supersedes this record's policy-selected compact projection and
 target-turn execution. Its complete-action catalogue, explanation layout,

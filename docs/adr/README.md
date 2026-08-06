@@ -18,16 +18,17 @@ This directory records durable architectural choices whose reversal would be cos
 | [0010](0010-willflame-live-clients-are-compose-managed.md) | Accepted | Willflame Live Clients Are Compose-Managed Per Player |
 | [0011](0011-remote-human-tunnel-uses-cloudflare-quick-tunnel.md) | Accepted | Remote Human Tunnel Uses Cloudflare Quick Tunnel |
 | [0012](0012-sandcastle-uses-host-docker-socket-shim.md) | Accepted | Sandcastle Uses Host Docker Through a Per-Agent Socket Shim |
-| [0013](0013-full-hsm-diagnostics-fail-on-bounded-materialization-overflow.md) | Accepted | Full HSM Diagnostics Fail on Bounded Materialization Overflow |
+| [0013](0013-full-hsm-diagnostics-fail-on-bounded-materialization-overflow.md) | Superseded by 0023 | Full HSM Diagnostics Fail on Bounded Materialization Overflow |
 | [0014](0014-sandcastle-publishes-git-history-as-a-verified-transaction.md) | Accepted | Sandcastle Publishes Git History as a Verified Transaction |
-| [0015](0015-hsm-profiler-retains-same-run-fixed-shape-telemetry.md) | Superseded by 0016 | HSM Profiler Retains Same-Run Fixed-Shape Telemetry |
-| [0016](0016-hsm-profiler-explains-the-complete-action-space.md) | Accepted; amended by 0017, 0018, 0019, 0020, 0021, and 0022 | HSM Profiler Explains the Complete Action Space |
-| [0017](0017-hsm-profiler-inspects-read-only-boundaries.md) | Accepted; amended by 0018 | HSM Profiler Inspects Read-Only Boundaries |
-| [0018](0018-hsm-profiler-factors-the-complete-action-catalogue.md) | Accepted | HSM Profiler Factors the Complete-Action Catalogue |
-| [0019](0019-hsm-profiler-presents-compact-multi-hand-beliefs.md) | Accepted | HSM Profiler Presents Compact Multi-Hand Beliefs |
-| [0020](0020-hsm-profiler-presents-compact-action-meanings.md) | Accepted; amended by 0021 and 0022 | HSM Profiler Presents Compact Action Meanings |
-| [0021](0021-hsm-profiler-exposes-play-connections-and-urgent-protection.md) | Accepted; amended by 0022 | HSM Profiler Exposes Play Connections and Urgent Protection |
-| [0022](0022-hsm-profiler-omits-illegal-actions.md) | Accepted | HSM Profiler Omits Illegal Actions |
+| [0015](0015-hsm-profiler-retains-same-run-fixed-shape-telemetry.md) | Superseded by 0023 | HSM Profiler Retains Same-Run Fixed-Shape Telemetry |
+| [0016](0016-hsm-profiler-explains-the-complete-action-space.md) | Superseded by 0023 | HSM Profiler Explains the Complete Action Space |
+| [0017](0017-hsm-profiler-inspects-read-only-boundaries.md) | Superseded by 0023 | HSM Profiler Inspects Read-Only Boundaries |
+| [0018](0018-hsm-profiler-factors-the-complete-action-catalogue.md) | Accepted; amended by 0023 | HSM Profiler Factors the Complete-Action Catalogue |
+| [0019](0019-hsm-profiler-presents-compact-multi-hand-beliefs.md) | Accepted; amended by 0023 | HSM Profiler Presents Compact Multi-Hand Beliefs |
+| [0020](0020-hsm-profiler-presents-compact-action-meanings.md) | Accepted; amended by 0021, 0022, and 0023 | HSM Profiler Presents Compact Action Meanings |
+| [0021](0021-hsm-profiler-exposes-play-connections-and-urgent-protection.md) | Accepted; amended by 0022 and 0023 | HSM Profiler Exposes Play Connections and Urgent Protection |
+| [0022](0022-hsm-profiler-omits-illegal-actions.md) | Accepted; amended by 0023 | HSM Profiler Omits Illegal Actions |
+| [0023](0023-h-group-has-two-supported-runtime-pathways.md) | Accepted | H-Group Has Two Supported Runtime Pathways |
 
 The accepted catalogue is numbered contiguously. When a record is removed, update filenames, cross-references, and this table together.
 
