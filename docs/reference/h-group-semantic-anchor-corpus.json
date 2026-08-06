@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "issue": 188,
+  "parent_prd": 185,
+  "performance_corpus": "h-group-performance-corpus.json",
+  "performance_contract": "h-group-performance-contract.json",
+  "baseline_preservation": {
+    "semantic_result_mismatches_allowed": 0,
+    "maximum_metric_ratio_to_baseline": 1.0
+  },
+  "semantic_options": {
+    "profile": "level-1",
+    "mcvp_enabled": false
+  },
+  "seams": [
+    "selected-action-training",
+    "installed-hsm-profiler-command"
+  ],
+  "literal_anchors": [
+    {
+      "id": "direct-play-clue-follows",
+      "fixture": {
+        "replay_boundary": 0,
+        "observer": "clue giver",
+        "action": "an authority-legal direct clue whose unique focus is immediately playable",
+        "active_level_1_facts": [
+          "the clue touches its literal target set",
+          "the focus is the newest newly touched card",
+          "the focused identity is playable now"
+        ]
+      },
+      "expected": {
+        "follow": true,
+        "violation": false
+      },
+      "domain_explanation": "The clue supplies a valid direct Play meaning and no higher-priority rule establishes a violation."
+    },
+    {
+      "id": "unprompted-blind-play-violates",
+      "fixture": {
+        "replay_boundary": 0,
+        "observer": "acting player",
+        "action": "play an unclued card with no Play Connection or Connection Obligation",
+        "active_level_1_facts": [
+          "the card has no positive literal clue information",
+          "no accepted earlier action established a response",
+          "the physical action is authority-legal"
+        ]
+      },
+      "expected": {
+        "follow": false,
+        "violation": true
+      },
+      "domain_explanation": "Authority legality does not license a blind play; every complete Level-1 explanation contains the explicit Play-response violation."
+    },
+    {
+      "id": "unclassified-legal-action-is-neither",
+      "fixture": {
+        "replay_boundary": 0,
+        "observer": "acting player",
+        "action": "an authority-legal action outside every applicable Level-1 follow and violation predicate",
+        "active_level_1_facts": [
+          "no Convention Application applies to the action",
+          "no hierarchy rule supplies a follow",
+          "no explicit rule supplies a violation"
+        ]
+      },
+      "expected": {
+        "follow": false,
+        "violation": false
+      },
+      "domain_explanation": "HSM Classification Rows contain only the two Booleans, so absence of both results remains neither rather than an invented third label."
+    }
+  ],
+  "parity_boundaries": [
+    {
+      "id": "p2-b0-easy",
+      "performance_corpus_case": "p2-b0-easy",
+      "num_players": 2,
+      "run_seed": 18700,
+      "game_index": 0,
+      "game_seed": 18700,
+      "replay_boundary": 0,
+      "preset_action_ids": [],
+      "observer_player": 0,
+      "compare_every_authority_legal_action": true
+    },
+    {
+      "id": "p4-b0-easy",
+      "performance_corpus_case": "p4-b0-easy",
+      "num_players": 4,
+      "run_seed": 18740,
+      "game_index": 0,
+      "game_seed": 18740,
+      "replay_boundary": 0,
+      "preset_action_ids": [],
+      "observer_player": 0,
+      "compare_every_authority_legal_action": true
+    },
+    {
+      "id": "p3-b1-ambiguous",
+      "performance_corpus_case": "p3-b1-ambiguous",
+      "num_players": 3,
+      "run_seed": 18730,
+      "game_index": 0,
+      "game_seed": 18730,
+      "replay_boundary": 1,
+      "preset_action_ids": [5],
+      "observer_player": 1,
+      "compare_every_authority_legal_action": true
+    },
+    {
+      "id": "p5-b1-ambiguous",
+      "performance_corpus_case": "p5-b1-ambiguous",
+      "num_players": 5,
+      "run_seed": 18750,
+      "game_index": 0,
+      "game_seed": 18750,
+      "replay_boundary": 1,
+      "preset_action_ids": [4],
+      "observer_player": 1,
+      "compare_every_authority_legal_action": true
+    },
+    {
+      "id": "p2-b2-search-heavy",
+      "performance_corpus_case": "p2-b2-search-heavy",
+      "num_players": 2,
+      "run_seed": 18720,
+      "game_index": 0,
+      "game_seed": 18720,
+      "replay_boundary": 2,
+      "preset_action_ids": [5, 5],
+      "observer_player": 0,
+      "compare_every_authority_legal_action": true
+    },
+    {
+      "id": "p5-b2-search-heavy",
+      "performance_corpus_case": "p5-b2-search-heavy",
+      "num_players": 5,
+      "run_seed": 18755,
+      "game_index": 0,
+      "game_seed": 18755,
+      "replay_boundary": 2,
+      "preset_action_ids": [4, 4],
+      "observer_player": 2,
+      "compare_every_authority_legal_action": true
+    }
+  ],
+  "observer_privacy_pair": {
+    "id": "boundary-zero-hidden-own-hand-swap",
+    "num_players": 2,
+    "replay_boundary": 0,
+    "observer_player": 0,
+    "selected_action_id": 5,
+    "public_visible_hand_identity_ids": [0, 5, 10, 15, 20],
+    "variant_a_still_hidden_identity_ids": [1, 6, 11, 16, 21],
+    "variant_b_still_hidden_identity_ids": [6, 1, 16, 11, 21],
+    "differing_fact": "still-hidden-physical-card-identity",
+    "expected": {
+      "classification_equal": true,
+      "follow": false,
+      "violation": true,
+      "candidate_identity_masks_equal": true,
+      "candidate_identity_masks": [33554431, 33554431, 33554431, 33554431, 33554431]
+    },
+    "domain_explanation": "The observer sees the same public hand and no clues in both archives. Swapping only identities in the observer's still-hidden hand cannot enter the Observer Replay Projection; each identity remains physically possible because the visible hand exhausts no identity multiplicity."
+  },
+  "chronology_pair": {
+    "id": "rank-one-evidence-arrives-after-boundary-zero",
+    "num_players": 2,
+    "observer_player": 1,
+    "stable_card_id": 5,
+    "public_visible_hand_identity_ids": [1, 7, 13, 19, 20],
+    "still_hidden_hand_identity_ids": [0, 6, 12, 18, 24],
+    "later_public_transition": "player 0 gives authority-legal action 15, a rank-1 clue touching only stable card 5",
+    "earlier": {
+      "target_boundary": 0,
+      "evidence_boundary": 0,
+      "candidate_identity_mask": 33554431,
+      "later_evidence_used": false
+    },
+    "later": {
+      "target_boundary": 1,
+      "evidence_boundary": 1,
+      "candidate_identity_mask": 1082401,
+      "later_evidence_used": true
+    },
+    "domain_explanation": "Before the accepted clue all 25 identities remain possible for the hidden card. At the next Replay Boundary the positive rank-1 Literal Fact restricts it to R1, Y1, G1, W1, or B1; that later fact is not available at boundary zero."
+  }
+}
