@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "game_seed_contract_version": 1,
+  "semantic_options": {
+    "profile": "level-1",
+    "mcvp_enabled": false
+  },
+  "cases": [
+    {
+      "id": "p2-b0-easy",
+      "boundary_class": "easy",
+      "num_players": 2,
+      "profiler": {
+        "run_seed": 18700,
+        "game_index": 0,
+        "game_seed": 18700,
+        "replay_boundary": 0,
+        "preset_action_ids": [],
+        "observer_player": 0,
+        "selected_action_ids": [5]
+      },
+      "training": {
+        "game_seed": 18700,
+        "replay_boundary": 0,
+        "archive_prefix_action_ids": [],
+        "observer_player": 0,
+        "selected_action_id": 5
+      }
+    },
+    {
+      "id": "p4-b0-easy",
+      "boundary_class": "easy",
+      "num_players": 4,
+      "profiler": {
+        "run_seed": 18740,
+        "game_index": 0,
+        "game_seed": 18740,
+        "replay_boundary": 0,
+        "preset_action_ids": [],
+        "observer_player": 0,
+        "selected_action_ids": [4]
+      },
+      "training": {
+        "game_seed": 18740,
+        "replay_boundary": 0,
+        "archive_prefix_action_ids": [],
+        "observer_player": 0,
+        "selected_action_id": 4
+      }
+    },
+    {
+      "id": "p3-b1-ambiguous",
+      "boundary_class": "ambiguous",
+      "num_players": 3,
+      "profiler": {
+        "run_seed": 18730,
+        "game_index": 0,
+        "game_seed": 18730,
+        "replay_boundary": 1,
+        "preset_action_ids": [5],
+        "observer_player": 1,
+        "selected_action_ids": [5]
+      },
+      "training": {
+        "game_seed": 18730,
+        "replay_boundary": 1,
+        "archive_prefix_action_ids": [5],
+        "observer_player": 1,
+        "selected_action_id": 5
+      }
+    },
+    {
+      "id": "p5-b1-ambiguous",
+      "boundary_class": "ambiguous",
+      "num_players": 5,
+      "profiler": {
+        "run_seed": 18750,
+        "game_index": 0,
+        "game_seed": 18750,
+        "replay_boundary": 1,
+        "preset_action_ids": [4],
+        "observer_player": 1,
+        "selected_action_ids": [4]
+      },
+      "training": {
+        "game_seed": 18750,
+        "replay_boundary": 1,
+        "archive_prefix_action_ids": [4],
+        "observer_player": 1,
+        "selected_action_id": 4
+      }
+    },
+    {
+      "id": "p2-b2-search-heavy",
+      "boundary_class": "search-heavy",
+      "num_players": 2,
+      "profiler": {
+        "run_seed": 18720,
+        "game_index": 0,
+        "game_seed": 18720,
+        "replay_boundary": 2,
+        "preset_action_ids": [5, 5],
+        "observer_player": 0,
+        "selected_action_ids": [5]
+      },
+      "training": {
+        "game_seed": 18720,
+        "replay_boundary": 2,
+        "archive_prefix_action_ids": [5, 5],
+        "observer_player": 0,
+        "selected_action_id": 5
+      }
+    },
+    {
+      "id": "p5-b2-search-heavy",
+      "boundary_class": "search-heavy",
+      "num_players": 5,
+      "profiler": {
+        "run_seed": 18755,
+        "game_index": 0,
+        "game_seed": 18755,
+        "replay_boundary": 2,
+        "preset_action_ids": [4, 4],
+        "observer_player": 2,
+        "selected_action_ids": [4]
+      },
+      "training": {
+        "game_seed": 18755,
+        "replay_boundary": 2,
+        "archive_prefix_action_ids": [4, 4],
+        "observer_player": 2,
+        "selected_action_id": 4
+      }
+    }
+  ]
+}
