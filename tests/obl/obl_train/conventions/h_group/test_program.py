@@ -623,6 +623,8 @@ def test_program_has_one_typed_table_per_accepted_concept() -> None:
         "evidence_availability",
         "provenance",
         "output_contributions",
+        "physical_predicate_sets",
+        "predicate_formulas",
     )
     assert [member.name for member in h_group_program.DecisionKind] == [
         "IDENTITY",

@@ -206,6 +206,12 @@ def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
         "roots",
         "root_legal_action_mask",
         "root_source_transition_mask",
+        "root_focused_meaning_action_id",
+        "root_focused_meaning_valid",
+        "root_focused_meaning_physical_card_id",
+        "root_focused_meaning_identity_mask",
+        "clue_physical_semantics",
+        "physical_semantics_within_capacity",
     )
     assert "root_boundary" in hsm_compiler.ActionLicenseTable.__dataclass_fields__
     assert tuple(MultiRootExactSummary.__dataclass_fields__) == (
@@ -213,6 +219,7 @@ def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
         "satisfiable",
         "universal_final_violation",
         "universal_rule_violation_mask",
+        "within_capacity",
         "knowledge_work",
     )
 
@@ -225,6 +232,7 @@ def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
         MAX_BOUNDARIES,
         NUM_CLASSIFIERS,
     )
+    assert bool(summary.within_capacity)
     assert int(summary.knowledge_work.frame_solve_requests) == 0
     assert int(summary.knowledge_work.cardinality_propagation_passes) == 0
 

@@ -240,11 +240,13 @@ class ExactSemanticProgram:
         count: Number of valid prefix rows.
         physical_card_id: Stable Card owning each predicate.
         identity_mask: Identity subset in which the semantic predicate holds.
+        within_capacity: Whether every referenced predicate fit the working set.
     """
 
     count: jnp.ndarray
     physical_card_id: jnp.ndarray
     identity_mask: jnp.ndarray
+    within_capacity: jnp.ndarray
 
 
 @struct.dataclass
@@ -417,6 +419,7 @@ class MultiRootExactSummary:
         universal_final_violation: Whether every feasible world finally violates.
         universal_rule_violation_mask: Rule rows violating in every feasible
             world for each root.
+        within_capacity: Whether every root-local semantic working set fit.
         knowledge_work: Exact knowledge/cache work performed across all roots.
     """
 
@@ -424,6 +427,7 @@ class MultiRootExactSummary:
     satisfiable: jnp.ndarray
     universal_final_violation: jnp.ndarray
     universal_rule_violation_mask: jnp.ndarray
+    within_capacity: jnp.ndarray
     knowledge_work: KnowledgeWorkCounts
 
 
@@ -438,6 +442,7 @@ def empty_multi_root_exact_summary(root_valid: jnp.ndarray) -> MultiRootExactSum
             root_valid.shape + (NUM_CLASSIFIERS,),
             dtype=jnp.bool_,
         ),
+        within_capacity=jnp.asarray(True, dtype=jnp.bool_),
         knowledge_work=empty_knowledge_work_counts(),
     )
 
@@ -2693,6 +2698,7 @@ def predicate_formula_truth(
     frame_id: jnp.ndarray,
     state: SolverState,
     physical_identity_domains: jnp.ndarray,
+    predicate_set_truth: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> PredicateFormulaTruth:
     """Evaluate the canonical topological formula table once.
 
@@ -2703,9 +2709,13 @@ def predicate_formula_truth(
     """
 
     formulas = program.predicate_formulas
-    set_possible, set_proven = physical_predicate_set_truth(
-        program.physical_predicate_sets,
-        physical_identity_domains,
+    set_possible, set_proven = (
+        physical_predicate_set_truth(
+            program.physical_predicate_sets,
+            physical_identity_domains,
+        )
+        if predicate_set_truth is None
+        else predicate_set_truth
     )
     initial = (
         jnp.zeros_like(formulas.valid),
@@ -2808,12 +2818,17 @@ def _physical_predicate_set_conjunction_truth(
     predicate_set_ids: jnp.ndarray,
     predicate_set_expected: jnp.ndarray,
     physical_identity_domains: jnp.ndarray,
+    predicate_set_truth: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Evaluate a fixed-width conjunction of expected predicate-set truths."""
 
-    set_possible, set_proven = physical_predicate_set_truth(
-        predicate_sets,
-        physical_identity_domains,
+    set_possible, set_proven = (
+        physical_predicate_set_truth(
+            predicate_sets,
+            physical_identity_domains,
+        )
+        if predicate_set_truth is None
+        else predicate_set_truth
     )
     reference_axis = jnp.arange(predicate_set_ids.shape[-1], dtype=jnp.int32)
     declared = reference_axis < reference_count.astype(jnp.int32)[..., None]
@@ -3095,6 +3110,7 @@ def _play_connection_package_relations(
     physical_identity_domains: jnp.ndarray,
     static_relations: _PlayConnectionPackageStaticRelations | None = None,
     formula_truth: PredicateFormulaTruth | None = None,
+    predicate_set_truth: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> _PlayConnectionPackageRelations:
     """Resolve canonical focus-and-prerequisite Play Connection packages.
 
@@ -3128,6 +3144,7 @@ def _play_connection_package_relations(
         connections.physical_predicate_set_ids,
         connections.physical_predicate_set_expected,
         physical_identity_domains,
+        predicate_set_truth,
     )[1]
     formula_truth = (
         predicate_formula_truth(
@@ -3135,6 +3152,7 @@ def _play_connection_package_relations(
             frame_id,
             state,
             physical_identity_domains,
+            predicate_set_truth=predicate_set_truth,
         )
         if formula_truth is None
         else formula_truth
@@ -3203,6 +3221,7 @@ def _play_connection_package_holds(
     physical_identity_domains: jnp.ndarray,
     static_relations: _PlayConnectionPackageStaticRelations | None = None,
     formula_truth: PredicateFormulaTruth | None = None,
+    predicate_set_truth: tuple[jnp.ndarray, jnp.ndarray] | None = None,
 ) -> jnp.ndarray:
     """Return which canonical Play Connection packages hold in one exact cell."""
 
@@ -3213,6 +3232,7 @@ def _play_connection_package_holds(
         physical_identity_domains,
         static_relations,
         formula_truth,
+        predicate_set_truth,
     )
     focus_supported = (
         physical_identity_domains[relations.focus_card_id]
@@ -4504,11 +4524,16 @@ def _interpretation_reducers(
         if physical_identity_domains is None
         else physical_identity_domains
     )
+    predicate_set_truth = physical_predicate_set_truth(
+        program.physical_predicate_sets,
+        semantic_domains,
+    )
     formula_truth = predicate_formula_truth(
         program,
         frame_id,
         state,
         semantic_domains,
+        predicate_set_truth=predicate_set_truth,
     )
     licenses = program.action_licenses
     safe_guards = jnp.maximum(licenses.guard_id, 0)
@@ -4548,6 +4573,7 @@ def _interpretation_reducers(
             licenses.physical_predicate_set_ids,
             licenses.physical_predicate_set_expected,
             physical_identity_domains,
+            predicate_set_truth,
         )[1]
     )
     license_formula_active = _predicate_formula_gate_holds(
@@ -4607,6 +4633,7 @@ def _interpretation_reducers(
             outputs.physical_predicate_set_ids,
             outputs.physical_predicate_set_expected,
             physical_identity_domains,
+            predicate_set_truth,
         )[1]
     )
     output_formula_active = _predicate_formula_gate_holds(
@@ -4623,6 +4650,7 @@ def _interpretation_reducers(
         semantic_domains,
         static_plan.connection_packages,
         formula_truth,
+        predicate_set_truth,
     )
     output_contribution_active = (
         outputs.valid
@@ -4898,24 +4926,225 @@ def _formula_referenced_physical_predicate_sets(
     )
 
 
+def _compact_referenced_physical_predicate_sets(
+    program: GuardedTemporalConstraintProgram,
+    *,
+    row_capacity: int,
+    license_row_requested: jnp.ndarray | None = None,
+    output_row_requested: jnp.ndarray | None = None,
+    connection_row_requested: jnp.ndarray | None = None,
+) -> tuple[GuardedTemporalConstraintProgram, jnp.ndarray]:
+    """Pack exact-consumer physical sets and remap every shared reference.
+
+    The chronological table is sized for every semantic root. One exact solve
+    only needs sets reachable from its retained licenses, outputs, connection
+    packages, and formulas. Overflow clears the compact table and references;
+    the returned proof bit is propagated to the public capacity diagnostic.
+    """
+
+    predicate_sets = program.physical_predicate_sets
+    if not 0 < row_capacity <= predicate_sets.valid.size:
+        raise ValueError("compact physical predicate-set capacity is invalid")
+
+    licenses = program.action_licenses
+    outputs = program.output_contributions
+    connections = program.play_connections
+    license_row_requested = (
+        licenses.valid
+        if license_row_requested is None
+        else licenses.valid & license_row_requested
+    )
+    output_row_requested = (
+        outputs.valid
+        if output_row_requested is None
+        else outputs.valid & output_row_requested
+    )
+    connection_row_requested = (
+        connections.valid
+        if connection_row_requested is None
+        else connections.valid & connection_row_requested
+    )
+    referenced_sets = _referenced_physical_predicate_sets(
+        predicate_sets,
+        (
+            (
+                license_row_requested,
+                licenses.physical_predicate_set_count,
+                licenses.physical_predicate_set_ids,
+            ),
+            (
+                output_row_requested,
+                outputs.physical_predicate_set_count,
+                outputs.physical_predicate_set_ids,
+            ),
+            (
+                connection_row_requested,
+                connections.physical_predicate_set_count,
+                connections.physical_predicate_set_ids,
+            ),
+        ),
+    )
+    referenced_sets |= _formula_referenced_physical_predicate_sets(
+        predicate_sets,
+        program.predicate_formulas,
+        (
+            (license_row_requested, licenses.formula_id),
+            (output_row_requested, outputs.formula_id),
+            (connection_row_requested, connections.formula_id),
+        ),
+    )
+    referenced_count = jnp.sum(referenced_sets, dtype=jnp.int32)
+    within_capacity = referenced_count <= row_capacity
+    packed_set_ids = jnp.nonzero(
+        referenced_sets,
+        size=row_capacity,
+        fill_value=0,
+    )[0]
+    row_axis = jnp.arange(row_capacity, dtype=jnp.int32)
+    row_valid = within_capacity & (row_axis < referenced_count)
+    clause_axis = jnp.arange(
+        MAX_PHYSICAL_PREDICATE_CLAUSES,
+        dtype=jnp.int32,
+    )
+    selected_clause_count = predicate_sets.clause_count[packed_set_ids]
+    clause_valid = row_valid[:, None] & (
+        clause_axis[None, :] < selected_clause_count[:, None]
+    )
+    atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
+    selected_atom_count = predicate_sets.atom_count[packed_set_ids]
+    atom_valid = clause_valid[:, :, None] & (
+        atom_axis[None, None, :] < selected_atom_count[:, :, None]
+    )
+    compact_sets = PhysicalPredicateSetTable(
+        count=jnp.where(within_capacity, referenced_count, 0),
+        valid=row_valid,
+        clause_count=jnp.where(row_valid, selected_clause_count, 0),
+        atom_count=jnp.where(clause_valid, selected_atom_count, 0),
+        physical_card_ids=jnp.where(
+            atom_valid,
+            predicate_sets.physical_card_ids[packed_set_ids],
+            -1,
+        ).astype(jnp.int32),
+        identity_masks=jnp.where(
+            atom_valid,
+            predicate_sets.identity_masks[packed_set_ids],
+            jnp.uint32(0),
+        ),
+        polarity=jnp.where(
+            atom_valid,
+            predicate_sets.polarity[packed_set_ids],
+            int(PhysicalPredicatePolarity.MATCH),
+        ).astype(jnp.uint8),
+    )
+    old_to_new = jnp.full(
+        predicate_sets.valid.shape,
+        -1,
+        dtype=jnp.int32,
+    ).at[
+        jnp.where(row_valid, packed_set_ids, predicate_sets.valid.size)
+    ].set(
+        jnp.where(row_valid, row_axis, -1),
+        mode="drop",
+    )
+
+    def remap_ids(ids: jnp.ndarray) -> jnp.ndarray:
+        in_range = (ids >= 0) & (ids < predicate_sets.valid.size)
+        safe_ids = jnp.clip(ids, 0, predicate_sets.valid.size - 1)
+        return jnp.where(
+            within_capacity & in_range,
+            old_to_new[safe_ids],
+            -1,
+        ).astype(jnp.int32)
+
+    formulas = program.predicate_formulas.replace(
+        physical_predicate_set_id=remap_ids(
+            program.predicate_formulas.physical_predicate_set_id
+        )
+    )
+    return (
+        program.replace(
+            physical_predicate_sets=compact_sets,
+            predicate_formulas=formulas,
+            action_licenses=licenses.replace(
+                physical_predicate_set_count=jnp.where(
+                    within_capacity,
+                    licenses.physical_predicate_set_count,
+                    0,
+                ),
+                physical_predicate_set_ids=remap_ids(
+                    licenses.physical_predicate_set_ids
+                ),
+            ),
+            output_contributions=outputs.replace(
+                physical_predicate_set_count=jnp.where(
+                    within_capacity,
+                    outputs.physical_predicate_set_count,
+                    0,
+                ),
+                physical_predicate_set_ids=remap_ids(
+                    outputs.physical_predicate_set_ids
+                ),
+            ),
+            play_connections=connections.replace(
+                physical_predicate_set_count=jnp.where(
+                    within_capacity,
+                    connections.physical_predicate_set_count,
+                    0,
+                ),
+                physical_predicate_set_ids=remap_ids(
+                    connections.physical_predicate_set_ids
+                ),
+            ),
+        ),
+        within_capacity,
+    )
+
+
 def _physical_predicate_set_semantic_atoms(
     predicate_sets: PhysicalPredicateSetTable,
     referenced_sets: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Flatten referenced DNF atoms for exact physical cell partitioning."""
+    *,
+    row_capacity: int | None = None,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Pack referenced DNF atoms for exact physical cell partitioning.
+
+    ``row_capacity`` bounds the request-local working set independently of the
+    global predicate table. Overflow publishes no set atoms and is returned to
+    the caller, which must surface the failed capacity proof.
+    """
+
+    table_capacity = predicate_sets.valid.size
+    row_capacity = table_capacity if row_capacity is None else row_capacity
+    if not 0 < row_capacity <= table_capacity:
+        raise ValueError("physical predicate-set working capacity is invalid")
+
+    referenced_count = jnp.sum(referenced_sets, dtype=jnp.int32)
+    within_capacity = referenced_count <= row_capacity
+    packed_set_ids = jnp.nonzero(
+        referenced_sets,
+        size=row_capacity,
+        fill_value=0,
+    )[0]
+    set_axis = jnp.arange(row_capacity, dtype=jnp.int32)
+    set_active = within_capacity & (set_axis < referenced_count)
 
     clause_axis = jnp.arange(
         MAX_PHYSICAL_PREDICATE_CLAUSES,
         dtype=jnp.int32,
     )
-    clause_active = clause_axis[None, :] < predicate_sets.clause_count[:, None]
+    clause_count = predicate_sets.clause_count[packed_set_ids]
+    clause_active = set_active[:, None] & (
+        clause_axis[None, :] < clause_count[:, None]
+    )
     atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
-    atom_active = atom_axis[None, None, :] < predicate_sets.atom_count[:, :, None]
-    valid = referenced_sets[:, None, None] & clause_active[:, :, None] & atom_active
+    atom_count = predicate_sets.atom_count[packed_set_ids]
+    atom_active = atom_axis[None, None, :] < atom_count[:, :, None]
+    valid = clause_active[:, :, None] & atom_active
     return (
         valid.reshape(-1),
-        predicate_sets.physical_card_ids.reshape(-1),
-        predicate_sets.identity_masks.reshape(-1),
+        predicate_sets.physical_card_ids[packed_set_ids].reshape(-1),
+        predicate_sets.identity_masks[packed_set_ids].reshape(-1),
+        within_capacity,
     )
 
 
@@ -4923,6 +5152,7 @@ def _compile_exact_semantic_program(
     program: GuardedTemporalConstraintProgram,
     *,
     selected_action_id: jnp.ndarray | None = None,
+    physical_predicate_set_capacity: int | None = None,
 ) -> ExactSemanticProgram:
     """Pack only physical predicates capable of changing requested semantics."""
 
@@ -5020,10 +5250,11 @@ def _compile_exact_semantic_program(
             ),
         ),
     )
-    set_atom_valid, set_atom_cards, set_atom_masks = (
+    set_atom_valid, set_atom_cards, set_atom_masks, sets_within_capacity = (
         _physical_predicate_set_semantic_atoms(
             program.physical_predicate_sets,
             referenced_sets,
+            row_capacity=physical_predicate_set_capacity,
         )
     )
     valid = jnp.concatenate(
@@ -5062,6 +5293,7 @@ def _compile_exact_semantic_program(
         count=count,
         physical_card_id=jnp.where(prefix_valid, cards[selected], -1),
         identity_mask=jnp.where(prefix_valid, masks[selected], jnp.uint32(0)),
+        within_capacity=sets_within_capacity,
     )
 
 
@@ -5159,11 +5391,16 @@ def _selected_interpretation_reducers(
         if physical_identity_domains is None
         else physical_identity_domains
     )
+    predicate_set_truth = physical_predicate_set_truth(
+        program.physical_predicate_sets,
+        semantic_domains,
+    )
     formula_truth = predicate_formula_truth(
         program,
         frame_id,
         state,
         semantic_domains,
+        predicate_set_truth=predicate_set_truth,
     )
     safe_guards = jnp.maximum(licenses.guard_id, 0)
     guard_active = (licenses.guard_id < 0) | (
@@ -5202,6 +5439,7 @@ def _selected_interpretation_reducers(
             licenses.physical_predicate_set_ids,
             licenses.physical_predicate_set_expected,
             physical_identity_domains,
+            predicate_set_truth,
         )[1]
     )
     license_formula_active = _predicate_formula_gate_holds(
@@ -8035,6 +8273,7 @@ def _compile_root_license_semantic_program(
     license_count: jnp.ndarray,
     license_row_capacity: int | None = None,
     physical_predicate_width: int | None = None,
+    physical_predicate_set_capacity: int | None = None,
 ) -> ExactSemanticProgram:
     """Pack physical predicates that can change one root's legal-action facts."""
 
@@ -8047,10 +8286,17 @@ def _compile_root_license_semantic_program(
         if physical_predicate_width is None
         else physical_predicate_width
     )
+    physical_predicate_set_capacity = (
+        predicate_sets.valid.size
+        if physical_predicate_set_capacity is None
+        else physical_predicate_set_capacity
+    )
     if not 0 < license_row_capacity <= source_capacity:
         raise ValueError("root Action License capacity is invalid")
     if not 0 < physical_predicate_width <= source_predicate_width:
         raise ValueError("root physical predicate width is invalid")
+    if not 0 < physical_predicate_set_capacity <= predicate_sets.valid.size:
+        raise ValueError("root physical predicate-set capacity is invalid")
 
     relative_row = jnp.arange(license_row_capacity, dtype=jnp.int32)
     absolute_row = license_start + relative_row
@@ -8115,10 +8361,11 @@ def _compile_root_license_semantic_program(
                 ),
             ),
         )
-    set_atom_valid, set_atom_cards, set_atom_masks = (
+    set_atom_valid, set_atom_cards, set_atom_masks, sets_within_capacity = (
         _physical_predicate_set_semantic_atoms(
             predicate_sets,
             referenced_sets,
+            row_capacity=physical_predicate_set_capacity,
         )
     )
     valid = jnp.concatenate((valid.reshape(-1), set_atom_valid))
@@ -8137,6 +8384,7 @@ def _compile_root_license_semantic_program(
         count=count,
         physical_card_id=jnp.where(prefix_valid, cards, -1),
         identity_mask=jnp.where(prefix_valid, masks, jnp.uint32(0)),
+        within_capacity=sets_within_capacity,
     )
 
 
@@ -8261,11 +8509,16 @@ def _multi_root_rule_violation(
     empty = jnp.zeros((NUM_CLASSIFIERS, MAX_ACTIONS), dtype=jnp.bool_)
     end = jnp.minimum(license_start + license_count, licenses.valid.size)
     transition_count = source_transition_mask.shape[0]
+    predicate_set_truth = physical_predicate_set_truth(
+        program.physical_predicate_sets,
+        physical_identity_domains,
+    )
     formula_truth = predicate_formula_truth(
         program,
         frame_id,
         state,
         physical_identity_domains,
+        predicate_set_truth=predicate_set_truth,
     )
 
     def reduce_license(row_id, reducers):
@@ -8348,6 +8601,7 @@ def _multi_root_rule_violation(
             licenses.physical_predicate_set_ids[row_id],
             licenses.physical_predicate_set_expected[row_id],
             physical_identity_domains,
+            predicate_set_truth,
         )[1]
         formula_active = _predicate_formula_gate_holds(
             formula_truth,
@@ -8649,6 +8903,7 @@ def _enumerate_multi_root_program(
     knowledge_queries_enabled: bool = True,
     license_row_capacity: int | None = None,
     physical_predicate_width: int | None = None,
+    physical_predicate_set_capacity: int | None = None,
 ) -> MultiRootExactSummary:
     """Run one shared decision traversal for every exact semantic root.
 
@@ -8673,6 +8928,8 @@ def _enumerate_multi_root_program(
             semantic root. ``None`` retains the generic full table.
         physical_predicate_width: Static physical predicate slots retained per
             Action License. ``None`` retains the generic full width.
+        physical_predicate_set_capacity: Static physical-set rows addressable
+            from one root. ``None`` retains the global table capacity.
 
     Returns:
         Per-root satisfiability, universal violations, and knowledge work.
@@ -8716,6 +8973,28 @@ def _enumerate_multi_root_program(
         & license_boundary_in_range
         & active_root_boundaries[safe_license_boundary]
     )
+    shared_predicate_set_capacity = (
+        program.physical_predicate_sets.valid.size
+        if physical_predicate_set_capacity is None
+        else min(
+            program.physical_predicate_sets.valid.size,
+            root_valid.size * physical_predicate_set_capacity,
+        )
+    )
+    program, shared_predicate_sets_within_capacity = (
+        _compact_referenced_physical_predicate_sets(
+            program,
+            row_capacity=shared_predicate_set_capacity,
+            license_row_requested=active_licenses,
+            output_row_requested=jnp.zeros_like(
+                program.output_contributions.valid
+            ),
+            connection_row_requested=jnp.zeros_like(
+                program.play_connections.valid
+            ),
+        )
+    )
+    licenses = program.action_licenses
     license_start, license_count = _root_license_ranges(
         licenses,
         root_boundary,
@@ -8731,6 +9010,7 @@ def _enumerate_multi_root_program(
             license_count=coordinate[3],
             license_row_capacity=license_row_capacity,
             physical_predicate_width=physical_predicate_width,
+            physical_predicate_set_capacity=physical_predicate_set_capacity,
         ),
         (
             root_boundary,
@@ -8739,6 +9019,13 @@ def _enumerate_multi_root_program(
             license_count,
         ),
     )
+    root_semantics_within_capacity = semantic_programs.within_capacity
+    semantic_working_sets_within_capacity = (
+        shared_predicate_sets_within_capacity
+        & jnp.all(~exact_root_valid | root_semantics_within_capacity)
+    )
+    exact_root_valid &= root_semantics_within_capacity
+    active_root_ids, active_root_count = _active_row_ids(exact_root_valid)
     relevant = _scoped_relevant_decisions(
         program,
         active_frames=active_frames,
@@ -8824,6 +9111,7 @@ def _enumerate_multi_root_program(
                         count=semantic_programs.count[root_id],
                         physical_card_id=semantic_programs.physical_card_id[root_id],
                         identity_mask=semantic_programs.identity_mask[root_id],
+                        within_capacity=semantic_programs.within_capacity[root_id],
                     ),
                     state=solved,
                     aggregate=value[0],
@@ -8898,20 +9186,43 @@ def _enumerate_multi_root_program(
         universal_rule_violation_mask=(
             satisfiable[:, None] & aggregate.universal_rule_violation
         ),
+        within_capacity=semantic_working_sets_within_capacity,
         knowledge_work=work_counts,
     )
 
 
 def slice_full_diagnostic_program(
     compiled: CompiledFullDiagnosticProgram,
+    *,
+    physical_predicate_set_capacity: int | None = None,
 ) -> FullDiagnosticProgramSlice:
     """Retain only roots that can affect full-diagnostic semantics."""
 
+    predicate_set_capacity = (
+        compiled.program.physical_predicate_sets.valid.size
+        if physical_predicate_set_capacity is None
+        else physical_predicate_set_capacity
+    )
+    compact_program, predicate_sets_within_capacity = (
+        _compact_referenced_physical_predicate_sets(
+            compiled.program,
+            row_capacity=predicate_set_capacity,
+        )
+    )
+    semantic_program = _compile_exact_semantic_program(
+        compact_program,
+        physical_predicate_set_capacity=predicate_set_capacity,
+    )
     return FullDiagnosticProgramSlice(
-        program=compiled.program,
+        program=compact_program,
         frame_id=compiled.frame_id,
-        semantic_program=_compile_exact_semantic_program(compiled.program),
-        relevant_decision_mask=_future_relevant_decisions(compiled.program),
+        semantic_program=semantic_program.replace(
+            within_capacity=(
+                semantic_program.within_capacity
+                & predicate_sets_within_capacity
+            )
+        ),
+        relevant_decision_mask=_future_relevant_decisions(compact_program),
     )
 
 
@@ -8973,7 +9284,7 @@ def solve_full_diagnostic_exact(
     _validate_active_work_window(active_work_window)
     if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
         raise ValueError("performance cache capacities must be non-negative")
-    return _enumerate_exact_program(
+    result = _enumerate_exact_program(
         root.sliced.program,
         frame_id=root.sliced.frame_id,
         initial_decision_domains=root.solver_state.decision_domains,
@@ -8990,6 +9301,14 @@ def solve_full_diagnostic_exact(
         diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
         materialize_diagnoses=materialize_diagnoses,
     )
+    return result.replace(
+        diagnoses=result.diagnoses.replace(
+            capacity_exceeded=(
+                result.diagnoses.capacity_exceeded
+                | ~root.sliced.semantic_program.within_capacity
+            )
+        )
+    )
 
 
 def _solve_exact_program(
@@ -9005,6 +9324,7 @@ def _solve_exact_program(
     diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
     diagnosis_guard_clause_capacity: int = (DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY),
     materialize_diagnoses: bool = True,
+    physical_predicate_set_capacity: int | None = None,
 ) -> ExactSolveResult:
     """Solve every compatible source state without ranking explanations.
 
@@ -9046,7 +9366,10 @@ def _solve_exact_program(
         raise ValueError("diagnosis guard-clause capacity must be positive")
 
     compiled = CompiledFullDiagnosticProgram(program=program, frame_id=frame_id)
-    sliced = slice_full_diagnostic_program(compiled)
+    sliced = slice_full_diagnostic_program(
+        compiled,
+        physical_predicate_set_capacity=physical_predicate_set_capacity,
+    )
     root = propagate_and_canonicalize_full_diagnostic(sliced)
     return solve_full_diagnostic_exact(
         root,
@@ -9070,6 +9393,7 @@ def _solve_exact_program(
         "active_work_window",
         "diagnosis_capacity",
         "diagnosis_guard_clause_capacity",
+        "physical_predicate_set_capacity",
     ),
 )
 def solve_exact_program(
@@ -9084,6 +9408,7 @@ def solve_exact_program(
     active_work_window: int = 1,
     diagnosis_capacity: int = DEFAULT_DIAGNOSIS_CAPACITY,
     diagnosis_guard_clause_capacity: int = (DEFAULT_DIAGNOSIS_GUARD_CLAUSE_CAPACITY),
+    physical_predicate_set_capacity: int | None = None,
 ) -> ExactSolveResult:
     """Materialize every exact correlated diagnosis for full diagnostics.
 
@@ -9103,6 +9428,8 @@ def solve_exact_program(
         active_work_window: Positive fixed number of Work Arena lanes.
         diagnosis_capacity: Correctness-bearing HSM Diagnosis row capacity.
         diagnosis_guard_clause_capacity: Exact clauses per diagnosis signature.
+        physical_predicate_set_capacity: Request-local referenced physical-set
+            rows. ``None`` retains the global table capacity.
 
     Returns:
         The exact fixed-shape full-diagnostic aggregate.
@@ -9123,6 +9450,7 @@ def solve_exact_program(
         diagnosis_capacity=diagnosis_capacity,
         diagnosis_guard_clause_capacity=diagnosis_guard_clause_capacity,
         materialize_diagnoses=True,
+        physical_predicate_set_capacity=physical_predicate_set_capacity,
     )
 
 
@@ -9477,6 +9805,7 @@ def solve_exact_selected_program(
         "knowledge_queries_enabled",
         "license_row_capacity",
         "physical_predicate_width",
+        "physical_predicate_set_capacity",
     ),
 )
 def solve_exact_multi_root(
@@ -9497,6 +9826,7 @@ def solve_exact_multi_root(
     knowledge_queries_enabled: bool = True,
     license_row_capacity: int | None = None,
     physical_predicate_width: int | None = None,
+    physical_predicate_set_capacity: int | None = None,
 ) -> MultiRootExactSummary:
     """Solve all historical semantic roots in one diagnosis-free exact pass.
 
@@ -9531,6 +9861,8 @@ def solve_exact_multi_root(
             semantic root. ``None`` retains the generic full table.
         physical_predicate_width: Static physical predicate slots retained per
             Action License. ``None`` retains the generic full width.
+        physical_predicate_set_capacity: Static physical-set rows addressable
+            from one root. ``None`` retains the global table capacity.
 
     Returns:
         Per-root satisfiability and universal violation facts only.
@@ -9582,4 +9914,5 @@ def solve_exact_multi_root(
         knowledge_queries_enabled=knowledge_queries_enabled,
         license_row_capacity=license_row_capacity,
         physical_predicate_width=physical_predicate_width,
+        physical_predicate_set_capacity=physical_predicate_set_capacity,
     )

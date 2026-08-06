@@ -398,7 +398,8 @@ def test_selected_license_working_sets_use_the_manifest_root_bound() -> None:
     """Selected exact work does not retain the all-boundary license carrier."""
 
     manifest = h_group_manifests.generate_fixed_selected_action_manifest(2)
-    licenses = h_group_program.empty_constraint_program(manifest).action_licenses
+    program = h_group_program.empty_constraint_program(manifest)
+    licenses = program.action_licenses
     source_rows = slice(10, 13)
     licenses = licenses.replace(
         count=jnp.asarray(3, dtype=jnp.int32),
@@ -419,6 +420,11 @@ def test_selected_license_working_sets_use_the_manifest_root_bound() -> None:
         manifest.topology.num_players,
         manifest.topology.hand_size,
     )
+    root_predicate_set_capacity = (
+        h_group_manifests.guarded_clue_physical_predicate_set_count(
+            manifest.topology.num_players
+        )
+    )
     selected_rows = licenses.valid & (licenses.action_id == 5)
 
     selected = h_group_compiler._compact_action_licenses(
@@ -436,6 +442,7 @@ def test_selected_license_working_sets_use_the_manifest_root_bound() -> None:
         license_count=jnp.asarray(3, dtype=jnp.int32),
         license_row_capacity=root_license_capacity,
         physical_predicate_width=manifest.topology.hand_size,
+        physical_predicate_set_capacity=root_predicate_set_capacity,
     )
 
     assert selected.valid.shape == (root_license_capacity,)
@@ -446,11 +453,12 @@ def test_selected_license_working_sets_use_the_manifest_root_bound() -> None:
     assert int(selected.count) == 3
     assert semantic.physical_card_id.shape == (
         root_license_capacity * manifest.topology.hand_size
-        + program.physical_predicate_sets.valid.size
+        + root_predicate_set_capacity
         * h_group_contract.MAX_PHYSICAL_PREDICATE_CLAUSES
         * h_group_contract.MAX_PHYSICAL_PREDICATE_ATOMS,
     )
     assert int(semantic.count) == 3
+    assert bool(semantic.within_capacity)
 
 
 def test_selected_opportunity_carrier_has_one_action_column() -> None:
@@ -499,6 +507,71 @@ def test_exact_multi_root_fold_visits_only_runtime_active_rows() -> None:
     assert int(visit_count) == 2
 
 
+def _minimal_compiled_multi_root(
+    program: h_group_program.GuardedTemporalConstraintProgram,
+    roots: h_group_compiler.CompiledSemanticRootIndex,
+) -> h_group_compiler.CompiledMultiRootSemantics:
+    """Build unused guarded carriers for Mistaken-Action unit tests."""
+
+    root_count = roots.valid.size
+    empty = h_group_compiler._empty_clue_physical_semantic_opportunities()
+    clue_semantics = h_group_compiler.CompiledCluePhysicalSemantics(
+        focus_identity_mask=empty.focus_identity_mask,
+        predicate_set_id=jnp.full(
+            (5, MAX_PLAYERS + 1),
+            -1,
+            dtype=jnp.int32,
+        ),
+        focus_card_id=empty.focus_card_id,
+        finesse_valid=empty.finesse_valid,
+        finesse_owner=empty.finesse_owner,
+        finesse_card_id=empty.finesse_card_id,
+        finesse_prerequisite_count=empty.finesse_prerequisite_count,
+        finesse_prerequisite_card_ids=empty.finesse_prerequisite_card_ids,
+        finesse_prerequisite_identity_masks=(
+            empty.finesse_prerequisite_identity_masks
+        ),
+        two_save_valid=empty.two_save_valid,
+        save_principle_valid=empty.save_principle_valid,
+    )
+    batched_clue_semantics = jax.tree.map(
+        lambda value: jnp.broadcast_to(value, (root_count,) + value.shape),
+        clue_semantics,
+    )
+    return h_group_compiler.CompiledMultiRootSemantics(
+        program=program,
+        roots=roots,
+        root_legal_action_mask=jnp.zeros(
+            (root_count, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
+        root_source_transition_mask=jnp.zeros(
+            (root_count, MAX_TRANSITIONS),
+            dtype=jnp.bool_,
+        ),
+        root_focused_meaning_action_id=jnp.full(
+            (root_count, MAX_ACTIONS),
+            -1,
+            dtype=jnp.int16,
+        ),
+        root_focused_meaning_valid=jnp.zeros(
+            (root_count, MAX_ACTIONS),
+            dtype=jnp.bool_,
+        ),
+        root_focused_meaning_physical_card_id=jnp.full(
+            (root_count, MAX_ACTIONS),
+            -1,
+            dtype=jnp.int32,
+        ),
+        root_focused_meaning_identity_mask=jnp.zeros(
+            (root_count, MAX_ACTIONS),
+            dtype=jnp.uint32,
+        ),
+        clue_physical_semantics=batched_clue_semantics,
+        physical_semantics_within_capacity=jnp.asarray(True, dtype=jnp.bool_),
+    )
+
+
 def test_mistaken_fixed_point_skips_history_without_violation_licenses() -> None:
     """A historical Follow-only action cannot become a Mistaken Action."""
 
@@ -530,14 +603,9 @@ def test_mistaken_fixed_point_skips_history_without_violation_licenses() -> None
             dtype=jnp.uint32,
         ),
     )
-    compiled = h_group_compiler.CompiledMultiRootSemantics(
-        program=program.replace(action_licenses=licenses),
-        roots=roots,
-        root_legal_action_mask=jnp.zeros((2, MAX_ACTIONS), dtype=jnp.bool_),
-        root_source_transition_mask=jnp.zeros(
-            (2, MAX_TRANSITIONS),
-            dtype=jnp.bool_,
-        ),
+    compiled = _minimal_compiled_multi_root(
+        program.replace(action_licenses=licenses),
+        roots,
     )
     initial = empty_hsm_result(
         generation_id=jnp.asarray(1, dtype=jnp.uint32),
@@ -557,10 +625,11 @@ def test_mistaken_fixed_point_skips_history_without_violation_licenses() -> None
                 (2, NUM_CLASSIFIERS),
                 dtype=jnp.bool_,
             ),
+            within_capacity=jnp.asarray(True, dtype=jnp.bool_),
             knowledge_work=work,
         )
 
-    resolved, work = h_group_compiler._resolve_mistaken_actions(
+    resolved, work, within_capacity = h_group_compiler._resolve_mistaken_actions(
         _selected_request(jnp.asarray(1, dtype=jnp.int16)),
         compiled,
         initial,
@@ -568,6 +637,7 @@ def test_mistaken_fixed_point_skips_history_without_violation_licenses() -> None
     )
 
     assert not bool(jnp.any(resolved.valid))
+    assert bool(within_capacity)
     assert int(work.matching_requests) == 0
 
 
@@ -602,14 +672,9 @@ def test_mistaken_fixed_point_counts_actual_passes_and_historical_roots() -> Non
             dtype=jnp.uint32,
         ),
     )
-    compiled = h_group_compiler.CompiledMultiRootSemantics(
-        program=program.replace(action_licenses=licenses),
-        roots=roots,
-        root_legal_action_mask=jnp.zeros((2, MAX_ACTIONS), dtype=jnp.bool_),
-        root_source_transition_mask=jnp.zeros(
-            (2, MAX_TRANSITIONS),
-            dtype=jnp.bool_,
-        ),
+    compiled = _minimal_compiled_multi_root(
+        program.replace(action_licenses=licenses),
+        roots,
     )
     request = _selected_request(jnp.asarray(1, dtype=jnp.int16))
     initial = empty_hsm_result(
@@ -627,10 +692,11 @@ def test_mistaken_fixed_point_counts_actual_passes_and_historical_roots() -> Non
                 (2, NUM_CLASSIFIERS),
                 dtype=jnp.bool_,
             ),
+            within_capacity=jnp.asarray(True, dtype=jnp.bool_),
             knowledge_work=h_group_solver.empty_knowledge_work_counts(),
         )
 
-    _, work = h_group_compiler._resolve_mistaken_actions(
+    _, work, within_capacity = h_group_compiler._resolve_mistaken_actions(
         request,
         compiled,
         initial,
@@ -640,15 +706,16 @@ def test_mistaken_fixed_point_counts_actual_passes_and_historical_roots() -> Non
     assert int(work.mistaken_action_fixed_point_passes) == 1
     assert int(work.historical_multi_root_solver_invocations) == 1
     assert int(work.historical_roots_evaluated) == 1
+    assert bool(within_capacity)
 
 
 @pytest.mark.parametrize(
     ("num_players", "guards", "action_licenses", "sources"),
     (
-        (2, 99, 10_170, 89),
-        (3, 100, 15_228, 80),
-        (4, 109, 10_720, 79),
-        (5, 112, 9_782, 72),
+        (2, 99, 14_715, 89),
+        (3, 100, 21_318, 80),
+        (4, 109, 18_967, 79),
+        (5, 112, 19_934, 72),
     ),
 )
 def test_fixed_selected_manifest_proves_each_supported_topology(
@@ -676,7 +743,10 @@ def test_good_touch_duplicate_licenses_have_a_dedicated_capacity_domain() -> Non
     assert h_group_manifests.license_contribution_count(hand_size) == 7
     assert h_group_manifests.correlated_duplicate_predicate_count(3, hand_size) == 125
     assert h_group_manifests.selected_action_license_count(3, hand_size) == (
-        NUM_CLASSIFIERS * 7 + 125
+        NUM_CLASSIFIERS * 7
+        + 125
+        + h_group_manifests.guarded_clue_action_license_count(3)
+        + h_group_manifests.conditional_geometry_action_license_count(hand_size)
     )
 
 
@@ -704,8 +774,9 @@ def test_historical_multi_root_solver_scans_one_action_license_domain() -> None:
             ("program",),
             {
                 "root_valid": "roots",
-                "license_row_capacity": 113,
+                "license_row_capacity": 158,
                 "physical_predicate_width": MAX_HAND_SIZE,
+                "physical_predicate_set_capacity": 15,
             },
         )
     ]
@@ -716,8 +787,8 @@ def test_historical_multi_root_solver_scans_one_action_license_domain() -> None:
     (
         ((), 1),
         ((5,), 63),
-        ((10,), 113),
-        ((5, 10, 20, 48), 176),
+        ((10,), 248),
+        ((5, 10, 20, 48), 311),
     ),
 )
 def test_current_root_license_capacity_uses_only_legal_semantic_actions(
@@ -771,7 +842,7 @@ def test_exact_stage_binding_compacts_current_root_without_truncation() -> None:
         ].set(jnp.uint32(1)),
     )
     target_rows = licenses.valid & (licenses.root_boundary == 1)
-    calls: list[tuple[int, int]] = []
+    calls: list[tuple[int, int, int]] = []
 
     def exact_operation(
         current_licenses: h_group_program.ActionLicenseTable,
@@ -779,11 +850,16 @@ def test_exact_stage_binding_compacts_current_root_without_truncation() -> None:
         *,
         current_license_capacity: int,
         current_physical_predicate_width: int,
+        current_physical_predicate_set_capacity: int,
         capacity_manifest: h_group_manifests.CapacityManifest,
     ) -> tuple[h_group_program.ActionLicenseTable, jax.Array]:
         assert capacity_manifest is manifest
         calls.append(
-            (current_license_capacity, current_physical_predicate_width)
+            (
+                current_license_capacity,
+                current_physical_predicate_width,
+                current_physical_predicate_set_capacity,
+            )
         )
         return h_group_compiler._compact_current_root_action_licenses(
             current_licenses,
@@ -803,9 +879,9 @@ def test_exact_stage_binding_compacts_current_root_without_truncation() -> None:
         capacity_manifest=manifest,
     )
 
-    assert calls == [(113, MAX_HAND_SIZE)]
-    assert compacted.valid.shape == (113,)
-    assert compacted.physical_card_ids.shape == (113, MAX_HAND_SIZE)
+    assert calls == [(248, MAX_HAND_SIZE, 65)]
+    assert compacted.valid.shape == (248,)
+    assert compacted.physical_card_ids.shape == (248, MAX_HAND_SIZE)
     assert int(compacted.count) == 3
     assert bool(within_capacity)
 

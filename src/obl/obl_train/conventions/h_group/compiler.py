@@ -73,7 +73,6 @@ from .contract import (
     HSMResult,
     MistakenActions,
     ObligationKind,
-    Obligations,
     SolverDiagnostics,
     empty_hsm_result,
 )
@@ -82,7 +81,9 @@ from .manifests import (
     CorrectnessCapacities,
     ProgramTable,
     correlated_duplicate_predicate_count,
+    guarded_clue_physical_predicate_set_count,
     license_contribution_count,
+    root_action_license_count,
     selected_action_license_count,
 )
 from .program import (
@@ -95,6 +96,7 @@ from .program import (
     LicenseKind,
     OutputContributionTable,
     OutputKind,
+    PredicateFormulaKind,
     ProgressState,
     WitnessKind,
     compiled_program_invariant_defect as _program_invariant_defect,
@@ -6473,11 +6475,6 @@ def _compile_action_license_opportunities(
         blocked_finesse_owner=blocked_finesse_owner,
     )
     waiting_play = exact_connections.waiting_play
-    peer_meaning = ready | waiting_play | five_save | two_save | critical_save
-    follow_domain = domain & jnp.bitwise_or.reduce(
-        jnp.where(peer_meaning, identity_bits, jnp.uint32(0))
-    )
-    violation_domain = domain & ~follow_domain
 
     literal_recipient_masks = literal_by_player[recipient]
     known_trash = (
@@ -6599,6 +6596,22 @@ def _compile_action_license_opportunities(
         giver_visible_is_chop=giver_visible_is_chop,
         two_save_structural=two_save_structural,
     )
+    guarded_two_save_identity_mask = jnp.bitwise_or.reduce(
+        jnp.where(
+            clue_physical_semantics.two_save_valid,
+            clue_physical_semantics.focus_identity_mask,
+            jnp.uint32(0),
+        )
+    )
+    conditional_two_save = (
+        guarded_two_save_identity_mask & identity_bits
+    ) != 0
+    two_save &= ~conditional_two_save
+    peer_meaning = ready | waiting_play | five_save | two_save | critical_save
+    follow_domain = domain & jnp.bitwise_or.reduce(
+        jnp.where(peer_meaning, identity_bits, jnp.uint32(0))
+    )
+    violation_domain = domain & ~follow_domain
     if retained_action_id is None:
         rule_follow = classification.rule_follow_mask
         rule_violation = classification.rule_violation_mask
@@ -7274,6 +7287,12 @@ def _compact_action_licenses(
             licenses.physical_predicate_set_expected[packed],
             True,
         ),
+        formula_id=jnp.where(valid, licenses.formula_id[packed], -1),
+        formula_expected=jnp.where(
+            valid,
+            licenses.formula_expected[packed],
+            True,
+        ),
         kind=jnp.where(valid, licenses.kind[packed], 0).astype(jnp.uint8),
     )
 
@@ -7391,34 +7410,74 @@ def _mask_invalid_projected_rows(tree, padding, row_valid):
 
 
 @struct.dataclass
-class GuardedResultSemanticReferences:
-    """Predicate-set IDs aligned with compiler-augmented public row carriers."""
+class GuardedSemanticRowReferences:
+    """Canonical semantic guard aligned with one fixed-capacity row table."""
 
-    connection_predicate_set_id: jnp.ndarray
-    obligation_predicate_set_id: jnp.ndarray
+    predicate_set_count: jnp.ndarray
+    predicate_set_ids: jnp.ndarray
+    predicate_set_expected: jnp.ndarray
+    predicate_source_transition: jnp.ndarray
+    formula_id: jnp.ndarray
+    formula_expected: jnp.ndarray
+
+
+@struct.dataclass
+class GuardedResultSemanticReferences:
+    """Canonical guards for compiler-augmented result relationships."""
+
+    connections: GuardedSemanticRowReferences
+    obligations: GuardedSemanticRowReferences
+
+
+def _guarded_semantic_row_references(
+    capacity: int,
+    predicate_width: int = MAX_HAND_SIZE,
+) -> GuardedSemanticRowReferences:
+    """Return empty canonical guard storage for one semantic row table."""
+
+    predicate_shape = (capacity, predicate_width)
+    return GuardedSemanticRowReferences(
+        predicate_set_count=jnp.zeros((capacity,), dtype=jnp.int32),
+        predicate_set_ids=jnp.full(predicate_shape, -1, dtype=jnp.int32),
+        predicate_set_expected=jnp.ones(predicate_shape, dtype=jnp.bool_),
+        predicate_source_transition=jnp.full(
+            predicate_shape,
+            -1,
+            dtype=jnp.int16,
+        ),
+        formula_id=jnp.full((capacity,), -1, dtype=jnp.int32),
+        formula_expected=jnp.ones((capacity,), dtype=jnp.bool_),
+    )
 
 
 def _append_guarded_finesse_relationships(
     result: HSMResult,
     semantics: CompiledCluePhysicalSemantics,
-    target_root_id: jnp.ndarray,
-    source_transition: jnp.ndarray,
+    root_valid: jnp.ndarray,
+    source_transition_by_root: jnp.ndarray,
 ) -> tuple[HSMResult, GuardedResultSemanticReferences]:
-    """Append every owner-specific conditional Finesse relationship once.
+    """Append every root's owner-specific conditional Finesse relationship.
 
     Args:
         result: Base semantic projection for the selected root.
         semantics: Packed guarded clue metadata for every semantic root.
-        target_root_id: Root owning the selected Replay Boundary.
-        source_transition: Canonical Transition that emitted the clue.
+        root_valid: Semantic roots available at the selected Replay Boundary.
+        source_transition_by_root: Canonical Transition owned by every root.
 
     Returns:
         Augmented result plus physical-set IDs aligned with added relationship
         rows. Overflow is all-or-nothing and marks result capacity invalid.
     """
 
-    root = jax.tree.map(lambda value: value[target_root_id], semantics)
-    alternative_valid = root.finesse_valid.reshape(-1)
+    root_count = semantics.finesse_valid.shape[0]
+    if root_valid.shape != (root_count,):
+        raise ValueError("guarded Finesse root mask must align with semantics")
+    if source_transition_by_root.shape != (root_count,):
+        raise ValueError("guarded Finesse sources must align with semantics")
+
+    alternative_valid = (
+        semantics.finesse_valid & root_valid[:, None, None]
+    ).reshape(-1)
     alternative_count = jnp.sum(alternative_valid, dtype=jnp.int32)
     connection_capacity = result.play_connections.valid.size
     obligation_capacity = result.obligations.valid.size
@@ -7444,15 +7503,23 @@ def _append_guarded_finesse_relationships(
         within_capacity
         & (alternative_axis < alternative_count)
     )
-    lane = packed_alternative // MAX_PLAYERS
-    owner = packed_alternative % MAX_PLAYERS
+    alternatives_per_root = _MAX_HISTORICAL_FOCUS_LANES * MAX_PLAYERS
+    root_id = packed_alternative // alternatives_per_root
+    root_alternative = packed_alternative % alternatives_per_root
+    lane = root_alternative // MAX_PLAYERS
+    owner = root_alternative % MAX_PLAYERS
+    source_transition = source_transition_by_root[root_id]
     connection_row = existing_connection_count + alternative_axis
     obligation_row = existing_obligation_count + alternative_axis
-    focus_identity_mask = root.focus_identity_mask[lane]
-    prerequisite_count = root.finesse_prerequisite_count[lane, owner]
-    internal_prerequisite_cards = root.finesse_prerequisite_card_ids[lane, owner]
+    focus_identity_mask = semantics.focus_identity_mask[root_id, lane]
+    prerequisite_count = semantics.finesse_prerequisite_count[
+        root_id, lane, owner
+    ]
+    internal_prerequisite_cards = semantics.finesse_prerequisite_card_ids[
+        root_id, lane, owner
+    ]
     internal_prerequisite_masks = (
-        root.finesse_prerequisite_identity_masks[lane, owner]
+        semantics.finesse_prerequisite_identity_masks[root_id, lane, owner]
     )
     internal_prerequisite_identity = jnp.argmax(
         (
@@ -7496,7 +7563,11 @@ def _append_guarded_finesse_relationships(
             mode="drop",
         ),
         focus_card_id=result.play_connections.focus_card_id.at[connection_row].set(
-            jnp.where(append_valid, root.focus_card_id, -1).astype(jnp.int8),
+            jnp.where(
+                append_valid,
+                semantics.focus_card_id[root_id],
+                -1,
+            ).astype(jnp.int8),
             mode="drop",
         ),
         focus_identity_mask=(
@@ -7530,7 +7601,7 @@ def _append_guarded_finesse_relationships(
             )
         ),
     )
-    candidate_card = root.finesse_card_id[lane, owner]
+    candidate_card = semantics.finesse_card_id[root_id, lane, owner]
     candidate_identity_mask = internal_prerequisite_masks[:, 0]
     obligations = result.obligations.replace(
         valid=result.obligations.valid.at[obligation_row].set(
@@ -7558,13 +7629,19 @@ def _append_guarded_finesse_relationships(
             mode="drop",
         ),
         owner_player=result.obligations.owner_player.at[obligation_row].set(
-            jnp.where(append_valid, root.finesse_owner[lane, owner], -1).astype(
-                jnp.int8
-            ),
+            jnp.where(
+                append_valid,
+                semantics.finesse_owner[root_id, lane, owner],
+                -1,
+            ).astype(jnp.int8),
             mode="drop",
         ),
         focus_card_id=result.obligations.focus_card_id.at[obligation_row].set(
-            jnp.where(append_valid, root.focus_card_id, -1).astype(jnp.int8),
+            jnp.where(
+                append_valid,
+                semantics.focus_card_id[root_id],
+                -1,
+            ).astype(jnp.int8),
             mode="drop",
         ),
         focus_identity_mask=(
@@ -7600,17 +7677,29 @@ def _append_guarded_finesse_relationships(
             )
         ),
     )
-    set_id = root.predicate_set_id[lane, owner]
-    connection_set_id = jnp.full(
+    set_id = semantics.predicate_set_id[root_id, lane, owner]
+    connection_set_count = jnp.zeros(
         (connection_capacity,),
+        dtype=jnp.int32,
+    ).at[connection_row].set(append_valid.astype(jnp.int32), mode="drop")
+    connection_set_ids = jnp.full(
+        (connection_capacity, MAX_HAND_SIZE),
         -1,
         dtype=jnp.int32,
-    ).at[connection_row].set(jnp.where(append_valid, set_id, -1), mode="drop")
-    obligation_set_id = jnp.full(
+    ).at[connection_row, 0].set(
+        jnp.where(append_valid, set_id, -1), mode="drop"
+    )
+    obligation_set_count = jnp.zeros(
         (obligation_capacity,),
+        dtype=jnp.int32,
+    ).at[obligation_row].set(append_valid.astype(jnp.int32), mode="drop")
+    obligation_set_ids = jnp.full(
+        (obligation_capacity, MAX_HAND_SIZE),
         -1,
         dtype=jnp.int32,
-    ).at[obligation_row].set(jnp.where(append_valid, set_id, -1), mode="drop")
+    ).at[obligation_row, 0].set(
+        jnp.where(append_valid, set_id, -1), mode="drop"
+    )
     capacity = result.capacity_diagnostics.replace(
         within_proven_capacity=(
             result.capacity_diagnostics.within_proven_capacity & within_capacity
@@ -7622,6 +7711,36 @@ def _append_guarded_finesse_relationships(
             existing_obligation_count + alternative_count
         ).astype(jnp.int8),
     )
+    connection_references = _guarded_semantic_row_references(
+        connection_capacity
+    )
+    connection_references = connection_references.replace(
+        predicate_set_count=connection_set_count,
+        predicate_set_ids=connection_set_ids,
+        predicate_source_transition=(
+            connection_references.predicate_source_transition.at[
+                connection_row, 0
+            ].set(
+                jnp.where(append_valid, source_transition, -1).astype(jnp.int16),
+                mode="drop",
+            )
+        ),
+    )
+    obligation_references = _guarded_semantic_row_references(
+        obligation_capacity
+    )
+    obligation_references = obligation_references.replace(
+        predicate_set_count=obligation_set_count,
+        predicate_set_ids=obligation_set_ids,
+        predicate_source_transition=(
+            obligation_references.predicate_source_transition.at[
+                obligation_row, 0
+            ].set(
+                jnp.where(append_valid, source_transition, -1).astype(jnp.int16),
+                mode="drop",
+            )
+        ),
+    )
     return (
         result.replace(
             play_connections=connections,
@@ -7629,9 +7748,1036 @@ def _append_guarded_finesse_relationships(
             capacity_diagnostics=capacity,
         ),
         GuardedResultSemanticReferences(
-            connection_predicate_set_id=connection_set_id,
-            obligation_predicate_set_id=obligation_set_id,
+            connections=connection_references,
+            obligations=obligation_references,
         ),
+    )
+
+
+@struct.dataclass
+class ConditionalEffectiveGeometry:
+    """Surviving guarded obligations that can alter later hand geometry."""
+
+    valid: jnp.ndarray
+    obligation_row: jnp.ndarray
+    candidate_card_id: jnp.ndarray
+    candidate_identity_mask: jnp.ndarray
+    owner_player: jnp.ndarray
+    predicate_set_id: jnp.ndarray
+    source_transition: jnp.ndarray
+    within_capacity: jnp.ndarray
+
+
+def _conditional_effective_geometry(
+    archive: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+    references: GuardedResultSemanticReferences,
+    disabled_source_transitions: jnp.ndarray,
+) -> ConditionalEffectiveGeometry:
+    """Pack guarded Prompt/Finesse candidates active before one boundary.
+
+    The returned rows are the canonical conditional part of
+    ``already_gotten(world, boundary)``. Every downstream geometry consumer
+    uses these same candidate, physical-set, and Source coordinates.
+    Overflow is explicit and publishes no partial prefix.
+    """
+
+    obligations = result.obligations
+    safe_source = jnp.clip(
+        obligations.source_transition_index,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    safe_candidate_index = jnp.clip(
+        obligations.current_candidate_index,
+        0,
+        MAX_HAND_SIZE - 1,
+    )
+    candidate_card = jnp.take_along_axis(
+        obligations.candidate_card_ids,
+        safe_candidate_index[:, None],
+        axis=1,
+    )[:, 0]
+    candidate_identity_mask = jnp.take_along_axis(
+        obligations.candidate_identity_masks,
+        safe_candidate_index[:, None],
+        axis=1,
+    )[:, 0]
+    safe_candidate = jnp.clip(candidate_card, 0, MAX_CARDS - 1)
+    predicate_set_id = references.obligations.predicate_set_ids[:, 0]
+    conditional = (
+        obligations.valid
+        & (obligations.source_transition_index >= 0)
+        & (obligations.source_transition_index < request.target_boundary)
+        & ~disabled_source_transitions[safe_source]
+        & (references.obligations.predicate_set_count == 1)
+        & references.obligations.predicate_set_expected[:, 0]
+        & (predicate_set_id >= 0)
+        & (candidate_card >= 0)
+        & (
+            archive.card_zone[request.target_boundary, safe_candidate]
+            == int(CardZone.HAND)
+        )
+        & (
+            archive.card_owner_seat[request.target_boundary, safe_candidate]
+            == obligations.owner_player
+        )
+        & (
+            archive.card_identity_mask[safe_candidate]
+            & candidate_identity_mask
+            != 0
+        )
+    )
+    capacity = MAX_HAND_SIZE
+    count = jnp.sum(conditional, dtype=jnp.int32)
+    within_capacity = count <= capacity
+    axis = jnp.arange(capacity, dtype=jnp.int32)
+    packed_row = jnp.nonzero(
+        conditional,
+        size=capacity,
+        fill_value=0,
+    )[0]
+    valid = within_capacity & (axis < count)
+    return ConditionalEffectiveGeometry(
+        valid=valid,
+        obligation_row=packed_row,
+        candidate_card_id=candidate_card[packed_row],
+        candidate_identity_mask=candidate_identity_mask[packed_row],
+        owner_player=obligations.owner_player[packed_row],
+        predicate_set_id=predicate_set_id[packed_row],
+        source_transition=obligations.source_transition_index[packed_row],
+        within_capacity=within_capacity,
+    )
+
+
+def _append_conditional_ready_focus_connections(
+    archive: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    historical_replay: HistoricalSemanticReplay | None,
+    result: HSMResult,
+    references: GuardedResultSemanticReferences,
+    conditions: ConditionalEffectiveGeometry,
+) -> tuple[HSMResult, GuardedResultSemanticReferences]:
+    """Fork a later Ready-Play focus around surviving guarded obligations.
+
+    A guarded Prompt or Finesse candidate is an invisible clue only in worlds
+    where its owning semantic package survives.  This materializer keeps the
+    ordinary focus row for the false branch and appends the Ready-Play row
+    selected when one such candidate is already gotten.  Both rows reuse the
+    originating physical predicate set with opposite polarity.
+
+    The general waiting-Play path is compiled by the canonical clue compiler;
+    this helper handles the no-prerequisite focus fork without reconstructing
+    Prompt or Finesse ownership.
+    """
+
+    if historical_replay is None:
+        return result, references
+
+    condition_valid = conditions.valid
+    candidate_card = conditions.candidate_card_id
+    condition_set_id = conditions.predicate_set_id
+    condition_source_transition = conditions.source_transition
+
+    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int32)
+    hand_size = archive.hand_size.astype(jnp.int32)
+    clue_start = 2 * hand_size
+    color_span = 5 * (archive.num_players.astype(jnp.int32) - 1)
+    clue_valid = (
+        request.legal_action_mask
+        & (action_axis >= clue_start)
+        & (action_axis < request.noop_action_id.astype(jnp.int32))
+        & ~archive.terminal[request.target_boundary]
+    )
+    is_color = action_axis < clue_start + color_span
+    clue_local = jnp.where(
+        is_color,
+        action_axis - clue_start,
+        action_axis - clue_start - color_span,
+    )
+    recipient_offset = clue_local // 5 + 1
+    recipient = (
+        archive.current_player[request.target_boundary].astype(jnp.int32)
+        + recipient_offset
+    ) % archive.num_players.astype(jnp.int32)
+    clue_value = clue_local % 5
+    cards = archive.hand_card_ids[request.target_boundary, recipient]
+    card_valid = cards >= 0
+    safe_cards = jnp.clip(cards, 0, MAX_CARDS - 1)
+    identities = _representative_identity(archive, safe_cards)
+    attributes = jnp.where(is_color[:, None], identities // 5, identities % 5)
+    touched = card_valid & (attributes == clue_value[:, None]) & clue_valid[:, None]
+    literal_or_unconditional_gotten = (
+        historical_replay.timeline.already_gotten_before[
+            request.target_boundary
+        ]
+    )
+    conditional_card_in_action_hand = (
+        candidate_card[:, None, None] == cards[None, :, :]
+    )
+    gotten_by_slot = (
+        literal_or_unconditional_gotten[safe_cards][None, :, :]
+        | conditional_card_in_action_hand
+    ) & card_valid[None, :, :]
+    focus_slot = select_focus_slot(
+        touched[None, :, :],
+        gotten_by_slot,
+        card_valid[None, :, :],
+        archive.hand_size,
+    )
+    safe_focus_slot = jnp.clip(focus_slot, 0, MAX_HAND_SIZE - 1)
+    focus_card = jnp.take_along_axis(
+        jnp.broadcast_to(cards[None, :, :], gotten_by_slot.shape),
+        safe_focus_slot[..., None],
+        axis=2,
+    )[..., 0]
+    focus_identity = jnp.take_along_axis(
+        jnp.broadcast_to(identities[None, :, :], gotten_by_slot.shape),
+        safe_focus_slot[..., None],
+        axis=2,
+    )[..., 0]
+    ready = (
+        archive.fireworks[
+            request.target_boundary,
+            focus_identity // 5,
+        ]
+        == focus_identity % 5
+    )
+
+    baseline_play = (
+        clue_valid
+        & result.action_classification.focused_meaning_mask[
+            :, int(FocusedMeaning.PLAY)
+        ]
+    )
+    baseline_connection_row_by_action = (
+        jnp.cumsum(baseline_play.astype(jnp.int32)) - 1
+    )
+    safe_baseline_connection = jnp.clip(
+        baseline_connection_row_by_action,
+        0,
+        result.play_connections.valid.size - 1,
+    )
+    baseline_focus = result.play_connections.focus_card_id[
+        safe_baseline_connection
+    ]
+    changed_focus = (~baseline_play[None, :]) | (
+        focus_card != baseline_focus[None, :]
+    )
+    alternative_valid = (
+        condition_valid[:, None]
+        & clue_valid[None, :]
+        & ready
+        & changed_focus
+    )
+
+    connection_capacity = result.play_connections.valid.size
+    existing_connection_count = jnp.sum(
+        result.play_connections.valid,
+        dtype=jnp.int32,
+    )
+    alternative_count = jnp.sum(alternative_valid, dtype=jnp.int32)
+    predicate_width = references.connections.predicate_set_ids.shape[1]
+    negative_reference = alternative_valid & baseline_play[None, :]
+    negative_match = (
+        negative_reference[:, :, None]
+        & (
+            baseline_connection_row_by_action[None, :, None]
+            == jnp.arange(connection_capacity, dtype=jnp.int32)[None, None, :]
+        )
+    ).reshape(-1, connection_capacity)
+    negative_count = jnp.sum(negative_match, axis=0, dtype=jnp.int32)
+    predicate_sets_fit = jnp.all(
+        references.connections.predicate_set_count + negative_count
+        <= predicate_width
+    )
+    within_capacity = (
+        conditions.within_capacity
+        & (existing_connection_count + alternative_count <= connection_capacity)
+        & predicate_sets_fit
+    )
+
+    packed_alternative = jnp.nonzero(
+        alternative_valid.reshape(-1),
+        size=connection_capacity,
+        fill_value=0,
+    )[0]
+    alternative_axis = jnp.arange(connection_capacity, dtype=jnp.int32)
+    append_valid = within_capacity & (alternative_axis < alternative_count)
+    selected_obligation = packed_alternative // MAX_ACTIONS
+    selected_action = packed_alternative % MAX_ACTIONS
+    selected_focus = focus_card[selected_obligation, selected_action]
+    selected_identity = focus_identity[selected_obligation, selected_action]
+    append_row = existing_connection_count + alternative_axis
+    provenance_id = (
+        request.target_boundary.astype(jnp.int32) * MAX_ACTIONS
+        + selected_action
+    ).astype(jnp.int16)
+    connections = result.play_connections.replace(
+        valid=result.play_connections.valid.at[append_row].set(
+            append_valid,
+            mode="drop",
+        ),
+        source_transition_index=(
+            result.play_connections.source_transition_index.at[append_row].set(
+                jnp.where(append_valid, request.target_boundary, -1).astype(jnp.int16),
+                mode="drop",
+            )
+        ),
+        available_from_boundary=(
+            result.play_connections.available_from_boundary.at[append_row].set(
+                jnp.where(append_valid, request.target_boundary + 1, -1).astype(
+                    jnp.int16
+                ),
+                mode="drop",
+            )
+        ),
+        provenance_id=result.play_connections.provenance_id.at[append_row].set(
+            jnp.where(append_valid, provenance_id, -1),
+            mode="drop",
+        ),
+        focus_card_id=result.play_connections.focus_card_id.at[append_row].set(
+            jnp.where(append_valid, selected_focus, -1).astype(jnp.int8),
+            mode="drop",
+        ),
+        focus_identity_mask=(
+            result.play_connections.focus_identity_mask.at[append_row].set(
+                jnp.where(
+                    append_valid,
+                    jnp.left_shift(
+                        jnp.uint32(1),
+                        selected_identity.astype(jnp.uint32),
+                    ),
+                    jnp.uint32(0),
+                ),
+                mode="drop",
+            )
+        ),
+        prerequisite_count=result.play_connections.prerequisite_count.at[
+            append_row
+        ].set(jnp.int8(0), mode="drop"),
+        prerequisite_card_ids=result.play_connections.prerequisite_card_ids.at[
+            append_row
+        ].set(jnp.int8(-1), mode="drop"),
+        prerequisite_identity_masks=(
+            result.play_connections.prerequisite_identity_masks.at[append_row].set(
+                jnp.uint32(0),
+                mode="drop",
+            )
+        ),
+    )
+
+    connection_set_count = references.connections.predicate_set_count.at[
+        append_row
+    ].set(append_valid.astype(jnp.int32), mode="drop")
+    connection_set_ids = references.connections.predicate_set_ids.at[
+        append_row, 0
+    ].set(
+        jnp.where(
+            append_valid,
+            condition_set_id[selected_obligation],
+            -1,
+        ),
+        mode="drop",
+    )
+    connection_set_expected = references.connections.predicate_set_expected
+    connection_predicate_source = (
+        references.connections.predicate_source_transition.at[
+            append_row, 0
+        ].set(
+            jnp.where(
+                append_valid,
+                condition_source_transition[selected_obligation],
+                -1,
+            ).astype(jnp.int16),
+            mode="drop",
+        )
+    )
+
+    negative_rank = jnp.cumsum(negative_match.astype(jnp.int32), axis=0) - 1
+    negative_rows, negative_connections = jnp.nonzero(
+        negative_match,
+        size=connection_capacity * predicate_width,
+        fill_value=0,
+    )
+    negative_axis = jnp.arange(connection_capacity * predicate_width)
+    negative_total = jnp.sum(negative_match, dtype=jnp.int32)
+    negative_valid = within_capacity & (negative_axis < negative_total)
+    negative_obligation = negative_rows // MAX_ACTIONS
+    negative_slot = (
+        references.connections.predicate_set_count[negative_connections]
+        + negative_rank[negative_rows, negative_connections]
+    )
+    connection_set_ids = connection_set_ids.at[
+        jnp.where(negative_valid, negative_connections, connection_capacity),
+        jnp.where(negative_valid, negative_slot, predicate_width),
+    ].set(
+        jnp.where(
+            negative_valid,
+            condition_set_id[negative_obligation],
+            -1,
+        ),
+        mode="drop",
+    )
+    connection_set_expected = connection_set_expected.at[
+        jnp.where(negative_valid, negative_connections, connection_capacity),
+        jnp.where(negative_valid, negative_slot, predicate_width),
+    ].set(False, mode="drop")
+    connection_predicate_source = connection_predicate_source.at[
+        jnp.where(negative_valid, negative_connections, connection_capacity),
+        jnp.where(negative_valid, negative_slot, predicate_width),
+    ].set(
+        jnp.where(
+            negative_valid,
+            condition_source_transition[negative_obligation],
+            -1,
+        ).astype(jnp.int16),
+        mode="drop",
+    )
+    connection_set_count = connection_set_count + jnp.where(
+        within_capacity,
+        negative_count,
+        0,
+    )
+    capacity = result.capacity_diagnostics.replace(
+        within_proven_capacity=(
+            result.capacity_diagnostics.within_proven_capacity & within_capacity
+        ),
+        connection_count=(
+            existing_connection_count + alternative_count
+        ).astype(jnp.int8),
+    )
+    return (
+        result.replace(
+            play_connections=connections,
+            capacity_diagnostics=capacity,
+        ),
+        references.replace(
+            connections=references.connections.replace(
+                predicate_set_count=connection_set_count,
+                predicate_set_ids=connection_set_ids,
+                predicate_set_expected=connection_set_expected,
+                predicate_source_transition=connection_predicate_source,
+            ),
+        ),
+    )
+
+
+def _conditional_clue_classifications(
+    archive: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    historical_replay: HistoricalSemanticReplay,
+    result: HSMResult,
+    conditions: ConditionalEffectiveGeometry,
+) -> ActionClassification:
+    """Reproject clue rules under each canonical conditional gotten lane."""
+
+    target_boundary = request.target_boundary
+
+    def project_condition(
+        condition: tuple[
+            jnp.ndarray,
+            jnp.ndarray,
+            jnp.ndarray,
+            jnp.ndarray,
+            jnp.ndarray,
+        ],
+    ) -> ActionClassification:
+        valid, obligation_row, candidate_card, candidate_mask, owner = condition
+        safe_card = jnp.clip(candidate_card, 0, MAX_CARDS - 1)
+        safe_owner = jnp.clip(owner, 0, MAX_PLAYERS - 1)
+
+        def project(_: None) -> ActionClassification:
+            timeline = historical_replay.timeline
+            gotten = timeline.already_gotten_before.at[
+                target_boundary,
+                safe_card,
+            ].set(True)
+            effective_identity = timeline.effective_identity_mask_before.at[
+                target_boundary,
+                safe_card,
+            ].set(
+                timeline.effective_identity_mask_before[
+                    target_boundary,
+                    safe_card,
+                ]
+                | candidate_mask
+            )
+            blocked_owner = timeline.blocked_finesse_owner_before.at[
+                target_boundary,
+                safe_owner,
+            ].set(True)
+            conditional_obligation = jax.tree.map(
+                lambda values: jnp.zeros_like(values).at[0].set(
+                    values[obligation_row]
+                ),
+                result.obligations,
+            )
+            conditional_obligation = conditional_obligation.replace(
+                valid=conditional_obligation.valid.at[0].set(True)
+            )
+            obligations = _append_valid_rows(
+                historical_replay.result.obligations,
+                conditional_obligation,
+            )
+            conditional_replay = historical_replay.replace(
+                result=historical_replay.result.replace(obligations=obligations),
+                timeline=timeline.replace(
+                    already_gotten_before=gotten,
+                    effective_identity_mask_before=effective_identity,
+                    blocked_finesse_owner_before=blocked_owner,
+                ),
+            )
+            return _project_candidate_clues(
+                archive,
+                request,
+                result,
+                conditional_replay,
+            ).action_classification
+
+        return lax.cond(
+            valid,
+            project,
+            lambda _: result.action_classification,
+            operand=None,
+        )
+
+    return jax.vmap(project_condition)(
+        (
+            conditions.valid,
+            conditions.obligation_row,
+            conditions.candidate_card_id,
+            conditions.candidate_identity_mask,
+            conditions.owner_player,
+        )
+    )
+
+
+def _append_conditional_geometry_action_licenses(
+    program: GuardedTemporalConstraintProgram,
+    archive: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    historical_replay: HistoricalSemanticReplay | None,
+    result: HSMResult,
+    conditions: ConditionalEffectiveGeometry,
+    source_by_transition: jnp.ndarray,
+) -> tuple[
+    GuardedTemporalConstraintProgram,
+    ActionClassification,
+    jnp.ndarray,
+]:
+    """Apply conditional clue-geometry deltas to every classifier license.
+
+    Ordinary licenses remain the false/source-inactive branch. When a guarded
+    obligation survives, negative delta rows retract meanings that no longer
+    hold and positive rows assert newly valid meanings. Both use the same
+    physical predicate set and owning Source as the relationship projection.
+    """
+
+    if historical_replay is None:
+        alternative = jax.tree.map(
+            lambda value: jnp.broadcast_to(
+                value,
+                (conditions.valid.size,) + value.shape,
+            ),
+            result.action_classification,
+        )
+        return program, alternative, jnp.asarray(True, dtype=jnp.bool_)
+
+    alternative = _conditional_clue_classifications(
+        archive,
+        request,
+        historical_replay,
+        result,
+        conditions,
+    )
+    baseline = result.action_classification
+    baseline_by_kind = jnp.stack(
+        (baseline.rule_follow_mask, baseline.rule_violation_mask),
+        axis=0,
+    )
+    alternative_by_kind = jnp.stack(
+        (alternative.rule_follow_mask, alternative.rule_violation_mask),
+        axis=1,
+    )
+    kind_count = 2
+    condition_count = conditions.valid.size
+    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int32)
+    clue_action = (
+        request.legal_action_mask
+        & (action_axis >= 2 * archive.hand_size.astype(jnp.int32))
+        & (action_axis < request.noop_action_id.astype(jnp.int32))
+    )
+    delta_shape = (condition_count, kind_count, NUM_CLASSIFIERS, MAX_ACTIONS)
+    baseline_by_kind = jnp.broadcast_to(
+        baseline_by_kind[None, ...],
+        delta_shape,
+    )
+    delta_valid = (
+        conditions.valid[:, None, None, None]
+        & clue_action[None, None, None, :]
+        & (alternative_by_kind != baseline_by_kind)
+    )
+    delta_count = jnp.sum(delta_valid, dtype=jnp.int32)
+    licenses = program.action_licenses
+    existing_count = jnp.sum(licenses.valid, dtype=jnp.int32)
+    capacity = licenses.valid.size
+    within_capacity = (
+        conditions.within_capacity
+        & (existing_count + delta_count <= capacity)
+    )
+    opportunity_count = delta_valid.size
+    packed_delta = jnp.nonzero(
+        delta_valid.reshape(-1),
+        size=opportunity_count,
+        fill_value=0,
+    )[0]
+    delta_axis = jnp.arange(opportunity_count, dtype=jnp.int32)
+    append_valid = within_capacity & (delta_axis < delta_count)
+    append_row = existing_count + delta_axis
+
+    action_ids = jnp.broadcast_to(
+        action_axis[None, None, None, :],
+        delta_shape,
+    ).reshape(-1)
+    classifier_ids = jnp.broadcast_to(
+        jnp.arange(NUM_CLASSIFIERS, dtype=jnp.int32)[None, None, :, None],
+        delta_shape,
+    ).reshape(-1)
+    kind_values = jnp.broadcast_to(
+        jnp.asarray(
+            (int(LicenseKind.FOLLOW), int(LicenseKind.VIOLATION)),
+            dtype=jnp.uint8,
+        )[None, :, None, None],
+        delta_shape,
+    ).reshape(-1)
+    condition_ids = jnp.broadcast_to(
+        jnp.arange(condition_count, dtype=jnp.int32)[:, None, None, None],
+        delta_shape,
+    ).reshape(-1)
+    selected_condition = condition_ids[packed_delta]
+    selected_source_transition = conditions.source_transition[selected_condition]
+    safe_source_transition = jnp.clip(
+        selected_source_transition,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    selected_source_id = source_by_transition[safe_source_transition]
+    selected_set_id = conditions.predicate_set_id[selected_condition]
+    selected_positive = alternative_by_kind.reshape(-1)[packed_delta]
+
+    licenses = licenses.replace(
+        count=jnp.where(
+            within_capacity,
+            existing_count + delta_count,
+            existing_count,
+        ),
+        valid=licenses.valid.at[append_row].set(append_valid, mode="drop"),
+        positive=licenses.positive.at[append_row].set(
+            jnp.where(append_valid, selected_positive, False),
+            mode="drop",
+        ),
+        root_boundary=licenses.root_boundary.at[append_row].set(
+            jnp.where(append_valid, request.target_boundary, -1).astype(jnp.int16),
+            mode="drop",
+        ),
+        action_id=licenses.action_id.at[append_row].set(
+            jnp.where(append_valid, action_ids[packed_delta], -1).astype(jnp.int8),
+            mode="drop",
+        ),
+        classifier_id=licenses.classifier_id.at[append_row].set(
+            jnp.where(
+                append_valid,
+                classifier_ids[packed_delta],
+                -1,
+            ).astype(jnp.int8),
+            mode="drop",
+        ),
+        decision_id=licenses.decision_id.at[append_row].set(-1, mode="drop"),
+        guard_id=licenses.guard_id.at[append_row].set(-1, mode="drop"),
+        source_id=licenses.source_id.at[append_row].set(
+            jnp.where(append_valid, selected_source_id, -1),
+            mode="drop",
+        ),
+        required_source_count=licenses.required_source_count.at[append_row].set(
+            0,
+            mode="drop",
+        ),
+        required_source_ids=licenses.required_source_ids.at[append_row].set(
+            -1,
+            mode="drop",
+        ),
+        physical_predicate_count=licenses.physical_predicate_count.at[
+            append_row
+        ].set(0, mode="drop"),
+        physical_card_ids=licenses.physical_card_ids.at[append_row].set(
+            -1,
+            mode="drop",
+        ),
+        physical_identity_masks=licenses.physical_identity_masks.at[
+            append_row
+        ].set(jnp.uint32(0), mode="drop"),
+        physical_predicate_set_count=licenses.physical_predicate_set_count.at[
+            append_row
+        ].set(append_valid.astype(jnp.int32), mode="drop"),
+        physical_predicate_set_ids=licenses.physical_predicate_set_ids.at[
+            append_row,
+            0,
+        ].set(jnp.where(append_valid, selected_set_id, -1), mode="drop"),
+        physical_predicate_set_expected=(
+            licenses.physical_predicate_set_expected.at[append_row].set(
+                True,
+                mode="drop",
+            )
+        ),
+        formula_id=licenses.formula_id.at[append_row].set(-1, mode="drop"),
+        formula_expected=licenses.formula_expected.at[append_row].set(
+            True,
+            mode="drop",
+        ),
+        kind=licenses.kind.at[append_row].set(
+            jnp.where(append_valid, kind_values[packed_delta], 0).astype(jnp.uint8),
+            mode="drop",
+        ),
+    )
+    return program.replace(action_licenses=licenses), alternative, within_capacity
+
+
+def _attach_source_linked_predicate_formulas(
+    program: GuardedTemporalConstraintProgram,
+    request: HSMEvaluationRequest,
+    result: HSMResult,
+    references: GuardedResultSemanticReferences,
+    source_by_transition: jnp.ndarray,
+) -> tuple[
+    GuardedTemporalConstraintProgram,
+    GuardedResultSemanticReferences,
+    jnp.ndarray,
+]:
+    """Gate historical physical meanings by continued Source activity.
+
+    Each unique historical condition owns one shared four-row formula package:
+    Physical Set, Source Active, their conjunction, and its negation. Consumers
+    with several signed conditions receive a short shared-AND chain. Current
+    root packages keep their direct physical-set references because no Source
+    row exists for an action that is still being classified.
+
+    Overflow is all-or-nothing. The original predicate references remain in
+    place, the formula table stays empty, and the returned capacity proof is
+    false so no partially source-linked result can be published.
+    """
+
+    predicate_width = references.connections.predicate_set_ids.shape[1]
+    consumer_set_ids = jnp.concatenate(
+        (
+            references.connections.predicate_set_ids,
+            references.obligations.predicate_set_ids,
+        ),
+        axis=0,
+    )
+    consumer_expected = jnp.concatenate(
+        (
+            references.connections.predicate_set_expected,
+            references.obligations.predicate_set_expected,
+        ),
+        axis=0,
+    )
+    consumer_source_transition = jnp.concatenate(
+        (
+            references.connections.predicate_source_transition,
+            references.obligations.predicate_source_transition,
+        ),
+        axis=0,
+    )
+    consumer_count = jnp.concatenate(
+        (
+            references.connections.predicate_set_count,
+            references.obligations.predicate_set_count,
+        )
+    )
+    predicate_axis = jnp.arange(predicate_width, dtype=jnp.int32)
+    active_slot = predicate_axis[None, :] < consumer_count[:, None]
+    safe_source_transition = jnp.clip(
+        consumer_source_transition,
+        0,
+        MAX_TRANSITIONS - 1,
+    )
+    consumer_source_id = source_by_transition[safe_source_transition]
+    historical_slot = (
+        active_slot
+        & (consumer_set_ids >= 0)
+        & (consumer_source_transition >= 0)
+        & (consumer_source_transition < request.target_boundary)
+        & (consumer_source_id >= 0)
+    )
+
+    set_capacity = program.physical_predicate_sets.valid.size
+    flat_valid = historical_slot.reshape(-1)
+    flat_set_id = consumer_set_ids.reshape(-1)
+    flat_source_id = consumer_source_id.reshape(-1)
+    flat_expected = consumer_expected.reshape(-1)
+    pair_key = flat_source_id * set_capacity + flat_set_id
+    pair_axis = jnp.arange(pair_key.size, dtype=jnp.int32)
+    invalid_pair_key = set_capacity * program.sources.valid.size
+    sorted_pair_position = jnp.argsort(
+        jnp.where(flat_valid, pair_key, invalid_pair_key),
+        stable=True,
+    )
+    sorted_pair_key = pair_key[sorted_pair_position]
+    sorted_pair_valid = flat_valid[sorted_pair_position]
+    unique_sorted_pair = sorted_pair_valid & (
+        (pair_axis == 0)
+        | (sorted_pair_key != jnp.roll(sorted_pair_key, 1))
+    )
+    pair_index_sorted = jnp.cumsum(
+        unique_sorted_pair.astype(jnp.int32)
+    ) - 1
+    pair_index = jnp.full_like(pair_index_sorted, -1).at[
+        sorted_pair_position
+    ].set(pair_index_sorted)
+    unique_pair_count = jnp.sum(unique_sorted_pair, dtype=jnp.int32)
+    packed_unique_sorted_position = jnp.nonzero(
+        unique_sorted_pair,
+        size=pair_key.size,
+        fill_value=0,
+    )[0]
+    packed_unique_pair = sorted_pair_position[
+        packed_unique_sorted_position
+    ]
+    unique_pair_valid = pair_axis < unique_pair_count
+    signed_literal_id = 4 * pair_index + jnp.where(flat_expected, 2, 3)
+    signed_literal_id = jnp.where(flat_valid, signed_literal_id, -1).reshape(
+        historical_slot.shape
+    )
+
+    literal_sort_key = jnp.where(
+        historical_slot,
+        predicate_axis[None, :],
+        predicate_width + predicate_axis[None, :],
+    )
+    packed_literal_slot = jnp.argsort(literal_sort_key, axis=1, stable=True)
+    packed_literal_id = jnp.take_along_axis(
+        signed_literal_id,
+        packed_literal_slot,
+        axis=1,
+    )
+    historical_count = jnp.sum(historical_slot, axis=1, dtype=jnp.int32)
+    operator_width = max(predicate_width - 1, 1)
+    operator_stage = jnp.arange(operator_width, dtype=jnp.int32)
+    operator_valid = operator_stage[None, :] < jnp.maximum(
+        historical_count[:, None] - 1,
+        0,
+    )
+    operator_rank = jnp.cumsum(operator_valid.reshape(-1).astype(jnp.int32)) - 1
+    operator_count = jnp.sum(operator_valid, dtype=jnp.int32)
+    package_row_count = 4 * unique_pair_count
+    operator_row_id = (package_row_count + operator_rank).reshape(
+        operator_valid.shape
+    )
+    safe_final_operator = jnp.clip(
+        historical_count - 2,
+        0,
+        operator_width - 1,
+    )
+    final_operator_id = jnp.take_along_axis(
+        operator_row_id,
+        safe_final_operator[:, None],
+        axis=1,
+    )[:, 0]
+    consumer_formula_id = jnp.where(
+        historical_count == 1,
+        packed_literal_id[:, 0],
+        jnp.where(historical_count > 1, final_operator_id, -1),
+    ).astype(jnp.int32)
+
+    formulas = program.predicate_formulas
+    required_formula_count = package_row_count + operator_count
+    within_capacity = required_formula_count <= formulas.valid.size
+    formula_axis = jnp.arange(formulas.valid.size, dtype=jnp.int32)
+    published_formula_count = jnp.where(
+        within_capacity,
+        required_formula_count,
+        0,
+    )
+    formula_valid = formula_axis < published_formula_count
+    formula_kind = jnp.zeros_like(formulas.kind)
+    formula_set_id = jnp.full_like(formulas.physical_predicate_set_id, -1)
+    formula_source_id = jnp.full_like(formulas.source_id, -1)
+    formula_left_id = jnp.full_like(formulas.left_id, -1)
+    formula_right_id = jnp.full_like(formulas.right_id, -1)
+    unique_index = jnp.arange(pair_key.size, dtype=jnp.int32)
+    package_valid = within_capacity & unique_pair_valid
+    package_base = 4 * unique_index
+    selected_set_id = flat_set_id[packed_unique_pair]
+    selected_source_id = flat_source_id[packed_unique_pair]
+    formula_kind = formula_kind.at[package_base].set(
+        jnp.where(
+            package_valid,
+            int(PredicateFormulaKind.PHYSICAL_SET),
+            0,
+        ).astype(jnp.uint8),
+        mode="drop",
+    )
+    formula_set_id = formula_set_id.at[package_base].set(
+        jnp.where(package_valid, selected_set_id, -1),
+        mode="drop",
+    )
+    formula_kind = formula_kind.at[package_base + 1].set(
+        jnp.where(
+            package_valid,
+            int(PredicateFormulaKind.SOURCE_ACTIVE),
+            0,
+        ).astype(jnp.uint8),
+        mode="drop",
+    )
+    formula_source_id = formula_source_id.at[package_base + 1].set(
+        jnp.where(package_valid, selected_source_id, -1),
+        mode="drop",
+    )
+    formula_kind = formula_kind.at[package_base + 2].set(
+        jnp.where(package_valid, int(PredicateFormulaKind.AND), 0).astype(
+            jnp.uint8
+        ),
+        mode="drop",
+    )
+    formula_left_id = formula_left_id.at[package_base + 2].set(
+        jnp.where(package_valid, package_base, -1),
+        mode="drop",
+    )
+    formula_right_id = formula_right_id.at[package_base + 2].set(
+        jnp.where(package_valid, package_base + 1, -1),
+        mode="drop",
+    )
+    formula_kind = formula_kind.at[package_base + 3].set(
+        jnp.where(package_valid, int(PredicateFormulaKind.NOT), 0).astype(
+            jnp.uint8
+        ),
+        mode="drop",
+    )
+    formula_left_id = formula_left_id.at[package_base + 3].set(
+        jnp.where(package_valid, package_base + 2, -1),
+        mode="drop",
+    )
+
+    flat_operator_valid = within_capacity & operator_valid.reshape(-1)
+    flat_operator_row = operator_row_id.reshape(-1)
+    operator_destination = jnp.where(
+        flat_operator_valid,
+        flat_operator_row,
+        formulas.valid.size,
+    )
+    flat_operator_stage = jnp.broadcast_to(
+        operator_stage[None, :],
+        operator_valid.shape,
+    ).reshape(-1)
+    flat_operator_consumer = jnp.broadcast_to(
+        jnp.arange(consumer_set_ids.shape[0], dtype=jnp.int32)[:, None],
+        operator_valid.shape,
+    ).reshape(-1)
+    operator_left = jnp.where(
+        flat_operator_stage == 0,
+        packed_literal_id[flat_operator_consumer, 0],
+        flat_operator_row - 1,
+    )
+    operator_right = packed_literal_id[
+        flat_operator_consumer,
+        jnp.clip(flat_operator_stage + 1, 0, predicate_width - 1),
+    ]
+    formula_kind = formula_kind.at[operator_destination].set(
+        jnp.where(
+            flat_operator_valid,
+            int(PredicateFormulaKind.AND),
+            0,
+        ).astype(jnp.uint8),
+        mode="drop",
+    )
+    formula_left_id = formula_left_id.at[operator_destination].set(
+        jnp.where(flat_operator_valid, operator_left, -1),
+        mode="drop",
+    )
+    formula_right_id = formula_right_id.at[operator_destination].set(
+        jnp.where(flat_operator_valid, operator_right, -1),
+        mode="drop",
+    )
+    formula_table = formulas.replace(
+        count=published_formula_count.astype(jnp.int32),
+        valid=formula_valid,
+        kind=formula_kind,
+        physical_predicate_set_id=formula_set_id,
+        source_id=formula_source_id,
+        left_id=formula_left_id,
+        right_id=formula_right_id,
+    )
+
+    connection_capacity = result.play_connections.valid.size
+    connection_formula_id = consumer_formula_id[:connection_capacity]
+    obligation_formula_id = consumer_formula_id[connection_capacity:]
+    publish_formula = within_capacity & (consumer_formula_id >= 0)
+    publish_slot = within_capacity & historical_slot
+    retained_slot = active_slot & ~publish_slot
+    retained_sort_key = jnp.where(
+        retained_slot,
+        predicate_axis[None, :],
+        predicate_width + predicate_axis[None, :],
+    )
+    retained_order = jnp.argsort(retained_sort_key, axis=1, stable=True)
+    retained_count = jnp.sum(retained_slot, axis=1, dtype=jnp.int32)
+    retained_valid = predicate_axis[None, :] < retained_count[:, None]
+    retained_set_ids = jnp.where(
+        retained_valid,
+        jnp.take_along_axis(consumer_set_ids, retained_order, axis=1),
+        -1,
+    )
+    retained_set_expected = jnp.where(
+        retained_valid,
+        jnp.take_along_axis(consumer_expected, retained_order, axis=1),
+        True,
+    )
+    retained_source_transition = jnp.where(
+        retained_valid,
+        jnp.take_along_axis(
+            consumer_source_transition,
+            retained_order,
+            axis=1,
+        ),
+        -1,
+    ).astype(jnp.int16)
+    return (
+        program.replace(predicate_formulas=formula_table),
+        references.replace(
+            connections=references.connections.replace(
+                predicate_set_count=retained_count[:connection_capacity],
+                predicate_set_ids=retained_set_ids[:connection_capacity],
+                predicate_set_expected=(
+                    retained_set_expected[:connection_capacity]
+                ),
+                predicate_source_transition=(
+                    retained_source_transition[:connection_capacity]
+                ),
+                formula_id=jnp.where(
+                    publish_formula[:connection_capacity],
+                    connection_formula_id,
+                    -1,
+                ),
+            ),
+            obligations=references.obligations.replace(
+                predicate_set_count=retained_count[connection_capacity:],
+                predicate_set_ids=retained_set_ids[connection_capacity:],
+                predicate_set_expected=(
+                    retained_set_expected[connection_capacity:]
+                ),
+                predicate_source_transition=(
+                    retained_source_transition[connection_capacity:]
+                ),
+                formula_id=jnp.where(
+                    publish_formula[connection_capacity:],
+                    obligation_formula_id,
+                    -1,
+                ),
+            ),
+        ),
+        within_capacity,
     )
 
 
@@ -7649,6 +8795,7 @@ def _aggregate_projected_action_semantics(
     selected_action_id: jnp.ndarray | None = None,
     current_license_capacity: int | None = None,
     current_physical_predicate_width: int | None = None,
+    current_physical_predicate_set_capacity: int | None = None,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
     exact_solver=solve_exact_program,
@@ -7696,11 +8843,31 @@ def _aggregate_projected_action_semantics(
         MAX_ACTIONS - 1,
     )
     target_root_exists = target_root_id < compiled.roots.valid.size
+    guarded_relationship_root = compiled.roots.valid & (
+        compiled.roots.root_boundary <= request.target_boundary
+    )
     result, guarded_result_references = _append_guarded_finesse_relationships(
         result,
         compiled.clue_physical_semantics,
-        safe_target_root_id,
-        request.target_boundary,
+        guarded_relationship_root,
+        compiled.roots.root_boundary,
+    )
+    conditional_geometry = _conditional_effective_geometry(
+        archive,
+        request,
+        result,
+        guarded_result_references,
+        disabled_source_transitions,
+    )
+    result, guarded_result_references = (
+        _append_conditional_ready_focus_connections(
+            archive,
+            request,
+            historical_replay,
+            result,
+            guarded_result_references,
+            conditional_geometry,
+        )
     )
     classification = result.action_classification
     focused_meaning_valid = (
@@ -7770,6 +8937,36 @@ def _aggregate_projected_action_semantics(
             mode="drop",
         )
     )
+    program, conditional_classification, conditional_geometry_licenses_fit = (
+        _append_conditional_geometry_action_licenses(
+            program,
+            archive,
+            request,
+            historical_replay,
+            result,
+            conditional_geometry,
+            source_by_transition,
+        )
+    )
+    result = result.replace(
+        capacity_diagnostics=result.capacity_diagnostics.replace(
+            within_proven_capacity=(
+                result.capacity_diagnostics.within_proven_capacity
+                & conditional_geometry_licenses_fit
+            )
+        )
+    )
+    (
+        program,
+        guarded_result_references,
+        predicate_formulas_within_capacity,
+    ) = _attach_source_linked_predicate_formulas(
+        program,
+        request,
+        result,
+        guarded_result_references,
+        source_by_transition,
+    )
     decisions = program.decisions
     identity_decision_count = jnp.sum(
         decisions.valid & (decisions.kind == int(DecisionKind.IDENTITY)),
@@ -7782,8 +8979,8 @@ def _aggregate_projected_action_semantics(
             program.sources.available_from_boundary,
         ).astype(jnp.int16),
     )
-    target_license_rows = compiled.program.action_licenses.valid & (
-        compiled.program.action_licenses.root_boundary == request.target_boundary
+    target_license_rows = program.action_licenses.valid & (
+        program.action_licenses.root_boundary == request.target_boundary
     )
     compact_current_root = materialize_diagnoses
     compact_selected_action = not materialize_diagnoses and not catalogue_actions
@@ -7791,13 +8988,14 @@ def _aggregate_projected_action_semantics(
         if (
             current_license_capacity is None
             or current_physical_predicate_width is None
+            or current_physical_predicate_set_capacity is None
         ):
             raise ValueError(
                 "full-diagnostic aggregation requires current-root license bounds"
             )
         licenses, current_root_licenses_fit = (
             _compact_current_root_action_licenses(
-                compiled.program.action_licenses,
+                program.action_licenses,
                 target_license_rows,
                 capacity=current_license_capacity,
                 physical_predicate_width=current_physical_predicate_width,
@@ -7805,7 +9003,7 @@ def _aggregate_projected_action_semantics(
         )
     else:
         licenses = _compact_action_licenses(
-            compiled.program.action_licenses,
+            program.action_licenses,
             target_license_rows,
             capacity=(
                 selected_license_capacity if compact_selected_action else None
@@ -7869,6 +9067,17 @@ def _aggregate_projected_action_semantics(
             -1,
         ),
     )
+    # A guarded physical-semantic package already owns its complete condition.
+    # Retaining the compiler's counterfactual clue-branch Guard here would add a
+    # second optional axis and let derived geometry separate from its source.
+    connection_guard_ids = jnp.where(
+        (
+            guarded_result_references.connections.predicate_set_count > 0
+        )
+        | (guarded_result_references.connections.formula_id >= 0),
+        -1,
+        connection_guard_ids,
+    )
     safe_obligation_actions = jnp.clip(
         roots.accepted_action_id[safe_obligation_sources].astype(jnp.int32),
         0,
@@ -7914,6 +9123,14 @@ def _aggregate_projected_action_semantics(
             -1,
         ),
     )
+    obligation_guard_ids = jnp.where(
+        (
+            guarded_result_references.obligations.predicate_set_count > 0
+        )
+        | (guarded_result_references.obligations.formula_id >= 0),
+        -1,
+        obligation_guard_ids,
+    )
     # Current-root meanings and evidence were already produced by the exact
     # counterfactual projection with the corresponding clue guard enabled.
     # Reattaching that free guard to the public output rows would manufacture a
@@ -7932,23 +9149,35 @@ def _aggregate_projected_action_semantics(
         result_prerequisite_width,
         dtype=jnp.int32,
     )
-    result_prerequisite_slot = (
+    declared_prerequisite_slot = (
         result_prerequisite_axis[None, :]
         < result.play_connections.prerequisite_count[:, None]
     )
-    prerequisite_package_well_formed = jnp.all(
-        ~result_prerequisite_slot
-        | (
-            (result.play_connections.prerequisite_card_ids >= 0)
-            & (result.play_connections.prerequisite_card_ids < identity_decision_count)
-            & (result.play_connections.prerequisite_identity_masks != 0)
-        ),
-        axis=1,
+    # Chronological Prompt chains retain their full declared length even when
+    # only a prefix currently has concrete card witnesses. The typed exact
+    # package owns only materialized child rows; later unresolved stages stay
+    # in the historical connection/obligation carrier until replay advances.
+    result_prerequisite_slot = (
+        declared_prerequisite_slot
+        & (result.play_connections.prerequisite_card_ids >= 0)
+        & (result.play_connections.prerequisite_card_ids < identity_decision_count)
+        & (result.play_connections.prerequisite_identity_masks != 0)
     )
     historical_connection_opportunity = (
         result.play_connections.valid
         & (connection_source_ids >= 0)
-        & (connection_guard_ids >= 0)
+        & (
+            (
+                result.play_connections.source_transition_index
+                < request.target_boundary
+            )
+            | (connection_guard_ids >= 0)
+            | (
+                guarded_result_references.connections.predicate_set_count
+                > 0
+            )
+            | (guarded_result_references.connections.formula_id >= 0)
+        )
         & (result.play_connections.focus_card_id >= 0)
         & (result.play_connections.focus_card_id < identity_decision_count)
         & (result.play_connections.focus_identity_mask != 0)
@@ -7956,7 +9185,6 @@ def _aggregate_projected_action_semantics(
             result.play_connections.prerequisite_count
             <= _MAX_PLAY_PREREQUISITES
         )
-        & prerequisite_package_well_formed
     )
     typed_connection_count = jnp.sum(
         historical_connection_opportunity,
@@ -8068,9 +9296,11 @@ def _aggregate_projected_action_semantics(
         typed_prerequisite_count,
         0,
     )
-    packed_connection_prerequisite_count = result.play_connections.prerequisite_count[
-        packed_result_connections
-    ].astype(jnp.int32)
+    packed_connection_prerequisite_count = jnp.sum(
+        result_prerequisite_slot,
+        axis=1,
+        dtype=jnp.int32,
+    )[packed_result_connections]
     connection_prerequisite_end = jnp.cumsum(
         packed_connection_prerequisite_count,
         dtype=jnp.int32,
@@ -8122,6 +9352,41 @@ def _aggregate_projected_action_semantics(
             connection_guard_ids[packed_result_connections],
             -1,
         ).astype(jnp.int32),
+        physical_predicate_set_count=jnp.where(
+            typed_connection_valid,
+            guarded_result_references.connections.predicate_set_count[
+                packed_result_connections
+            ],
+            0,
+        ).astype(jnp.int32),
+        physical_predicate_set_ids=jnp.where(
+            typed_connection_valid[:, None],
+            guarded_result_references.connections.predicate_set_ids[
+                packed_result_connections
+            ],
+            -1,
+        ).astype(jnp.int32),
+        physical_predicate_set_expected=jnp.where(
+            typed_connection_valid[:, None],
+            guarded_result_references.connections.predicate_set_expected[
+                packed_result_connections
+            ],
+            True,
+        ),
+        formula_id=jnp.where(
+            typed_connection_valid,
+            guarded_result_references.connections.formula_id[
+                packed_result_connections
+            ],
+            -1,
+        ).astype(jnp.int32),
+        formula_expected=jnp.where(
+            typed_connection_valid,
+            guarded_result_references.connections.formula_expected[
+                packed_result_connections
+            ],
+            True,
+        ),
         focus_identity_mask=jnp.where(
             typed_connection_valid,
             result.play_connections.focus_identity_mask[packed_result_connections],
@@ -8396,6 +9661,7 @@ def _aggregate_projected_action_semantics(
             & raw_selected_predicates_fit
             & (selected_license_count <= license_capacity)
             & typed_relations_within_capacity
+            & predicate_formulas_within_capacity
         )
         capacity_diagnostics = result.capacity_diagnostics.replace(
             within_proven_capacity=(
@@ -8600,9 +9866,10 @@ def _aggregate_projected_action_semantics(
         ),
         axis=1,
     )
-    guarded_action_id = compiled.roots.accepted_action_id[
-        safe_target_root_id
-    ].astype(jnp.int32)
+    guarded_action_id = _accepted_transition_action_id(
+        archive,
+        request.target_boundary.astype(jnp.int32),
+    ).astype(jnp.int32)
     guarded_output_is_meaning = guarded_output_slot[None, :] == 0
     guarded_output_kind = jnp.where(
         guarded_output_is_meaning,
@@ -8633,6 +9900,42 @@ def _aggregate_projected_action_semantics(
     )
     guarded_output_set_id = jnp.broadcast_to(
         target_guarded_semantics.predicate_set_id.reshape(-1)[:, None],
+        guarded_output_valid.shape,
+    )
+    guarded_connection_match = (
+        guarded_set_valid[:, None, None]
+        & (
+            guarded_result_references.connections.predicate_set_ids[None, :, :]
+            == target_guarded_semantics.predicate_set_id.reshape(-1)[:, None, None]
+        )
+        & guarded_result_references.connections.predicate_set_expected[None, :, :]
+        & (
+            jnp.arange(MAX_HAND_SIZE, dtype=jnp.int32)[None, None, :]
+            < guarded_result_references.connections.predicate_set_count[
+                None, :, None
+            ]
+        )
+        & (result_connection_to_typed[None, :, None] >= 0)
+    )
+    guarded_connection_match_count = jnp.sum(
+        guarded_connection_match,
+        axis=(1, 2),
+        dtype=jnp.int32,
+    )
+    guarded_typed_connection_id = jnp.max(
+        jnp.where(
+            guarded_connection_match,
+            result_connection_to_typed[None, :, None],
+            -1,
+        ),
+        axis=(1, 2),
+    )
+    guarded_output_connection_id = jnp.broadcast_to(
+        jnp.where(
+            guarded_finesse & (guarded_connection_match_count == 1),
+            guarded_typed_connection_id,
+            -1,
+        )[:, None],
         guarded_output_valid.shape,
     )
     output_valid_opportunities = jnp.concatenate(
@@ -8939,11 +10242,14 @@ def _aggregate_projected_action_semantics(
             result.obligations.candidate_card_ids.reshape(-1),
             focused_meaning_physical_card_id.astype(jnp.int16).reshape(-1),
             jnp.full(classification.semantic_evidence_mask.size, -1, dtype=jnp.int16),
-            jnp.full(
-                guarded_output_valid.size,
-                target_guarded_semantics.focus_card_id,
-                dtype=jnp.int16,
-            ),
+            jnp.broadcast_to(
+                jnp.where(
+                    guarded_output_is_meaning,
+                    target_guarded_semantics.focus_card_id,
+                    -1,
+                ),
+                guarded_output_valid.shape,
+            ).astype(jnp.int16).reshape(-1),
         )
     )
     output_provenance_opportunities = jnp.concatenate(
@@ -9042,31 +10348,156 @@ def _aggregate_projected_action_semantics(
                 -1,
                 dtype=jnp.int32,
             ),
+            guarded_output_connection_id.reshape(-1),
         )
     )
-    output_predicate_set_opportunities = jnp.concatenate(
+    output_predicate_set_count_opportunities = jnp.concatenate(
         (
-            jnp.full(side_contribution_masks.size, -1, dtype=jnp.int32),
-            jnp.full(note_masks.size, -1, dtype=jnp.int32),
-            guarded_result_references.connection_predicate_set_id,
+            jnp.zeros(side_contribution_masks.size, dtype=jnp.int32),
+            jnp.zeros(note_masks.size, dtype=jnp.int32),
+            guarded_result_references.connections.predicate_set_count,
             jnp.broadcast_to(
-                guarded_result_references.connection_predicate_set_id[:, None],
+                guarded_result_references.connections.predicate_set_count[:, None],
                 result.play_connections.prerequisite_identity_masks.shape,
             ).reshape(-1),
-            guarded_result_references.obligation_predicate_set_id,
+            guarded_result_references.obligations.predicate_set_count,
             jnp.broadcast_to(
-                guarded_result_references.obligation_predicate_set_id[:, None],
+                guarded_result_references.obligations.predicate_set_count[:, None],
                 result.obligations.candidate_identity_masks.shape,
             ).reshape(-1),
-            jnp.full(
+            jnp.zeros(
                 classification.focused_meaning_mask.size,
+                dtype=jnp.int32,
+            ),
+            jnp.zeros(
+                classification.semantic_evidence_mask.size,
+                dtype=jnp.int32,
+            ),
+            guarded_output_valid.reshape(-1).astype(jnp.int32),
+        )
+    )
+    empty_output_predicate_sets = jnp.full(
+        (side_contribution_masks.size + note_masks.size, MAX_HAND_SIZE),
+        -1,
+        dtype=jnp.int32,
+    )
+    guarded_output_predicate_sets = jnp.full(
+        (guarded_output_valid.size, MAX_HAND_SIZE),
+        -1,
+        dtype=jnp.int32,
+    ).at[:, 0].set(guarded_output_set_id.reshape(-1))
+    output_predicate_set_id_opportunities = jnp.concatenate(
+        (
+            empty_output_predicate_sets,
+            guarded_result_references.connections.predicate_set_ids,
+            jnp.broadcast_to(
+                guarded_result_references.connections.predicate_set_ids[
+                    :, None, :
+                ],
+                result.play_connections.prerequisite_identity_masks.shape
+                + (MAX_HAND_SIZE,),
+            ).reshape(-1, MAX_HAND_SIZE),
+            guarded_result_references.obligations.predicate_set_ids,
+            jnp.broadcast_to(
+                guarded_result_references.obligations.predicate_set_ids[
+                    :, None, :
+                ],
+                result.obligations.candidate_identity_masks.shape
+                + (MAX_HAND_SIZE,),
+            ).reshape(-1, MAX_HAND_SIZE),
+            jnp.full(
+                (
+                    classification.focused_meaning_mask.size
+                    + classification.semantic_evidence_mask.size,
+                    MAX_HAND_SIZE,
+                ),
                 -1,
                 dtype=jnp.int32,
             ),
+            guarded_output_predicate_sets,
+        )
+    )
+    output_predicate_set_expected_opportunities = jnp.concatenate(
+        (
+            jnp.ones(empty_output_predicate_sets.shape, dtype=jnp.bool_),
+            guarded_result_references.connections.predicate_set_expected,
+            jnp.broadcast_to(
+                guarded_result_references.connections.predicate_set_expected[
+                    :, None, :
+                ],
+                result.play_connections.prerequisite_identity_masks.shape
+                + (MAX_HAND_SIZE,),
+            ).reshape(-1, MAX_HAND_SIZE),
+            guarded_result_references.obligations.predicate_set_expected,
+            jnp.broadcast_to(
+                guarded_result_references.obligations.predicate_set_expected[
+                    :, None, :
+                ],
+                result.obligations.candidate_identity_masks.shape
+                + (MAX_HAND_SIZE,),
+            ).reshape(-1, MAX_HAND_SIZE),
+            jnp.ones(
+                (
+                    classification.focused_meaning_mask.size
+                    + classification.semantic_evidence_mask.size
+                    + guarded_output_valid.size,
+                    MAX_HAND_SIZE,
+                ),
+                dtype=jnp.bool_,
+            ),
+        )
+    )
+    output_formula_id_opportunities = jnp.concatenate(
+        (
             jnp.full(
-                classification.semantic_evidence_mask.size,
+                side_contribution_masks.size + note_masks.size,
                 -1,
                 dtype=jnp.int32,
+            ),
+            guarded_result_references.connections.formula_id,
+            jnp.broadcast_to(
+                guarded_result_references.connections.formula_id[:, None],
+                result.play_connections.prerequisite_identity_masks.shape,
+            ).reshape(-1),
+            guarded_result_references.obligations.formula_id,
+            jnp.broadcast_to(
+                guarded_result_references.obligations.formula_id[:, None],
+                result.obligations.candidate_identity_masks.shape,
+            ).reshape(-1),
+            jnp.full(
+                (
+                    classification.focused_meaning_mask.size
+                    + classification.semantic_evidence_mask.size
+                    + guarded_output_valid.size
+                ),
+                -1,
+                dtype=jnp.int32,
+            ),
+        )
+    )
+    output_formula_expected_opportunities = jnp.concatenate(
+        (
+            jnp.ones(
+                side_contribution_masks.size + note_masks.size,
+                dtype=jnp.bool_,
+            ),
+            guarded_result_references.connections.formula_expected,
+            jnp.broadcast_to(
+                guarded_result_references.connections.formula_expected[:, None],
+                result.play_connections.prerequisite_identity_masks.shape,
+            ).reshape(-1),
+            guarded_result_references.obligations.formula_expected,
+            jnp.broadcast_to(
+                guarded_result_references.obligations.formula_expected[:, None],
+                result.obligations.candidate_identity_masks.shape,
+            ).reshape(-1),
+            jnp.ones(
+                (
+                    classification.focused_meaning_mask.size
+                    + classification.semantic_evidence_mask.size
+                    + guarded_output_valid.size
+                ),
+                dtype=jnp.bool_,
             ),
         )
     )
@@ -9092,7 +10523,19 @@ def _aggregate_projected_action_semantics(
     packed_output_connection_ids = output_connection_opportunities[
         packed_output_ids
     ]
-    packed_output_predicate_set_ids = output_predicate_set_opportunities[
+    packed_output_predicate_set_counts = output_predicate_set_count_opportunities[
+        packed_output_ids
+    ]
+    packed_output_predicate_set_ids = output_predicate_set_id_opportunities[
+        packed_output_ids
+    ]
+    packed_output_predicate_set_expected = (
+        output_predicate_set_expected_opportunities[
+        packed_output_ids
+        ]
+    )
+    packed_output_formula_ids = output_formula_id_opportunities[packed_output_ids]
+    packed_output_formula_expected = output_formula_expected_opportunities[
         packed_output_ids
     ]
     packed_output_kinds = output_kind_opportunities[packed_output_ids]
@@ -9135,27 +10578,30 @@ def _aggregate_projected_action_semantics(
             packed_output_connection_ids,
             -1,
         ).astype(jnp.int32),
-        physical_predicate_set_count=(
-            output_valid & (packed_output_predicate_set_ids >= 0)
+        physical_predicate_set_count=jnp.where(
+            output_valid,
+            packed_output_predicate_set_counts,
+            0,
         ).astype(jnp.int32),
-        physical_predicate_set_ids=(
-            jnp.full(
-                (output_capacity, MAX_HAND_SIZE),
-                -1,
-                dtype=jnp.int32,
-            )
-            .at[:, 0]
-            .set(
-                jnp.where(
-                    output_valid,
-                    packed_output_predicate_set_ids,
-                    -1,
-                )
-            )
+        physical_predicate_set_ids=jnp.where(
+            output_valid[:, None],
+            packed_output_predicate_set_ids,
+            -1,
+        ).astype(jnp.int32),
+        physical_predicate_set_expected=jnp.where(
+            output_valid[:, None],
+            packed_output_predicate_set_expected,
+            True,
         ),
-        physical_predicate_set_expected=jnp.ones(
-            (output_capacity, MAX_HAND_SIZE),
-            dtype=jnp.bool_,
+        formula_id=jnp.where(
+            output_valid,
+            packed_output_formula_ids,
+            -1,
+        ).astype(jnp.int32),
+        formula_expected=jnp.where(
+            output_valid,
+            packed_output_formula_expected,
+            True,
         ),
         # Root-local hindsight domains are already the actor-relative result of
         # the canonical clue classifier. Their exact output is controlled only
@@ -9245,6 +10691,10 @@ def _aggregate_projected_action_semantics(
             1,
         ),
     }
+    if materialize_diagnoses:
+        exact_solver_arguments["physical_predicate_set_capacity"] = (
+            current_physical_predicate_set_capacity
+        )
     if catalogue_actions:
         exact_solver_arguments["legal_action_mask"] = request.legal_action_mask
     exact = exact_solver(exact_program, **exact_solver_arguments)
@@ -9522,6 +10972,7 @@ def _aggregate_projected_action_semantics(
         & (output_count <= output_capacity)
         & typed_relations_within_capacity
         & current_root_licenses_fit
+        & predicate_formulas_within_capacity
     )
     capacity_diagnostics = result.capacity_diagnostics.replace(
         within_proven_capacity=(
@@ -10073,6 +11524,7 @@ def _prove_mistaken_actions(
     )
     proven_roots = (
         historical_root
+        & summary.within_capacity
         & summary.satisfiable[:root_count]
         & summary.universal_final_violation[:root_count]
     )
@@ -10122,7 +11574,7 @@ def _resolve_mistaken_actions(
     *,
     iteration_bound: int = MAX_TRANSITIONS,
     exact_solver=solve_exact_multi_root,
-) -> tuple[MistakenActions, KnowledgeWorkCounts]:
+) -> tuple[MistakenActions, KnowledgeWorkCounts, jnp.ndarray]:
     """Run the monotone Mistaken Action fixed point over one compiled program.
 
     Every pass performs one shared diagnosis-free exact traversal. All
@@ -10167,10 +11619,15 @@ def _resolve_mistaken_actions(
             MistakenActions,
             jnp.ndarray,
             KnowledgeWorkCounts,
+            jnp.ndarray,
         ],
     ) -> jnp.ndarray:
-        iteration, _, changed, _ = state
-        return (iteration < active_iteration_bound) & changed
+        iteration, _, changed, _, within_capacity = state
+        return (
+            (iteration < active_iteration_bound)
+            & changed
+            & within_capacity
+        )
 
     def solve_pass(
         state: tuple[
@@ -10178,14 +11635,16 @@ def _resolve_mistaken_actions(
             MistakenActions,
             jnp.ndarray,
             KnowledgeWorkCounts,
+            jnp.ndarray,
         ],
     ) -> tuple[
         jnp.ndarray,
         MistakenActions,
         jnp.ndarray,
         KnowledgeWorkCounts,
+        jnp.ndarray,
     ]:
-        iteration, mistaken, _, work = state
+        iteration, mistaken, _, work, within_capacity = state
         summary = exact_solver(
             compiled.program,
             outer_observer=compiled.roots.outer_observer,
@@ -10221,9 +11680,10 @@ def _resolve_mistaken_actions(
             updated,
             jnp.any(updated.valid != mistaken.valid),
             add_knowledge_work_counts(work, pass_work),
+            within_capacity & summary.within_capacity,
         )
 
-    _, resolved, _, work = lax.while_loop(
+    _, resolved, _, work, within_capacity = lax.while_loop(
         continue_resolving,
         solve_pass,
         (
@@ -10231,9 +11691,10 @@ def _resolve_mistaken_actions(
             initial,
             (active_iteration_bound > 0) & historical_violation_possible,
             empty_knowledge_work_counts(),
+            jnp.asarray(True, dtype=jnp.bool_),
         ),
     )
-    return resolved, work
+    return resolved, work, within_capacity
 
 
 def _scheduler_knowledge_work_counts(
@@ -10404,6 +11865,7 @@ def _project_compiled_knowledge(
     mistaken_iteration_bound: int = MAX_TRANSITIONS,
     current_license_capacity: int | None = None,
     current_physical_predicate_width: int | None = None,
+    current_physical_predicate_set_capacity: int | None = None,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
 ) -> HSMExactFullDiagnosticComputation | HSMResult:
@@ -10427,6 +11889,8 @@ def _project_compiled_knowledge(
             retained by a full-diagnostic exact stage.
         current_physical_predicate_width: Physical predicate slots retained
             per current-root license.
+        current_physical_predicate_set_capacity: Referenced physical-set rows
+            retained by the full-diagnostic exact working set.
         selected_license_capacity: Static selected-action license rows retained
             for one semantic root.
         selected_physical_predicate_width: Static physical predicate slots
@@ -10443,8 +11907,16 @@ def _project_compiled_knowledge(
     if boundary_zero:
         mistaken_actions = seed_result.mistaken_actions
         mistaken_work = empty_knowledge_work_counts()
+        historical_semantics_within_capacity = jnp.asarray(
+            True,
+            dtype=jnp.bool_,
+        )
     else:
-        mistaken_actions, mistaken_work = _resolve_mistaken_actions(
+        (
+            mistaken_actions,
+            mistaken_work,
+            historical_semantics_within_capacity,
+        ) = _resolve_mistaken_actions(
             request,
             multi_root,
             seed_result.mistaken_actions,
@@ -10470,6 +11942,14 @@ def _project_compiled_knowledge(
         )
         result = base.result
         historical_replay = base.historical_replay
+    result = result.replace(
+        capacity_diagnostics=result.capacity_diagnostics.replace(
+            within_proven_capacity=(
+                result.capacity_diagnostics.within_proven_capacity
+                & historical_semantics_within_capacity
+            )
+        )
+    )
     aggregate = _aggregate_projected_action_semantics(
         multi_root,
         projection,
@@ -10482,6 +11962,9 @@ def _project_compiled_knowledge(
         selected_action_id=selected_action_id,
         current_license_capacity=current_license_capacity,
         current_physical_predicate_width=current_physical_predicate_width,
+        current_physical_predicate_set_capacity=(
+            current_physical_predicate_set_capacity
+        ),
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=selected_physical_predicate_width,
         exact_solver=exact_solver,
@@ -10510,11 +11993,14 @@ def _bounded_historical_multi_root_solver(
 
     return partial(
         solver,
-        license_row_capacity=selected_action_license_count(
+        license_row_capacity=root_action_license_count(
             num_players,
             hand_size,
         ),
         physical_predicate_width=hand_size,
+        physical_predicate_set_capacity=(
+            guarded_clue_physical_predicate_set_count(num_players)
+        ),
     )
 
 
@@ -10527,6 +12013,7 @@ def project_compiled_full_diagnostic(
     *,
     current_license_capacity: int,
     current_physical_predicate_width: int,
+    current_physical_predicate_set_capacity: int | None = None,
     exact_solver=solve_exact_program,
     multi_root_solver=solve_exact_multi_root,
 ) -> HSMExactFullDiagnosticComputation:
@@ -10536,6 +12023,11 @@ def project_compiled_full_diagnostic(
         multi_root_solver,
         num_players=manifest.topology.num_players,
         hand_size=manifest.topology.hand_size,
+    )
+    predicate_set_capacity = (
+        multi_root.program.physical_predicate_sets.valid.size
+        if current_physical_predicate_set_capacity is None
+        else current_physical_predicate_set_capacity
     )
     computation = _project_compiled_knowledge(
         projection,
@@ -10550,6 +12042,9 @@ def project_compiled_full_diagnostic(
         mistaken_iteration_bound=manifest.history.target_bound,
         current_license_capacity=current_license_capacity,
         current_physical_predicate_width=current_physical_predicate_width,
+        current_physical_predicate_set_capacity=(
+            predicate_set_capacity
+        ),
     )
     assert isinstance(computation, HSMExactFullDiagnosticComputation)
     return computation
@@ -10564,6 +12059,7 @@ def project_boundary_zero_full_diagnostic(
     *,
     current_license_capacity: int,
     current_physical_predicate_width: int,
+    current_physical_predicate_set_capacity: int | None = None,
     exact_solver=solve_exact_program,
 ) -> HSMExactFullDiagnosticComputation:
     """Project full Boundary-0 diagnostics without the Mistaken Action loop.
@@ -10581,6 +12077,11 @@ def project_boundary_zero_full_diagnostic(
         Exact diagnoses, Physical Guards, consensus, and projected result.
     """
 
+    predicate_set_capacity = (
+        multi_root.program.physical_predicate_sets.valid.size
+        if current_physical_predicate_set_capacity is None
+        else current_physical_predicate_set_capacity
+    )
     computation = _project_compiled_knowledge(
         projection,
         request,
@@ -10593,6 +12094,9 @@ def project_boundary_zero_full_diagnostic(
         boundary_zero=True,
         current_license_capacity=current_license_capacity,
         current_physical_predicate_width=current_physical_predicate_width,
+        current_physical_predicate_set_capacity=(
+            predicate_set_capacity
+        ),
     )
     assert isinstance(computation, HSMExactFullDiagnosticComputation)
     return computation

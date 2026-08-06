@@ -378,8 +378,11 @@ def test_hindsight_finesse_owner_partitions_outer_hidden_intervener() -> None:
     )
 
 
-def test_lane_dependent_finesse_changes_later_historical_focus() -> None:
-    """A guarded invisible clue participates in the next clue's focus."""
+def _conditional_finesse_geometry_archive() -> tuple[
+    h_group.ArchiveReplaySpine,
+    h_group.HSMArchiveState,
+]:
+    """Build a history where Cathy's rightmost card is conditionally gotten."""
 
     implementation = h_group.ArchiveReplaySpine()
     archive = h_group.initialize_archive(
@@ -413,6 +416,13 @@ def test_lane_dependent_finesse_changes_later_historical_focus() -> None:
     )
     archive = h_group.record_transition(implementation, archive, _clue(3, 1))
     archive = h_group.record_transition(implementation, archive, _clue(2, 0))
+    return implementation, archive
+
+
+def test_lane_dependent_finesse_changes_later_historical_focus() -> None:
+    """A guarded invisible clue participates in the next clue's focus."""
+
+    implementation, archive = _conditional_finesse_geometry_archive()
 
     # Bob's rank-1 clue to Cathy is action 28. When Alice's earlier clue has a
     # unique Cathy Finesse, Cathy's R1 is already gotten and her Y1 is focus.
@@ -448,6 +458,11 @@ def test_lane_dependent_finesse_changes_later_historical_focus() -> None:
         & (diagnoses.play_connections.focus_card_id == 11),
         axis=1,
     )
+    target_hand = archive.hand_card_ids[1, 2]
+    projected_focus_slot = diagnoses.action_classification.clue_focus_slot[:, 28]
+    projected_focus_card = target_hand[
+        jnp.clip(projected_focus_slot, 0, target_hand.size - 1)
+    ]
 
     assert bool(jnp.any(valid & source_zero_finesse))
     assert bool(jnp.any(valid & ~source_zero_finesse))
@@ -463,6 +478,119 @@ def test_lane_dependent_finesse_changes_later_historical_focus() -> None:
             ~valid
             | source_zero_finesse
             | (focuses_red_one & ~focuses_yellow_one)
+        )
+    )
+    assert bool(
+        jnp.all(
+            ~valid
+            | ~source_zero_finesse
+            | (projected_focus_card == 10)
+        )
+    )
+    assert bool(
+        jnp.all(
+            ~valid
+            | source_zero_finesse
+            | (projected_focus_card == 11)
+        )
+    )
+
+
+def test_lane_dependent_finesse_changes_later_chop_save_principle() -> None:
+    """A guarded invisible clue changes later chop-protection truth."""
+
+    implementation = h_group.ArchiveReplaySpine()
+    archive = h_group.initialize_archive(
+        implementation,
+        generation_id=jnp.asarray(160, dtype=jnp.uint32),
+        boundary_zero_game=_game(
+            (
+                10,
+                11,
+                12,
+                13,  # Alice: G1-G4.
+                21,
+                17,
+                18,
+                20,  # Bob: hidden finesse-position B1.
+                0,
+                20,
+                21,
+                22,  # Cathy: R1 chop; three Blue cards will be gotten first.
+                14,
+                1,
+                17,
+                8,  # Donald: focused R2 is not on chop.
+            ),
+            num_players=4,
+        ),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _color_clue(2, 4),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _color_clue(0, 2),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _color_clue(0, 2),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _color_clue(0, 2),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _clue(3, 1),
+    )
+    archive = h_group.record_transition(
+        implementation,
+        archive,
+        _clue(2, 0),
+    )
+    rank_one_clue = 23
+    hindsight = _evaluate(
+        implementation,
+        archive,
+        target_boundary=5,
+        evidence_boundary=6,
+        perspective_player=1,
+        legal_action_id=rank_one_clue,
+    )
+    diagnoses = hindsight.diagnoses
+    valid = diagnoses.valid
+    source_zero_finesse = jnp.any(
+        diagnoses.obligations.valid
+        & (diagnoses.obligations.source_transition_index == 4)
+        & (diagnoses.obligations.kind == int(ObligationKind.FINESSE))
+        & (diagnoses.obligations.owner_player == 2),
+        axis=1,
+    )
+    save_principle = diagnoses.action_classification.rule_follow_mask[
+        :, Classifier.SAVE_PRINCIPLE, rank_one_clue
+    ]
+
+    assert bool(jnp.any(valid & source_zero_finesse))
+    assert bool(jnp.any(valid & ~source_zero_finesse))
+    assert bool(
+        jnp.all(
+            ~valid
+            | ~source_zero_finesse
+            | ~save_principle
+        )
+    )
+    assert bool(
+        jnp.all(
+            ~valid
+            | source_zero_finesse
+            | save_principle
         )
     )
 

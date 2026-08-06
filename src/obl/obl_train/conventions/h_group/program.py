@@ -108,6 +108,7 @@ class OutputKind(IntEnum):
     ACTION_CLASSIFICATION = 3
     FOCUSED_MEANING = 4
     SEMANTIC_EVIDENCE = 5
+    CLUE_FOCUS = 6
 
 
 @struct.dataclass

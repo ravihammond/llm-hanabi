@@ -1733,6 +1733,24 @@ def test_physical_predicate_set_truth_distinguishes_possible_and_proven() -> Non
         )
     ) == ([False], [False])
 
+    full_semantic = h_group_solver._compile_exact_semantic_program(program)
+    compact_semantic = h_group_solver._compile_exact_semantic_program(
+        program,
+        physical_predicate_set_capacity=1,
+    )
+    assert int(compact_semantic.count) == int(full_semantic.count)
+    assert bool(compact_semantic.within_capacity)
+    assert compact_semantic.physical_card_id.size <= full_semantic.physical_card_id.size
+    compact_program, compact_program_fits = (
+        h_group_solver._compact_referenced_physical_predicate_sets(
+            program,
+            row_capacity=1,
+        )
+    )
+    assert bool(compact_program_fits)
+    assert compact_program.physical_predicate_sets.valid.size == 1
+    assert int(compact_program.action_licenses.physical_predicate_set_ids[0, 0]) == 0
+
 
 def test_play_connection_uses_the_shared_expected_predicate_set() -> None:
     """Connection package activation consumes the same set and its complement."""
@@ -1916,11 +1934,24 @@ def test_predicate_formula_truth_composes_physical_and_source_leaves() -> None:
         state,
         broad_domains,
     )
+    shared_set_truth = h_group_solver.physical_predicate_set_truth(
+        program.physical_predicate_sets,
+        exact_domains,
+    )
+    shared = h_group_solver.predicate_formula_truth(
+        program,
+        jnp.asarray(0, dtype=jnp.int32),
+        state,
+        exact_domains,
+        predicate_set_truth=shared_set_truth,
+    )
 
     assert exact.possible.tolist()[:5] == [True, True, False, True, True]
     assert exact.proven.tolist()[:5] == [True, True, False, True, True]
     assert broad.possible.tolist()[:5] == [True, True, True, True, True]
     assert broad.proven.tolist()[:5] == [False, True, False, False, False]
+    assert jnp.array_equal(shared.possible, exact.possible)
+    assert jnp.array_equal(shared.proven, exact.proven)
 
 
 def test_shared_predicate_formula_gates_license_output_and_connection() -> None:

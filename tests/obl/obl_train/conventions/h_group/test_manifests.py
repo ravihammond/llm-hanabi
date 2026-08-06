@@ -98,7 +98,7 @@ def test_shared_manifest_is_the_elementwise_topology_maximum() -> None:
 
 
 def test_short_history_action_licenses_use_reachable_root_actions() -> None:
-    """Historical singleton actions do not multiply the current action plane."""
+    """Short-history guarded rows follow reviewed root and relation bounds."""
 
     manifest = h_group_manifests.generate_capacity_manifest(
         3,
@@ -109,7 +109,20 @@ def test_short_history_action_licenses_use_reachable_root_actions() -> None:
 
     assert manifest.compiler.table_rows[
         h_group_manifests.ProgramTable.ACTION_LICENSES
-    ] == 5_769
+    ] == 9_189
+    assert manifest.compiler.table_rows[
+        h_group_manifests.ProgramTable.PREDICATE_FORMULAS
+    ] == 400
+    assert manifest.compiler.table_rows[
+        h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS
+    ] == 1_142
+
+
+def test_conditional_geometry_licenses_cover_every_guarded_rule_delta() -> None:
+    """One selected clue can fork every rule for each hand-slot condition."""
+
+    assert h_group_manifests.conditional_geometry_action_license_count(5) == 90
+    assert h_group_manifests.conditional_geometry_action_license_count(4) == 72
 
 
 def test_frame_local_relations_cover_every_five_player_knowledge_frame() -> None:
@@ -223,11 +236,11 @@ def test_selected_action_manifest_omits_every_diagnostic_structure() -> None:
     assert selected.correctness.consensus_rows == 0
     assert selected.correctness.diagnostic_payload_rows == 0
     assert full.correctness.diagnoses > 0
-    assert full.correctness.materialized_diagnoses == 72
+    assert full.correctness.materialized_diagnoses == 96
     assert full.correctness.guard_clauses_per_diagnosis == 512
-    assert full.correctness.full_signatures == 72
+    assert full.correctness.full_signatures == 96
     assert full.correctness.diagnoses > full.correctness.full_signatures
-    assert full.correctness.symbolic_diagnosis_guards == 72 * 512 * 50
+    assert full.correctness.symbolic_diagnosis_guards == 96 * 512 * 50
     assert full.correctness.symbolic_diagnosis_guards < full.correctness.diagnoses
     assert full.correctness.consensus_rows > 0
     assert full.correctness.diagnostic_payload_rows > 0
@@ -304,7 +317,7 @@ def test_manifest_byte_accounting_matches_actual_fixed_shape_pytrees() -> None:
 
 
 def test_full_storage_owns_exact_bounded_guards_and_both_outcome_branches() -> None:
-    """The 72×512 guard decision is real storage, not scalar arithmetic."""
+    """The 96×512 guard decision is real storage, not scalar arithmetic."""
 
     manifest = h_group_manifests.generate_capacity_manifest(
         5,
@@ -316,11 +329,11 @@ def test_full_storage_owns_exact_bounded_guards_and_both_outcome_branches() -> N
         manifest.correctness,
     )
 
-    assert storage.output.diagnoses.valid.shape == (72,)
-    assert storage.output.diagnoses.physical_guard.valid.shape == (72, 512)
-    assert storage.output.diagnoses.physical_guard.card_valid.shape == (72, 512, 50)
+    assert storage.output.diagnoses.valid.shape == (96,)
+    assert storage.output.diagnoses.physical_guard.valid.shape == (96, 512)
+    assert storage.output.diagnoses.physical_guard.card_valid.shape == (96, 512, 50)
     assert storage.output.diagnoses.physical_guard.identity_domain_mask.shape == (
-        72,
+        96,
         512,
         50,
     )
@@ -351,7 +364,7 @@ def test_full_storage_owns_exact_bounded_guards_and_both_outcome_branches() -> N
     assert storage.work_arena_fork_count.shape == ()
     assert storage.work_arena_backpressure_count.shape == ()
     assert manifest.correctness.diagnoses > 32
-    assert manifest.correctness_bytes.total < 200_000_000
+    assert manifest.correctness_bytes.total < 250_000_000
 
 
 @pytest.mark.parametrize(

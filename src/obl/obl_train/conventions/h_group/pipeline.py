@@ -349,7 +349,9 @@ def _current_root_action_license_capacity(
 
     from .contract import MAX_ACTIONS, NUM_CLASSIFIERS
     from .manifests import (
+        conditional_geometry_action_license_count,
         correlated_duplicate_predicate_count,
+        guarded_clue_action_license_count,
         license_contribution_count,
     )
 
@@ -370,7 +372,10 @@ def _current_root_action_license_capacity(
         * NUM_CLASSIFIERS
         * license_contribution_count(hand_size)
         + legal_clue_count
-        * correlated_duplicate_predicate_count(num_players, hand_size),
+        * correlated_duplicate_predicate_count(num_players, hand_size)
+        + legal_clue_count * guarded_clue_action_license_count(num_players)
+        + legal_clue_count
+        * conditional_geometry_action_license_count(hand_size),
     )
 
 
@@ -383,6 +388,30 @@ def _bind_full_diagnostic_exact_operation(
     """Bind request-local current-root proof bounds to the exact stage."""
 
     hand_size = capacity_manifest.topology.hand_size
+    from .contract import MAX_ACTIONS
+    from .manifests import (
+        ProgramTable,
+        full_diagnostic_physical_predicate_set_count,
+    )
+
+    action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int32)
+    legal_clue_count = int(
+        jnp.sum(
+            request.legal_action_mask
+            & (action_axis >= 2 * hand_size)
+            & (action_axis < request.noop_action_id),
+            dtype=jnp.int32,
+        )
+    )
+    predicate_set_capacity = min(
+        capacity_manifest.compiler.table_rows[
+            ProgramTable.PHYSICAL_PREDICATE_SETS
+        ],
+        full_diagnostic_physical_predicate_set_count(
+            capacity_manifest.topology.num_players,
+            legal_clue_count,
+        ),
+    )
     return partial(
         operation,
         current_license_capacity=_current_root_action_license_capacity(
@@ -392,6 +421,7 @@ def _bind_full_diagnostic_exact_operation(
             hand_size=hand_size,
         ),
         current_physical_predicate_width=hand_size,
+        current_physical_predicate_set_capacity=predicate_set_capacity,
     )
 
 
@@ -403,6 +433,7 @@ def _solve_and_project_full_diagnostic(
     *,
     current_license_capacity: int,
     current_physical_predicate_width: int,
+    current_physical_predicate_set_capacity: int,
     capacity_manifest: CapacityManifest,
 ) -> HSMExactFullDiagnosticComputation:
     """Solve and publish exact full diagnostics."""
@@ -420,6 +451,9 @@ def _solve_and_project_full_diagnostic(
             current_physical_predicate_width=(
                 current_physical_predicate_width
             ),
+            current_physical_predicate_set_capacity=(
+                current_physical_predicate_set_capacity
+            ),
         )
 
 
@@ -431,6 +465,7 @@ def _solve_and_project_boundary_zero_full_diagnostic(
     *,
     current_license_capacity: int,
     current_physical_predicate_width: int,
+    current_physical_predicate_set_capacity: int,
     capacity_manifest: CapacityManifest,
 ) -> HSMExactFullDiagnosticComputation:
     """Solve and publish exact Boundary-0 full diagnostics."""
@@ -447,6 +482,9 @@ def _solve_and_project_boundary_zero_full_diagnostic(
             current_license_capacity=current_license_capacity,
             current_physical_predicate_width=(
                 current_physical_predicate_width
+            ),
+            current_physical_predicate_set_capacity=(
+                current_physical_predicate_set_capacity
             ),
         )
 

@@ -32,6 +32,7 @@ from .contract import (
     HSMUnsatisfiableCore,
     MAX_ACTIONS,
     MAX_CARDS,
+    MAX_CONNECTIONS,
     MAX_DIAGNOSES,
     MAX_DIAGNOSIS_GUARD_CLAUSES,
     MAX_DIAGNOSTIC_OUTPUTS,
@@ -107,6 +108,15 @@ def selected_action_license_count(num_players: int, hand_size: int) -> int:
         guarded physical-semantic variants for one selected clue root.
     """
 
+    return root_action_license_count(
+        num_players,
+        hand_size,
+    ) + conditional_geometry_action_license_count(hand_size)
+
+
+def root_action_license_count(num_players: int, hand_size: int) -> int:
+    """Return base exact rows compiled independently for one semantic root."""
+
     return (
         NUM_CLASSIFIERS * license_contribution_count(hand_size)
         + correlated_duplicate_predicate_count(num_players, hand_size)
@@ -114,16 +124,51 @@ def selected_action_license_count(num_players: int, hand_size: int) -> int:
     )
 
 
+def conditional_geometry_action_license_count(hand_size: int) -> int:
+    """Return guarded assertion/retraction rows for one selected clue.
+
+    Each of at most ``hand_size`` surviving conditional obligations can alter
+    Follow and Violation truth independently for every classifier.
+    """
+
+    return hand_size * NUM_CLASSIFIERS * 2
+
+
 def guarded_clue_action_license_count(num_players: int) -> int:
     """Return guarded license rows paired with one selected clue root."""
 
-    clue_identity_lanes = 5
-    physical_semantic_variants = num_players + 1
     guarded_contributions = 3
     return (
-        clue_identity_lanes
-        * physical_semantic_variants
+        guarded_clue_physical_predicate_set_count(num_players)
         * guarded_contributions
+    )
+
+
+def guarded_clue_physical_predicate_set_count(num_players: int) -> int:
+    """Return physical-set rows addressable from one selected clue root."""
+
+    clue_identity_lanes = 5
+    physical_semantic_variants = num_players + 1
+    return clue_identity_lanes * physical_semantic_variants
+
+
+def full_diagnostic_physical_predicate_set_count(
+    num_players: int,
+    legal_clue_count: int,
+) -> int:
+    """Bound physical sets referenced by one full-diagnostic exact solve.
+
+    Current clue actions each own one guarded set plane. Historical connection
+    and obligation rows share their package guards, so at most one connection
+    carrier's width adds to that current-root plane.
+    """
+
+    if legal_clue_count < 0:
+        raise ValueError("legal clue count must be non-negative")
+    return (
+        legal_clue_count
+        * guarded_clue_physical_predicate_set_count(num_players)
+        + MAX_CONNECTIONS
     )
 UNREACHABLE_HISTORY_SUPERSET_BOUNDARIES = 109
 # Bound the reviewed family of request-specific full-diagnostic executables;
@@ -242,6 +287,9 @@ class LoopDomain(IntEnum):
     CLUE_ROOT_ACTIONS = 21
     CLUE_IDENTITY_LANES = 22
     PHYSICAL_SEMANTIC_VARIANTS = 23
+    RESULT_RELATION_ROWS = 24
+    PREDICATE_CONJUNCTION_STAGES = 25
+    CLUE_ACTIONS = 26
 
 
 class CompilerEmissionSite(IntEnum):
@@ -278,6 +326,9 @@ class CompilerEmissionSite(IntEnum):
     PHYSICAL_PREDICATE_SET = 28
     PREDICATE_FORMULA = 29
     GUARDED_CLUE_ACTION_LICENSE = 30
+    PREDICATE_FORMULA_CONJUNCTION = 31
+    GUARDED_CLUE_OUTPUT_CONTRIBUTION = 32
+    CONDITIONAL_GEOMETRY_ACTION_LICENSE = 33
 
 
 class PropagatorSite(IntEnum):
@@ -860,7 +911,17 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
     CompilerManifestEntry(
         CompilerEmissionSite.PREDICATE_FORMULA,
         ProgramTable.PREDICATE_FORMULAS,
-        (LoopDomain.SELECTED_SENTINELS,),
+        (LoopDomain.RESULT_RELATION_ROWS,),
+        rows_per_iteration=4,
+        child_reference_arity=2,
+    ),
+    CompilerManifestEntry(
+        CompilerEmissionSite.PREDICATE_FORMULA_CONJUNCTION,
+        ProgramTable.PREDICATE_FORMULAS,
+        (
+            LoopDomain.RESULT_RELATION_ROWS,
+            LoopDomain.PREDICATE_CONJUNCTION_STAGES,
+        ),
         child_reference_arity=2,
     ),
     CompilerManifestEntry(
@@ -872,6 +933,25 @@ COMPILER_MANIFEST: tuple[CompilerManifestEntry, ...] = (
             LoopDomain.PHYSICAL_SEMANTIC_VARIANTS,
         ),
         rows_per_iteration=3,
+    ),
+    CompilerManifestEntry(
+        CompilerEmissionSite.CONDITIONAL_GEOMETRY_ACTION_LICENSE,
+        ProgramTable.ACTION_LICENSES,
+        (
+            LoopDomain.CLUE_ACTIONS,
+            LoopDomain.HAND_SLOTS,
+            LoopDomain.CLASSIFIERS,
+        ),
+        rows_per_iteration=2,
+    ),
+    CompilerManifestEntry(
+        CompilerEmissionSite.GUARDED_CLUE_OUTPUT_CONTRIBUTION,
+        ProgramTable.OUTPUT_CONTRIBUTIONS,
+        (
+            LoopDomain.CLUE_IDENTITY_LANES,
+            LoopDomain.PHYSICAL_SEMANTIC_VARIANTS,
+        ),
+        rows_per_iteration=4,
     ),
 )
 
@@ -942,6 +1022,15 @@ def _selected_action_manifest_entry(
                 LoopDomain.SELECTED_CLUE_BRANCHES,
                 LoopDomain.CLUE_IDENTITY_LANES,
                 LoopDomain.PHYSICAL_SEMANTIC_VARIANTS,
+            ),
+        )
+    if entry.site is CompilerEmissionSite.CONDITIONAL_GEOMETRY_ACTION_LICENSE:
+        return replace(
+            entry,
+            loop_domains=(
+                LoopDomain.SELECTED_ACTIONS,
+                LoopDomain.HAND_SLOTS,
+                LoopDomain.CLASSIFIERS,
             ),
         )
     return entry
@@ -1063,6 +1152,13 @@ def _domain_sizes(topology: TopologyShape) -> dict[LoopDomain, int]:
         LoopDomain.CLUE_IDENTITY_LANES: 5,
         # One observer-relative variant per player plus the ontic variant.
         LoopDomain.PHYSICAL_SEMANTIC_VARIANTS: topology.num_players + 1,
+        # Every guarded obligation shares its connection's physical package.
+        # Conditional geometry adds guards only to connection rows, so unique
+        # source-linked packages and conjunction chains are both bounded by one
+        # connection carrier.
+        LoopDomain.RESULT_RELATION_ROWS: MAX_CONNECTIONS,
+        LoopDomain.PREDICATE_CONJUNCTION_STAGES: MAX_HAND_SIZE - 1,
+        LoopDomain.CLUE_ACTIONS: 10 * (topology.num_players - 1),
         # Each historical root and the current root packs at most one retained
         # action into the selected-action license table.
         LoopDomain.SELECTED_ACTIONS: 1,
@@ -1083,6 +1179,7 @@ _SOURCE_HISTORY_SITES = frozenset(
         CompilerEmissionSite.CONVENTION_SOURCE,
         CompilerEmissionSite.EVIDENCE_AVAILABILITY,
         CompilerEmissionSite.SOURCE_PROVENANCE,
+        CompilerEmissionSite.PREDICATE_FORMULA,
     }
 )
 
@@ -1100,6 +1197,13 @@ def _emission_domain_sizes(
         history.target_bound + topology.action_count
     )
     sizes[LoopDomain.CLUE_ROOT_ACTIONS] = history.target_bound + clue_actions
+    if entry.site in {
+        CompilerEmissionSite.PREDICATE_FORMULA,
+        CompilerEmissionSite.PREDICATE_FORMULA_CONJUNCTION,
+    }:
+        sizes[LoopDomain.RESULT_RELATION_ROWS] = (
+            0 if history.target_bound == 0 else MAX_CONNECTIONS
+        )
     if not history.specialized or LoopDomain.TRANSITIONS not in entry.loop_domains:
         return sizes
     current_root_units = (
@@ -1169,15 +1273,8 @@ def _correctness_capacities(
     output_mode: OutputMode,
 ) -> CorrectnessCapacities:
     table_rows = compiler.table_rows
-    formula_rows = (
-        table_rows[ProgramTable.GUARDS]
-        + table_rows[ProgramTable.SOURCES]
-        + table_rows[ProgramTable.OUTPUT_CONTRIBUTIONS]
-    )
-    formula_edges = sum(
-        table_rows[entry.table] * entry.child_reference_arity
-        for entry in COMPILER_MANIFEST
-    )
+    formula_rows = table_rows[ProgramTable.PREDICATE_FORMULAS]
+    formula_edges = 2 * formula_rows
     provenance_edges = table_rows[ProgramTable.PROVENANCE] * 4
     dependency_edges = (
         table_rows[ProgramTable.KNOWLEDGE_QUERIES] * 2
