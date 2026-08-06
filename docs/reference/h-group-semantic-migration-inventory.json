@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "issue": 188,
+  "parent_prd": 185,
+  "scope": "Valuable non-anchor H-Group behaviors owned by exactly one vertical migration issue.",
+  "scenarios": [
+    {"id": "hierarchy-rule-applicability", "behavior": "Rule applicability is resolved before follow and violation hierarchy.", "owner_issue": 201},
+    {"id": "hierarchy-priority", "behavior": "Higher-priority convention rules suppress only the results they are authorized to override.", "owner_issue": 201},
+    {"id": "hierarchy-authorized-exceptions", "behavior": "Authorized exceptions preserve their exact Level-1 scope.", "owner_issue": 201},
+    {"id": "hierarchy-violation-precedence", "behavior": "A surviving explicit violation takes precedence over peer follow evidence where the hierarchy requires it.", "owner_issue": 201},
+    {"id": "hierarchy-valid-boolean-pairs", "behavior": "Follow-only, violation-only, and neither remain valid while both true is rejected.", "owner_issue": 201},
+
+    {"id": "current-direct-play", "behavior": "A currently due directly clued card is classified as a following play.", "owner_issue": 202},
+    {"id": "current-waiting-play", "behavior": "A playable-looking card waits while its required earlier play is unresolved.", "owner_issue": 202},
+    {"id": "current-known-trash-discard", "behavior": "Known Trash is discarded before the chop card.", "owner_issue": 202},
+    {"id": "current-trash-before-chop", "behavior": "Discard order distinguishes known Trash, non-trash, and chop geometry.", "owner_issue": 202},
+    {"id": "current-early-game", "behavior": "Early Game discard protection begins and ends at the established boundaries.", "owner_issue": 202},
+    {"id": "current-stable-card-compaction", "behavior": "Stable Card IDs survive play/discard hand compaction and draw.", "owner_issue": 202},
+
+    {"id": "clue-literal-touch-geometry", "behavior": "Direct clues preserve positive and negative literal touch information.", "owner_issue": 203},
+    {"id": "clue-good-touch", "behavior": "Good Touch rejects newly touching known duplicate or otherwise bad side cards.", "owner_issue": 203},
+    {"id": "clue-five-save", "behavior": "Focused 5 Save protects an unplayable chop five.", "owner_issue": 203},
+    {"id": "clue-two-save", "behavior": "Focused 2 Save preserves its play-or-save ambiguity until grounded evidence resolves it.", "owner_issue": 203},
+    {"id": "clue-critical-save", "behavior": "Critical Save follows physical copy and discard evidence.", "owner_issue": 203},
+    {"id": "clue-mcvp", "behavior": "MCVP participates only when enabled and does not rewrite peer direct meanings.", "owner_issue": 203},
+
+    {"id": "connection-prerequisite-order", "behavior": "Play Connections retain their ordered prerequisite identities.", "owner_issue": 204},
+    {"id": "connection-waiting-focus", "behavior": "A higher-rank focus waits on the exact lower-rank connection.", "owner_issue": 204},
+    {"id": "prompt-unique-owner", "behavior": "Prompt requires one uniquely inferable owner in turn-order geometry.", "owner_issue": 204},
+    {"id": "prompt-split-owner-rejected", "behavior": "Prompt candidates split across players do not create an obligation.", "owner_issue": 204},
+    {"id": "prompt-response", "behavior": "The prompted player follows only the supported Prompt response.", "owner_issue": 204},
+
+    {"id": "finesse-turn-order", "behavior": "Finesse ownership follows topology-derived intervening-player order.", "owner_issue": 205},
+    {"id": "finesse-two-player-absence", "behavior": "A two-player clue cannot invent an intervening Finesse owner.", "owner_issue": 205},
+    {"id": "finesse-response", "behavior": "The finessed player follows the established response obligation.", "owner_issue": 205},
+    {"id": "finesse-ambiguity", "behavior": "Multiple feasible Finesse owners remain symbolic until the distinction is required.", "owner_issue": 205},
+    {"id": "effective-gotten", "behavior": "Effective gotten status accounts for direct, Prompt, and Finesse evidence without double counting.", "owner_issue": 205},
+
+    {"id": "historical-actor-perspective", "behavior": "Accepted actions retain their historical actor perspective during later observer replay.", "owner_issue": 206},
+    {"id": "historical-positive-negative-clues", "behavior": "Historical positive and negative clue facts remain available from their original Replay Boundary.", "owner_issue": 206},
+    {"id": "historical-card-birth", "behavior": "Card birth and draw chronology constrain evidence availability.", "owner_issue": 206},
+    {"id": "mistaken-action-retraction", "behavior": "A Mistaken Action disables convention-dependent meaning while preserving Literal Facts.", "owner_issue": 206},
+    {"id": "mistaken-action-cascade", "behavior": "Retraction cascades through dependent sources and leaves unrelated sources stable.", "owner_issue": 206},
+    {"id": "duplicate-copy-correlation", "behavior": "Historical explanations preserve exact duplicate-copy physical correlation.", "owner_issue": 206}
+  ]
+}
