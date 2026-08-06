@@ -1,8 +1,13 @@
 ---
-status: accepted
+status: superseded
+superseded_by: "0023"
 ---
 
 # Full HSM Diagnostics Fail on Bounded Materialization Overflow
+
+ADR 0023 removes full-diagnostic materialization from the supported H-Group
+runtime. The bounds below describe the superseded implementation and impose no
+contract on either retained pathway.
 
 Full HSM diagnostics use an operational device contract of at most 96 distinct
 semantic diagnoses and 512 exact Physical Guard clauses per diagnosis; these

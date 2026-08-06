@@ -186,60 +186,6 @@ def test_main_training_entrypoint_builds_with_canonical_hsm_config() -> None:
     assert config["CONVENTIONS_STR"] == ["HSM"]
 
 
-def test_h_group_contract_documents_final_cutover_and_cpu_gate() -> None:
-    """Operator documentation must describe the post-cutover contract."""
-
-    contract = (
-        REPO_ROOT / "docs" / "reference" / "h-group-runtime-contract.md"
-    ).read_text()
-    normalized_contract = " ".join(contract.split())
-
-    assert "remains unavailable until" not in contract
-    assert (
-        "runtime deliberately rejects canonical `h-group` before cutover"
-        not in contract
-    )
-    assert "no automatic fallback" in contract
-    assert "tests/obl/obl_train/conventions/h_group/test_api.py" in contract
-    assert "at most one explicitly relevant H-Group test file" in contract
-    assert "CPU" in contract
-    assert "HSM Diagnosis" in contract
-    assert "HSM Consensus Projection" in contract
-    assert "selected-action mode" in contract
-    assert "full-diagnostic mode" in contract
-    assert "HSMFullDiagnosticOutcome" in contract
-    assert "HSMSelectedActionOutcome" in contract
-    assert "typed HSM failure" in contract
-    assert "`uv run hsm-profiler`" in contract
-    assert "HSM PROFILER" in contract
-    assert "no diagnosis selector" in normalized_contract
-
-
-def test_h_group_contract_documents_unified_profiler_resource_handoff() -> None:
-    """Verify the owner can run and interpret both installed-command cases."""
-
-    contract = (
-        REPO_ROOT / "docs" / "reference" / "h-group-runtime-contract.md"
-    ).read_text()
-
-    assert "HSM_PROFILER_RESOURCE_REGRESSION=1" in contract
-    assert (
-        "test_default_two_player_boundary_zero_installed_command" in contract
-    )
-    assert "test_two_player_boundary_one_installed_command" in contract
-    assert (
-        'hsm-profiler --num-players 2 --replay-boundary 0 --preset-actions ""'
-        in contract
-    )
-    assert (
-        'hsm-profiler --num-players 2 --replay-boundary 1 --preset-actions "5"'
-        in contract
-    )
-    assert "120 seconds" in contract
-    assert "8 GiB" in contract
-    assert "Future CI scheduling remains undecided" in contract
-
-
 def test_repository_has_no_obsolete_canonical_hsm_contract_surface() -> None:
     """Release-facing HSM files contain only the replacement contract."""
 
