@@ -243,8 +243,9 @@ promises neither approximation nor polynomial time.
 
 ## Performance acceptance
 
-Performance changes are compared on the fixed corpus established by issue
-#187. That baseline records compilation time, synchronized warm latency, XLA
+Performance changes are compared on the [fixed corpus and measurement
+contract](h-group-performance-baseline.md) established by issue #187. That
+baseline records compilation time, synchronized warm latency, XLA
 output/temporary/alias bytes, host-result bytes, replay dispatch count, sampled
 process-tree RSS, hardware/software coordinates, and repeated-run ranges.
 Semantic parity is required before an optimization claim. Source-line
