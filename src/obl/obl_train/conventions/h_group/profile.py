@@ -14,13 +14,10 @@ from pathlib import Path
 from time import monotonic, perf_counter_ns
 from typing import Any, Callable, NamedTuple
 
-import distrax
 import jax
 import jax.numpy as jnp
 import jaxmarl
 import numpy as np
-from flax.traverse_util import unflatten_dict
-from safetensors.flax import load_file
 
 from llm_hanabi.game_seed import (
     game_seed_from_run_coordinates,
@@ -32,10 +29,6 @@ from obl.obl_train.hanabi_render import (
     format_card_identity,
     format_profiler_game_state,
 )
-from obl.obl_train.networks import ActorCritic
-from obl.obl_train.rollout import batchify
-from obl.obl_train.wrappers import ConventionRewardLogWrapper
-
 from . import api
 from .archive import ArchiveReplaySpine
 from .config import semantic_profile_from_config
@@ -47,8 +40,8 @@ from .contract import (
     HSMEvaluationPhase,
     HSMProfileCounter,
     HSMProfileTelemetry,
-    empty_hsm_profile_telemetry,
 )
+from .evaluation import evaluation_generation_id
 from .manifests import standard_topology_shape
 from .profile_instrumentation import (
     HSMRegionMeasurement,
@@ -64,9 +57,15 @@ from .profile_supervisor import (
     ProfileWorkerPhase,
 )
 from .program import DecisionKind
-from .runtime import evaluate_h_group_profiled_catalogue
-from .workflow_adapters import JAXMARLHSMAdapter
-from .wrapper import HGroupWrapper
+from .runtime import (
+    HGroupLaneState,
+    evaluate_h_group_profiled_catalogue,
+    initialize_h_group_lane,
+)
+from .workflow_adapters import (
+    JAXMARLHSMAdapter,
+    boundary_zero_from_jaxmarl_state,
+)
 
 
 @dataclass(frozen=True)
@@ -76,8 +75,6 @@ class ProfileConfig:
     run_seed: int = 0
     game_index: int = 0
     replay_boundary: int = 0
-    model_seed: int = 0
-    policy_checkpoint: str | None = None
     preset_action_ids: tuple[int, ...] | None = None
     num_players: int = 2
     hsm_detail: str | None = None
@@ -95,13 +92,11 @@ class ProfileConfig:
                 self.run_seed,
                 self.game_index,
                 self.replay_boundary,
-                self.model_seed,
             )
             < 0
         ):
             raise ValueError(
-                "run number, game number, turn, and model number must be "
-                "zero or greater"
+                "run number, game number, and turn must be zero or greater"
             )
         game_seed_from_run_coordinates(self.run_seed, self.game_index)
         if self.preset_action_ids is None:
@@ -201,27 +196,25 @@ class _AuthorityHandSnapshot:
 
 
 class _ProfileStepState(NamedTuple):
-    """Current profiler inputs plus an asynchronous replay activity mask."""
+    """Raw authority and canonical archive state during preset replay."""
 
-    environment_state: Any
-    observations: Any
+    authority_state: Any
+    hsm_lane: HGroupLaneState
     rng: jnp.ndarray
     active: jnp.ndarray
 
 
-class _ProfileOperationControl(NamedTuple):
-    """Choose either one replay transition or one read-only catalogue."""
-
-    action_id: jnp.ndarray
-    evaluate_catalogue: jnp.ndarray
-
-
-class _ProfileStepMetrics(NamedTuple):
-    """Small profiler projection for replay or read-only catalogue work."""
+class _ReplayMetrics(NamedTuple):
+    """Minimal raw-authority replay status for one preset action."""
 
     step_executed: jnp.ndarray
     authority_action_legal: jnp.ndarray
     returned_episode: jnp.ndarray
+
+
+class _BoundaryInspectionMetrics(NamedTuple):
+    """Result status and telemetry for the sole semantic dispatch."""
+
     hsm_evaluated: jnp.ndarray
     hsm_failure_valid: jnp.ndarray
     acting_roster_player: jnp.ndarray
@@ -232,292 +225,197 @@ def _seconds(start_ns: int, end_ns: int) -> float:
     return (end_ns - start_ns) / 1_000_000_000
 
 
-def _profile_step_config(num_players: int) -> dict[str, Any]:
-    """Return fixed environment and optional-policy configuration."""
-
-    return {
-        "NUM_ACTORS": num_players,
-        "NUM_ENVS": 1,
-        "ENV_KWARGS": {"num_agents": num_players},
-        "RNN": False,
-        "NUM_RNN_LAYERS": 1,
-        "NUM_FF_LAYERS": 0,
-        "LAYER_WIDTH": 32,
-        "PUBLIC_RNN": False,
-        "ACTOR_FF_STREAM": False,
-        "CRITIC_FF_STREAM": False,
-        "MULTIPLY_PUBLIC_PRIVATE": True,
-        "CRITIC_CENTRALIZED": False,
-        "LAYER_NORM": False,
-        "DROPOUT_RATE": 0.0,
-        "PRE_LSTM_DROPOUT": False,
-        "POST_LSTM_LAYER_NORM": False,
-        "TRAIN_BELIEF_MODEL": True,
-        "ACTOR_CRITIC_FOLDER": False,
-        "REWARD_SHAPING_MODE": "none",
-    }
-
-
 def _initialize_profile_environment(
     config: ProfileConfig,
     implementation: api.HSMProfileImplementation[Any] | None,
-) -> tuple[Any, api.HSMProfileImplementation[Any], dict[str, Any], Any, Any]:
-    """Initialize one production-wrapped Hanabi game and HSM lane."""
+) -> tuple[Any, api.HSMProfileImplementation[Any], _ProfileStepState]:
+    """Initialize one raw Hanabi authority and canonical archive lane."""
 
-    step_config = _profile_step_config(config.num_players)
     authority = jaxmarl.make("hanabi", num_agents=config.num_players)
     hsm = implementation or ArchiveReplaySpine(
         selected_action_num_players=config.num_players
     )
-    environment = ConventionRewardLogWrapper(
-        HGroupWrapper(
-            authority,
-            implementation=hsm,
-            semantic_profile=semantic_profile_from_config({}),
-            profile_hsm_telemetry=True,
-        )
+    reset_key = keys_from_game_seed_range(config.game_seed, 1)[0]
+    _, authority_state = authority.reset(reset_key)
+    semantic_profile = semantic_profile_from_config({})
+    hsm_lane = initialize_h_group_lane(
+        hsm,
+        generation_id=evaluation_generation_id(reset_key),
+        boundary_zero_game=boundary_zero_from_jaxmarl_state(authority_state),
+        semantic_profile=semantic_profile,
     )
-    reset_keys = keys_from_game_seed_range(
-        config.game_seed,
-        step_config["NUM_ENVS"],
-    )
-    observations, environment_state = jax.vmap(environment.reset)(reset_keys)
-    return environment, hsm, step_config, observations, environment_state
-
-
-def _initialize_profile_state(
-    config: ProfileConfig,
-    environment: Any,
-    observations: Any,
-    environment_state: Any,
-) -> _ProfileStepState:
-    """Initialize replay state without constructing a policy."""
-
-    del environment
-    return _ProfileStepState(
-        environment_state=environment_state,
-        observations=observations,
+    state = _ProfileStepState(
+        authority_state=authority_state,
+        hsm_lane=hsm_lane,
         rng=runtime_key_from_game_seed(config.game_seed),
         active=jnp.asarray(True, dtype=jnp.bool_),
     )
+    return authority, hsm, state
 
 
-def _sample_policy_proposal(
-    config: ProfileConfig,
+def _acting_legal_actions(
     environment: Any,
-    step_config: dict[str, Any],
-    state: _ProfileStepState,
-) -> int:
-    """Sample one supplied checkpoint at the unchanged inspected boundary."""
+    authority_state: Any,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Return the acting Roster Player and authority-legal action mask.
 
-    if config.policy_checkpoint is None:
-        raise ValueError("policy proposal requires an explicit checkpoint")
-    checkpoint_path = os.path.abspath(os.path.expanduser(config.policy_checkpoint))
-    loaded = unflatten_dict(load_file(checkpoint_path), sep=",")
-    params = loaded if "params" in loaded else {"params": loaded}
-    policy_config = {
-        **step_config,
-        "ACTOR_CRITIC_FOLDER": checkpoint_path,
-    }
-    policy = ActorCritic(
-        environment.action_space(environment.agents[0]).n,
-        config=policy_config,
+    Returns:
+        The acting Roster Player index and its one-dimensional Boolean mask in
+        authority action-space order.
+    """
+
+    actor_seat = jnp.argmax(authority_state.cur_player_idx).astype(jnp.int8)
+    acting_roster_player = authority_state.seat_order[actor_seat].astype(jnp.int8)
+    legal_moves = environment.get_legal_moves(authority_state)
+    legal_by_agent = jnp.stack(
+        [legal_moves[agent_id] for agent_id in environment.agents]
     )
-    num_actors = step_config["NUM_ACTORS"]
-    actor_observations = batchify(
-        state.observations,
-        environment.agents,
-        num_actors,
-    )
-    authority_state = state.environment_state.env_state.env_state
-    available_actions = batchify(
-        jax.vmap(environment.get_legal_moves)(authority_state),
-        environment.agents,
-        num_actors,
-    )
-    hands = authority_state.player_hands
-    flattened_hands = hands.swapaxes(0, 1).reshape((num_actors, -1))
-    hidden = ActorCritic.initialize_hidden_state(
-        policy_config["RNN"],
-        policy_config["NUM_RNN_LAYERS"],
-        num_actors,
-        policy_config["LAYER_WIDTH"],
-    )
-    done = jnp.zeros((num_actors,), dtype=jnp.bool_)
-    _, action_logits, _ = policy.apply(
-        params,
-        hidden,
-        (
-            actor_observations[None],
-            flattened_hands[None],
-            done[None],
-            available_actions[None],
-        ),
-    )
-    actor_seat = jnp.argmax(authority_state.cur_player_idx, axis=-1)
-    acting_roster_player = jnp.take_along_axis(
-        authority_state.seat_order,
-        actor_seat[:, None],
-        axis=1,
-    )[:, 0].astype(jnp.int32)
-    acting_actor_index = acting_roster_player[0]
-    acting_logits = action_logits.reshape((num_actors, -1))[acting_actor_index]
-    proposal = distrax.Categorical(acting_logits).sample(
-        seed=jax.random.PRNGKey(config.model_seed)
-    )
-    return int(jax.device_get(proposal))
+    return acting_roster_player, legal_by_agent[acting_roster_player].astype(jnp.bool_)
 
 
-def _make_profile_step(
+def _make_replay_scan(
+    environment: Any,
+    implementation: api.HSMProfileImplementation[Any],
+) -> Callable[[_ProfileStepState, jnp.ndarray], tuple[_ProfileStepState, Any]]:
+    """Build the canonical raw-authority preset replay scan.
+
+    The returned operation consumes a one-dimensional Canonical Action ID array
+    and threads raw authority plus HSM Archive State through one ``lax.scan``.
+    An illegal action or an action after a terminal boundary makes the remaining
+    scan elements inert so no rejected suffix can enter the archive.
+    """
+
+    adapter = JAXMARLHSMAdapter(implementation)
+
+    def replay_one(
+        state: _ProfileStepState,
+        action_id: jnp.ndarray,
+    ) -> tuple[_ProfileStepState, _ReplayMetrics]:
+        """Apply one accepted preset action to authority and archive state."""
+
+        _, acting_legal = _acting_legal_actions(
+            environment,
+            state.authority_state,
+        )
+        # NOOP is the final authority action and cannot be an accepted Canonical
+        # Transition. Clipping keeps traced indexing in bounds without making an
+        # invalid ID legal.
+        action_in_range = (action_id >= 0) & (action_id < acting_legal.shape[0] - 1)
+        safe_action_id = jnp.clip(action_id, 0, acting_legal.shape[0] - 1)
+        authority_action_legal = action_in_range & acting_legal[safe_action_id]
+        accepted = state.active & authority_action_legal
+
+        def advance(
+            current: _ProfileStepState,
+        ) -> tuple[_ProfileStepState, _ReplayMetrics]:
+            """Advance both state owners after authority accepts the action."""
+
+            actions = {
+                agent_id: action_id.astype(jnp.int32) for agent_id in environment.agents
+            }
+            next_rng, environment_key = jax.random.split(current.rng)
+            _, next_authority_state, _, done, _ = environment.step_env(
+                environment_key,
+                current.authority_state,
+                actions,
+            )
+            next_archive = adapter.record_action_archive(
+                current.hsm_lane.archive,
+                action_id,
+            )
+            returned_episode = done["__all__"]
+            next_state = _ProfileStepState(
+                authority_state=next_authority_state,
+                hsm_lane=current.hsm_lane.replace(archive=next_archive),
+                rng=next_rng,
+                active=~returned_episode,
+            )
+            return next_state, _ReplayMetrics(
+                step_executed=jnp.asarray(True, dtype=jnp.bool_),
+                authority_action_legal=jnp.asarray(True, dtype=jnp.bool_),
+                returned_episode=returned_episode,
+            )
+
+        def skip(
+            current: _ProfileStepState,
+        ) -> tuple[_ProfileStepState, _ReplayMetrics]:
+            """Reject this action and keep every later scan element inert."""
+
+            # Once inactive, the scan preserves the first rejection while
+            # reporting later padded iterations as inert rather than illegal.
+            next_state = current._replace(active=jnp.asarray(False, dtype=jnp.bool_))
+            metrics = _ReplayMetrics(
+                step_executed=jnp.asarray(False, dtype=jnp.bool_),
+                authority_action_legal=(~current.active) | authority_action_legal,
+                returned_episode=jnp.asarray(False, dtype=jnp.bool_),
+            )
+            return next_state, metrics
+
+        return jax.lax.cond(
+            accepted,
+            advance,
+            skip,
+            state,
+        )
+
+    def replay_scan(
+        state: _ProfileStepState,
+        action_ids: jnp.ndarray,
+    ) -> tuple[_ProfileStepState, Any]:
+        """Replay the fixed-length action vector in one compiled scan."""
+
+        return jax.lax.scan(replay_one, state, action_ids)
+
+    return replay_scan
+
+
+def _make_boundary_inspection(
     environment: Any,
     implementation: api.HSMProfileImplementation[Any],
     *,
     semantic_profile: Any,
 ) -> Callable[
-    [_ProfileStepState, _ProfileOperationControl],
-    tuple[_ProfileStepState, _ProfileStepMetrics],
+    [_ProfileStepState], tuple[_ProfileStepState, _BoundaryInspectionMetrics]
 ]:
-    """Build one compiled replay-or-inspect operation."""
+    """Build one read-only catalogue inspection over the replay result.
+
+    The returned operation derives the acting player's legal catalogue from the
+    synchronized authority/archive boundary and returns the input state
+    unchanged alongside the sole HSM evaluation result.
+    """
 
     adapter = JAXMARLHSMAdapter(implementation)
 
-    def profile_step(
+    def inspect_boundary(
         state: _ProfileStepState,
-        control: _ProfileOperationControl,
-    ) -> tuple[_ProfileStepState, _ProfileStepMetrics]:
-        def inspect_boundary(
-            current: _ProfileStepState,
-        ) -> tuple[_ProfileStepState, _ProfileStepMetrics]:
-            lane_state = jax.tree.map(
-                lambda value: value[0],
-                current.environment_state,
-            )
-            wrapped_state = lane_state.env_state
-            authority_state = wrapped_state.env_state
-            archive = wrapped_state.hsm_lane.archive
-            legal_moves = environment.get_legal_moves(authority_state)
-            legal_by_agent = jnp.stack(
-                [legal_moves[agent_id] for agent_id in environment.agents]
-            )
-            actor_seat = jnp.argmax(authority_state.cur_player_idx).astype(jnp.int8)
-            acting_roster_player = authority_state.seat_order[actor_seat].astype(
-                jnp.int8
-            )
-            fixed_legal = adapter.project_legal_actions_archive(
-                archive,
-                legal_by_agent[acting_roster_player].astype(jnp.bool_),
-            )
-            perspective = archive.current_player[
-                archive.transition_count
-            ].astype(jnp.int8)
-            _, success, profile_telemetry = evaluate_h_group_profiled_catalogue(
-                implementation,
-                wrapped_state.hsm_lane,
-                perspective_player=perspective,
-                legal_action_mask=fixed_legal,
-                semantic_profile=semantic_profile,
-            )
-            metrics = _ProfileStepMetrics(
-                step_executed=jnp.asarray(False, dtype=jnp.bool_),
-                authority_action_legal=jnp.asarray(True, dtype=jnp.bool_),
-                returned_episode=jnp.asarray(False, dtype=jnp.bool_),
-                hsm_evaluated=jnp.asarray(True, dtype=jnp.bool_),
-                hsm_failure_valid=~success,
-                acting_roster_player=acting_roster_player,
-                hsm_profile_telemetry=profile_telemetry,
-            )
-            return current, metrics
+    ) -> tuple[_ProfileStepState, _BoundaryInspectionMetrics]:
+        """Evaluate the legal catalogue without advancing either state owner."""
 
-        def replay_action(
-            current: _ProfileStepState,
-        ) -> tuple[_ProfileStepState, _ProfileStepMetrics]:
-            lane_state = jax.tree.map(
-                lambda value: value[0],
-                current.environment_state,
-            )
-            actions = {
-                agent_id: control.action_id.astype(jnp.int32)
-                for agent_id in environment.agents
-            }
-            next_rng, environment_key = jax.random.split(current.rng)
-            observations, next_lane_state, _, _, info = environment.step(
-                environment_key,
-                lane_state,
-                actions,
-                jnp.asarray(0.0, dtype=jnp.float32),
-                evaluate_hsm=False,
-            )
-            authority_action_legal = jnp.any(info["authority_action_legal"])
-            returned_episode = jnp.any(info["returned_episode"])
-            hsm_failure_valid = jnp.any(info["hsm_failure_valid"])
-            acting_roster_player = jnp.argmax(info["is_acting_player"]).astype(jnp.int8)
-            next_state = _ProfileStepState(
-                environment_state=jax.tree.map(
-                    lambda value: jnp.expand_dims(value, axis=0),
-                    next_lane_state,
-                ),
-                observations=jax.tree.map(
-                    lambda value: jnp.expand_dims(value, axis=0),
-                    observations,
-                ),
-                rng=next_rng,
-                active=(
-                    authority_action_legal
-                    & ~returned_episode
-                    & ~hsm_failure_valid
-                ),
-            )
-            return next_state, _ProfileStepMetrics(
-                step_executed=jnp.asarray(True, dtype=jnp.bool_),
-                authority_action_legal=authority_action_legal,
-                returned_episode=returned_episode,
-                hsm_evaluated=jnp.asarray(False, dtype=jnp.bool_),
-                hsm_failure_valid=hsm_failure_valid,
-                acting_roster_player=acting_roster_player,
-                hsm_profile_telemetry=empty_hsm_profile_telemetry(),
-            )
-
-        def execute(current: _ProfileStepState):
-            return jax.lax.cond(
-                control.evaluate_catalogue,
-                inspect_boundary,
-                replay_action,
-                current,
-            )
-
-        def skip(current: _ProfileStepState):
-            metrics = _ProfileStepMetrics(
-                step_executed=jnp.asarray(False, dtype=jnp.bool_),
-                authority_action_legal=jnp.asarray(True, dtype=jnp.bool_),
-                returned_episode=jnp.asarray(False, dtype=jnp.bool_),
-                hsm_evaluated=jnp.asarray(False, dtype=jnp.bool_),
-                hsm_failure_valid=jnp.asarray(False, dtype=jnp.bool_),
-                acting_roster_player=jnp.asarray(-1, dtype=jnp.int8),
-                hsm_profile_telemetry=empty_hsm_profile_telemetry(),
-            )
-            return current, metrics
-
-        return jax.lax.cond(
-            state.active,
-            execute,
-            skip,
-            state,
+        archive = state.hsm_lane.archive
+        acting_roster_player, acting_legal = _acting_legal_actions(
+            environment,
+            state.authority_state,
+        )
+        fixed_legal = adapter.project_legal_actions_archive(
+            archive,
+            acting_legal,
+        )
+        perspective = archive.current_player[archive.transition_count].astype(jnp.int8)
+        _, success, profile_telemetry = evaluate_h_group_profiled_catalogue(
+            implementation,
+            state.hsm_lane,
+            perspective_player=perspective,
+            legal_action_mask=fixed_legal,
+            semantic_profile=semantic_profile,
+        )
+        return state, _BoundaryInspectionMetrics(
+            hsm_evaluated=jnp.asarray(True, dtype=jnp.bool_),
+            hsm_failure_valid=~success,
+            acting_roster_player=acting_roster_player,
+            hsm_profile_telemetry=profile_telemetry,
         )
 
-    return profile_step
-
-
-def _step_control(
-    *,
-    action_id: int | None,
-    evaluate_hsm: bool,
-) -> _ProfileOperationControl:
-    """Build fixed-shape runtime controls without inspecting device state."""
-
-    return _ProfileOperationControl(
-        action_id=jnp.asarray(-1 if action_id is None else action_id, dtype=jnp.int32),
-        evaluate_catalogue=jnp.asarray(evaluate_hsm, dtype=jnp.bool_),
-    )
+    return inspect_boundary
 
 
 def _render_seconds(value: float | None) -> str:
@@ -537,57 +435,39 @@ _REGION_LABELS = {
 _PLAYER_NAMES = ("Alice", "Bob", "Cathy", "Donald", "Emily")
 _COLOR_NAMES = ("red", "yellow", "green", "white", "blue")
 _PROFILE_COUNTER_LIMIT_LABELS = {
-    HSMProfileCounter.EXACT_SOLVER_INVOCATIONS: (
-        "complete convention calculations"
-    ),
+    HSMProfileCounter.EXACT_SOLVER_INVOCATIONS: ("complete convention calculations"),
     HSMProfileCounter.MISTAKEN_ACTION_FIXED_POINT_PASSES: (
         "passes used to recheck proven past mistakes"
     ),
     HSMProfileCounter.HISTORICAL_MULTI_ROOT_SOLVER_INVOCATIONS: (
         "grouped past-turn calculations"
     ),
-    HSMProfileCounter.HISTORICAL_ROOTS_EVALUATED: (
-        "past decision points checked"
-    ),
+    HSMProfileCounter.HISTORICAL_ROOTS_EVALUATED: ("past decision points checked"),
     HSMProfileCounter.DECISION_CHOICE_ATTEMPTS: "possible values tried",
     HSMProfileCounter.IMMEDIATELY_INCONSISTENT_CHOICES: (
         "values rejected immediately as contradictory"
     ),
-    HSMProfileCounter.COMPLETED_RESIDUALS: (
-        "completed remaining search paths"
-    ),
-    HSMProfileCounter.RETAINED_INTERPRETATIONS: (
-        "possible explanations retained"
-    ),
-    HSMProfileCounter.SEMANTIC_CELLS_ATTEMPTED: (
-        "rule-and-card combinations tried"
-    ),
+    HSMProfileCounter.COMPLETED_RESIDUALS: ("completed remaining search paths"),
+    HSMProfileCounter.RETAINED_INTERPRETATIONS: ("possible explanations retained"),
+    HSMProfileCounter.SEMANTIC_CELLS_ATTEMPTED: ("rule-and-card combinations tried"),
     HSMProfileCounter.SEMANTIC_CELLS_VERIFIED: (
         "rule-and-card combinations proved possible"
     ),
     HSMProfileCounter.KNOWLEDGE_FRAME_SOLVES: "observer-belief calculations",
-    HSMProfileCounter.CARDINALITY_PASSES_EXECUTED: (
-        "card-count constraint passes run"
-    ),
+    HSMProfileCounter.CARDINALITY_PASSES_EXECUTED: ("card-count constraint passes run"),
     HSMProfileCounter.CARDINALITY_PASSES_AVOIDED: (
         "card-count constraint passes avoided"
     ),
     HSMProfileCounter.MATCHING_REQUESTS: "card-matching questions asked",
-    HSMProfileCounter.MATCHING_TRAVERSALS: (
-        "complete card-matching traversals"
-    ),
+    HSMProfileCounter.MATCHING_TRAVERSALS: ("complete card-matching traversals"),
     HSMProfileCounter.COMPLETED_STATE_REUSES: "completed calculations reused",
     HSMProfileCounter.CACHE_MISSES: "reusable-result lookups missed",
-    HSMProfileCounter.CACHE_FALLBACKS: (
-        "full recalculations after storage filled"
-    ),
+    HSMProfileCounter.CACHE_FALLBACKS: ("full recalculations after storage filled"),
     HSMProfileCounter.PARALLEL_LANE_FORKS: "parallel work branches started",
     HSMProfileCounter.BACKPRESSURE_DESCENTS: (
         "times work continued after parallel slots filled"
     ),
-    HSMProfileCounter.PEAK_ACTIVE_LANES: (
-        "most simultaneous work branches"
-    ),
+    HSMProfileCounter.PEAK_ACTIVE_LANES: ("most simultaneous work branches"),
 }
 _MAJOR_REPORT_SECTIONS = (
     "RUN CONTEXT",
@@ -635,10 +515,7 @@ def _action_catalogue_rows(
     """Describe every gameplay action in human reading order."""
 
     hand_size = 5 if num_players <= 3 else 4
-    actions = [
-        (slot, f"Discard card {slot} ({slot})")
-        for slot in range(hand_size)
-    ]
+    actions = [(slot, f"Discard card {slot} ({slot})") for slot in range(hand_size)]
     actions.extend(
         (hand_size + slot, f"Play card {slot} ({hand_size + slot})")
         for slot in range(hand_size)
@@ -678,14 +555,8 @@ def _action_catalogue_rows(
             suffixes.append("✓ FOLLOWS")
         elif bool(classification.final_violation_mask[action_id]):
             suffixes.append("✗ VIOLATES")
-        if bool(telemetry.policy_action_valid) and action_id == int(
-            telemetry.policy_action_id
-        ):
-            suffixes.append("POLICY WOULD CHOOSE")
         rows.append(
-            description
-            if not suffixes
-            else f"{description}  {'  '.join(suffixes)}"
+            description if not suffixes else f"{description}  {'  '.join(suffixes)}"
         )
         rows.extend(
             _action_calculation_rows(
@@ -750,9 +621,7 @@ def _action_calculation_rows(
     color_base = 2 * hand_size
     rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
     relative_action = (
-        action_id - color_base
-        if action_id < rank_base
-        else action_id - rank_base
+        action_id - color_base if action_id < rank_base else action_id - rank_base
     )
     recipient_seat = (acting_seat + relative_action // 5 + 1) % num_players
     focus_slot = int(classification.clue_focus_slot[action_id])
@@ -923,9 +792,7 @@ def _card_belief_rows(
         if not bool(modeled.player_valid[hand.seat]):
             continue
         rows.extend(("", f"Hand: {hand.player_name}", ""))
-        physical_by_slot = {
-            card.slot: card.physical_identity for card in hand.cards
-        }
+        physical_by_slot = {card.slot: card.physical_identity for card in hand.cards}
         for slot, valid in enumerate(notes.valid[hand.seat]):
             if not bool(valid):
                 continue
@@ -1044,16 +911,10 @@ def _technical_telemetry_rows(
         f"Planned play sequences represented: {int(program.connections)}",
         f"Expected responses represented: {int(program.obligations)}",
         f"Uncertain choices represented: {int(program.represented_decisions)}",
-        (
-            "Uncertain choices explored: "
-            f"{int(program.relevant_search_decisions)}"
-        ),
+        ("Uncertain choices explored: " f"{int(program.relevant_search_decisions)}"),
         f"Choices proved irrelevant: {int(program.pruned_decisions)}",
         _format_rate("Pruning rate", rates["pruning"]),
-        (
-            "Exact solver invocations: "
-            f"{int(search.exact_solver_invocations)}"
-        ),
+        ("Exact solver invocations: " f"{int(search.exact_solver_invocations)}"),
         (
             "Passes used to recheck proven past mistakes: "
             f"{int(search.mistaken_action_fixed_point_passes)}"
@@ -1122,6 +983,8 @@ def _format_production_success_report(
     telemetry: HSMProfileTelemetry | None = None,
     game_rows: tuple[str, ...] = (),
     authority_hands: tuple[_AuthorityHandSnapshot, ...] = (),
+    replay_device_dispatches: int = 1,
+    canonical_transitions: int | None = None,
 ) -> str:
     """Render one human-first report with a complete technical appendix."""
 
@@ -1129,14 +992,6 @@ def _format_production_success_report(
         "none"
         if not config.preset_action_ids
         else ", ".join(str(action_id) for action_id in config.preset_action_ids)
-    )
-    policy_context = (
-        "No policy supplied."
-        if config.policy_checkpoint is None
-        else (
-            "Policy proposal: action ID "
-            f"{int(telemetry.policy_action_id)} (sampled once and not played)."
-        )
     )
     observer_label = identity_context.label(identity_context.observer_seat)
     actor_label = identity_context.label(identity_context.acting_seat)
@@ -1160,7 +1015,6 @@ def _format_production_success_report(
             f"Reproducible game number: {config.game_seed}",
             f"Played actions: {played_actions}",
             f"Inspected state: boundary {config.replay_boundary}",
-            policy_context,
             f"Players: {config.num_players}",
             f"Observer: {observer_label}",
             f"Acting now: {actor_label}",
@@ -1204,15 +1058,17 @@ def _format_production_success_report(
             "─────────────────",
             "Games profiled: 1",
             "Action storage: fixed size",
-            "Compiled step programs built: 1",
+            "Compiled step programs built: 2",
             f"Game steps run: {config.replay_boundary}",
+            f"Replay device dispatches: {replay_device_dispatches}",
+            (
+                "Canonical archive transitions recorded: "
+                f"{config.replay_boundary if canonical_transitions is None else canonical_transitions}"
+            ),
             "Boundary environment steps run: 0",
             "Earlier turns analyzed for conventions: 0",
             "Boundary action catalogues analyzed for conventions: 1",
-            (
-                "Same compiled step reused across turns: "
-                + ("yes" if config.replay_boundary > 0 else "not applicable")
-            ),
+            "Preset replay implementation: one canonical raw-authority scan",
             "",
             "TIME MEASURED BY THIS COMPUTER",
             "──────────────────────────────",
@@ -1254,7 +1110,7 @@ def _format_production_failure_report(
     failure: str,
     message: str,
     timings: dict[str, float | None] | None = None,
-    executable_compilations: int = 1,
+    executable_compilations: int = 2,
     step_executions: int = 0,
     earlier_hsm_evaluations: int = 0,
     target_hsm_evaluations: int = 0,
@@ -1265,6 +1121,7 @@ def _format_production_failure_report(
     failure_labels = {
         "TRAVERSAL_ILLEGAL_ACTION": "An earlier action was not legal",
         "EARLY_TERMINAL": "The game ended before the requested turn",
+        "ARCHIVE_REPLAY": "The requested history could not be reconstructed",
         "HSM_INVOCATION_COUNT": "The convention calculation ran an unexpected number of times",
         "HSM_EVALUATION": "Convention calculation failed",
     }
@@ -1291,10 +1148,7 @@ def _format_production_failure_report(
                 "Waiting for boundary inspection: "
                 f"{_render_seconds(timings['target_synchronization'])}"
             ),
-            (
-                "Building this report: "
-                f"{_render_seconds(timings['materialization'])}"
-            ),
+            ("Building this report: " f"{_render_seconds(timings['materialization'])}"),
         )
     )
     partial_rows: tuple[str, ...] = ()
@@ -1397,10 +1251,7 @@ def _compact_authority_game_rows(
 ) -> tuple[str, ...]:
     """Materialize the synchronized, unchanged JAXMARL authority state."""
 
-    batched_authority_state = profile_state.environment_state.env_state.env_state
-    authority_state = jax.device_get(
-        jax.tree.map(lambda value: value[0], batched_authority_state)
-    )
+    authority_state = jax.device_get(profile_state.authority_state)
     authority_turn = int(authority_state.turn)
     if authority_turn != config.replay_boundary:
         raise AssertionError(
@@ -1422,10 +1273,7 @@ def _authority_hand_snapshot(
 ) -> tuple[_AuthorityHandSnapshot, ...]:
     """Materialize display-only physical truth by Seat ID and HSM Hand Slot."""
 
-    batched_authority_state = profile_state.environment_state.env_state.env_state
-    authority_state = jax.device_get(
-        jax.tree.map(lambda value: value[0], batched_authority_state)
-    )
+    authority_state = jax.device_get(profile_state.authority_state)
     hands = np.asarray(authority_state.player_hands)
     return tuple(
         _AuthorityHandSnapshot(
@@ -1453,10 +1301,7 @@ def _identity_context(
 ) -> _IdentityContext:
     """Materialize the shared host-side identity coordinates for the report."""
 
-    batched_authority_state = profile_state.environment_state.env_state.env_state
-    authority_state = jax.device_get(
-        jax.tree.map(lambda value: value[0], batched_authority_state)
-    )
+    authority_state = jax.device_get(profile_state.authority_state)
     first_seat = int(telemetry.game_state.first_player)
     names_by_seat = [""] * config.num_players
     for offset in range(config.num_players):
@@ -1465,8 +1310,7 @@ def _identity_context(
     return _IdentityContext(
         names_by_seat=tuple(names_by_seat),
         roster_player_by_seat=tuple(
-            int(authority_state.seat_order[seat])
-            for seat in range(config.num_players)
+            int(authority_state.seat_order[seat]) for seat in range(config.num_players)
         ),
         observer_seat=int(telemetry.outer_observer_seat),
         acting_seat=int(telemetry.game_state.current_player),
@@ -1495,17 +1339,11 @@ def _profile_structured_result(
     *,
     timings: dict[str, float | None],
     regions: tuple[HSMRegionMeasurement, ...],
+    replay_device_dispatches: int,
+    canonical_transitions: int,
 ) -> dict[str, Any]:
     """Build the versioned comparison artifact underlying the human report."""
 
-    policy = (
-        {
-            "action_id": int(telemetry.policy_action_id),
-            "played": False,
-        }
-        if bool(telemetry.policy_action_valid)
-        else None
-    )
     return {
         "schema_version": 1,
         "coordinates": {
@@ -1534,7 +1372,12 @@ def _profile_structured_result(
                 for measurement in regions
             ],
         },
-        "policy": policy,
+        "replay": {
+            "device_dispatches": replay_device_dispatches,
+            "canonical_transitions": canonical_transitions,
+            "convention_evaluations": 0,
+            "policy_evaluations": 0,
+        },
     }
 
 
@@ -1618,39 +1461,36 @@ def run_profile(
 
     started = clock_ns()
     phase_callback(ProfileWorkerPhase.STARTUP)
-    environment, hsm, step_config, observations, environment_state = (
-        _initialize_profile_environment(config, implementation)
+    environment, hsm, profile_state = _initialize_profile_environment(
+        config, implementation
     )
     startup_finished = clock_ns()
 
     phase_callback(ProfileWorkerPhase.PREPARATION)
-    profile_state = _initialize_profile_state(
-        config,
-        environment,
-        observations,
-        environment_state,
-    )
-    profile_step = _make_profile_step(
+    semantic_profile = semantic_profile_from_config({})
+    replay_scan = _make_replay_scan(environment, hsm)
+    inspect_boundary = _make_boundary_inspection(
         environment,
         hsm,
-        semantic_profile=semantic_profile_from_config({}),
+        semantic_profile=semantic_profile,
     )
+    assert config.preset_action_ids is not None
+    preset_actions = jnp.asarray(config.preset_action_ids, dtype=jnp.int32)
     preparation_finished = clock_ns()
 
-    template_control = _step_control(
-        action_id=None,
-        evaluate_hsm=False,
-    )
-    jitted_step = jax.jit(profile_step)
+    jitted_replay = jax.jit(replay_scan)
+    jitted_inspection = jax.jit(inspect_boundary)
     phase_callback(ProfileWorkerPhase.LOWERING)
     lowering_started = clock_ns()
-    lowered = jitted_step.lower(profile_state, template_control)
+    lowered_replay = jitted_replay.lower(profile_state, preset_actions)
+    lowered_inspection = jitted_inspection.lower(profile_state)
     lowering_finished = clock_ns()
     phase_callback(ProfileWorkerPhase.COMPILATION)
     compilation_started = clock_ns()
-    executable = lowered.compile()
+    replay_executable = lowered_replay.compile()
+    inspection_executable = lowered_inspection.compile()
     compilation_finished = clock_ns()
-    del lowered, jitted_step
+    del lowered_replay, lowered_inspection, jitted_replay, jitted_inspection
 
     timings = _base_timings(
         started=started,
@@ -1664,44 +1504,40 @@ def run_profile(
 
     phase_callback(ProfileWorkerPhase.BOUNDARY_ADVANCEMENT)
     boundary_advancement_started = clock_ns()
-    traversal_metrics = []
-    assert config.preset_action_ids is not None
-    for action_id in config.preset_action_ids:
-        profile_state, metrics = executable(
-            profile_state,
-            _step_control(
-                action_id=action_id,
-                evaluate_hsm=False,
-            ),
-        )
-        traversal_metrics.append(metrics)
-    if traversal_metrics:
-        jax.block_until_ready((profile_state, traversal_metrics))
+    replay_device_dispatches = 0
+    replay_device_dispatches += 1
+    profile_state, traversal_metrics = replay_executable(
+        profile_state,
+        preset_actions,
+    )
+    jax.block_until_ready((profile_state, traversal_metrics))
     boundary_advancement_finished = clock_ns()
     timings["boundary_advancement"] = _seconds(
         boundary_advancement_started,
         boundary_advancement_finished,
     )
 
-    earlier_hsm_evaluations = sum(
-        int(bool(metrics.hsm_evaluated)) for metrics in traversal_metrics
-    )
+    earlier_hsm_evaluations = 0
     earlier_step_executions = sum(
-        int(bool(metrics.step_executed)) for metrics in traversal_metrics
+        int(value) for value in np.asarray(traversal_metrics.step_executed)
     )
     illegal_traversal_index = next(
         (
             index
-            for index, metrics in enumerate(traversal_metrics)
-            if not bool(metrics.authority_action_legal)
+            for index, value in enumerate(
+                np.asarray(traversal_metrics.authority_action_legal)
+            )
+            if not bool(value)
         ),
         None,
     )
     terminal_traversal_index = next(
         (
             index
-            for index, metrics in enumerate(traversal_metrics)
-            if bool(metrics.returned_episode)
+            for index, value in enumerate(
+                np.asarray(traversal_metrics.returned_episode)
+            )
+            if bool(value) and index < config.replay_boundary - 1
         ),
         None,
     )
@@ -1743,15 +1579,30 @@ def run_profile(
             failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
         )
 
+    archive_transition_count = int(profile_state.hsm_lane.archive.transition_count)
+    authority_turn = int(profile_state.authority_state.turn)
+    if (
+        archive_transition_count != config.replay_boundary
+        or authority_turn != config.replay_boundary
+    ):
+        phase_callback(ProfileWorkerPhase.REPORT_MATERIALIZATION)
+        materialization_started = clock_ns()
+        return _finish_failure(
+            config,
+            failure="ARCHIVE_REPLAY",
+            message="Raw authority and canonical archive boundaries diverged.",
+            timings=timings,
+            step_executions=earlier_step_executions,
+            earlier_hsm_evaluations=earlier_hsm_evaluations,
+            target_hsm_evaluations=0,
+            clock_ns=clock_ns,
+            materialization_started=materialization_started,
+            failure_kind=ProfileWorkerFailureKind.RUN_FAILURE,
+        )
+
     phase_callback(ProfileWorkerPhase.TARGET_DISPATCH)
     target_dispatch_started = clock_ns()
-    profile_state, target_metrics = executable(
-        profile_state,
-        _step_control(
-            action_id=None,
-            evaluate_hsm=True,
-        ),
-    )
+    profile_state, target_metrics = inspection_executable(profile_state)
     target_dispatched = clock_ns()
     phase_callback(ProfileWorkerPhase.TARGET_SYNCHRONIZATION)
     target_synchronization_started = clock_ns()
@@ -1799,26 +1650,6 @@ def run_profile(
         )
 
     telemetry = target_metrics.hsm_profile_telemetry
-    if config.policy_checkpoint is not None:
-        policy_action_id = _sample_policy_proposal(
-            config,
-            environment,
-            step_config,
-            profile_state,
-        )
-        if (
-            policy_action_id < 0
-            or policy_action_id >= telemetry.legal_action_mask.shape[0]
-            or not bool(telemetry.legal_action_mask[policy_action_id])
-        ):
-            raise ValueError(
-                "the supplied policy proposed an action that is not legal at "
-                "the inspected boundary"
-            )
-        telemetry = telemetry.replace(
-            policy_action_valid=jnp.asarray(True, dtype=jnp.bool_),
-            policy_action_id=jnp.asarray(policy_action_id, dtype=jnp.int8),
-        )
     identity_context = _identity_context(profile_state, config, telemetry)
     game_rows = _compact_authority_game_rows(
         environment,
@@ -1842,6 +1673,8 @@ def run_profile(
         telemetry=telemetry,
         game_rows=game_rows,
         authority_hands=authority_hands,
+        replay_device_dispatches=replay_device_dispatches,
+        canonical_transitions=archive_transition_count,
     )
     timings["materialization"] = _seconds(
         materialization_started,
@@ -1857,12 +1690,12 @@ def run_profile(
             telemetry=telemetry,
             game_rows=game_rows,
             authority_hands=authority_hands,
+            replay_device_dispatches=replay_device_dispatches,
+            canonical_transitions=archive_transition_count,
         ),
         timings=timings,
         hsm_search_counters={
-            "exact_solver_invocations": int(
-                telemetry.search.exact_solver_invocations
-            ),
+            "exact_solver_invocations": int(telemetry.search.exact_solver_invocations),
             "decision_choice_attempts": int(telemetry.search.decision_choice_attempts),
             "semantic_cells_verified": int(telemetry.search.semantic_cells_verified),
         },
@@ -1871,6 +1704,8 @@ def run_profile(
             telemetry,
             timings=timings,
             regions=regions,
+            replay_device_dispatches=replay_device_dispatches,
+            canonical_transitions=archive_transition_count,
         ),
     )
 
@@ -1948,25 +1783,6 @@ def parse_profile_args(
         default=0,
         metavar="NUMBER",
         help="number of earlier actions to replay before the explained turn",
-    )
-    parser.add_argument(
-        "--model-seed",
-        type=_non_negative,
-        default=0,
-        metavar="NUMBER",
-        help=(
-            "number used to reproduce an explicitly supplied policy proposal "
-            "(default: 0)"
-        ),
-    )
-    parser.add_argument(
-        "--policy-checkpoint",
-        default=None,
-        metavar="PATH",
-        help=(
-            "trained policy checkpoint to sample at the inspected state; "
-            "the proposal is not played"
-        ),
     )
     parser.add_argument(
         "--preset-actions",
@@ -2051,8 +1867,6 @@ def parse_profile_args(
             run_seed=args.run_seed,
             game_index=args.game_index,
             replay_boundary=args.turn,
-            model_seed=args.model_seed,
-            policy_checkpoint=args.policy_checkpoint,
             preset_action_ids=args.preset_action_ids,
             num_players=args.num_players,
             hsm_detail=args.hsm_detail,
@@ -2160,10 +1974,7 @@ def _format_supervision_summary(
             "",
             "RESOURCES BY STEP",
             "─────────────────",
-            (
-                f"{'Step':<32}{'Time':>10}"
-                f"{'Most memory':>16}{'Most processes':>16}"
-            ),
+            (f"{'Step':<32}{'Time':>10}" f"{'Most memory':>16}{'Most processes':>16}"),
             *phase_rows,
             f"Slowest step: {slowest}",
             "",
@@ -2228,9 +2039,11 @@ def _style_completed_content(content: str, *, section: str | None) -> str:
         return _ansi(content, "2;37")
     if section == "ACTIONS" and content.startswith(" "):
         return "".join(
-            _ansi(part, "32" if part == "✓" else "31")
-            if part in {"✓", "✗"}
-            else _ansi(part, "2;37")
+            (
+                _ansi(part, "32" if part == "✓" else "31")
+                if part in {"✓", "✗"}
+                else _ansi(part, "2;37")
+            )
             for part in re.split(r"([✓✗])", content)
             if part
         )
@@ -2256,10 +2069,6 @@ def _style_completed_content(content: str, *, section: str | None) -> str:
     styled = styled.replace("✗", _ansi("✗", "31"))
     styled = styled.replace(follow_marker, _ansi("✓ FOLLOWS", "32"))
     styled = styled.replace(violation_marker, _ansi("✗ VIOLATES", "31"))
-    styled = styled.replace(
-        "POLICY WOULD CHOOSE",
-        _ansi("POLICY WOULD CHOOSE", "1;34"),
-    )
     if section == "ACTIONS":
         clue_codes = {
             "Red": "1;31",
