@@ -13,6 +13,24 @@ from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import MAX_ACTIONS
+from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
+    PhysicalCSPCase,
+    SignedRestriction,
+    enumerate_feasible_assignments,
+)
+
+_DUPLICATE_RANK_FIVE_CASE = PhysicalCSPCase(
+    name="boundary-zero-duplicate-rank-five",
+    # Oracle identity 0 maps to physical red rank five; identity 1 maps to
+    # physical red rank one in the workflow input below.
+    identity_copy_counts=(1, 3),
+    cell_domains=((0, 1), (0, 1)),
+    expected_assignments=(),
+    restrictions=(
+        SignedRestriction(cell=0, identities=(0,), positive=True),
+        SignedRestriction(cell=1, identities=(1,), positive=False),
+    ),
+)
 
 
 def _standard_deck() -> list[tuple[int, int]]:
@@ -127,6 +145,61 @@ def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> N
     assert bool(outcome.success_valid)
     assert not bool(outcome.success.final_follow)
     assert bool(outcome.success.final_violation)
+
+
+def test_boundary_zero_duplicate_copy_case_is_oracle_infeasible() -> None:
+    """Confirm the signed duplicate-copy fixture has no physical assignment."""
+
+    assert enumerate_feasible_assignments(_DUPLICATE_RANK_FIVE_CASE) == ()
+
+
+@pytest.mark.jax
+def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
+    """Reject jointly impossible domains despite nonempty local masks."""
+
+    deck = _standard_deck()
+    rank_five_index = deck.index((0, 4))
+    deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=197,
+        deck_order=deck,
+        num_players=2,
+        source_id="shared-core-duplicate-copy",
+    )
+    restrictions = (
+        (0, 1 << 4, 0),
+        (1, (1 << 4) | (1 << 0), 1 << 0),
+    )
+    for card_id, allowed, excluded in restrictions:
+        history = adapter.admit_grounded_repair(
+            history,
+            h_group.GroundedRepair(
+                generation_id=jnp.asarray(197, dtype=jnp.uint32),
+                available_from_boundary=jnp.asarray(0, dtype=jnp.int16),
+                card_id=jnp.asarray(card_id, dtype=jnp.int8),
+                allowed_identity_mask=jnp.asarray(allowed, dtype=jnp.uint32),
+                excluded_identity_mask=jnp.asarray(excluded, dtype=jnp.uint32),
+            ),
+        )
+    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=5,
+    )
+
+    assert bool(outcome.success_valid)
+    assert not bool(outcome.failure_valid)
+    assert not bool(outcome.success.final_follow)
+    assert not bool(outcome.success.final_violation)
 
 
 @pytest.mark.jax
