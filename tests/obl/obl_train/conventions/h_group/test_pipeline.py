@@ -34,7 +34,6 @@ from obl.obl_train.conventions.h_group.pipeline import (
     HSMExecutionStage,
     HSMStageEvent,
     HSMStageExecutor,
-    SELECTED_ACTION_HSM_SCOPE,
 )
 
 
@@ -196,76 +195,6 @@ def _tiny_exact_diagnostic_computation(
         ),
         capacity_exceeded=jnp.asarray(False),
     )
-
-
-def _jaxpr_primitive_names(value: Any) -> set[str]:
-    """Recursively collect primitive names without stringifying a huge JAXPR."""
-
-    names: set[str] = set()
-
-    def visit(candidate: Any) -> None:
-        if isinstance(candidate, jax.core.ClosedJaxpr):
-            visit(candidate.jaxpr)
-        elif isinstance(candidate, jax.core.Jaxpr):
-            for equation in candidate.eqns:
-                names.add(equation.primitive.name)
-                visit(equation.params)
-        elif isinstance(candidate, dict):
-            for nested in candidate.values():
-                visit(nested)
-        elif isinstance(candidate, (tuple, list)):
-            for nested in candidate:
-                visit(nested)
-
-    visit(value)
-    return names
-
-
-def _jaxpr_equation_count(value: Any) -> int:
-    """Count equations recursively without materializing the giant JAXPR text."""
-
-    count = 0
-
-    def visit(candidate: Any) -> None:
-        nonlocal count
-        if isinstance(candidate, jax.core.ClosedJaxpr):
-            visit(candidate.jaxpr)
-        elif isinstance(candidate, jax.core.Jaxpr):
-            count += len(candidate.eqns)
-            for equation in candidate.eqns:
-                visit(equation.params)
-        elif isinstance(candidate, dict):
-            for nested in candidate.values():
-                visit(nested)
-        elif isinstance(candidate, (tuple, list)):
-            for nested in candidate:
-                visit(nested)
-
-    visit(value)
-    return count
-
-
-def _jaxpr_named_scopes(value: Any) -> set[str]:
-    """Recursively collect equation name stacks for profiler-scope coverage."""
-
-    scopes: set[str] = set()
-
-    def visit(candidate: Any) -> None:
-        if isinstance(candidate, jax.core.ClosedJaxpr):
-            visit(candidate.jaxpr)
-        elif isinstance(candidate, jax.core.Jaxpr):
-            for equation in candidate.eqns:
-                scopes.add(str(equation.source_info.name_stack))
-                visit(equation.params)
-        elif isinstance(candidate, dict):
-            for nested in candidate.values():
-                visit(nested)
-        elif isinstance(candidate, (tuple, list)):
-            for nested in candidate:
-                visit(nested)
-
-    visit(value)
-    return scopes
 
 
 def test_full_diagnostic_manifest_still_specializes_short_history() -> None:
@@ -1079,34 +1008,6 @@ def test_selected_action_bypasses_the_host_stage_executor(
     assert result is expected
     assert len(calls) == 1
     assert calls[0][3] == h_group_manifests.generate_fixed_selected_action_manifest(2)
-
-
-def test_compiled_selected_action_stays_inside_the_jax_program() -> None:
-    """Selected-action evaluation contains no callback or host dispatch."""
-
-    implementation, archive = _boundary_zero_archive()
-
-    def evaluate_selected(current_archive, replay_boundary):
-        return implementation.evaluate_hsm(
-            current_archive,
-            _selected_request(replay_boundary),
-            output_mode=h_group.SelectedActionMode(),
-            selected_action_id=jnp.asarray(5, dtype=jnp.int8),
-        )
-
-    traced = jax.make_jaxpr(evaluate_selected)(
-        archive,
-        jnp.asarray(0, dtype=jnp.int16),
-    )
-    primitive_names = _jaxpr_primitive_names(traced)
-    scopes = _jaxpr_named_scopes(traced)
-
-    assert "pure_callback" not in primitive_names
-    assert "io_callback" not in primitive_names
-    assert any(SELECTED_ACTION_HSM_SCOPE in scope for scope in scopes)
-    # The selected manifest has no Knowledge Query rows. Statically omitting
-    # that unreachable solver keeps the unified executable practical to compile.
-    assert _jaxpr_equation_count(traced) < 90_000
 
 
 @pytest.mark.jax

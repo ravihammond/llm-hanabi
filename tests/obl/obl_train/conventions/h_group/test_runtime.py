@@ -644,12 +644,21 @@ def test_h_group_lane_rejects_selected_action_outside_authority_legal_mask() -> 
     assert int(lane.archive.transition_count) == 0
 
 
-def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> None:
-    """Compiled lane carry owns archives while outputs retain records only."""
+@pytest.mark.jax
+def test_selected_training_jit_vmap_scan_has_lane_local_gates() -> None:
+    """Valid lanes survive empty peers; vmap is not fault isolation.
 
-    implementation = _FastCompiledHSM()
+    Divergent solver loops may execute in lockstep until the slowest lane
+    completes. This test promises independent semantic results, not independent
+    scheduling or recovery from an unexpected device failure.
+    """
+
+    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
     profile = h_group.semantic_profile_from_config({})
-    games = jax.tree.map(lambda value: jnp.stack((value, value)), _bomb_boundary_zero())
+    games = jax.tree.map(
+        lambda value: jnp.stack((value, value)),
+        _bomb_boundary_zero(),
+    )
     replacement_games = jax.tree.map(
         lambda value: jnp.stack((value, value)), _boundary_zero()
     )
@@ -662,16 +671,36 @@ def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> 
         )
     )(jnp.asarray((51, 61), dtype=jnp.uint32), games)
     legal = _legal_mask(5)
+    lane_should_evaluate = jnp.asarray((True, False), dtype=jnp.bool_)
 
     def rollout_step(lane_batch, step_index):
-        def lane_step(lane, replacement_game, lane_index):
+        def lane_step(lane, replacement_game, lane_index, should_evaluate):
             actor = lane.archive.current_player[lane.archive.transition_count]
-            lane, action_time_record, terminal = h_group_runtime.step_h_group_lane(
+            selected_action = jnp.asarray(5, dtype=jnp.int8)
+
+            evaluated, action_time_record, success = jax.lax.cond(
+                should_evaluate,
+                lambda _: h_group_runtime.evaluate_h_group_selected_action(
+                    implementation,
+                    lane,
+                    perspective_player=actor,
+                    legal_action_mask=legal,
+                    selected_action_id=selected_action,
+                    semantic_profile=profile,
+                ),
+                lambda _: h_group_runtime.skip_h_group_selected_action(
+                    lane,
+                    perspective_player=actor,
+                    selected_action_id=selected_action,
+                    semantic_profile=profile,
+                ),
+                operand=None,
+            )
+            lane, terminal = h_group_runtime.complete_h_group_step(
                 implementation,
-                lane,
-                perspective_player=actor,
-                legal_action_mask=legal,
-                selected_action_id=jnp.asarray(5, dtype=jnp.int8),
+                evaluated,
+                selected_action_id=selected_action,
+                evaluation_succeeded=success,
                 replacement_generation_id=(
                     jnp.asarray(100, dtype=jnp.uint32)
                     + lane_index.astype(jnp.uint32)
@@ -694,6 +723,7 @@ def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> 
             lane_batch,
             replacement_games,
             jnp.arange(2, dtype=jnp.uint32),
+            lane_should_evaluate,
         )
 
     final_lanes, (action_time_records, terminals, hsm_costs) = jax.jit(
@@ -715,11 +745,12 @@ def test_h_group_lanes_compose_with_jit_vmap_scan_and_reset_after_terminal() -> 
         [2, 2],
     ]
     assert action_time_records.selected_action_id.tolist() == [[5, 5]] * 3
-    assert hsm_costs.tolist() == [
-        [[1.0, 0.0], [1.0, 0.0]],
-        [[0.0, 1.0], [0.0, 1.0]],
-        [[1.0, 0.0], [1.0, 0.0]],
-    ]
+    assert action_time_records.final_follow[:, 1].tolist() == [False] * 3
+    assert action_time_records.final_violation[:, 1].tolist() == [False] * 3
+    assert action_time_records.final_follow[:, 0].tolist() == [False] * 3
+    assert action_time_records.final_violation[:, 0].tolist() == [True] * 3
+    assert hsm_costs[:, 1].tolist() == [[0.0, 0.0]] * 3
+    assert hsm_costs[:, 0].tolist() == [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
     assert final_lanes.archive.transition_count.tolist() == [0, 0]
     assert final_lanes.archive.generation_id.tolist() == [102, 103]
     assert not hasattr(final_lanes, "cached_result")
