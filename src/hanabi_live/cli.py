@@ -1,3 +1,5 @@
+"""Provide the command-line interface for reproducible Hanabi.live sessions."""
+
 from __future__ import annotations
 
 import argparse
@@ -1705,6 +1707,16 @@ def _join_link_rows(
     tunnel: RemoteJoinAccess | None,
     locations: set[str] | None = None,
 ) -> list[tuple[str, str]]:
+    """Return display labels and reachable URLs for eligible human players.
+
+    Remote links are rewritten through the verified public tunnel. Join links
+    for bot players and other server-only identities are omitted.
+
+    Raises:
+        RuntimeError: If a remote human needs a link before the public tunnel
+            is available.
+    """
+
     unified_join_link = _validated_unified_join_link(created_game, payload)
     if unified_join_link is not None:
         return [("Unified manual game", unified_join_link)]

@@ -1,3 +1,5 @@
+"""Orchestrate authoritative Hanabi.live Single Game sessions and bot mirrors."""
+
 from __future__ import annotations
 
 import copy
@@ -672,7 +674,17 @@ def run_persistent_single_game(
     willflame_runtime_started: bool = False,
     stop_after_ready: bool = False,
 ) -> None:
-    """Run a persistent Single Game session until interruption or readiness."""
+    """Run a persistent Single Game session until interruption or readiness.
+
+    The function owns bot and optional Willflame runtime startup and shutdown,
+    advances each Game Attempt from Hanabi.live Canonical Public Events, and
+    writes completed Saved Replays. When ``stop_after_ready`` is true, it stops
+    after the runtimes have reached their operational boundary.
+
+    Raises:
+        BotFailureError: If a bot runtime fails or the live session cannot be
+            advanced safely.
+    """
 
     if layout_resolver is None:
         from hanabi_live.adapters.jaxmarl_layout import resolve_seeded_initial_layout
@@ -856,6 +868,19 @@ def _run_persistent_attempt(
     replay_written: Callable[[Path], None] | None,
     willflame_runtime: Any | None,
 ) -> dict:
+    """Advance one Game Attempt until a restart request is received.
+
+    Hanabi.live remains authoritative: status events update bot mirrors, bot
+    actions are submitted through the control client, and a completed attempt
+    is persisted before waiting for the Restart Controller.
+
+    Returns:
+        The resolved payload for the replacement Game Attempt.
+
+    Raises:
+        BotFailureError: If the attempt times out or a bot turn cannot advance.
+    """
+
     last_event_count = 0
     completed = False
     deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
@@ -1006,6 +1031,17 @@ def _apply_persistent_restart(
     control_client: ResearchControlClient,
     layout_resolver: Callable[..., Any],
 ) -> dict:
+    """Apply an authoritative restart request and resolve the next payload.
+
+    Returns:
+        A copied payload for either the exact-layout Same-Seed Restart or the
+        resolved layout of the Next-Index Game.
+
+    Raises:
+        BotFailureError: If the Restart Controller supplies an unknown request
+            kind.
+    """
+
     restart_kind = restart_request.get("kind")
     if restart_kind not in {"same_seed", "next_game"}:
         raise BotFailureError(

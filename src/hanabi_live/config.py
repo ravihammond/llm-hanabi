@@ -1,3 +1,5 @@
+"""Validate play configuration and resolve reproducible live-session inputs."""
+
 from __future__ import annotations
 
 import copy
@@ -99,7 +101,18 @@ def resolve_play_config(
     player_overrides: Mapping[int, Any] | None = None,
     generated_seed: int | None = None,
 ) -> dict[str, Any]:
-    """Validate and resolve a play config after CLI overrides."""
+    """Validate and resolve a play config after CLI overrides.
+
+    Former HSM debug settings are rejected because live HSM calculation is not
+    a supported runtime pathway.
+
+    Returns:
+        A normalized configuration with resolved players and game settings.
+
+    Raises:
+        ConfigError: If the configuration or an override is invalid, including
+            when it requests unavailable Hanabi.live HSM debug behavior.
+    """
 
     mutable_config = copy.deepcopy(dict(config))
     for path, value in (named_overrides or {}).items():

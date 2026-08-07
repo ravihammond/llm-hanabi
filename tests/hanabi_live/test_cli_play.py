@@ -3953,11 +3953,15 @@ players:
     assert "join roster_player" not in output
 
 
-def test_play_runs_random_bot_live_slice_and_writes_replay(
+def test_play_runs_random_bot_and_writes_replay_without_hsm_modules(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     class MissingHSMModules(importlib.abc.MetaPathFinder):
+        """Reject imports of modules unavailable to the normal live route."""
+
         def find_spec(self, fullname, path, target=None):
+            """Raise when normal live execution reaches an HSM module."""
+
             if fullname in {
                 "hanabi_live.hsm_diagnostics",
                 "hanabi_live.hsm_inspector",
