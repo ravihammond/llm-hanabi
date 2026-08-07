@@ -363,7 +363,14 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
         """
 
         transition = canonical_transition_from_action_id(archive, action_id)
-        return self._implementation.record_transition(archive, transition)
+        if not isinstance(action_id, jax.core.Tracer):
+            return self._implementation.record_transition(archive, transition)
+        accepted = transition.action_kind != jnp.asarray(255, dtype=jnp.uint8)
+        return jax.lax.cond(
+            accepted,
+            lambda: self._implementation.record_transition(archive, transition),
+            lambda: archive,
+        )
 
     def project_legal_actions_archive(
         self,

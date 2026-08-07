@@ -30,7 +30,6 @@ from obl.obl_train.hanabi_render import (
     format_profiler_game_state,
 )
 from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
-from .config import semantic_profile_from_config
 from .contract import (
     EvidenceFlag,
     FocusedMeaning,
@@ -228,7 +227,6 @@ def _initialize_profile_environment(
     hsm = ArchiveReplaySpine(selected_action_num_players=config.num_players)
     reset_key = keys_from_game_seed_range(config.game_seed, 1)[0]
     _, authority_state = authority.reset(reset_key)
-    semantic_profile = semantic_profile_from_config({})
     hsm_lane = initialize_h_group_lane(
         hsm,
         generation_id=generation_id_from_game_seed_key(reset_key),
@@ -363,7 +361,6 @@ def _make_boundary_inspection(
     environment: Any,
     implementation: ArchiveReplaySpine,
     *,
-    semantic_profile: Any,
     include_decisions: bool,
 ) -> Callable[
     [_ProfileStepState], tuple[_ProfileStepState, _BoundaryInspectionMetrics]
@@ -378,7 +375,6 @@ def _make_boundary_inspection(
     Args:
         environment: Raw Hanabi authority supplying the legal-action mask.
         implementation: Canonical profiler catalogue implementation.
-        semantic_profile: Static Level-1 semantic configuration.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
     Returns:
@@ -407,7 +403,6 @@ def _make_boundary_inspection(
             state.hsm_lane,
             perspective_player=perspective,
             legal_action_mask=fixed_legal,
-            semantic_profile=semantic_profile,
             include_decisions=include_decisions,
         )
         return state, _BoundaryInspectionMetrics(
@@ -1156,7 +1151,6 @@ def _format_production_failure_report(
             HSMEvaluationPhase.SEMANTIC_COMPILATION: "preparing possible convention meanings",
             HSMEvaluationPhase.EXACT_SOLVING: "checking every remaining possibility",
             HSMEvaluationPhase.RESULT_PROJECTION: "building the final action results",
-            HSMEvaluationPhase.STRUCTURAL_VALIDATION: "checking the calculation's safety rules",
         }
         category_labels = {
             HSMEvaluationFailureCategory.OBSERVER_EVIDENCE_UNSATISFIABLE: (
@@ -1164,9 +1158,6 @@ def _format_production_failure_report(
             ),
             HSMEvaluationFailureCategory.SEMANTIC_PROGRAM_UNSATISFIABLE: (
                 "No complete convention explanation fits the available evidence."
-            ),
-            HSMEvaluationFailureCategory.STRUCTURAL_INVARIANT_FAILURE: (
-                "The stored calculation did not satisfy its safety checks."
             ),
         }
         try:
@@ -1502,12 +1493,10 @@ def run_profile(
     startup_finished = clock_ns()
 
     phase_callback(ProfileWorkerPhase.PREPARATION)
-    semantic_profile = semantic_profile_from_config({})
     replay_scan = _make_replay_scan(environment, hsm)
     inspect_boundary = _make_boundary_inspection(
         environment,
         hsm,
-        semantic_profile=semantic_profile,
         include_decisions=config.hsm_detail == "decisions",
     )
     assert config.preset_action_ids is not None

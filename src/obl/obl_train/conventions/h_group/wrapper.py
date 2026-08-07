@@ -11,7 +11,6 @@ from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 from jaxmarl.wrappers.baselines import JaxMARLWrapper
 
 from .archive import ArchiveReplaySpine, generation_id_from_game_seed_key
-from .config import SemanticProfile
 from .runtime import (
     HGroupLaneState,
     complete_h_group_step,
@@ -45,14 +44,20 @@ class HGroupWrapper(JaxMARLWrapper):
         self,
         env: MultiAgentEnv,
         *,
-        semantic_profile: SemanticProfile,
+        mcvp_enabled: bool = False,
     ) -> None:
-        """Own an HSM engine configured from the authority topology and profile."""
+        """Own an HSM engine with static authority topology and MCVP behavior.
+
+        Args:
+            env: Hanabi authority wrapped by selected-action HSM training.
+            mcvp_enabled: Whether the static Minimum Clue Value Principle is
+                enabled.
+        """
 
         super().__init__(env)
         self._implementation = ArchiveReplaySpine(
             selected_action_num_players=env.num_agents,
-            semantic_profile=semantic_profile,
+            mcvp_enabled=mcvp_enabled,
         )
 
     def reset(self, key: jnp.ndarray, **kwargs: Any) -> tuple[Any, HGroupWrapperState]:

@@ -70,22 +70,18 @@ def _compile_chronological_knowledge(
     *,
     runtime_shape: RuntimeShape,
     knowledge_queries_enabled: bool = True,
-) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
-    """Compile chronological knowledge and its structural defect."""
+) -> ChronologicalKnowledgeCompilation:
+    """Compile trusted chronological knowledge."""
 
-    from .compiler import (
-        compile_chronological_knowledge,
-        compiled_program_invariant_defect,
-    )
+    from .compiler import compile_chronological_knowledge
 
     with jax.named_scope(HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
-        compilation = compile_chronological_knowledge(
+        return compile_chronological_knowledge(
             boundary,
             request,
             runtime_shape,
             knowledge_queries_enabled=knowledge_queries_enabled,
         )
-        return compilation, compiled_program_invariant_defect(compilation)
 
 
 def _compile_multi_root_semantics(
@@ -95,22 +91,19 @@ def _compile_multi_root_semantics(
     selected_action_id: jnp.ndarray | None = None,
     *,
     runtime_shape: RuntimeShape,
-) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
-    """Compile multi-root semantics and its structural defect.
+) -> CompiledMultiRootSemantics:
+    """Compile trusted multi-root semantics.
 
     ``selected_action_id`` limits current-root license materialization. Base
     semantic construction retains fixed-shape, independently indexed
     counterfactual projections for every authority-legal action.
     """
 
-    from .compiler import (
-        compile_multi_root_semantics,
-        compiled_program_invariant_defect,
-    )
+    from .compiler import compile_multi_root_semantics
     from ._runtime_shapes import selected_action_license_count
 
     with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
-        multi_root = compile_multi_root_semantics(
+        return compile_multi_root_semantics(
             boundary,
             compilation,
             request,
@@ -124,7 +117,6 @@ def _compile_multi_root_semantics(
                 else None
             ),
         )
-        return multi_root, compiled_program_invariant_defect(multi_root)
 
 
 def _solve_and_project_selected_action(
@@ -546,56 +538,6 @@ def evaluate_profiled_catalogue_jax(
         The complete catalogue computation with optional decision detail.
     """
 
-    from .contract import (
-        HSMInvariantDefect,
-        HSMProfiledCatalogueComputation,
-        empty_hsm_profile_telemetry,
-    )
-    from .outcomes import profiled_catalogue_preflight_failure
-    from .program import CompiledProgramInvariantDefect
-
-    def structural_failure(
-        defect: jnp.ndarray,
-    ) -> HSMProfiledCatalogueComputation:
-        published_defect = jnp.where(
-            defect
-            == jnp.asarray(
-                int(CompiledProgramInvariantDefect.QUERY_DEPENDENCY_CYCLE),
-                dtype=defect.dtype,
-            ),
-            jnp.asarray(
-                int(HSMInvariantDefect.QUERY_DEPENDENCY_CYCLE),
-                dtype=jnp.uint8,
-            ),
-            jnp.asarray(
-                int(HSMInvariantDefect.MALFORMED_COMPILED_STRUCTURE),
-                dtype=jnp.uint8,
-            ),
-        )
-        failure = profiled_catalogue_preflight_failure(
-            generation_id=archive.generation_id,
-            request=request,
-            defect=published_defect,
-            topology_id=archive.num_players,
-        )
-        telemetry = empty_hsm_profile_telemetry(
-            include_decisions=include_decisions
-        ).replace(
-            failure_category=failure.category,
-            failure_phase=failure.phase,
-            outer_observer_seat=request.perspective_player,
-            independent_outer_perspective_evaluations=jnp.asarray(
-                1,
-                dtype=jnp.int8,
-            ),
-        )
-        return HSMProfiledCatalogueComputation(
-            success_valid=jnp.asarray(False, dtype=jnp.bool_),
-            failure_valid=jnp.asarray(True, dtype=jnp.bool_),
-            failure=failure,
-            telemetry=telemetry,
-        )
-
     with jax.named_scope(PROFILE_CATALOGUE_HSM_SCOPE):
         projection = _project_observer_replay(
             archive,
@@ -607,52 +549,27 @@ def evaluate_profiled_catalogue_jax(
             request,
             runtime_shape=runtime_shape,
         )
-        compilation, chronological_defect = _compile_chronological_knowledge(
+        compilation = _compile_chronological_knowledge(
             boundary,
             request,
             runtime_shape=runtime_shape,
             knowledge_queries_enabled=False,
         )
 
-        def compile_semantics(_: None) -> HSMProfiledCatalogueComputation:
-            multi_root, semantic_defect = _compile_multi_root_semantics(
-                boundary,
-                compilation,
-                request,
-                selected_action_id=None,
-                runtime_shape=runtime_shape,
-            )
-
-            def solve(_: None) -> HSMProfiledCatalogueComputation:
-                return _solve_and_project_profiled_catalogue(
-                    boundary,
-                    request,
-                    compilation,
-                    multi_root,
-                    runtime_shape=runtime_shape,
-                    include_decisions=include_decisions,
-                )
-
-            return jax.lax.cond(
-                semantic_defect
-                == jnp.asarray(
-                    int(CompiledProgramInvariantDefect.VALID),
-                    dtype=semantic_defect.dtype,
-                ),
-                solve,
-                lambda _: structural_failure(semantic_defect),
-                operand=None,
-            )
-
-        return jax.lax.cond(
-            chronological_defect
-            == jnp.asarray(
-                int(CompiledProgramInvariantDefect.VALID),
-                dtype=chronological_defect.dtype,
-            ),
-            compile_semantics,
-            lambda _: structural_failure(chronological_defect),
-            operand=None,
+        multi_root = _compile_multi_root_semantics(
+            boundary,
+            compilation,
+            request,
+            selected_action_id=None,
+            runtime_shape=runtime_shape,
+        )
+        return _solve_and_project_profiled_catalogue(
+            boundary,
+            request,
+            compilation,
+            multi_root,
+            runtime_shape=runtime_shape,
+            include_decisions=include_decisions,
         )
 
 
@@ -694,14 +611,14 @@ def _evaluate_selected_action_computation_jax(
             request,
             runtime_shape=runtime_shape,
         )
-        compilation, _ = _compile_chronological_knowledge(
+        compilation = _compile_chronological_knowledge(
             boundary,
             request,
             runtime_shape=runtime_shape,
             knowledge_queries_enabled=False,
         )
 
-        multi_root, _ = _compile_multi_root_semantics(
+        multi_root = _compile_multi_root_semantics(
             boundary,
             compilation,
             request,

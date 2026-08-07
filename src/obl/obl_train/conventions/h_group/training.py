@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 
-    from .config import SemanticProfile
     from .wrapper import HGroupWrapper
 
 
@@ -20,10 +19,11 @@ class HGroupRuntime:
     training contract cannot expose the command-only profiler projection.
 
     Attributes:
+        mcvp_enabled: Whether the static Minimum Clue Value Principle is enabled.
         labels: Convention labels published to the training configuration.
     """
 
-    _semantic_profile: SemanticProfile
+    mcvp_enabled: bool = False
     labels: tuple[str, ...] = ("HSM",)
 
     def wrap_environment(self, environment: MultiAgentEnv) -> HGroupWrapper:
@@ -31,4 +31,4 @@ class HGroupRuntime:
 
         from .wrapper import HGroupWrapper
 
-        return HGroupWrapper(environment, semantic_profile=self._semantic_profile)
+        return HGroupWrapper(environment, mcvp_enabled=self.mcvp_enabled)

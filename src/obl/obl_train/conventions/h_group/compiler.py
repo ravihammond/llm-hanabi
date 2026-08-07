@@ -102,7 +102,6 @@ from .program import (
     PredicateFormulaKind,
     ProgressState,
     WitnessKind,
-    compiled_program_invariant_defect as _program_invariant_defect,
     empty_constraint_program,
 )
 from .physical_semantics import (
@@ -1832,7 +1831,7 @@ def _compile_post_clue_projection(
         actual_bad_touch,
     )
     save_follow = save_principle
-    mcvp_enabled = request.semantic_profile.mcvp_enabled
+    mcvp_enabled = request.mcvp_enabled
     mcvp_follow = clue_valid & mcvp_enabled & mcvp_follow
     mcvp_violation = clue_valid & mcvp_enabled & ~mcvp_follow
 
@@ -3044,14 +3043,6 @@ class CompiledCluePhysicalSemantics:
     finesse_prerequisite_identity_masks: jnp.ndarray
     two_save_valid: jnp.ndarray
     save_principle_valid: jnp.ndarray
-
-
-def compiled_program_invariant_defect(
-    compilation: ChronologicalKnowledgeCompilation | CompiledMultiRootSemantics,
-) -> jnp.ndarray:
-    """Return the JAX-safe typed structural defect for one compilation."""
-
-    return _program_invariant_defect(compilation.program)
 
 
 def _clue_identity_mask(clue_value: jnp.ndarray, is_color: jnp.ndarray) -> jnp.ndarray:

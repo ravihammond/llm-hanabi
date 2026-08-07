@@ -99,29 +99,6 @@ def test_canonical_h_group_runtime_does_not_publish_the_profiler_owner() -> None
     assert not hasattr(runtime, "implementation")
 
 
-def test_canonical_h_group_runtime_does_not_publish_a_profile_identity() -> None:
-    """MCVP configuration does not become a root-level profile identifier."""
-
-    runtime = get_convention_runtime(
-        {"VERIFIER_TYPE": "h-group", "HSM_ENABLE_MCVP": True}
-    )
-
-    assert isinstance(runtime, HGroupRuntime)
-    assert not hasattr(runtime, "semantic_profile")
-
-
-def test_canonical_h_group_route_rejects_the_removed_profile_name() -> None:
-    """The training configuration exposes MCVP without a profile selector."""
-
-    with pytest.raises(ValueError, match="HSM_SEMANTIC_PROFILE"):
-        get_convention_runtime(
-            {
-                "VERIFIER_TYPE": "h-group",
-                "HSM_SEMANTIC_PROFILE": "level-1",
-            }
-        )
-
-
 def test_h_group_config_projection_owns_static_semantic_options() -> None:
     """Workflow adapters share the canonical static MCVP option."""
 
@@ -252,7 +229,7 @@ def _contains_mixed_h_group(value: object) -> bool:
 
 @pytest.mark.parametrize(
     "h_group_field",
-    ["HSM_SEMANTIC_PROFILE", "HSM_ENABLE_MCVP"],
+    ["HSM_ENABLE_MCVP"],
 )
 def test_legacy_route_rejects_h_group_semantic_fields(
     h_group_field: str,

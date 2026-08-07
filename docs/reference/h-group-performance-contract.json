@@ -47,7 +47,6 @@
       "accelerator_kind",
       "accelerator_count",
       "xla_flags",
-      "semantic_profile",
       "mcvp_enabled"
     ],
     "raw_sample_rule": "Retain every measured repetition; derive summaries from those literals.",
