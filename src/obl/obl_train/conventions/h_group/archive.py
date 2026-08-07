@@ -26,7 +26,6 @@ from .contract import (
     HSMFullDiagnosticOutcome,
     HSMInvariantDefect,
     HSMProfiledCatalogueComputation,
-    HSMProfiledSelectedActionComputation,
     HSMSelectedActionOutcome,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
@@ -1534,12 +1533,7 @@ class ArchiveReplaySpine:
         *,
         output_mode: FullDiagnosticMode | SelectedActionMode,
         selected_action_id: jnp.ndarray | None,
-        _profile_telemetry: bool = False,
-    ) -> (
-        HSMFullDiagnosticOutcome
-        | HSMSelectedActionOutcome
-        | HSMProfiledSelectedActionComputation
-    ):
+    ) -> HSMFullDiagnosticOutcome | HSMSelectedActionOutcome:
         """Evaluate one request through its canonical static output path.
 
         Args:
@@ -1547,9 +1541,6 @@ class ArchiveReplaySpine:
             request: Complete observer-relative evaluation coordinate.
             output_mode: Static output contract compiled for this evaluation.
             selected_action_id: Selected Canonical Action ID for projection mode.
-            _profile_telemetry: Internal static switch retaining same-run
-                selected-action profiler telemetry.
-
         Returns:
             Fixed-shape success-or-failure outcome. Selected-action evaluation
             is one pure-JAX composition; full diagnostics retain their
@@ -1564,7 +1555,6 @@ class ArchiveReplaySpine:
         from .manifests import (
             OutputMode,
             generate_capacity_manifest,
-            generate_fixed_profile_catalogue_manifest,
             generate_fixed_selected_action_manifest,
         )
 
@@ -1588,22 +1578,14 @@ class ArchiveReplaySpine:
             if selected_action_id is None:
                 raise ValueError("selected-action mode requires a selected action ID")
             selected_capacity_manifest = self._selected_action_manifest
-            if _profile_telemetry:
-                selected_capacity_manifest = self._profile_catalogue_manifest
             if selected_capacity_manifest is None:
                 if isinstance(archive.num_players, jax.core.Tracer):
                     raise TypeError(
                         "traced selected-action evaluation requires "
                         "selected_action_num_players to configure a static topology"
                     )
-                selected_capacity_manifest = (
-                    generate_fixed_profile_catalogue_manifest(
-                        int(archive.num_players)
-                    )
-                    if _profile_telemetry
-                    else generate_fixed_selected_action_manifest(
-                        int(archive.num_players)
-                    )
+                selected_capacity_manifest = generate_fixed_selected_action_manifest(
+                    int(archive.num_players)
                 )
             manifest_output_mode = OutputMode.SELECTED_ACTION
             max_transitions = jnp.asarray(
@@ -1683,36 +1665,15 @@ class ArchiveReplaySpine:
             )
 
         if isinstance(output_mode, SelectedActionMode):
-            from .contract import empty_hsm_profile_telemetry
-            from .pipeline import (
-                evaluate_profiled_selected_action_jax,
-                evaluate_selected_action_jax,
-            )
+            from .pipeline import evaluate_selected_action_jax
 
             assert selected_action_id is not None
             assert selected_capacity_manifest is not None
             capacity_manifest = selected_capacity_manifest
 
-            def retain_failure_telemetry(
-                outcome: HSMSelectedActionOutcome,
-            ) -> HSMProfiledSelectedActionComputation:
-                telemetry = empty_hsm_profile_telemetry().replace(
-                    failure_category=outcome.failure.category,
-                    failure_phase=outcome.failure.phase,
-                    outer_observer_seat=request.perspective_player,
-                    independent_outer_perspective_evaluations=jnp.asarray(
-                        1,
-                        dtype=jnp.int8,
-                    ),
-                )
-                return HSMProfiledSelectedActionComputation(
-                    outcome=outcome,
-                    telemetry=telemetry,
-                )
-
             def reject_selected_preflight(
                 _: None,
-            ) -> HSMSelectedActionOutcome | HSMProfiledSelectedActionComputation:
+            ) -> HSMSelectedActionOutcome:
                 outcome = structural_preflight_failure_outcome(
                     generation_id=archive.generation_id,
                     request=request,
@@ -1723,20 +1684,11 @@ class ArchiveReplaySpine:
                     capacity_manifest=capacity_manifest,
                 )
                 assert isinstance(outcome, HSMSelectedActionOutcome)
-                if _profile_telemetry:
-                    return retain_failure_telemetry(outcome)
                 return outcome
 
             def evaluate_selected(
                 _: None,
-            ) -> HSMSelectedActionOutcome | HSMProfiledSelectedActionComputation:
-                if _profile_telemetry:
-                    return evaluate_profiled_selected_action_jax(
-                        archive,
-                        request,
-                        selected_action_id,
-                        capacity_manifest=capacity_manifest,
-                    )
+            ) -> HSMSelectedActionOutcome:
                 return evaluate_selected_action_jax(
                     archive,
                     request,
@@ -1783,31 +1735,24 @@ class ArchiveReplaySpine:
             capacity_manifest=capacity_manifest,
         )
 
-    def evaluate_hsm_profiled(
-        self,
-        archive: HSMArchiveState,
-        request: HSMEvaluationRequest,
-        *,
-        selected_action_id: jnp.ndarray,
-    ) -> HSMProfiledSelectedActionComputation:
-        """Evaluate one selected action and retain its same-run telemetry."""
-
-        result = self.evaluate_hsm(
-            archive,
-            request,
-            output_mode=SelectedActionMode(),
-            selected_action_id=selected_action_id,
-            _profile_telemetry=True,
-        )
-        assert isinstance(result, HSMProfiledSelectedActionComputation)
-        return result
-
     def evaluate_hsm_profiled_catalogue(
         self,
         archive: HSMArchiveState,
         request: HSMEvaluationRequest,
+        *,
+        include_decisions: bool,
     ) -> HSMProfiledCatalogueComputation:
-        """Evaluate every action without requiring a selected action."""
+        """Evaluate every legal action without requiring a selected action.
+
+        Args:
+            archive: Canonical archive at the inspected Replay Boundary.
+            request: Observer-relative catalogue coordinate and legal-action mask.
+            include_decisions: Whether to retain the bounded search-choice ledger.
+
+        Returns:
+            The complete catalogue computation. Its telemetry omits the decision
+            ledger when ``include_decisions`` is false.
+        """
 
         from .contract import empty_hsm_profile_telemetry
         from .manifests import generate_fixed_profile_catalogue_manifest
@@ -1889,7 +1834,9 @@ class ArchiveReplaySpine:
                 topology_id=archive.num_players,
                 capacity_manifest=capacity_manifest,
             )
-            telemetry = empty_hsm_profile_telemetry().replace(
+            telemetry = empty_hsm_profile_telemetry(
+                include_decisions=include_decisions
+            ).replace(
                 failure_category=failure.category,
                 failure_phase=failure.phase,
                 outer_observer_seat=request.perspective_player,
@@ -1910,6 +1857,7 @@ class ArchiveReplaySpine:
                 archive,
                 request,
                 capacity_manifest=capacity_manifest,
+                include_decisions=include_decisions,
             )
 
         if isinstance(preflight_valid, jax.core.Tracer):

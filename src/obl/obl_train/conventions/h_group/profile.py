@@ -373,6 +373,7 @@ def _make_boundary_inspection(
     implementation: api.HSMProfileImplementation[Any],
     *,
     semantic_profile: Any,
+    include_decisions: bool,
 ) -> Callable[
     [_ProfileStepState], tuple[_ProfileStepState, _BoundaryInspectionMetrics]
 ]:
@@ -380,7 +381,17 @@ def _make_boundary_inspection(
 
     The returned operation derives the acting player's legal catalogue from the
     synchronized authority/archive boundary and returns the input state
-    unchanged alongside the sole HSM evaluation result.
+    unchanged alongside the sole HSM evaluation result. ``include_decisions``
+    selects whether the compiled result retains the bounded search-choice ledger.
+
+    Args:
+        environment: Raw Hanabi authority supplying the legal-action mask.
+        implementation: Canonical profiler catalogue implementation.
+        semantic_profile: Static Level-1 semantic configuration.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        A pure read-only boundary-inspection operation.
     """
 
     adapter = JAXMARLHSMAdapter(implementation)
@@ -406,6 +417,7 @@ def _make_boundary_inspection(
             perspective_player=perspective,
             legal_action_mask=fixed_legal,
             semantic_profile=semantic_profile,
+            include_decisions=include_decisions,
         )
         return state, _BoundaryInspectionMetrics(
             hsm_evaluated=jnp.asarray(True, dtype=jnp.bool_),
@@ -514,36 +526,27 @@ def _action_catalogue_rows(
     """Describe every gameplay action in human reading order."""
 
     hand_size = 5 if num_players <= 3 else 4
-    actions = [(slot, f"Discard card {slot} ({slot})") for slot in range(hand_size)]
-    actions.extend(
-        (hand_size + slot, f"Play card {slot} ({hand_size + slot})")
-        for slot in range(hand_size)
-    )
-    color_base = 2 * hand_size
-    rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
-    for relative_target in range(num_players - 1):
-        target_seat = (acting_seat + relative_target + 1) % num_players
-        target_name = player_names_by_seat[target_seat]
-        actions.extend(
-            (
-                color_base + relative_target * 5 + color,
-                (
-                    f"Clue {color_name.title()} to {target_name} "
-                    f"({color_base + relative_target * 5 + color})"
-                ),
-            )
-            for color, color_name in enumerate(_COLOR_NAMES)
-        )
-        actions.extend(
-            (
-                rank_base + relative_target * 5 + rank,
-                (
-                    f"Clue {rank + 1} to {target_name} "
-                    f"({rank_base + relative_target * 5 + rank})"
-                ),
-            )
-            for rank in range(5)
-        )
+    actions = []
+    for action_id in _canonical_action_ids(num_players):
+        if action_id < hand_size:
+            description = f"Discard card {action_id} ({action_id})"
+        elif action_id < 2 * hand_size:
+            slot = action_id - hand_size
+            description = f"Play card {slot} ({action_id})"
+        else:
+            color_base = 2 * hand_size
+            rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
+            if action_id < rank_base:
+                relative_target = (action_id - color_base) // 5
+                clue = _COLOR_NAMES[(action_id - color_base) % 5].title()
+            else:
+                relative_target = (action_id - rank_base) // 5
+                clue = str((action_id - rank_base) % 5 + 1)
+            target_seat = (acting_seat + relative_target + 1) % num_players
+            target_name = player_names_by_seat[target_seat]
+            description = f"Clue {clue} to {target_name} ({action_id})"
+        actions.append((action_id, description))
+
     classification = telemetry.action_classification
     rows = []
     for action_id, description in actions:
@@ -568,6 +571,32 @@ def _action_catalogue_rows(
             )
         )
     return tuple(rows)
+
+
+def _canonical_action_ids(num_players: int) -> tuple[int, ...]:
+    """Return the topology-derived action axis in command presentation order."""
+
+    hand_size = 5 if num_players <= 3 else 4
+    color_base = 2 * hand_size
+    rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
+    action_ids = [*range(hand_size), *range(hand_size, 2 * hand_size)]
+    # Authority stores all colour clues before all rank clues. Presentation is
+    # recipient-major, so each recipient's two disjoint ID blocks are appended
+    # together without changing the canonical IDs used for semantic lookup.
+    for relative_target in range(num_players - 1):
+        action_ids.extend(
+            range(
+                color_base + relative_target * 5,
+                color_base + (relative_target + 1) * 5,
+            )
+        )
+        action_ids.extend(
+            range(
+                rank_base + relative_target * 5,
+                rank_base + (relative_target + 1) * 5,
+            )
+        )
+    return tuple(action_ids)
 
 
 def _action_calculation_rows(
@@ -682,6 +711,8 @@ def _format_decision_ledger(
     """Render the bounded per-Decision aggregate ledger."""
 
     ledger = telemetry.decisions
+    if ledger is None:
+        return ()
     choice_kinds = {
         DecisionKind.IDENTITY: "which card identity is possible",
         DecisionKind.BRANCH: "which convention explanation applies",
@@ -1339,6 +1370,7 @@ def _profile_structured_result(
     timings: dict[str, float | None],
     regions: tuple[HSMRegionMeasurement, ...],
     replay_device_dispatches: int,
+    catalogue_device_dispatches: int,
     canonical_transitions: int,
 ) -> dict[str, Any]:
     """Build the versioned structured result underlying the human report.
@@ -1352,6 +1384,7 @@ def _profile_structured_result(
         timings: Host phase durations in seconds.
         regions: JAX/XLA region measurements from the same run.
         replay_device_dispatches: Device executions used by preset replay.
+        catalogue_device_dispatches: Device executions used by inspection.
         canonical_transitions: Accepted transitions appended during replay.
 
     Returns:
@@ -1365,7 +1398,7 @@ def _profile_structured_result(
             "follows": bool(classification.final_follow_mask[action_id]),
             "violates": bool(classification.final_violation_mask[action_id]),
         }
-        for action_id in range(telemetry.legal_action_mask.size)
+        for action_id in _canonical_action_ids(config.num_players)
         if bool(telemetry.legal_action_mask[action_id])
     ]
     return {
@@ -1410,6 +1443,9 @@ def _profile_structured_result(
             "canonical_transitions": canonical_transitions,
             "convention_evaluations": 0,
             "policy_evaluations": 0,
+        },
+        "catalogue": {
+            "device_dispatches": catalogue_device_dispatches,
         },
     }
 
@@ -1506,6 +1542,7 @@ def run_profile(
         environment,
         hsm,
         semantic_profile=semantic_profile,
+        include_decisions=config.hsm_detail == "decisions",
     )
     assert config.preset_action_ids is not None
     preset_actions = jnp.asarray(config.preset_action_ids, dtype=jnp.int32)
@@ -1635,6 +1672,8 @@ def run_profile(
 
     phase_callback(ProfileWorkerPhase.TARGET_DISPATCH)
     target_dispatch_started = clock_ns()
+    catalogue_device_dispatches = 0
+    catalogue_device_dispatches += 1
     profile_state, target_metrics = inspection_executable(profile_state)
     target_dispatched = clock_ns()
     phase_callback(ProfileWorkerPhase.TARGET_SYNCHRONIZATION)
@@ -1738,6 +1777,7 @@ def run_profile(
             timings=timings,
             regions=regions,
             replay_device_dispatches=replay_device_dispatches,
+            catalogue_device_dispatches=catalogue_device_dispatches,
             canonical_transitions=archive_transition_count,
         ),
     )

@@ -149,8 +149,21 @@ def evaluate_h_group_profiled_catalogue(
     perspective_player: jnp.ndarray,
     legal_action_mask: jnp.ndarray,
     semantic_profile: SemanticProfile,
+    include_decisions: bool,
 ) -> tuple[HGroupLaneState, jnp.ndarray, HSMProfileTelemetry]:
-    """Evaluate the unchanged lane's complete action catalogue."""
+    """Evaluate the unchanged lane's complete action catalogue.
+
+    Args:
+        implementation: Canonical replay-and-solve implementation.
+        lane: H-Group lane at the inspected Replay Boundary.
+        perspective_player: Observer whose information constrains the solve.
+        legal_action_mask: Authority-legal actions at the boundary.
+        semantic_profile: Static Level-1 semantic configuration.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        The unchanged semantic lane, success flag, and catalogue telemetry.
+    """
 
     _validate_profile_catalogue_schema(
         perspective_player,
@@ -169,6 +182,7 @@ def evaluate_h_group_profiled_catalogue(
         implementation.evaluate_hsm_profiled_catalogue(
             lane.archive,
             request,
+            include_decisions=include_decisions,
         )
     )
     updated = lane.replace(

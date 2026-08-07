@@ -24,7 +24,6 @@ if TYPE_CHECKING:
         HSMExactFullDiagnosticComputation,
         HSMFullDiagnosticOutcome,
         HSMProfiledCatalogueComputation,
-        HSMProfiledSelectedActionComputation,
         HSMSelectedActionOutcome,
         SelectedActionMode,
     )
@@ -542,77 +541,36 @@ def _solve_and_project_selected_action(
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
-    profile_all_actions: bool = False,
-) -> HSMProfiledSelectedActionComputation:
-    """Solve once and retain both compact outcome and profiler sidecar."""
+) -> HSMSelectedActionOutcome:
+    """Solve once and return the minimal selected-action outcome."""
 
-    from .compiler import (
-        project_compiled_knowledge,
-        project_profiled_catalogue_knowledge,
-    )
-    from ._shared_core.analyzer import (
-        project_profiler_catalogue,
-        project_selected_action,
-    )
-    from .contract import HSMProfiledSelectedActionComputation
+    from .compiler import project_compiled_knowledge
+    from ._shared_core.analyzer import project_selected_action
     from .outcomes import selected_action_outcome
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
-        selected_context = None
-        if profile_all_actions:
-            result = project_profiled_catalogue_knowledge(
-                boundary.replay,
-                request,
-                compilation,
-                multi_root,
-                capacity_manifest,
-            )
-        else:
-            selected_context = project_compiled_knowledge(
-                boundary.replay,
-                request,
-                compilation,
-                multi_root,
-                selected_action_id,
-                capacity_manifest,
-            )
-            result = selected_context.result
-        hierarchy_work = None
-        if profile_all_actions:
-            catalogue = project_profiler_catalogue(
-                boundary,
-                request,
-                result,
-            )
-            classification = catalogue.classification
-            hierarchy_work = catalogue.hierarchy_work
-        else:
-            classification = project_selected_action(
-                boundary,
-                request,
-                selected_action_id,
-                result,
-                selected_context.qualifying_clue_remains,
-            )
+        selected_context = project_compiled_knowledge(
+            boundary.replay,
+            request,
+            compilation,
+            multi_root,
+            selected_action_id,
+            capacity_manifest,
+        )
+        result = selected_context.result
+        classification = project_selected_action(
+            boundary,
+            request,
+            selected_action_id,
+            result,
+            selected_context.qualifying_clue_remains,
+        )
         result = result.replace(action_classification=classification)
-        outcome = selected_action_outcome(
+        return selected_action_outcome(
             result,
             request,
             selected_action_id,
             capacity_manifest=capacity_manifest,
-        )
-        telemetry = _profile_telemetry_from_result(
-            result,
-            request,
-            multi_root,
-            boundary.replay,
-            success_valid=outcome.success_valid,
-            failure=outcome.failure,
-            hierarchy_work=hierarchy_work,
-        )
-        return HSMProfiledSelectedActionComputation(
-            outcome=outcome,
-            telemetry=telemetry,
         )
 
 
@@ -623,8 +581,21 @@ def _solve_and_project_profiled_catalogue(
     multi_root: CompiledMultiRootSemantics,
     *,
     capacity_manifest: CapacityManifest,
+    include_decisions: bool,
 ) -> HSMProfiledCatalogueComputation:
-    """Solve and retain the complete profiler catalogue without a selection."""
+    """Solve and retain the complete profiler catalogue without a selection.
+
+    Args:
+        boundary: Once-prepared observer-relative boundary state.
+        request: Catalogue coordinate and authority-legal action mask.
+        compilation: Chronological knowledge shared by all candidate actions.
+        multi_root: Compiled historical and current action semantics.
+        capacity_manifest: Static topology-specific capacity contract.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        The complete catalogue computation with optional decision detail.
+    """
 
     from .compiler import (
         project_modeled_self_beliefs,
@@ -668,6 +639,7 @@ def _solve_and_project_profiled_catalogue(
             success_valid=success_valid,
             failure=failure,
             hierarchy_work=catalogue.hierarchy_work,
+            include_decisions=include_decisions,
         )
         return HSMProfiledCatalogueComputation(
             success_valid=success_valid,
@@ -687,8 +659,24 @@ def _profile_telemetry_from_result(
     success_valid: jnp.ndarray,
     failure: Any,
     hierarchy_work: Any | None = None,
+    include_decisions: bool,
 ) -> Any:
-    """Project bounded profiler telemetry from the already-computed HSM Result."""
+    """Project bounded telemetry from the already-computed HSM Result.
+
+    Args:
+        result: Same-solve semantic result for the legal catalogue.
+        request: Catalogue coordinate and authority-legal action mask.
+        multi_root: Compiled historical and current action semantics.
+        projection: Observer replay projection used by the solve.
+        modeled_self_beliefs: Optional precomputed multi-hand belief projection.
+        success_valid: Whether the semantic result completed successfully.
+        failure: Failure value paired with the semantic result.
+        hierarchy_work: Optional same-solve hierarchy work counters.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        Profiler telemetry whose decision ledger is absent unless requested.
+    """
 
     from .contract import (
         HSM_PROFILE_COUNTER_COUNT,
@@ -698,9 +686,8 @@ def _profile_telemetry_from_result(
     )
     from ._shared_core.analyzer import HierarchyWork
     from .program import KnowledgeFrameKind
-    from .solver import profile_decision_coordinates
 
-    telemetry = empty_hsm_profile_telemetry()
+    telemetry = empty_hsm_profile_telemetry(include_decisions=include_decisions)
     if hierarchy_work is None:
         hierarchy_work = HierarchyWork(
             training_worlds_visited=jnp.asarray(0, dtype=jnp.int32),
@@ -768,61 +755,71 @@ def _profile_telemetry_from_result(
     counter_overflow = counter_overflow.at[exact_search_overflow_coordinates].max(
         diagnostics.search_counter_overflow
     )
-    decision_capacity = min(
-        program.decisions.valid.shape[0],
-        MAX_HSM_PROFILE_DECISIONS,
-    )
-    decision_card, decision_source, decision_root, decision_rule = (
-        profile_decision_coordinates(program)
-    )
     ledger = telemetry.decisions
-    ledger = ledger.replace(
-        valid=ledger.valid.at[:decision_capacity].set(
-            program.decisions.valid[:decision_capacity]
-        ),
-        decision_index=ledger.decision_index.at[:decision_capacity].set(
-            jnp.arange(decision_capacity, dtype=jnp.int16)
-        ),
-        kind=ledger.kind.at[:decision_capacity].set(
-            program.decisions.kind[:decision_capacity]
-        ),
-        card_id=ledger.card_id.at[:decision_capacity].set(
-            decision_card[:decision_capacity].astype(jnp.int8)
-        ),
-        source_id=ledger.source_id.at[:decision_capacity].set(
-            decision_source[:decision_capacity]
-        ),
-        root_boundary=ledger.root_boundary.at[:decision_capacity].set(
-            decision_root[:decision_capacity]
-        ),
-        rule_id=ledger.rule_id.at[:decision_capacity].set(
-            decision_rule[:decision_capacity]
-        ),
-        domain_width=ledger.domain_width.at[:decision_capacity].set(
-            jax.lax.population_count(
-                program.decisions.domain_mask[:decision_capacity]
-            ).astype(jnp.uint8)
-        ),
-        relevant=ledger.relevant.at[:decision_capacity].set(
-            diagnostics.search_decision_mask[:decision_capacity]
-        ),
-        choice_attempts=ledger.choice_attempts.at[:decision_capacity].set(
-            diagnostics.per_decision_choice_attempt_count[:decision_capacity]
-        ),
-        feasible_children=ledger.feasible_children.at[:decision_capacity].set(
-            diagnostics.per_decision_feasible_child_count[:decision_capacity]
-        ),
-        contradictory_children=ledger.contradictory_children.at[:decision_capacity].set(
-            diagnostics.per_decision_contradictory_child_count[:decision_capacity]
-        ),
-        completed_residuals=ledger.completed_residuals.at[:decision_capacity].set(
-            diagnostics.per_decision_completed_residual_count[:decision_capacity]
-        ),
-        counter_overflow=ledger.counter_overflow.at[:decision_capacity].set(
-            diagnostics.per_decision_counter_overflow[:decision_capacity]
-        ),
-        truncated=program.decisions.count > MAX_HSM_PROFILE_DECISIONS,
-    )
+    if include_decisions:
+        from .solver import profile_decision_coordinates
+
+        assert ledger is not None
+        decision_capacity = min(
+            program.decisions.valid.shape[0],
+            MAX_HSM_PROFILE_DECISIONS,
+        )
+        decision_card, decision_source, decision_root, decision_rule = (
+            profile_decision_coordinates(program)
+        )
+        ledger = ledger.replace(
+            valid=ledger.valid.at[:decision_capacity].set(
+                program.decisions.valid[:decision_capacity]
+            ),
+            decision_index=ledger.decision_index.at[:decision_capacity].set(
+                jnp.arange(decision_capacity, dtype=jnp.int16)
+            ),
+            kind=ledger.kind.at[:decision_capacity].set(
+                program.decisions.kind[:decision_capacity]
+            ),
+            card_id=ledger.card_id.at[:decision_capacity].set(
+                decision_card[:decision_capacity].astype(jnp.int8)
+            ),
+            source_id=ledger.source_id.at[:decision_capacity].set(
+                decision_source[:decision_capacity]
+            ),
+            root_boundary=ledger.root_boundary.at[:decision_capacity].set(
+                decision_root[:decision_capacity]
+            ),
+            rule_id=ledger.rule_id.at[:decision_capacity].set(
+                decision_rule[:decision_capacity]
+            ),
+            domain_width=ledger.domain_width.at[:decision_capacity].set(
+                jax.lax.population_count(
+                    program.decisions.domain_mask[:decision_capacity]
+                ).astype(jnp.uint8)
+            ),
+            relevant=ledger.relevant.at[:decision_capacity].set(
+                diagnostics.search_decision_mask[:decision_capacity]
+            ),
+            choice_attempts=ledger.choice_attempts.at[:decision_capacity].set(
+                diagnostics.per_decision_choice_attempt_count[:decision_capacity]
+            ),
+            feasible_children=ledger.feasible_children.at[:decision_capacity].set(
+                diagnostics.per_decision_feasible_child_count[:decision_capacity]
+            ),
+            contradictory_children=ledger.contradictory_children.at[
+                :decision_capacity
+            ].set(
+                diagnostics.per_decision_contradictory_child_count[
+                    :decision_capacity
+                ]
+            ),
+            completed_residuals=ledger.completed_residuals.at[
+                :decision_capacity
+            ].set(
+                diagnostics.per_decision_completed_residual_count[:decision_capacity]
+            ),
+            counter_overflow=ledger.counter_overflow.at[:decision_capacity].set(
+                diagnostics.per_decision_counter_overflow[:decision_capacity]
+            ),
+            truncated=program.decisions.count > MAX_HSM_PROFILE_DECISIONS,
+        )
     search = telemetry.search.replace(
         exact_solver_invocations=search_values[
             int(HSMProfileCounter.EXACT_SOLVER_INVOCATIONS)
@@ -955,8 +952,19 @@ def evaluate_profiled_catalogue_jax(
     request: HSMEvaluationRequest,
     *,
     capacity_manifest: CapacityManifest,
+    include_decisions: bool,
 ) -> HSMProfiledCatalogueComputation:
-    """Compose one fixed-capacity all-action profiler evaluation as pure JAX."""
+    """Compose one fixed-capacity all-action profiler evaluation as pure JAX.
+
+    Args:
+        archive: Canonical archive at the inspected Replay Boundary.
+        request: Observer-relative catalogue coordinate and legal-action mask.
+        capacity_manifest: Static topology-specific capacity contract.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        The complete catalogue computation with optional decision detail.
+    """
 
     from .contract import (
         HSMInvariantDefect,
@@ -991,7 +999,9 @@ def evaluate_profiled_catalogue_jax(
             topology_id=archive.num_players,
             capacity_manifest=capacity_manifest,
         )
-        telemetry = empty_hsm_profile_telemetry().replace(
+        telemetry = empty_hsm_profile_telemetry(
+            include_decisions=include_decisions
+        ).replace(
             failure_category=failure.category,
             failure_phase=failure.phase,
             outer_observer_seat=request.perspective_player,
@@ -1041,6 +1051,7 @@ def evaluate_profiled_catalogue_jax(
                     compilation,
                     multi_root,
                     capacity_manifest=capacity_manifest,
+                    include_decisions=include_decisions,
                 )
 
             return jax.lax.cond(
@@ -1072,9 +1083,8 @@ def _evaluate_selected_action_computation_jax(
     selected_action_id: jnp.ndarray,
     *,
     capacity_manifest: CapacityManifest,
-    profile_all_actions: bool = False,
-) -> HSMProfiledSelectedActionComputation:
-    """Compose one fixed-capacity selected-action HSM and telemetry as pure JAX.
+) -> HSMSelectedActionOutcome:
+    """Compose one fixed-capacity selected-action HSM as pure JAX.
 
     The caller owns the outer ``jax.jit`` boundary. Keeping the four semantic
     regions in this one function lets training and profiling compile them as
@@ -1096,10 +1106,8 @@ def _evaluate_selected_action_computation_jax(
 
     from .contract import (
         HSMInvariantDefect,
-        HSMProfiledSelectedActionComputation,
         HSMSelectedActionOutcome,
         SelectedActionMode,
-        empty_hsm_profile_telemetry,
     )
     from .manifests import OutputMode
     from .outcomes import structural_preflight_failure_outcome
@@ -1110,7 +1118,7 @@ def _evaluate_selected_action_computation_jax(
 
     def structural_failure(
         defect: jnp.ndarray,
-    ) -> HSMProfiledSelectedActionComputation:
+    ) -> HSMSelectedActionOutcome:
         published_defect = jnp.where(
             defect
             == jnp.asarray(
@@ -1136,19 +1144,7 @@ def _evaluate_selected_action_computation_jax(
             capacity_manifest=capacity_manifest,
         )
         assert isinstance(outcome, HSMSelectedActionOutcome)
-        telemetry = empty_hsm_profile_telemetry().replace(
-            failure_category=outcome.failure.category,
-            failure_phase=outcome.failure.phase,
-            outer_observer_seat=request.perspective_player,
-            independent_outer_perspective_evaluations=jnp.asarray(
-                1,
-                dtype=jnp.int8,
-            ),
-        )
-        return HSMProfiledSelectedActionComputation(
-            outcome=outcome,
-            telemetry=telemetry,
-        )
+        return outcome
 
     with jax.named_scope(SELECTED_ACTION_HSM_SCOPE):
         projection = _project_observer_replay(
@@ -1168,16 +1164,16 @@ def _evaluate_selected_action_computation_jax(
             knowledge_queries_enabled=False,
         )
 
-        def compile_semantics(_: None) -> HSMProfiledSelectedActionComputation:
+        def compile_semantics(_: None) -> HSMSelectedActionOutcome:
             multi_root, semantic_defect = _compile_multi_root_semantics(
                 boundary,
                 compilation,
                 request,
-                None if profile_all_actions else selected_action_id,
+                selected_action_id,
                 capacity_manifest=capacity_manifest,
             )
 
-            def solve(_: None) -> HSMProfiledSelectedActionComputation:
+            def solve(_: None) -> HSMSelectedActionOutcome:
                 return _solve_and_project_selected_action(
                     boundary,
                     request,
@@ -1185,7 +1181,6 @@ def _evaluate_selected_action_computation_jax(
                     multi_root,
                     selected_action_id,
                     capacity_manifest=capacity_manifest,
-                    profile_all_actions=profile_all_actions,
                 )
 
             return jax.lax.cond(
@@ -1211,24 +1206,6 @@ def _evaluate_selected_action_computation_jax(
         )
 
 
-def evaluate_profiled_selected_action_jax(
-    archive: HSMArchiveState,
-    request: HSMEvaluationRequest,
-    selected_action_id: jnp.ndarray,
-    *,
-    capacity_manifest: CapacityManifest,
-) -> HSMProfiledSelectedActionComputation:
-    """Return a compact selected outcome and its same-run telemetry sidecar."""
-
-    return _evaluate_selected_action_computation_jax(
-        archive,
-        request,
-        selected_action_id,
-        capacity_manifest=capacity_manifest,
-        profile_all_actions=True,
-    )
-
-
 def evaluate_selected_action_jax(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
@@ -1243,8 +1220,7 @@ def evaluate_selected_action_jax(
         request,
         selected_action_id,
         capacity_manifest=capacity_manifest,
-        profile_all_actions=False,
-    ).outcome
+    )
 
 
 def evaluate_hsm_staged(
