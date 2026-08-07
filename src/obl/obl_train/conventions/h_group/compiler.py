@@ -20,6 +20,10 @@ from ._shared_core.connections import (
     select_finesse_owner,
     successful_play_identity_outcome,
 )
+from ._shared_core.history import (
+    HistoricalSourceDependencies,
+    resolve_mistaken_actions,
+)
 from .archive import CardZone, ObserverReplayProjection
 from .canonical_semantics import (
     CanonicalSignedDNF,
@@ -114,7 +118,6 @@ from .physical_semantics import (
 )
 from .solver import (
     KnowledgeWorkCounts,
-    MultiRootExactSummary,
     SchedulerDiagnostics,
     SolverState,
     add_knowledge_work_counts,
@@ -3031,10 +3034,8 @@ class CompiledMultiRootSemantics:
     Attributes:
         program: Shared guarded temporal constraint program.
         roots: Boundary/actor/action coordinates into the shared program.
-        root_legal_action_mask: Historical singleton accepted actions plus the
-            authority-provided current-root legal actions.
-        root_source_transition_mask: Convention sources chronologically
-            available to each root before Mistaken Action disabling.
+        historical_dependencies: Sole chronological Source relation used by
+            every historical fixed-point pass.
         root_focused_meaning_action_id: Canonical Action represented by each
             root-local focused-meaning row.
         root_focused_meaning_valid: Whether each root-local focused meaning is
@@ -3047,8 +3048,7 @@ class CompiledMultiRootSemantics:
 
     program: GuardedTemporalConstraintProgram
     roots: CompiledSemanticRootIndex
-    root_legal_action_mask: jnp.ndarray
-    root_source_transition_mask: jnp.ndarray
+    historical_dependencies: HistoricalSourceDependencies
     root_focused_meaning_action_id: jnp.ndarray
     root_focused_meaning_valid: jnp.ndarray
     root_focused_meaning_physical_card_id: jnp.ndarray
@@ -4409,8 +4409,15 @@ def _compile_multi_root_semantics(
     return CompiledMultiRootSemantics(
         program=program,
         roots=roots,
-        root_legal_action_mask=root_legal_action_mask,
-        root_source_transition_mask=root_source_transition_mask,
+        historical_dependencies=HistoricalSourceDependencies(
+            outer_observer=roots.outer_observer,
+            root_valid=roots.valid,
+            root_boundary=roots.root_boundary,
+            root_actor=roots.historical_actor,
+            accepted_action_id=roots.accepted_action_id,
+            root_legal_action_mask=root_legal_action_mask,
+            root_source_transition_mask=root_source_transition_mask,
+        ),
         root_focused_meaning_action_id=root_focused_meaning_action_id,
         root_focused_meaning_valid=ordinary_opportunities.focused_meaning_valid,
         root_focused_meaning_physical_card_id=(
@@ -10842,205 +10849,6 @@ def _accepted_transition_action_id(
     return jnp.where(valid, action_id, -1).astype(jnp.int8)
 
 
-def _prove_mistaken_actions(
-    request: HSMEvaluationRequest,
-    compiled: CompiledMultiRootSemantics,
-    summary: MultiRootExactSummary,
-    initial: MistakenActions,
-) -> MistakenActions:
-    """Apply one fused multi-root universal-violation proof pass.
-
-    Exact solving occurs before this reducer and returns one compact row per
-    historical root.  All newly universal violations are therefore admitted
-    simultaneously; no transition loop may compile or solve semantics.  A
-    caller repeats the fused pass with the updated source-disable mask until
-    this monotone table stops changing.
-    """
-
-    roots = compiled.roots
-    transition_axis = jnp.arange(MAX_TRANSITIONS, dtype=jnp.int16)
-    root_count = min(roots.valid.shape[0], MAX_TRANSITIONS)
-    historical_root = (
-        summary.root_valid[:root_count]
-        & roots.valid[:root_count]
-        & (roots.root_boundary[:root_count] < request.target_boundary)
-        & (roots.accepted_action_id[:root_count] >= 0)
-    )
-    proven_roots = (
-        historical_root
-        & summary.within_capacity
-        & summary.satisfiable[:root_count]
-        & summary.universal_final_violation[:root_count]
-    )
-    proven = (
-        jnp.zeros((MAX_TRANSITIONS,), dtype=jnp.bool_).at[:root_count].set(proven_roots)
-    )
-    valid = initial.valid | proven
-    return initial.replace(
-        count=jnp.sum(valid, dtype=jnp.int16),
-        valid=valid,
-        transition_index=jnp.where(
-            valid,
-            transition_axis,
-            jnp.int16(-1),
-        ),
-        historical_actor=jnp.where(
-            proven,
-            jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8)
-            .at[:root_count]
-            .set(roots.historical_actor[:root_count]),
-            initial.historical_actor,
-        ),
-        action_id=jnp.where(
-            proven,
-            jnp.full((MAX_TRANSITIONS,), -1, dtype=jnp.int8)
-            .at[:root_count]
-            .set(roots.accepted_action_id[:root_count]),
-            initial.action_id,
-        ),
-        rule_violation_mask=jnp.where(
-            proven[:, None],
-            jnp.zeros(
-                (MAX_TRANSITIONS, NUM_CLASSIFIERS),
-                dtype=jnp.bool_,
-            )
-            .at[:root_count]
-            .set(summary.universal_rule_violation_mask[:root_count]),
-            initial.rule_violation_mask,
-        ),
-    )
-
-
-def _resolve_mistaken_actions(
-    request: HSMEvaluationRequest,
-    compiled: CompiledMultiRootSemantics,
-    initial: MistakenActions,
-    *,
-    iteration_bound: int = MAX_TRANSITIONS,
-    exact_solver=solve_exact_multi_root,
-) -> tuple[MistakenActions, KnowledgeWorkCounts, jnp.ndarray]:
-    """Run the monotone Mistaken Action fixed point over one compiled program.
-
-    Every pass performs one shared diagnosis-free exact traversal. All
-    universally violating historical roots discovered by that traversal are
-    admitted simultaneously, and their convention Sources are disabled for
-    the next pass. At most one new transition can be required per historical
-    root, so ``target_boundary`` is a sufficient static iteration bound.
-
-    Args:
-        request: Evaluation coordinate whose target bounds historical roots.
-        compiled: Multi-root semantic program shared by every fixed-point pass.
-        initial: Mistaken Actions already established before the fixed point.
-        iteration_bound: Static pass bound selected from the target history
-            class. It must cover every historical root that can become mistaken.
-        exact_solver: Exact multi-root solver used for each necessary pass.
-
-    Returns:
-        The least fixed point and all exact-knowledge work performed to prove it.
-    """
-
-    active_iteration_bound = jnp.minimum(
-        request.target_boundary.astype(jnp.int32),
-        jnp.asarray(iteration_bound, dtype=jnp.int32),
-    )
-    licenses = compiled.program.action_licenses
-    historical_violation_possible = jnp.any(
-        licenses.valid
-        & licenses.positive
-        & (licenses.kind == int(LicenseKind.VIOLATION))
-        & (licenses.root_boundary >= 0)
-        & (licenses.root_boundary < request.target_boundary)
-    )
-    historical_root_valid = (
-        compiled.roots.valid
-        & (compiled.roots.root_boundary < request.target_boundary)
-        & (compiled.roots.accepted_action_id >= 0)
-    )
-
-    def continue_resolving(
-        state: tuple[
-            jnp.ndarray,
-            MistakenActions,
-            jnp.ndarray,
-            KnowledgeWorkCounts,
-            jnp.ndarray,
-        ],
-    ) -> jnp.ndarray:
-        iteration, _, changed, _, within_capacity = state
-        return (
-            (iteration < active_iteration_bound)
-            & changed
-            & within_capacity
-        )
-
-    def solve_pass(
-        state: tuple[
-            jnp.ndarray,
-            MistakenActions,
-            jnp.ndarray,
-            KnowledgeWorkCounts,
-            jnp.ndarray,
-        ],
-    ) -> tuple[
-        jnp.ndarray,
-        MistakenActions,
-        jnp.ndarray,
-        KnowledgeWorkCounts,
-        jnp.ndarray,
-    ]:
-        iteration, mistaken, _, work, within_capacity = state
-        summary = exact_solver(
-            compiled.program,
-            outer_observer=compiled.roots.outer_observer,
-            root_valid=historical_root_valid,
-            root_boundary=compiled.roots.root_boundary,
-            root_actor=compiled.roots.historical_actor,
-            root_legal_action_mask=compiled.root_legal_action_mask,
-            root_source_transition_mask=compiled.root_source_transition_mask,
-            disabled_source_transitions=mistaken.valid,
-        )
-        updated = _prove_mistaken_actions(
-            request,
-            compiled,
-            summary,
-            mistaken,
-        )
-        pass_work = summary.knowledge_work.replace(
-            mistaken_action_fixed_point_passes=jnp.asarray(
-                1,
-                dtype=jnp.int32,
-            ),
-            historical_multi_root_solver_invocations=jnp.asarray(
-                1,
-                dtype=jnp.int32,
-            ),
-            historical_roots_evaluated=jnp.sum(
-                summary.root_valid,
-                dtype=jnp.int32,
-            ),
-        )
-        return (
-            iteration + 1,
-            updated,
-            jnp.any(updated.valid != mistaken.valid),
-            add_knowledge_work_counts(work, pass_work),
-            within_capacity & summary.within_capacity,
-        )
-
-    _, resolved, _, work, within_capacity = lax.while_loop(
-        continue_resolving,
-        solve_pass,
-        (
-            jnp.asarray(0, dtype=jnp.int32),
-            initial,
-            (active_iteration_bound > 0) & historical_violation_possible,
-            empty_knowledge_work_counts(),
-            jnp.asarray(True, dtype=jnp.bool_),
-        ),
-    )
-    return resolved, work, within_capacity
-
-
 def _scheduler_knowledge_work_counts(
     scheduler: SchedulerDiagnostics,
 ) -> KnowledgeWorkCounts:
@@ -11264,9 +11072,10 @@ def _project_compiled_knowledge(
             mistaken_actions,
             mistaken_work,
             historical_semantics_within_capacity,
-        ) = _resolve_mistaken_actions(
+        ) = resolve_mistaken_actions(
             request,
-            multi_root,
+            multi_root.program,
+            multi_root.historical_dependencies,
             seed_result.mistaken_actions,
             iteration_bound=mistaken_iteration_bound,
             exact_solver=multi_root_solver,

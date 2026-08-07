@@ -18,6 +18,10 @@ from obl.obl_train.conventions.h_group import outcomes as h_group_outcomes
 from obl.obl_train.conventions.h_group import pipeline as pipeline_module
 from obl.obl_train.conventions.h_group import program as h_group_program
 from obl.obl_train.conventions.h_group import solver as h_group_solver
+from obl.obl_train.conventions.h_group._shared_core.history import (
+    HistoricalSourceDependencies,
+    resolve_mistaken_actions,
+)
 from obl.obl_train.conventions.h_group.contract import (
     ActionKind,
     CanonicalTransition,
@@ -442,67 +446,24 @@ def test_exact_multi_root_fold_visits_only_runtime_active_rows() -> None:
 
 
 def _minimal_compiled_multi_root(
-    program: h_group_program.GuardedTemporalConstraintProgram,
     roots: h_group_compiler.CompiledSemanticRootIndex,
-) -> h_group_compiler.CompiledMultiRootSemantics:
-    """Build unused guarded carriers for Mistaken-Action unit tests."""
+) -> HistoricalSourceDependencies:
+    """Build the shared historical Source relation for fixed-point tests."""
 
-    root_count = roots.valid.size
-    empty = h_group_compiler._empty_clue_physical_semantic_opportunities()
-    clue_semantics = h_group_compiler.CompiledCluePhysicalSemantics(
-        focus_identity_mask=empty.focus_identity_mask,
-        predicate_set_id=jnp.full(
-            (5, MAX_PLAYERS + 1),
-            -1,
-            dtype=jnp.int32,
-        ),
-        focus_card_id=empty.focus_card_id,
-        finesse_valid=empty.finesse_valid,
-        finesse_owner=empty.finesse_owner,
-        finesse_card_id=empty.finesse_card_id,
-        finesse_prerequisite_count=empty.finesse_prerequisite_count,
-        finesse_prerequisite_card_ids=empty.finesse_prerequisite_card_ids,
-        finesse_prerequisite_identity_masks=(
-            empty.finesse_prerequisite_identity_masks
-        ),
-        two_save_valid=empty.two_save_valid,
-        save_principle_valid=empty.save_principle_valid,
-    )
-    batched_clue_semantics = jax.tree.map(
-        lambda value: jnp.broadcast_to(value, (root_count,) + value.shape),
-        clue_semantics,
-    )
-    return h_group_compiler.CompiledMultiRootSemantics(
-        program=program,
-        roots=roots,
+    return HistoricalSourceDependencies(
+        outer_observer=roots.outer_observer,
+        root_valid=roots.valid,
+        root_boundary=roots.root_boundary,
+        root_actor=roots.historical_actor,
+        accepted_action_id=roots.accepted_action_id,
         root_legal_action_mask=jnp.zeros(
-            (root_count, MAX_ACTIONS),
+            (roots.valid.size, MAX_ACTIONS),
             dtype=jnp.bool_,
         ),
         root_source_transition_mask=jnp.zeros(
-            (root_count, MAX_TRANSITIONS),
+            (roots.valid.size, MAX_TRANSITIONS),
             dtype=jnp.bool_,
         ),
-        root_focused_meaning_action_id=jnp.full(
-            (root_count, MAX_ACTIONS),
-            -1,
-            dtype=jnp.int16,
-        ),
-        root_focused_meaning_valid=jnp.zeros(
-            (root_count, MAX_ACTIONS),
-            dtype=jnp.bool_,
-        ),
-        root_focused_meaning_physical_card_id=jnp.full(
-            (root_count, MAX_ACTIONS),
-            -1,
-            dtype=jnp.int32,
-        ),
-        root_focused_meaning_identity_mask=jnp.zeros(
-            (root_count, MAX_ACTIONS),
-            dtype=jnp.uint32,
-        ),
-        clue_physical_semantics=batched_clue_semantics,
-        physical_semantics_within_capacity=jnp.asarray(True, dtype=jnp.bool_),
     )
 
 
@@ -538,7 +499,6 @@ def test_mistaken_fixed_point_skips_history_without_violation_licenses() -> None
         ),
     )
     compiled = _minimal_compiled_multi_root(
-        program.replace(action_licenses=licenses),
         roots,
     )
     initial = empty_hsm_result(
@@ -563,8 +523,9 @@ def test_mistaken_fixed_point_skips_history_without_violation_licenses() -> None
             knowledge_work=work,
         )
 
-    resolved, work, within_capacity = h_group_compiler._resolve_mistaken_actions(
+    resolved, work, within_capacity = resolve_mistaken_actions(
         _selected_request(jnp.asarray(1, dtype=jnp.int16)),
+        program.replace(action_licenses=licenses),
         compiled,
         initial,
         exact_solver=exact_solver,
@@ -607,7 +568,6 @@ def test_mistaken_fixed_point_counts_actual_passes_and_historical_roots() -> Non
         ),
     )
     compiled = _minimal_compiled_multi_root(
-        program.replace(action_licenses=licenses),
         roots,
     )
     request = _selected_request(jnp.asarray(1, dtype=jnp.int16))
@@ -630,8 +590,9 @@ def test_mistaken_fixed_point_counts_actual_passes_and_historical_roots() -> Non
             knowledge_work=h_group_solver.empty_knowledge_work_counts(),
         )
 
-    _, work, within_capacity = h_group_compiler._resolve_mistaken_actions(
+    _, work, within_capacity = resolve_mistaken_actions(
         request,
+        program.replace(action_licenses=licenses),
         compiled,
         initial,
         exact_solver=exact_solver,

@@ -1502,6 +1502,41 @@ def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
         if action["action_id"] == 9
     )
     assert retracted == {"action_id": 9, "follows": False, "violates": True}
+    assert retracted_report["hsm"]["program"]["historical_roots"] == 4
+    assert (
+        retracted_report["hsm"]["search"][
+            "mistaken_action_fixed_point_passes"
+        ]
+        >= 1
+    )
+    assert retracted_report["replay"] == {
+        "device_dispatches": 1,
+        "canonical_transitions": 4,
+        "convention_evaluations": 0,
+        "policy_evaluations": 0,
+    }
+
+    # Reconstruct the exact accepted history through the training adapter. The
+    # removed candidate and every dependent application must reach the same
+    # fixed point before either workflow classifies the current catalogue.
+    retracted_history = adapter.initialize_history(
+        generation_id=206,
+        deck_order=deck,
+        num_players=3,
+        source_id="historical-fixed-point-profiler-parity",
+        first_player=first_player,
+    )
+    for action_id in (18, 4, 10, 10):
+        retracted_history = adapter.record_action(
+            retracted_history,
+            action_id=action_id,
+        )
+    _assert_selected_profiler_parity(
+        adapter,
+        retracted_history,
+        boundary=4,
+        structured=retracted_report,
+    )
 
 
 @pytest.mark.jax
