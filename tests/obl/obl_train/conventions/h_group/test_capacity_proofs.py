@@ -5,13 +5,15 @@ from __future__ import annotations
 import pytest
 
 from obl.obl_train.conventions.h_group._runtime_shapes import (
+    ProgramTable,
     RetainedProjection,
     retained_runtime_shape,
 )
-from obl.obl_train.conventions.h_group.manifests import (
-    generate_fixed_profile_catalogue_manifest,
-    generate_fixed_selected_action_manifest,
+from tests.obl.obl_train.conventions.h_group.capacity_proof_oracle import (
+    REVIEWED_EMISSION_SITE_COUNT,
+    compiler_row_minima,
 )
+
 _TOPOLOGY_PROOFS = (
     # players, hand, actions including NOOP, transitions, boundaries
     (2, 5, 21, 89, 90),
@@ -53,45 +55,30 @@ def test_retained_shapes_cover_maximum_profiler_coordinates(
 
 @pytest.mark.parametrize("players", range(2, 6))
 @pytest.mark.parametrize("projection", tuple(RetainedProjection))
-def test_offline_generator_proves_each_retained_projection_family(
+def test_offline_proof_covers_each_retained_projection_family(
     players: int,
     projection: RetainedProjection,
 ) -> None:
-    """Prove each retained family feasible without freezing allocator layout."""
+    """Retained rows cover independently derived compiler emission domains."""
 
-    generated = (
-        generate_fixed_selected_action_manifest(players)
-        if projection is RetainedProjection.SELECTED
-        else generate_fixed_profile_catalogue_manifest(players)
-    )
     retained = retained_runtime_shape(players, projection)
-
-    proven_geometry = generated.topology
-    retained_geometry = retained.topology
-    assert (
-        retained_geometry.num_players,
-        retained_geometry.hand_size,
-        retained_geometry.action_count,
-        retained_geometry.max_transitions,
-        retained_geometry.max_boundaries,
-    ) == (
-        proven_geometry.num_players,
-        proven_geometry.hand_size,
-        proven_geometry.action_count,
-        proven_geometry.max_transitions,
-        proven_geometry.max_boundaries,
+    proven = compiler_row_minima(
+        players,
+        selected=projection is RetainedProjection.SELECTED,
     )
-    # Runtime rows may grow without changing the private layout contract, but
-    # none may fall below its independently generated emission-domain proof.
+
+    assert len(proven) == len(ProgramTable)
     assert all(
         runtime_rows >= proven_rows
         for runtime_rows, proven_rows in zip(
             retained.compiler.table_rows,
-            generated.compiler.table_rows,
+            proven,
             strict=True,
         )
     )
-    assert generated.topology.num_players == players
-    assert generated.history.target_bound == generated.topology.max_transitions
-    assert generated.history.evidence_bound == generated.topology.max_transitions
-    assert generated.fixed_device_feasible
+
+
+def test_offline_proof_accounts_for_every_reviewed_emission_site() -> None:
+    """The proof inventory remains complete after manifest deletion."""
+
+    assert REVIEWED_EMISSION_SITE_COUNT == 34

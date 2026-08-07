@@ -708,9 +708,7 @@ class ArchiveReplaySpine:
             owners[0][None, :] != observer_axis[:, None]
         )
         remembered_identity = (
-            jnp.zeros(
-                (MAX_BOUNDARIES, MAX_PLAYERS, MAX_CARDS), dtype=jnp.uint32
-            )
+            jnp.zeros((MAX_BOUNDARIES, MAX_PLAYERS, MAX_CARDS), dtype=jnp.uint32)
             .at[0]
             .set(jnp.where(initially_visible, physical_identity_bits[None, :], 0))
         )
@@ -1109,9 +1107,7 @@ class ArchiveReplaySpine:
             archive.remembered_identity_mask_before[index]
         )
         revealed_bit = jnp.left_shift(jnp.uint32(1), revealed.astype(jnp.uint32))
-        remembered_identity = remembered_identity.at[post, :, card_id].set(
-            revealed_bit
-        )
+        remembered_identity = remembered_identity.at[post, :, card_id].set(revealed_bit)
         observer_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
         draw_identity_bit = jnp.left_shift(
             jnp.uint32(1), new_identity.astype(jnp.uint32)
@@ -1261,9 +1257,7 @@ class ArchiveReplaySpine:
             clue_identity_mask,
             jnp.bitwise_xor(clue_identity_mask, full_identity_mask),
         )
-        target_card = jnp.any(
-            target_cards[:, None] == card_axis[None, :], axis=0
-        )
+        target_card = jnp.any(target_cards[:, None] == card_axis[None, :], axis=0)
         # A clue intersects every card in the recipient's current hand with
         # either the named identity set or its complement. Other seats and
         # cards keep their previously accumulated Literal Fact domains.
@@ -1448,9 +1442,7 @@ class ArchiveReplaySpine:
             repaired = archive.replace(
                 grounded_repair_valid=archive.grounded_repair_valid.at[
                     :, safe_card_id
-                ].set(
-                    archive.grounded_repair_valid[:, safe_card_id] | applicable
-                ),
+                ].set(archive.grounded_repair_valid[:, safe_card_id] | applicable),
                 grounded_allowed_identity_mask=(
                     archive.grounded_allowed_identity_mask.at[:, safe_card_id].set(
                         jnp.where(
@@ -1661,7 +1653,7 @@ class ArchiveReplaySpine:
                 int(HSMInvariantDefect.EVALUATION_COORDINATE_INVALID),
                 jnp.where(
                     ~schema_matches,
-                    int(HSMInvariantDefect.CAPACITY_MANIFEST_MISMATCH),
+                    int(HSMInvariantDefect.ACTION_SCHEMA_MISMATCH),
                     int(HSMInvariantDefect.CAPACITY_EXCEEDED),
                 ),
             ),

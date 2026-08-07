@@ -30,6 +30,14 @@ WILLFLAME_CONVENTIONS = {"h-group", "ref-sieve", "playful-sieve"}
 WILLFLAME_H_GROUP_LEVELS = {*range(1, 12), 13}
 MIN_PLAYERS = 2
 MAX_PLAYERS = 6
+PLAY_CONFIG_KEYS = {
+    "anonymous",
+    "game",
+    "mode",
+    "players",
+    "seeded_initial_layout",
+    "unified",
+}
 PLAYERS_CONFIG_HELP = """Allowed player config forms:
 players:
   - human
@@ -103,15 +111,11 @@ def resolve_play_config(
 ) -> dict[str, Any]:
     """Validate and resolve a play config after CLI overrides.
 
-    Former HSM debug settings are rejected because live HSM calculation is not
-    a supported runtime pathway.
-
     Returns:
         A normalized configuration with resolved players and game settings.
 
     Raises:
-        ConfigError: If the configuration or an override is invalid, including
-            when it requests unavailable Hanabi.live HSM debug behavior.
+        ConfigError: If the configuration or an override is invalid.
     """
 
     mutable_config = copy.deepcopy(dict(config))
@@ -126,14 +130,9 @@ def resolve_play_config(
         raise _players_config_error(
             "Legacy play config key `roster` is not supported; use `players`."
         )
-    if {
-        "hsm",
-        "hsm_debug_spectator",
-        "hsm_debug_spectator_physical_truth",
-        "hsm_diagnostics",
-    } & mutable_config.keys():
-        raise ConfigError("Hanabi.live HSM debug is unavailable.")
-
+    unsupported_keys = set(mutable_config) - PLAY_CONFIG_KEYS
+    if unsupported_keys:
+        raise ConfigError(f"unsupported play config keys: {sorted(unsupported_keys)}.")
     mode = mutable_config.get("mode")
     if mode not in SUPPORTED_MODES:
         raise ConfigError(
@@ -522,8 +521,6 @@ def _resolve_human_player(
     elif isinstance(raw_settings, str):
         location = raw_settings
     elif isinstance(raw_settings, Mapping):
-        if {"hsm_debug", "hsm_physical_truth"} & raw_settings.keys():
-            raise _players_config_error("Hanabi.live HSM debug is unavailable.")
         _reject_unknown_player_settings(
             raw_settings,
             allowed={

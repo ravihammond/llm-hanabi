@@ -23,7 +23,7 @@ from .contract import (
 from ._runtime_shapes import ProgramTable
 
 if TYPE_CHECKING:
-    from .manifests import CapacityManifest
+    from ._runtime_shapes import RuntimeShape
 
 NULL_ROW_ID = -1
 
@@ -1051,18 +1051,18 @@ def _empty_tables(capacities: tuple[int, ...]) -> GuardedTemporalConstraintProgr
 
 
 def empty_constraint_program(
-    manifest: CapacityManifest,
+    shape: RuntimeShape,
 ) -> GuardedTemporalConstraintProgram:
-    """Allocate canonical padding for a generated compiler manifest.
+    """Allocate canonical padding for a private compiler shape.
 
     Args:
-        manifest: Generated compiler capacities for the selected topology.
+        shape: Proof-derived compiler capacities for the selected topology.
 
     Returns:
         An empty numeric program with invalid, canonically padded rows.
     """
 
-    return _empty_tables(manifest.compiler.table_rows)
+    return _empty_tables(shape.compiler.table_rows)
 
 
 def _make_valid(table: Any) -> Any:
@@ -1096,7 +1096,9 @@ def _with_one_physical_predicate_set_reference(table: Any) -> Any:
                 (capacity, MAX_HAND_SIZE),
                 NULL_ROW_ID,
                 dtype=jnp.int32,
-            ).at[:, 0].set(0)
+            )
+            .at[:, 0]
+            .set(0)
         ),
         physical_predicate_set_expected=jnp.ones(
             (capacity, MAX_HAND_SIZE), dtype=jnp.bool_
@@ -1117,15 +1119,17 @@ def _maximum_physical_predicate_sets(
             jnp.zeros(
                 (capacity, MAX_PHYSICAL_PREDICATE_CLAUSES),
                 dtype=jnp.int32,
-            ).at[:, 0].set(1)
+            )
+            .at[:, 0]
+            .set(1)
         ),
         physical_card_ids=(
             jnp.full(atom_shape, NULL_ROW_ID, dtype=jnp.int32).at[:, 0, 0].set(0)
         ),
         identity_masks=(
-            jnp.zeros(atom_shape, dtype=jnp.uint32).at[:, 0, 0].set(
-                jnp.uint32((1 << NUM_IDENTITIES) - 1)
-            )
+            jnp.zeros(atom_shape, dtype=jnp.uint32)
+            .at[:, 0, 0]
+            .set(jnp.uint32((1 << NUM_IDENTITIES) - 1))
         ),
         polarity=jnp.full(
             atom_shape,
@@ -1155,21 +1159,21 @@ def _maximum_predicate_formulas(
 
 
 def maximum_constraint_program(
-    manifest: CapacityManifest,
+    shape: RuntimeShape,
 ) -> GuardedTemporalConstraintProgram:
     """Construct a structurally valid program that reaches every final row.
 
     Args:
-        manifest: Generated compiler capacities for the selected topology.
+        shape: Proof-derived compiler capacities for the selected topology.
 
     Returns:
         A valid program whose explicit prefixes fill every table.
 
     Raises:
-        ValueError: If a generated child capacity cannot cover its parents.
+        ValueError: If a proof-derived child capacity cannot cover its parents.
     """
 
-    program = empty_constraint_program(manifest)
+    program = empty_constraint_program(shape)
     updates = {
         field.name: _make_valid(getattr(program, field.name))
         for field in fields(program)
@@ -1218,7 +1222,7 @@ def maximum_constraint_program(
             boundary=jnp.arange(frame_count, dtype=jnp.int32).astype(jnp.int16)
             % (MAX_TRANSITIONS + 1),
             observer_player=jnp.arange(frame_count, dtype=jnp.int32).astype(jnp.int8)
-            % manifest.topology.num_players,
+            % shape.topology.num_players,
         ),
         knowledge_queries=program.knowledge_queries.replace(
             kind=jnp.arange(
@@ -1255,7 +1259,7 @@ def maximum_constraint_program(
             )
         ),
         obligations=program.obligations.replace(
-            # Selected-action manifests intentionally retain one sentinel
+            # Selected-action shapes intentionally retain one sentinel
             # witness. Reuse it across maximum-shape obligation rows; child
             # ranges need to be representable, not globally disjoint.
             witness_start=(
@@ -1292,9 +1296,7 @@ def maximum_constraint_program(
         physical_predicate_sets=_maximum_physical_predicate_sets(
             program.physical_predicate_sets
         ),
-        predicate_formulas=_maximum_predicate_formulas(
-            program.predicate_formulas
-        ),
+        predicate_formulas=_maximum_predicate_formulas(program.predicate_formulas),
         sources=program.sources.replace(
             source_transition_index=jnp.arange(source_count, dtype=jnp.int32).astype(
                 jnp.int16
@@ -1336,7 +1338,7 @@ _TABLE_NAMES = tuple(field.name for field in fields(GuardedTemporalConstraintPro
 
 def _validate_prefix(name: str, table: Any, capacity: int) -> int:
     if table.valid.shape != (capacity,):
-        raise ValueError(f"{name} capacity does not match its manifest")
+        raise ValueError(f"{name} capacity does not match its shape")
     count = int(table.count)
     if count < 0 or count > capacity:
         raise ValueError(f"{name} count exceeds capacity")
@@ -1399,10 +1401,7 @@ def _predicate_formula_reference_malformed(
     absent = formula_id == NULL_ROW_ID
     return jnp.any(
         row_active
-        & (
-            (~absent & ~in_range)
-            | (absent & ~table.formula_expected.astype(jnp.bool_))
-        )
+        & ((~absent & ~in_range) | (absent & ~table.formula_expected.astype(jnp.bool_)))
     )
 
 
@@ -1437,34 +1436,10 @@ def _predicate_formulas_malformed(
     left_precedes = (left_id >= 0) & (left_id < row_axis)
     right_precedes = (right_id >= 0) & (right_id < row_axis)
     typed_operands_valid = (
-        (
-            physical
-            & physical_valid
-            & null_source
-            & null_left
-            & null_right
-        )
-        | (
-            source
-            & null_physical
-            & source_valid
-            & null_left
-            & null_right
-        )
-        | (
-            unary
-            & null_physical
-            & null_source
-            & left_precedes
-            & null_right
-        )
-        | (
-            binary
-            & null_physical
-            & null_source
-            & left_precedes
-            & right_precedes
-        )
+        (physical & physical_valid & null_source & null_left & null_right)
+        | (source & null_physical & source_valid & null_left & null_right)
+        | (unary & null_physical & null_source & left_precedes & null_right)
+        | (binary & null_physical & null_source & left_precedes & right_precedes)
     )
     return jnp.any(active & (~known_kind | ~typed_operands_valid))
 
@@ -1565,8 +1540,7 @@ def _physical_predicate_reference_malformed(
     )
     return (
         jnp.any(
-            row_active
-            & ((reference_count < 0) | (reference_count > MAX_HAND_SIZE))
+            row_active & ((reference_count < 0) | (reference_count > MAX_HAND_SIZE))
         )
         | jnp.any(
             row_active[:, None]
@@ -1622,10 +1596,7 @@ def _physical_predicate_sets_malformed(
     return (
         jnp.any(
             set_active
-            & (
-                (clause_count < 1)
-                | (clause_count > MAX_PHYSICAL_PREDICATE_CLAUSES)
-            )
+            & ((clause_count < 1) | (clause_count > MAX_PHYSICAL_PREDICATE_CLAUSES))
         )
         | jnp.any(
             set_active[:, None]
@@ -1644,9 +1615,7 @@ def _physical_predicate_sets_malformed(
                 | (polarity >= len(PhysicalPredicatePolarity))
             )
         )
-        | jnp.any(
-            set_active[:, None, None] & ~atom_active & ~canonical_padding
-        )
+        | jnp.any(set_active[:, None, None] & ~atom_active & ~canonical_padding)
         | jnp.any(set_active[:, None] & clause_active & duplicate_card)
     )
 
@@ -1668,8 +1637,7 @@ def _validate_physical_predicate_references(
     expected = table.physical_predicate_set_expected[:row_count].astype(jnp.bool_)
     if bool(
         jnp.any(
-            declared
-            & ((reference_ids < 0) | (reference_ids >= predicate_set_count))
+            declared & ((reference_ids < 0) | (reference_ids >= predicate_set_count))
         )
     ):
         raise ValueError(f"{label} contains a dangling physical predicate set")
@@ -1678,9 +1646,7 @@ def _validate_physical_predicate_references(
     for row in range(row_count):
         count = int(counts[row])
         if len(set(int(value) for value in reference_ids[row, :count])) != count:
-            raise ValueError(
-                f"{label} predicate set references must use distinct rows"
-            )
+            raise ValueError(f"{label} predicate set references must use distinct rows")
 
 
 def _validate_physical_predicate_sets(
@@ -1712,8 +1678,7 @@ def _validate_physical_predicate_sets(
             if active_atoms:
                 if bool(
                     jnp.any(
-                        (cards[:active_atoms] < 0)
-                        | (cards[:active_atoms] >= MAX_CARDS)
+                        (cards[:active_atoms] < 0) | (cards[:active_atoms] >= MAX_CARDS)
                     )
                 ):
                     raise ValueError(
@@ -1742,8 +1707,7 @@ def _validate_physical_predicate_sets(
                 jnp.all(cards[active_atoms:] == NULL_ROW_ID)
                 & jnp.all(masks[active_atoms:] == jnp.uint32(0))
                 & jnp.all(
-                    polarity[active_atoms:]
-                    == int(PhysicalPredicatePolarity.MATCH)
+                    polarity[active_atoms:] == int(PhysicalPredicatePolarity.MATCH)
                 )
             ):
                 raise ValueError("physical predicate set atom padding is not canonical")
@@ -2068,13 +2032,13 @@ def compiled_program_invariant_defect(
 
 
 def validate_constraint_program(
-    program: GuardedTemporalConstraintProgram, manifest: CapacityManifest
+    program: GuardedTemporalConstraintProgram, shape: RuntimeShape
 ) -> None:
     """Reject capacity, prefix, range, padding, and provenance defects.
 
     Args:
         program: Guarded Temporal Constraint Program to validate.
-        manifest: Generated capacities and topology bounds for the program.
+        shape: Proof-derived capacities and topology bounds for the program.
 
     Raises:
         ValueError: If any structural invariant is violated.
@@ -2083,10 +2047,10 @@ def validate_constraint_program(
     counts: dict[str, int] = {}
     for index, name in enumerate(_TABLE_NAMES):
         counts[name] = _validate_prefix(
-            name, getattr(program, name), manifest.compiler.table_rows[index]
+            name, getattr(program, name), shape.compiler.table_rows[index]
         )
 
-    canonical = empty_constraint_program(manifest)
+    canonical = empty_constraint_program(shape)
     for name in _TABLE_NAMES:
         table = getattr(program, name)
         empty_table = getattr(canonical, name)
@@ -2318,7 +2282,7 @@ def validate_constraint_program(
     _validate_integer_range(
         program.focused_interpretations.action_id,
         counts["focused_interpretations"],
-        manifest.topology.action_count,
+        shape.topology.action_count,
         "focused action",
     )
 
@@ -2331,7 +2295,7 @@ def validate_constraint_program(
     _validate_integer_range(
         program.knowledge_frames.observer_player,
         counts["knowledge_frames"],
-        manifest.topology.num_players,
+        shape.topology.num_players,
         "Knowledge Frame observer player",
     )
 
@@ -2363,7 +2327,7 @@ def validate_constraint_program(
         if bool(
             jnp.any(
                 licenses.action_id[: counts["action_licenses"]]
-                >= manifest.topology.action_count
+                >= shape.topology.action_count
             )
         ) or bool(
             jnp.any(
@@ -2498,7 +2462,7 @@ def validate_constraint_program(
         target_limit = (
             MAX_CARDS
             if kind in result_row_output_kinds
-            else manifest.topology.action_count
+            else shape.topology.action_count
         )
         target_index = int(outputs.target_index[row])
         if target_index < 0 or target_index >= target_limit:

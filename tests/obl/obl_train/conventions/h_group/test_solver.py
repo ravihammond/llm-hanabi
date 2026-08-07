@@ -11,7 +11,7 @@ from jax import lax
 import pytest
 
 from obl.obl_train.conventions.h_group import (
-    manifests as h_group_manifests,
+    _runtime_shapes as h_group_shapes,
     program as h_group_program,
     solver as h_group_solver,
 )
@@ -47,18 +47,18 @@ from obl.obl_train.conventions.h_group.solver import (
 def _branching_scheduler_program():
     """Return a three-level exact tree with compiler-owned guarded licenses."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    table_rows[h_group_manifests.ProgramTable.DECISIONS] = 3
-    table_rows[h_group_manifests.ProgramTable.GUARDS] = 3
-    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 3
-    table_rows[h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS] = 4
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    table_rows[h_group_shapes.ProgramTable.DECISIONS] = 3
+    table_rows[h_group_shapes.ProgramTable.GUARDS] = 3
+    table_rows[h_group_shapes.ProgramTable.ACTION_LICENSES] = 3
+    table_rows[h_group_shapes.ProgramTable.OUTPUT_CONTRIBUTIONS] = 4
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     decisions = program.decisions.replace(
         count=jnp.asarray(3, dtype=jnp.int32),
         valid=program.decisions.valid.at[:3].set(True),
@@ -97,19 +97,19 @@ def _branching_scheduler_program():
 def _two_frame_guard_program():
     """Return two independent guarded frames and root-tagged action licenses."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    table_rows[h_group_manifests.ProgramTable.DECISIONS] = 2
-    table_rows[h_group_manifests.ProgramTable.GUARDS] = 2
-    table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_FRAMES] = 2
-    table_rows[h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS] = 2
-    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 2
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    table_rows[h_group_shapes.ProgramTable.DECISIONS] = 2
+    table_rows[h_group_shapes.ProgramTable.GUARDS] = 2
+    table_rows[h_group_shapes.ProgramTable.KNOWLEDGE_FRAMES] = 2
+    table_rows[h_group_shapes.ProgramTable.IDENTITY_RESTRICTIONS] = 2
+    table_rows[h_group_shapes.ProgramTable.ACTION_LICENSES] = 2
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     decisions = program.decisions.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.decisions.valid.at[:2].set(True),
@@ -175,25 +175,17 @@ def _two_frame_guard_program():
     )
 
 
-
-
-
-
-
-
-
-
 def test_selected_solver_reuses_completed_residual_contributions() -> None:
     """Selected-action solving reuses exact work without changing classification."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
@@ -261,14 +253,14 @@ def test_selected_solver_reuses_completed_residual_contributions() -> None:
 def test_selected_solver_counts_exact_search_operations_per_decision() -> None:
     """Selected telemetry counts traversal and physical work where it occurs."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
@@ -302,14 +294,14 @@ def test_selected_solver_counts_exact_search_operations_per_decision() -> None:
 def test_profile_decision_coordinates_follow_guarded_semantic_rows() -> None:
     """Ledger coordinates identify a Decision's card, source, root, and rule."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    empty = h_group_program.empty_constraint_program(manifest)
+    empty = h_group_program.empty_constraint_program(shape)
     decisions = empty.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=empty.decisions.valid.at[0].set(True),
@@ -355,24 +347,18 @@ def test_profile_decision_coordinates_follow_guarded_semantic_rows() -> None:
     assert rule.tolist() == [2]
 
 
-
-
-
-
-
-
-
-
 def _correlated_three_value_program(*, table_rows: tuple[int, ...] | None = None):
     """Build two semantic signatures across three exact physical residuals."""
 
-    manifest = h_group_manifests.generate_capacity_manifest(2)
+    shape = h_group_shapes.retained_runtime_shape(
+        2, h_group_shapes.RetainedProjection.SELECTED
+    )
     if table_rows is not None:
-        manifest = replace(
-            manifest,
-            compiler=h_group_manifests.CompilerCapacityManifest(table_rows=table_rows),
+        shape = replace(
+            shape,
+            compiler=h_group_shapes.CompilerShape(table_rows=table_rows),
         )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.decisions.valid.at[0].set(True),
@@ -420,20 +406,20 @@ def _mixed_physical_predicate_program(
 ) -> h_group_program.GuardedTemporalConstraintProgram:
     """Build one genuine five-card conjunctive physical-predicate program."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    table_rows[h_group_manifests.ProgramTable.DECISIONS] = 3
-    table_rows[h_group_manifests.ProgramTable.GUARDS] = 1
-    table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_FRAMES] = 1
-    table_rows[h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS] = 5
-    table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_QUERIES] = 2
-    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 2
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    table_rows[h_group_shapes.ProgramTable.DECISIONS] = 3
+    table_rows[h_group_shapes.ProgramTable.GUARDS] = 1
+    table_rows[h_group_shapes.ProgramTable.KNOWLEDGE_FRAMES] = 1
+    table_rows[h_group_shapes.ProgramTable.IDENTITY_RESTRICTIONS] = 5
+    table_rows[h_group_shapes.ProgramTable.KNOWLEDGE_QUERIES] = 2
+    table_rows[h_group_shapes.ProgramTable.ACTION_LICENSES] = 2
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    compiled = h_group_program.empty_constraint_program(manifest)
+    compiled = h_group_program.empty_constraint_program(shape)
     decisions = compiled.decisions.replace(
         count=jnp.asarray(3, dtype=jnp.int32),
         valid=compiled.decisions.valid.at[:3].set(True),
@@ -541,7 +527,7 @@ def _mixed_physical_predicate_program(
         knowledge_queries=queries,
         action_licenses=licenses,
     )
-    h_group_program.validate_constraint_program(result, manifest)
+    h_group_program.validate_constraint_program(result, shape)
     return result
 
 
@@ -955,27 +941,24 @@ def test_branch_and_propagate_witness_matches_bounded_exhaustive_oracle() -> Non
         )
 
 
-
-
-
-
-def _signed_physical_predicate_set_program(
-) -> h_group_program.GuardedTemporalConstraintProgram:
+def _signed_physical_predicate_set_program() -> (
+    h_group_program.GuardedTemporalConstraintProgram
+):
     """Build one exact program whose license is guarded by an XOR DNF."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_FRAMES] = 1
-    table_rows[h_group_manifests.ProgramTable.IDENTITY_RESTRICTIONS] = 2
-    table_rows[h_group_manifests.ProgramTable.ACTION_LICENSES] = 2
-    table_rows[h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS] = 1
-    table_rows[h_group_manifests.ProgramTable.PHYSICAL_PREDICATE_SETS] = 1
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    table_rows[h_group_shapes.ProgramTable.KNOWLEDGE_FRAMES] = 1
+    table_rows[h_group_shapes.ProgramTable.IDENTITY_RESTRICTIONS] = 2
+    table_rows[h_group_shapes.ProgramTable.ACTION_LICENSES] = 2
+    table_rows[h_group_shapes.ProgramTable.OUTPUT_CONTRIBUTIONS] = 1
+    table_rows[h_group_shapes.ProgramTable.PHYSICAL_PREDICATE_SETS] = 1
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     frames = program.knowledge_frames.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.knowledge_frames.valid.at[0].set(True),
@@ -1004,8 +987,7 @@ def _signed_physical_predicate_set_program(
         clause_count=program.physical_predicate_sets.clause_count.at[0].set(2),
         atom_count=program.physical_predicate_sets.atom_count.at[0, :2].set(2),
         physical_card_ids=(
-            program.physical_predicate_sets.physical_card_ids
-            .at[0, 0, :2]
+            program.physical_predicate_sets.physical_card_ids.at[0, 0, :2]
             .set(jnp.asarray((0, 1), dtype=jnp.int32))
             .at[0, 1, :2]
             .set(jnp.asarray((0, 1), dtype=jnp.int32))
@@ -1016,8 +998,7 @@ def _signed_physical_predicate_set_program(
             )
         ),
         polarity=(
-            program.physical_predicate_sets.polarity
-            .at[0, 0, :2]
+            program.physical_predicate_sets.polarity.at[0, 0, :2]
             .set(
                 jnp.asarray(
                     (
@@ -1097,8 +1078,10 @@ def test_physical_predicate_set_truth_distinguishes_possible_and_proven() -> Non
     """A broad signed DNF stays possible without being prematurely proven."""
 
     program = _signed_physical_predicate_set_program()
-    exact_true = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32).at[:2].set(
-        jnp.asarray((1, 2), dtype=jnp.uint32)
+    exact_true = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
+        .at[:2]
+        .set(jnp.asarray((1, 2), dtype=jnp.uint32))
     )
     unresolved = exact_true.at[:2].set(jnp.uint32(3))
     exact_false = exact_true.at[:2].set(jnp.uint32(1))
@@ -1164,8 +1147,10 @@ def test_play_connection_uses_the_shared_expected_predicate_set() -> None:
     )
     program = program.replace(play_connections=connections)
     state = initialize_solver_state(program)
-    set_true = jnp.zeros((MAX_CARDS,), dtype=jnp.uint32).at[:2].set(
-        jnp.asarray((1, 2), dtype=jnp.uint32)
+    set_true = (
+        jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
+        .at[:2]
+        .set(jnp.asarray((1, 2), dtype=jnp.uint32))
     )
     set_false = set_true.at[:2].set(jnp.uint32(1))
 
@@ -1200,16 +1185,16 @@ def test_play_connection_uses_the_shared_expected_predicate_set() -> None:
 def _predicate_formula_solver_program():
     """Build shared formula gates for a license, output, and connection."""
 
-    manifest = h_group_manifests.generate_capacity_manifest(2)
-    table_rows = list(manifest.compiler.table_rows)
-    table_rows[h_group_manifests.ProgramTable.PREDICATE_FORMULAS] = 5
-    manifest = replace(
-        manifest,
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
-        ),
+    shape = h_group_shapes.retained_runtime_shape(
+        2, h_group_shapes.RetainedProjection.SELECTED
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    table_rows = list(shape.compiler.table_rows)
+    table_rows[h_group_shapes.ProgramTable.PREDICATE_FORMULAS] = 5
+    shape = replace(
+        shape,
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
+    )
+    program = h_group_program.empty_constraint_program(shape)
     frames = program.knowledge_frames.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.knowledge_frames.valid.at[0].set(True),
@@ -1269,9 +1254,7 @@ def _predicate_formula_solver_program():
         action_id=program.action_licenses.action_id.at[0].set(0),
         classifier_id=program.action_licenses.classifier_id.at[0].set(0),
         formula_id=program.action_licenses.formula_id.at[0].set(4),
-        kind=program.action_licenses.kind.at[0].set(
-            h_group_program.LicenseKind.FOLLOW
-        ),
+        kind=program.action_licenses.kind.at[0].set(h_group_program.LicenseKind.FOLLOW),
     )
     outputs = program.output_contributions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
@@ -1389,9 +1372,7 @@ def test_shared_predicate_formula_gates_license_output_and_connection() -> None:
             )
         ),
         play_connections=program.play_connections.replace(
-            formula_expected=program.play_connections.formula_expected.at[0].set(
-                False
-            )
+            formula_expected=program.play_connections.formula_expected.at[0].set(False)
         ),
     )
     gated_state = initialize_solver_state(gated_off)
@@ -1590,24 +1571,18 @@ def test_multi_root_exact_search_ignores_inactive_root_frame_and_license() -> No
     assert int(summary.knowledge_work.frame_solve_requests) == 4
 
 
-
-
-
-
-
-
 def _packaged_output_program():
     """Return one connection package with grouped output destinations."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    table_rows[h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS] = 5
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    table_rows[h_group_shapes.ProgramTable.OUTPUT_CONTRIBUTIONS] = 5
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     connections = program.play_connections.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=program.play_connections.valid.at[0].set(True),
@@ -1650,17 +1625,19 @@ def _packaged_output_program():
     )
 
 
-def test_exact_static_plan_matches_fallback_reducers_and_groups_destinations() -> (
-    None
-):
+def test_exact_static_plan_matches_fallback_reducers_and_groups_destinations() -> None:
     """Program-static exact structure preserves canonical reducer semantics."""
 
     program = _packaged_output_program()
     state = initialize_solver_state(program)
-    domains = jnp.full(
-        (MAX_CARDS,),
-        jnp.uint32((1 << len(STANDARD_IDENTITY_COPY_COUNTS)) - 1),
-    ).at[:3].set(jnp.asarray((1, 8, 4), dtype=jnp.uint32))
+    domains = (
+        jnp.full(
+            (MAX_CARDS,),
+            jnp.uint32((1 << len(STANDARD_IDENTITY_COPY_COUNTS)) - 1),
+        )
+        .at[:3]
+        .set(jnp.asarray((1, 8, 4), dtype=jnp.uint32))
+    )
 
     fallback = h_group_solver._interpretation_reducers(
         program,
@@ -1698,10 +1675,14 @@ def test_obligation_output_payload_uses_its_connection_package() -> None:
         for row in range(int(semantic_program.count))
     }
     assert semantic_pairs == {(0, 1), (2, 4)}
-    surviving_domains = jnp.full(
-        (MAX_CARDS,),
-        jnp.uint32((1 << len(STANDARD_IDENTITY_COPY_COUNTS)) - 1),
-    ).at[:3].set(jnp.asarray((1, 8, 4), dtype=jnp.uint32))
+    surviving_domains = (
+        jnp.full(
+            (MAX_CARDS,),
+            jnp.uint32((1 << len(STANDARD_IDENTITY_COPY_COUNTS)) - 1),
+        )
+        .at[:3]
+        .set(jnp.asarray((1, 8, 4), dtype=jnp.uint32))
+    )
 
     _, _, surviving_applications, surviving_outputs, surviving_masks = (
         h_group_solver._interpretation_reducers(
@@ -1741,11 +1722,11 @@ def test_obligation_output_payload_uses_its_connection_package() -> None:
     assert focus_masks[:3].tolist() == [0, 0, 0]
 
 
-
-
 def _three_card_program():
-    manifest = h_group_manifests.generate_capacity_manifest(2)
-    program = h_group_program.empty_constraint_program(manifest)
+    shape = h_group_shapes.retained_runtime_shape(
+        2, h_group_shapes.RetainedProjection.SELECTED
+    )
+    program = h_group_program.empty_constraint_program(shape)
     restrictions = program.identity_restrictions.replace(
         count=jnp.asarray(3, dtype=jnp.int32),
         valid=program.identity_restrictions.valid.at[:3].set(True),
@@ -1758,8 +1739,6 @@ def _three_card_program():
         ].set(jnp.asarray((1, 3, 3), dtype=jnp.uint32)),
     )
     return program.replace(identity_restrictions=restrictions)
-
-
 
 
 def test_bounded_oracle_ignores_relations_from_unavailable_sources() -> None:
@@ -1819,7 +1798,9 @@ def test_decision_narrowing_restores_by_explicit_state_threading() -> None:
     """Sibling search nodes retain independent monotone domains and guards."""
 
     program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
+        )
     )
     decisions = program.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
@@ -2237,9 +2218,7 @@ def test_guarded_alternative_play_relations_union_identity_domains() -> None:
         prerequisite_start=program.play_connections.prerequisite_start.at[:2].set(
             jnp.asarray((0, 1), dtype=jnp.int32)
         ),
-        prerequisite_count=program.play_connections.prerequisite_count.at[:2].set(
-            1
-        ),
+        prerequisite_count=program.play_connections.prerequisite_count.at[:2].set(1),
         guard_id=program.play_connections.guard_id.at[:2].set(0),
         focus_identity_mask=program.play_connections.focus_identity_mask.at[:2].set(
             jnp.asarray((1, 2), dtype=jnp.uint32)
@@ -2278,11 +2257,7 @@ def test_guarded_alternative_play_relations_union_identity_domains() -> None:
         jnp.asarray(0),
         active,
         assumed_identity_domains=(
-            jnp.zeros((MAX_CARDS,), dtype=jnp.uint32)
-            .at[0]
-            .set(1)
-            .at[1]
-            .set(2)
+            jnp.zeros((MAX_CARDS,), dtype=jnp.uint32).at[0].set(1).at[1].set(2)
         ),
     )
     first_lane = solve_knowledge_frame(
@@ -2313,7 +2288,9 @@ def test_query_cache_uses_exact_keys_and_full_cache_falls_back() -> None:
     """Cache collisions and capacity never substitute an inexact answer."""
 
     program = h_group_program.empty_constraint_program(
-        h_group_manifests.generate_capacity_manifest(2)
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
+        )
     )
     state = initialize_solver_state(program)
     cache = empty_knowledge_query_cache(program, capacity=1)
@@ -2568,14 +2545,14 @@ def test_cardinality_cache_requires_complete_row_context_and_domains() -> None:
 def test_repeated_frame_request_reuses_complete_answer_and_counts_work() -> None:
     """One exact repeat avoids the stored frame's cardinality propagation."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     state = initialize_solver_state(program)
     work = h_group_solver.empty_knowledge_work_cache(program, capacity=1)
 
@@ -2611,15 +2588,15 @@ def test_repeated_frame_request_reuses_complete_answer_and_counts_work() -> None
 def test_full_frame_cache_recomputes_distinct_evidence_frame_exactly() -> None:
     """A full store cannot merge outer and historical evidence boundaries."""
 
-    table_rows = [1] * len(h_group_manifests.ProgramTable)
-    table_rows[h_group_manifests.ProgramTable.KNOWLEDGE_FRAMES] = 2
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=tuple(table_rows)
+    table_rows = [1] * len(h_group_shapes.ProgramTable)
+    table_rows[h_group_shapes.ProgramTable.KNOWLEDGE_FRAMES] = 2
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
         ),
+        compiler=h_group_shapes.CompilerShape(table_rows=tuple(table_rows)),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     frames = program.knowledge_frames.replace(
         count=jnp.asarray(2, dtype=jnp.int32),
         valid=program.knowledge_frames.valid.at[:2].set(True),

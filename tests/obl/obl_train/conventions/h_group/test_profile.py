@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import io
 import json
 import os
@@ -20,9 +19,6 @@ import pytest
 
 from obl.obl_train.conventions.h_group import profile as hsm_profile
 from obl.obl_train.conventions.h_group import (
-    profile_instrumentation as hsm_profile_instrumentation,
-)
-from obl.obl_train.conventions.h_group import (
     profile_supervisor as hsm_profile_supervisor,
 )
 from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
@@ -36,18 +32,11 @@ from obl.obl_train.conventions.h_group.contract import (
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.outcomes import selected_action_outcome
-from obl.obl_train.conventions.h_group.pipeline import (
-    HSMNamedRegion,
-    PROFILE_CATALOGUE_HSM_SCOPE,
-)
 from obl.obl_train.conventions.h_group.profile import (
     ProfileConfig,
     main,
     parse_profile_args,
     run_profile,
-)
-from obl.obl_train.conventions.h_group.profile_instrumentation import (
-    parse_profile_trace,
 )
 from obl.obl_train.conventions.h_group.profile_protocol import PROTOCOL_VERSION
 from obl.obl_train.conventions.h_group.profile_supervisor import (
@@ -886,7 +875,6 @@ def test_command_exposes_no_unbounded_internal_timeline_capture() -> None:
 
     with pytest.raises(SystemExit):
         parse_profile_args(("--preset-actions", "", "--timeline"))
-    assert not hasattr(hsm_profile_instrumentation, "collect_profile_trace")
 
 
 def test_command_requires_an_explicit_option_for_decision_detail() -> None:
@@ -1510,7 +1498,6 @@ def test_success_report_separates_authority_state_from_hsm_beliefs() -> None:
         "HSM SEARCH",
         "HSM CARD FEASIBILITY",
         "HSM REUSE AND SCHEDULING",
-        "JAX/XLA TIMING",
     ):
         assert technical_heading in run.report[positions[4] :]
 
@@ -1526,7 +1513,7 @@ def test_profile_publishes_json_ready_counts_rates_capacity_and_timings() -> Non
 
     result = json.loads(run.json_result)
 
-    assert result["schema_version"] == 1
+    assert result["schema_version"] == 2
     assert result["coordinates"]["game_seed_contract_version"] == 1
     assert result["coordinates"]["replay_boundary"] == 0
     actions = {action["action_id"]: action for action in result["hsm"]["actions"]}
@@ -1544,12 +1531,11 @@ def test_profile_publishes_json_ready_counts_rates_capacity_and_timings() -> Non
     assert result["hsm"]["rates"]["cache_reuse"]["denominator"] == 23
     assert result["hsm"]["search"]["backpressure_descents"] == 15
     assert "transition_capacity" in result["hsm"]["capacity"]
-    assert set(result["timings"]) == {"host", "jax_xla_regions"}
+    assert set(result["timings"]) == {"host"}
     assert result["replay"] == {
         "device_dispatches": 1,
         "canonical_transitions": 0,
         "convention_evaluations": 0,
-        "policy_evaluations": 0,
     }
     assert result["catalogue"] == {"device_dispatches": 1}
     assert "Pruning rate: 25.0% (1/4)" in run.report
@@ -1824,9 +1810,21 @@ def test_installed_command_replays_one_worked_canonical_transition(
     assert "Discards: W3" in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
     assert structured["coordinates"]["replay_boundary"] == 1
-    assert [
-        action["action_id"] for action in structured["hsm"]["actions"]
-    ] == [5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 17, 18, 19]
+    assert [action["action_id"] for action in structured["hsm"]["actions"]] == [
+        5,
+        6,
+        7,
+        8,
+        9,
+        11,
+        12,
+        13,
+        15,
+        16,
+        17,
+        18,
+        19,
+    ]
     assert structured["hsm"]["actions"][0] == {
         "action_id": 5,
         "follows": False,
@@ -1836,7 +1834,6 @@ def test_installed_command_replays_one_worked_canonical_transition(
         "device_dispatches": 1,
         "canonical_transitions": 1,
         "convention_evaluations": 0,
-        "policy_evaluations": 0,
     }
     assert structured["catalogue"] == {"device_dispatches": 1}
 
@@ -1866,8 +1863,8 @@ def test_target_hsm_failure_is_typed_without_partial_semantic_output() -> None:
     assert "Diagnoses:" not in run.report
 
 
-def test_success_report_distinguishes_host_timing_from_hsm_regions() -> None:
-    """The stable report does not imply sequential internal executables."""
+def test_success_report_omits_unavailable_internal_region_timings() -> None:
+    """The public report includes only timings measured by the command."""
 
     report = hsm_profile._format_production_success_report(
         ProfileConfig(replay_boundary=1, preset_action_ids=(5,)),
@@ -1887,86 +1884,14 @@ def test_success_report_distinguishes_host_timing_from_hsm_regions() -> None:
             "target_synchronization": 0.7,
             "materialization": 0.8,
         },
-        regions=hsm_profile.unavailable_region_measurements(),
     )
 
     assert "TIME MEASURED BY THIS COMPUTER" in report
-    assert "JAX/XLA TIMING" in report
-    assert "Complete convention analysis: n/a" in report
-    assert "Compiled operations can overlap or be rearranged" in report
+    assert "JAX/XLA TIMING" not in report
+    assert "Complete convention analysis: n/a" not in report
+    assert "Compiled operations can overlap or be rearranged" not in report
     assert "SHARED HSM STAGE LIFECYCLE" not in report
     assert "Average Branch Time" not in report
-
-
-def test_trace_parser_attributes_the_real_profile_catalogue_scope(tmp_path) -> None:
-    """Trace regions are nested under the read-only catalogue root."""
-
-    trace = {
-        "traceEvents": [
-            {
-                "name": PROFILE_CATALOGUE_HSM_SCOPE,
-                "cat": "XLA Ops",
-                "ph": "X",
-                "ts": 0,
-                "dur": 1000,
-                "pid": 1,
-                "tid": 2,
-            },
-            *(
-                {
-                    "name": stage.value,
-                    "cat": "XLA Ops",
-                    "ph": "X",
-                    "ts": 100 + index * 100,
-                    "dur": 50,
-                    "pid": 1,
-                    "tid": 2,
-                }
-                for index, stage in enumerate(HSMNamedRegion)
-            ),
-        ]
-    }
-    trace_path = tmp_path / "trace.json.gz"
-    with gzip.open(trace_path, mode="wt", encoding="utf-8") as stream:
-        json.dump(trace, stream)
-
-    measurements = parse_profile_trace(tmp_path)
-
-    assert measurements[0].name == PROFILE_CATALOGUE_HSM_SCOPE
-    assert measurements[0].parent is None
-    assert measurements[0].elapsed_seconds == 0.001
-    assert all(
-        measurement.parent == PROFILE_CATALOGUE_HSM_SCOPE
-        for measurement in measurements[1:]
-    )
-
-
-def test_trace_parser_skips_oversized_documents_without_loading(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    """Trace attribution has a hard in-memory document bound."""
-
-    (tmp_path / "trace.json").write_text(
-        '{"traceEvents":[]}' + (" " * 64),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        hsm_profile_instrumentation,
-        "MAX_TRACE_DOCUMENT_BYTES",
-        16,
-    )
-
-    def fail_unbounded_load(*args, **kwargs):
-        del args, kwargs
-        raise AssertionError("oversized trace was materialized")
-
-    monkeypatch.setattr(hsm_profile_instrumentation.json, "load", fail_unbounded_load)
-    monkeypatch.setattr(hsm_profile_instrumentation.json, "loads", fail_unbounded_load)
-
-    measurements = parse_profile_trace(tmp_path)
-
-    assert all(measurement.elapsed_seconds is None for measurement in measurements)
 
 
 def test_profile_module_contains_no_diagnostic_execution_route() -> None:
@@ -2438,9 +2363,9 @@ def test_real_installed_boundary_zero_profile(
     assert "\nHSM SEARCH\n" in completed.stdout
     assert "\nHSM CARD FEASIBILITY\n" in completed.stdout
     assert "\nHSM REUSE AND SCHEDULING\n" in completed.stdout
-    assert "\nJAX/XLA TIMING\n" in completed.stdout
+    assert "\nJAX/XLA TIMING\n" not in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
-    assert structured["schema_version"] == 1
+    assert structured["schema_version"] == 2
     assert structured["coordinates"]["num_players"] == num_players
     assert structured["coordinates"]["replay_boundary"] == 0
     assert [

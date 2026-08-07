@@ -21,7 +21,6 @@ if TYPE_CHECKING:
         HSMEvaluationRequest,
         HSMProfiledCatalogueComputation,
     )
-    from .manifests import CapacityManifest
 
 
 class HSMNamedRegion(str, Enum):
@@ -41,11 +40,11 @@ def _project_observer_replay(
     archive: HSMArchiveState,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest | RuntimeShape,
+    runtime_shape: RuntimeShape,
 ) -> ObserverReplayProjection:
     from .archive import project_observer_replay
 
-    del capacity_manifest
+    del runtime_shape
     with jax.named_scope(HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value):
         return project_observer_replay(archive, request)
 
@@ -54,13 +53,13 @@ def _prepare_boundary(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest | RuntimeShape,
+    runtime_shape: RuntimeShape,
 ) -> BoundaryPlan:
     """Prepare literal and grounded semantics once for either workflow."""
 
     from ._shared_core.boundary import prepare_boundary
 
-    del capacity_manifest
+    del runtime_shape
     with jax.named_scope(HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value):
         return prepare_boundary(projection, request)
 
@@ -69,7 +68,7 @@ def _compile_chronological_knowledge(
     boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     *,
-    capacity_manifest: CapacityManifest | RuntimeShape,
+    runtime_shape: RuntimeShape,
     knowledge_queries_enabled: bool = True,
 ) -> tuple[ChronologicalKnowledgeCompilation, jnp.ndarray]:
     """Compile chronological knowledge and its structural defect."""
@@ -83,7 +82,7 @@ def _compile_chronological_knowledge(
         compilation = compile_chronological_knowledge(
             boundary,
             request,
-            capacity_manifest,
+            runtime_shape,
             knowledge_queries_enabled=knowledge_queries_enabled,
         )
         return compilation, compiled_program_invariant_defect(compilation)
@@ -95,7 +94,7 @@ def _compile_multi_root_semantics(
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray | None = None,
     *,
-    capacity_manifest: CapacityManifest | RuntimeShape,
+    runtime_shape: RuntimeShape,
 ) -> tuple[CompiledMultiRootSemantics, jnp.ndarray]:
     """Compile multi-root semantics and its structural defect.
 
@@ -118,8 +117,8 @@ def _compile_multi_root_semantics(
             selected_action_id=selected_action_id,
             selected_license_capacity=(
                 selected_action_license_count(
-                    capacity_manifest.topology.num_players,
-                    capacity_manifest.topology.hand_size,
+                    runtime_shape.topology.num_players,
+                    runtime_shape.topology.hand_size,
                 )
                 if selected_action_id is not None
                 else None
@@ -135,7 +134,7 @@ def _solve_and_project_selected_action(
     multi_root: CompiledMultiRootSemantics,
     selected_action_id: jnp.ndarray,
     *,
-    capacity_manifest: RuntimeShape,
+    runtime_shape: RuntimeShape,
 ) -> FollowViolation:
     """Solve once and return the minimal selected-action outcome."""
 
@@ -149,7 +148,7 @@ def _solve_and_project_selected_action(
             compilation,
             multi_root,
             selected_action_id,
-            capacity_manifest,
+            runtime_shape,
         )
         return project_selected_follow_violation(
             boundary,
@@ -166,7 +165,7 @@ def _solve_and_project_profiled_catalogue(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     *,
-    capacity_manifest: RuntimeShape,
+    runtime_shape: RuntimeShape,
     include_decisions: bool,
 ) -> HSMProfiledCatalogueComputation:
     """Solve and retain the complete profiler catalogue without a selection.
@@ -176,7 +175,7 @@ def _solve_and_project_profiled_catalogue(
         request: Catalogue coordinate and authority-legal action mask.
         compilation: Chronological knowledge shared by all candidate actions.
         multi_root: Compiled historical and current action semantics.
-        capacity_manifest: Static topology-specific capacity contract.
+        runtime_shape: Static topology-specific capacity contract.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
     Returns:
@@ -197,7 +196,7 @@ def _solve_and_project_profiled_catalogue(
             request,
             compilation,
             multi_root,
-            capacity_manifest,
+            runtime_shape,
         )
         catalogue = project_profiler_catalogue(
             boundary,
@@ -391,13 +390,9 @@ def _profile_telemetry_from_result(
             contradictory_children=ledger.contradictory_children.at[
                 :decision_capacity
             ].set(
-                diagnostics.per_decision_contradictory_child_count[
-                    :decision_capacity
-                ]
+                diagnostics.per_decision_contradictory_child_count[:decision_capacity]
             ),
-            completed_residuals=ledger.completed_residuals.at[
-                :decision_capacity
-            ].set(
+            completed_residuals=ledger.completed_residuals.at[:decision_capacity].set(
                 diagnostics.per_decision_completed_residual_count[:decision_capacity]
             ),
             counter_overflow=ledger.counter_overflow.at[:decision_capacity].set(
@@ -605,17 +600,17 @@ def evaluate_profiled_catalogue_jax(
         projection = _project_observer_replay(
             archive,
             request,
-            capacity_manifest=runtime_shape,
+            runtime_shape=runtime_shape,
         )
         boundary = _prepare_boundary(
             projection,
             request,
-            capacity_manifest=runtime_shape,
+            runtime_shape=runtime_shape,
         )
         compilation, chronological_defect = _compile_chronological_knowledge(
             boundary,
             request,
-            capacity_manifest=runtime_shape,
+            runtime_shape=runtime_shape,
             knowledge_queries_enabled=False,
         )
 
@@ -625,7 +620,7 @@ def evaluate_profiled_catalogue_jax(
                 compilation,
                 request,
                 selected_action_id=None,
-                capacity_manifest=runtime_shape,
+                runtime_shape=runtime_shape,
             )
 
             def solve(_: None) -> HSMProfiledCatalogueComputation:
@@ -634,7 +629,7 @@ def evaluate_profiled_catalogue_jax(
                     request,
                     compilation,
                     multi_root,
-                    capacity_manifest=runtime_shape,
+                    runtime_shape=runtime_shape,
                     include_decisions=include_decisions,
                 )
 
@@ -692,17 +687,17 @@ def _evaluate_selected_action_computation_jax(
         projection = _project_observer_replay(
             archive,
             request,
-            capacity_manifest=runtime_shape,
+            runtime_shape=runtime_shape,
         )
         boundary = _prepare_boundary(
             projection,
             request,
-            capacity_manifest=runtime_shape,
+            runtime_shape=runtime_shape,
         )
         compilation, _ = _compile_chronological_knowledge(
             boundary,
             request,
-            capacity_manifest=runtime_shape,
+            runtime_shape=runtime_shape,
             knowledge_queries_enabled=False,
         )
 
@@ -711,7 +706,7 @@ def _evaluate_selected_action_computation_jax(
             compilation,
             request,
             selected_action_id,
-            capacity_manifest=runtime_shape,
+            runtime_shape=runtime_shape,
         )
         return _solve_and_project_selected_action(
             boundary,
@@ -719,7 +714,7 @@ def _evaluate_selected_action_computation_jax(
             compilation,
             multi_root,
             selected_action_id,
-            capacity_manifest=runtime_shape,
+            runtime_shape=runtime_shape,
         )
 
 

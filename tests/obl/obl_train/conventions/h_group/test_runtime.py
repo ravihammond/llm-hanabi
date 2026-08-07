@@ -77,8 +77,7 @@ def _lane(
 def test_training_runtime_initializes_without_diagnostic_manifest_authority() -> None:
     """Initialize every training topology without diagnostic manifest code."""
 
-    program = textwrap.dedent(
-        """
+    program = textwrap.dedent("""
         import importlib.abc
         import sys
 
@@ -105,8 +104,7 @@ def test_training_runtime_initializes_without_diagnostic_manifest_authority() ->
             runtime.wrap_environment(
                 jaxmarl.make("hanabi", num_agents=num_players)
             )
-        """
-    )
+        """)
 
     completed = subprocess.run(
         [sys.executable, "-c", program],
@@ -181,9 +179,7 @@ def test_wrapper_carries_only_archive_and_selected_constraint_result() -> None:
         for index, agent in enumerate(env.agents)
     }
 
-    _, next_state, reward, _, info = env.step(
-        jax.random.PRNGKey(8), state, actions
-    )
+    _, next_state, reward, _, info = env.step(jax.random.PRNGKey(8), state, actions)
 
     assert {field.name for field in fields(type(next_state.hsm_lane))} == {"archive"}
     assert int(next_state.hsm_lane.archive.transition_count) == 1

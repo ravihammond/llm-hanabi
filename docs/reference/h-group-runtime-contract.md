@@ -60,9 +60,9 @@ existential reduction and cannot become Follow by vacuous truth.
 
 Runtime execution selects one private numeric shape from player count and the
 compile-time projection family. It does not generate, hash, validate, or carry
-a diagnostic capacity manifest. The offline generator remains the independent
-proof oracle; tests cover every topology and retained projection family without
-freezing private allocator rows or buffer layout as a behavioral contract.
+a diagnostic capacity artifact. Tests cover every topology and retained
+projection family without freezing private allocator rows or buffer layout as
+a behavioral contract.
 The same bounds cover the static default-off MCVP option because it changes
 rule truth, not any emission domain or retained schema axis.
 
@@ -91,8 +91,8 @@ and continuation frames are DFS frames plus two-sided knowledge queries plus
 Play Connections. The retained Work Arena width is 32 and never affects exact
 semantics; zero-capacity caches fall back to exact uncached computation.
 
-Estimated fixed device bytes, measured from allocated array schemas by the
-offline generator, are:
+Estimated fixed device bytes, retained from the reviewed offline proof evidence,
+are:
 
 | Players | Selected training | Profiler catalogue |
 | ---: | ---: | ---: |

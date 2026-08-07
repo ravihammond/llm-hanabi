@@ -1483,7 +1483,6 @@ def test_finesse_response_matches_installed_profiler(tmp_path: Path) -> None:
         "device_dispatches": 1,
         "canonical_transitions": 4,
         "convention_evaluations": 0,
-        "policy_evaluations": 0,
     }
 
     # Reconstruct the exact accepted history through the training adapter. The

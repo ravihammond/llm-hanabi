@@ -40,8 +40,7 @@ def test_research_control_client_posts_authorized_single_game_payload(
               "game_seed": 102,
               "layout_source": "payload",
               "seat_order": [1, 0],
-              "join_links": {},
-              "hsm_archive_generation_id": 1
+              "join_links": {}
             }
             """)
 
@@ -53,7 +52,6 @@ def test_research_control_client_posts_authorized_single_game_payload(
     created = client.create_single_game({"mode": "single_game"})
 
     assert created.game_id == "single_game_102"
-    assert created.hsm_archive_generation_id == 1
     assert captured["url"] == "http://127.0.0.1:8081/research/single-game"
     assert captured["method"] == "POST"
     assert captured["headers"]["Authorization"] == "Bearer secret"
@@ -309,174 +307,6 @@ def test_research_control_client_posts_single_game_restart(monkeypatch) -> None:
         b'"seeded_initial_layout": {"seat_order": [0, 1]}}'
     )
     assert captured["timeout"] == 10
-
-
-def test_research_control_client_publishes_authorized_hsm_snapshot(monkeypatch) -> None:
-    captured = {}
-
-    def fake_urlopen(request, *, timeout):
-        captured["url"] = request.full_url
-        captured["body"] = request.data
-        return _FakeResponse(b'{"status": "published"}')
-
-    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
-    client = ResearchControlClient(
-        base_url="http://127.0.0.1:8081", admin_token="secret"
-    )
-
-    result = client.publish_hsm_snapshot(
-        "single_game_102",
-        protocol_version=1,
-        server_request_id=9,
-        client_request_id=19,
-        archive_generation_id=2,
-        target_boundary=3,
-        evidence_boundary=4,
-        perspective_player=0,
-        actor_player=1,
-        semantic_profile_id=1,
-        authority_legal_projection_digest="sha256:abc",
-        snapshot={"actorPlayer": 0, "plainText": "[hsm] exact"},
-    )
-
-    assert result == {"status": "published"}
-    assert captured["url"].endswith("/research/sessions/single_game_102/hsm-snapshot")
-    assert captured["body"] == (
-        b'{"protocol_version": 1, "server_request_id": 9, '
-        b'"client_request_id": 19, "archive_generation_id": 2, '
-        b'"target_boundary": 3, "evidence_boundary": 4, '
-        b'"perspective_player": 0, "actor_player": 1, "semantic_profile_id": 1, '
-        b'"authority_legal_projection_digest": "sha256:abc", '
-        b'"snapshot": {"actorPlayer": 0, "plainText": "[hsm] exact"}}'
-    )
-
-
-def test_research_control_client_publishes_hsm_snapshot_failure(monkeypatch) -> None:
-    captured = {}
-
-    def fake_urlopen(request, *, timeout):
-        captured["url"] = request.full_url
-        captured["body"] = request.data
-        return _FakeResponse(b'{"status": "published"}')
-
-    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
-    client = ResearchControlClient(
-        base_url="http://127.0.0.1:8081", admin_token="secret"
-    )
-
-    result = client.publish_hsm_snapshot_failure(
-        "single_game_102",
-        protocol_version=1,
-        server_request_id=9,
-        client_request_id=19,
-        archive_generation_id=2,
-        target_boundary=3,
-        evidence_boundary=4,
-        perspective_player=0,
-        actor_player=1,
-        semantic_profile_id=1,
-        authority_legal_projection_digest="sha256:abc",
-        error="HSM diagnostics unavailable.",
-        failure={"category": "semantic_program_unsatisfiable"},
-    )
-
-    assert result == {"status": "published"}
-    assert captured["url"].endswith(
-        "/research/sessions/single_game_102/hsm-snapshot-failure"
-    )
-    assert captured["body"] == (
-        b'{"protocol_version": 1, "server_request_id": 9, '
-        b'"client_request_id": 19, "archive_generation_id": 2, '
-        b'"target_boundary": 3, "evidence_boundary": 4, '
-        b'"perspective_player": 0, "actor_player": 1, "semantic_profile_id": 1, '
-        b'"authority_legal_projection_digest": "sha256:abc", '
-        b'"error": "HSM diagnostics unavailable.", '
-        b'"failure": {"category": "semantic_program_unsatisfiable"}}'
-    )
-
-
-def test_research_control_client_publishes_hsm_snapshot_unavailable(
-    monkeypatch,
-) -> None:
-    captured = {}
-
-    def fake_urlopen(request, *, timeout):
-        captured["url"] = request.full_url
-        captured["body"] = request.data
-        return _FakeResponse(b'{"status": "published"}')
-
-    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
-    client = ResearchControlClient(
-        base_url="http://127.0.0.1:8081", admin_token="secret"
-    )
-
-    result = client.publish_hsm_snapshot_unavailable(
-        "single_game_102",
-        protocol_version=1,
-        server_request_id=9,
-        client_request_id=19,
-        archive_generation_id=2,
-        target_boundary=3,
-        evidence_boundary=4,
-        perspective_player=0,
-        actor_player=1,
-        semantic_profile_id=1,
-        authority_legal_projection_digest="sha256:abc",
-        reason_code="diagnostics_unavailable",
-        error="HSM diagnostics are unavailable.",
-    )
-
-    assert result == {"status": "published"}
-    assert captured["url"].endswith(
-        "/research/sessions/single_game_102/hsm-snapshot-unavailable"
-    )
-    assert captured["body"] == (
-        b'{"protocol_version": 1, "server_request_id": 9, '
-        b'"client_request_id": 19, "archive_generation_id": 2, '
-        b'"target_boundary": 3, "evidence_boundary": 4, '
-        b'"perspective_player": 0, "actor_player": 1, "semantic_profile_id": 1, '
-        b'"authority_legal_projection_digest": "sha256:abc", '
-        b'"reason_code": "diagnostics_unavailable", '
-        b'"error": "HSM diagnostics are unavailable."}'
-    )
-
-
-def test_research_control_client_publishes_physical_truth_separately(
-    monkeypatch,
-) -> None:
-    captured = {}
-
-    def fake_urlopen(request, *, timeout):
-        captured["url"] = request.full_url
-        captured["body"] = request.data
-        return _FakeResponse(b'{"published": true}')
-
-    monkeypatch.setattr("hanabi_live.control_api.request.urlopen", fake_urlopen)
-    client = ResearchControlClient(
-        base_url="http://127.0.0.1:8081", admin_token="secret"
-    )
-
-    result = client.publish_hsm_physical_truth(
-        "single_game_102",
-        protocol_version=1,
-        server_request_id=8,
-        client_request_id=18,
-        archive_generation_id=2,
-        target_boundary=3,
-        perspective_player=1,
-        overlay={"cards": [{"stableCardID": 12, "identity": 4}]},
-    )
-
-    assert result == {"published": True}
-    assert captured["url"].endswith(
-        "/research/sessions/single_game_102/hsm-physical-truth"
-    )
-    assert captured["body"] == (
-        b'{"protocol_version": 1, "server_request_id": 8, '
-        b'"client_request_id": 18, "archive_generation_id": 2, '
-        b'"target_boundary": 3, "perspective_player": 1, '
-        b'"overlay": {"cards": [{"stableCardID": 12, "identity": 4}]}}'
-    )
 
 
 def test_research_control_client_reports_rejected_payload(monkeypatch) -> None:

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 
@@ -27,40 +24,6 @@ from .contract import (
     SelectedActionMode,
     empty_hsm_result,
 )
-if TYPE_CHECKING:
-    from .manifests import CapacityManifest, OutputMode
-
-
-def _manifest_digest(manifest: CapacityManifest) -> tuple[int, ...]:
-    """Decode a generated manifest identity into its fixed-width digest."""
-
-    return tuple(bytes.fromhex(manifest.manifest_id.rsplit(":", 1)[-1]))
-
-
-@lru_cache(maxsize=2)
-def _generated_manifest_digests(
-    output_mode: OutputMode,
-) -> tuple[tuple[int, ...], ...]:
-    """Return generated 256-bit manifest identities for topologies two to five."""
-
-    from .manifests import generate_capacity_manifest
-
-    digests: list[tuple[int, ...]] = []
-    for num_players in range(2, 6):
-        manifest = generate_capacity_manifest(num_players, output_mode=output_mode)
-        digests.append(_manifest_digest(manifest))
-    return tuple(digests)
-
-
-def _failure_static_identity(
-    request: HSMEvaluationRequest,
-    *,
-    output_mode: OutputMode,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Derive topology and generated capacity-manifest identity under JIT."""
-
-    topology_id = _topology_id_from_action_count(request.action_count)
-    return _failure_identity_for_topology(topology_id, output_mode=output_mode)
 
 
 def _topology_id_from_action_count(action_count: jnp.ndarray) -> jnp.ndarray:
@@ -83,28 +46,6 @@ def _topology_id_from_action_count(action_count: jnp.ndarray) -> jnp.ndarray:
         default=jnp.asarray(0, dtype=jnp.uint8),
     )
     return topology_id
-
-
-def _failure_identity_for_topology(
-    topology_id: jnp.ndarray,
-    *,
-    output_mode: OutputMode,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return an actual topology's manifest identity or canonical padding."""
-
-    topology_id = topology_id.astype(jnp.uint8)
-    manifest_index = jnp.clip(topology_id.astype(jnp.int32) - 2, 0, 3)
-    manifest_digests = jnp.asarray(
-        _generated_manifest_digests(output_mode),
-        dtype=jnp.uint8,
-    )
-    manifest_id = manifest_digests[manifest_index]
-    manifest_id = jnp.where(
-        topology_id != 0,
-        manifest_id,
-        jnp.zeros_like(manifest_id),
-    )
-    return topology_id, manifest_id
 
 
 def _result_invariant_failures(
@@ -388,27 +329,10 @@ def _evaluation_failure(
     request: HSMEvaluationRequest,
     category: jnp.ndarray,
     failures: dict[str, jnp.ndarray],
-    *,
-    output_mode: OutputMode | None,
-    capacity_manifest: CapacityManifest | None = None,
-    include_manifest_identity: bool = True,
 ) -> HSMEvaluationFailure:
-    """Build the shared fixed-shape failure payload for either output mode."""
+    """Build the shared fixed-shape failure payload."""
 
-    if include_manifest_identity:
-        assert output_mode is not None
-        topology_id, manifest_id = _failure_static_identity(
-            request,
-            output_mode=output_mode,
-        )
-    else:
-        topology_id = _topology_id_from_action_count(request.action_count)
-        manifest_id = jnp.zeros((32,), dtype=jnp.uint8)
-    if include_manifest_identity and capacity_manifest is not None:
-        manifest_id = jnp.asarray(
-            _manifest_digest(capacity_manifest),
-            dtype=jnp.uint8,
-        )
+    topology_id = _topology_id_from_action_count(request.action_count)
     return HSMEvaluationFailure(
         category=category,
         phase=_failure_phase(category),
@@ -417,7 +341,6 @@ def _evaluation_failure(
         evidence_boundary=result.evidence_boundary,
         perspective_player=result.perspective_player,
         topology_id=topology_id,
-        capacity_manifest_id=manifest_id,
         semantic_program_id=result.semantic_program_id,
         semantic_profile_id=result.semantic_profile_id,
         legal_action_mask=request.legal_action_mask,
@@ -430,8 +353,6 @@ def selected_action_outcome(
     result: HSMResult,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray,
-    *,
-    capacity_manifest: CapacityManifest | None = None,
 ) -> HSMSelectedActionOutcome:
     """Publish one exact selected-action success without diagnostic tables.
 
@@ -439,13 +360,10 @@ def selected_action_outcome(
         result: Complete internal HSM Result candidate.
         request: Evaluation coordinate that produced the candidate.
         selected_action_id: Canonical Action ID to project.
-        capacity_manifest: Internally selected static request capacity identity.
 
     Returns:
         A fixed-shape mutually exclusive selected-action outcome.
     """
-
-    from .manifests import OutputMode
 
     result_valid, result_category, failures = _outcome_status(result, request)
     action_id = selected_action_id.astype(jnp.int32)
@@ -501,8 +419,6 @@ def selected_action_outcome(
             request,
             category,
             failures,
-            output_mode=OutputMode.SELECTED_ACTION,
-            capacity_manifest=capacity_manifest,
         ),
     )
 
@@ -511,10 +427,7 @@ def profiled_catalogue_status(
     result: HSMResult,
     request: HSMEvaluationRequest,
 ) -> tuple[jnp.ndarray, HSMEvaluationFailure]:
-    """Validate an all-action profiler result without manifest identity.
-
-    Retained profiler failures publish topology and structural defects while
-    keeping unavailable manifest identity at canonical zero padding.
+    """Validate an all-action profiler result.
 
     Args:
         result: Complete action-catalogue semantic result candidate.
@@ -530,8 +443,6 @@ def profiled_catalogue_status(
         request,
         result_category,
         failures,
-        output_mode=None,
-        include_manifest_identity=False,
     )
     return result_valid, failure
 
@@ -543,7 +454,7 @@ def profiled_catalogue_preflight_failure(
     defect: jnp.ndarray,
     topology_id: jnp.ndarray,
 ) -> HSMEvaluationFailure:
-    """Return a typed catalogue failure without a selected action or manifest.
+    """Return a typed catalogue failure without a selected action.
 
     Args:
         generation_id: Archive Generation rejected before semantic solving.
@@ -552,7 +463,7 @@ def profiled_catalogue_preflight_failure(
         topology_id: Actual archive topology independent of request data.
 
     Returns:
-        A complete failure with zeroed manifest identity and semantic payload.
+        A complete failure with canonical semantic padding.
     """
 
     result = empty_hsm_result(
@@ -585,7 +496,6 @@ def profiled_catalogue_preflight_failure(
     )
     return failure.replace(
         topology_id=actual_topology,
-        capacity_manifest_id=jnp.zeros_like(failure.capacity_manifest_id),
         invariant_failure=report,
     )
 

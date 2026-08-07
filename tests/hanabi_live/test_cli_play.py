@@ -3956,6 +3956,13 @@ players:
 def test_play_runs_random_bot_and_writes_replay_without_hsm_modules(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
+    for module_name in (
+        "hanabi_live.hsm_capability",
+        "hanabi_live.hsm_diagnostics",
+        "hanabi_live.hsm_inspector",
+    ):
+        assert importlib.util.find_spec(module_name) is None
+
     class MissingHSMModules(importlib.abc.MetaPathFinder):
         """Reject imports of modules unavailable to the normal live route."""
 
