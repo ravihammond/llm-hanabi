@@ -1,3 +1,9 @@
+"""Evaluate checkpoint folders locally or on configured remote GPU hosts.
+
+The module discovers checkpoints, executes raw self-play and cross-play scoring,
+and formats aggregate score summaries without changing policy behavior.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -79,7 +85,15 @@ class _EvalTheme:
 
 @dataclass(frozen=True)
 class EvalSummary:
-    """Scores for one folder-level SP/XP eval pass."""
+    """Scores for one folder-level self-play and cross-play evaluation pass.
+
+    Attributes:
+        label: Human-readable checkpoint selection label.
+        sp_scores: Mean self-play score for each evaluated policy.
+        xp_scores: Mean score for each ordered cross-play policy tuple.
+        sp_score_sems: Optional per-policy self-play standard errors.
+        xp_score_sems: Optional per-tuple cross-play standard errors.
+    """
 
     label: str
     sp_scores: list[float]
@@ -864,6 +878,12 @@ def _to_float_list(values: Any) -> list[float]:
 
 
 def _extract_score_raws(result: Sequence[Any]) -> tuple[Any | None, Any | None]:
+    """Extract optional raw self-play and cross-play scores from eval output.
+
+    Legacy evaluation tuples contain eight aggregate fields followed by raw
+    self-play scores and, when cross-play is present, raw cross-play scores.
+    """
+
     if len(result) >= 10:
         return result[-2], result[-1]
     if len(result) >= 9:

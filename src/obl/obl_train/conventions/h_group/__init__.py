@@ -134,7 +134,6 @@ __all__ = [
     "HSMEvaluationFailureCategory",
     "HSMEvaluationPhase",
     "HSMEvaluationRequest",
-    "HSMSelectedActionPerformanceSidecar",
     "HSMExecutionPhase",
     "HSMExecutionStage",
     "HSMImplementation",

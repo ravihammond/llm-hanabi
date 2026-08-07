@@ -1,4 +1,15 @@
-# crossplay_eval_rlbc_rlvae_only.py
+"""Evaluate proxy policies in headless Hanabi self-play and cross-play.
+
+The script loads BC, VAE, or convention-trained policy checkpoints and scores
+them through raw JAXMARL Game Authority unless legacy convention metrics are
+explicitly requested.
+
+Example:
+    python sample_crossplay.py --num_players 2 --num_rollouts 4096 \
+        --seed 0 --use_jit 1 --eval_mode greedy \
+        --pol1_cfg eval_configs/bc.yaml --pol2_cfg eval_configs/conv.yaml
+"""
+
 import argparse
 import os
 import sys
@@ -22,15 +33,6 @@ from llm_hanabi.game_seed import (
     runtime_key_from_game_seed_key,
 )
 from multi_layer_lstm import LstmCellWithHiddenStateReset
-
-"""
-e.g.
-
-python sample_crossplay.py \
-  --num_players 2 --num_rollouts 4096 --seed 0 --use_jit 1 --eval_mode greedy \
-  --pol1_cfg eval_configs/bc.yaml \
-  --pol2_cfg eval_configs/conv.yaml
-"""
 
 # -------------------------
 # Utilities
@@ -181,8 +183,7 @@ def parse_policy_cfg(path: str) -> dict:
 
 
 def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[dict]:
-    """
-    Infer convention settings (verifier + conventions + r_mix) from a policy cfg.
+    """Infer convention settings from a policy configuration.
 
     This supports:
     - a policy cfg with `type: rl_conv` + `train_config[_yaml_path]`
@@ -230,10 +231,11 @@ def infer_convention_cfg_from_policy_cfg(cfg_path: Optional[str]) -> Optional[di
 
 
 def maybe_wrap_env_with_conventions(base_env, convention_cfg: Optional[dict]):
-    """
-    Wrap env with `BaseConventionRewardWrapper` (like `obl_train/eval.py`) so that
-    `info` contains convention metrics: applies/played/broken/action_taken.
-    Returns (env, has_wrapper, convention_strs) with convention_strs used to label per-convention metrics.
+    """Wrap raw authority when legacy convention metrics are requested.
+
+    Canonical HSM configuration returns the original authority unchanged.
+    Legacy configuration returns a reward wrapper and labels used to report
+    applies, played, broken, and action-taken metrics.
     """
     if not convention_cfg:
         return base_env, False, None
@@ -939,7 +941,33 @@ def get_agents(args, env, action_dim: int):
 # -------------------------
 # Cross-play harness
 # -------------------------
+def _convention_metric_rows(infos):
+    """Project legacy wrapper info into canonical aggregate metric columns."""
+
+    all_info = infos["all_info"]
+    return jnp.stack(
+        [
+            all_info["convention_applies"][0],
+            all_info["convention_played"][0],
+            all_info["convention_broken"][0],
+            all_info["convention_action_taken"][0],
+        ],
+        axis=-1,
+    ).astype(jnp.float32)
+
+
 def play_game(rng, args, env):
+    """Play one proxy-evaluation game and return score plus legacy metrics.
+
+    Args:
+        rng: JAX Game Seed key for the authoritative reset.
+        args: Parsed policy, execution, and metric configuration.
+        env: Raw or legacy-convention-wrapped Hanabi environment.
+
+    Returns:
+        Tuple containing the raw game score and per-verifier convention rates.
+    """
+
     agents = get_agents(args, env, action_dim=args.action_dim)
     hidden_states = []
     for agent in agents:
@@ -1025,16 +1053,7 @@ def play_game(rng, args, env):
                 # If the convention wrapper is enabled, use the true env reward for the score.
                 # (The wrapper may shape rewards via R_MIX; metrics do not require shaping.)
                 cum_rew = cum_rew + infos["env_reward"][0].astype(jnp.float32)
-                all_info = infos["all_info"]
-                conv_sums = conv_sums + jnp.stack(
-                    [
-                        all_info["convention_applies"][0],
-                        all_info["convention_played"][0],
-                        all_info["convention_broken"][0],
-                        all_info["convention_action_taken"][0],
-                    ],
-                    axis=-1,
-                ).astype(jnp.float32)
+                conv_sums = conv_sums + _convention_metric_rows(infos)
                 steps = steps + 1.0
             else:
                 cum_rew = cum_rew + reward["__all__"]
@@ -1104,12 +1123,20 @@ def play_games(rng_keys, args, env):
 # -------------------------
 
 def play_game_parameterized(rng, pol1_params, pol2_params, pol1_skeleton, pol2_skeleton, env, eval_mode, num_verifiers):
-    """
-    Pure-functional game loop where params are explicit arguments (vmap-friendly).
+    """Play one vmap-friendly game with explicit policy parameters.
 
-    pol1_skeleton / pol2_skeleton: pre-built agent objects (RLConvPolicy or Agent).
-        Architecture, verifier, masking config come from these; params are overridden.
-    pol1_params / pol2_params: JAX pytrees of params to use instead of skeleton.params.
+    Args:
+        rng: JAX Game Seed key for the authoritative reset.
+        pol1_params: Explicit parameters for the first policy skeleton.
+        pol2_params: Explicit parameters for the second policy skeleton.
+        pol1_skeleton: First policy's architecture and masking configuration.
+        pol2_skeleton: Second policy's architecture and masking configuration.
+        env: Raw or legacy-convention-wrapped Hanabi environment.
+        eval_mode: Greedy or sampled policy execution mode.
+        num_verifiers: Number of legacy convention metric rows to accumulate.
+
+    Returns:
+        Raw cumulative game score.
     """
     agents = [pol1_skeleton, pol2_skeleton]
     agent_params = [pol1_params, pol2_params]
@@ -1189,16 +1216,7 @@ def play_game_parameterized(rng, pol1_params, pol2_params, pol1_skeleton, pol2_s
 
         if num_verifiers > 0:
             cum_rew = cum_rew + infos["env_reward"][0].astype(jnp.float32)
-            all_info = infos["all_info"]
-            conv_sums = conv_sums + jnp.stack(
-                [
-                    all_info["convention_applies"][0],
-                    all_info["convention_played"][0],
-                    all_info["convention_broken"][0],
-                    all_info["convention_action_taken"][0],
-                ],
-                axis=-1,
-            ).astype(jnp.float32)
+            conv_sums = conv_sums + _convention_metric_rows(infos)
             steps = steps + 1.0
         else:
             cum_rew = cum_rew + reward["__all__"]

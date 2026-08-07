@@ -1,3 +1,5 @@
+"""Build and run OBL/PPO training with optional selected-action conventions."""
+
 import sys
 import argparse
 import yaml
@@ -1194,15 +1196,18 @@ def make_train(config, run_name, wandb_run_name):
                             dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
                             dict_to_log[f"{conv_str_repr}/{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
                 
-                for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
-                    rng, _rng = jax.random.split(rng)
-                    log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
+                if not h_group_route:
+                    for conv_idx, conv_str_repr in enumerate(
+                        config["CONVENTIONS_STR"]
+                    ):
+                        rng, _rng = jax.random.split(rng)
+                        log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
 
                 rng, _rng = jax.random.split(rng)
                 log_eval_policy_metrics(_rng, -1, "All")
 
                 
-            if config["TRAIN_BELIEF_MODEL"]:
+            if config["TRAIN_BELIEF_MODEL"] and not h_group_route:
                 def log_eval_bm_metrics(rng, conv_idx, conv_str_repr):
                     before_bm_eval = time.time()
                     _config = copy.deepcopy(config)

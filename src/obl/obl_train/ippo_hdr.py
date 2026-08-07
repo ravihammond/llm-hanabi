@@ -1,3 +1,5 @@
+"""Train legacy convention-aware IPPO policies and log evaluation scores."""
+
 import sys
 import argparse
 import yaml
@@ -75,6 +77,17 @@ class Transition(NamedTuple):
 
 
 def make_train(config, run_name, wandb_run_name):
+    """Build the configured legacy IPPO training operation.
+
+    Args:
+        config: Mutable training configuration.
+        run_name: Checkpoint filename prefix.
+        wandb_run_name: External run label retained for checkpoint integration.
+
+    Returns:
+        Callable that executes training from one JAX PRNG key.
+    """
+
     # Configure R_MIX
     num_convs = len(config["CONVENTIONS"])
     config["R_MIX"] = normalize_reward_mix(config["R_MIX"], num_convs)

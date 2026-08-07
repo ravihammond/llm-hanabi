@@ -1,3 +1,5 @@
+"""Evaluate trained policies through raw Hanabi authority and policy execution."""
+
 import argparse
 import jax
 import jax.numpy as jnp
@@ -18,6 +20,15 @@ from conventions.utils import get_verifier
 import time
 
 def evaluate(config):
+    """Run configured policy and optional belief-model evaluation workloads.
+
+    Canonical HSM checkpoints use raw authority legality and publish only score
+    and policy-behavior results; evaluation never constructs the HSM runtime.
+
+    Args:
+        config: Mutable evaluation configuration and checkpoint locations.
+    """
+
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     if config.get("VERIFIER_TYPE") == "h-group":
         config["CONVENTIONS_STR"] = ["HSM"]

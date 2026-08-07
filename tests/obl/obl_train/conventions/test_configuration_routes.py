@@ -38,6 +38,7 @@ def test_canonical_package_exposes_no_removed_or_solver_helper_surface() -> None
     """The cutover leaves no compatibility or broad solver helper interface."""
 
     assert not (TRAIN_SRC / "hsm").exists()
+    assert "HSMSelectedActionPerformanceSidecar" not in h_group.__all__
     assert not any(name.startswith("Production") for name in h_group.__all__)
     assert "HSMResultCacheIdentity" not in h_group.__all__
     assert not hasattr(h_group, "HSMResultCacheIdentity")

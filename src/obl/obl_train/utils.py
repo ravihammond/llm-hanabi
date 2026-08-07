@@ -1,3 +1,5 @@
+"""Provide checkpoint, evaluation, rendering, and training support utilities."""
+
 from typing import Any, Dict, Union
 import os
 import inspect
@@ -96,6 +98,24 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
     print("Config saved to: ", config_path)
 
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):
+    """Evaluate policy parameters in self-play and ordered cross-play.
+
+    Canonical HSM checkpoints run against raw Hanabi authority. Legacy
+    convention configurations retain their verifier metrics and optional action
+    masking.
+
+    Args:
+        rng: Base JAX PRNG key when explicit Game Seeds are not configured.
+        all_agents_params: Policy parameter pytrees indexed by model.
+        conv_idx: Legacy convention index, or -1 for aggregate raw scoring.
+        config: Evaluation and policy configuration.
+        joint_policy_batch_size: Number of joint policies per compiled batch.
+
+    Returns:
+        Aggregate self-play/cross-play scores, policy-behavior metrics, and any
+        requested raw per-game scores.
+    """
+
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     h_group_route = config.get("VERIFIER_TYPE") == "h-group"
     if h_group_route:
