@@ -37,7 +37,7 @@ from obl.obl_train.conventions.h_group.contract import (
 )
 from obl.obl_train.conventions.h_group.outcomes import selected_action_outcome
 from obl.obl_train.conventions.h_group.pipeline import (
-    HSMExecutionStage,
+    HSMNamedRegion,
     PROFILE_CATALOGUE_HSM_SCOPE,
 )
 from obl.obl_train.conventions.h_group.profile import (
@@ -1922,7 +1922,7 @@ def test_trace_parser_attributes_the_real_profile_catalogue_scope(tmp_path) -> N
                     "pid": 1,
                     "tid": 2,
                 }
-                for index, stage in enumerate(HSMExecutionStage)
+                for index, stage in enumerate(HSMNamedRegion)
             ),
         ]
     }

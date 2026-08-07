@@ -22,11 +22,6 @@ from obl.obl_train.conventions.h_group.manifests import (
     validate_manifest_registry,
     render_capacity_manifest_artifact,
 )
-from obl.obl_train.conventions.h_group.identity import (
-    CANONICAL_SEMANTIC_PROGRAM_ID,
-)
-
-
 @pytest.mark.parametrize(
     (
         "num_players",
@@ -97,27 +92,6 @@ def test_shared_manifest_is_the_elementwise_topology_maximum() -> None:
     )
 
 
-def test_short_history_action_licenses_use_reachable_root_actions() -> None:
-    """Short-history guarded rows follow reviewed root and relation bounds."""
-
-    manifest = h_group_manifests.generate_capacity_manifest(
-        3,
-        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
-        target_boundary=7,
-        evidence_boundary=7,
-    )
-
-    assert manifest.compiler.table_rows[
-        h_group_manifests.ProgramTable.ACTION_LICENSES
-    ] == 9_189
-    assert manifest.compiler.table_rows[
-        h_group_manifests.ProgramTable.PREDICATE_FORMULAS
-    ] == 400
-    assert manifest.compiler.table_rows[
-        h_group_manifests.ProgramTable.OUTPUT_CONTRIBUTIONS
-    ] == 1_142
-
-
 def test_conditional_geometry_licenses_cover_every_guarded_rule_delta() -> None:
     """One selected clue can fork every rule for each hand-slot condition."""
 
@@ -168,42 +142,6 @@ def test_unreachable_history_superset_requires_the_explicit_generator() -> None:
     )
 
 
-def test_manifest_identity_and_static_executable_key_cover_every_static_contract() -> (
-    None
-):
-    """Output, workload, scheduling, and instrumentation cannot share a key."""
-
-    full = h_group_manifests.generate_capacity_manifest(
-        3,
-        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
-    )
-    selected = h_group_manifests.generate_capacity_manifest(
-        3,
-        output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
-    )
-    workload = h_group_manifests.WorkloadShape(batch_size=8, lane_count=4)
-    scheduler = h_group_manifests.SchedulerShape(active_work_window=1)
-    key = h_group_manifests.build_static_executable_key(
-        selected,
-        workload=workload,
-        scheduler=scheduler,
-        instrumentation_mode=h_group_manifests.InstrumentationMode.DISABLED,
-    )
-
-    assert full.manifest_id.startswith("hsm-capacity-v3:sha256:")
-    assert len(full.manifest_id.rsplit(":", 1)[1]) == 64
-    assert full.manifest_id != selected.manifest_id
-    assert key.topology_id == "standard-hanabi-3p"
-    assert key.semantic_program_id == CANONICAL_SEMANTIC_PROGRAM_ID
-    assert key.semantic_program_id.startswith("sha256:")
-    assert len(key.semantic_program_id) == len("sha256:") + 64
-    assert key.output_mode is h_group_manifests.OutputMode.SELECTED_ACTION
-    assert key.workload == workload
-    assert key.scheduler == scheduler
-    assert key.instrumentation_mode is h_group_manifests.InstrumentationMode.DISABLED
-    assert key.capacity_manifest_id == selected.manifest_id
-
-
 def test_scheduler_shape_enforces_the_reviewed_static_work_arena_ceiling() -> None:
     """The 32-lane compiled arena is accepted and no wider shape is implicit."""
 
@@ -214,38 +152,6 @@ def test_scheduler_shape_enforces_the_reviewed_static_work_arena_ceiling() -> No
     assert maximum.active_work_window == h_group_manifests.MAX_ACTIVE_WORK_WINDOW == 32
     with pytest.raises(ValueError, match="reviewed static ceiling"):
         h_group_manifests.SchedulerShape(active_work_window=33)
-
-
-def test_selected_action_manifest_omits_every_diagnostic_structure() -> None:
-    """The policy fast path carries witnesses, never diagnostic payload tables."""
-
-    selected = h_group_manifests.generate_capacity_manifest(
-        4,
-        output_mode=h_group_manifests.OutputMode.SELECTED_ACTION,
-    )
-    full = h_group_manifests.generate_capacity_manifest(
-        4,
-        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
-    )
-
-    assert selected.correctness.diagnoses == 0
-    assert selected.correctness.materialized_diagnoses == 0
-    assert selected.correctness.guard_clauses_per_diagnosis == 0
-    assert selected.correctness.full_signatures == 0
-    assert selected.correctness.symbolic_diagnosis_guards == 0
-    assert selected.correctness.consensus_rows == 0
-    assert selected.correctness.diagnostic_payload_rows == 0
-    assert full.correctness.diagnoses > 0
-    assert full.correctness.materialized_diagnoses == 96
-    assert full.correctness.guard_clauses_per_diagnosis == 512
-    assert full.correctness.full_signatures == 96
-    assert full.correctness.diagnoses > full.correctness.full_signatures
-    assert full.correctness.symbolic_diagnosis_guards == 96 * 512 * 50
-    assert full.correctness.symbolic_diagnosis_guards < full.correctness.diagnoses
-    assert full.correctness.consensus_rows > 0
-    assert full.correctness.diagnostic_payload_rows > 0
-    assert full.fixed_device_feasible is False
-    assert selected.fixed_device_feasible is True
 
 
 def test_static_executable_key_rejects_noncanonical_program_identity() -> None:
@@ -316,57 +222,6 @@ def test_manifest_byte_accounting_matches_actual_fixed_shape_pytrees() -> None:
         assert account_pytree_bytes(correctness) == manifest.correctness_bytes
 
 
-def test_full_storage_owns_exact_bounded_guards_and_both_outcome_branches() -> None:
-    """The 96×512 guard decision is real storage, not scalar arithmetic."""
-
-    manifest = h_group_manifests.generate_capacity_manifest(
-        5,
-        output_mode=h_group_manifests.OutputMode.FULL_DIAGNOSTIC,
-    )
-    storage = allocate_correctness_storage(
-        manifest.topology,
-        manifest.output_mode,
-        manifest.correctness,
-    )
-
-    assert storage.output.diagnoses.valid.shape == (96,)
-    assert storage.output.diagnoses.physical_guard.valid.shape == (96, 512)
-    assert storage.output.diagnoses.physical_guard.card_valid.shape == (96, 512, 50)
-    assert storage.output.diagnoses.physical_guard.identity_domain_mask.shape == (
-        96,
-        512,
-        50,
-    )
-    assert storage.failure.capacity_manifest_id.shape == (32,)
-    assert storage.failure.unsatisfiable_core.valid.shape == (89,)
-    assert storage.failure.invariant_failure.valid.ndim == 1
-    assert storage.work_arena_active.shape == (32,)
-    assert storage.work_arena_base_depth.shape == (32,)
-    assert storage.work_arena_depth.shape == (32,)
-    assert storage.work_arena_decision_domains.shape == (
-        32,
-        manifest.solver.decision_domains,
-    )
-    assert storage.work_arena_guard_status.shape == (
-        32,
-        manifest.correctness.guard_rows,
-    )
-    assert storage.work_arena_consistent.shape == (32,)
-    assert storage.work_arena_cursor.shape == (
-        32,
-        manifest.solver.decision_domains,
-    )
-    assert storage.work_arena_trail_domain.shape == (
-        32,
-        manifest.solver.decision_domains,
-    )
-    assert storage.work_arena_peak_active.shape == ()
-    assert storage.work_arena_fork_count.shape == ()
-    assert storage.work_arena_backpressure_count.shape == ()
-    assert manifest.correctness.diagnoses > 32
-    assert manifest.correctness_bytes.total < 250_000_000
-
-
 @pytest.mark.parametrize(
     "caches",
     (
@@ -421,22 +276,20 @@ def test_generated_artifact_is_reproducible_and_documents_each_topology() -> Non
     assert rendered == checked_in
     assert artifact["schema_version"] == 3
     assert tuple(artifact["topologies"]) == ("2", "3", "4", "5")
-    two_player = artifact["topologies"]["2"]["full-diagnostic"]
     selected = artifact["topologies"]["2"]["selected-action"]
-    assert two_player["topology"]["max_transitions"] == 89
-    assert two_player["topology"]["max_boundaries"] == 90
-    assert set(two_player["compiler_rows"]) == {
+    assert selected["topology"]["max_transitions"] == 89
+    assert selected["topology"]["max_boundaries"] == 90
+    assert set(selected["compiler_rows"]) == {
         table.name for table in h_group_manifests.ProgramTable
     }
-    assert two_player["manifest_id"].startswith("hsm-capacity-v3:sha256:")
-    assert selected["correctness"]["diagnoses"] == 0
+    assert selected["manifest_id"].startswith("hsm-capacity-v3:sha256:")
     assert (
         artifact["unreachable_history_superset"]["topology"]["max_transitions"] == 108
     )
     assert artifact["unreachable_history_superset"]["topology"]["max_boundaries"] == 109
-    assert artifact["topologies"]["5"]["full-diagnostic"]["program_bytes"]["total"] > 0
+    assert artifact["topologies"]["5"]["selected-action"]["program_bytes"]["total"] > 0
     assert (
-        artifact["topologies"]["5"]["full-diagnostic"]["solver_bytes"]["by_dtype"][
+        artifact["topologies"]["5"]["selected-action"]["solver_bytes"]["by_dtype"][
             "int32"
         ]
         > 0

@@ -62,11 +62,3 @@ def test_one_predicate_splits_twenty_five_identities_into_two_cells() -> None:
         for identity in range(25)
     }
     assert cells == {int(predicate), int(all_identities & ~predicate)}
-    solved = h_group_solver.solve_exact_program(
-        program,
-        frame_id=jnp.asarray(0, dtype=jnp.int32),
-    )
-
-    assert bool(solved.satisfiable)
-    assert int(solved.retained_interpretation_count) == 2
-    assert int(solved.diagnoses.count) == 2

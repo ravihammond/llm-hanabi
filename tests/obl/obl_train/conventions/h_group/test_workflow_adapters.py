@@ -5,15 +5,11 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import pytest
-from types import SimpleNamespace
 
-from obl.obl_train.conventions import h_group
-from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group import workflow_adapters as h_group_adapters
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
-    FullDiagnosticMode,
     GroundedRepair,
-    SelectedActionMode,
 )
 
 
@@ -39,77 +35,12 @@ def _explicit_color_translation_deck() -> list[tuple[int, int]]:
     return deck
 
 
-def test_authority_adapter_preserves_complete_mode_specific_outcomes() -> None:
-    """Authority adapters do not collapse full diagnostics to aggregate results."""
-
-    full_outcome = object()
-    selected_outcome = object()
-
-    class OutcomeSpy:
-        def __init__(self) -> None:
-            self.calls = []
-
-        def evaluate_hsm(
-            self,
-            archive,
-            request,
-            *,
-            output_mode,
-            selected_action_id,
-        ):
-            self.calls.append((archive, request, output_mode, selected_action_id))
-            if isinstance(output_mode, FullDiagnosticMode):
-                return full_outcome
-            return selected_outcome
-
-    implementation = OutcomeSpy()
-    adapter = h_group.JAXMARLHSMAdapter(implementation)
-    archive = SimpleNamespace(
-        num_players=jnp.asarray(2, dtype=jnp.int8),
-        hand_size=jnp.asarray(5, dtype=jnp.int8),
-    )
-    history = h_group.NormalizedHSMHistory(
-        archive=archive,
-        provenance=h_group.ArchiveProvenance(
-            authority="jaxmarl",
-            source_id="lane",
-        ),
-    )
-    legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
-    profile = semantic_profile_from_config({})
-
-    actual_full = adapter.evaluate_full_diagnostic(
-        history,
-        target_boundary=0,
-        evidence_boundary=0,
-        perspective_player=0,
-        legal_action_mask=legal,
-        semantic_profile=profile,
-    )
-    actual_selected = adapter.evaluate_selected_action(
-        history,
-        target_boundary=0,
-        evidence_boundary=0,
-        perspective_player=0,
-        legal_action_mask=legal,
-        semantic_profile=profile,
-        selected_action_id=5,
-    )
-
-    assert actual_full is full_outcome
-    assert actual_selected is selected_outcome
-    assert isinstance(implementation.calls[0][2], FullDiagnosticMode)
-    assert implementation.calls[0][3] is None
-    assert isinstance(implementation.calls[1][2], SelectedActionMode)
-    assert int(implementation.calls[1][3]) == 5
-
-
 def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
     """Equivalent authority actions expose one physical and semantic history."""
 
     deck = _explicit_color_translation_deck()
-    jaxmarl = h_group.JAXMARLHSMAdapter()
-    live = h_group.HanabiLiveHSMAdapter()
+    jaxmarl = h_group_adapters.JAXMARLHSMAdapter()
+    live = h_group_adapters.HanabiLiveHSMAdapter()
     jax_history = jaxmarl.initialize_history(
         generation_id=17,
         deck_order=deck,
@@ -146,61 +77,17 @@ def test_jaxmarl_and_live_actions_produce_identical_hsm_histories() -> None:
         },
     )
 
-    h_group.assert_hsm_archives_equal(jax_history.archive, live_history.archive)
+    h_group_adapters.assert_hsm_archives_equal(
+        jax_history.archive, live_history.archive
+    )
     assert jax_history.provenance.authority == "jaxmarl"
     assert live_history.provenance.authority == "hanabi_live"
-
-    legal = (
-        jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[jnp.asarray([0, 5, 10])].set(True)
-    )
-    profile = semantic_profile_from_config({})
-    jax_outcome = jaxmarl.evaluate_full_diagnostic(
-        jax_history,
-        target_boundary=2,
-        evidence_boundary=2,
-        perspective_player=0,
-        legal_action_mask=legal,
-        semantic_profile=profile,
-    )
-    live_outcome = live.evaluate_full_diagnostic(
-        live_history,
-        target_boundary=2,
-        evidence_boundary=2,
-        perspective_player=0,
-        legal_action_mask=legal,
-        semantic_profile=profile,
-    )
-    assert bool(jax_outcome.success_valid)
-    assert bool(live_outcome.success_valid)
-    h_group.assert_hsm_results_equal(
-        jax_outcome.success.result,
-        live_outcome.success.result,
-    )
-    assert int(live_outcome.success.diagnoses.count) == 1
-    selected_outcome = live.evaluate_selected_action(
-        live_history,
-        target_boundary=2,
-        evidence_boundary=2,
-        perspective_player=0,
-        legal_action_mask=legal,
-        selected_action_id=5,
-        semantic_profile=profile,
-    )
-    assert bool(selected_outcome.success_valid)
-    assert not bool(selected_outcome.failure_valid)
-    assert int(selected_outcome.success.selected_action_id) == 5
-    assert bool(selected_outcome.success.final_follow) == bool(
-        live_outcome.success.result.action_classification.final_follow_mask[5]
-    )
-    assert bool(selected_outcome.success.final_violation) == bool(
-        live_outcome.success.result.action_classification.final_violation_mask[5]
-    )
 
 
 def test_jaxmarl_action_normalization_composes_with_jit() -> None:
     """The archive-only adapter path is usable by compiled training loops."""
 
-    adapter = h_group.JAXMARLHSMAdapter()
+    adapter = h_group_adapters.JAXMARLHSMAdapter()
     history = adapter.initialize_history(
         generation_id=31,
         deck_order=_explicit_color_translation_deck(),
@@ -222,14 +109,16 @@ def test_jaxmarl_action_normalization_composes_with_jit() -> None:
 def test_jaxmarl_compiled_padding_never_becomes_a_transition() -> None:
     """A padded action-axis entry cannot advance a compiled archive."""
 
-    adapter = h_group.JAXMARLHSMAdapter()
+    adapter = h_group_adapters.JAXMARLHSMAdapter()
     history = adapter.initialize_history(
         generation_id=32,
         deck_order=_standard_deck(),
         num_players=2,
         source_id="lane",
     )
-    action_count = h_group.canonical_action_count(num_players=2, hand_size=5)
+    action_count = h_group_adapters.canonical_action_count(
+        num_players=2, hand_size=5
+    )
     padded_action_id = action_count + 6
 
     archive = jax.jit(adapter.record_action_archive)(
@@ -247,9 +136,9 @@ def test_legal_actions_share_canonical_geometry_for_every_topology(
     """Authority legal actions map explicitly onto one fixed canonical axis."""
 
     hand_size = 5 if num_players <= 3 else 4
-    action_count = h_group.canonical_action_count(num_players, hand_size)
-    jaxmarl = h_group.JAXMARLHSMAdapter()
-    live = h_group.HanabiLiveHSMAdapter()
+    action_count = h_group_adapters.canonical_action_count(num_players, hand_size)
+    jaxmarl = h_group_adapters.JAXMARLHSMAdapter()
+    live = h_group_adapters.HanabiLiveHSMAdapter()
     jax_history = jaxmarl.initialize_history(
         generation_id=1,
         deck_order=_standard_deck(),
@@ -290,7 +179,7 @@ def test_legal_actions_share_canonical_geometry_for_every_topology(
 def test_live_non_actions_never_become_transitions_or_shared_terminal_state() -> None:
     """Only complete action_applied events can advance a Replay Boundary."""
 
-    adapter = h_group.HanabiLiveHSMAdapter()
+    adapter = h_group_adapters.HanabiLiveHSMAdapter()
     history = adapter.initialize_history(
         generation_id=3,
         deck_order=_standard_deck(),
@@ -333,7 +222,7 @@ def test_live_non_actions_never_become_transitions_or_shared_terminal_state() ->
 def test_live_authority_ending_rejects_later_accepted_actions() -> None:
     """An ended live generation cannot be mutated by stale accepted traffic."""
 
-    adapter = h_group.HanabiLiveHSMAdapter()
+    adapter = h_group_adapters.HanabiLiveHSMAdapter()
     history = adapter.initialize_history(
         generation_id=4,
         deck_order=_standard_deck(),
@@ -358,7 +247,10 @@ def test_live_authority_ending_rejects_later_accepted_actions() -> None:
 
 @pytest.mark.parametrize(
     "adapter",
-    (h_group.JAXMARLHSMAdapter(), h_group.HanabiLiveHSMAdapter()),
+    (
+        h_group_adapters.JAXMARLHSMAdapter(),
+        h_group_adapters.HanabiLiveHSMAdapter(),
+    ),
 )
 def test_authority_adapters_admit_only_validated_physical_repairs(adapter) -> None:
     """Both repository authority boundaries submit the same grounded restriction."""
@@ -395,7 +287,7 @@ def test_authority_adapters_admit_only_validated_physical_repairs(adapter) -> No
 def test_jaxmarl_auto_reset_retains_terminal_action_before_replacement() -> None:
     """Auto-reset cannot erase the pre-reset terminal transition or consequences."""
 
-    adapter = h_group.JAXMARLHSMAdapter()
+    adapter = h_group_adapters.JAXMARLHSMAdapter()
     history = adapter.initialize_history(
         generation_id=8,
         deck_order=_bomb_deck(),

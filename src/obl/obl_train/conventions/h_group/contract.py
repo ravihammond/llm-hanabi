@@ -29,14 +29,6 @@ MAX_PHYSICAL_PREDICATE_CLAUSES = MAX_PLAYERS
 MAX_PHYSICAL_PREDICATE_ATOMS = (MAX_PLAYERS - 1) * MAX_HAND_SIZE
 MAX_CONNECTIONS = MAX_CARDS
 MAX_OBLIGATIONS = MAX_CARDS
-# Complete advanced-Prompt replay currently retains 78 distinct semantic
-# signatures, including correlated Card Note domains. The reviewed device
-# bound leaves room for the additional hidden-source partitions, while the
-# independent obligation worlds require hundreds of Physical Guard clauses.
-MAX_DIAGNOSES = 96
-MAX_DIAGNOSIS_GUARD_CLAUSES = 512
-# Frozen shared compiler declaration axis used by the compact semantic reducer.
-MAX_DIAGNOSTIC_OUTPUTS = 2124
 NUM_CLASSIFIERS = 9
 NUM_FOCUSED_MEANINGS = 4
 NUM_EVIDENCE_FLAGS = 8
@@ -48,11 +40,6 @@ NULL_CARD_ID = -1
 NULL_PLAYER_ID = -1
 NULL_ACTION_ID = -1
 NULL_CLUE_VALUE = -1
-
-
-@dataclass(frozen=True, slots=True)
-class FullDiagnosticMode:
-    """Static executable mode that materializes complete HSM diagnostics."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,13 +232,12 @@ class HSMInvariantDefect(IntEnum):
     CAPACITY_MANIFEST_MISMATCH = 10
     MALFORMED_COMPILED_STRUCTURE = 11
     QUERY_DEPENDENCY_CYCLE = 12
-    DIAGNOSIS_SET_EMPTY = 13
 
 
 # One row is retained for every observable defect coordinate, rather than one
 # row per defect kind. The ordering matches HSMInvariantDefect precedence.
 MAX_INVARIANT_FAILURES = (
-    2
+    1
     + MAX_ACTIONS
     + NUM_CLASSIFIERS * MAX_ACTIONS
     + MAX_ACTIONS
@@ -713,8 +699,8 @@ class HSMProfileTelemetry:
     classifications with action-indexed clue focus slots, acting-player card
     notes, all-player modeled self-beliefs, and bounded search statistics. It
     optionally annotates a separately evaluated policy proposal. It
-    deliberately contains no selected-action HSM outcome, HSM Diagnosis rows,
-    or correlated physical worlds.
+    deliberately contains no selected-action outcome or correlated physical
+    worlds.
 
     Attributes:
         semantic_result_valid: Whether the profiler semantic result completed.
@@ -737,7 +723,6 @@ class HSMProfileTelemetry:
         action_classification: Hierarchy-resolved legal-action catalogue.
         rule_candidate_mask: Rules compiled for each candidate action.
         mistaken_actions: Universally proven historical Mistaken Actions.
-        diagnostic_capacity_used: Legacy bounded diagnostic capacity usage.
         card_notes: Observer-relative notes for the acting player's hand.
         modeled_self_beliefs: Observer-relative modeled beliefs for all players.
         capacity_diagnostics: Fixed-capacity usage and overflow evidence.
@@ -761,7 +746,6 @@ class HSMProfileTelemetry:
     action_classification: ActionClassification
     rule_candidate_mask: jnp.ndarray
     mistaken_actions: MistakenActions
-    diagnostic_capacity_used: jnp.ndarray
     card_notes: CardNotes
     modeled_self_beliefs: ModeledSelfBeliefs
     capacity_diagnostics: CapacityDiagnostics
@@ -800,213 +784,6 @@ class HSMResult:
     mistaken_actions: MistakenActions
     solver_diagnostics: SolverDiagnostics
     capacity_diagnostics: CapacityDiagnostics
-
-
-@struct.dataclass
-class ConventionApplications:
-    """Compiler-declared Convention Application assignments by diagnosis.
-
-    Attributes:
-        count: Number of valid application declarations in each diagnosis.
-        valid: Valid declaration rows on the shared application axis.
-        applicable: Exact Boolean assignment for every declaration.
-        source_transition_index: Originating Canonical Transition.
-        historical_actor: Actor at the originating transition.
-        outer_observer: Observer whose convention meaning is compiled.
-        rule_id: Stable compiler-declared rule identity.
-        meaning_id: Stable compiler-declared meaning identity.
-        subject_kind: Stable kind of the affected semantic subject.
-        subject_id: Stable identifier of the affected semantic subject.
-        provenance_id: Stable result-level semantic provenance row.
-    """
-
-    count: jnp.ndarray
-    valid: jnp.ndarray
-    applicable: jnp.ndarray
-    source_transition_index: jnp.ndarray
-    historical_actor: jnp.ndarray
-    outer_observer: jnp.ndarray
-    rule_id: jnp.ndarray
-    meaning_id: jnp.ndarray
-    subject_kind: jnp.ndarray
-    subject_id: jnp.ndarray
-    provenance_id: jnp.ndarray
-
-
-@struct.dataclass
-class HSMPhysicalGuard:
-    """Exact symbolic-cell guards tied to canonical program evidence.
-
-    Each valid clause is the conjunction of the canonical physical program,
-    its Convention Application assignment, and the per-card identity domains
-    carried here.  The domains are not independent Cartesian products.  They
-    are an internal numeric-to-host seam: browser transport publishes only a
-    SHA-256 commitment derived from the complete clause.
-
-    Attributes:
-        count: Number of valid clauses for every diagnosis.
-        valid: Valid clause rows.
-        application_valid: Application conjuncts represented by each clause.
-        application_applicable: Exact Boolean value of every conjunct.
-        card_valid: Stable Card rows constrained by the symbolic cell.
-        identity_domain_mask: Exact residual identity domain for each card row.
-        physical_feasibility_proven: Exact physical verifier accepted the clause.
-        evidence_boundary: Canonical evidence coordinate interpreting the clause.
-        semantic_profile_id: Stable semantic configuration interpreting the clause.
-    """
-
-    count: jnp.ndarray
-    valid: jnp.ndarray
-    application_valid: jnp.ndarray
-    application_applicable: jnp.ndarray
-    card_valid: jnp.ndarray
-    identity_domain_mask: jnp.ndarray
-    physical_feasibility_proven: jnp.ndarray
-    evidence_boundary: jnp.ndarray
-    semantic_profile_id: jnp.ndarray
-
-
-@struct.dataclass
-class HSMExactPhysicalGuardClauses:
-    """Compact exact guard clauses returned by the exact executable.
-
-    Public application conjunctions and request metadata are derived after the
-    exact executable has synchronized. This carrier therefore retains only the
-    correctness-bearing clause data that cannot be reconstructed on the host.
-
-    Attributes:
-        count: Number of valid clauses for every diagnosis.
-        valid: Valid clause rows.
-        identity_domain_mask: Exact residual identity domain for each card row.
-    """
-
-    count: jnp.ndarray
-    valid: jnp.ndarray
-    identity_domain_mask: jnp.ndarray
-
-
-@struct.dataclass
-class HSMDiagnoses:
-    """Fixed-shape complete diagnoses materialized by full-diagnostic mode.
-
-    Every semantic field has the same leading diagnosis axis. Equal complete
-    compiler-declared signatures share one row and accumulate exact Physical
-    Guard clauses; incompatible meanings never get unioned into a mixed row.
-
-    Attributes:
-        count: Number of valid HSM Diagnosis rows.
-        valid: Validity mask for padded HSM Diagnosis rows.
-        convention_applications: Convention Application assignments.
-        physical_guard: Exact application clauses with opaque physical proof.
-        card_notes: Correlated card notes for each valid interpretation.
-        play_connections: Correlated Play Connections.
-        obligations: Correlated Connection Obligations.
-        action_classification: Correlated HSM Classification Rows.
-    """
-
-    count: jnp.ndarray
-    valid: jnp.ndarray
-    convention_applications: ConventionApplications
-    physical_guard: HSMPhysicalGuard
-    card_notes: CardNotes
-    play_connections: PlayConnections
-    obligations: Obligations
-    action_classification: ActionClassification
-
-
-@struct.dataclass
-class HSMExactDiagnoses:
-    """Compact diagnosis rows returned by the exact executable.
-
-    The semantic diagnosis fields already have their final public values.
-    Physical guard clauses remain compact until host publication constructs
-    the frozen diagnosis-by-clause-by-application contract.
-
-    Attributes:
-        count: Number of valid diagnosis rows.
-        valid: Validity mask for padded diagnosis rows.
-        convention_applications: Exact application assignments by diagnosis.
-        physical_guard_clauses: Compact correctness-bearing physical clauses.
-        card_notes: Correlated card notes for each diagnosis.
-        play_connections: Correlated Play Connections.
-        obligations: Correlated Connection Obligations.
-        action_classification: Correlated HSM Classification Rows.
-    """
-
-    count: jnp.ndarray
-    valid: jnp.ndarray
-    convention_applications: ConventionApplications
-    physical_guard_clauses: HSMExactPhysicalGuardClauses
-    card_notes: CardNotes
-    play_connections: PlayConnections
-    obligations: Obligations
-    action_classification: ActionClassification
-
-
-@struct.dataclass
-class HSMConsensusProjection:
-    """Claims shared by every valid diagnosis in a full result.
-
-    Attributes:
-        card_notes: Card notes shared by every diagnosis.
-        play_connections: Play Connections shared by every diagnosis.
-        obligations: Connection Obligations shared by every diagnosis.
-        action_classification: Classification claims shared by every diagnosis.
-    """
-
-    card_notes: CardNotes
-    play_connections: PlayConnections
-    obligations: Obligations
-    action_classification: ActionClassification
-
-
-@struct.dataclass
-class HSMFullDiagnosticPayload:
-    """Successful full-diagnostic payload for one evaluation coordinate.
-
-    Attributes:
-        result: Complete HSM Result for the coordinate.
-        diagnoses: Complete fixed-shape HSM Diagnosis rows.
-        consensus: Claims shared by every valid diagnosis.
-    """
-
-    result: HSMResult
-    diagnoses: HSMDiagnoses
-    consensus: HSMConsensusProjection
-
-
-@struct.dataclass
-class HSMFullDiagnosticComputation:
-    """Internal complete candidate before publication policy is applied.
-
-    Attributes:
-        result: Aggregate public HSM result.
-        diagnoses: Every correlated compiler-declared semantic signature.
-        consensus: Claims shared by every materialized diagnosis.
-        capacity_exceeded: Whether exact diagnosis/guard materialization overflowed.
-    """
-
-    result: HSMResult
-    diagnoses: HSMDiagnoses
-    consensus: HSMConsensusProjection
-    capacity_exceeded: jnp.ndarray
-
-
-@struct.dataclass
-class HSMExactFullDiagnosticComputation:
-    """Compact exact-stage result awaiting host publication expansion.
-
-    Attributes:
-        result: Aggregate public HSM result.
-        diagnoses: Compact correlated exact diagnosis rows.
-        consensus: Claims shared by every materialized diagnosis.
-        capacity_exceeded: Whether diagnosis/guard materialization overflowed.
-    """
-
-    result: HSMResult
-    diagnoses: HSMExactDiagnoses
-    consensus: HSMConsensusProjection
-    capacity_exceeded: jnp.ndarray
 
 
 @struct.dataclass
@@ -1136,23 +913,6 @@ class HSMEvaluationFailure:
     legal_action_mask: jnp.ndarray
     unsatisfiable_core: HSMUnsatisfiableCore
     invariant_failure: HSMInvariantFailure
-
-
-@struct.dataclass
-class HSMFullDiagnosticOutcome:
-    """Mutually exclusive full-diagnostic success or typed failure.
-
-    Attributes:
-        success_valid: Whether the success payload is active.
-        failure_valid: Whether the failure payload is active.
-        success: Complete diagnostic payload or canonical padding.
-        failure: Typed failure or canonical padding.
-    """
-
-    success_valid: jnp.ndarray
-    failure_valid: jnp.ndarray
-    success: HSMFullDiagnosticPayload
-    failure: HSMEvaluationFailure
 
 
 @struct.dataclass
@@ -1592,7 +1352,6 @@ def empty_hsm_profile_telemetry(
                 dtype=jnp.bool_,
             ),
         ),
-        diagnostic_capacity_used=scalar,
         card_notes=CardNotes(
             valid=hand_valid,
             stable_card_id=hand_ids,

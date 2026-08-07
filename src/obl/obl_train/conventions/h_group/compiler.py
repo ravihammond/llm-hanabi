@@ -52,7 +52,6 @@ from .contract import (
     MAX_BOUNDARIES,
     MAX_CARDS,
     MAX_CONNECTIONS,
-    MAX_DIAGNOSTIC_OUTPUTS,
     MAX_HAND_SIZE,
     MAX_HSM_PROFILE_DECISIONS,
     MAX_PLAYERS,
@@ -67,18 +66,13 @@ from .contract import (
     ActionKind,
     CardNotes,
     Classifier,
-    ConventionApplications,
     EvidenceFlag,
     FocusedMeaning,
     HSMApplicationMeaning,
     HSMApplicationRule,
     HSMApplicationSubjectKind,
     HSMEvaluationRequest,
-    HSMExactDiagnoses,
-    HSMExactFullDiagnosticComputation,
-    HSMExactPhysicalGuardClauses,
     ModeledSelfBeliefs,
-    HSMConsensusProjection,
     HSMResult,
     ObligationKind,
     SolverDiagnostics,
@@ -94,7 +88,7 @@ from ._runtime_shapes import (
 )
 
 if TYPE_CHECKING:
-    from .manifests import CapacityManifest, CorrectnessCapacities
+    from .manifests import CapacityManifest
 from .program import (
     ActionLicenseTable,
     CardinalityTable,
@@ -127,7 +121,6 @@ from .solver import (
     solve_knowledge_frame,
     solve_knowledge_queries,
     solve_exact_catalogue_program,
-    solve_exact_program,
     solve_exact_selected_program,
 )
 
@@ -1464,17 +1457,17 @@ def _project_historical_card_notes(
     )
 
 
-def _project_diagnostic_observer_card_notes(
+def _project_observer_card_notes(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     template: CardNotes,
     disabled_source_transitions: jnp.ndarray,
     replay: HistoricalSemanticReplay,
 ) -> CardNotes:
-    """Build historical Card Notes for the diagnostic's outer observer.
+    """Build historical Card Notes for the profiler's outer observer.
 
     Action classification is interpreted by the historical actor, whereas the
-    public diagnostic hand belongs to ``perspective_player``. Keeping this
+    profiled hand belongs to ``perspective_player``. Keeping this
     projection at the output boundary prevents either role from leaking into
     the other's semantic calculation.
     """
@@ -6755,96 +6748,6 @@ def _compact_action_licenses(
     )
 
 
-def _compact_current_root_action_licenses(
-    licenses: ActionLicenseTable,
-    selected_rows: jnp.ndarray,
-    *,
-    capacity: int,
-    physical_predicate_width: int,
-) -> tuple[ActionLicenseTable, jnp.ndarray]:
-    """Compact a proven current-root prefix and report whether every row fit."""
-
-    selected_count = jnp.sum(selected_rows, dtype=jnp.int32)
-    predicates_fit = jnp.all(
-        ~selected_rows
-        | (licenses.physical_predicate_count <= physical_predicate_width)
-    )
-    compacted = _compact_action_licenses(
-        licenses,
-        selected_rows,
-        capacity=capacity,
-        physical_predicate_width=physical_predicate_width,
-    )
-    return compacted, (selected_count <= capacity) & predicates_fit
-
-
-def _compact_public_application_axis(
-    outputs: OutputContributionTable,
-    diagnosis_application_active: jnp.ndarray,
-    diagnosis_valid: jnp.ndarray,
-    evidence_boundary: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Map sparse internal output rows onto the frozen public application axis.
-
-    The generated program owns a topology-sized Output Contribution table whose
-    padding can be much wider than the public diagnostic declaration axis.
-    Only compiler-declared Convention Applications belong in the public
-    contract.  This function packs those rows in canonical internal row order,
-    preserves each diagnosis' correlated Boolean assignment, and reports
-    overflow rather than silently truncating declarations.
-
-    Args:
-        outputs: Internal compiler-owned Output Contribution table.
-        diagnosis_application_active: Exact application assignments on the
-            internal output row axis.
-        diagnosis_valid: Valid exact diagnosis rows.
-        evidence_boundary: Replay Boundary after the last accepted transition.
-
-    Returns:
-        Packed internal row IDs, public validity, correlated applicability, and
-        a scalar sticky public-capacity overflow flag.
-
-    Raises:
-        ValueError: If the exact application matrix is not aligned with the
-            compiler-owned internal output table.
-    """
-
-    if diagnosis_application_active.ndim != 2 or (
-        diagnosis_application_active.shape[1] != outputs.valid.shape[0]
-    ):
-        raise ValueError(
-            "exact application assignments must align with internal output rows"
-        )
-    if diagnosis_valid.shape != (diagnosis_application_active.shape[0],):
-        raise ValueError("diagnosis validity must align with exact diagnosis rows")
-
-    declared = (
-        outputs.valid
-        & (outputs.application_rule_id > 0)
-        & (outputs.source_transition_index >= 0)
-        & (outputs.source_transition_index < evidence_boundary)
-        & (outputs.application_provenance_id >= 0)
-    )
-    declared_count = jnp.sum(declared, dtype=jnp.int32)
-    packed_rows = jnp.nonzero(
-        declared,
-        size=MAX_DIAGNOSTIC_OUTPUTS,
-        fill_value=0,
-    )[0]
-    public_axis = jnp.arange(MAX_DIAGNOSTIC_OUTPUTS, dtype=jnp.int32)
-    public_row_valid = public_axis < declared_count
-    application_valid = diagnosis_valid[:, None] & public_row_valid[None, :]
-    application_active = (
-        application_valid & diagnosis_application_active[:, packed_rows]
-    )
-    return (
-        packed_rows,
-        application_valid,
-        application_active,
-        declared_count > MAX_DIAGNOSTIC_OUTPUTS,
-    )
-
-
 def _mask_invalid_projected_rows(tree, padding, row_valid):
     """Replace every invalid projected carrier row with canonical padding.
 
@@ -8246,20 +8149,15 @@ def _aggregate_projected_action_semantics(
     result: HSMResult,
     historical_replay: HistoricalSemanticReplay | None,
     *,
-    materialize_diagnoses: bool,
     disabled_source_transitions: jnp.ndarray,
-    correctness_capacities: CorrectnessCapacities | None = None,
     catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
-    current_license_capacity: int | None = None,
-    current_physical_predicate_width: int | None = None,
-    current_physical_predicate_set_capacity: int | None = None,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
     knowledge_cache_capacity: int = DEFAULT_KNOWLEDGE_CACHE_CAPACITY,
     knowledge_queries_enabled: bool = True,
-) -> HSMExactFullDiagnosticComputation | HSMResult:
+) -> HSMResult:
     """Run projected action meaning through the shared exact reducers.
 
     The chronological compiler has already solved physical and counterfactual
@@ -8442,39 +8340,15 @@ def _aggregate_projected_action_semantics(
     target_license_rows = program.action_licenses.valid & (
         program.action_licenses.root_boundary == request.target_boundary
     )
-    compact_current_root = materialize_diagnoses
-    compact_selected_action = not materialize_diagnoses and not catalogue_actions
-    if compact_current_root:
-        if (
-            current_license_capacity is None
-            or current_physical_predicate_width is None
-            or current_physical_predicate_set_capacity is None
-        ):
-            raise ValueError(
-                "full-diagnostic aggregation requires current-root license bounds"
-            )
-        licenses, current_root_licenses_fit = (
-            _compact_current_root_action_licenses(
-                program.action_licenses,
-                target_license_rows,
-                capacity=current_license_capacity,
-                physical_predicate_width=current_physical_predicate_width,
-            )
-        )
-    else:
-        licenses = _compact_action_licenses(
-            program.action_licenses,
-            target_license_rows,
-            capacity=(
-                selected_license_capacity if compact_selected_action else None
-            ),
-            physical_predicate_width=(
-                selected_physical_predicate_width
-                if compact_selected_action
-                else None
-            ),
-        )
-        current_root_licenses_fit = jnp.asarray(True, dtype=jnp.bool_)
+    compact_selected_action = not catalogue_actions
+    licenses = _compact_action_licenses(
+        program.action_licenses,
+        target_license_rows,
+        capacity=(selected_license_capacity if compact_selected_action else None),
+        physical_predicate_width=(
+            selected_physical_predicate_width if compact_selected_action else None
+        ),
+    )
     safe_connection_sources = jnp.clip(
         result.play_connections.source_transition_index,
         0,
@@ -9173,7 +9047,7 @@ def _aggregate_projected_action_semantics(
     )
     if historical_replay is not None:
         result = result.replace(
-            card_notes=_project_diagnostic_observer_card_notes(
+            card_notes=_project_observer_card_notes(
                 archive,
                 request,
                 result.card_notes,
@@ -10143,41 +10017,14 @@ def _aggregate_projected_action_semantics(
         sources=sources,
         output_contributions=outputs,
     )
-    if materialize_diagnoses:
-        assert correctness_capacities is not None
-        diagnosis_capacity = max(
-            correctness_capacities.materialized_diagnoses,
-            1,
-        )
-        diagnosis_guard_capacity = max(
-            correctness_capacities.guard_clauses_per_diagnosis,
-            1,
-        )
-    else:
-        # Diagnosis-free projections stream semantic support and need only the
-        # solver's structural scalar padding, never diagnostic capacity state.
-        diagnosis_capacity = 1
-        diagnosis_guard_capacity = 1
     exact_solver_arguments = {
         "frame_id": exact_frame_id,
-        "diagnosis_capacity": diagnosis_capacity,
-        "diagnosis_guard_clause_capacity": diagnosis_guard_capacity,
         "merge_cache_capacity": merge_cache_capacity,
         "knowledge_cache_capacity": knowledge_cache_capacity,
     }
-    if materialize_diagnoses:
-        exact_solver_arguments["physical_predicate_set_capacity"] = (
-            current_physical_predicate_set_capacity
-        )
     if catalogue_actions:
         exact_solver_arguments["legal_action_mask"] = request.legal_action_mask
-    if materialize_diagnoses:
-        exact = solve_exact_program(exact_program, **exact_solver_arguments)
-    else:
-        exact = solve_exact_catalogue_program(exact_program, **exact_solver_arguments)
-    # HSMResult retains every diagnosis-supported semantic row. Unanimous rows
-    # are published separately through HSMConsensusProjection; classification
-    # keeps its explicit universal-Follow/existential-Violation reducers.
+    exact = solve_exact_catalogue_program(exact_program, **exact_solver_arguments)
     aggregate_output_active = exact.supported_output_active
     aggregate_output_identity_mask = exact.supported_output_identity_mask
     exact_output_kind = outputs.kind
@@ -10448,7 +10295,6 @@ def _aggregate_projected_action_semantics(
         (license_count <= license_capacity)
         & (output_count <= output_capacity)
         & typed_relations_within_capacity
-        & current_root_licenses_fit
         & predicate_formulas_within_capacity
     )
     capacity_diagnostics = result.capacity_diagnostics.replace(
@@ -10464,156 +10310,7 @@ def _aggregate_projected_action_semantics(
         solver_diagnostics=solver_diagnostics,
         capacity_diagnostics=capacity_diagnostics,
     )
-    if not materialize_diagnoses:
-        return projected_result
-    (
-        diagnosis_notes,
-        diagnosis_connections,
-        diagnosis_obligations,
-        (diagnosis_classification),
-    ) = jax.vmap(project_signature)(
-        exact.diagnoses.rule_follow_mask,
-        exact.diagnoses.rule_violation_mask,
-        exact.diagnoses.final_follow_mask,
-        exact.diagnoses.final_violation_mask,
-        exact.diagnoses.application_active,
-        exact.diagnoses.output_identity_mask,
-    )
-    (
-        consensus_notes,
-        consensus_connections,
-        consensus_obligations,
-        (consensus_classification),
-    ) = project_signature(
-        exact.consensus_rule_follow_mask,
-        exact.consensus_rule_violation_mask,
-        exact.consensus_final_follow_mask,
-        exact.consensus_final_violation_mask,
-        exact.consensus_output_active,
-        exact.consensus_output_identity_mask,
-    )
-    diagnosis_valid = exact.diagnoses.valid
-    diagnosis_padding = signature_padding
-
-    def mask_diagnosis_tree(tree, padding):
-        return jax.tree_util.tree_map(
-            lambda value, empty: jnp.where(
-                diagnosis_valid.reshape(
-                    (diagnosis_valid.size,) + (1,) * (value.ndim - 1)
-                ),
-                value,
-                jnp.broadcast_to(empty, value.shape),
-            ),
-            tree,
-            padding,
-        )
-
-    diagnosis_notes = mask_diagnosis_tree(
-        diagnosis_notes,
-        diagnosis_padding.card_notes,
-    )
-    diagnosis_connections = mask_diagnosis_tree(
-        diagnosis_connections,
-        diagnosis_padding.play_connections,
-    )
-    diagnosis_obligations = mask_diagnosis_tree(
-        diagnosis_obligations,
-        diagnosis_padding.obligations,
-    )
-    diagnosis_classification = mask_diagnosis_tree(
-        diagnosis_classification,
-        diagnosis_padding.action_classification,
-    )
-    (
-        public_application_rows,
-        application_valid,
-        application_active,
-        application_capacity_exceeded,
-    ) = _compact_public_application_axis(
-        outputs,
-        exact.diagnoses.application_active,
-        diagnosis_valid,
-        request.evidence_boundary,
-    )
-    convention_applications = ConventionApplications(
-        count=jnp.sum(application_valid, axis=1, dtype=jnp.int16),
-        valid=application_valid,
-        applicable=application_active,
-        source_transition_index=jnp.where(
-            application_valid,
-            outputs.source_transition_index[public_application_rows][None, :],
-            jnp.asarray(-1, dtype=jnp.int16),
-        ),
-        historical_actor=jnp.where(
-            application_valid,
-            outputs.historical_actor[public_application_rows][None, :],
-            jnp.asarray(-1, dtype=jnp.int8),
-        ),
-        outer_observer=jnp.where(
-            application_valid,
-            outputs.outer_observer[public_application_rows][None, :],
-            jnp.asarray(-1, dtype=jnp.int8),
-        ),
-        rule_id=jnp.where(
-            application_valid,
-            outputs.application_rule_id[public_application_rows][None, :],
-            jnp.asarray(-1, dtype=jnp.int16),
-        ),
-        meaning_id=jnp.where(
-            application_valid,
-            outputs.application_meaning_id[public_application_rows][None, :],
-            jnp.asarray(-1, dtype=jnp.int16),
-        ),
-        subject_kind=jnp.where(
-            application_valid,
-            outputs.application_subject_kind[public_application_rows][None, :],
-            jnp.asarray(0, dtype=jnp.uint8),
-        ),
-        subject_id=jnp.where(
-            application_valid,
-            outputs.application_subject_id[public_application_rows][None, :],
-            jnp.asarray(-1, dtype=jnp.int16),
-        ),
-        provenance_id=jnp.where(
-            application_valid,
-            outputs.application_provenance_id[public_application_rows][None, :],
-            jnp.asarray(-1, dtype=jnp.int32),
-        ),
-    )
-    clause_valid = diagnosis_valid[:, None] & exact.diagnoses.guard_clause_valid
-    physical_guard_clauses = HSMExactPhysicalGuardClauses(
-        count=exact.diagnoses.guard_clause_count,
-        valid=clause_valid,
-        identity_domain_mask=jnp.where(
-            clause_valid[:, :, None],
-            exact.diagnoses.guard_identity_domain,
-            jnp.uint32(0),
-        ),
-    )
-    diagnoses = HSMExactDiagnoses(
-        count=exact.diagnoses.count,
-        valid=diagnosis_valid,
-        convention_applications=convention_applications,
-        physical_guard_clauses=physical_guard_clauses,
-        card_notes=diagnosis_notes,
-        play_connections=diagnosis_connections,
-        obligations=diagnosis_obligations,
-        action_classification=diagnosis_classification,
-    )
-    consensus = HSMConsensusProjection(
-        card_notes=consensus_notes,
-        play_connections=consensus_connections,
-        obligations=consensus_obligations,
-        action_classification=consensus_classification,
-    )
-    return HSMExactFullDiagnosticComputation(
-        result=projected_result,
-        diagnoses=diagnoses,
-        consensus=consensus,
-        capacity_exceeded=(
-            exact.diagnoses.capacity_exceeded | application_capacity_exceeded
-        ),
-    )
+    return projected_result
 
 
 def _append_valid_rows(prefix: Any, suffix: Any) -> Any:
@@ -11074,8 +10771,6 @@ def _project_compiled_knowledge(
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
     *,
-    materialize_diagnoses: bool,
-    correctness_capacities: CorrectnessCapacities | None = None,
     catalogue_actions: bool = False,
     selected_action_id: jnp.ndarray | None = None,
     merge_cache_capacity: int = DEFAULT_COMPLETED_STATE_CAPACITY,
@@ -11086,13 +10781,10 @@ def _project_compiled_knowledge(
     historical_physical_predicate_set_capacity: int | None = None,
     boundary_zero: bool = False,
     mistaken_iteration_bound: int = MAX_TRANSITIONS,
-    current_license_capacity: int | None = None,
-    current_physical_predicate_width: int | None = None,
-    current_physical_predicate_set_capacity: int | None = None,
     selected_license_capacity: int | None = None,
     selected_physical_predicate_width: int | None = None,
     return_selected_context: bool = False,
-) -> HSMExactFullDiagnosticComputation | HSMResult | SelectedKnowledgeProjection:
+) -> HSMResult | SelectedKnowledgeProjection:
     """Project compiled knowledge through one statically selected executable.
 
     Args:
@@ -11100,8 +10792,6 @@ def _project_compiled_knowledge(
         request: Target/evidence coordinate being evaluated.
         compilation: Chronological Knowledge compilation for the request.
         multi_root: Multi-root semantic program and bounded root structures.
-        materialize_diagnoses: Whether to retain full correlated diagnoses.
-        correctness_capacities: Full-diagnostic result materialization bounds.
         selected_action_id: Optional Canonical Action ID for projection mode.
         merge_cache_capacity: Request-local completed-state rows.
         knowledge_cache_capacity: Request-local exact-knowledge cache rows.
@@ -11113,12 +10803,6 @@ def _project_compiled_knowledge(
             omit the unreachable Mistaken Action fixed point.
         mistaken_iteration_bound: Static maximum number of Mistaken Action
             passes for this request's target history class.
-        current_license_capacity: Request-local current-root license rows
-            retained by a full-diagnostic exact stage.
-        current_physical_predicate_width: Physical predicate slots retained
-            per current-root license.
-        current_physical_predicate_set_capacity: Referenced physical-set rows
-            retained by the full-diagnostic exact working set.
         selected_license_capacity: Static selected-action license rows retained
             for one semantic root.
         selected_physical_predicate_width: Static physical predicate slots
@@ -11127,8 +10811,7 @@ def _project_compiled_knowledge(
             needed by selected current-action classification.
 
     Returns:
-        A full-diagnostic computation, HSM Result, or selected projection with
-        its scalar retained clue dependency.
+        An HSM Result or selected projection with its retained clue dependency.
     """
 
     seed_result = empty_hsm_result(
@@ -11204,29 +10887,15 @@ def _project_compiled_knowledge(
         request,
         result,
         historical_replay,
-        materialize_diagnoses=materialize_diagnoses,
         catalogue_actions=catalogue_actions,
         disabled_source_transitions=mistaken_actions.valid,
         selected_action_id=selected_action_id,
-        current_license_capacity=current_license_capacity,
-        current_physical_predicate_width=current_physical_predicate_width,
-        current_physical_predicate_set_capacity=(
-            current_physical_predicate_set_capacity
-        ),
         selected_license_capacity=selected_license_capacity,
         selected_physical_predicate_width=selected_physical_predicate_width,
         merge_cache_capacity=merge_cache_capacity,
         knowledge_cache_capacity=knowledge_cache_capacity,
         knowledge_queries_enabled=knowledge_queries_enabled,
-        correctness_capacities=correctness_capacities,
     )
-    if isinstance(aggregate, HSMExactFullDiagnosticComputation):
-        return aggregate.replace(
-            result=_include_mistaken_action_knowledge_work(
-                aggregate.result.replace(mistaken_actions=mistaken_actions),
-                mistaken_work,
-            )
-        )
     projected = _include_mistaken_action_knowledge_work(
         aggregate.replace(mistaken_actions=mistaken_actions),
         mistaken_work,
@@ -11238,104 +10907,6 @@ def _project_compiled_knowledge(
             qualifying_clue_remains=qualifying_clue_remains,
         )
     return projected
-
-
-def project_compiled_full_diagnostic(
-    projection: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    compilation: ChronologicalKnowledgeCompilation,
-    multi_root: CompiledMultiRootSemantics,
-    manifest: CapacityManifest,
-    *,
-    current_license_capacity: int,
-    current_physical_predicate_width: int,
-    current_physical_predicate_set_capacity: int | None = None,
-) -> HSMExactFullDiagnosticComputation:
-    """Project every correlated full-diagnostic row and universal consensus."""
-    predicate_set_capacity = (
-        multi_root.program.physical_predicate_sets.valid.size
-        if current_physical_predicate_set_capacity is None
-        else current_physical_predicate_set_capacity
-    )
-    computation = _project_compiled_knowledge(
-        projection,
-        request,
-        compilation,
-        multi_root,
-        materialize_diagnoses=True,
-        selected_action_id=None,
-        merge_cache_capacity=manifest.caches.merges,
-        knowledge_cache_capacity=manifest.caches.knowledge_queries,
-        historical_license_row_capacity=root_action_license_count(
-            manifest.topology.num_players,
-            manifest.topology.hand_size,
-        ),
-        historical_physical_predicate_width=manifest.topology.hand_size,
-        historical_physical_predicate_set_capacity=(
-            guarded_clue_physical_predicate_set_count(
-                manifest.topology.num_players
-            )
-        ),
-        correctness_capacities=manifest.correctness,
-        mistaken_iteration_bound=manifest.history.target_bound,
-        current_license_capacity=current_license_capacity,
-        current_physical_predicate_width=current_physical_predicate_width,
-        current_physical_predicate_set_capacity=(
-            predicate_set_capacity
-        ),
-    )
-    assert isinstance(computation, HSMExactFullDiagnosticComputation)
-    return computation
-
-
-def project_boundary_zero_full_diagnostic(
-    projection: ObserverReplayProjection,
-    request: HSMEvaluationRequest,
-    compilation: ChronologicalKnowledgeCompilation,
-    multi_root: CompiledMultiRootSemantics,
-    manifest: CapacityManifest,
-    *,
-    current_license_capacity: int,
-    current_physical_predicate_width: int,
-    current_physical_predicate_set_capacity: int | None = None,
-) -> HSMExactFullDiagnosticComputation:
-    """Project full Boundary-0 diagnostics without the Mistaken Action loop.
-
-    Args:
-        projection: Privacy-safe observer projection for the request.
-        request: Evaluation coordinate whose target boundary must be zero.
-        compilation: Matching Boundary-0 chronological compilation.
-        multi_root: Matching Boundary-0 current-root semantics.
-        manifest: Capacity manifest selected for the request's topology and
-            full-diagnostic output mode.
-    Returns:
-        Exact diagnoses, Physical Guards, consensus, and projected result.
-    """
-
-    predicate_set_capacity = (
-        multi_root.program.physical_predicate_sets.valid.size
-        if current_physical_predicate_set_capacity is None
-        else current_physical_predicate_set_capacity
-    )
-    computation = _project_compiled_knowledge(
-        projection,
-        request,
-        compilation,
-        multi_root,
-        materialize_diagnoses=True,
-        selected_action_id=None,
-        merge_cache_capacity=manifest.caches.merges,
-        knowledge_cache_capacity=manifest.caches.knowledge_queries,
-        correctness_capacities=manifest.correctness,
-        boundary_zero=True,
-        current_license_capacity=current_license_capacity,
-        current_physical_predicate_width=current_physical_predicate_width,
-        current_physical_predicate_set_capacity=(
-            predicate_set_capacity
-        ),
-    )
-    assert isinstance(computation, HSMExactFullDiagnosticComputation)
-    return computation
 
 
 def project_compiled_knowledge(
@@ -11370,7 +10941,6 @@ def project_compiled_knowledge(
         request,
         compilation,
         multi_root,
-        materialize_diagnoses=False,
         selected_action_id=selected_action_id,
         merge_cache_capacity=manifest.caches.merges,
         knowledge_cache_capacity=manifest.caches.knowledge_queries,
@@ -11393,7 +10963,7 @@ def project_profiled_catalogue_knowledge(
     multi_root: CompiledMultiRootSemantics,
     manifest: CapacityManifest,
 ) -> HSMResult:
-    """Project all actions once without retaining correlated diagnoses."""
+    """Project all actions once without retaining correlated worlds."""
 
     selected_license_capacity = selected_action_license_count(
         manifest.topology.num_players,
@@ -11404,7 +10974,6 @@ def project_profiled_catalogue_knowledge(
         request,
         compilation,
         multi_root,
-        materialize_diagnoses=False,
         catalogue_actions=True,
         selected_action_id=None,
         merge_cache_capacity=manifest.caches.merges,
