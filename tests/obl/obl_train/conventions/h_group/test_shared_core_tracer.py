@@ -8,12 +8,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import jaxmarl
 import pytest
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions import h_group
+from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
 from obl.obl_train.conventions.h_group.contract import Classifier, MAX_ACTIONS
 from tests.obl.obl_train.conventions.h_group.physical_csp_oracle import (
@@ -212,30 +214,23 @@ def _assert_selected_profiler_parity(
 def test_boundary_zero_blind_play_violates_in_selected_action_training() -> None:
     """Keep an UNRESOLVED playable meaning symbolic until rule reduction."""
 
-    adapter = h_group.JAXMARLHSMAdapter(
-        h_group.ArchiveReplaySpine(selected_action_num_players=2)
-    )
+    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    adapter = h_group.JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=195,
         deck_order=_standard_deck(),
         num_players=2,
         source_id="shared-core-tracer",
     )
-    legal = jnp.arange(MAX_ACTIONS, dtype=jnp.int16) < 20
-
-    outcome = adapter.evaluate_selected_action(
-        history,
-        target_boundary=0,
-        evidence_boundary=0,
-        perspective_player=0,
-        legal_action_mask=legal,
-        semantic_profile=semantic_profile_from_config({}),
-        selected_action_id=5,
+    outcome = h_group_runtime.evaluate_h_group_selected_action(
+        implementation,
+        h_group_runtime.HGroupLaneState(archive=history.archive),
+        selected_action_id=jnp.asarray(5, dtype=jnp.int8),
     )
 
-    assert bool(outcome.success_valid)
-    assert not bool(outcome.success.final_follow)
-    assert bool(outcome.success.final_violation)
+    assert len(jax.tree.leaves(outcome)) == 2
+    assert not bool(outcome.follows)
+    assert bool(outcome.violates)
 
 
 @pytest.mark.jax

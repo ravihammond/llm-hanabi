@@ -9,6 +9,8 @@ Game behavior.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import jax
 import jax.numpy as jnp
 from flax import struct
@@ -19,6 +21,7 @@ from ..contract import (
     ActionClassification,
     Classifier,
     EvidenceFlag,
+    FollowViolation,
     HSMEvaluationRequest,
     HSMResult,
     ObligationKind,
@@ -28,7 +31,7 @@ from .connections import (
     current_obligation_candidate_card_ids,
     effective_gotten,
 )
-from .hierarchy import project_action_hierarchy
+from .hierarchy import project_action_hierarchy, reduce_hierarchy
 from .plan import SolverPlan, compile_action
 from .solver import (
     TrainingWorldFold,
@@ -36,6 +39,9 @@ from .solver import (
     fold_profiler_worlds,
     fold_training_worlds,
 )
+
+if TYPE_CHECKING:
+    from ..compiler import SelectedActionSemantics
 
 
 @struct.dataclass
@@ -110,7 +116,7 @@ class CatalogueProjection:
 
 def _ready_play_slot(
     boundary: BoundaryPlan,
-    result: HSMResult,
+    semantics: SelectedActionSemantics,
     slot: jnp.ndarray,
 ) -> jnp.ndarray:
     """Return whether the Stable Card in one HSM Hand Slot has a ready Play.
@@ -121,18 +127,17 @@ def _ready_play_slot(
 
     Args:
         boundary: Prepared observer-relative hand geometry and public stacks.
-        result: Retained semantic result containing established connections.
+        semantics: Width-one semantic state containing established connections.
         slot: Scalar HSM Hand Slot selected by the play action.
 
     Returns:
         Whether an established ready connection owns the selected Stable Card.
     """
 
-    connections = result.play_connections
     identity_axis = jnp.arange(25, dtype=jnp.int16)
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis.astype(jnp.uint32))
     prerequisite_possible = (
-        connections.prerequisite_identity_masks[:, :, None]
+        semantics.connection_prerequisite_identity_masks[:, :, None]
         & identity_bits[None, None, :]
     ) != 0
     identity_fulfilled = (
@@ -146,22 +151,25 @@ def _ready_play_slot(
         ~prerequisite_possible | identity_fulfilled[None, None, :],
         axis=2,
     )
-    prerequisite_axis = jnp.arange(connections.prerequisite_card_ids.shape[1])
-    prerequisite_valid = (
-        prerequisite_axis[None, :] < connections.prerequisite_count[:, None]
+    prerequisite_axis = jnp.arange(
+        semantics.connection_prerequisite_identity_masks.shape[1]
     )
-    ready_connection = connections.valid & jnp.all(
+    prerequisite_valid = (
+        prerequisite_axis[None, :] < semantics.connection_prerequisite_count[:, None]
+    )
+    ready_connection = semantics.connection_valid & jnp.all(
         ~prerequisite_valid | prerequisite_fulfilled,
         axis=1,
     )
     return jnp.any(
-        ready_connection & (connections.focus_card_id == boundary.hand_card_ids[slot])
+        ready_connection
+        & (semantics.connection_focus_card_id == boundary.hand_card_ids[slot])
     )
 
 
 def _classify_action(
     boundary: BoundaryPlan,
-    result: HSMResult,
+    semantics: SelectedActionSemantics,
     plan: SolverPlan,
     worlds: WorldFold | TrainingWorldFold,
     qualifying_clue_remains: jnp.ndarray,
@@ -170,7 +178,7 @@ def _classify_action(
 
     Args:
         boundary: Once-prepared observer-relative Replay Boundary.
-        result: Retained semantic facts from historical/clue migration routes.
+        semantics: Retained width-one historical and clue semantic facts.
         plan: Action-local physical and semantic SolverPlan.
         worlds: Exact selected or exhaustive feasible-world fold.
         qualifying_clue_remains: Whether Early Game still has a clue veto.
@@ -182,37 +190,37 @@ def _classify_action(
     slot = plan.slot.astype(jnp.int32)
     known_query = worlds.feasible & worlds.query_known
     save_peer = (
-        (result.card_notes.five_save_identity_mask[slot] != 0)
-        | (result.card_notes.two_save_identity_mask[slot] != 0)
-        | (result.card_notes.critical_save_identity_mask[slot] != 0)
+        (semantics.five_save_identity_mask[slot] != 0)
+        | (semantics.two_save_identity_mask[slot] != 0)
+        | (semantics.critical_save_identity_mask[slot] != 0)
     )
     play_follow = (
         plan.active
         & plan.is_play
-        & (known_query | _ready_play_slot(boundary, result, slot))
+        & (known_query | _ready_play_slot(boundary, semantics, slot))
         & ~save_peer
     )
     current_candidate = current_obligation_candidate_card_ids(
-        obligation_valid=result.obligations.valid,
-        obligation_candidate_card_ids=result.obligations.candidate_card_ids,
+        obligation_valid=semantics.obligation_valid,
+        obligation_candidate_card_ids=semantics.obligation_candidate_card_ids,
         obligation_current_candidate_index=(
-            result.obligations.current_candidate_index
+            semantics.obligation_current_candidate_index
         ),
     )
     selected_obligation = (
         plan.active
         & plan.is_play
-        & result.obligations.valid
-        & (result.obligations.owner_player == boundary.actor)
+        & semantics.obligation_valid
+        & (semantics.obligation_owner_player == boundary.actor)
         & (current_candidate == boundary.hand_card_ids[slot])
     )
     prompt_follow = jnp.any(
         selected_obligation
-        & (result.obligations.kind == int(ObligationKind.PROMPT))
+        & (semantics.obligation_kind == int(ObligationKind.PROMPT))
     )
     finesse_follow = jnp.any(
         selected_obligation
-        & (result.obligations.kind == int(ObligationKind.FINESSE))
+        & (semantics.obligation_kind == int(ObligationKind.FINESSE))
     )
     play_violation = plan.active & plan.is_play & ~(
         play_follow | prompt_follow | finesse_follow
@@ -227,13 +235,13 @@ def _classify_action(
     effective_gotten_by_card = effective_gotten(
         boundary.replay.literal_gotten_before[boundary.replay.target_boundary],
         obligation_valid=(
-            result.obligations.valid
-            & (result.obligations.owner_player == boundary.actor)
+            semantics.obligation_valid
+            & (semantics.obligation_owner_player == boundary.actor)
         ),
-        obligation_kind=result.obligations.kind,
-        obligation_candidate_card_ids=result.obligations.candidate_card_ids,
+        obligation_kind=semantics.obligation_kind,
+        obligation_candidate_card_ids=semantics.obligation_candidate_card_ids,
         obligation_current_candidate_index=(
-            result.obligations.current_candidate_index
+            semantics.obligation_current_candidate_index
         ),
     )
     effective_gotten_by_slot = effective_gotten_by_card[
@@ -308,10 +316,41 @@ def analyze_action(
         Current-action facts ready for hierarchy projection.
     """
 
+    from ..compiler import select_action_semantics
+
+    return analyze_selected_semantics(
+        boundary,
+        request,
+        action_id,
+        select_action_semantics(result, action_id),
+        qualifying_clue_remains,
+    )
+
+
+def analyze_selected_semantics(
+    boundary: BoundaryPlan,
+    request: HSMEvaluationRequest,
+    action_id: jnp.ndarray,
+    semantics: SelectedActionSemantics,
+    qualifying_clue_remains: jnp.ndarray,
+) -> CurrentActionFacts:
+    """Analyze one selected action from width-one retained semantic state.
+
+    Args:
+        boundary: Workflow's once-prepared observer-relative boundary.
+        request: Selected-action evaluation coordinate.
+        action_id: Already-authority-legal Canonical Action ID.
+        semantics: Width-one semantic state retained from the shared compiler.
+        qualifying_clue_remains: Whether an opening clue veto remains.
+
+    Returns:
+        Current-action facts ready for hierarchy projection.
+    """
+
     plan = compile_action(boundary, request, action_id)
     return _classify_action(
         boundary,
-        result,
+        semantics,
         plan,
         fold_training_worlds(plan),
         qualifying_clue_remains,
@@ -336,8 +375,11 @@ def _analyze_profiler_action(
         Current-action facts and branch counts for both projections.
     """
 
+    from ..compiler import select_action_semantics
+
     plan = compile_action(boundary, request, action_id)
     worlds = fold_profiler_worlds(plan)
+    semantics = select_action_semantics(result, action_id)
     clue_meaning = jnp.any(
         result.action_classification.focused_meaning_mask,
         axis=1,
@@ -366,7 +408,7 @@ def _analyze_profiler_action(
     return ProfiledClassification(
         classification=_classify_action(
             boundary,
-            result,
+            semantics,
             plan,
             worlds,
             qualifying_clue_remains,
@@ -487,6 +529,60 @@ def project_selected_action(
     )
     safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
     return _project_current_action_facts(classification, analyzed, safe_action)
+
+
+def project_selected_follow_violation(
+    boundary: BoundaryPlan,
+    request: HSMEvaluationRequest,
+    action_id: jnp.ndarray,
+    semantics: SelectedActionSemantics,
+    qualifying_clue_remains: jnp.ndarray,
+) -> FollowViolation:
+    """Reduce one selected action without publishing an action table.
+
+    Args:
+        boundary: Once-prepared observer-relative boundary.
+        request: Selected-action evaluation coordinate.
+        action_id: Already-authority-legal Canonical Action ID.
+        semantics: Width-one semantic facts produced by the shared solve.
+        qualifying_clue_remains: Whether an opening clue veto remains.
+
+    Returns:
+        The hierarchy-resolved Follow and Violation pair.
+    """
+
+    analyzed = analyze_selected_semantics(
+        boundary,
+        request,
+        action_id,
+        semantics,
+        qualifying_clue_remains,
+    )
+    rule_follow = semantics.rule_follow
+    rule_violation = semantics.rule_violation
+    for classifier, follow, violation in (
+        (Classifier.PLAY_RESPONSE, analyzed.play_follow, analyzed.play_violation),
+        (Classifier.PROMPT_RESPONSE, analyzed.prompt_follow, False),
+        (Classifier.FINESSE_RESPONSE, analyzed.finesse_follow, False),
+        (
+            Classifier.TRASH_BEFORE_CHOP,
+            analyzed.trash_follow,
+            analyzed.trash_violation,
+        ),
+        (Classifier.EARLY_GAME, analyzed.early_follow, analyzed.early_violation),
+    ):
+        row = int(classifier)
+        rule_follow = rule_follow.at[row].set(
+            jnp.where(analyzed.active, follow, rule_follow[row])
+        )
+        rule_violation = rule_violation.at[row].set(
+            jnp.where(analyzed.active, violation, rule_violation[row])
+        )
+    hierarchy = reduce_hierarchy(rule_follow, rule_violation)
+    return FollowViolation(
+        follows=hierarchy.follow,
+        violates=hierarchy.violation,
+    )
 
 
 def project_profiler_catalogue(

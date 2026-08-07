@@ -176,13 +176,15 @@ def get_convention_runtime(
             forbidden_fields=_LEGACY_H_GROUP_FIELDS,
             route=CANONICAL_H_GROUP,
         )
+        semantic_profile = h_group.semantic_profile_from_config(config)
         return HGroupRuntime(
             implementation=h_group.ArchiveReplaySpine(
                 selected_action_num_players=int(
                     config.get("ENV_KWARGS", {}).get("num_agents", 2)
-                )
+                ),
+                semantic_profile=semantic_profile,
             ),
-            semantic_profile=h_group.semantic_profile_from_config(config),
+            semantic_profile=semantic_profile,
         )
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

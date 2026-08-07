@@ -31,8 +31,6 @@ from conventions.base import BaseConventionRewardWrapper
 from conventions.resolved import ResolvedConventionClassifier
 from conventions.utils import HGroupRuntime, get_verifier
 from obl.obl_train.conventions import h_group
-from obl.obl_train.conventions.h_group.contract import empty_hsm_result
-from obl.obl_train.conventions.h_group.outcomes import selected_action_outcome
 from wrappers import ConventionRewardLogWrapper
 
 train = importlib.import_module("train")
@@ -41,26 +39,12 @@ train = importlib.import_module("train")
 class _FastHGroup(h_group.ArchiveReplaySpine):
     """Conforming exact evaluator for the canonical training smoke test."""
 
-    def evaluate_hsm(
-        self,
-        archive,
-        request,
-        *,
-        output_mode,
-        selected_action_id,
-    ):
-        assert isinstance(output_mode, h_group.SelectedActionMode)
-        assert selected_action_id is not None
-        result = empty_hsm_result(
-            generation_id=archive.generation_id,
-            request=request,
+    def evaluate_selected(self, archive, selected_action_id):
+        del archive, selected_action_id
+        return h_group.FollowViolation(
+            follows=jnp.asarray(False, dtype=jnp.bool_),
+            violates=jnp.asarray(False, dtype=jnp.bool_),
         )
-        result = result.replace(
-            action_classification=result.action_classification.replace(
-                available=jnp.asarray(True, dtype=jnp.bool_),
-            )
-        )
-        return selected_action_outcome(result, request, selected_action_id)
 
 
 def _compose_constrained_ippo_config(**overrides):

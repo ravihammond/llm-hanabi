@@ -13,6 +13,7 @@ from .contract import (
     ActionTimeClassificationRecord,
     CanonicalTransition,
     FullDiagnosticMode,
+    FollowViolation,
     GroundedRepair,
     HSMEvaluationRequest,
     HSMFullDiagnosticOutcome,
@@ -48,6 +49,13 @@ class HSMImplementation(Protocol[ArchiveState]):
         repair: GroundedRepair,
     ) -> ArchiveState:
         """Admit one authority-validated Grounded Repair."""
+
+    def evaluate_selected(
+        self,
+        archive: ArchiveState,
+        selected_action_id: jnp.ndarray,
+    ) -> FollowViolation:
+        """Classify one already-authority-legal Canonical Action ID."""
 
     @overload
     def evaluate_hsm(

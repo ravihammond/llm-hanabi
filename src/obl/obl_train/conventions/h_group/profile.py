@@ -241,7 +241,6 @@ def _initialize_profile_environment(
         hsm,
         generation_id=generation_id_from_game_seed_key(reset_key),
         boundary_zero_game=boundary_zero_from_jaxmarl_state(authority_state),
-        semantic_profile=semantic_profile,
     )
     state = _ProfileStepState(
         authority_state=authority_state,

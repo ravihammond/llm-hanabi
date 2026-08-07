@@ -97,7 +97,6 @@ def make_train(config, run_name, wandb_run_name):
         env = h_group.HGroupWrapper(
             env,
             implementation=convention_runtime.implementation,
-            semantic_profile=convention_runtime.semantic_profile,
         )
     else:
         num_convs = len(config["CONVENTIONS"])
@@ -434,7 +433,6 @@ def make_train(config, run_name, wandb_run_name):
                             -1,
                             dtype=jnp.int32,
                         ),
-                        evaluate_hsm=jnp.asarray(True, dtype=jnp.bool_),
                     ),
                 )
 
@@ -857,18 +855,19 @@ def make_train(config, run_name, wandb_run_name):
                             actor_mask_TM * actor_losses_TM
                         ).sum() / actor_mask_TM.sum()
 
-                        # Convention action masking loss: minimize policy mass on non-convention
-                        # actions (when convention applies, conv_action_idxs = 1 on convention
-                        # actions; we penalize prob on the rest). Normalize by acting steps
-                        # so CONV_ACTION_MASKING_COEF is scale-invariant.
-                        conv_action_idxs_TMA = traj_batch_TM_.conv_action_idxs
-                        not_conv_action_idxs_TMA = 1.0 - conv_action_idxs_TMA
-                        prob_TMA = jax.nn.softmax(action_logits_TMA, axis=-1)
-                        prob_not_conv_action_TM = (prob_TMA * not_conv_action_idxs_TMA).sum(axis=-1)
-                        conv_action_masking_loss = (
-                            (actor_mask_TM * prob_not_conv_action_TM).sum()
-                            / (actor_mask_TM.sum() + 1e-8)
-                        ) 
+                        if not h_group_route:
+                            # Legacy convention training can penalize policy
+                            # mass on actions outside its convention mask.
+                            conv_action_idxs_TMA = traj_batch_TM_.conv_action_idxs
+                            not_conv_action_idxs_TMA = 1.0 - conv_action_idxs_TMA
+                            prob_TMA = jax.nn.softmax(action_logits_TMA, axis=-1)
+                            prob_not_conv_action_TM = (
+                                prob_TMA * not_conv_action_idxs_TMA
+                            ).sum(axis=-1)
+                            conv_action_masking_loss = (
+                                (actor_mask_TM * prob_not_conv_action_TM).sum()
+                                / (actor_mask_TM.sum() + 1e-8)
+                            )
 
                         # Entropy bonus encourages exploration.
                         entropy = (
@@ -879,8 +878,12 @@ def make_train(config, run_name, wandb_run_name):
                             actor_loss
                             + config["VF_COEF"] * value_loss
                             - config["ENT_COEF"] * entropy
-                            + config.get("CONV_ACTION_MASKING_COEF", 0.0) * conv_action_masking_loss
                         )
+                        if not h_group_route:
+                            total_loss += (
+                                config.get("CONV_ACTION_MASKING_COEF", 0.0)
+                                * conv_action_masking_loss
+                            )
 
                         # EXTRA DIAGNOSTICS
                         clip_frac = (
@@ -889,14 +892,16 @@ def make_train(config, run_name, wandb_run_name):
                         ).sum() / actor_mask_TM.sum()
                         ratio = ratio_TM.mean()
 
-                        return total_loss, (
+                        loss_metrics = (
                             value_loss,
                             actor_loss,
                             entropy,
                             clip_frac,
                             ratio,
-                            conv_action_masking_loss,
                         )
+                        if not h_group_route:
+                            loss_metrics += (conv_action_masking_loss,)
+                        return total_loss, loss_metrics
 
                     if config["TRAIN_POLICY"]:
                         # Compute gradients for actor-critic.
@@ -1089,7 +1094,6 @@ def make_train(config, run_name, wandb_run_name):
                 "entropy": loss_info[1][2],
                 "clip_frac": loss_info[1][3],
                 "ratio": loss_info[1][4],
-                "conv_action_masking_loss": loss_info[1][5],
                 "valid_percentage_hands": bm_metrics["valid_percentage_hands"],
                 "entropy_learned_BM": bm_metrics["entropy_legal"],
                 "entropy_count_BM": bm_metrics["entropy_count"],
@@ -1097,6 +1101,8 @@ def make_train(config, run_name, wandb_run_name):
                 "entropy_belief_model": bm_loss_info[1][0],
                 "loss_count": bm_loss_info[1][1],
             }
+            if not h_group_route:
+                metric["loss"]["conv_action_masking_loss"] = loss_info[1][5]
 
             jax.experimental.io_callback(log_global_metrics, None, metric, update_steps, env_reward, convention_reward, process_id)
             rng = update_state[-1]

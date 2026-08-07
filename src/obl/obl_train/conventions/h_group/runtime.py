@@ -17,19 +17,13 @@ from .archive import HSMArchiveState
 from .config import SemanticProfile
 from .contract import (
     MAX_ACTIONS,
-    NUM_CLASSIFIERS,
-    ActionTimeClassificationRecord,
     BoundaryZeroGame,
+    FollowViolation,
     GroundedRepair,
-    HSMEvaluationFailure,
     HSMEvaluationRequest,
     HSMProfiledCatalogueComputation,
     HSMProfileTelemetry,
-    HSMSelectedActionProjection,
-    SelectedActionMode,
-    empty_hsm_result,
 )
-from .outcomes import selected_action_outcome
 from .workflow_adapters import canonical_transition_from_action_id
 
 
@@ -44,16 +38,13 @@ class HGroupRuntime:
 
 @struct.dataclass
 class HGroupLaneState:
-    """HSM runtime memory owned by exactly one live environment lane.
+    """HSM Archive State owned by exactly one environment lane.
 
-    Ordinary rollout carry owns only the archive and the latest typed failure.
-    Selected-action classifications leave the lane only as detached
-    :class:`ActionTimeClassificationRecord` values.
+    Attributes:
+        archive: Current generation-scoped archive for this lane.
     """
 
     archive: HSMArchiveState
-    failure_valid: jnp.ndarray
-    failure: HSMEvaluationFailure
 
 
 def initialize_h_group_lane(
@@ -61,7 +52,6 @@ def initialize_h_group_lane(
     *,
     generation_id: jnp.ndarray,
     boundary_zero_game: BoundaryZeroGame,
-    semantic_profile: SemanticProfile,
 ) -> HGroupLaneState:
     """Initialize one Archive Generation without evaluating HSM semantics.
 
@@ -69,77 +59,34 @@ def initialize_h_group_lane(
         implementation: Canonical replay-and-solve implementation.
         generation_id: Nonzero opaque identity for this lane generation.
         boundary_zero_game: Authority-normalized initial physical layout.
-        semantic_profile: Profile used only to shape the inactive failure value.
 
     Returns:
         Fixed-shape lane state suitable for ``jit``, ``vmap``, and ``scan``.
     """
 
     archive = implementation.initialize_archive(generation_id, boundary_zero_game)
-    return _lane_without_failure(archive, semantic_profile)
+    return HGroupLaneState(archive=jax.lax.stop_gradient(archive))
 
 
 def evaluate_h_group_selected_action(
     implementation: HSMImplementation[HSMArchiveState],
     lane: HGroupLaneState,
     *,
-    perspective_player: jnp.ndarray,
-    legal_action_mask: jnp.ndarray,
     selected_action_id: jnp.ndarray,
-    semantic_profile: SemanticProfile,
-) -> tuple[HGroupLaneState, ActionTimeClassificationRecord, jnp.ndarray]:
-    """Evaluate and detach exactly one acting-player pre-action classification.
+) -> FollowViolation:
+    """Evaluate exactly one trusted acting-player pre-action classification.
 
     Args:
         implementation: Canonical replay-and-solve implementation.
-        lane: Current lane-owned archive and failure state.
-        perspective_player: Acting player at the current Replay Boundary.
-        legal_action_mask: Sole physical legal mask on the fixed HSM axis.
+        lane: Current lane-owned archive.
         selected_action_id: Authority-selected Canonical Action ID.
-        semantic_profile: Stable semantic profile for this decision.
 
     Returns:
-        Updated failure state, detached action-time record, and success flag.
-
-    Raises:
-        ValueError: If an eager request does not have the compiled schema.
+        Detached width-one Follow and Violation result.
     """
 
-    _validate_decision_schema(
-        perspective_player,
-        legal_action_mask,
-        selected_action_id=selected_action_id,
-    )
-    boundary = lane.archive.transition_count.astype(jnp.int16)
-    request = _evaluation_request(
-        lane.archive,
-        target_boundary=boundary,
-        evidence_boundary=boundary,
-        perspective_player=perspective_player,
-        legal_action_mask=legal_action_mask,
-        semantic_profile=semantic_profile,
-    )
-    outcome = implementation.evaluate_hsm(
-        lane.archive,
-        request,
-        output_mode=SelectedActionMode(),
-        selected_action_id=selected_action_id,
-    )
-    success_valid = outcome.success_valid
-    action_time = _capture_selected_action_time(outcome.success)
-    action_time = jax.tree.map(
-        lambda value: jnp.where(success_valid, value, jnp.zeros_like(value)),
-        action_time,
-    )
-    updated = lane.replace(
-        failure_valid=~success_valid,
-        failure=outcome.failure,
-    )
-    return (
-        jax.lax.stop_gradient(updated),
-        jax.lax.stop_gradient(action_time),
-        success_valid,
-    )
+    result = implementation.evaluate_selected(lane.archive, selected_action_id)
+    return jax.lax.stop_gradient(result)
 
 
 def evaluate_h_group_profiled_catalogue(
@@ -185,63 +132,15 @@ def evaluate_h_group_profiled_catalogue(
             include_decisions=include_decisions,
         )
     )
-    updated = lane.replace(
-        failure_valid=computation.failure_valid,
-        failure=computation.failure,
-    )
     telemetry = computation.telemetry.replace(
         semantic_result_valid=computation.success_valid,
         failure_category=computation.failure.category,
         failure_phase=computation.failure.phase,
     )
     return (
-        jax.lax.stop_gradient(updated),
+        lane,
         computation.success_valid,
         jax.lax.stop_gradient(telemetry),
-    )
-
-
-def skip_h_group_selected_action(
-    lane: HGroupLaneState,
-    *,
-    perspective_player: jnp.ndarray,
-    selected_action_id: jnp.ndarray,
-    semantic_profile: SemanticProfile,
-) -> tuple[HGroupLaneState, ActionTimeClassificationRecord, jnp.ndarray]:
-    """Return an inactive classification while retaining the archive.
-
-    This is the profiler traversal branch of the production step. It advances
-    physical history through :func:`complete_h_group_step` without invoking the
-    HSM compiler or solver.
-
-    Args:
-        lane: Current lane-owned archive and failure state.
-        perspective_player: Acting player at the current Replay Boundary.
-        selected_action_id: Authority-selected Canonical Action ID.
-        semantic_profile: Stable semantic profile for the eventual target.
-
-    Returns:
-        The unchanged evaluated lane, a zero-valued action-time record, and a
-        successful transition flag.
-    """
-
-    boundary = lane.archive.transition_count.astype(jnp.int16)
-    action_time = ActionTimeClassificationRecord(
-        generation_id=lane.archive.generation_id,
-        target_boundary=boundary,
-        evidence_boundary=boundary,
-        perspective_player=perspective_player,
-        semantic_profile_id=semantic_profile.profile_id,
-        selected_action_id=selected_action_id,
-        final_follow=jnp.asarray(False, dtype=jnp.bool_),
-        final_violation=jnp.asarray(False, dtype=jnp.bool_),
-        rule_follow_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
-        rule_violation_mask=jnp.zeros((NUM_CLASSIFIERS,), dtype=jnp.bool_),
-    )
-    return (
-        lane,
-        jax.lax.stop_gradient(action_time),
-        jnp.asarray(True, dtype=jnp.bool_),
     )
 
 
@@ -250,18 +149,16 @@ def advance_h_group_lane(
     lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
-    evaluation_succeeded: jnp.ndarray,
 ) -> HGroupLaneState:
-    """Record one accepted action only after selected-action evaluation succeeds.
+    """Record one accepted authority-legal action.
 
     Args:
         implementation: Canonical replay-and-solve implementation.
         lane: Lane whose current archive governed policy choice.
         selected_action_id: Accepted Canonical Action ID selected by the policy.
-        evaluation_succeeded: Whether exact selected-action evaluation succeeded.
 
     Returns:
-        Advanced lane, or the unchanged lane after an HSM failure.
+        Advanced lane.
     """
 
     def advance(_: None) -> HSMArchiveState:
@@ -271,36 +168,26 @@ def advance_h_group_lane(
         )
         return implementation.record_transition(lane.archive, transition)
 
-    if isinstance(evaluation_succeeded, jax.core.Tracer):
-        archive = jax.lax.cond(
-            evaluation_succeeded,
-            advance,
-            lambda _: lane.archive,
-            operand=None,
-        )
-    else:
-        archive = advance(None) if bool(evaluation_succeeded) else lane.archive
+    archive = advance(None)
     return jax.lax.stop_gradient(lane.replace(archive=archive))
 
 
 def h_group_constraint_info(
-    action_time: ActionTimeClassificationRecord,
+    result: FollowViolation,
     *,
     num_agents: int,
     acting_agent_index: jnp.ndarray | None = None,
 ) -> dict[str, jnp.ndarray]:
-    """Project one detached selected-action record onto the constraint boundary.
+    """Project one detached selected-action result onto the constraint boundary.
 
     The canonical HSM supplies only semantic classification. This projection
     therefore emits raw binary Follow and Violation with their acting-agent
     ownership; it does not accept or modify rewards or legal-action masks.
 
     Args:
-        action_time: Immutable pre-transition selected-action classification.
+        result: Immutable pre-transition selected-action classification.
         num_agents: Static number of agents in the wrapped environment.
-        acting_agent_index: Optional authority-agent index occupying the acting
-            physical seat. Defaults to the HSM perspective when seat order is
-            identity.
+        acting_agent_index: Authority-agent index occupying the acting seat.
 
     Returns:
         Stop-gradient rollout info containing ``hsm_follow``,
@@ -308,14 +195,15 @@ def h_group_constraint_info(
         ``[num_agents]``.
 
     Raises:
-        ValueError: If eager code supplies an unsupported player count or an
-            action-time perspective outside that topology.
+        ValueError: If the player count or acting-agent index violates the
+            supported scalar schema.
     """
 
     if num_agents < 2 or num_agents > 5:
         raise ValueError("HSM constraint projection requires two to five agents")
-    perspective = action_time.perspective_player
-    acting_agent = perspective if acting_agent_index is None else acting_agent_index
+    if acting_agent_index is None:
+        raise ValueError("acting agent index is required for FollowViolation")
+    acting_agent = acting_agent_index
     # Eager validation gives callers an actionable error without attempting to
     # concretize a dynamic player index while this projection is JAX-traced.
     if acting_agent.shape != () or acting_agent.dtype != jnp.dtype(jnp.int8):
@@ -327,8 +215,8 @@ def h_group_constraint_info(
 
     is_acting_player = jnp.arange(num_agents, dtype=jnp.int8) == acting_agent
     acting_mask = is_acting_player.astype(jnp.float32)
-    hsm_follow = acting_mask * action_time.final_follow.astype(jnp.float32)
-    hsm_violation = acting_mask * action_time.final_violation.astype(jnp.float32)
+    hsm_follow = acting_mask * result.follows.astype(jnp.float32)
+    hsm_violation = acting_mask * result.violates.astype(jnp.float32)
     return jax.lax.stop_gradient(
         {
             "is_acting_player": is_acting_player,
@@ -355,13 +243,10 @@ def step_h_group_lane(
     implementation: HSMImplementation[HSMArchiveState],
     lane: HGroupLaneState,
     *,
-    perspective_player: jnp.ndarray,
-    legal_action_mask: jnp.ndarray,
     selected_action_id: jnp.ndarray,
     replacement_generation_id: jnp.ndarray,
     replacement_boundary_zero_game: BoundaryZeroGame,
-    semantic_profile: SemanticProfile,
-) -> tuple[HGroupLaneState, ActionTimeClassificationRecord, jnp.ndarray]:
+) -> tuple[HGroupLaneState, FollowViolation, jnp.ndarray]:
     """Evaluate and record an accepted action before automatic reset.
 
     The replacement layout is supplied on every step because compiled branches
@@ -371,36 +256,28 @@ def step_h_group_lane(
     Args:
         implementation: Canonical replay-and-solve implementation.
         lane: Lane with the pre-action HSM Archive State.
-        perspective_player: Acting player at the current Replay Boundary.
-        legal_action_mask: Authority legal actions on the fixed HSM axis.
         selected_action_id: Accepted Canonical Action ID selected by the policy.
         replacement_generation_id: Identity reserved for an auto-reset game.
         replacement_boundary_zero_game: Auto-reset physical layout.
-        semantic_profile: Profile used to shape replacement failure state.
 
     Returns:
-        Active post-step lane, detached old-generation action-time record, and
+        Active post-step lane, detached old-generation classification, and
         whether the old generation ended and was replaced.
     """
 
-    evaluated, action_time, success = evaluate_h_group_selected_action(
+    result = evaluate_h_group_selected_action(
         implementation,
         lane,
-        perspective_player=perspective_player,
-        legal_action_mask=legal_action_mask,
         selected_action_id=selected_action_id,
-        semantic_profile=semantic_profile,
     )
     active, terminal = complete_h_group_step(
         implementation,
-        evaluated,
+        lane,
         selected_action_id=selected_action_id,
-        evaluation_succeeded=success,
         replacement_generation_id=replacement_generation_id,
         replacement_boundary_zero_game=replacement_boundary_zero_game,
-        semantic_profile=semantic_profile,
     )
-    return active, action_time, terminal
+    return active, result, terminal
 
 
 def complete_h_group_step(
@@ -408,21 +285,17 @@ def complete_h_group_step(
     lane: HGroupLaneState,
     *,
     selected_action_id: jnp.ndarray,
-    evaluation_succeeded: jnp.ndarray,
     replacement_generation_id: jnp.ndarray,
     replacement_boundary_zero_game: BoundaryZeroGame,
-    semantic_profile: SemanticProfile,
 ) -> tuple[HGroupLaneState, jnp.ndarray]:
-    """Advance a successful selected action and replace a terminal generation.
+    """Advance an accepted selected action and replace a terminal generation.
 
     Args:
         implementation: Canonical replay-and-solve implementation.
-        lane: Lane containing the selected-action evaluation outcome.
+        lane: Lane containing the pre-action HSM Archive State.
         selected_action_id: Authority-accepted Canonical Action ID.
-        evaluation_succeeded: Whether selected-action evaluation succeeded.
         replacement_generation_id: Identity reserved for an auto-reset game.
         replacement_boundary_zero_game: Auto-reset physical layout.
-        semantic_profile: Profile used to shape replacement failure state.
 
     Returns:
         Active post-step lane and whether the old Archive Generation ended.
@@ -432,17 +305,15 @@ def complete_h_group_step(
         implementation,
         lane,
         selected_action_id=selected_action_id,
-        evaluation_succeeded=evaluation_succeeded,
     )
     boundary = advanced.archive.transition_count
-    terminal = evaluation_succeeded & advanced.archive.terminal[boundary]
+    terminal = advanced.archive.terminal[boundary]
 
     def reset(_: None) -> HGroupLaneState:
         return initialize_h_group_lane(
             implementation,
             generation_id=replacement_generation_id,
             boundary_zero_game=replacement_boundary_zero_game,
-            semantic_profile=semantic_profile,
         )
 
     def keep(_: None) -> HGroupLaneState:
@@ -453,55 +324,6 @@ def complete_h_group_step(
     else:
         active = reset(None) if bool(terminal) else keep(None)
     return active, terminal
-
-
-def _lane_without_failure(
-    archive: HSMArchiveState,
-    semantic_profile: SemanticProfile,
-) -> HGroupLaneState:
-    boundary = archive.transition_count.astype(jnp.int16)
-    empty_legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
-    request = _evaluation_request(
-        archive,
-        target_boundary=boundary,
-        evidence_boundary=boundary,
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        legal_action_mask=empty_legal,
-        semantic_profile=semantic_profile,
-    )
-    empty_result = empty_hsm_result(
-        generation_id=archive.generation_id,
-        request=request,
-    )
-    padding_failure = selected_action_outcome(
-        empty_result,
-        request,
-        jnp.asarray(0, dtype=jnp.int8),
-    ).failure
-    return HGroupLaneState(
-        archive=jax.lax.stop_gradient(archive),
-        failure_valid=jnp.asarray(False, dtype=jnp.bool_),
-        failure=padding_failure,
-    )
-
-
-def _capture_selected_action_time(
-    projection: HSMSelectedActionProjection,
-) -> ActionTimeClassificationRecord:
-    """Detach the selected-mode projection without constructing diagnostics."""
-
-    return ActionTimeClassificationRecord(
-        generation_id=projection.generation_id,
-        target_boundary=projection.target_boundary,
-        evidence_boundary=projection.evidence_boundary,
-        perspective_player=projection.perspective_player,
-        semantic_profile_id=projection.semantic_profile_id,
-        selected_action_id=projection.selected_action_id,
-        final_follow=projection.final_follow,
-        final_violation=projection.final_violation,
-        rule_follow_mask=projection.rule_follow_mask,
-        rule_violation_mask=projection.rule_violation_mask,
-    )
 
 
 def _evaluation_request(
@@ -525,32 +347,6 @@ def _evaluation_request(
         legal_action_mask=legal_action_mask,
         semantic_profile=semantic_profile,
     )
-
-
-def _validate_decision_schema(
-    perspective_player: jnp.ndarray,
-    legal_action_mask: jnp.ndarray,
-    *,
-    selected_action_id: jnp.ndarray,
-) -> None:
-    if perspective_player.shape != () or perspective_player.dtype != jnp.dtype(
-        jnp.int8
-    ):
-        raise ValueError("perspective player violates its fixed scalar schema")
-    if legal_action_mask.shape != (
-        MAX_ACTIONS,
-    ) or legal_action_mask.dtype != jnp.dtype(jnp.bool_):
-        raise ValueError("legal action mask violates its fixed schema")
-    if selected_action_id.shape != () or selected_action_id.dtype != jnp.dtype(
-        jnp.int8
-    ):
-        raise ValueError("selected action ID violates its fixed scalar schema")
-    if not isinstance(selected_action_id, jax.core.Tracer):
-        action_id = int(selected_action_id)
-        if action_id < 0 or action_id >= legal_action_mask.size:
-            raise ValueError("selected action ID is outside the fixed action axis")
-        if not bool(legal_action_mask[action_id]):
-            raise ValueError("selected action ID is not authority-legal")
 
 
 def _validate_profile_catalogue_schema(

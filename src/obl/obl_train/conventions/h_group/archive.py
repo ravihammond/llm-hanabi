@@ -20,6 +20,7 @@ from .contract import (
     STANDARD_IDENTITY_COPY_COUNTS,
     BoundaryZeroGame,
     CanonicalTransition,
+    FollowViolation,
     FullDiagnosticMode,
     GroundedRepair,
     HSMEvaluationRequest,
@@ -39,6 +40,7 @@ from .outcomes import (
 )
 
 if TYPE_CHECKING:
+    from .config import SemanticProfile
     from .pipeline import HSMStageExecution
 
 
@@ -489,6 +491,7 @@ class ArchiveReplaySpine:
         *,
         stage_executor: HSMStageExecution | None = None,
         selected_action_num_players: int | None = None,
+        semantic_profile: SemanticProfile | None = None,
     ) -> None:
         """Initialize the replay spine with the shared stage lifecycle.
 
@@ -499,23 +502,73 @@ class ArchiveReplaySpine:
             selected_action_num_players: Optional static topology for directly
                 traced selected-action evaluation. Concrete eager evaluations
                 infer the archive topology when this is omitted.
+            semantic_profile: Static Level-1 training configuration.
         """
 
-        from .manifests import (
-            generate_fixed_profile_catalogue_manifest,
-            generate_fixed_selected_action_manifest,
-        )
+        from .manifests import generate_fixed_selected_action_manifest
 
         self._stage_executor = stage_executor
+        if semantic_profile is None:
+            from .config import semantic_profile_from_config
+
+            semantic_profile = semantic_profile_from_config({})
+        self._semantic_profile = semantic_profile
         self._selected_action_manifest = (
             generate_fixed_selected_action_manifest(selected_action_num_players)
             if selected_action_num_players is not None
             else None
         )
-        self._profile_catalogue_manifest = (
-            generate_fixed_profile_catalogue_manifest(selected_action_num_players)
-            if selected_action_num_players is not None
-            else None
+
+    def evaluate_selected(
+        self,
+        archive: HSMArchiveState,
+        selected_action_id: jnp.ndarray,
+    ) -> FollowViolation:
+        """Classify one trusted selected action through the width-one projection.
+
+        Args:
+            archive: HSM Archive State at the pre-action Replay Boundary.
+            selected_action_id: Already-authority-legal Canonical Action ID.
+
+        Returns:
+            The hierarchy-resolved Follow and Violation pair.
+
+        Raises:
+            TypeError: If traced evaluation has no configured static topology.
+        """
+
+        from .manifests import generate_fixed_selected_action_manifest
+        from .pipeline import evaluate_selected_action_jax
+
+        manifest = self._selected_action_manifest
+        if manifest is None:
+            if isinstance(archive.num_players, jax.core.Tracer):
+                raise TypeError(
+                    "traced selected-action evaluation requires a static topology"
+                )
+            manifest = generate_fixed_selected_action_manifest(int(archive.num_players))
+        boundary = archive.transition_count.astype(jnp.int16)
+        hand_size = archive.hand_size.astype(jnp.int8)
+        num_players = archive.num_players.astype(jnp.int8)
+        action_count = (2 * hand_size + 10 * (num_players - 1) + 1).astype(jnp.int8)
+        request = HSMEvaluationRequest(
+            target_boundary=boundary,
+            evidence_boundary=boundary,
+            perspective_player=archive.current_player[boundary].astype(jnp.int8),
+            action_count=action_count,
+            noop_action_id=(action_count - 1).astype(jnp.int8),
+            legal_action_mask=(
+                jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+                .at[selected_action_id.astype(jnp.int32)]
+                .set(True)
+            ),
+            semantic_profile=self._semantic_profile,
+        )
+        return evaluate_selected_action_jax(
+            archive,
+            request,
+            selected_action_id,
+            capacity_manifest=manifest,
         )
 
     def initialize_archive(
@@ -1774,16 +1827,21 @@ class ArchiveReplaySpine:
         ):
             raise ValueError("evaluation request violates its fixed scalar schema")
 
-        capacity_manifest = self._profile_catalogue_manifest
-        if capacity_manifest is None:
-            if isinstance(archive.num_players, jax.core.Tracer):
-                raise TypeError(
-                    "traced catalogue evaluation requires "
-                    "selected_action_num_players to configure a static topology"
-                )
-            capacity_manifest = generate_fixed_profile_catalogue_manifest(
-                int(archive.num_players)
+        selected_manifest = self._selected_action_manifest
+        if selected_manifest is not None:
+            catalogue_num_players = selected_manifest.topology.num_players
+        elif isinstance(archive.num_players, jax.core.Tracer):
+            raise TypeError(
+                "traced catalogue evaluation requires "
+                "selected_action_num_players to configure a static topology"
             )
+        else:
+            catalogue_num_players = int(archive.num_players)
+        # The detailed manifest is profiler-owned and is constructed only when
+        # the profiler projection is requested, never by the training route.
+        capacity_manifest = generate_fixed_profile_catalogue_manifest(
+            catalogue_num_players
+        )
 
         max_transitions = jnp.asarray(
             capacity_manifest.topology.max_transitions,

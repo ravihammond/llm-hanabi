@@ -1,4 +1,4 @@
-"""Reusable JAX production step shared by training and profiling."""
+"""Reusable JAX production step for policy and belief-model training."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class Transition(NamedTuple):
     encoded_state: jnp.ndarray
     hand_plus_deck: jnp.ndarray
     card_knowledge: jnp.ndarray
-    conv_action_idxs: jnp.ndarray
+    conv_action_idxs: jnp.ndarray | None
 
 
 class ProductionStepControl(NamedTuple):
@@ -42,14 +42,10 @@ class ProductionStepControl(NamedTuple):
         authority_action_override: Environment-axis Canonical Action IDs
             applied to each lane's current acting roster player. ``-1`` leaves
             the actor-axis choice unchanged.
-        evaluate_hsm: Runtime scalar requesting HSM work. Each lane combines
-            this request with its own authority legality. Training uses true;
-            one-game profiler traversal uses false until the target turn.
     """
 
     action_override: jnp.ndarray
     authority_action_override: jnp.ndarray
-    evaluate_hsm: jnp.ndarray
 
 
 def make_production_step(
@@ -67,8 +63,8 @@ def make_production_step(
     """Build the production policy, belief, Hanabi, and HSM step.
 
     Static environment and configuration objects are captured once. All
-    per-turn choices, including preset actions and whether this turn evaluates
-    the HSM, remain array inputs so one lowered executable can be reused.
+    per-turn action choices remain array inputs so one lowered executable can
+    be reused.
 
     Args:
         env: Batched JAXMARL-compatible production environment.
@@ -101,11 +97,6 @@ def make_production_step(
             jnp.integer,
         ):
             raise ValueError("authority action override violates its fixed lane schema")
-        if control.evaluate_hsm.shape != () or control.evaluate_hsm.dtype != jnp.dtype(
-            jnp.bool_
-        ):
-            raise ValueError("HSM evaluation control must be a Boolean scalar")
-
         (
             train_state,
             belief_train_state,
@@ -222,76 +213,18 @@ def make_production_step(
         rng, environment_key = jax.random.split(rng)
         environment_keys = jax.random.split(environment_key, num_envs)
         rollout_lambda = rollout_lambda_fn(controller_state)
-        if h_group_route:
-            acting_action = action[acting_actor_index].astype(jnp.int32)
-            acting_action_in_range = (acting_action >= 0) & (
-                acting_action < available_actions.shape[-1] - 1
-            )
-            safe_acting_action = jnp.clip(
-                acting_action,
-                0,
-                available_actions.shape[-1] - 1,
-            )
-            acting_action_legal = acting_action_in_range & (
-                available_actions[
-                    acting_actor_index,
-                    safe_acting_action,
-                ].astype(jnp.bool_)
-            )
-            evaluate_hsm_by_lane = control.evaluate_hsm & acting_action_legal
-
-            def step_batch():
-                """Advance each lane with its authority-local HSM gate."""
-
-                def step_lane(key, state, lane_action, evaluate_hsm):
-                    """Advance one authority lane and its selected-action seam."""
-
-                    return env.step(
-                        key,
-                        state,
-                        lane_action,
-                        rollout_lambda,
-                        evaluate_hsm=evaluate_hsm,
-                    )
-
-                if num_envs == 1:
-                    lane_result = step_lane(
-                        environment_keys[0],
-                        jax.tree.map(lambda value: value[0], env_state),
-                        jax.tree.map(lambda value: value[0], environment_actions),
-                        evaluate_hsm_by_lane[0],
-                    )
-                    return jax.tree.map(
-                        lambda value: jnp.expand_dims(value, axis=0),
-                        lane_result,
-                    )
-                return jax.vmap(step_lane)(
-                    environment_keys,
-                    env_state,
-                    environment_actions,
-                    evaluate_hsm_by_lane,
-                )
-
-            (
-                next_observations,
-                next_env_state,
-                reward_by_agent,
-                next_done_by_agent,
-                info_by_agent,
-            ) = step_batch()
-        else:
-            (
-                next_observations,
-                next_env_state,
-                reward_by_agent,
-                next_done_by_agent,
-                info_by_agent,
-            ) = jax.vmap(env.step, in_axes=(0, 0, 0, None))(
-                environment_keys,
-                env_state,
-                environment_actions,
-                rollout_lambda,
-            )
+        (
+            next_observations,
+            next_env_state,
+            reward_by_agent,
+            next_done_by_agent,
+            info_by_agent,
+        ) = jax.vmap(env.step, in_axes=(0, 0, 0, None))(
+            environment_keys,
+            env_state,
+            environment_actions,
+            rollout_lambda,
+        )
 
         reward = batchify(reward_by_agent, env.agents, num_actors).squeeze()
         next_done = batchify(
@@ -329,10 +262,7 @@ def make_production_step(
 
         available_by_agent = jax.vmap(env.get_legal_moves)(authority_state)
         if h_group_route:
-            convention_actions = jax.tree.map(
-                jnp.zeros_like,
-                available_by_agent,
-            )
+            actor_convention_actions = None
         else:
             get_convention_actions = partial(
                 verifier.get_available_actions,
@@ -343,11 +273,11 @@ def make_production_step(
                 authority_state,
                 available_by_agent,
             )
-        actor_convention_actions = batchify(
-            convention_actions,
-            env.agents,
-            num_actors,
-        ).squeeze()
+            actor_convention_actions = batchify(
+                convention_actions,
+                env.agents,
+                num_actors,
+            ).squeeze()
 
         transition = Transition(
             done=done,
