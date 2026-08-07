@@ -20,7 +20,6 @@ from obl.obl_train.conventions.h_group import profile as hsm_profile
 from obl.obl_train.conventions.h_group import (
     profile_supervisor as hsm_profile_supervisor,
 )
-from obl.obl_train.conventions.h_group.contract import empty_hsm_profile_telemetry
 from obl.obl_train.conventions.h_group.profile import (
     ProfileConfig,
     main,
@@ -66,22 +65,6 @@ _AUTHORITATIVE_HSM_COUNTERS = {
     "decision_choice_attempts": 7,
     "semantic_cells_verified": 4,
 }
-
-
-def test_structured_profiler_reports_local_propagation_work() -> None:
-    """The command result retains same-solve local propagation work."""
-
-    structured = hsm_profile._profile_structured_result(
-        ProfileConfig(replay_boundary=0, preset_action_ids=()),
-        empty_hsm_profile_telemetry(include_decisions=False),
-        timings={},
-        replay_device_dispatches=0,
-        catalogue_device_dispatches=0,
-        canonical_transitions=0,
-    )
-
-    assert structured["schema_version"] == 3
-    assert structured["hsm"]["hierarchy_work"]["local_propagation_steps"] == 0
 
 
 def _worker_source(*statements: str) -> str:
@@ -1502,6 +1485,12 @@ def test_real_installed_boundary_zero_profile(
     assert "\nJAX/XLA TIMING\n" not in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
     assert structured["schema_version"] == 3
+    hierarchy_work = structured["hsm"]["hierarchy_work"]
+    assert hierarchy_work["local_propagation_steps"] > 0
+    assert (
+        hierarchy_work["training_worlds_visited"]
+        <= hierarchy_work["profiler_worlds_visited"]
+    )
     assert structured["coordinates"]["num_players"] == num_players
     assert structured["coordinates"]["replay_boundary"] == 0
     assert [

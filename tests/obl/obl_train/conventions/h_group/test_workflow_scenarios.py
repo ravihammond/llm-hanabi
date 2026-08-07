@@ -1380,6 +1380,32 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
 
 
 @pytest.mark.jax
+def test_profiler_training_work_excludes_skipped_known_play_branch(
+    tmp_path: Path,
+) -> None:
+    """Count only physical branches the training projection would evaluate."""
+
+    json_output = tmp_path / "known-play-training-work.json"
+    _, structured = _run_installed_profiler(
+        json_output,
+        "--seed",
+        "0",
+        "--turn",
+        "1",
+        "--preset-actions",
+        "15",
+        "--num-players",
+        "2",
+    )
+
+    hierarchy_work = structured["hsm"]["hierarchy_work"]
+    assert (
+        hierarchy_work["training_worlds_visited"]
+        <= hierarchy_work["profiler_worlds_visited"]
+    )
+
+
+@pytest.mark.jax
 def test_prompt_owner_uniqueness_matches_installed_profiler(tmp_path: Path) -> None:
     """Publish unique and ambiguous Prompt outcomes from the command seam."""
 

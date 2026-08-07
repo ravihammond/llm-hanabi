@@ -193,10 +193,10 @@ def _supported_identity_membership(
     def support_cell(
         cell: jnp.ndarray,
     ) -> tuple[jnp.ndarray, jnp.ndarray]:
-        """Return supported identity membership for one symbolic cell."""
+        """Return one cell's supported identities and propagation work."""
 
         def support_identity(identity: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
-            """Return whether one identity has a complete physical witness."""
+            """Return one edge's witness support and propagation work."""
 
             edge_present = plan.physical.cell_valid[cell] & (
                 identity_membership[cell, identity]
@@ -289,8 +289,10 @@ def _fold_feasible_worlds(
         exhaustive: Whether to continue after Violation is already immutable.
 
     Returns:
-        Exact feasibility, support, query reductions, and at most one physical
-        witness for each semantic branch.
+        Training receives exact feasibility, support, query reductions, and
+        visited-branch work. The exhaustive profiler additionally receives at
+        most one physical witness per semantic branch and the number of local
+        cardinality rows processed.
     """
 
     base_domains, base_consistent, base_propagation_steps = _propagate_cardinalities(
