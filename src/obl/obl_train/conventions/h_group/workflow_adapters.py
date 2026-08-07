@@ -153,39 +153,6 @@ def boundary_zero_from_deck_order(
     )
 
 
-def assert_hsm_archives_equal(
-    actual: HSMArchiveState,
-    expected: HSMArchiveState,
-    *,
-    ignore_generation_id: bool = False,
-) -> None:
-    """Compare every semantic archive leaf, optionally mapping opaque identity.
-
-    Args:
-        actual: Archive produced by one workflow.
-        expected: Archive to compare against.
-        ignore_generation_id: Whether to map the opaque generation identifier.
-
-    Raises:
-        AssertionError: If structures or correctness-bearing leaves differ.
-    """
-
-    if ignore_generation_id:
-        expected = expected.replace(generation_id=actual.generation_id)
-    actual_paths, actual_tree = jax.tree_util.tree_flatten_with_path(actual)
-    expected_paths, expected_tree = jax.tree_util.tree_flatten_with_path(expected)
-    if actual_tree != expected_tree:
-        raise AssertionError("HSM Archive State structures differ")
-    for (actual_path, actual_leaf), (expected_path, expected_leaf) in zip(
-        actual_paths, expected_paths, strict=True
-    ):
-        if actual_path != expected_path or not bool(
-            jnp.array_equal(actual_leaf, expected_leaf)
-        ):
-            path = jax.tree_util.keystr(actual_path)
-            raise AssertionError(f"HSM Archive State differs at {path}")
-
-
 class _AuthorityAdapter:
     """Shared normalization after an authority has accepted an action."""
 
