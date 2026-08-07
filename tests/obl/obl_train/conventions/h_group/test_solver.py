@@ -1422,43 +1422,6 @@ def test_shared_predicate_formula_gates_license_output_and_connection() -> None:
     assert connection[: int(gated_off.play_connections.count)].tolist() == [False]
 
 
-def test_exact_semantic_atoms_follow_predicate_formula_dependencies() -> None:
-    """Formula-only consumers pull every reachable physical leaf into exact cells."""
-
-    program = _predicate_formula_solver_program()
-    full = h_group_solver._compile_exact_semantic_program(program)
-    selected = h_group_solver._compile_exact_semantic_program(
-        program,
-        selected_action_id=jnp.asarray(0, dtype=jnp.int32),
-    )
-
-    def pairs(semantic):
-        return {
-            (
-                int(semantic.physical_card_id[row]),
-                int(semantic.identity_mask[row]),
-            )
-            for row in range(int(semantic.count))
-        }
-
-    assert pairs(full) == {(0, 1)}
-    assert pairs(selected) == {(0, 1)}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_selected_exact_search_ignores_another_frames_guard() -> None:
     """A counterfactual frame cannot multiply one selected-frame solve."""
 

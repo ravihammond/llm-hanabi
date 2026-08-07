@@ -680,7 +680,25 @@ class SchedulerDiagnostics:
 
 @struct.dataclass
 class ExactSelectedSolveResult:
-    """Selected-action aggregate with no profiler or full-action axes."""
+    """Selected-action aggregate with no profiler or full-action axes.
+
+    Attributes:
+        satisfiable: Whether at least one exact interpretation survives.
+        retained_interpretation_count: Saturating count of surviving exact
+            interpretations.
+        rule_follow_mask: Per-classifier Follow facts for the selected action.
+        rule_violation_mask: Per-classifier Violation facts for the selected
+            action.
+        universal_rule_violation_mask: Per-classifier violations established
+            in every surviving interpretation.
+        final_follow: Hierarchy-resolved Follow classification.
+        final_violation: Hierarchy-resolved Violation classification.
+        universal_final_violation: Whether every surviving interpretation
+            establishes the final Violation classification.
+        decision_count: Number of exact-search decisions in the program.
+        propagation_count: Saturating count of propagation operations.
+        scheduler: Bounded work and cache diagnostics from the exact solve.
+    """
 
     satisfiable: jnp.ndarray
     retained_interpretation_count: jnp.ndarray
@@ -5308,6 +5326,24 @@ def _run_decision_work_arena(
     completed decision state means by supplying ``retain_leaf``; the Work Arena
     itself schedules each exact decision subtree once and never invokes another
     public solver.
+
+    Args:
+        program: Compiled constraint program whose decision and guard axes own
+            the Work Arena shapes.
+        root: Propagated solver state used to initialize every active lane.
+        decision_ids: Fixed-width search order over the program decision axis.
+        search_decision_count: Scalar number of valid entries in
+            ``decision_ids``.
+        aggregate: Initial PyTree reducer state carried across completed leaves.
+        retain_leaf: JAX-compatible reducer that combines one consistent leaf
+            state with the current aggregate without changing its PyTree shape.
+        reverse_values: Whether each finite decision domain is traversed from
+            its highest identity bit to its lowest.
+        active_work_window: Positive static lane count for bounded subtree
+            scheduling.
+
+    Returns:
+        The final reducer state and saturating scheduler diagnostics.
     """
 
     decision_capacity = program.decisions.valid.shape[0]

@@ -31,10 +31,25 @@ bounded requested detail, and work counters.
 
 The directly owned runtime family (`contract.py`, `compiler.py`, `solver.py`,
 `semantics.py`, `outcomes.py`, `pipeline.py`, and `manifests.py`) contracts from
-29,810 to 23,998 lines. `semantics.py`, the host serializer/materializer, is
+29,810 to 24,033 lines. `semantics.py`, the host serializer/materializer, is
 deleted completely. Full-diagnostic DTOs, staged execution, correlated solver
 tables and caches, compiler projection, payload accounting, and their dedicated
 tests are also deleted.
 
 Live worker/session/transport caches and inspector state are unchanged here;
 they remain issue #213's ownership boundary.
+
+## Retained-workflow measurement gap
+
+The fixed-corpus baseline has no raw timing or resource samples. As documented
+in [`h-group-performance-baseline.md`](h-group-performance-baseline.md), the
+Sandcastle execution contract prohibits the performance benchmarks and known
+multi-minute H-Group nodes needed to create that baseline. Consequently this
+phase makes no before/after or no-regression claim for retained-workflow import
+and startup time, compile time, synchronized warm latency, XLA output,
+temporary, or alias bytes, host-result bytes, dispatch count, or highest
+observed sampled process-tree RSS.
+
+The durable host must capture the fixed corpus for both retained workflow seams
+before final performance acceptance. No estimate, unsynchronized sample, or
+structural byte count above substitutes for those measurements.
