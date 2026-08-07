@@ -1,9 +1,9 @@
-"""Analyze the first Boundary-0 behavior through both workflow projections.
+"""Analyze the first literal-history behavior through both workflow projections.
 
 This module composes private boundary preparation, action-local lowering, the
 physical world fold, and violation-wins hierarchy reduction. Its projections
-update only the migrated unlicensed-play behavior; all nonzero boundaries and
-inactive actions preserve the existing classification.
+update only the migrated unlicensed-play behavior; clue-derived convention
+history remains with the legacy semantic migration owned by issue #206.
 """
 
 from __future__ import annotations
@@ -12,14 +12,13 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from ..archive import ObserverReplayProjection
 from ..contract import (
     MAX_ACTIONS,
     ActionClassification,
     Classifier,
     HSMEvaluationRequest,
 )
-from .boundary import BoundaryPlan, prepare_boundary
+from .boundary import BoundaryPlan
 from .plan import compile_action
 from .solver import fold_feasible_worlds
 
@@ -40,13 +39,12 @@ class Classification:
 
 
 def analyze_action(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
 ) -> Classification:
-    """Analyze one action without constructing a profiler action axis."""
+    """Analyze one action from the workflow's once-prepared boundary."""
 
-    boundary = prepare_boundary(projection, request)
     return _analyze_boundary_action(boundary, request, action_id)
 
 
@@ -55,7 +53,7 @@ def _analyze_boundary_action(
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
 ) -> Classification:
-    """Analyze one action after observer-relative Boundary-0 preparation."""
+    """Analyze one action after observer-relative boundary preparation."""
 
     plan = compile_action(boundary, request, action_id)
     worlds = fold_feasible_worlds(plan)
@@ -83,14 +81,14 @@ def _resolve_hierarchy(
 
 
 def project_selected_action(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
     classification: ActionClassification,
 ) -> ActionClassification:
     """Apply the training specialization to exactly one selected action."""
 
-    analyzed = analyze_action(projection, request, action_id)
+    analyzed = analyze_action(boundary, request, action_id)
     safe_action = jnp.clip(action_id.astype(jnp.int32), 0, MAX_ACTIONS - 1)
     rule_violation = classification.rule_violation_mask.at[
         int(Classifier.PLAY_RESPONSE), safe_action
@@ -107,13 +105,12 @@ def project_selected_action(
 
 
 def project_profiler_catalogue(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     classification: ActionClassification,
 ) -> ActionClassification:
     """Apply the profiler specialization as independent action-local solves."""
 
-    boundary = prepare_boundary(projection, request)
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int8)
     analyzed = jax.vmap(
         lambda action_id: _analyze_boundary_action(boundary, request, action_id)

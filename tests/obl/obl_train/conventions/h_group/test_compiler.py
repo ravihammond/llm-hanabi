@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import inspect
 
 import jax
 import jax.numpy as jnp
@@ -13,6 +12,7 @@ from obl.obl_train.conventions import h_group
 from obl.obl_train.conventions.h_group import compiler as hsm_compiler
 from obl.obl_train.conventions.h_group import manifests as h_group_manifests
 from obl.obl_train.conventions.h_group import program as h_group_program
+from obl.obl_train.conventions.h_group._shared_core.boundary import prepare_boundary
 from obl.obl_train.conventions.h_group.archive import project_observer_replay
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
@@ -139,18 +139,6 @@ def test_append_valid_rows_packs_sparse_prefix_and_suffix_without_overwrite() ->
     assert appended.focus_card_id[:5].tolist() == [1, 2, 3, 4, -1]
 
 
-def test_semantic_compiler_accepts_only_observer_replay_projection() -> None:
-    """Semantic compilation cannot receive the omniscient archive contract."""
-
-    parameter = inspect.signature(compile_chronological_knowledge).parameters[
-        "projection"
-    ]
-
-    assert parameter.annotation == "ObserverReplayProjection"
-    assert not hasattr(h_group, "compile_convention_program")
-    assert not hasattr(h_group, "ConventionProgram")
-
-
 def test_observer_replay_projection_omits_omniscient_identity_sources() -> None:
     """The semantic input schema cannot carry archive secrets."""
 
@@ -159,43 +147,6 @@ def test_observer_replay_projection_omits_omniscient_identity_sources() -> None:
     assert "card_identity_mask" in projection_fields
     assert "card_identity" not in projection_fields
     assert "draw_pile_identity" not in projection_fields
-
-
-def test_terminal_boundary_timeline_retains_the_final_transition_touch() -> None:
-    """The final transition contributes to the terminal Replay Boundary."""
-
-    implementation = h_group.ArchiveReplaySpine()
-    archive = h_group.initialize_archive(
-        implementation,
-        generation_id=jnp.asarray(181, dtype=jnp.uint32),
-        boundary_zero_game=_boundary_zero_game(),
-    )
-    request = HSMEvaluationRequest(
-        target_boundary=jnp.asarray(0, dtype=jnp.int16),
-        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
-        perspective_player=jnp.asarray(0, dtype=jnp.int8),
-        action_count=jnp.asarray(21, dtype=jnp.int8),
-        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
-        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
-        semantic_profile=h_group.semantic_profile_from_config({}),
-    )
-    projection = project_observer_replay(archive, request)
-    final_card_id = jnp.asarray(7, dtype=jnp.int32)
-    projection = projection.replace(
-        touched_card_mask=jnp.zeros_like(projection.touched_card_mask).at[
-            MAX_TRANSITIONS - 1,
-            final_card_id,
-        ].set(True)
-    )
-
-    literal_gotten = hsm_compiler._literal_gotten_by_boundary(
-        projection,
-        MAX_TRANSITIONS,
-    )
-
-    assert literal_gotten.shape == (MAX_BOUNDARIES, MAX_CARDS)
-    assert not bool(literal_gotten[MAX_TRANSITIONS - 1, final_card_id])
-    assert bool(literal_gotten[MAX_TRANSITIONS, final_card_id])
 
 
 def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
@@ -606,9 +557,10 @@ def test_package_outputs_retain_one_compiler_declared_connection() -> None:
         target_boundary=2,
         evidence_boundary=2,
     )
-    compilation = compile_chronological_knowledge(projection, request, manifest)
+    boundary = prepare_boundary(projection, request)
+    compilation = compile_chronological_knowledge(boundary, request, manifest)
     compiled = hsm_compiler.compile_multi_root_semantics(
-        projection,
+        boundary,
         compilation,
         request,
     )
@@ -1188,10 +1140,11 @@ def test_chronological_compiler_does_not_batch_copy_solver_over_padded_roots() -
     )
     projection = project_observer_replay(archive, request)
     manifest = h_group_manifests.generate_capacity_manifest(2)
+    boundary = prepare_boundary(projection, request)
     traced = jax.make_jaxpr(
         compile_chronological_knowledge,
         static_argnums=2,
-    )(projection, request, manifest)
+    )(boundary, request, manifest)
 
     forbidden_scratch_shapes = {
         (MAX_BOUNDARIES, MAX_CARDS, MAX_CARDS),

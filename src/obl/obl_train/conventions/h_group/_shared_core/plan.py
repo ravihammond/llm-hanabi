@@ -1,4 +1,4 @@
-"""Lower one Boundary-0 candidate into the private shared ``SolverPlan``.
+"""Lower one literal-history candidate into the private shared ``SolverPlan``.
 
 Canonical play IDs occupy the hand-sized block after discards. The lowering
 keeps one selected packed identity domain and restores its copy when singleton
@@ -36,7 +36,7 @@ def compile_action(
     request: HSMEvaluationRequest,
     action_id: jnp.ndarray,
 ) -> SolverPlan:
-    """Lower one Boundary-0 candidate without retaining sibling actions."""
+    """Lower one candidate without retaining sibling actions."""
 
     action = action_id.astype(jnp.int32)
     hand_size = boundary.hand_size.astype(jnp.int32)
@@ -63,7 +63,7 @@ def compile_action(
         remaining_identity_counts=(
             boundary.remaining_identity_counts + selected_singleton.astype(jnp.int8)
         ),
-        # Boundary 0 has no accepted action that could establish a Play,
+        # Active plans contain no clue transition that could establish a Play,
         # Prompt, or Finesse response for the actor.
         unlicensed_play=active,
     )

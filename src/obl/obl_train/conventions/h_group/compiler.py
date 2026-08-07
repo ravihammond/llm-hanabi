@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 from jax import jit, lax
 
+from ._shared_core.boundary import BoundaryPlan, prepare_boundary
 from .archive import CardZone, ObserverReplayProjection
 from .canonical_semantics import (
     CanonicalSignedDNF,
@@ -798,7 +799,6 @@ class HistoricalSemanticTimeline:
 
     focus_card_id: jnp.ndarray
     good_touch_identity_mask_by_source_card: jnp.ndarray
-    literal_identity_mask_before: jnp.ndarray
     already_gotten_before: jnp.ndarray
     effective_identity_mask_before: jnp.ndarray
     blocked_finesse_owner_before: jnp.ndarray
@@ -921,109 +921,6 @@ def _batch_historical_source_facts(
     )
 
 
-def _literal_gotten_by_boundary(
-    archive: ObserverReplayProjection,
-    transition_capacity: int,
-) -> jnp.ndarray:
-    """Return literal clue touches before every legal Replay Boundary."""
-
-    touched_through_transition = (
-        jnp.cumsum(
-            archive.touched_card_mask[:transition_capacity].astype(jnp.int16),
-            axis=0,
-        )
-        > 0
-    )
-    return jnp.concatenate(
-        (
-            jnp.zeros((1, MAX_CARDS), dtype=jnp.bool_),
-            touched_through_transition,
-        ),
-        axis=0,
-    )
-
-
-def _literal_identity_masks_by_boundary_and_observer(
-    archive: ObserverReplayProjection,
-    transition_capacity: int,
-) -> jnp.ndarray:
-    """Vectorize every observer's literal domain at every Replay Boundary."""
-
-    transition_slice = slice(0, transition_capacity)
-    identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.int16)
-    identity_bits = jnp.left_shift(
-        jnp.uint32(1),
-        identity_axis.astype(jnp.uint32),
-    )
-    event_matches_identity = jnp.where(
-        archive.transition_clue_is_color[transition_slice, None],
-        identity_axis[None, :]
-        // 5
-        == archive.transition_clue_value[transition_slice, None],
-        identity_axis[None, :]
-        % 5
-        == archive.transition_clue_value[transition_slice, None],
-    )
-    event_identity_mask = jnp.bitwise_or.reduce(
-        jnp.where(
-            event_matches_identity,
-            identity_bits[None, :],
-            jnp.uint32(0),
-        ),
-        axis=1,
-    )
-    event_allowed_mask = jnp.where(
-        archive.touched_card_mask[transition_slice],
-        event_identity_mask[:, None],
-        jnp.bitwise_xor(
-            event_identity_mask,
-            jnp.uint32(_FULL_IDENTITY_MASK),
-        )[:, None],
-    )
-    card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
-    card_was_in_hand = jnp.any(
-        archive.hand_card_ids[transition_slice, :, :, None]
-        == card_axis[None, None, None, :],
-        axis=2,
-    )
-    player_axis = jnp.arange(MAX_PLAYERS, dtype=jnp.int8)
-    clue = (
-        (
-            archive.transition_action_kind[transition_slice]
-            == int(ActionKind.REVEAL_COLOR)
-        )
-        | (
-            archive.transition_action_kind[transition_slice]
-            == int(ActionKind.REVEAL_RANK)
-        )
-    )
-    clue_to_observer = clue[:, None] & (
-        archive.transition_target_player[transition_slice, None]
-        == player_axis[None, :]
-    )
-    event_constraint = jnp.where(
-        clue_to_observer[:, :, None] & card_was_in_hand,
-        event_allowed_mask[:, None, :],
-        jnp.uint32(_FULL_IDENTITY_MASK),
-    )
-    domains_through_transition = lax.associative_scan(
-        jnp.bitwise_and,
-        event_constraint,
-        axis=0,
-    )
-    return jnp.concatenate(
-        (
-            jnp.full(
-                (1, MAX_PLAYERS, MAX_CARDS),
-                _FULL_IDENTITY_MASK,
-                dtype=jnp.uint32,
-            ),
-            domains_through_transition,
-        ),
-        axis=0,
-    )
-
-
 def _successful_play_by_boundary(
     archive: ObserverReplayProjection,
     transition_capacity: int,
@@ -1053,11 +950,6 @@ def _empty_historical_semantic_timeline(
         focus_card_id=archive.focus_card_id,
         good_touch_identity_mask_by_source_card=jnp.zeros(
             (MAX_TRANSITIONS, MAX_CARDS),
-            dtype=jnp.uint32,
-        ),
-        literal_identity_mask_before=jnp.full(
-            (MAX_BOUNDARIES, MAX_PLAYERS, MAX_CARDS),
-            _FULL_IDENTITY_MASK,
             dtype=jnp.uint32,
         ),
         already_gotten_before=jnp.zeros(
@@ -1847,11 +1739,9 @@ def _project_candidate_clues(
                 request.target_boundary
             ]
         )
-        literal_by_player = (
-            historical_replay.timeline.literal_identity_mask_before[
-                request.target_boundary
-            ]
-        )
+        literal_by_player = archive.literal_identity_mask_before[
+            request.target_boundary
+        ]
         historical_obligations = historical_replay.result.obligations
     else:
         already_gotten_by_card = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_)
@@ -2640,10 +2530,9 @@ def _compile_historical_semantic_tape(
         )
     )
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int16)
-    literal_identity_masks = _literal_identity_masks_by_boundary_and_observer(
-        archive,
-        transition_capacity,
-    )
+    literal_identity_masks = archive.literal_identity_mask_before[
+        :boundary_capacity
+    ]
     successful_play_before = _successful_play_by_boundary(
         archive,
         transition_capacity,
@@ -2902,10 +2791,7 @@ def _compile_historical_semantic_tape(
         (MAX_CARDS,),
         dtype=jnp.uint32,
     )
-    literal_gotten_before = _literal_gotten_by_boundary(
-        archive,
-        transition_capacity,
-    )
+    literal_gotten_before = archive.literal_gotten_before[:boundary_capacity]
 
     def compile_source(boundary, state):
         (
@@ -3068,7 +2954,6 @@ def _compile_historical_semantic_tape(
         good_touch_identity_mask_by_source_card=(
             good_touch_domains_by_source_card
         ),
-        literal_identity_mask_before=literal_identity_masks,
         already_gotten_before=already_gotten_before,
         effective_identity_mask_before=effective_identity_before,
         blocked_finesse_owner_before=blocked_finesse_owner_before,
@@ -4365,7 +4250,7 @@ def _compile_guarded_program(
 
 
 def compile_chronological_knowledge(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     manifest: CapacityManifest,
     *,
@@ -4378,7 +4263,7 @@ def compile_chronological_knowledge(
     remaining result axes in later phases.
 
     Args:
-        projection: Privacy-safe replay view for the evaluation coordinate.
+        boundary: Canonical literal/grounded plan for the evaluation coordinate.
         request: Target/evidence boundaries and selected observer perspective.
         manifest: Generated capacities selected for this topology and output mode.
         knowledge_queries_enabled: Whether the static program shape can contain
@@ -4389,7 +4274,7 @@ def compile_chronological_knowledge(
     """
 
     return _compile_chronological_knowledge(
-        projection,
+        boundary,
         request,
         manifest,
         boundary_zero=False,
@@ -4419,7 +4304,7 @@ def compile_boundary_zero_chronological_knowledge(
     """
 
     return _compile_chronological_knowledge(
-        projection,
+        prepare_boundary(projection, request),
         request,
         manifest,
         boundary_zero=True,
@@ -4428,7 +4313,7 @@ def compile_boundary_zero_chronological_knowledge(
 
 
 def _compile_chronological_knowledge(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     manifest: CapacityManifest,
     *,
@@ -4444,7 +4329,7 @@ def _compile_chronological_knowledge(
             the static program shape.
     """
 
-    archive = projection
+    archive = boundary.replay
     semantic_actor = archive.current_player[request.target_boundary]
     hand_card_ids = archive.hand_card_ids[request.target_boundary, semantic_actor]
     hand_valid = hand_card_ids >= 0
@@ -4584,7 +4469,7 @@ def _compile_chronological_knowledge(
 
 
 def compile_multi_root_semantics(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
     *,
@@ -4601,7 +4486,7 @@ def compile_multi_root_semantics(
     """
 
     return _compile_multi_root_semantics(
-        projection,
+        boundary,
         compilation,
         request,
         boundary_zero=False,
@@ -4629,7 +4514,7 @@ def compile_boundary_zero_semantics(
     """
 
     return _compile_multi_root_semantics(
-        projection,
+        prepare_boundary(projection, request),
         compilation,
         request,
         boundary_zero=True,
@@ -4639,7 +4524,7 @@ def compile_boundary_zero_semantics(
 
 
 def _compile_multi_root_semantics(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
     *,
@@ -4658,6 +4543,7 @@ def _compile_multi_root_semantics(
             belonging to one retained action.
     """
 
+    projection = boundary.replay
     roots = compilation.roots
     action_axis = jnp.arange(MAX_ACTIONS, dtype=jnp.int16)
     historical_root = (
@@ -6436,9 +6322,7 @@ def _compile_action_license_opportunities(
     effective_identity_masks = (
         historical_timeline.effective_identity_mask_before[transition]
     )
-    literal_by_player = (
-        historical_timeline.literal_identity_mask_before[transition]
-    )
+    literal_by_player = archive.literal_identity_mask_before[transition]
     owner_relative_domains = _owner_relative_identity_domains(
         literal_by_player,
         archive.card_owner_seat[transition],

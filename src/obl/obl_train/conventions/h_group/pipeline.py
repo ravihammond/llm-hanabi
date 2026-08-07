@@ -13,6 +13,7 @@ import jax.numpy as jnp
 
 if TYPE_CHECKING:
     from .archive import HSMArchiveState, ObserverReplayProjection
+    from ._shared_core.boundary import BoundaryPlan
     from .compiler import (
         ChronologicalKnowledgeCompilation,
         CompiledMultiRootSemantics,
@@ -229,8 +230,23 @@ def _project_observer_replay(
         return project_observer_replay(archive, request)
 
 
-def _compile_chronological_knowledge(
+def _prepare_boundary(
     projection: ObserverReplayProjection,
+    request: HSMEvaluationRequest,
+    *,
+    capacity_manifest: CapacityManifest,
+) -> BoundaryPlan:
+    """Prepare literal and grounded semantics once for either workflow."""
+
+    from ._shared_core.boundary import prepare_boundary
+
+    del capacity_manifest
+    with jax.named_scope(HSMNamedRegion.OBSERVER_REPLAY_PROJECTION.value):
+        return prepare_boundary(projection, request)
+
+
+def _compile_chronological_knowledge(
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     *,
     capacity_manifest: CapacityManifest,
@@ -245,7 +261,7 @@ def _compile_chronological_knowledge(
 
     with jax.named_scope(HSMNamedRegion.CHRONOLOGICAL_KNOWLEDGE_COMPILATION.value):
         compilation = compile_chronological_knowledge(
-            projection,
+            boundary,
             request,
             capacity_manifest,
             knowledge_queries_enabled=knowledge_queries_enabled,
@@ -276,7 +292,7 @@ def _compile_boundary_zero_chronological_knowledge(
 
 
 def _compile_multi_root_semantics(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     compilation: ChronologicalKnowledgeCompilation,
     request: HSMEvaluationRequest,
     selected_action_id: jnp.ndarray | None = None,
@@ -298,7 +314,7 @@ def _compile_multi_root_semantics(
 
     with jax.named_scope(HSMNamedRegion.MULTI_ROOT_SEMANTIC_COMPILATION.value):
         multi_root = compile_multi_root_semantics(
-            projection,
+            boundary,
             compilation,
             request,
             selected_action_id=selected_action_id,
@@ -519,7 +535,7 @@ def _publish_full_diagnostic_exact_computation(
 
 
 def _solve_and_project_selected_action(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
@@ -544,7 +560,7 @@ def _solve_and_project_selected_action(
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         result = (
             project_profiled_catalogue_knowledge(
-                projection,
+                boundary.replay,
                 request,
                 compilation,
                 multi_root,
@@ -552,7 +568,7 @@ def _solve_and_project_selected_action(
             )
             if profile_all_actions
             else project_compiled_knowledge(
-                projection,
+                boundary.replay,
                 request,
                 compilation,
                 multi_root,
@@ -562,13 +578,13 @@ def _solve_and_project_selected_action(
         )
         classification = (
             project_profiler_catalogue(
-                projection,
+                boundary,
                 request,
                 result.action_classification,
             )
             if profile_all_actions
             else project_selected_action(
-                projection,
+                boundary,
                 request,
                 selected_action_id,
                 result.action_classification,
@@ -585,7 +601,7 @@ def _solve_and_project_selected_action(
             result,
             request,
             multi_root,
-            projection,
+            boundary.replay,
             success_valid=outcome.success_valid,
             failure=outcome.failure,
         )
@@ -596,7 +612,7 @@ def _solve_and_project_selected_action(
 
 
 def _solve_and_project_profiled_catalogue(
-    projection: ObserverReplayProjection,
+    boundary: BoundaryPlan,
     request: HSMEvaluationRequest,
     compilation: ChronologicalKnowledgeCompilation,
     multi_root: CompiledMultiRootSemantics,
@@ -615,7 +631,7 @@ def _solve_and_project_profiled_catalogue(
 
     with jax.named_scope(HSMNamedRegion.EXACT_SOLVING_RESULT_PROJECTION.value):
         result = project_profiled_catalogue_knowledge(
-            projection,
+            boundary.replay,
             request,
             compilation,
             multi_root,
@@ -623,13 +639,13 @@ def _solve_and_project_profiled_catalogue(
         )
         result = result.replace(
             action_classification=project_profiler_catalogue(
-                projection,
+                boundary,
                 request,
                 result.action_classification,
             )
         )
         result, modeled_self_beliefs = project_modeled_self_beliefs(
-            projection,
+            boundary.replay,
             request,
             compilation,
             result,
@@ -643,7 +659,7 @@ def _solve_and_project_profiled_catalogue(
             result,
             request,
             multi_root,
-            projection,
+            boundary.replay,
             modeled_self_beliefs,
             success_valid=success_valid,
             failure=failure,
@@ -983,8 +999,13 @@ def evaluate_profiled_catalogue_jax(
             request,
             capacity_manifest=capacity_manifest,
         )
-        compilation, chronological_defect = _compile_chronological_knowledge(
+        boundary = _prepare_boundary(
             projection,
+            request,
+            capacity_manifest=capacity_manifest,
+        )
+        compilation, chronological_defect = _compile_chronological_knowledge(
+            boundary,
             request,
             capacity_manifest=capacity_manifest,
             knowledge_queries_enabled=False,
@@ -992,7 +1013,7 @@ def evaluate_profiled_catalogue_jax(
 
         def compile_semantics(_: None) -> HSMProfiledCatalogueComputation:
             multi_root, semantic_defect = _compile_multi_root_semantics(
-                projection,
+                boundary,
                 compilation,
                 request,
                 selected_action_id=None,
@@ -1001,7 +1022,7 @@ def evaluate_profiled_catalogue_jax(
 
             def solve(_: None) -> HSMProfiledCatalogueComputation:
                 return _solve_and_project_profiled_catalogue(
-                    projection,
+                    boundary,
                     request,
                     compilation,
                     multi_root,
@@ -1121,8 +1142,13 @@ def _evaluate_selected_action_computation_jax(
             request,
             capacity_manifest=capacity_manifest,
         )
-        compilation, chronological_defect = _compile_chronological_knowledge(
+        boundary = _prepare_boundary(
             projection,
+            request,
+            capacity_manifest=capacity_manifest,
+        )
+        compilation, chronological_defect = _compile_chronological_knowledge(
+            boundary,
             request,
             capacity_manifest=capacity_manifest,
             knowledge_queries_enabled=False,
@@ -1130,7 +1156,7 @@ def _evaluate_selected_action_computation_jax(
 
         def compile_semantics(_: None) -> HSMProfiledSelectedActionComputation:
             multi_root, semantic_defect = _compile_multi_root_semantics(
-                projection,
+                boundary,
                 compilation,
                 request,
                 None if profile_all_actions else selected_action_id,
@@ -1139,7 +1165,7 @@ def _evaluate_selected_action_computation_jax(
 
             def solve(_: None) -> HSMProfiledSelectedActionComputation:
                 return _solve_and_project_selected_action(
-                    projection,
+                    boundary,
                     request,
                     compilation,
                     multi_root,

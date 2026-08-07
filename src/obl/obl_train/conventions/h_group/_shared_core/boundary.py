@@ -1,10 +1,4 @@
-"""Prepare observer-relative input for the first shared-core tracer.
-
-The private ``BoundaryPlan`` is active only at Replay Boundary zero for the
-acting observer. Candidate Identity Masks remain packed ``uint32`` values, and
-singleton Observer-Legal Evidence is removed from standard deck multiplicities
-before action-local compilation.
-"""
+"""Prepare the canonical observer-relative input for shared H-Group semantics."""
 
 from __future__ import annotations
 
@@ -12,23 +6,37 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..archive import ObserverReplayProjection
-from ..contract import HSMEvaluationRequest, MAX_CARDS, NUM_IDENTITIES
+from ..contract import (
+    HSMEvaluationRequest,
+    MAX_BOUNDARIES,
+    MAX_CARDS,
+    NUM_IDENTITIES,
+    ActionKind,
+)
 
 
 @struct.dataclass
 class BoundaryPlan:
-    """Action-independent physical input prepared once for one observer.
+    """Action-independent literal and grounded input for one observer.
 
     Attributes:
-        active: Whether the Boundary-0 tracer applies to this coordinate.
+        replay: Privacy-safe public chronology for the requested evidence prefix,
+            including the single prepared representation of clue-touch chronology
+            and per-actor positive/negative clue domains.
+        active: Whether the first semantic tracer applies to this coordinate.
+        actor: Seat acting at the target Replay Boundary.
         hand_size: Number of live HSM Hand Slots in the selected topology.
+        hand_card_ids: Stable Card IDs in the actor's current hand.
         hand_valid: Validity mask with shape ``[MAX_HAND_SIZE]``.
         candidate_identity_masks: Packed domains for the actor's hand slots.
         remaining_identity_counts: Copy counts after singleton visible evidence.
     """
 
+    replay: ObserverReplayProjection
     active: jnp.ndarray
+    actor: jnp.ndarray
     hand_size: jnp.ndarray
+    hand_card_ids: jnp.ndarray
     hand_valid: jnp.ndarray
     candidate_identity_masks: jnp.ndarray
     remaining_identity_counts: jnp.ndarray
@@ -38,11 +46,7 @@ def prepare_boundary(
     projection: ObserverReplayProjection,
     request: HSMEvaluationRequest,
 ) -> BoundaryPlan:
-    """Prepare the Boundary-0 observer view without exposing hidden truth.
-
-    The selected actor must also be the outer observer. Inactive coordinates
-    retain fixed shapes so callers can compose this preparation under JAX.
-    """
+    """Prepare one fixed-shape plan without exposing hidden authority truth."""
 
     actor = projection.current_player[request.target_boundary]
     hand_card_ids = projection.hand_card_ids[request.target_boundary, actor]
@@ -68,12 +72,19 @@ def prepare_boundary(
         jnp.asarray((3, 2, 2, 2, 1), dtype=jnp.int8),
         5,
     )
+    transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
+    prior_clue = (transition_axis < request.target_boundary) & (
+        (projection.transition_action_kind == int(ActionKind.REVEAL_COLOR))
+        | (projection.transition_action_kind == int(ActionKind.REVEAL_RANK))
+    )
     return BoundaryPlan(
-        active=(request.target_boundary == 0)
-        & (request.evidence_boundary == 0)
-        & (actor == request.perspective_player)
-        & ~projection.terminal[0],
+        replay=projection,
+        active=(actor == request.perspective_player)
+        & ~projection.terminal[request.target_boundary]
+        & ~jnp.any(prior_clue),
+        actor=actor,
         hand_size=projection.hand_size,
+        hand_card_ids=hand_card_ids,
         hand_valid=hand_valid,
         candidate_identity_masks=candidate_masks,
         remaining_identity_counts=jnp.maximum(standard_counts - visible_counts, 0),

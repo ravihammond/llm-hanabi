@@ -98,8 +98,49 @@ def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> N
 
 
 @pytest.mark.jax
-def test_boundary_zero_blind_play_violates_in_installed_profiler() -> None:
-    """Report the same worked classification from the installed profiler."""
+def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> None:
+    """Stable IDs survive a draw and hidden self truth cannot change meaning."""
+
+    left_deck = _standard_deck()
+    right_deck = left_deck.copy()
+    right_deck[0], right_deck[3] = right_deck[3], right_deck[0]
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+
+    def classify(deck: list[tuple[int, int]]) -> tuple[bool, bool]:
+        history = adapter.initialize_history(
+            generation_id=196,
+            deck_order=deck,
+            num_players=2,
+            source_id="boundary-plan-chronology-privacy",
+            first_player=1,
+        )
+        history = adapter.record_action(history, action_id=5)
+        assert history.archive.hand_card_ids[1, 1].tolist() == [6, 7, 8, 9, 10]
+        legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[5].set(True)
+        outcome = adapter.evaluate_selected_action(
+            history,
+            target_boundary=1,
+            evidence_boundary=1,
+            perspective_player=0,
+            legal_action_mask=legal,
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=5,
+        )
+        assert bool(outcome.success_valid)
+        return (
+            bool(outcome.success.final_follow),
+            bool(outcome.success.final_violation),
+        )
+
+    assert classify(left_deck) == (False, True)
+    assert classify(right_deck) == (False, True)
+
+
+@pytest.mark.jax
+def test_compaction_chronology_blind_play_violates_in_installed_profiler() -> None:
+    """Report the same post-compaction classification from the profiler."""
 
     completed = subprocess.run(
         (
@@ -109,9 +150,9 @@ def test_boundary_zero_blind_play_violates_in_installed_profiler() -> None:
             "--seed",
             "0",
             "--turn",
-            "0",
+            "1",
             "--preset-actions",
-            "",
+            "5",
             "--num-players",
             "2",
             "--timeout-seconds",
