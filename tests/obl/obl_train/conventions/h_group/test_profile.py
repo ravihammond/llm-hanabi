@@ -10,8 +10,8 @@ import signal
 import subprocess
 import sys
 import time
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 import jax
 import jaxmarl
@@ -151,6 +151,49 @@ def supervise_profile_worker(
         return_value=command,
     ):
         return _production_supervise_profile_worker(config, **kwargs)
+
+
+def _run_profile_command_process(
+    tmp_path: Path,
+    command: tuple[str, ...],
+    *profile_args: str,
+    timeout: float = 5.0,
+) -> subprocess.CompletedProcess[str]:
+    """Run the command entry point around one test-owned worker executable."""
+
+    harness = tmp_path / "profile_command_harness.py"
+    harness.write_text(
+        "\n".join(
+            (
+                "import json",
+                "import sys",
+                "from unittest import mock",
+                "from obl.obl_train.conventions.h_group import profile",
+                "worker_command = tuple(json.loads(sys.argv[1]))",
+                (
+                    "with mock.patch.object(profile, '_profile_worker_command', "
+                    "return_value=worker_command):"
+                ),
+                "    raise SystemExit(profile.main(tuple(sys.argv[2:])))",
+            )
+        ),
+        encoding="utf-8",
+    )
+    return subprocess.run(
+        (
+            sys.executable,
+            str(harness),
+            json.dumps(command),
+            "--preset-actions",
+            "",
+            *profile_args,
+        ),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
 
 
 def test_supervisor_accepts_one_bounded_terminal_envelope(tmp_path) -> None:
@@ -898,6 +941,37 @@ def test_rss_sampling_cadence_is_independent_of_terminal_animation(
     assert 4 <= interactive_samples <= 5
 
 
+def test_protocol_progress_does_not_wait_for_resource_deadlines(tmp_path) -> None:
+    """A completed worker is consumed independently of the RSS cadence."""
+
+    worker = tmp_path / "fast_protocol_worker.py"
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in ProfileWorkerPhase
+            ),
+            (
+                "send({'kind': 'result', 'report': 'complete report\\n', "
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}, "
+                "'structured_result': {}})"
+            ),
+        ),
+        encoding="utf-8",
+    )
+
+    result = supervise_profile_worker(
+        (sys.executable, str(worker)),
+        timeout_seconds=0.5,
+        heartbeat_interval_seconds=5.0,
+        sample_interval_seconds=1.0,
+        progress_stream=io.StringIO(),
+    )
+
+    assert result.success, result.report
+
+
 def test_redirected_pipeline_is_line_oriented(tmp_path, monkeypatch) -> None:
     """``TERM=dumb`` emits heartbeats without cursor control."""
 
@@ -960,9 +1034,10 @@ def test_supervisor_enforces_wall_time_and_withholds_worker_errors(
 
 
 def test_supervisor_bounds_noisy_worker_streams_during_capture(tmp_path) -> None:
-    """Noisy worker streams fail before parent memory can grow without bound."""
+    """The command bounds noisy streams before parent memory can grow unchecked."""
 
     worker = tmp_path / "noisy_worker.py"
+    report_path = tmp_path / "noisy-report.json"
     worker.write_text(
         "\n".join(
             (
@@ -978,18 +1053,100 @@ def test_supervisor_bounds_noisy_worker_streams_during_capture(tmp_path) -> None
         encoding="utf-8",
     )
 
-    result = supervise_profile_worker(
+    completed = _run_profile_command_process(
+        tmp_path,
         (sys.executable, str(worker)),
-        timeout_seconds=2.0,
-        sample_interval_seconds=0.01,
-        termination_grace_seconds=0.05,
+        "--timeout-seconds",
+        "2",
+        "--sample-interval-seconds",
+        "0.01",
+        "--termination-grace-seconds",
+        "0.05",
+        "--json-output",
+        str(report_path),
     )
 
-    assert not result.success
-    assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
-    assert "output limit" in result.report
-    assert len(result.worker_stdout.encode()) <= 256 * 1024
-    assert len(result.worker_stderr.encode()) <= 256 * 1024
+    assert completed.returncode == 1
+    assert "output limit" in completed.stderr
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    resources = report["outcome"]["resources"]
+    assert resources["captured_stdout_bytes"] <= 256 * 1024
+    assert resources["captured_stderr_bytes"] <= 256 * 1024
+
+
+def test_profile_command_process_rejects_malformed_worker_framing(tmp_path) -> None:
+    """Malformed framing fails through the command process boundary."""
+
+    worker = tmp_path / "malformed_command_worker.py"
+    worker.write_text(
+        "\n".join(
+            (
+                "import os",
+                "fd = int(os.environ['HSM_PROFILER_PROTOCOL_FD'])",
+                "os.write(fd, b'not-a-profile-frame')",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    completed = _run_profile_command_process(
+        tmp_path,
+        (sys.executable, str(worker)),
+    )
+
+    assert completed.returncode == 1
+    assert "framing was not recognized" in completed.stderr
+
+
+def test_profile_command_process_reports_worker_crash(tmp_path) -> None:
+    """A worker crash returns nonzero through the command process boundary."""
+
+    worker = tmp_path / "crashing_command_worker.py"
+    worker.write_text("raise SystemExit(7)\n", encoding="utf-8")
+
+    completed = _run_profile_command_process(
+        tmp_path,
+        (sys.executable, str(worker)),
+    )
+
+    assert completed.returncode == 1
+    assert "stopped before it finished" in completed.stderr
+
+
+def test_profile_command_process_times_out_and_reaps_worker(tmp_path) -> None:
+    """Timeout failure and worker reap hold at the command process boundary."""
+
+    worker = tmp_path / "timeout_command_worker.py"
+    worker_pid_path = tmp_path / "timeout-command-worker.pid"
+    worker.write_text(
+        "\n".join(
+            (
+                "import os",
+                "from pathlib import Path",
+                "import sys",
+                "import time",
+                "Path(sys.argv[1]).write_text(str(os.getpid()), encoding='utf-8')",
+                "time.sleep(60)",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    completed = _run_profile_command_process(
+        tmp_path,
+        (sys.executable, str(worker), str(worker_pid_path)),
+        "--timeout-seconds",
+        "0.2",
+        "--sample-interval-seconds",
+        "0.01",
+        "--termination-grace-seconds",
+        "0.05",
+    )
+
+    worker_pid = int(worker_pid_path.read_text(encoding="utf-8"))
+    assert completed.returncode == 1
+    assert "exceeded its time limit" in completed.stderr
+    assert not psutil.pid_exists(worker_pid)
 
 
 def test_installed_command_exposes_sampled_rss_without_a_memory_ceiling() -> None:
@@ -1058,7 +1215,7 @@ def test_supervisor_reaps_descendants_after_timeout(tmp_path) -> None:
     assert not psutil.pid_exists(child_pid)
 
 
-def test_supervisor_interrupt_reaps_owned_worker_process(tmp_path) -> None:
+def test_profile_command_process_interrupt_reaps_owned_worker(tmp_path) -> None:
     """Interrupting the supervisor cannot leave its owned worker alive."""
 
     worker = tmp_path / "interrupt_worker.py"
@@ -1084,11 +1241,6 @@ def test_supervisor_interrupt_reaps_owned_worker_process(tmp_path) -> None:
                 "import signal",
                 "from unittest import mock",
                 "from obl.obl_train.conventions.h_group import profile",
-                (
-                    "from obl.obl_train.conventions.h_group.profile_supervisor "
-                    "import supervise_profile_worker"
-                ),
-                "config = profile.ProfileConfig(preset_action_ids=())",
                 "def interrupt(_signum, _frame):",
                 "    raise KeyboardInterrupt",
                 "signal.signal(signal.SIGTERM, interrupt)",
@@ -1100,8 +1252,10 @@ def test_supervisor_interrupt_reaps_owned_worker_process(tmp_path) -> None:
                     "return_value=command):"
                 ),
                 (
-                    "    supervise_profile_worker(config, timeout_seconds=60, "
-                    "sample_interval_seconds=0.01, termination_grace_seconds=0.05)"
+                    "    raise SystemExit(profile.main(("
+                    "'--preset-actions', '', '--timeout-seconds', '60', "
+                    "'--sample-interval-seconds', '0.01', "
+                    "'--termination-grace-seconds', '0.05')))"
                 ),
             )
         ),
@@ -1135,6 +1289,41 @@ def test_supervisor_interrupt_reaps_owned_worker_process(tmp_path) -> None:
                 os.killpg(worker_pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+def test_supervisor_owns_worker_before_pending_interrupt_is_delivered(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """An interrupt at process creation cannot precede ownership cleanup."""
+
+    worker = tmp_path / "creation_interrupt_worker.py"
+    worker.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    created_processes: list[subprocess.Popen[bytes]] = []
+    real_popen = subprocess.Popen
+
+    def interrupting_popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        created_processes.append(process)
+        os.kill(os.getpid(), signal.SIGINT)
+        return process
+
+    monkeypatch.setattr(
+        hsm_profile_supervisor.subprocess,
+        "Popen",
+        interrupting_popen,
+    )
+
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            supervise_profile_worker((sys.executable, str(worker)))
+        assert created_processes
+        created_processes[0].wait(timeout=2)
+    finally:
+        for process in created_processes:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
 
 
 def test_supervisor_discovers_late_descendant_during_cleanup(tmp_path) -> None:
@@ -1184,6 +1373,68 @@ def test_supervisor_discovers_late_descendant_during_cleanup(tmp_path) -> None:
         )
         child_pid = int(child_pid_path.read_text(encoding="utf-8"))
         assert result.failure_kind is ProfileWorkerFailureKind.RESOURCE_LIMIT
+        assert not psutil.pid_exists(child_pid)
+    finally:
+        if child_pid is not None and psutil.pid_exists(child_pid):
+            try:
+                os.killpg(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_supervisor_reaps_detached_descendant_spawned_at_normal_exit(
+    tmp_path,
+) -> None:
+    """Normal completion owns a child detached immediately before worker exit."""
+
+    worker = tmp_path / "normal_exit_child_worker.py"
+    child_pid_path = tmp_path / "normal_exit_child.pid"
+    child_program = (
+        "import signal,time;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        "time.sleep(60)"
+    )
+    worker.write_text(
+        _worker_source(
+            *(
+                f"send({{'kind': 'phase', 'phase': '{phase.value}'}})"
+                for phase in ProfileWorkerPhase
+            ),
+            (
+                "send({'kind': 'result', 'report': 'complete report\\n', "
+                f"'timings': {_AUTHORITATIVE_TIMINGS!r}, "
+                f"'hsm_search_counters': {_AUTHORITATIVE_HSM_COUNTERS!r}, "
+                "'structured_result': {}})"
+            ),
+            "import subprocess, sys",
+            (
+                "child = subprocess.Popen([sys.executable, '-c', "
+                f"{child_program!r}], start_new_session=True)"
+            ),
+            (
+                "from pathlib import Path; "
+                "Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')"
+            ),
+        ),
+        encoding="utf-8",
+    )
+
+    child_pid: int | None = None
+    try:
+        completed = _run_profile_command_process(
+            tmp_path,
+            (sys.executable, str(worker), str(child_pid_path)),
+            "--timeout-seconds",
+            "2",
+            "--heartbeat-interval-seconds",
+            "0.01",
+            "--sample-interval-seconds",
+            "1",
+            "--termination-grace-seconds",
+            "0.1",
+        )
+        child_pid = int(child_pid_path.read_text(encoding="utf-8"))
+        assert completed.returncode == 0, completed.stderr
         assert not psutil.pid_exists(child_pid)
     finally:
         if child_pid is not None and psutil.pid_exists(child_pid):

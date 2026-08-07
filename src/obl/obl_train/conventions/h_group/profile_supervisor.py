@@ -6,13 +6,15 @@ import contextlib
 import math
 import os
 import queue
+import secrets
 import signal
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, BinaryIO, Sequence, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
 
 import psutil
 
@@ -34,6 +36,8 @@ DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 5.0
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.25
 DEFAULT_TERMINATION_GRACE_SECONDS = 2.0
 DEFAULT_STREAM_CAPTURE_LIMIT_BYTES = 256 * 1024
+_SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS = 0.01
+_OWNERSHIP_TOKEN_ENV = "HSM_PROFILER_OWNERSHIP_TOKEN"
 
 
 _PHASE_DISPLAY_NAMES = {
@@ -92,7 +96,7 @@ class ProfilePhaseObservation:
     Attributes:
         phase: Stable host-observable unified-run lifecycle phase.
         elapsed_seconds: Accumulated duration across every segment of the phase.
-        peak_memory_bytes: Highest sampled combined process-tree RSS.
+        peak_memory_bytes: Highest sampled summed process-tree RSS.
         peak_process_count: Highest sampled process-tree size.
         sample_count: Number of resource samples attributed to the phase.
     """
@@ -106,7 +110,19 @@ class ProfilePhaseObservation:
 
 @dataclass(frozen=True)
 class ProfileSupervisorEvidence:
-    """Bounded parent-owned operational measurements for one run."""
+    """Bounded parent-owned operational measurements for one run.
+
+    Attributes:
+        maximum_sample_lateness_seconds: Greatest delay between a configured
+            monotonic sampling deadline and the sample taken for that deadline.
+        supervisor_cpu_seconds: CPU time consumed by the parent supervisor.
+        cleanup_elapsed_seconds: Wall time spent terminating and reaping the
+            owned process tree after the supervision loop.
+        stream_capture_limit_bytes: Maximum retained prefix size for each worker
+            output stream.
+        captured_stdout_bytes: Raw bytes retained from the worker stdout prefix.
+        captured_stderr_bytes: Raw bytes retained from the worker stderr prefix.
+    """
 
     maximum_sample_lateness_seconds: float = 0.0
     supervisor_cpu_seconds: float = 0.0
@@ -188,6 +204,14 @@ class _TreeSample:
     processes: tuple[psutil.Process, ...]
 
 
+@dataclass(frozen=True)
+class _ProcessCleanup:
+    """The typed outcome and display evidence from owned-process cleanup."""
+
+    succeeded: bool
+    actions: tuple[str, ...]
+
+
 @dataclass
 class _BoundedStreamCapture:
     """Drain one worker stream while retaining only a fixed byte prefix."""
@@ -235,7 +259,7 @@ class _PhaseObservation:
         completed_elapsed_seconds: Sum of all finished phase segments.
         samples: Number of attributed process-tree samples.
         last_elapsed_seconds: Whole-command time of the latest sample.
-        peak_memory_bytes: Highest attributed combined process-tree RSS.
+        peak_memory_bytes: Highest attributed summed process-tree RSS.
         peak_process_count: Highest attributed process-tree size.
     """
 
@@ -561,13 +585,50 @@ def _process_group_exists(process_group_id: int) -> bool:
     return True
 
 
+def _discover_owned_processes(
+    ownership_token: str,
+) -> tuple[psutil.Process, ...]:
+    """Find worker descendants even after they detach or become orphaned.
+
+    The random token is inherited through the worker environment and is unique
+    to one supervision call. Processes that the current user cannot inspect are
+    omitted rather than weakening the process-group cleanup path.
+
+    Args:
+        ownership_token: Per-run token assigned before worker creation.
+
+    Returns:
+        Currently visible processes carrying the per-run ownership token.
+    """
+
+    owned: list[psutil.Process] = []
+    for candidate in psutil.process_iter():
+        try:
+            if candidate.environ().get(_OWNERSHIP_TOKEN_ENV) == ownership_token:
+                owned.append(candidate)
+        except psutil.Error:
+            continue
+    return tuple(owned)
+
+
 def _terminate_process_group(
     process: subprocess.Popen[bytes],
     observed_processes: tuple[psutil.Process, ...],
     *,
     grace_seconds: float,
-) -> tuple[str, ...]:
-    """Request graceful group shutdown, then kill and reap every survivor."""
+    ownership_token: str,
+) -> _ProcessCleanup:
+    """Request graceful group shutdown, then kill and reap every survivor.
+
+    Args:
+        process: Direct worker process created by the supervisor.
+        observed_processes: Descendants retained from scheduled RSS samples.
+        grace_seconds: Time allowed for each graceful or forced cleanup stage.
+        ownership_token: Per-run marker inherited by detached descendants.
+
+    Returns:
+        Typed cleanup success and privacy-safe actions for failure reporting.
+    """
 
     actions: list[str] = []
     graceful_deadline = time.monotonic() + grace_seconds
@@ -577,6 +638,8 @@ def _terminate_process_group(
         tracked[root.pid] = root
     except psutil.Error:
         root = None
+    for owned in _discover_owned_processes(ownership_token):
+        tracked[owned.pid] = owned
     _, initial_survivors = psutil.wait_procs(list(tracked.values()), timeout=0)
     if (
         process.poll() is None
@@ -595,8 +658,7 @@ def _terminate_process_group(
             actions.append("requested graceful termination for observed process tree")
 
     # Keep discovering descendants while the direct worker handles SIGTERM.
-    # A cleanup handler may create a child and move it to another process group;
-    # observing it before the worker exits is the only reliable ownership link.
+    # The ownership-token scan below also finds children reparented after exit.
     while time.monotonic() < graceful_deadline and process.poll() is None:
         if root is not None:
             try:
@@ -612,6 +674,12 @@ def _terminate_process_group(
                 except psutil.Error:
                     pass
         time.sleep(min(0.01, max(0.0, graceful_deadline - time.monotonic())))
+    for owned in _discover_owned_processes(ownership_token):
+        tracked[owned.pid] = owned
+        try:
+            owned.terminate()
+        except psutil.Error:
+            pass
     remaining_grace = max(0.0, graceful_deadline - time.monotonic())
     _, survivors = psutil.wait_procs(list(tracked.values()), timeout=remaining_grace)
     if process.poll() is None or survivors or _process_group_exists(process.pid):
@@ -635,10 +703,24 @@ def _terminate_process_group(
     remaining: list[psutil.Process] = []
     if survivors:
         _, remaining = psutil.wait_procs(survivors, timeout=grace_seconds)
+    late_cleanup_deadline = time.monotonic() + grace_seconds
+    while late_owned := _discover_owned_processes(ownership_token):
+        for owned in late_owned:
+            try:
+                owned.kill()
+            except psutil.Error:
+                pass
+        _, remaining = psutil.wait_procs(
+            list(late_owned),
+            timeout=max(0.0, late_cleanup_deadline - time.monotonic()),
+        )
+        if time.monotonic() >= late_cleanup_deadline:
+            break
     cleanup_failed = (
         process.poll() is None
         or bool(remaining)
         or _process_group_exists(process.pid)
+        or bool(_discover_owned_processes(ownership_token))
     )
     if cleanup_failed:
         actions.append("cleanup failed to stop all observed processes")
@@ -646,7 +728,10 @@ def _terminate_process_group(
         actions.append("reaped surviving descendants")
     else:
         actions.append("reaped worker and observed descendants")
-    return tuple(actions)
+    return _ProcessCleanup(
+        succeeded=not cleanup_failed,
+        actions=tuple(actions),
+    )
 
 
 def _cleanup_owned_process_group(
@@ -654,14 +739,27 @@ def _cleanup_owned_process_group(
     observed_processes: dict[int, psutil.Process],
     *,
     grace_seconds: float,
+    ownership_token: str,
 ) -> None:
-    """Unconditionally stop the owned group before its pipes are closed."""
+    """Unconditionally stop the owned group before its pipes are closed.
 
-    if process.poll() is None or _process_group_exists(process.pid):
+    Args:
+        process: Direct worker process created by the supervisor.
+        observed_processes: Mutable descendants retained by resource sampling.
+        grace_seconds: Time allowed for each cleanup stage.
+        ownership_token: Per-run marker inherited by detached descendants.
+    """
+
+    if (
+        process.poll() is None
+        or _process_group_exists(process.pid)
+        or _discover_owned_processes(ownership_token)
+    ):
         _terminate_process_group(
             process,
             tuple(observed_processes.values()),
             grace_seconds=grace_seconds,
+            ownership_token=ownership_token,
         )
 
 
@@ -1303,15 +1401,15 @@ def supervise_profile_worker(
     """Run and supervise one protocol-speaking profiler process tree.
 
     The worker runs in a new process group. This function samples the complete
-    descendant tree, emits parent-owned heartbeats, enforces resource ceilings,
-    terminates and reaps the group on failure, and withholds raw worker streams
-    from the returned terminal report.
+    descendant tree at a best-effort monotonic cadence, emits parent-owned
+    heartbeats, enforces resource ceilings, terminates and reaps the group on
+    failure, and withholds raw worker streams from the returned terminal report.
 
     Args:
-        config: Parsed coordinates and resource limits for the canonical worker.
+        config: Parsed coordinates and operational limits for the canonical worker.
         timeout_seconds: Whole-command wall-time ceiling.
         heartbeat_interval_seconds: Interval between standard-output progress rows.
-        sample_interval_seconds: Maximum delay between process-tree samples.
+        sample_interval_seconds: Target monotonic cadence for process-tree samples.
         termination_grace_seconds: Grace period before forced group termination.
         command_started: Optional earlier monotonic start for whole-command timing.
         progress_stream: Destination for live progress; defaults to standard output.
@@ -1331,6 +1429,10 @@ def supervise_profile_worker(
     read_fd, write_fd = os.pipe()
     environment = os.environ.copy()
     environment[PROTOCOL_FD_ENV] = str(write_fd)
+    ownership_token = secrets.token_hex(16)
+    # The unique token follows descendants across process-group changes, so a
+    # child orphaned between tree samples remains attributable during cleanup.
+    environment[_OWNERSHIP_TOKEN_ENV] = ownership_token
     state = _ProtocolState()
     protocol_error: str | None = None
     resource_reason: str | None = None
@@ -1353,51 +1455,62 @@ def supervise_profile_worker(
 
     with contextlib.ExitStack() as process_ownership:
         stream = process_ownership.enter_context(os.fdopen(read_fd, mode="rb"))
-        try:
-            process = subprocess.Popen(
-                tuple(command),
-                env=environment,
-                pass_fds=(write_fd,),
-                start_new_session=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                close_fds=True,
-            )
-        except OSError:
-            _close_descriptors(read_fd, write_fd)
-            live_pipeline.fail(time.monotonic() - started)
-            return SupervisedProfileRun(
-                success=False,
-                report="\n".join(
-                    (
-                        "HANABI CONVENTION PROFILER",
-                        "",
-                        "RUN CONTEXT",
-                        "───────────",
-                        "Status: could not complete",
-                        "",
-                        "WHAT HAPPENED",
-                        "─────────────",
-                        "The calculation process could not start.",
-                        "No partial card belief or action result was published.",
-                        "",
-                        "TECHNICAL APPENDIX",
-                        "──────────────────",
-                        "Additional operating-system details were withheld.",
-                        "",
-                    )
-                ),
-                phases=(),
-                worker_exit_code=-1,
-                failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
-            )
-        process_ownership.callback(
-            _cleanup_owned_process_group,
-            process,
-            observed,
-            grace_seconds=termination_grace_seconds,
+        # Defer Ctrl-C until the process has a registered ownership callback.
+        # Otherwise an interrupt can strand the worker between ``Popen`` and the
+        # finally-equivalent cleanup registration below.
+        previous_signal_mask = signal.pthread_sigmask(
+            signal.SIG_BLOCK,
+            {signal.SIGINT},
         )
+        try:
+            try:
+                process = subprocess.Popen(
+                    tuple(command),
+                    env=environment,
+                    pass_fds=(write_fd,),
+                    start_new_session=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    close_fds=True,
+                )
+            except OSError:
+                _close_descriptors(read_fd, write_fd)
+                live_pipeline.fail(time.monotonic() - started)
+                return SupervisedProfileRun(
+                    success=False,
+                    report="\n".join(
+                        (
+                            "HANABI CONVENTION PROFILER",
+                            "",
+                            "RUN CONTEXT",
+                            "───────────",
+                            "Status: could not complete",
+                            "",
+                            "WHAT HAPPENED",
+                            "─────────────",
+                            "The calculation process could not start.",
+                            "No partial card belief or action result was published.",
+                            "",
+                            "TECHNICAL APPENDIX",
+                            "──────────────────",
+                            "Additional operating-system details were withheld.",
+                            "",
+                        )
+                    ),
+                    phases=(),
+                    worker_exit_code=-1,
+                    failure_kind=ProfileWorkerFailureKind.UNEXPECTED_EXCEPTION,
+                )
+            process_ownership.callback(
+                _cleanup_owned_process_group,
+                process,
+                observed,
+                grace_seconds=termination_grace_seconds,
+                ownership_token=ownership_token,
+            )
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_signal_mask)
         _close_descriptors(write_fd)
         assert process.stdout is not None
         assert process.stderr is not None
@@ -1558,7 +1671,7 @@ def supervise_profile_worker(
                 break
             time.sleep(
                 min(
-                    sample_interval_seconds,
+                    _SUPERVISOR_EVENT_POLL_INTERVAL_SECONDS,
                     max(0.0, next_sample - now),
                     max(0.0, started + timeout_seconds - now),
                     max(0.0, next_heartbeat - now),
@@ -1569,24 +1682,24 @@ def supervise_profile_worker(
         if resource_reason is not None or protocol_error is not None:
             stop_reader.set()
             cleanup_started = time.monotonic()
-            termination_actions = _terminate_process_group(
+            cleanup = _terminate_process_group(
                 process,
                 tuple(observed.values()),
                 grace_seconds=termination_grace_seconds,
+                ownership_token=ownership_token,
             )
         else:
             process.wait()
             cleanup_started = time.monotonic()
-            termination_actions = _terminate_process_group(
+            cleanup = _terminate_process_group(
                 process,
                 tuple(observed.values()),
                 grace_seconds=termination_grace_seconds,
+                ownership_token=ownership_token,
             )
+        termination_actions = cleanup.actions
         cleanup_elapsed_seconds = time.monotonic() - cleanup_started
-        cleanup_failed = (
-            "cleanup failed to stop all observed processes"
-            in termination_actions
-        )
+        cleanup_failed = not cleanup.succeeded
         stop_reader.set()
         reader.join(timeout=termination_grace_seconds)
         for stream_reader in stream_readers:
