@@ -51,7 +51,15 @@ def _matching_reachability(
     cell_valid: jnp.ndarray,
     remaining_identity_counts: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Return final feasibility and the matching traversal history."""
+    """Return feasibility and the state needed to recover one matching.
+
+    Returns:
+        A tuple containing scalar feasibility; the reachable cell-subset masks
+        before any identity and after each normalized identity, with shape
+        ``[NUM_IDENTITIES + 1, 2**MAX_HAND_SIZE]``; the eligible-cell bitmask
+        for each identity; and the bitmask of all valid cells. Bit ``i`` in a
+        subset names HSM Hand Slot ``i``.
+    """
 
     cell_subsets = jnp.asarray(_CELL_SUBSETS, dtype=jnp.uint8)
     cell_subset_sizes = jnp.asarray(_CELL_SUBSET_SIZES, dtype=jnp.int8)
@@ -118,7 +126,13 @@ def _matching_solution(
     cell_valid: jnp.ndarray,
     remaining_identity_counts: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Return feasibility and one witness from one matching traversal."""
+    """Return feasibility and one deterministic identity witness.
+
+    Returns:
+        A tuple containing scalar feasibility and a normalized identity vector
+        in HSM Hand Slot order with shape ``[MAX_HAND_SIZE]``. Invalid cells,
+        and every cell when the matching is infeasible, contain ``-1``.
+    """
 
     feasible, reachable_prefix, eligible_cells, required_cells = (
         _matching_reachability(
@@ -151,6 +165,10 @@ def _matching_solution(
             & chosen_allowed
             & reachable_prefix[identity, predecessor]
         )
+        # Prefix reachability proves that each candidate predecessor can be
+        # produced by lower identities. Choosing the lowest subset bitmask via
+        # ``argmax`` makes recovery deterministic; removing that subset from
+        # the current state preserves the suffix assignment invariant.
         selected = jnp.argmax(candidate).astype(jnp.uint8)
         cell_axis = jnp.arange(MAX_HAND_SIZE, dtype=jnp.uint8)
         selected_cells = (
@@ -317,7 +335,19 @@ def _supported_identity_masks(
 
 
 def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
-    """Stream correlated semantic choices and physical witnesses into facts."""
+    """Stream correlated semantic choices and physical witnesses into facts.
+
+    The leading witness axis is ordered as query-false, then query-true.
+    Supported identity masks are the union of exact support across those
+    feasible semantic branches; no feasible-world table is retained.
+
+    Args:
+        plan: Action-local physical domains and semantic knowledge query.
+
+    Returns:
+        Exact feasibility, support, query reductions, and at most one physical
+        witness for each semantic branch.
+    """
 
     safe_query_cell = jnp.clip(plan.query_cell, 0, MAX_HAND_SIZE - 1)
     query_valid = plan.physical.cell_valid[safe_query_cell]
@@ -331,8 +361,8 @@ def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
 
         (
             any_feasible,
-            all_supported,
-            possible,
+            supported_union,
+            query_possible,
             false_feasible,
             witness_valid,
             witnesses,
@@ -361,7 +391,7 @@ def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
             & support_holds
             & witness_holds
         )
-        all_supported |= jnp.where(
+        supported_union |= jnp.where(
             world_feasible,
             supported,
             jnp.uint32(0),
@@ -373,8 +403,8 @@ def fold_feasible_worlds(plan: SolverPlan) -> WorldFold:
         return (
             (
                 any_feasible | world_feasible,
-                all_supported,
-                possible | (world_feasible & choice),
+                supported_union,
+                query_possible | (world_feasible & choice),
                 false_feasible | (world_feasible & ~choice),
                 witness_valid,
                 witnesses,

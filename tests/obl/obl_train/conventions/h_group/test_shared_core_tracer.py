@@ -240,16 +240,15 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
 
 
 @pytest.mark.jax
-def test_semantic_choice_and_physical_witness_stay_correlated_in_training() -> None:
-    """Three red-one witnesses rule out the playable semantic choice."""
+def test_semantic_choice_and_physical_witness_match_both_projections() -> None:
+    """Keep the semantic/physical correlation equal in both projections."""
 
     deck = _standard_deck()
     rank_five_index = deck.index((0, 4))
     deck[0], deck[rank_five_index] = deck[rank_five_index], deck[0]
     deck[3], deck[rank_five_index] = deck[rank_five_index], deck[3]
-    adapter = h_group.JAXMARLHSMAdapter(
-        h_group.ArchiveReplaySpine(selected_action_num_players=2)
-    )
+    implementation = h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    adapter = h_group.JAXMARLHSMAdapter(implementation)
     history = adapter.initialize_history(
         generation_id=199,
         deck_order=deck,
@@ -287,6 +286,24 @@ def test_semantic_choice_and_physical_witness_stay_correlated_in_training() -> N
     assert bool(selected.success_valid)
     assert not bool(selected.success.final_follow)
     assert bool(selected.success.final_violation)
+
+    request = h_group.HSMEvaluationRequest(
+        target_boundary=jnp.asarray(0, dtype=jnp.int16),
+        evidence_boundary=jnp.asarray(0, dtype=jnp.int16),
+        perspective_player=jnp.asarray(0, dtype=jnp.int8),
+        action_count=jnp.asarray(21, dtype=jnp.int8),
+        noop_action_id=jnp.asarray(20, dtype=jnp.int8),
+        legal_action_mask=legal,
+        semantic_profile=semantic_profile_from_config({}),
+    )
+    profiled = implementation.evaluate_hsm_profiled_catalogue(
+        history.archive,
+        request,
+    )
+    classification = profiled.telemetry.action_classification
+    assert bool(profiled.success_valid)
+    assert not bool(classification.final_follow_mask[5])
+    assert bool(classification.final_violation_mask[5])
 
 
 @pytest.mark.jax
