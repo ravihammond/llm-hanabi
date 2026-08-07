@@ -233,10 +233,12 @@ class HSMArchiveState:
 class ObserverReplayProjection:
     """Privacy-safe physical replay input for one HSM evaluation coordinate.
 
-    The projection contains public chronology and only the Physical Card
-    Identity domains available to the selected outer observer by the evidence
-    Replay Boundary. It deliberately has no draw-order or omniscient scalar
-    identity field.
+    The projection forwards the archive's maintained public chronology
+    checkpoints without rebuilding a masked prefix. Semantic consumers must
+    bound chronology access by the request's target or evidence Replay
+    Boundary. Physical Card Identity domains are reduced to evidence available
+    to the selected outer observer, and the projection deliberately has no
+    draw-order or omniscient scalar identity field.
 
     Attributes:
         generation_id: Archive Generation ID owning the projection.
@@ -245,20 +247,21 @@ class ObserverReplayProjection:
         perspective_player: Selected outer observer seat.
         num_players: Number of live seats.
         hand_size: Number of live HSM Hand Slots per seat.
-        current_player: Next actor at each legally visible boundary.
-        hand_card_ids: Stable Card IDs by visible boundary, seat, and slot.
-        card_zone: Physical card zones at visible boundaries.
-        card_owner_seat: Card owners at visible boundaries.
-        card_slot: HSM Hand Slots at visible boundaries.
-        card_birth_boundary: Birth boundaries known by the evidence boundary.
+        current_player: Next actor at each maintained boundary checkpoint.
+        hand_card_ids: Stable Card IDs by boundary checkpoint, seat, and slot.
+        card_zone: Physical card zones at each boundary checkpoint.
+        card_owner_seat: Card owners at each boundary checkpoint.
+        card_slot: HSM Hand Slots at each boundary checkpoint.
+        card_birth_boundary: Immutable birth boundary for each Stable Card ID;
+            consumers must filter births by the requested evidence boundary.
         card_identity_mask: Evidence-pruned Physical Card Identity domains.
-        information_tokens: Public clue-token count at visible boundaries.
-        life_tokens: Public remaining-life count at visible boundaries.
-        fireworks: Public firework progress at visible boundaries.
-        discard_counts: Public discard multiplicities at visible boundaries.
-        terminal: Public terminal state at visible boundaries.
-        final_turns_remaining: Public final-round countdown at visible boundaries.
-        transition_action_kind: Public action kinds before the evidence boundary.
+        information_tokens: Public clue-token count by boundary checkpoint.
+        life_tokens: Public remaining-life count by boundary checkpoint.
+        fireworks: Public firework progress by boundary checkpoint.
+        discard_counts: Public discard multiplicities by boundary checkpoint.
+        terminal: Public terminal state by boundary checkpoint.
+        final_turns_remaining: Public final-round countdown by checkpoint.
+        transition_action_kind: Maintained public action kinds.
         transition_card_id: Public acted-on Stable Card IDs.
         transition_target_player: Public clue-recipient seats.
         transition_clue_value: Public literal clue values.
@@ -267,12 +270,13 @@ class ObserverReplayProjection:
         play_successful: Public play consequences.
         touched_card_mask: Public clue-touch geometry.
         focus_card_id: Literal clue-focus Stable Card IDs.
-        grounded_repair_valid: Evidence-bounded cumulative Grounded Repair validity.
+        grounded_repair_valid: Cumulative Grounded Repair validity checkpoints;
+            consumers must index no later than the evidence boundary.
         grounded_allowed_identity_mask: Grounded allowed identity domains.
         grounded_excluded_identity_mask: Grounded excluded identity domains.
-        remembered_identity_mask_before: Canonical remembered visible identities.
-        literal_gotten_before: Canonical clue-touch chronology.
-        literal_identity_mask_before: Canonical positive/negative clue domains.
+        remembered_identity_mask_before: Remembered-identity checkpoints.
+        literal_gotten_before: Canonical clue-touch chronology checkpoints.
+        literal_identity_mask_before: Positive/negative clue-domain checkpoints.
     """
 
     generation_id: jnp.ndarray
@@ -322,17 +326,14 @@ def project_observer_replay(
         request: Complete observer-relative evaluation coordinate.
 
     Returns:
-        The privacy-safe replay projection consumed by semantic stages.
+        The replay projection consumed by evidence-bounded semantic stages.
     """
 
     full_identity_mask = jnp.asarray((1 << NUM_IDENTITIES) - 1, dtype=jnp.uint32)
-    transition_axis = jnp.arange(MAX_BOUNDARIES - 1, dtype=jnp.int16)
-    boundary_axis = jnp.arange(MAX_BOUNDARIES, dtype=jnp.int16)
     literal_domains = archive.literal_identity_mask_before[
         request.evidence_boundary, request.perspective_player
     ]
 
-    evidence_boundaries = boundary_axis <= request.evidence_boundary
     remembered_identity = archive.remembered_identity_mask_before[
         request.evidence_boundary, request.perspective_player
     ]
@@ -354,10 +355,11 @@ def project_observer_replay(
         & grounded_domains
     )
 
-    transition_visible = transition_axis < request.evidence_boundary
-    boundary_visible = evidence_boundaries
-    repair_visible = archive.grounded_repair_valid & boundary_visible[:, None]
-
+    # Physical and literal chronology is already persisted incrementally at each
+    # Replay Boundary. Semantic consumers index or loop only through the request
+    # coordinate, so forwarding those checkpoints avoids rebuilding a masked
+    # prefix while the single evidence-bounded identity domain remains the
+    # privacy barrier.
     return ObserverReplayProjection(
         generation_id=archive.generation_id,
         target_boundary=request.target_boundary,
@@ -365,106 +367,34 @@ def project_observer_replay(
         perspective_player=request.perspective_player,
         num_players=archive.num_players,
         hand_size=archive.hand_size,
-        current_player=jnp.where(
-            boundary_visible, archive.current_player, jnp.int8(-1)
-        ),
-        hand_card_ids=jnp.where(
-            boundary_visible[:, None, None],
-            archive.hand_card_ids,
-            jnp.int8(-1),
-        ),
-        card_zone=jnp.where(
-            boundary_visible[:, None],
-            archive.card_zone,
-            jnp.uint8(CardZone.UNBORN),
-        ),
-        card_owner_seat=jnp.where(
-            boundary_visible[:, None],
-            archive.card_owner_seat,
-            jnp.int8(-1),
-        ),
-        card_slot=jnp.where(boundary_visible[:, None], archive.card_slot, jnp.int8(-1)),
-        card_birth_boundary=jnp.where(
-            archive.card_birth_boundary <= request.evidence_boundary,
-            archive.card_birth_boundary,
-            jnp.int16(-1),
-        ),
+        current_player=archive.current_player,
+        hand_card_ids=archive.hand_card_ids,
+        card_zone=archive.card_zone,
+        card_owner_seat=archive.card_owner_seat,
+        card_slot=archive.card_slot,
+        card_birth_boundary=archive.card_birth_boundary,
         card_identity_mask=observer_domains,
-        information_tokens=jnp.where(
-            boundary_visible,
-            archive.information_tokens,
-            jnp.asarray(0, dtype=archive.information_tokens.dtype),
-        ),
-        life_tokens=jnp.where(
-            boundary_visible,
-            archive.life_tokens,
-            jnp.asarray(0, dtype=archive.life_tokens.dtype),
-        ),
-        fireworks=jnp.where(
-            boundary_visible[:, None],
-            archive.fireworks,
-            jnp.asarray(0, dtype=archive.fireworks.dtype),
-        ),
-        discard_counts=jnp.where(
-            boundary_visible[:, None],
-            archive.discard_counts,
-            jnp.asarray(0, dtype=archive.discard_counts.dtype),
-        ),
-        terminal=jnp.where(boundary_visible, archive.terminal, False),
-        final_turns_remaining=jnp.where(
-            boundary_visible,
-            archive.final_turns_remaining,
-            jnp.int8(-1),
-        ),
-        transition_action_kind=jnp.where(
-            transition_visible, archive.transition_action_kind, jnp.uint8(0)
-        ),
-        transition_card_id=jnp.where(
-            transition_visible, archive.transition_card_id, jnp.int8(-1)
-        ),
-        transition_target_player=jnp.where(
-            transition_visible, archive.transition_target_player, jnp.int8(-1)
-        ),
-        transition_clue_value=jnp.where(
-            transition_visible, archive.transition_clue_value, jnp.int8(-1)
-        ),
-        transition_clue_is_color=jnp.where(
-            transition_visible, archive.transition_clue_is_color, False
-        ),
-        transition_actor=jnp.where(
-            transition_visible, archive.transition_actor, jnp.int8(-1)
-        ),
-        play_successful=jnp.where(transition_visible, archive.play_successful, False),
-        touched_card_mask=jnp.where(
-            transition_visible[:, None], archive.touched_card_mask, False
-        ),
-        focus_card_id=jnp.where(
-            transition_visible, archive.focus_card_id, jnp.int8(-1)
-        ),
-        grounded_repair_valid=repair_visible,
-        grounded_allowed_identity_mask=jnp.where(
-            repair_visible,
-            archive.grounded_allowed_identity_mask,
-            full_identity_mask,
-        ),
-        grounded_excluded_identity_mask=jnp.where(
-            repair_visible,
-            archive.grounded_excluded_identity_mask,
-            jnp.uint32(0),
-        ),
-        remembered_identity_mask_before=jnp.where(
-            boundary_visible[:, None, None],
-            archive.remembered_identity_mask_before,
-            jnp.uint32(0),
-        ),
-        literal_gotten_before=jnp.where(
-            boundary_visible[:, None], archive.literal_gotten_before, False
-        ),
-        literal_identity_mask_before=jnp.where(
-            boundary_visible[:, None, None],
-            archive.literal_identity_mask_before,
-            jnp.uint32(0),
-        ),
+        information_tokens=archive.information_tokens,
+        life_tokens=archive.life_tokens,
+        fireworks=archive.fireworks,
+        discard_counts=archive.discard_counts,
+        terminal=archive.terminal,
+        final_turns_remaining=archive.final_turns_remaining,
+        transition_action_kind=archive.transition_action_kind,
+        transition_card_id=archive.transition_card_id,
+        transition_target_player=archive.transition_target_player,
+        transition_clue_value=archive.transition_clue_value,
+        transition_clue_is_color=archive.transition_clue_is_color,
+        transition_actor=archive.transition_actor,
+        play_successful=archive.play_successful,
+        touched_card_mask=archive.touched_card_mask,
+        focus_card_id=archive.focus_card_id,
+        grounded_repair_valid=archive.grounded_repair_valid,
+        grounded_allowed_identity_mask=archive.grounded_allowed_identity_mask,
+        grounded_excluded_identity_mask=archive.grounded_excluded_identity_mask,
+        remembered_identity_mask_before=archive.remembered_identity_mask_before,
+        literal_gotten_before=archive.literal_gotten_before,
+        literal_identity_mask_before=archive.literal_identity_mask_before,
     )
 
 
@@ -949,12 +879,16 @@ class ArchiveReplaySpine:
         )
         hands = hands.at[post, actor].set(compacted)
 
-        card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
-        occupancy = compacted[:, None] == card_axis[None, :]
-        in_hand = jnp.any(occupancy, axis=0)
-        occupied_slot = jnp.argmax(occupancy, axis=0).astype(jnp.int8)
-        owners = owners.at[post].set(jnp.where(in_hand, actor, owners[post]))
-        slots = slots.at[post].set(jnp.where(in_hand, occupied_slot, slots[post]))
+        compacted_valid = compacted != NULL_CARD_ID
+        # `MAX_CARDS` is one past the Stable Card ID axis. ``mode="drop"``
+        # therefore ignores padded hand slots while live cards scatter locally.
+        compacted_card_ids = jnp.where(
+            compacted_valid,
+            compacted,
+            jnp.asarray(MAX_CARDS, dtype=jnp.int8),
+        ).astype(jnp.int16)
+        owners = owners.at[post, compacted_card_ids].set(actor, mode="drop")
+        slots = slots.at[post, compacted_card_ids].set(slot_axis, mode="drop")
 
         gains_token = (transition.action_kind == int(ActionKind.DISCARD)) | (
             play_successful & (rank == 4)
@@ -1090,11 +1024,16 @@ class ArchiveReplaySpine:
         touched_slots = (target_cards != NULL_CARD_ID) & (
             attributes == transition.clue_value
         )
-        card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int8)
-        touched = jnp.any(
-            touched_slots[:, None] & (target_cards[:, None] == card_axis[None, :]),
-            axis=0,
-        )
+        # Map fixed-capacity padding one past the Stable Card ID axis so each
+        # ``mode="drop"`` scatter writes only the recipient's live hand.
+        scatter_card_ids = jnp.where(
+            target_cards != NULL_CARD_ID,
+            target_cards,
+            jnp.asarray(MAX_CARDS, dtype=jnp.int8),
+        ).astype(jnp.int16)
+        touched = jnp.zeros((MAX_CARDS,), dtype=jnp.bool_).at[
+            scatter_card_ids
+        ].set(touched_slots, mode="drop")
         previously_touched_by_card = archive.literal_gotten_before[index]
         previously_touched_slots = previously_touched_by_card[safe_cards] & (
             target_cards != NULL_CARD_ID
@@ -1127,22 +1066,30 @@ class ArchiveReplaySpine:
                 jnp.uint32(0),
             )
         )
-        event_allowed_mask = jnp.where(
-            touched,
+        slot_allowed_mask = jnp.where(
+            touched_slots,
             clue_identity_mask,
             jnp.bitwise_xor(clue_identity_mask, full_identity_mask),
         )
-        target_card = jnp.any(target_cards[:, None] == card_axis[None, :], axis=0)
         # A clue intersects every card in the recipient's current hand with
         # either the named identity set or its complement. Other seats and
         # cards keep their previously accumulated Literal Fact domains.
-        target_literal = archive.literal_identity_mask_before[index, target] & (
-            jnp.where(target_card, event_allowed_mask, full_identity_mask)
+        prior_target_literal = archive.literal_identity_mask_before[index, target]
+        target_literal = prior_target_literal.at[scatter_card_ids].set(
+            prior_target_literal[safe_cards] & slot_allowed_mask,
+            mode="drop",
         )
         literal_identity = archive.literal_identity_mask_before.at[post].set(
             archive.literal_identity_mask_before[index]
         )
         literal_identity = literal_identity.at[post, target].set(target_literal)
+        literal_gotten = archive.literal_gotten_before.at[post].set(
+            archive.literal_gotten_before[index]
+        )
+        literal_gotten = literal_gotten.at[post, scatter_card_ids].set(
+            archive.literal_gotten_before[index, safe_cards] | touched_slots,
+            mode="drop",
+        )
 
         return archive.replace(
             transition_count=post.astype(jnp.int16),
@@ -1199,9 +1146,7 @@ class ArchiveReplaySpine:
                     archive.remembered_identity_mask_before[index]
                 )
             ),
-            literal_gotten_before=archive.literal_gotten_before.at[post].set(
-                archive.literal_gotten_before[index] | touched
-            ),
+            literal_gotten_before=literal_gotten,
             literal_identity_mask_before=literal_identity,
         )
 
