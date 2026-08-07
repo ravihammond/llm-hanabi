@@ -229,7 +229,7 @@ class HSMInvariantDefect(IntEnum):
     PADDED_ACTION_CLASSIFIED = 7
     UNSUPPORTED_TOPOLOGY = 8
     EVALUATION_COORDINATE_INVALID = 9
-    CAPACITY_MANIFEST_MISMATCH = 10
+    ACTION_SCHEMA_MISMATCH = 10
     MALFORMED_COMPILED_STRUCTURE = 11
     QUERY_DEPENDENCY_CYCLE = 12
 
@@ -698,9 +698,8 @@ class HSMProfileTelemetry:
     This sidecar contains the authority's legal actions, aggregate action
     classifications with action-indexed clue focus slots, acting-player card
     notes, all-player modeled self-beliefs, and bounded search statistics. It
-    optionally annotates a separately evaluated policy proposal. It
-    deliberately contains no selected-action outcome or correlated physical
-    worlds.
+    deliberately contains no selected-action outcome, policy proposal, or
+    correlated physical worlds.
 
     Attributes:
         semantic_result_valid: Whether the profiler semantic result completed.
@@ -717,8 +716,6 @@ class HSMProfileTelemetry:
         search: Bounded aggregate search statistics from the same computation.
         decisions: Optional bounded per-decision work ledger.
         game_state: Public authority state at the inspected Replay Boundary.
-        policy_action_valid: Whether a separate policy proposal is present.
-        policy_action_id: Canonical Action ID of that policy proposal.
         legal_action_mask: Authority-legal actions at the inspected boundary.
         action_classification: Hierarchy-resolved legal-action catalogue.
         rule_candidate_mask: Rules compiled for each candidate action.
@@ -740,8 +737,6 @@ class HSMProfileTelemetry:
     search: HSMProfileSearchStatistics
     decisions: HSMProfileDecisionLedger | None
     game_state: HSMProfileGameState
-    policy_action_valid: jnp.ndarray
-    policy_action_id: jnp.ndarray
     legal_action_mask: jnp.ndarray
     action_classification: ActionClassification
     rule_candidate_mask: jnp.ndarray
@@ -892,7 +887,6 @@ class HSMEvaluationFailure:
         evidence_boundary: Failed evidence Replay Boundary.
         perspective_player: Selected outer observer.
         topology_id: Standard-Hanabi player count identifying the topology.
-        capacity_manifest_id: Raw 256-bit generated manifest digest.
         semantic_program_id: Stable semantic-program identity.
         semantic_profile_id: Stable semantic-profile identity.
         legal_action_mask: Authority legal-action projection for the coordinate.
@@ -907,7 +901,6 @@ class HSMEvaluationFailure:
     evidence_boundary: jnp.ndarray
     perspective_player: jnp.ndarray
     topology_id: jnp.ndarray
-    capacity_manifest_id: jnp.ndarray
     semantic_program_id: jnp.ndarray
     semantic_profile_id: jnp.ndarray
     legal_action_mask: jnp.ndarray
@@ -1192,15 +1185,11 @@ def empty_hsm_profile_telemetry(
     hand_ids = jnp.full((MAX_HAND_SIZE,), NULL_CARD_ID, dtype=jnp.int8)
     hand_masks = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.uint32)
     modeled_player_valid = jnp.zeros((MAX_PLAYERS,), dtype=jnp.bool_)
-    modeled_hand_valid = jnp.zeros(
-        (MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_
-    )
+    modeled_hand_valid = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.bool_)
     modeled_hand_ids = jnp.full(
         (MAX_PLAYERS, MAX_HAND_SIZE), NULL_CARD_ID, dtype=jnp.int8
     )
-    modeled_hand_masks = jnp.zeros(
-        (MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint32
-    )
+    modeled_hand_masks = jnp.zeros((MAX_PLAYERS, MAX_HAND_SIZE), dtype=jnp.uint32)
     decisions = None
     if include_decisions:
         decision_valid = jnp.zeros((MAX_HSM_PROFILE_DECISIONS,), dtype=jnp.bool_)
@@ -1299,8 +1288,6 @@ def empty_hsm_profile_telemetry(
             final_turns_remaining=jnp.asarray(-1, dtype=jnp.int8),
             terminal=jnp.asarray(False, dtype=jnp.bool_),
         ),
-        policy_action_valid=jnp.asarray(False, dtype=jnp.bool_),
-        policy_action_id=jnp.asarray(NULL_ACTION_ID, dtype=jnp.int8),
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
         action_classification=ActionClassification(
             available=jnp.asarray(False, dtype=jnp.bool_),

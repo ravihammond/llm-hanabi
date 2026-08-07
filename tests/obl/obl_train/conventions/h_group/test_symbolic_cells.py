@@ -7,7 +7,7 @@ from dataclasses import replace
 import jax.numpy as jnp
 
 from obl.obl_train.conventions.h_group import (
-    manifests as h_group_manifests,
+    _runtime_shapes as h_group_shapes,
     program as h_group_program,
     solver as h_group_solver,
 )
@@ -16,13 +16,15 @@ from obl.obl_train.conventions.h_group import (
 def test_one_predicate_splits_twenty_five_identities_into_two_cells() -> None:
     """Semantic search verifies two cells, not twenty-five concrete identities."""
 
-    manifest = replace(
-        h_group_manifests.generate_capacity_manifest(2),
-        compiler=h_group_manifests.CompilerCapacityManifest(
-            table_rows=(1,) * len(h_group_manifests.ProgramTable)
+    shape = replace(
+        h_group_shapes.retained_runtime_shape(
+            2, h_group_shapes.RetainedProjection.SELECTED
+        ),
+        compiler=h_group_shapes.CompilerShape(
+            table_rows=(1,) * len(h_group_shapes.ProgramTable)
         ),
     )
-    program = h_group_program.empty_constraint_program(manifest)
+    program = h_group_program.empty_constraint_program(shape)
     all_identities = jnp.uint32((1 << 25) - 1)
     predicate = jnp.uint32((1 << 5) - 1)
     restrictions = program.identity_restrictions.replace(

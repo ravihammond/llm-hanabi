@@ -41,10 +41,7 @@ from .contract import (
     HSMProfileTelemetry,
 )
 from ._runtime_shapes import standard_topology_shape
-from .profile_instrumentation import (
-    HSMRegionMeasurement,
-    unavailable_region_measurements,
-)
+from .pipeline import HSMNamedRegion, PROFILE_CATALOGUE_HSM_SCOPE
 from .profile_supervisor import (
     DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
     DEFAULT_MEMORY_LIMIT_BYTES,
@@ -64,6 +61,34 @@ from .workflow_adapters import (
     JAXMARLHSMAdapter,
     boundary_zero_from_jaxmarl_state,
 )
+
+
+@dataclass(frozen=True)
+class HSMRegionMeasurement:
+    """One profiler calculation region with an optional device duration."""
+
+    name: str
+    parent: str | None
+    elapsed_seconds: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.elapsed_seconds is not None and self.elapsed_seconds < 0:
+            raise ValueError("region duration must be non-negative")
+
+
+def unavailable_region_measurements() -> tuple[HSMRegionMeasurement, ...]:
+    """Return retained calculation regions with unavailable device durations."""
+
+    return (
+        HSMRegionMeasurement(name=PROFILE_CATALOGUE_HSM_SCOPE, parent=None),
+        *(
+            HSMRegionMeasurement(
+                name=region.value,
+                parent=PROFILE_CATALOGUE_HSM_SCOPE,
+            )
+            for region in HSMNamedRegion
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -229,9 +254,7 @@ def _initialize_profile_environment(
     """Initialize one raw Hanabi authority and canonical archive lane."""
 
     authority = jaxmarl.make("hanabi", num_agents=config.num_players)
-    hsm = ArchiveReplaySpine(
-        selected_action_num_players=config.num_players
-    )
+    hsm = ArchiveReplaySpine(selected_action_num_players=config.num_players)
     reset_key = keys_from_game_seed_range(config.game_seed, 1)[0]
     _, authority_state = authority.reset(reset_key)
     semantic_profile = semantic_profile_from_config({})
@@ -1439,7 +1462,6 @@ def _profile_structured_result(
             "device_dispatches": replay_device_dispatches,
             "canonical_transitions": canonical_transitions,
             "convention_evaluations": 0,
-            "policy_evaluations": 0,
         },
         "catalogue": {
             "device_dispatches": catalogue_device_dispatches,

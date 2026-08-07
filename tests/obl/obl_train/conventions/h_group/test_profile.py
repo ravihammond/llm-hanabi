@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import io
 import json
 import os
@@ -20,9 +19,6 @@ import pytest
 
 from obl.obl_train.conventions.h_group import profile as hsm_profile
 from obl.obl_train.conventions.h_group import (
-    profile_instrumentation as hsm_profile_instrumentation,
-)
-from obl.obl_train.conventions.h_group import (
     profile_supervisor as hsm_profile_supervisor,
 )
 from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
@@ -36,18 +32,11 @@ from obl.obl_train.conventions.h_group.contract import (
     empty_hsm_result,
 )
 from obl.obl_train.conventions.h_group.outcomes import selected_action_outcome
-from obl.obl_train.conventions.h_group.pipeline import (
-    HSMNamedRegion,
-    PROFILE_CATALOGUE_HSM_SCOPE,
-)
 from obl.obl_train.conventions.h_group.profile import (
     ProfileConfig,
     main,
     parse_profile_args,
     run_profile,
-)
-from obl.obl_train.conventions.h_group.profile_instrumentation import (
-    parse_profile_trace,
 )
 from obl.obl_train.conventions.h_group.profile_protocol import PROTOCOL_VERSION
 from obl.obl_train.conventions.h_group.profile_supervisor import (
@@ -886,7 +875,6 @@ def test_command_exposes_no_unbounded_internal_timeline_capture() -> None:
 
     with pytest.raises(SystemExit):
         parse_profile_args(("--preset-actions", "", "--timeline"))
-    assert not hasattr(hsm_profile_instrumentation, "collect_profile_trace")
 
 
 def test_command_requires_an_explicit_option_for_decision_detail() -> None:
@@ -1549,7 +1537,6 @@ def test_profile_publishes_json_ready_counts_rates_capacity_and_timings() -> Non
         "device_dispatches": 1,
         "canonical_transitions": 0,
         "convention_evaluations": 0,
-        "policy_evaluations": 0,
     }
     assert result["catalogue"] == {"device_dispatches": 1}
     assert "Pruning rate: 25.0% (1/4)" in run.report
@@ -1824,9 +1811,21 @@ def test_installed_command_replays_one_worked_canonical_transition(
     assert "Discards: W3" in completed.stdout
     structured = json.loads(json_output.read_text(encoding="utf-8"))
     assert structured["coordinates"]["replay_boundary"] == 1
-    assert [
-        action["action_id"] for action in structured["hsm"]["actions"]
-    ] == [5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 17, 18, 19]
+    assert [action["action_id"] for action in structured["hsm"]["actions"]] == [
+        5,
+        6,
+        7,
+        8,
+        9,
+        11,
+        12,
+        13,
+        15,
+        16,
+        17,
+        18,
+        19,
+    ]
     assert structured["hsm"]["actions"][0] == {
         "action_id": 5,
         "follows": False,
@@ -1836,7 +1835,6 @@ def test_installed_command_replays_one_worked_canonical_transition(
         "device_dispatches": 1,
         "canonical_transitions": 1,
         "convention_evaluations": 0,
-        "policy_evaluations": 0,
     }
     assert structured["catalogue"] == {"device_dispatches": 1}
 
@@ -1896,77 +1894,6 @@ def test_success_report_distinguishes_host_timing_from_hsm_regions() -> None:
     assert "Compiled operations can overlap or be rearranged" in report
     assert "SHARED HSM STAGE LIFECYCLE" not in report
     assert "Average Branch Time" not in report
-
-
-def test_trace_parser_attributes_the_real_profile_catalogue_scope(tmp_path) -> None:
-    """Trace regions are nested under the read-only catalogue root."""
-
-    trace = {
-        "traceEvents": [
-            {
-                "name": PROFILE_CATALOGUE_HSM_SCOPE,
-                "cat": "XLA Ops",
-                "ph": "X",
-                "ts": 0,
-                "dur": 1000,
-                "pid": 1,
-                "tid": 2,
-            },
-            *(
-                {
-                    "name": stage.value,
-                    "cat": "XLA Ops",
-                    "ph": "X",
-                    "ts": 100 + index * 100,
-                    "dur": 50,
-                    "pid": 1,
-                    "tid": 2,
-                }
-                for index, stage in enumerate(HSMNamedRegion)
-            ),
-        ]
-    }
-    trace_path = tmp_path / "trace.json.gz"
-    with gzip.open(trace_path, mode="wt", encoding="utf-8") as stream:
-        json.dump(trace, stream)
-
-    measurements = parse_profile_trace(tmp_path)
-
-    assert measurements[0].name == PROFILE_CATALOGUE_HSM_SCOPE
-    assert measurements[0].parent is None
-    assert measurements[0].elapsed_seconds == 0.001
-    assert all(
-        measurement.parent == PROFILE_CATALOGUE_HSM_SCOPE
-        for measurement in measurements[1:]
-    )
-
-
-def test_trace_parser_skips_oversized_documents_without_loading(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    """Trace attribution has a hard in-memory document bound."""
-
-    (tmp_path / "trace.json").write_text(
-        '{"traceEvents":[]}' + (" " * 64),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        hsm_profile_instrumentation,
-        "MAX_TRACE_DOCUMENT_BYTES",
-        16,
-    )
-
-    def fail_unbounded_load(*args, **kwargs):
-        del args, kwargs
-        raise AssertionError("oversized trace was materialized")
-
-    monkeypatch.setattr(hsm_profile_instrumentation.json, "load", fail_unbounded_load)
-    monkeypatch.setattr(hsm_profile_instrumentation.json, "loads", fail_unbounded_load)
-
-    measurements = parse_profile_trace(tmp_path)
-
-    assert all(measurement.elapsed_seconds is None for measurement in measurements)
 
 
 def test_profile_module_contains_no_diagnostic_execution_route() -> None:

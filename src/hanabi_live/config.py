@@ -103,15 +103,11 @@ def resolve_play_config(
 ) -> dict[str, Any]:
     """Validate and resolve a play config after CLI overrides.
 
-    Former HSM debug settings are rejected because live HSM calculation is not
-    a supported runtime pathway.
-
     Returns:
         A normalized configuration with resolved players and game settings.
 
     Raises:
-        ConfigError: If the configuration or an override is invalid, including
-            when it requests unavailable Hanabi.live HSM debug behavior.
+        ConfigError: If the configuration or an override is invalid.
     """
 
     mutable_config = copy.deepcopy(dict(config))
@@ -126,14 +122,6 @@ def resolve_play_config(
         raise _players_config_error(
             "Legacy play config key `roster` is not supported; use `players`."
         )
-    if {
-        "hsm",
-        "hsm_debug_spectator",
-        "hsm_debug_spectator_physical_truth",
-        "hsm_diagnostics",
-    } & mutable_config.keys():
-        raise ConfigError("Hanabi.live HSM debug is unavailable.")
-
     mode = mutable_config.get("mode")
     if mode not in SUPPORTED_MODES:
         raise ConfigError(
@@ -522,8 +510,6 @@ def _resolve_human_player(
     elif isinstance(raw_settings, str):
         location = raw_settings
     elif isinstance(raw_settings, Mapping):
-        if {"hsm_debug", "hsm_physical_truth"} & raw_settings.keys():
-            raise _players_config_error("Hanabi.live HSM debug is unavailable.")
         _reject_unknown_player_settings(
             raw_settings,
             allowed={

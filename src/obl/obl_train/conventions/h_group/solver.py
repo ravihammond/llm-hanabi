@@ -915,7 +915,7 @@ def _pad_profile_decision_axis(
     *,
     fill_value: int | bool = 0,
 ) -> jnp.ndarray:
-    """Pad a manifest-sized Decision axis to the profiler capacity."""
+    """Pad a shape-sized Decision axis to the profiler capacity."""
 
     retained = min(values.shape[0], MAX_HSM_PROFILE_DECISIONS)
     padded = jnp.full(
@@ -2289,10 +2289,8 @@ def _physical_predicate_set_conjunction_truth(
         reference_count <= predicate_set_ids.shape[-1]
     )
     return (
-        valid_count
-        & jnp.all(~declared | (in_range & reference_possible), axis=-1),
-        valid_count
-        & jnp.all(~declared | (in_range & reference_proven), axis=-1),
+        valid_count & jnp.all(~declared | (in_range & reference_possible), axis=-1),
+        valid_count & jnp.all(~declared | (in_range & reference_proven), axis=-1),
     )
 
 
@@ -2476,16 +2474,10 @@ def _compile_play_connection_package_static_relations(
     owned_prerequisite = (
         prerequisites.valid[None, :]
         & prerequisite_connection_exists[None, :]
+        & (prerequisite_axis[None, :] >= connections.prerequisite_start[:, None])
         & (
             prerequisite_axis[None, :]
-            >= connections.prerequisite_start[:, None]
-        )
-        & (
-            prerequisite_axis[None, :]
-            < (
-                connections.prerequisite_start
-                + connections.prerequisite_count
-            )[:, None]
+            < (connections.prerequisite_start + connections.prerequisite_count)[:, None]
         )
         & (prerequisites.connection_id[None, :] == connection_axis[:, None])
     )
@@ -2681,14 +2673,16 @@ def _play_connection_package_holds(
         & relations.prerequisite_identity_mask
     ) != 0
     active_owned_prerequisite = (
-        relations.owned_prerequisite
-        & relations.prerequisite_active[None, :]
+        relations.owned_prerequisite & relations.prerequisite_active[None, :]
     )
-    complete_package = jnp.sum(
-        active_owned_prerequisite,
-        axis=1,
-        dtype=jnp.int32,
-    ) == program.play_connections.prerequisite_count
+    complete_package = (
+        jnp.sum(
+            active_owned_prerequisite,
+            axis=1,
+            dtype=jnp.int32,
+        )
+        == program.play_connections.prerequisite_count
+    )
     prerequisites_supported = jnp.all(
         ~active_owned_prerequisite | prerequisite_supported[None, :],
         axis=1,
@@ -2793,10 +2787,7 @@ def _apply_identity_relations(
     # Historical clue lanes share one accepted-source guard.  Each connection
     # and its prerequisite slice is a disjunctive package; different Sources
     # remain independent conjuncts.
-    packaged_connections = (
-        connections.valid
-        & (connections.guard_id >= 0)
-    )
+    packaged_connections = connections.valid & (connections.guard_id >= 0)
     packaged_prerequisites = (
         prerequisites.valid
         & prerequisite_connection_exists
@@ -2841,13 +2832,10 @@ def _apply_identity_relations(
     safe_prerequisite_cards = relations.prerequisite_card_id
     connection_active = packaged_connections & relations.connection_active
     prerequisite_active = packaged_prerequisites & relations.prerequisite_active
-    owned_prerequisite = (
-        relations.owned_prerequisite & prerequisite_active[None, :]
-    )
+    owned_prerequisite = relations.owned_prerequisite & prerequisite_active[None, :]
     card_axis = jnp.arange(MAX_CARDS, dtype=jnp.int32)
-    prerequisite_for_card = (
-        owned_prerequisite[:, :, None]
-        & (safe_prerequisite_cards[None, :, None] == card_axis[None, None, :])
+    prerequisite_for_card = owned_prerequisite[:, :, None] & (
+        safe_prerequisite_cards[None, :, None] == card_axis[None, None, :]
     )
     package_mentions_card = jnp.any(prerequisite_for_card, axis=1)
     package_card_masks = jnp.bitwise_and.reduce(
@@ -2863,10 +2851,7 @@ def _apply_identity_relations(
         & packaged_connections[None, :]
         & (connections.source_id[:, None] == connections.source_id[None, :])
         & (connections.guard_id[:, None] == connections.guard_id[None, :])
-        & (
-            connections.focus_card_id[:, None]
-            == connections.focus_card_id[None, :]
-        )
+        & (connections.focus_card_id[:, None] == connections.focus_card_id[None, :])
     )
     earlier_connection = connection_axis[None, :] < connection_axis[:, None]
     package_group_leader = packaged_connections & ~jnp.any(
@@ -2877,19 +2862,13 @@ def _apply_identity_relations(
     def apply_package_group(index, domains):
         group = same_package_group[index]
         focus_card = safe_connection_cards[index]
-        focus_compatible = (
-            (domains[safe_connection_cards] & connection_masks) != 0
-        )
+        focus_compatible = (domains[safe_connection_cards] & connection_masks) != 0
         prerequisites_compatible = jnp.all(
-            ~package_mentions_card
-            | ((domains[None, :] & package_card_masks) != 0),
+            ~package_mentions_card | ((domains[None, :] & package_card_masks) != 0),
             axis=1,
         )
         compatible = (
-            group
-            & connection_active
-            & focus_compatible
-            & prerequisites_compatible
+            group & connection_active & focus_compatible & prerequisites_compatible
         )
         focus_support = jnp.bitwise_or.reduce(
             jnp.where(compatible, connection_masks, jnp.uint32(0))
@@ -2917,9 +2896,7 @@ def _apply_identity_relations(
             domains & prerequisite_support,
             domains,
         )
-        narrowed = narrowed.at[focus_card].set(
-            narrowed[focus_card] & focus_support
-        )
+        narrowed = narrowed.at[focus_card].set(narrowed[focus_card] & focus_support)
         group_active = package_group_leader[index] & connection_active[index]
         return jnp.where(group_active, narrowed, domains)
 
@@ -3805,9 +3782,7 @@ def _interpretation_reducers(
     """
 
     static_plan = (
-        _compile_exact_static_plan(program)
-        if static_plan is None
-        else static_plan
+        _compile_exact_static_plan(program) if static_plan is None else static_plan
     )
     semantic_domains = (
         jnp.full(
@@ -3952,10 +3927,7 @@ def _interpretation_reducers(
         & output_provenance_active
         & output_predicate_sets_active
         & output_formula_active
-        & (
-            ~has_connection_package
-            | connection_package_holds[safe_output_connections]
-        )
+        & (~has_connection_package | connection_package_holds[safe_output_connections])
     )
     safe_identity_decisions = jnp.maximum(outputs.identity_decision_id, 0)
     selected_identity_mask = jnp.where(
@@ -3970,9 +3942,7 @@ def _interpretation_reducers(
     if physical_identity_domains is not None:
         safe_physical_cards = jnp.maximum(outputs.physical_card_id, 0)
         physical_domain = physical_identity_domains[safe_physical_cards]
-        has_physical_subject = (
-            (outputs.physical_card_id >= 0) & ~has_connection_package
-        )
+        has_physical_subject = (outputs.physical_card_id >= 0) & ~has_connection_package
         selected_identity_mask = jnp.where(
             has_physical_subject,
             selected_identity_mask & physical_domain,
@@ -4169,11 +4139,7 @@ def _formula_referenced_physical_predicate_sets(
     def include_children(offset: jnp.ndarray, referenced: jnp.ndarray):
         row_id = formulas.valid.size - offset - 1
         kind = formulas.kind[row_id].astype(jnp.int32)
-        active = (
-            referenced[row_id]
-            & formulas.valid[row_id]
-            & (row_id < formulas.count)
-        )
+        active = referenced[row_id] & formulas.valid[row_id] & (row_id < formulas.count)
         unary = kind == int(PredicateFormulaKind.NOT)
         binary = (kind == int(PredicateFormulaKind.AND)) | (
             kind == int(PredicateFormulaKind.OR)
@@ -4198,9 +4164,7 @@ def _formula_referenced_physical_predicate_sets(
         referenced_formulas,
     )
     physical_ids = formulas.physical_predicate_set_id.astype(jnp.int32)
-    physical_in_range = (physical_ids >= 0) & (
-        physical_ids < predicate_sets.valid.size
-    )
+    physical_in_range = (physical_ids >= 0) & (physical_ids < predicate_sets.valid.size)
     safe_physical_ids = jnp.clip(
         physical_ids,
         0,
@@ -4331,15 +4295,17 @@ def _compact_referenced_physical_predicate_sets(
             int(PhysicalPredicatePolarity.MATCH),
         ).astype(jnp.uint8),
     )
-    old_to_new = jnp.full(
-        predicate_sets.valid.shape,
-        -1,
-        dtype=jnp.int32,
-    ).at[
-        jnp.where(row_valid, packed_set_ids, predicate_sets.valid.size)
-    ].set(
-        jnp.where(row_valid, row_axis, -1),
-        mode="drop",
+    old_to_new = (
+        jnp.full(
+            predicate_sets.valid.shape,
+            -1,
+            dtype=jnp.int32,
+        )
+        .at[jnp.where(row_valid, packed_set_ids, predicate_sets.valid.size)]
+        .set(
+            jnp.where(row_valid, row_axis, -1),
+            mode="drop",
+        )
     )
 
     def remap_ids(ids: jnp.ndarray) -> jnp.ndarray:
@@ -4428,9 +4394,7 @@ def _physical_predicate_set_semantic_atoms(
         dtype=jnp.int32,
     )
     clause_count = predicate_sets.clause_count[packed_set_ids]
-    clause_active = set_active[:, None] & (
-        clause_axis[None, :] < clause_count[:, None]
-    )
+    clause_active = set_active[:, None] & (clause_axis[None, :] < clause_count[:, None])
     atom_axis = jnp.arange(MAX_PHYSICAL_PREDICATE_ATOMS, dtype=jnp.int32)
     atom_count = predicate_sets.atom_count[packed_set_ids]
     atom_active = atom_axis[None, None, :] < atom_count[:, :, None]
@@ -6019,9 +5983,7 @@ def _enumerate_selected_program_with_work(
         program,
         selected_action_id=selected_action_id,
     )
-    static_plan = (
-        _compile_exact_static_plan(program) if collect_outputs else None
-    )
+    static_plan = _compile_exact_static_plan(program) if collect_outputs else None
     output_capacity = program.output_contributions.valid.size if collect_outputs else 0
     empty = _SelectedInterpretationAggregate(
         count=jnp.asarray(0, dtype=jnp.int32),
@@ -6124,14 +6086,12 @@ def _enumerate_selected_program_with_work(
                 constrained.identity_domains,
             )
             if collect_outputs:
-                _, _, _, output_active, output_identity_mask = (
-                    _interpretation_reducers(
-                        program,
-                        frame_id,
-                        state,
-                        constrained.identity_domains,
-                        static_plan=static_plan,
-                    )
+                _, _, _, output_active, output_identity_mask = _interpretation_reducers(
+                    program,
+                    frame_id,
+                    state,
+                    constrained.identity_domains,
+                    static_plan=static_plan,
                 )
             else:
                 output_active = jnp.zeros((0,), dtype=jnp.bool_)
@@ -6692,9 +6652,7 @@ def _compile_root_license_semantic_program(
         & (licenses.root_boundary[safe_row] == root_boundary)
         & (licenses.action_id[safe_row] >= 0)
         & (licenses.action_id[safe_row] < MAX_ACTIONS)
-        & legal_action_mask[
-            jnp.clip(licenses.action_id[safe_row], 0, MAX_ACTIONS - 1)
-        ]
+        & legal_action_mask[jnp.clip(licenses.action_id[safe_row], 0, MAX_ACTIONS - 1)]
         & (
             (licenses.physical_predicate_set_count[safe_row] > 0)
             | (licenses.formula_id[safe_row] >= 0)
@@ -6734,12 +6692,10 @@ def _compile_root_license_semantic_program(
     selected = jnp.nonzero(valid, size=capacity, fill_value=0)[0]
     axis = jnp.arange(capacity, dtype=jnp.int32)
     prefix_valid = axis < count
-    cards = jnp.concatenate(
-        (physical_card_ids.reshape(-1), set_atom_cards)
-    )[selected]
-    masks = jnp.concatenate(
-        (physical_identity_masks.reshape(-1), set_atom_masks)
-    )[selected]
+    cards = jnp.concatenate((physical_card_ids.reshape(-1), set_atom_cards))[selected]
+    masks = jnp.concatenate((physical_identity_masks.reshape(-1), set_atom_masks))[
+        selected
+    ]
     return ExactSemanticProgram(
         count=count,
         physical_card_id=jnp.where(prefix_valid, cards, -1),
@@ -7338,12 +7294,8 @@ def _enumerate_multi_root_program(
             program,
             row_capacity=shared_predicate_set_capacity,
             license_row_requested=active_licenses,
-            output_row_requested=jnp.zeros_like(
-                program.output_contributions.valid
-            ),
-            connection_row_requested=jnp.zeros_like(
-                program.play_connections.valid
-            ),
+            output_row_requested=jnp.zeros_like(program.output_contributions.valid),
+            connection_row_requested=jnp.zeros_like(program.play_connections.valid),
         )
     )
     licenses = program.action_licenses
@@ -7615,12 +7567,8 @@ def solve_exact_catalogue_program(
         final_follow_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
         final_violation_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_),
         output_active=jnp.zeros_like(program.output_contributions.valid),
-        output_identity_mask=jnp.zeros_like(
-            program.output_contributions.identity_mask
-        ),
-        supported_output_active=jnp.zeros_like(
-            program.output_contributions.valid
-        ),
+        output_identity_mask=jnp.zeros_like(program.output_contributions.identity_mask),
+        supported_output_active=jnp.zeros_like(program.output_contributions.valid),
         supported_output_identity_mask=jnp.zeros_like(
             program.output_contributions.identity_mask
         ),

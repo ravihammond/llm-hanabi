@@ -7,7 +7,7 @@ from dataclasses import replace
 import jax.numpy as jnp
 import pytest
 
-from obl.obl_train.conventions.h_group import manifests, program
+from obl.obl_train.conventions.h_group import _runtime_shapes as runtime_shapes, program
 from obl.obl_train.conventions.h_group.contract import (
     MAX_ACTIONS,
     MAX_TRANSITIONS,
@@ -19,19 +19,21 @@ from obl.obl_train.conventions.h_group.solver import solve_exact_multi_root
 def _two_root_branching_program() -> program.GuardedTemporalConstraintProgram:
     """Return two roots whose action facts differ over one shared decision."""
 
-    table_rows = [1] * len(manifests.ProgramTable)
-    table_rows[manifests.ProgramTable.DECISIONS] = 1
-    table_rows[manifests.ProgramTable.GUARDS] = 2
-    table_rows[manifests.ProgramTable.KNOWLEDGE_FRAMES] = 4
-    table_rows[manifests.ProgramTable.IDENTITY_RESTRICTIONS] = 4
-    table_rows[manifests.ProgramTable.ACTION_LICENSES] = 4
-    manifest = replace(
-        manifests.generate_capacity_manifest(2),
-        compiler=manifests.CompilerCapacityManifest(
+    table_rows = [1] * len(runtime_shapes.ProgramTable)
+    table_rows[runtime_shapes.ProgramTable.DECISIONS] = 1
+    table_rows[runtime_shapes.ProgramTable.GUARDS] = 2
+    table_rows[runtime_shapes.ProgramTable.KNOWLEDGE_FRAMES] = 4
+    table_rows[runtime_shapes.ProgramTable.IDENTITY_RESTRICTIONS] = 4
+    table_rows[runtime_shapes.ProgramTable.ACTION_LICENSES] = 4
+    shape = replace(
+        runtime_shapes.retained_runtime_shape(
+            2, runtime_shapes.RetainedProjection.SELECTED
+        ),
+        compiler=runtime_shapes.CompilerShape(
             table_rows=tuple(table_rows),
         ),
     )
-    empty = program.empty_constraint_program(manifest)
+    empty = program.empty_constraint_program(shape)
     decisions = empty.decisions.replace(
         count=jnp.asarray(1, dtype=jnp.int32),
         valid=empty.decisions.valid.at[0].set(True),

@@ -1,9 +1,8 @@
 """Private fixed shapes for the two retained H-Group projections.
 
-The literal rows are generated offline from the reviewed emission-domain
-proofs in ``manifests.py``.  Runtime code consumes only these compact numeric
-shapes; proof expressions, byte reports, registry validation, and manifest
-digests remain offline diagnostics.
+The literal rows are copied from the reviewed emission-domain proofs. Runtime
+code consumes only these compact numeric shapes; proof expressions and report
+registries are not part of the executable path.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from enum import Enum, IntEnum
 from functools import lru_cache
 
 from .contract import NUM_CLASSIFIERS
-
 
 # This is a reviewed static XLA-shape ceiling, not a runtime tuning knob. It
 # keeps every compiled lane array inside the proof-derived executable capacity.
@@ -135,36 +133,172 @@ _TOPOLOGIES = {
 # constants contain no proof prose, byte accounting, or diagnostic payload.
 _COMPILER_ROWS = {
     (2, RetainedProjection.SELECTED): (
-        1474, 99, 720, 40995, 1, 2250, 1, 445, 1780, 1, 5, 1, 14715, 89, 1, 4,
-        8, 1485, 400,
+        1474,
+        99,
+        720,
+        40995,
+        1,
+        2250,
+        1,
+        445,
+        1780,
+        1,
+        5,
+        1,
+        14715,
+        89,
+        1,
+        4,
+        8,
+        1485,
+        400,
     ),
     (2, RetainedProjection.PROFILER): (
-        1474, 1780, 720, 40995, 72000, 2250, 356, 445, 1780, 890, 890, 445,
-        17235, 89, 64080, 4450, 2985, 1485, 400,
+        1474,
+        1780,
+        720,
+        40995,
+        72000,
+        2250,
+        356,
+        445,
+        1780,
+        890,
+        890,
+        445,
+        17235,
+        89,
+        64080,
+        4450,
+        2985,
+        1485,
+        400,
     ),
     (3, RetainedProjection.SELECTED): (
-        1330, 100, 972, 53150, 1, 2025, 1, 400, 1600, 1, 5, 1, 21318, 80, 1, 4,
-        8, 2000, 400,
+        1330,
+        100,
+        972,
+        53150,
+        1,
+        2025,
+        1,
+        400,
+        1600,
+        1,
+        5,
+        1,
+        21318,
+        80,
+        1,
+        4,
+        8,
+        2000,
+        400,
     ),
     (3, RetainedProjection.PROFILER): (
-        1330, 1600, 972, 53150, 97200, 2025, 320, 400, 1600, 800, 800, 400,
-        27293, 80, 77760, 4000, 2879, 2000, 400,
+        1330,
+        1600,
+        972,
+        53150,
+        97200,
+        2025,
+        320,
+        400,
+        1600,
+        800,
+        800,
+        400,
+        27293,
+        80,
+        77760,
+        4000,
+        2879,
+        2000,
+        400,
     ),
     (4, RetainedProjection.SELECTED): (
-        1156, 109, 1280, 68436, 1, 2000, 1, 316, 1264, 1, 5, 1, 18967, 79, 1,
-        4, 8, 2725, 400,
+        1156,
+        109,
+        1280,
+        68436,
+        1,
+        2000,
+        1,
+        316,
+        1264,
+        1,
+        5,
+        1,
+        18967,
+        79,
+        1,
+        4,
+        8,
+        2725,
+        400,
     ),
     (4, RetainedProjection.PROFILER): (
-        1156, 1264, 1280, 68436, 128000, 2000, 316, 316, 1264, 632, 632, 316,
-        25427, 79, 101120, 3950, 2710, 2725, 400,
+        1156,
+        1264,
+        1280,
+        68436,
+        128000,
+        2000,
+        316,
+        316,
+        1264,
+        632,
+        632,
+        316,
+        25427,
+        79,
+        101120,
+        3950,
+        2710,
+        2725,
+        400,
     ),
     (5, RetainedProjection.SELECTED): (
-        1058, 112, 1460, 77098, 1, 1825, 1, 288, 1152, 1, 5, 1, 19934, 72, 1,
-        4, 8, 3360, 400,
+        1058,
+        112,
+        1460,
+        77098,
+        1,
+        1825,
+        1,
+        288,
+        1152,
+        1,
+        5,
+        1,
+        19934,
+        72,
+        1,
+        4,
+        8,
+        3360,
+        400,
     ),
     (5, RetainedProjection.PROFILER): (
-        1058, 1152, 1460, 77098, 146000, 1825, 288, 288, 1152, 576, 576, 288,
-        28454, 72, 105120, 3600, 2673, 3360, 400,
+        1058,
+        1152,
+        1460,
+        77098,
+        146000,
+        1825,
+        288,
+        288,
+        1152,
+        576,
+        576,
+        288,
+        28454,
+        72,
+        105120,
+        3600,
+        2673,
+        3360,
+        400,
     ),
 }
 
@@ -278,8 +412,9 @@ def selected_action_license_count(num_players: int, hand_size: int) -> int:
         hand_size,
     ) + conditional_geometry_action_license_count(hand_size)
 
+
 def standard_topology_shape(num_players: int) -> TopologyShape:
-    """Derive standard Hanabi geometry without diagnostic manifest code.
+    """Derive standard Hanabi geometry for a retained executable.
 
     Args:
         num_players: Supported standard-Hanabi player count from two to five.

@@ -90,7 +90,6 @@ def test_willflame_shorthands_and_validation_rules() -> None:
                 "players": ["human", {"willflame": {"level": 12}}],
             }
         )
-
     with pytest.raises(ConfigError, match="only supported for convention h-group"):
         resolve_play_config(
             {
@@ -798,36 +797,3 @@ def test_config_rejects_game_seed_coordinates_outside_uint32() -> None:
                 "players": _players(),
             }
         )
-
-
-@pytest.mark.parametrize(
-    "config_update",
-    [
-        {"hsm_debug_spectator": True},
-        {"hsm_debug_spectator_physical_truth": True},
-        {"hsm_diagnostics": {"retain": False}},
-        {"hsm": {}},
-        {
-            "players": [
-                {"human": {"hsm_debug": "own_perspective"}},
-                "random",
-            ]
-        },
-        {
-            "players": [
-                {"human": {"hsm_physical_truth": True}},
-                "random",
-            ]
-        },
-    ],
-)
-def test_config_rejects_unavailable_hsm_debug(config_update) -> None:
-    config = {
-        "mode": "single_game",
-        "game": {"seed": 1},
-        "players": ["human", "random"],
-        **config_update,
-    }
-
-    with pytest.raises(ConfigError, match="Hanabi.live HSM debug is unavailable"):
-        resolve_play_config(config)
