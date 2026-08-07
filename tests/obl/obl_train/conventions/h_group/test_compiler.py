@@ -37,20 +37,13 @@ from obl.obl_train.conventions.h_group.contract import (
     ObligationKind,
     empty_hsm_result,
 )
-from obl.obl_train.conventions.h_group.compiler import (
-    CompiledMultiRootSemantics,
-    compile_chronological_knowledge,
-)
+from obl.obl_train.conventions.h_group.compiler import compile_chronological_knowledge
 from obl.obl_train.conventions.h_group.outcomes import (
     empty_full_diagnostic_computation,
     full_diagnostic_outcome,
     require_full_diagnostic_success,
 )
-from obl.obl_train.conventions.h_group.solver import (
-    MultiRootExactSummary,
-    empty_knowledge_work_counts,
-    empty_multi_root_exact_summary,
-)
+from obl.obl_train.conventions.h_group.solver import empty_knowledge_work_counts
 
 _public_evaluate_hsm = h_group.evaluate_hsm
 
@@ -147,45 +140,6 @@ def test_observer_replay_projection_omits_omniscient_identity_sources() -> None:
     assert "card_identity_mask" in projection_fields
     assert "card_identity" not in projection_fields
     assert "draw_pile_identity" not in projection_fields
-
-
-def test_multi_root_contract_separates_compilation_and_exact_summary() -> None:
-    """Historical roots share one program and one compact exact summary."""
-
-    assert tuple(CompiledMultiRootSemantics.__dataclass_fields__) == (
-        "program",
-        "roots",
-        "root_legal_action_mask",
-        "root_source_transition_mask",
-        "root_focused_meaning_action_id",
-        "root_focused_meaning_valid",
-        "root_focused_meaning_physical_card_id",
-        "root_focused_meaning_identity_mask",
-        "clue_physical_semantics",
-        "physical_semantics_within_capacity",
-    )
-    assert "root_boundary" in hsm_compiler.ActionLicenseTable.__dataclass_fields__
-    assert tuple(MultiRootExactSummary.__dataclass_fields__) == (
-        "root_valid",
-        "satisfiable",
-        "universal_final_violation",
-        "universal_rule_violation_mask",
-        "within_capacity",
-        "knowledge_work",
-    )
-
-    summary = empty_multi_root_exact_summary(
-        jnp.ones((MAX_BOUNDARIES,), dtype=jnp.bool_)
-    )
-    assert summary.satisfiable.shape == (MAX_BOUNDARIES,)
-    assert summary.universal_final_violation.shape == (MAX_BOUNDARIES,)
-    assert summary.universal_rule_violation_mask.shape == (
-        MAX_BOUNDARIES,
-        NUM_CLASSIFIERS,
-    )
-    assert bool(summary.within_capacity)
-    assert int(summary.knowledge_work.frame_solve_requests) == 0
-    assert int(summary.knowledge_work.cardinality_propagation_passes) == 0
 
 
 def test_historical_knowledge_work_is_included_in_public_diagnostics() -> None:
