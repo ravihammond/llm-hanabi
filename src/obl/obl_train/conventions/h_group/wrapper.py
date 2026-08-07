@@ -46,7 +46,13 @@ class HGroupWrapper(JaxMARLWrapper):
         *,
         mcvp_enabled: bool = False,
     ) -> None:
-        """Own an HSM engine configured from the authority topology and profile."""
+        """Own an HSM engine with static authority topology and MCVP behavior.
+
+        Args:
+            env: Hanabi authority wrapped by selected-action HSM training.
+            mcvp_enabled: Whether the static Minimum Clue Value Principle is
+                enabled.
+        """
 
         super().__init__(env)
         self._implementation = ArchiveReplaySpine(

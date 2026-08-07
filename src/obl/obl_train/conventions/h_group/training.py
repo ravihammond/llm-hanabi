@@ -19,6 +19,7 @@ class HGroupRuntime:
     training contract cannot expose the command-only profiler projection.
 
     Attributes:
+        mcvp_enabled: Whether the static Minimum Clue Value Principle is enabled.
         labels: Convention labels published to the training configuration.
     """
 

@@ -365,13 +365,7 @@ class JAXMARLHSMAdapter(_AuthorityAdapter):
         transition = canonical_transition_from_action_id(archive, action_id)
         if not isinstance(action_id, jax.core.Tracer):
             return self._implementation.record_transition(archive, transition)
-        action = jnp.asarray(action_id, dtype=jnp.int32)
-        action_count = (
-            2 * archive.hand_size.astype(jnp.int32)
-            + 10 * (archive.num_players.astype(jnp.int32) - 1)
-            + 1
-        )
-        accepted = (action >= 0) & (action < action_count - 1)
+        accepted = transition.action_kind != jnp.asarray(255, dtype=jnp.uint8)
         return jax.lax.cond(
             accepted,
             lambda: self._implementation.record_transition(archive, transition),

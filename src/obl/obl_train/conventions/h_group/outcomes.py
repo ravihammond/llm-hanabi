@@ -92,7 +92,16 @@ def profiled_catalogue_status(
     result: HSMResult,
     request: HSMEvaluationRequest,
 ) -> tuple[jnp.ndarray, HSMEvaluationFailure]:
-    """Return exact logical completion status without revalidating trusted output."""
+    """Return exact logical completion status without revalidating trusted output.
+
+    Args:
+        result: Completed profiler-owned semantic result.
+        request: Evaluation coordinates and authority-legal action mask.
+
+    Returns:
+        The scalar success flag and a command-owned failure value. The failure
+        value is canonically inactive when the result completed successfully.
+    """
 
     observer_failure = jnp.any(
         result.card_notes.valid & (result.card_notes.candidate_identity_mask == 0)

@@ -316,6 +316,20 @@ def _evaluation_request(
     legal_action_mask: jnp.ndarray,
     mcvp_enabled: bool,
 ) -> HSMEvaluationRequest:
+    """Build fixed-dtype evaluation coordinates from trusted archive topology.
+
+    Args:
+        archive: HSM Archive State that determines canonical action geometry.
+        target_boundary: Replay Boundary whose meaning is interpreted.
+        evidence_boundary: Boundary supplying grounded evidence.
+        perspective_player: Observer whose replay projection is evaluated.
+        legal_action_mask: Authority-legal actions on the fixed HSM axis.
+        mcvp_enabled: Static Minimum Clue Value Principle option.
+
+    Returns:
+        Evaluation coordinates with topology-derived action and NOOP IDs.
+    """
+
     hand_size = archive.hand_size.astype(jnp.int8)
     num_players = archive.num_players.astype(jnp.int8)
     action_count = 2 * hand_size + 10 * (num_players - 1) + 1

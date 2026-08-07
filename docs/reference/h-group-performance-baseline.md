@@ -27,7 +27,7 @@ authority-legal. That first capture also confirms the strata with the exact
 work ledger; later slices may not relabel a case to improve a comparison.
 
 Profiler and training compare the same Game Seed, Replay Boundary, observer,
-archive prefix, Level-1 profile, and default-off MCVP option. The profiler
+archive prefix, and default-off MCVP option. The profiler
 catalogue may contain additional authority-legal actions, but the paired
 training coordinate is only the listed selected action.
 
@@ -47,7 +47,6 @@ The Sandcastle checkout recorded the following non-benchmark coordinates:
 | JAX | `0.4.33` |
 | jaxlib | `0.4.33` |
 | NumPy | `1.26.4` |
-| Semantic profile | `level-1` |
 | MCVP | disabled |
 
 The durable capture must additionally record the hardware model, XLA backend,

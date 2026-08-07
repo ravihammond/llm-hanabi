@@ -661,9 +661,9 @@ class HSMProfileGameState:
 
 @struct.dataclass
 class HSMProfileTelemetry:
-    """Same-run fixed-shape sidecar for one profiler convention computation.
+    """Command-owned fixed-shape detail for one profiler computation.
 
-    This sidecar contains the authority's legal actions, aggregate action
+    This detail contains the authority's legal actions, aggregate action
     classifications with action-indexed clue focus slots, acting-player card
     notes, all-player modeled self-beliefs, and bounded search statistics. It
     deliberately contains no selected-action outcome, policy proposal, or
@@ -716,7 +716,7 @@ class HSMProfileTelemetry:
 
 @struct.dataclass
 class HSMResult:
-    """The sole complete semantic result shared by every workflow.
+    """The profiler's private complete result before command projection.
 
     Attributes:
         generation_id: Archive Generation ID interpreted by this result.
@@ -818,10 +818,11 @@ def empty_hsm_result(
     generation_id: jnp.ndarray,
     request: HSMEvaluationRequest,
 ) -> HSMResult:
-    """Construct a canonically padded result for implementations and fixtures.
+    """Construct a canonically padded private profiler result.
 
-    This helper allocates schema storage only. An empty result is not an error
-    fallback and must never be published in place of unresolved exact work.
+    This helper allocates internal schema storage only. An empty result is not
+    an error fallback and must never be published in place of unresolved exact
+    work.
 
     Args:
         generation_id: Nonzero Archive Generation ID.

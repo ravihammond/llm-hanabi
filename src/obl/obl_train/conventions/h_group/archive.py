@@ -849,7 +849,7 @@ class ArchiveReplaySpine:
         Returns:
             A new archive containing the complete post-action boundary.
 
-        Note:
+        Notes:
             The authority adapter has already established action legality and
             the canonical guarded fields before this reducer runs.
         """
