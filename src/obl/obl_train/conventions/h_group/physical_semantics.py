@@ -46,55 +46,6 @@ class PackedPhysicalPredicateSets:
     within_capacity: jnp.ndarray
 
 
-def _validate_shapes(
-    template: PhysicalPredicateSetTable,
-    opportunities: PhysicalPredicateSetOpportunities,
-) -> None:
-    """Validate static axes required by the fixed-shape packer.
-
-    Args:
-        template: Destination table supplying the row capacity.
-        opportunities: Flat signed-DNF opportunities.
-
-    Raises:
-        ValueError: If any static axis disagrees with the canonical schema.
-    """
-
-    if opportunities.set_valid.ndim != 1:
-        raise ValueError("physical predicate opportunities must use one flat axis")
-    opportunity_count = opportunities.set_valid.shape[0]
-    clause_shape = (opportunity_count, MAX_PHYSICAL_PREDICATE_CLAUSES)
-    atom_shape = clause_shape + (MAX_PHYSICAL_PREDICATE_ATOMS,)
-    if opportunities.clauses.clause_valid.shape != clause_shape:
-        raise ValueError("physical predicate clauses use an invalid shape")
-    for atoms in (
-        opportunities.clauses.atom_valid,
-        opportunities.clauses.atom_card_id,
-        opportunities.clauses.atom_identity_mask,
-        opportunities.clauses.atom_is_match,
-    ):
-        if atoms.shape != atom_shape:
-            raise ValueError("physical predicate atoms use an invalid shape")
-
-    capacity = template.valid.shape[0]
-    expected_clause_shape = (capacity, MAX_PHYSICAL_PREDICATE_CLAUSES)
-    expected_atom_shape = expected_clause_shape + (
-        MAX_PHYSICAL_PREDICATE_ATOMS,
-    )
-    if capacity <= 0:
-        raise ValueError("physical predicate destination capacity must be positive")
-    if template.clause_count.shape != (capacity,):
-        raise ValueError("physical predicate template clause counts are misaligned")
-    if template.atom_count.shape != expected_clause_shape:
-        raise ValueError("physical predicate template atom counts are misaligned")
-    for atoms in (
-        template.physical_card_ids,
-        template.identity_masks,
-        template.polarity,
-    ):
-        if atoms.shape != expected_atom_shape:
-            raise ValueError("physical predicate template atoms are misaligned")
-
 
 def _empty_table(template: PhysicalPredicateSetTable) -> PhysicalPredicateSetTable:
     """Return canonical empty storage retaining the template's capacity."""
@@ -145,7 +96,6 @@ def pack_physical_predicate_sets(
         ValueError: If an input does not use the canonical fixed axes.
     """
 
-    _validate_shapes(template, opportunities)
     opportunity_count = opportunities.set_valid.shape[0]
     capacity = template.valid.shape[0]
     if opportunity_count == 0:

@@ -17,10 +17,6 @@ from llm_hanabi.game_seed import keys_from_game_seed_range
 from obl.obl_train.conventions.h_group import HGroupRuntime
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
-from obl.obl_train.conventions.h_group.config import (
-    SemanticProfile,
-    semantic_profile_from_config,
-)
 from obl.obl_train.conventions.h_group.contract import (
     FollowViolation,
     GroundedRepair,
@@ -184,7 +180,7 @@ def _evaluate_selected_action(
     perspective_player: int,
     legal_action_mask: jnp.ndarray,
     selected_action_id: int,
-    semantic_profile: SemanticProfile | None = None,
+    mcvp_enabled: bool = False,
 ) -> FollowViolation:
     """Classify one explicitly coordinated scenario through training.
 
@@ -200,7 +196,7 @@ def _evaluate_selected_action(
         perspective_player: Acting player whose selected action is classified.
         legal_action_mask: Authority-legal actions at the Replay Boundary.
         selected_action_id: Authority-selected Canonical Action ID.
-        semantic_profile: Static Level-1 semantic configuration, or the default.
+        mcvp_enabled: Whether the static, default-off MCVP rule is enabled.
 
     Returns:
         The selected action's Follow and Violation classification.
@@ -216,7 +212,7 @@ def _evaluate_selected_action(
     assert bool(legal_action_mask[selected_action_id])
     implementation = ArchiveReplaySpine(
         selected_action_num_players=int(history.archive.num_players),
-        semantic_profile=semantic_profile,
+        mcvp_enabled=mcvp_enabled,
     )
     return h_group_runtime.evaluate_h_group_selected_action(
         implementation,
@@ -256,7 +252,7 @@ def _assert_selected_profiler_parity(
             evidence_boundary=boundary,
             perspective_player=perspective_player,
             legal_action_mask=legal,
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=action_id,
         )
         assert {
@@ -323,7 +319,7 @@ def test_boundary_zero_grounded_selected_card_remains_physically_feasible() -> N
         evidence_boundary=0,
         perspective_player=0,
         legal_action_mask=legal,
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=5,
     )
 
@@ -386,7 +382,7 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
         evidence_boundary=0,
         perspective_player=0,
         legal_action_mask=legal,
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=5,
     )
 
@@ -398,7 +394,7 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
 def test_selected_action_training_keeps_multiple_games_independent() -> None:
     """Verify that outer ``vmap`` preserves per-game training observations."""
 
-    runtime = HGroupRuntime(_semantic_profile=semantic_profile_from_config({}))
+    runtime = HGroupRuntime()
     environment = runtime.wrap_environment(jaxmarl.make("hanabi", num_agents=2))
     reset_keys = keys_from_game_seed_range(0, 2)
     _, states = jax.vmap(environment.reset)(reset_keys)
@@ -470,7 +466,7 @@ def test_false_application_and_physical_witness_reach_training() -> None:
         evidence_boundary=0,
         perspective_player=0,
         legal_action_mask=legal,
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=5,
     )
     assert not bool(selected.follows)
@@ -515,7 +511,7 @@ def test_boundary_zero_duplicate_copy_infeasibility_reaches_training() -> None:
         evidence_boundary=0,
         perspective_player=0,
         legal_action_mask=legal,
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=5,
     )
 
@@ -556,7 +552,7 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
             evidence_boundary=0,
             perspective_player=first_player,
             legal_action_mask=legal,
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=5,
         )
         assert not bool(accepted.follows)
@@ -573,7 +569,7 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
             evidence_boundary=1,
             perspective_player=current_actor,
             legal_action_mask=legal,
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=5,
         )
         return (
@@ -611,7 +607,7 @@ def test_post_opening_chop_discard_follows_in_selected_action_training() -> None
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         .at[1]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=1,
     )
 
@@ -645,7 +641,7 @@ def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> 
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         .at[0]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=0,
     )
 
@@ -680,7 +676,7 @@ def test_duplicate_gotten_copy_is_trash_before_chop_in_selected_training() -> No
             legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
             .at[action_id]
             .set(True),
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=action_id,
         )
         return (
@@ -720,7 +716,7 @@ def test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training() 
             legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
             .at[5]
             .set(True),
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=5,
         )
         return (
@@ -755,7 +751,7 @@ def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
         .set(True)
         .at[10]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=0,
     )
 
@@ -792,7 +788,7 @@ def test_direct_clue_rules_share_selected_action_projection() -> None:
             legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
             .at[action_id]
             .set(True),
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=action_id,
         )
 
@@ -842,7 +838,7 @@ def test_prompt_requires_one_owner_in_selected_action_training() -> None:
             legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
             .at[26]
             .set(True),
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=26,
         )
         return (
@@ -884,7 +880,7 @@ def test_prompt_obligation_licenses_first_ordered_owner_response() -> None:
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         .at[7]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=7,
     )
 
@@ -921,7 +917,7 @@ def test_prompt_ownership_ignores_clue_giver_hidden_truth() -> None:
             legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
             .at[16]
             .set(True),
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=16,
         )
         return (
@@ -961,7 +957,7 @@ def test_effectively_gotten_card_does_not_establish_prompt_owner() -> None:
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         .at[15]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=15,
     )
 
@@ -998,7 +994,7 @@ def test_surviving_finesse_is_not_discardable_chop_in_selected_training() -> Non
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         .at[0]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=0,
     )
 
@@ -1032,7 +1028,7 @@ def test_successful_nonmatching_prompt_play_advances_selected_response() -> None
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         .at[5]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=5,
     )
 
@@ -1066,7 +1062,7 @@ def test_removed_finesse_candidate_retracts_selected_response() -> None:
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         .at[9]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=9,
     )
 
@@ -1118,7 +1114,7 @@ def test_finesse_response_ignores_unrelated_owner_hidden_truth() -> None:
             legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
             .at[9]
             .set(True),
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=9,
         )
         return (
@@ -1153,7 +1149,7 @@ def test_failed_prompt_prerequisite_violates_in_selected_action_training() -> No
         legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
         .at[17]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=17,
     )
 
@@ -1179,7 +1175,7 @@ def test_tempo_mcvp_uses_static_selected_action_profile() -> None:
     legal = jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_).at[15].set(True)
 
     def classify(mcvp_enabled: bool) -> tuple[bool, bool]:
-        """Classify the same Tempo clue under one static semantic profile."""
+        """Classify the same Tempo clue under one static MCVP option."""
 
         outcome = _evaluate_selected_action(
             history,
@@ -1187,9 +1183,7 @@ def test_tempo_mcvp_uses_static_selected_action_profile() -> None:
             evidence_boundary=2,
             perspective_player=0,
             legal_action_mask=legal,
-            semantic_profile=semantic_profile_from_config(
-                {"HSM_ENABLE_MCVP": mcvp_enabled}
-            ),
+            mcvp_enabled=mcvp_enabled,
             selected_action_id=15,
         )
         return (
@@ -1253,7 +1247,7 @@ def test_correlated_known_trash_discard_keeps_early_game_veto() -> None:
         .set(True)
         .at[19]
         .set(True),
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=0,
     )
 
@@ -1318,7 +1312,7 @@ def test_post_opening_chop_discard_matches_installed_profiler(
             evidence_boundary=3,
             perspective_player=1,
             legal_action_mask=legal,
-            semantic_profile=semantic_profile_from_config({}),
+            mcvp_enabled=False,
             selected_action_id=action_id,
         )
         assert {
@@ -1374,7 +1368,7 @@ def test_direct_play_clue_matches_installed_profiler(tmp_path: Path) -> None:
         evidence_boundary=1,
         perspective_player=1,
         legal_action_mask=legal,
-        semantic_profile=semantic_profile_from_config({}),
+        mcvp_enabled=False,
         selected_action_id=15,
     )
 

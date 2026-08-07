@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Union
 
 from obl.obl_train.conventions.h_group import HGroupRuntime
-from obl.obl_train.conventions.h_group.config import semantic_profile_from_config
+from obl.obl_train.conventions.h_group.config import mcvp_enabled_from_config
 from conventions.base import BaseConventionVerifier, UnionConventionVerifier
 from conventions.unit import UnitConventionVerifier
 from conventions.chop import ChopConventionVerifier
@@ -23,11 +23,9 @@ CANONICAL_H_GROUP = "h-group"
 
 _H_GROUP_FIELDS = frozenset(
     {
-        "HSM_SEMANTIC_PROFILE",
         "HSM_ENABLE_MCVP",
     }
 )
-_REMOVED_H_GROUP_FIELDS = frozenset({"HSM_SEMANTIC_PROFILE"})
 _LEGACY_H_GROUP_FIELDS = frozenset(
     {
         "CONVENTIONS",
@@ -175,15 +173,9 @@ def get_convention_runtime(
     elif verifier_type == CANONICAL_H_GROUP:
         _reject_mixed_fields(
             config,
-            forbidden_fields=_REMOVED_H_GROUP_FIELDS,
-            route=CANONICAL_H_GROUP,
-        )
-        _reject_mixed_fields(
-            config,
             forbidden_fields=_LEGACY_H_GROUP_FIELDS,
             route=CANONICAL_H_GROUP,
         )
-        semantic_profile = semantic_profile_from_config(config)
-        return HGroupRuntime(_semantic_profile=semantic_profile)
+        return HGroupRuntime(mcvp_enabled=mcvp_enabled_from_config(config))
     else:
         raise ValueError(f"Invalid verifier type: {verifier_type}")

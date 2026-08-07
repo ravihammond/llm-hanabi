@@ -24,8 +24,6 @@ from .contract import (
     NUM_IDENTITIES,
     STANDARD_IDENTITY_COPY_COUNTS,
 )
-from .identity import canonical_semantic_program_digest
-from ._runtime_shapes import MAX_ACTIVE_WORK_WINDOW
 from .program import (
     ActionLicenseTable,
     GuardedTemporalConstraintProgram,
@@ -48,18 +46,6 @@ _COPY_SLOT_IDENTITIES = jnp.asarray(
     ],
     dtype=jnp.int8,
 )
-
-
-def _validate_active_work_window(active_work_window: int) -> None:
-    """Validate the reviewed static Work Arena compilation dimension."""
-
-    if active_work_window <= 0:
-        raise ValueError("active-work window must be positive")
-    if active_work_window > MAX_ACTIVE_WORK_WINDOW:
-        raise ValueError(
-            "active-work window exceeds the reviewed static ceiling "
-            f"of {MAX_ACTIVE_WORK_WINDOW}"
-        )
 
 
 class GuardStatus(IntEnum):
@@ -436,15 +422,14 @@ class KnowledgeFrameCache:
     """Fixed-capacity complete answers for exact Knowledge Frame keys.
 
     The cache belongs to one HSM request. ``frame_hash`` is only a shortlist;
-    reuse additionally requires equality across the request's program identity,
-    frame identity, complete Decision context, and every assumed identity
+    reuse additionally requires equality across the frame identity, complete
+    Decision context, and every assumed identity
     domain. Historical actor frames therefore remain distinct even when their
     stored shapes happen to be equal.
 
     Attributes:
         valid: Rows containing complete exact answers.
         frame_hash: Non-authoritative shortlist hash for each key.
-        program_identity: Semantic program identity component of each key.
         frame_id: Knowledge Frame identity component of each key.
         decision_domains: Complete finite-decision context per key.
         assumed_card_id: Stable Card assumption per key.
@@ -464,7 +449,6 @@ class KnowledgeFrameCache:
 
     valid: jnp.ndarray
     frame_hash: jnp.ndarray
-    program_identity: jnp.ndarray
     frame_id: jnp.ndarray
     decision_domains: jnp.ndarray
     assumed_card_id: jnp.ndarray
@@ -489,7 +473,6 @@ class CardinalityCache:
     Attributes:
         valid: Rows containing complete fixed-point answers.
         cardinality_hash: Non-authoritative shortlist hash for each key.
-        program_identity: Semantic program identity component of each key.
         frame_id: Knowledge Frame identity component of each key.
         decision_domains: Complete finite-decision context per key.
         input_identity_domains: Complete input Candidate Identity Masks.
@@ -500,7 +483,6 @@ class CardinalityCache:
 
     valid: jnp.ndarray
     cardinality_hash: jnp.ndarray
-    program_identity: jnp.ndarray
     frame_id: jnp.ndarray
     decision_domains: jnp.ndarray
     input_identity_domains: jnp.ndarray
@@ -1070,10 +1052,6 @@ def empty_knowledge_frame_cache(
     return KnowledgeFrameCache(
         valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         frame_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
-        program_identity=jnp.zeros(
-            (capacity, canonical_semantic_program_digest().size),
-            dtype=jnp.uint8,
-        ),
         frame_id=jnp.zeros((capacity,), dtype=jnp.int32),
         decision_domains=jnp.zeros((capacity, decision_capacity), dtype=jnp.uint32),
         assumed_card_id=jnp.full((capacity,), -1, dtype=jnp.int32),
@@ -1096,7 +1074,6 @@ def knowledge_frame_cache_lookup(
     cache: KnowledgeFrameCache,
     *,
     frame_hash: jnp.ndarray,
-    program_identity: jnp.ndarray,
     frame_id: jnp.ndarray,
     decision_domains: jnp.ndarray,
     consistent: jnp.ndarray,
@@ -1109,7 +1086,6 @@ def knowledge_frame_cache_lookup(
     Args:
         cache: Request-local frame storage.
         frame_hash: Non-authoritative key shortlist.
-        program_identity: Exact request program identity.
         frame_id: Exact Knowledge Frame identity.
         decision_domains: Complete finite-decision context.
         consistent: Inherited Solver State consistency.
@@ -1136,7 +1112,6 @@ def knowledge_frame_cache_lookup(
     matches = (
         cache.valid
         & (cache.frame_hash == frame_hash)
-        & jnp.all(cache.program_identity == program_identity[None, :], axis=1)
         & (cache.frame_id == frame_id)
         & (cache.assumed_card_id == assumed_card_id)
         & (cache.assumed_identity_mask == assumed_identity_mask)
@@ -1178,7 +1153,6 @@ def knowledge_frame_cache_store(
     cache: KnowledgeFrameCache,
     *,
     frame_hash: jnp.ndarray,
-    program_identity: jnp.ndarray,
     frame_id: jnp.ndarray,
     decision_domains: jnp.ndarray,
     consistent: jnp.ndarray,
@@ -1193,7 +1167,6 @@ def knowledge_frame_cache_store(
     Args:
         cache: Request-local frame storage.
         frame_hash: Non-authoritative key shortlist.
-        program_identity: Exact request program identity.
         frame_id: Exact Knowledge Frame identity.
         decision_domains: Complete finite-decision context.
         consistent: Inherited Solver State consistency.
@@ -1219,7 +1192,6 @@ def knowledge_frame_cache_store(
         return value.replace(
             valid=value.valid.at[row].set(True),
             frame_hash=value.frame_hash.at[row].set(frame_hash),
-            program_identity=value.program_identity.at[row].set(program_identity),
             frame_id=value.frame_id.at[row].set(frame_id),
             decision_domains=value.decision_domains.at[row].set(decision_domains),
             consistent=value.consistent.at[row].set(consistent),
@@ -1277,10 +1249,6 @@ def empty_cardinality_cache(
     return CardinalityCache(
         valid=jnp.zeros((capacity,), dtype=jnp.bool_),
         cardinality_hash=jnp.zeros((capacity,), dtype=jnp.uint32),
-        program_identity=jnp.zeros(
-            (capacity, canonical_semantic_program_digest().size),
-            dtype=jnp.uint8,
-        ),
         frame_id=jnp.zeros((capacity,), dtype=jnp.int32),
         decision_domains=jnp.zeros((capacity, decision_capacity), dtype=jnp.uint32),
         input_identity_domains=jnp.zeros((capacity, MAX_CARDS), dtype=jnp.uint32),
@@ -1294,7 +1262,6 @@ def cardinality_cache_lookup(
     cache: CardinalityCache,
     *,
     cardinality_hash: jnp.ndarray,
-    program_identity: jnp.ndarray,
     frame_id: jnp.ndarray,
     decision_domains: jnp.ndarray,
     input_identity_domains: jnp.ndarray,
@@ -1304,7 +1271,6 @@ def cardinality_cache_lookup(
     Args:
         cache: Request-local cardinality storage.
         cardinality_hash: Non-authoritative key shortlist.
-        program_identity: Exact request program identity.
         frame_id: Exact Knowledge Frame identity.
         decision_domains: Complete finite-decision context.
         input_identity_domains: Every input card domain.
@@ -1323,7 +1289,6 @@ def cardinality_cache_lookup(
     matches = (
         cache.valid
         & (cache.cardinality_hash == cardinality_hash)
-        & jnp.all(cache.program_identity == program_identity[None, :], axis=1)
         & (cache.frame_id == frame_id)
         & jnp.all(cache.decision_domains == decision_domains[None, :], axis=1)
         & jnp.all(
@@ -1345,7 +1310,6 @@ def cardinality_cache_store(
     cache: CardinalityCache,
     *,
     cardinality_hash: jnp.ndarray,
-    program_identity: jnp.ndarray,
     frame_id: jnp.ndarray,
     decision_domains: jnp.ndarray,
     input_identity_domains: jnp.ndarray,
@@ -1358,7 +1322,6 @@ def cardinality_cache_store(
     Args:
         cache: Request-local cardinality storage.
         cardinality_hash: Non-authoritative key shortlist.
-        program_identity: Exact request program identity.
         frame_id: Exact Knowledge Frame identity.
         decision_domains: Complete finite-decision context.
         input_identity_domains: Every input card domain.
@@ -1380,7 +1343,6 @@ def cardinality_cache_store(
         return value.replace(
             valid=value.valid.at[row].set(True),
             cardinality_hash=value.cardinality_hash.at[row].set(cardinality_hash),
-            program_identity=value.program_identity.at[row].set(program_identity),
             frame_id=value.frame_id.at[row].set(frame_id),
             decision_domains=value.decision_domains.at[row].set(decision_domains),
             input_identity_domains=value.input_identity_domains.at[row].set(
@@ -3092,9 +3054,7 @@ def _solve_knowledge_frame_cached(
         if assumed_identity_domains is None
         else assumed_identity_domains
     )
-    program_identity = canonical_semantic_program_digest()
     frame_hash = _knowledge_key_hash(
-        program_identity,
         frame_id,
         state.decision_domains,
         state.consistent,
@@ -3105,7 +3065,6 @@ def _solve_knowledge_frame_cached(
     hit, cached, frame_avoided_passes = knowledge_frame_cache_lookup(
         work.frames,
         frame_hash=frame_hash,
-        program_identity=program_identity,
         frame_id=frame_id,
         decision_domains=state.decision_domains,
         consistent=state.consistent,
@@ -3148,7 +3107,6 @@ def _solve_knowledge_frame_cached(
             assumed_identity_domains,
         )
         cardinality_hash = _knowledge_key_hash(
-            program_identity,
             frame_id,
             state.decision_domains,
             input_domains,
@@ -3161,7 +3119,6 @@ def _solve_knowledge_frame_cached(
         ) = cardinality_cache_lookup(
             current.cardinalities,
             cardinality_hash=cardinality_hash,
-            program_identity=program_identity,
             frame_id=frame_id,
             decision_domains=state.decision_domains,
             input_identity_domains=input_domains,
@@ -3177,7 +3134,6 @@ def _solve_knowledge_frame_cached(
             updated = cardinality_cache_store(
                 current.cardinalities,
                 cardinality_hash=cardinality_hash,
-                program_identity=program_identity,
                 frame_id=frame_id,
                 decision_domains=state.decision_domains,
                 input_identity_domains=input_domains,
@@ -3210,7 +3166,6 @@ def _solve_knowledge_frame_cached(
         frames = knowledge_frame_cache_store(
             current.frames,
             frame_hash=frame_hash,
-            program_identity=program_identity,
             frame_id=frame_id,
             decision_domains=state.decision_domains,
             consistent=state.consistent,
@@ -3318,7 +3273,7 @@ def _solve_knowledge_queries_cached(
                     assumed_identity_mask=assumption,
                 )
                 # Marginals alone are insufficient for exact epistemic answers.
-                satisfiable = subsolve.satisfiable & _has_verified_frame_candidate(
+                satisfiable = subsolve.satisfiable & _has_feasible_frame_candidate(
                     program,
                     queries.frame_id[index],
                     value_state,
@@ -3399,107 +3354,8 @@ def solve_knowledge_queries(
     return solved
 
 
-def _singleton_frame_assignment_holds(
-    program: GuardedTemporalConstraintProgram,
-    frame_id: jnp.ndarray,
-    state: SolverState,
-    card_valid: jnp.ndarray,
-    identity_domains: jnp.ndarray,
-) -> jnp.ndarray:
-    """Independently validate one all-singleton physical frame.
 
-    This is deliberately separate from the propagation that produced the
-    domains.  Raw restrictions are checked again, typed relations must leave
-    the singleton domains unchanged, every cardinality must reach a consistent
-    fixed point, and the cards must fit the standard-deck copy matching.
-    Knowledge Query answers are independently checked by the caller because a
-    query subsolve cannot recursively ask itself to verify its own answer.
-    """
-
-    singleton = jnp.all(
-        jnp.where(
-            card_valid,
-            lax.population_count(identity_domains) == 1,
-            True,
-        )
-    )
-    restrictions = program.identity_restrictions
-    safe_cards = jnp.maximum(restrictions.card_id, 0)
-    restriction_active = (
-        restrictions.valid
-        & (restrictions.frame_id == frame_id)
-        & _guard_is_true(
-            program,
-            state.decision_domains,
-            restrictions.guard_id,
-        )
-        & jax.vmap(
-            lambda source_id: _source_is_active(
-                program,
-                state,
-                source_id,
-                frame_id,
-            )
-        )(restrictions.source_id)
-        & jax.vmap(
-            lambda evidence_id: _evidence_is_available(
-                program,
-                state,
-                evidence_id,
-                frame_id,
-            )
-        )(restrictions.evidence_id)
-    )
-    restrictions_hold = jnp.all(
-        ~restriction_active
-        | (
-            card_valid[safe_cards]
-            & ((identity_domains[safe_cards] & restrictions.allowed_identity_mask) != 0)
-        )
-    )
-    relational_domains = _apply_identity_relations(
-        program,
-        frame_id,
-        state,
-        identity_domains,
-        card_valid,
-    )
-    relations_hold = jnp.all(
-        jnp.where(
-            card_valid,
-            relational_domains == identity_domains,
-            True,
-        )
-    )
-    propagation_domains = jnp.where(
-        card_valid,
-        identity_domains,
-        jnp.uint32(_FULL_IDENTITY_MASK),
-    )
-    cardinality_domains, cardinalities_hold, _ = _propagate_cardinalities(
-        program,
-        frame_id,
-        propagation_domains,
-        state,
-    )
-    cardinalities_hold &= jnp.all(
-        jnp.where(
-            card_valid,
-            cardinality_domains == identity_domains,
-            True,
-        )
-    )
-    return (
-        state.consistent
-        & singleton
-        & restrictions_hold
-        & relations_hold
-        & cardinalities_hold
-        & _has_complete_copy_assignment(identity_domains, card_valid)
-    )
-
-
-def _has_verified_frame_candidate(
+def _has_feasible_frame_candidate(
     program: GuardedTemporalConstraintProgram,
     frame_id: jnp.ndarray,
     state: SolverState,
@@ -3512,10 +3368,9 @@ def _has_verified_frame_candidate(
     backtracking consumes one stored value.  The finite card/identity axes
     therefore guarantee termination without recursion or dynamic allocation.
 
-    Unlike the former complete-assignment enumerator, every choice immediately
-    reruns cardinality propagation and copy matching.  Contradictory subtrees
-    are discarded before another card is chosen, while all-singleton leaves
-    are independently checked from the raw compiler rows.
+    Every choice immediately reruns cardinality propagation and copy matching.
+    Contradictory subtrees are discarded before another card is chosen; a
+    singleton leaf is therefore already an exact feasible witness.
     """
 
     stack_capacity = MAX_CARDS + 1
@@ -3531,6 +3386,7 @@ def _has_verified_frame_candidate(
     remaining_values = jnp.zeros((stack_capacity,), dtype=jnp.uint32)
     identity_axis = jnp.arange(NUM_IDENTITIES, dtype=jnp.uint32)
     identity_bits = jnp.left_shift(jnp.uint32(1), identity_axis)
+
 
     def condition(search_state):
         _, _, _, _, _, found, done = search_state
@@ -3566,26 +3422,18 @@ def _has_verified_frame_candidate(
                     jnp.asarray(False),
                 )
 
-            def verify_leaf(_):
-                found = _singleton_frame_assignment_holds(
-                    program,
-                    frame_id,
-                    state,
-                    solution.card_valid,
-                    domains,
-                )
-                exhausted = (depth == 0) & ~found
+            def accept_leaf(_):
                 return (
-                    jnp.maximum(depth - 1, 0),
+                    depth,
                     current_stack,
                     current_branch_card,
                     current_remaining,
                     jnp.asarray(False),
-                    found,
-                    exhausted,
+                    jnp.asarray(True),
+                    jnp.asarray(False),
                 )
 
-            return lax.cond(has_branch, prepare_branch, verify_leaf, operand=None)
+            return lax.cond(has_branch, prepare_branch, accept_leaf, operand=None)
 
         def choose_or_backtrack(_):
             options = current_remaining[depth]
@@ -3603,15 +3451,13 @@ def _has_verified_frame_candidate(
                     child_domains,
                     jnp.uint32(_FULL_IDENTITY_MASK),
                 )
-                (
-                    propagated_domains,
-                    cardinalities_consistent,
-                    _,
-                ) = _propagate_cardinalities(
-                    program,
-                    frame_id,
-                    propagation_domains,
-                    state,
+                propagated_domains, cardinalities_consistent, _ = (
+                    _propagate_cardinalities(
+                        program,
+                        frame_id,
+                        propagation_domains,
+                        state,
+                    )
                 )
                 child_domains = jnp.where(
                     solution.card_valid,
@@ -3685,77 +3531,6 @@ def _has_verified_frame_candidate(
     )
     return found
 
-
-def _knowledge_query_answers_hold(
-    program: GuardedTemporalConstraintProgram,
-    state: SolverState,
-) -> jnp.ndarray:
-    """Independently recompute every active exact-query result decision."""
-
-    queries = program.knowledge_queries
-
-    def verify_query(index, currently_valid):
-        result_decision = queries.result_decision_id[index]
-        safe_result = jnp.maximum(result_decision, 0)
-        active = (
-            queries.valid[index]
-            & _guard_is_true(program, state.decision_domains, queries.guard_id[index])
-            & _source_is_active(
-                program,
-                state,
-                queries.source_id[index],
-                queries.frame_id[index],
-            )
-        )
-
-        def recompute(_):
-            # The stored answer must not constrain its own subsolve. Restore
-            # that result to its root domain while retaining its dependencies.
-            verification_domains = state.decision_domains.at[safe_result].set(
-                program.decisions.domain_mask[safe_result]
-            )
-            verification_state = state.replace(
-                decision_domains=verification_domains,
-                guard_status=_guard_statuses(program, verification_domains),
-            )
-            query_mask = queries.identity_mask[index]
-            is_possible = queries.kind[index] == int(KnowledgeQueryKind.POSSIBLE)
-            assumption = jnp.where(
-                is_possible,
-                query_mask,
-                jnp.uint32(_FULL_IDENTITY_MASK) & ~query_mask,
-            )
-            subsolve = solve_knowledge_frame(
-                program,
-                queries.frame_id[index],
-                verification_state,
-                assumed_card_id=queries.card_id[index],
-                assumed_identity_mask=assumption,
-            )
-            satisfiable = subsolve.satisfiable & _has_verified_frame_candidate(
-                program,
-                queries.frame_id[index],
-                verification_state,
-                subsolve,
-            )
-            answer = jnp.where(is_possible, satisfiable, ~satisfiable)
-            expected_domain = jnp.where(answer, jnp.uint32(2), jnp.uint32(1))
-            return state.decision_domains[safe_result] == expected_domain
-
-        answer_holds = lax.cond(
-            active,
-            recompute,
-            lambda _: jnp.asarray(True, dtype=jnp.bool_),
-            operand=None,
-        )
-        return currently_valid & answer_holds
-
-    return lax.fori_loop(
-        0,
-        queries.count,
-        verify_query,
-        jnp.asarray(True, dtype=jnp.bool_),
-    )
 
 
 def _interpretation_reducers(
@@ -6011,11 +5786,6 @@ def _enumerate_selected_program_with_work(
             state,
             work,
         )
-        query_answers_hold = (
-            _knowledge_query_answers_hold(program, state)
-            if knowledge_queries_enabled
-            else jnp.asarray(True)
-        )
         semantic_axis = jnp.arange(
             semantic_program.physical_card_id.size,
             dtype=jnp.int32,
@@ -6057,13 +5827,12 @@ def _enumerate_selected_program_with_work(
             verified = (
                 state.consistent
                 & constrained.satisfiable
-                & _has_verified_frame_candidate(
+                & _has_feasible_frame_candidate(
                     program,
                     frame_id,
                     state,
                     constrained,
                 )
-                & query_answers_hold
             )
             verified_count, verified_overflow = _saturating_add_with_overflow(
                 current_work.semantic_cells_verified,
@@ -6981,11 +6750,6 @@ def _stream_multi_root_symbolic_cells(
         state,
         work,
     )
-    query_answers_hold = (
-        _knowledge_query_answers_hold(program, state)
-        if knowledge_queries_enabled
-        else jnp.asarray(True)
-    )
     semantic_axis = jnp.arange(
         semantic_program.physical_card_id.size,
         dtype=jnp.int32,
@@ -7027,13 +6791,12 @@ def _stream_multi_root_symbolic_cells(
         verified = (
             state.consistent
             & constrained.satisfiable
-            & _has_verified_frame_candidate(
+            & _has_feasible_frame_candidate(
                 program,
                 frame_id,
                 state,
                 constrained,
             )
-            & query_answers_hold
         )
         verified_count, verified_overflow = _saturating_add_with_overflow(
             current_work.semantic_cells_verified,
@@ -7536,7 +7299,6 @@ def solve_exact_catalogue_program(
 
     if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
         raise ValueError("performance cache capacities must be non-negative")
-    _validate_active_work_window(active_work_window)
     if legal_action_mask is not None:
         if legal_action_mask.shape != (MAX_ACTIONS,):
             raise ValueError("legal action mask must match the fixed action axis")
@@ -7781,7 +7543,6 @@ def solve_exact_selected_program(
 
     if merge_cache_capacity < 0 or knowledge_cache_capacity < 0:
         raise ValueError("performance cache capacities must be non-negative")
-    _validate_active_work_window(active_work_window)
     return _enumerate_selected_program(
         program,
         frame_id=frame_id,
@@ -7871,7 +7632,6 @@ def solve_exact_multi_root(
             inconsistent with the compiled schema.
     """
 
-    _validate_active_work_window(active_work_window)
     if knowledge_cache_capacity < 0:
         raise ValueError("knowledge cache capacity must be non-negative")
     if outer_observer.shape != ():

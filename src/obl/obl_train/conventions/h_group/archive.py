@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from enum import IntEnum
-from typing import TYPE_CHECKING
-
 import jax
 import jax.numpy as jnp
 from jax import lax
@@ -23,17 +21,12 @@ from .contract import (
     FollowViolation,
     GroundedRepair,
     HSMEvaluationRequest,
-    HSMInvariantDefect,
     HSMProfiledCatalogueComputation,
     NULL_CARD_ID,
     NULL_PLAYER_ID,
     ActionKind,
 )
 from .focused_clues import select_focus_slot
-from .outcomes import profiled_catalogue_preflight_failure
-
-if TYPE_CHECKING:
-    from .config import SemanticProfile
 
 
 def generation_id_from_game_seed_key(game_seed_key: jnp.ndarray) -> jnp.ndarray:
@@ -482,7 +475,7 @@ class ArchiveReplaySpine:
         self,
         *,
         selected_action_num_players: int | None = None,
-        semantic_profile: SemanticProfile | None = None,
+        mcvp_enabled: bool = False,
     ) -> None:
         """Initialize the replay spine for its two static projections.
 
@@ -490,16 +483,12 @@ class ArchiveReplaySpine:
             selected_action_num_players: Optional static topology for directly
                 traced selected-action evaluation. Concrete eager evaluations
                 infer the archive topology when this is omitted.
-            semantic_profile: Static Level-1 training configuration.
+            mcvp_enabled: Static, default-off Minimum Clue Value Principle option.
         """
 
         from ._runtime_shapes import RetainedProjection, retained_runtime_shape
 
-        if semantic_profile is None:
-            from .config import semantic_profile_from_config
-
-            semantic_profile = semantic_profile_from_config({})
-        self._semantic_profile = semantic_profile
+        self._mcvp_enabled = mcvp_enabled
         self._selected_action_shape = (
             retained_runtime_shape(
                 selected_action_num_players,
@@ -555,7 +544,7 @@ class ArchiveReplaySpine:
                 .at[selected_action_id.astype(jnp.int32)]
                 .set(True)
             ),
-            semantic_profile=self._semantic_profile,
+            mcvp_enabled=self._mcvp_enabled,
         )
         return evaluate_selected_action_jax(
             archive,
@@ -860,135 +849,21 @@ class ArchiveReplaySpine:
         Returns:
             A new archive containing the complete post-action boundary.
 
-        Raises:
-            ValueError: If the action is malformed, rejected, or impossible.
+        Note:
+            The authority adapter has already established action legality and
+            the canonical guarded fields before this reducer runs.
         """
-
-        scalar_schema = (
-            (transition.action_kind, jnp.dtype(jnp.uint8)),
-            (transition.card_id, jnp.dtype(jnp.int8)),
-            (transition.target_player, jnp.dtype(jnp.int8)),
-            (transition.clue_value, jnp.dtype(jnp.int8)),
-            (transition.clue_is_color, jnp.dtype(jnp.bool_)),
-        )
-        if any(
-            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
-        ):
-            raise ValueError("Canonical Transition violates its fixed scalar schema")
-
-        if isinstance(archive.transition_count, jax.core.Tracer):
-            index = archive.transition_count
-            valid = self._transition_is_valid_jax(archive, transition, index)
-            reduced = lax.cond(
-                transition.action_kind >= int(ActionKind.REVEAL_COLOR),
-                lambda operands: self._record_clue_jax(*operands),
-                lambda operands: self._record_card_jax(*operands),
-                (archive, transition, index),
-            )
-            return lax.cond(valid, lambda: reduced, lambda: archive)
-
-        index = int(archive.transition_count)
-        if index >= MAX_BOUNDARIES - 1:
-            raise ValueError("Canonical Transition capacity exhausted")
-        if bool(archive.terminal[index]):
-            raise ValueError("cannot append after a terminal Replay Boundary")
-
-        kind = int(transition.action_kind)
-        if kind in (int(ActionKind.REVEAL_COLOR), int(ActionKind.REVEAL_RANK)):
-            return self._record_clue(archive, transition, index)
-        if kind not in (int(ActionKind.DISCARD), int(ActionKind.PLAY)):
-            raise ValueError("unsupported Canonical Transition action kind")
-        if (
-            kind == int(ActionKind.DISCARD)
-            and int(archive.information_tokens[index]) == 8
-        ):
-            raise ValueError("cannot discard at maximum information tokens")
-        if (
-            int(transition.target_player) != NULL_PLAYER_ID
-            or int(transition.clue_value) != -1
-            or bool(transition.clue_is_color)
-        ):
-            raise ValueError("card transition contains noncanonical guarded fields")
-
-        actor = int(archive.current_player[index])
-        card_id = int(transition.card_id)
-        if card_id < 0 or card_id >= int(archive.card_count):
-            raise ValueError("action Stable Card ID has not been born")
-        if int(archive.card_owner_seat[index, card_id]) != actor:
-            raise ValueError("action card is not in the acting seat")
-        slot = int(archive.card_slot[index, card_id])
-        if slot < 0:
-            raise ValueError("action card is not in a live HSM Hand Slot")
-        return self._record_card_jax(
-            archive,
-            transition,
-            jnp.asarray(index, dtype=jnp.int16),
-        )
-
-    def _transition_is_valid_jax(
-        self,
-        archive: HSMArchiveState,
-        transition: CanonicalTransition,
-        index: jnp.ndarray,
-    ) -> jnp.ndarray:
-        """Return physical validity for a compiled transition reduction."""
-
-        kind = transition.action_kind
-        actor = archive.current_player[index]
-        safe_card_id = jnp.clip(transition.card_id, 0, MAX_CARDS - 1)
-        is_card_action = (kind == int(ActionKind.DISCARD)) | (
-            kind == int(ActionKind.PLAY)
-        )
-        is_clue = (kind == int(ActionKind.REVEAL_COLOR)) | (
-            kind == int(ActionKind.REVEAL_RANK)
-        )
-        guarded_card_fields = (
-            (transition.target_player == NULL_PLAYER_ID)
-            & (transition.clue_value == -1)
-            & ~transition.clue_is_color
-        )
-        valid_card = (
-            is_card_action
-            & guarded_card_fields
-            & (transition.card_id >= 0)
-            & (transition.card_id < archive.card_count)
-            & (archive.card_owner_seat[index, safe_card_id] == actor)
-            & (archive.card_slot[index, safe_card_id] >= 0)
-            & (
-                (kind != int(ActionKind.DISCARD))
-                | (archive.information_tokens[index] < 8)
-            )
-        )
-
-        target = transition.target_player
-        safe_target = jnp.clip(target, 0, MAX_PLAYERS - 1)
-        target_cards = archive.hand_card_ids[index, safe_target]
-        safe_target_cards = jnp.clip(target_cards, 0, MAX_CARDS - 1)
-        identities = archive.card_identity[safe_target_cards]
-        attributes = jnp.where(
-            transition.clue_is_color,
-            identities // 5,
-            identities % 5,
-        )
-        touches_card = (target_cards != NULL_CARD_ID) & (
-            attributes == transition.clue_value
-        )
-        valid_clue = (
-            is_clue
-            & (transition.card_id == NULL_CARD_ID)
-            & (target >= 0)
-            & (target < archive.num_players)
-            & (target != actor)
-            & (transition.clue_value >= 0)
-            & (transition.clue_value < 5)
-            & (transition.clue_is_color == (kind == int(ActionKind.REVEAL_COLOR)))
-            & (archive.information_tokens[index] > 0)
-            & jnp.any(touches_card)
-        )
-        return (
-            (index < MAX_BOUNDARIES - 1)
-            & ~archive.terminal[index]
-            & (valid_card | valid_clue)
+        if not isinstance(archive.transition_count, jax.core.Tracer):
+            index = jnp.asarray(int(archive.transition_count), dtype=jnp.int16)
+            if int(transition.action_kind) >= int(ActionKind.REVEAL_COLOR):
+                return self._record_clue_jax(archive, transition, index)
+            return self._record_card_jax(archive, transition, index)
+        index = archive.transition_count.astype(jnp.int16)
+        return lax.cond(
+            transition.action_kind >= int(ActionKind.REVEAL_COLOR),
+            lambda operands: self._record_clue_jax(*operands),
+            lambda operands: self._record_card_jax(*operands),
+            (archive, transition, index),
         )
 
     def _record_card_jax(
@@ -1330,48 +1205,6 @@ class ArchiveReplaySpine:
             literal_identity_mask_before=literal_identity,
         )
 
-    def _record_clue(
-        self,
-        archive: HSMArchiveState,
-        transition: CanonicalTransition,
-        index: int,
-    ) -> HSMArchiveState:
-        """Derive one clue's complete physical consequences."""
-
-        kind = int(transition.action_kind)
-        actor = int(archive.current_player[index])
-        target = int(transition.target_player)
-        clue_value = int(transition.clue_value)
-        is_color = bool(transition.clue_is_color)
-        if int(transition.card_id) != NULL_CARD_ID:
-            raise ValueError("clue transition must guard its Stable Card ID")
-        if target < 0 or target >= int(archive.num_players) or target == actor:
-            raise ValueError("clue target must be a different live seat")
-        if clue_value < 0 or clue_value >= 5:
-            raise ValueError("clue value is outside standard Hanabi")
-        if is_color != (kind == int(ActionKind.REVEAL_COLOR)):
-            raise ValueError("clue kind and clue-is-color guard disagree")
-        if int(archive.information_tokens[index]) <= 0:
-            raise ValueError("cannot record a clue without an information token")
-
-        target_cards = archive.hand_card_ids[index, target]
-        touches_card = False
-        for slot in range(int(archive.hand_size)):
-            card_id = int(target_cards[slot])
-            if card_id == NULL_CARD_ID:
-                continue
-            identity = int(archive.card_identity[card_id])
-            attribute = identity // 5 if is_color else identity % 5
-            if attribute == clue_value:
-                touches_card = True
-        if not touches_card:
-            raise ValueError("a standard-Hanabi clue must touch at least one card")
-        return self._record_clue_jax(
-            archive,
-            transition,
-            jnp.asarray(index, dtype=jnp.int16),
-        )
-
     def admit_grounded_repair(
         self, archive: HSMArchiveState, repair: GroundedRepair
     ) -> HSMArchiveState:
@@ -1584,24 +1417,7 @@ class ArchiveReplaySpine:
         """
 
         from ._runtime_shapes import RetainedProjection, retained_runtime_shape
-        from .contract import empty_hsm_profile_telemetry
         from .pipeline import evaluate_profiled_catalogue_jax
-
-        if request.legal_action_mask.shape != (MAX_ACTIONS,) or (
-            request.legal_action_mask.dtype != jnp.dtype(jnp.bool_)
-        ):
-            raise ValueError("legal action mask violates its fixed schema")
-        scalar_schema = (
-            (request.target_boundary, jnp.dtype(jnp.int16)),
-            (request.evidence_boundary, jnp.dtype(jnp.int16)),
-            (request.perspective_player, jnp.dtype(jnp.int8)),
-            (request.action_count, jnp.dtype(jnp.int8)),
-            (request.noop_action_id, jnp.dtype(jnp.int8)),
-        )
-        if any(
-            value.shape != () or value.dtype != dtype for value, dtype in scalar_schema
-        ):
-            raise ValueError("evaluation request violates its fixed scalar schema")
 
         selected_shape = self._selected_action_shape
         if selected_shape is not None:
@@ -1618,87 +1434,9 @@ class ArchiveReplaySpine:
             RetainedProjection.PROFILER,
         )
 
-        max_transitions = jnp.asarray(
-            runtime_shape.topology.max_transitions,
-            dtype=jnp.int16,
+        return evaluate_profiled_catalogue_jax(
+            archive,
+            request,
+            runtime_shape=runtime_shape,
+            include_decisions=include_decisions,
         )
-        topology_supported = archive.num_players == jnp.asarray(
-            runtime_shape.topology.num_players,
-            dtype=archive.num_players.dtype,
-        )
-        expected_action_count = (
-            2 * archive.hand_size + 10 * (archive.num_players - 1) + 1
-        ).astype(jnp.int8)
-        coordinate_valid = (
-            (request.target_boundary >= 0)
-            & (request.evidence_boundary >= request.target_boundary)
-            & (request.evidence_boundary <= archive.transition_count)
-            & (request.perspective_player >= 0)
-            & (request.perspective_player < archive.num_players)
-        )
-        schema_matches = (request.action_count == expected_action_count) & (
-            request.noop_action_id == request.action_count - 1
-        )
-        within_capacity = (request.evidence_boundary <= max_transitions) & (
-            request.target_boundary <= max_transitions
-        )
-        preflight_valid = (
-            topology_supported & coordinate_valid & schema_matches & within_capacity
-        )
-        preflight_defect = jnp.where(
-            ~topology_supported,
-            int(HSMInvariantDefect.UNSUPPORTED_TOPOLOGY),
-            jnp.where(
-                ~coordinate_valid,
-                int(HSMInvariantDefect.EVALUATION_COORDINATE_INVALID),
-                jnp.where(
-                    ~schema_matches,
-                    int(HSMInvariantDefect.ACTION_SCHEMA_MISMATCH),
-                    int(HSMInvariantDefect.CAPACITY_EXCEEDED),
-                ),
-            ),
-        ).astype(jnp.uint8)
-
-        def reject(_: None) -> HSMProfiledCatalogueComputation:
-            failure = profiled_catalogue_preflight_failure(
-                generation_id=archive.generation_id,
-                request=request,
-                defect=preflight_defect,
-                topology_id=archive.num_players,
-            )
-            telemetry = empty_hsm_profile_telemetry(
-                include_decisions=include_decisions
-            ).replace(
-                failure_category=failure.category,
-                failure_phase=failure.phase,
-                outer_observer_seat=request.perspective_player,
-                independent_outer_perspective_evaluations=jnp.asarray(
-                    1,
-                    dtype=jnp.int8,
-                ),
-            )
-            return HSMProfiledCatalogueComputation(
-                success_valid=jnp.asarray(False, dtype=jnp.bool_),
-                failure_valid=jnp.asarray(True, dtype=jnp.bool_),
-                failure=failure,
-                telemetry=telemetry,
-            )
-
-        def evaluate(_: None) -> HSMProfiledCatalogueComputation:
-            return evaluate_profiled_catalogue_jax(
-                archive,
-                request,
-                runtime_shape=runtime_shape,
-                include_decisions=include_decisions,
-            )
-
-        if isinstance(preflight_valid, jax.core.Tracer):
-            return jax.lax.cond(
-                preflight_valid,
-                evaluate,
-                reject,
-                operand=None,
-            )
-        if not bool(preflight_valid):
-            return reject(None)
-        return evaluate(None)

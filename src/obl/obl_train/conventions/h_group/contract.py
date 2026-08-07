@@ -12,8 +12,6 @@ from enum import IntEnum
 import jax.numpy as jnp
 from flax import struct
 
-from .config import SemanticProfile
-from .identity import canonical_semantic_program_digest
 
 MAX_PLAYERS = 5
 MAX_HAND_SIZE = 5
@@ -193,7 +191,6 @@ class HSMEvaluationFailureCategory(IntEnum):
 
     OBSERVER_EVIDENCE_UNSATISFIABLE = 1
     SEMANTIC_PROGRAM_UNSATISFIABLE = 2
-    STRUCTURAL_INVARIANT_FAILURE = 3
 
 
 class HSMEvaluationPhase(IntEnum):
@@ -203,7 +200,6 @@ class HSMEvaluationPhase(IntEnum):
     SEMANTIC_COMPILATION = 2
     EXACT_SOLVING = 3
     RESULT_PROJECTION = 4
-    STRUCTURAL_VALIDATION = 5
 
 
 class HSMSemanticCoordinateKind(IntEnum):
@@ -217,34 +213,6 @@ class HSMSemanticCoordinateKind(IntEnum):
     EVIDENCE = 6
 
 
-class HSMInvariantDefect(IntEnum):
-    """Canonical structural defects ordered by publication precedence."""
-
-    CAPACITY_EXCEEDED = 1
-    FINAL_CLASSIFICATION_OVERLAP = 2
-    RULE_CLASSIFICATION_OVERLAP = 3
-    UNAVAILABLE_CLASSIFICATION_PAYLOAD = 4
-    NOOP_CLASSIFIED = 5
-    ILLEGAL_ACTION_CLASSIFIED = 6
-    PADDED_ACTION_CLASSIFIED = 7
-    UNSUPPORTED_TOPOLOGY = 8
-    EVALUATION_COORDINATE_INVALID = 9
-    ACTION_SCHEMA_MISMATCH = 10
-    MALFORMED_COMPILED_STRUCTURE = 11
-    QUERY_DEPENDENCY_CYCLE = 12
-
-
-# One row is retained for every observable defect coordinate, rather than one
-# row per defect kind. The ordering matches HSMInvariantDefect precedence.
-MAX_INVARIANT_FAILURES = (
-    1
-    + MAX_ACTIONS
-    + NUM_CLASSIFIERS * MAX_ACTIONS
-    + MAX_ACTIONS
-    + 1
-    + MAX_ACTIONS
-    + MAX_ACTIONS
-)
 MAX_UNSATISFIABLE_CORE_ROWS = MAX_TRANSITIONS
 
 
@@ -323,7 +291,7 @@ class HSMEvaluationRequest:
         action_count: Number of Canonical Action IDs in the selected topology.
         noop_action_id: Topology's Canonical NOOP Action ID.
         legal_action_mask: Sole physical-legality mask over the fixed action axis.
-        semantic_profile: Stable Level-1 semantic configuration.
+        mcvp_enabled: Static, default-off Minimum Clue Value Principle option.
     """
 
     target_boundary: jnp.ndarray
@@ -332,7 +300,7 @@ class HSMEvaluationRequest:
     action_count: jnp.ndarray
     noop_action_id: jnp.ndarray
     legal_action_mask: jnp.ndarray
-    semantic_profile: SemanticProfile
+    mcvp_enabled: bool = struct.field(pytree_node=False, default=False)
 
 
 @struct.dataclass
@@ -755,8 +723,6 @@ class HSMResult:
         target_boundary: Replay Boundary whose meaning was interpreted.
         evidence_boundary: Boundary supplying grounded evidence.
         perspective_player: Player perspective used for replay projection.
-        semantic_program_id: Fixed 256-bit canonical rule-program identity.
-        semantic_profile_id: Stable identity of the semantic configuration.
         card_notes: Observer-relative current-hand semantic notes.
         play_connections: Complete bounded Play paths.
         obligations: Complete bounded Prompt/Finesse obligations.
@@ -770,8 +736,6 @@ class HSMResult:
     target_boundary: jnp.ndarray
     evidence_boundary: jnp.ndarray
     perspective_player: jnp.ndarray
-    semantic_program_id: jnp.ndarray
-    semantic_profile_id: jnp.ndarray
     card_notes: CardNotes
     play_connections: PlayConnections
     obligations: Obligations
@@ -779,69 +743,6 @@ class HSMResult:
     mistaken_actions: MistakenActions
     solver_diagnostics: SolverDiagnostics
     capacity_diagnostics: CapacityDiagnostics
-
-
-@struct.dataclass
-class HSMSelectedActionProjection:
-    """Successful exact projection for one selected Canonical Action ID.
-
-    Attributes:
-        generation_id: Archive Generation ID interpreted by this projection.
-        target_boundary: Replay Boundary whose action is classified.
-        evidence_boundary: Replay Boundary supplying Observer-Legal Evidence.
-        perspective_player: Selected outer observer.
-        semantic_profile_id: Stable semantic-profile identity.
-        semantic_program_id: Fixed 256-bit canonical rule-program identity.
-        selected_action_id: Projected Canonical Action ID.
-        mistaken_actions: Universally proven historical Mistaken Actions.
-        final_follow: Aggregate Follow for the selected action.
-        final_violation: Aggregate Violation for the selected action.
-        rule_follow_mask: Per-row Follow classifications.
-        rule_violation_mask: Per-row Violation classifications.
-    """
-
-    generation_id: jnp.ndarray
-    target_boundary: jnp.ndarray
-    evidence_boundary: jnp.ndarray
-    perspective_player: jnp.ndarray
-    semantic_program_id: jnp.ndarray
-    semantic_profile_id: jnp.ndarray
-    selected_action_id: jnp.ndarray
-    mistaken_actions: MistakenActions
-    final_follow: jnp.ndarray
-    final_violation: jnp.ndarray
-    rule_follow_mask: jnp.ndarray
-    rule_violation_mask: jnp.ndarray
-
-
-@struct.dataclass
-class HSMInvariantFailure:
-    """Complete canonical report of structural publication defects.
-
-    Rows follow :class:`HSMInvariantDefect` order. Indices are semantic
-    coordinates, not Physical Card Identities; ``-1`` is canonical padding.
-
-    Attributes:
-        primary_defect: First active defect in canonical precedence order.
-        count: Number of active defect rows.
-        valid: Validity mask over the fixed report rows.
-        defect: Typed defect for each valid row.
-        transition_index: Affected Canonical Transition, when applicable.
-        rule_index: Affected classification rule, when applicable.
-        subject_index: Affected action or other semantic subject.
-        evidence_boundary: Evidence coordinate associated with each defect.
-        provenance_id: Correctness-bearing provenance row, when available.
-    """
-
-    primary_defect: jnp.ndarray
-    count: jnp.ndarray
-    valid: jnp.ndarray
-    defect: jnp.ndarray
-    transition_index: jnp.ndarray
-    rule_index: jnp.ndarray
-    subject_index: jnp.ndarray
-    evidence_boundary: jnp.ndarray
-    provenance_id: jnp.ndarray
 
 
 @struct.dataclass
@@ -887,11 +788,8 @@ class HSMEvaluationFailure:
         evidence_boundary: Failed evidence Replay Boundary.
         perspective_player: Selected outer observer.
         topology_id: Standard-Hanabi player count identifying the topology.
-        semantic_program_id: Stable semantic-program identity.
-        semantic_profile_id: Stable semantic-profile identity.
         legal_action_mask: Authority legal-action projection for the coordinate.
         unsatisfiable_core: Logical core or canonical padding.
-        invariant_failure: Complete structural report or canonical padding.
     """
 
     category: jnp.ndarray
@@ -901,28 +799,8 @@ class HSMEvaluationFailure:
     evidence_boundary: jnp.ndarray
     perspective_player: jnp.ndarray
     topology_id: jnp.ndarray
-    semantic_program_id: jnp.ndarray
-    semantic_profile_id: jnp.ndarray
     legal_action_mask: jnp.ndarray
     unsatisfiable_core: HSMUnsatisfiableCore
-    invariant_failure: HSMInvariantFailure
-
-
-@struct.dataclass
-class HSMSelectedActionOutcome:
-    """Mutually exclusive selected-action success or typed failure.
-
-    Attributes:
-        success_valid: Whether the selected-action projection is active.
-        failure_valid: Whether the failure payload is active.
-        success: Exact selected-action projection or canonical padding.
-        failure: Typed failure or canonical padding.
-    """
-
-    success_valid: jnp.ndarray
-    failure_valid: jnp.ndarray
-    success: HSMSelectedActionProjection
-    failure: HSMEvaluationFailure
 
 
 @struct.dataclass
@@ -933,39 +811,6 @@ class HSMProfiledCatalogueComputation:
     failure_valid: jnp.ndarray
     failure: HSMEvaluationFailure
     telemetry: HSMProfileTelemetry
-
-
-@struct.dataclass
-class ActionTimeClassificationRecord:
-    """Detached selected-action meaning captured before its transition.
-
-    This is a pure projection of one current-turn :class:`HSMResult`. It stores
-    the classification that a workflow actually consumed, rather than a key
-    that could later be used to recompute meaning from a changed archive.
-
-    Attributes:
-        generation_id: Archive Generation ID of the action boundary.
-        target_boundary: Pre-transition Replay Boundary.
-        evidence_boundary: Equal action-time evidence boundary.
-        perspective_player: Acting player whose result was selected.
-        semantic_profile_id: Stable semantic profile used for classification.
-        selected_action_id: Canonical Action ID selected at the boundary.
-        final_follow: Final following classification for the selected action.
-        final_violation: Final violating classification for the selected action.
-        rule_follow_mask: Per-classifier following rows for the action.
-        rule_violation_mask: Per-classifier violating rows for the action.
-    """
-
-    generation_id: jnp.ndarray
-    target_boundary: jnp.ndarray
-    evidence_boundary: jnp.ndarray
-    perspective_player: jnp.ndarray
-    semantic_profile_id: jnp.ndarray
-    selected_action_id: jnp.ndarray
-    final_follow: jnp.ndarray
-    final_violation: jnp.ndarray
-    rule_follow_mask: jnp.ndarray
-    rule_violation_mask: jnp.ndarray
 
 
 def empty_hsm_result(
@@ -1005,8 +850,6 @@ def empty_hsm_result(
         target_boundary=request.target_boundary,
         evidence_boundary=request.evidence_boundary,
         perspective_player=request.perspective_player,
-        semantic_program_id=canonical_semantic_program_digest(),
-        semantic_profile_id=request.semantic_profile.profile_id,
         card_notes=CardNotes(
             valid=hand_bool,
             stable_card_id=hand_ids,

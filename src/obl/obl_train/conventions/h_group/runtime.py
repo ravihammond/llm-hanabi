@@ -11,7 +11,6 @@ from flax import struct
 # creates module-level arrays while compiling selected-action evaluation.
 from . import compiler as _compiler  # noqa: F401
 from .archive import ArchiveReplaySpine, HSMArchiveState
-from .config import SemanticProfile
 from .contract import (
     MAX_ACTIONS,
     BoundaryZeroGame,
@@ -83,7 +82,6 @@ def evaluate_h_group_profiled_catalogue(
     *,
     perspective_player: jnp.ndarray,
     legal_action_mask: jnp.ndarray,
-    semantic_profile: SemanticProfile,
     include_decisions: bool,
 ) -> tuple[HGroupLaneState, jnp.ndarray, HSMProfileTelemetry]:
     """Evaluate the unchanged lane's complete action catalogue.
@@ -93,17 +91,12 @@ def evaluate_h_group_profiled_catalogue(
         lane: H-Group lane at the inspected Replay Boundary.
         perspective_player: Observer whose information constrains the solve.
         legal_action_mask: Authority-legal actions at the boundary.
-        semantic_profile: Static Level-1 semantic configuration.
         include_decisions: Whether to retain the bounded search-choice ledger.
 
     Returns:
         The unchanged semantic lane, success flag, and catalogue telemetry.
     """
 
-    _validate_profile_catalogue_schema(
-        perspective_player,
-        legal_action_mask,
-    )
     boundary = lane.archive.transition_count.astype(jnp.int16)
     request = _evaluation_request(
         lane.archive,
@@ -111,7 +104,7 @@ def evaluate_h_group_profiled_catalogue(
         evidence_boundary=boundary,
         perspective_player=perspective_player,
         legal_action_mask=legal_action_mask,
-        semantic_profile=semantic_profile,
+        mcvp_enabled=False,
     )
     computation: HSMProfiledCatalogueComputation = (
         implementation.evaluate_hsm_profiled_catalogue(
@@ -321,7 +314,7 @@ def _evaluation_request(
     evidence_boundary: jnp.ndarray,
     perspective_player: jnp.ndarray,
     legal_action_mask: jnp.ndarray,
-    semantic_profile: SemanticProfile,
+    mcvp_enabled: bool,
 ) -> HSMEvaluationRequest:
     hand_size = archive.hand_size.astype(jnp.int8)
     num_players = archive.num_players.astype(jnp.int8)
@@ -333,21 +326,5 @@ def _evaluation_request(
         action_count=action_count.astype(jnp.int8),
         noop_action_id=(action_count - 1).astype(jnp.int8),
         legal_action_mask=legal_action_mask,
-        semantic_profile=semantic_profile,
+        mcvp_enabled=mcvp_enabled,
     )
-
-
-def _validate_profile_catalogue_schema(
-    perspective_player: jnp.ndarray,
-    legal_action_mask: jnp.ndarray,
-) -> None:
-    """Validate fixed catalogue coordinates without an action selection."""
-
-    if perspective_player.shape != () or perspective_player.dtype != jnp.dtype(
-        jnp.int8
-    ):
-        raise ValueError("perspective player violates its fixed scalar schema")
-    if legal_action_mask.shape != (
-        MAX_ACTIONS,
-    ) or legal_action_mask.dtype != jnp.dtype(jnp.bool_):
-        raise ValueError("legal action mask violates its fixed schema")
