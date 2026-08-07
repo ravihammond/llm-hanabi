@@ -100,13 +100,14 @@
   ],
   "characterization_evidence": {
     "selected_action_training": [
-      "tests/obl/obl_train/test_production_step.py::test_production_step_shares_inference_override_and_hsm_control"
+      "tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py::test_boundary_zero_blind_play_violates_in_selected_action_training",
+      "tests/obl/obl_train/conventions/h_group/test_workflow_scenarios.py::test_selected_action_training_keeps_multiple_games_independent"
     ],
     "adaptive_constraint_training": [
       "tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py::test_tiny_h_group_training_completes_one_update"
     ],
     "nested_evaluation": [
-      "tests/test_h_group_integration_boundaries.py::test_proxy_evaluation_initializes_nested_hsm_wrapper_stack"
+      "tests/test_h_group_integration_boundaries.py::test_proxy_evaluation_uses_raw_authority_inside_log_wrapper"
     ],
     "normal_live": [
       "tests/hanabi_live/test_cli_play.py::test_play_runs_random_bot_live_slice_and_writes_replay",
@@ -114,9 +115,6 @@
     ],
     "real_willflame_bot": [
       "tests/hanabi_live/test_willflame.py::test_compose_willflame_runtime_writes_session_override_and_starts_services"
-    ],
-    "synthetic_willflame_comparison": [
-      "tests/obl/obl_train/conventions/h_group/test_workflow_adapters.py::test_willflame_comparison_uses_only_a_synthetic_chronological_contract"
     ]
   },
   "deliberately_failing_tests": [],

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 
-    from .archive import ArchiveReplaySpine
+    from .config import SemanticProfile
     from .wrapper import HGroupWrapper
 
 
@@ -23,7 +23,7 @@ class HGroupRuntime:
         labels: Convention labels published to the training configuration.
     """
 
-    _implementation: ArchiveReplaySpine
+    _semantic_profile: SemanticProfile
     labels: tuple[str, ...] = ("HSM",)
 
     def wrap_environment(self, environment: MultiAgentEnv) -> HGroupWrapper:
@@ -31,4 +31,4 @@ class HGroupRuntime:
 
         from .wrapper import HGroupWrapper
 
-        return HGroupWrapper(environment, implementation=self._implementation)
+        return HGroupWrapper(environment, semantic_profile=self._semantic_profile)

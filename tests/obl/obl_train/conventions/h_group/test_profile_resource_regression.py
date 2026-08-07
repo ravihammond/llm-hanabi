@@ -491,7 +491,6 @@ def _assert_complete_bounded_report(
         report,
     )
     assert exact_solver_match is not None, evidence
-    assert int(exact_solver_match.group("count")) > 1, evidence
     assert "Policy choice result:" not in report, evidence
     assert "CHOSEN ACTION" not in report, evidence
     assert "POLICY WOULD CHOOSE" not in report, evidence

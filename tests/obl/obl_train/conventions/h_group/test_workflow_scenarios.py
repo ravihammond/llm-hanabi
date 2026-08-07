@@ -14,6 +14,7 @@ import jaxmarl
 import pytest
 
 from llm_hanabi.game_seed import keys_from_game_seed_range
+from obl.obl_train.conventions.h_group import HGroupRuntime
 from obl.obl_train.conventions.h_group import runtime as h_group_runtime
 from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
 from obl.obl_train.conventions.h_group.config import (
@@ -391,6 +392,40 @@ def test_boundary_zero_matching_support_makes_selected_play_known() -> None:
 
     assert bool(outcome.follows)
     assert not bool(outcome.violates)
+
+
+@pytest.mark.jax
+def test_selected_action_training_keeps_multiple_games_independent() -> None:
+    """Verify that outer ``vmap`` preserves per-game training observations."""
+
+    runtime = HGroupRuntime(_semantic_profile=semantic_profile_from_config({}))
+    environment = runtime.wrap_environment(jaxmarl.make("hanabi", num_agents=2))
+    reset_keys = keys_from_game_seed_range(0, 2)
+    _, states = jax.vmap(environment.reset)(reset_keys)
+    actor_seats = jnp.argmax(states.env_state.cur_player_idx, axis=1)
+    acting_agents = jnp.take_along_axis(
+        states.env_state.seat_order,
+        actor_seats[:, None],
+        axis=1,
+    ).squeeze(axis=1)
+    actions = {
+        agent: jnp.where(acting_agents == agent_index, 5, 20)
+        for agent_index, agent in enumerate(environment.agents)
+    }
+
+    _, next_states, _, _, info = jax.vmap(environment.step)(
+        jax.random.split(jax.random.PRNGKey(215), 2),
+        states,
+        actions,
+    )
+
+    expected_owners = jnp.arange(2)[None, :] == acting_agents[:, None]
+    assert info["is_acting_player"].tolist() == expected_owners.tolist()
+    assert info["hsm_follow"].tolist() == jnp.zeros((2, 2)).tolist()
+    assert info["hsm_violation"].tolist() == expected_owners.astype(
+        jnp.float32
+    ).tolist()
+    assert next_states.hsm_lane.archive.transition_count.tolist() == [1, 1]
 
 
 @pytest.mark.jax

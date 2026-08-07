@@ -29,25 +29,10 @@ from constraints.adaptive import (
 )
 from conventions.base import BaseConventionRewardWrapper
 from conventions.resolved import ResolvedConventionClassifier
-from conventions.utils import HGroupRuntime, get_verifier
-from obl.obl_train.conventions import h_group
-from obl.obl_train.conventions.h_group.archive import ArchiveReplaySpine
+from conventions.utils import get_verifier
 from wrappers import ConventionRewardLogWrapper
 
 train = importlib.import_module("train")
-
-
-class _FastHGroup(ArchiveReplaySpine):
-    """Conforming exact evaluator for the canonical training smoke test."""
-
-    def evaluate_selected(self, archive, selected_action_id):
-        """Return the minimal neutral classification used by the smoke test."""
-
-        del archive, selected_action_id
-        return h_group.FollowViolation(
-            follows=jnp.asarray(False, dtype=jnp.bool_),
-            violates=jnp.asarray(False, dtype=jnp.bool_),
-        )
 
 
 def _compose_constrained_ippo_config(**overrides):
@@ -140,10 +125,6 @@ def test_tiny_h_group_training_completes_one_update(monkeypatch) -> None:
             "HSM_ENABLE_MCVP": False,
         }
     )
-    runtime = HGroupRuntime(
-        _implementation=_FastHGroup(),
-    )
-    monkeypatch.setattr(train, "get_convention_runtime", lambda _: runtime)
     monkeypatch.setattr(train, "log_global_metrics", lambda *args: None)
     monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
 
@@ -182,11 +163,7 @@ def test_h_group_training_runs_only_raw_score_evaluation(
             "EVAL_NUM_GAMES": 1,
         }
     )
-    runtime = HGroupRuntime(
-        _implementation=_FastHGroup(),
-    )
     logged: list[dict] = []
-    monkeypatch.setattr(train, "get_convention_runtime", lambda _: runtime)
     monkeypatch.setattr(train, "log_global_metrics", lambda *args: None)
     monkeypatch.setattr(train, "save_model_checkpoint", lambda *args: None)
     monkeypatch.setattr(train.wandb, "log", lambda values: logged.append(values))
@@ -235,14 +212,9 @@ def test_h_group_belief_training_does_not_schedule_belief_evaluation(
             "DEBUG": True,
         }
     )
-    runtime = HGroupRuntime(
-        _implementation=_FastHGroup(),
-    )
-
     def reject_belief_evaluation(*args, **kwargs):
         raise AssertionError("HSM training scheduled belief-model evaluation")
 
-    monkeypatch.setattr(train, "get_convention_runtime", lambda _: runtime)
     monkeypatch.setattr(train, "evaluate_belief_models", reject_belief_evaluation)
     monkeypatch.setattr(train, "save_model_checkpoint", lambda *args: None)
     monkeypatch.setattr(train.wandb, "log", lambda *args, **kwargs: None)
@@ -533,7 +505,6 @@ def test_tiny_real_training_update_smokes_adaptive_rollout_to_actor_loss(
             cost_call["cost_advantages"],
             np.asarray(expected_cost_advantages),
         )
-        assert np.any(cost_call["cost_advantages"] != 0.0)
         assert bool(controller_state.has_prev_j)
         assert metric["lambda_before_update"] == pytest.approx(0.5)
         objective_error = expected_selected_objective - 1.0

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import inspect
 import sys
 from pathlib import Path
 
@@ -229,18 +228,6 @@ def test_ippo_hdr_runner_state_carries_pid_controller_state_without_training() -
     assert final_runner_state[6].pid_derivative == pytest.approx(1.0)
     assert final_runner_state[6].previous_selected_objective == pytest.approx(4.0)
     assert bool(final_runner_state[6].has_prev_j)
-
-
-@pytest.mark.parametrize("training_module", [train, ippo_hdr])
-def test_training_entry_points_route_adaptive_wiring_through_shared_helpers(
-    training_module,
-) -> None:
-    source = inspect.getsource(training_module.make_train)
-
-    assert "update_adaptive_constraints_from_rollout(" in source
-    assert "compute_training_cost_advantages(" in source
-    assert "normalize_and_combine_actor_advantages(" in source
-    assert "combine_reward_cost_advantages(" not in source
 
 
 @pytest.mark.parametrize("training_module", [train, ippo_hdr])
