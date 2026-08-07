@@ -3510,6 +3510,7 @@ def _project_closed_world_play_violations(
     legal_play = (
         result.action_classification.available
         & request.legal_action_mask
+        & (request.target_boundary > 0)
         & (action_axis >= hand_size)
         & (action_axis < 2 * hand_size)
     )
@@ -4955,11 +4956,6 @@ def _compile_multi_root_semantics(
         if selected_license_capacity <= 0:
             raise ValueError(
                 "selected-action license compilation requires a valid row bound"
-            )
-        selected_license_bound = root_count * selected_license_capacity
-        if license_capacity < selected_license_bound:
-            raise ValueError(
-                "selected-action license capacity cannot cover every semantic root"
             )
     if selected_action_id is not None:
         retained_action_by_root = jnp.where(
@@ -11443,7 +11439,6 @@ def _project_boundary_zero_base_knowledge(
         semantic_actor,
     )
     result = _project_obligation_responses(archive, request, result, semantic_actor)
-    result = _project_closed_world_play_violations(archive, request, result)
     result = _project_discards(
         archive,
         request,

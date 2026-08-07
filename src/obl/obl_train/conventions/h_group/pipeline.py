@@ -534,6 +534,10 @@ def _solve_and_project_selected_action(
         project_compiled_knowledge,
         project_profiled_catalogue_knowledge,
     )
+    from ._shared_core.analyzer import (
+        project_profiler_catalogue,
+        project_selected_action,
+    )
     from .contract import HSMProfiledSelectedActionComputation
     from .outcomes import selected_action_outcome
 
@@ -556,6 +560,21 @@ def _solve_and_project_selected_action(
                 capacity_manifest,
             )
         )
+        classification = (
+            project_profiler_catalogue(
+                projection,
+                request,
+                result.action_classification,
+            )
+            if profile_all_actions
+            else project_selected_action(
+                projection,
+                request,
+                selected_action_id,
+                result.action_classification,
+            )
+        )
+        result = result.replace(action_classification=classification)
         outcome = selected_action_outcome(
             result,
             request,
@@ -590,6 +609,7 @@ def _solve_and_project_profiled_catalogue(
         project_modeled_self_beliefs,
         project_profiled_catalogue_knowledge,
     )
+    from ._shared_core.analyzer import project_profiler_catalogue
     from .contract import HSMProfiledCatalogueComputation
     from .outcomes import profiled_catalogue_status
 
@@ -600,6 +620,13 @@ def _solve_and_project_profiled_catalogue(
             compilation,
             multi_root,
             capacity_manifest,
+        )
+        result = result.replace(
+            action_classification=project_profiler_catalogue(
+                projection,
+                request,
+                result.action_classification,
+            )
         )
         result, modeled_self_beliefs = project_modeled_self_beliefs(
             projection,
