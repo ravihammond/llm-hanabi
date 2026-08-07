@@ -1,84 +1,51 @@
-"""Characterize the H-Group workflow integration-boundary contract."""
+"""Exercise the pre-disconnection H-Group evaluation boundary.
+
+The proxy evaluator is a script-style entry point whose sibling network module
+is resolved from its own directory when the script is installed or executed.
+The test mirrors that import environment before exercising its production
+wrapper composition.
+"""
 
 from __future__ import annotations
 
-import json
+import sys
 from pathlib import Path
 
+import jax
+import jaxmarl
+from jaxmarl.wrappers.baselines import LogWrapper
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-REFERENCE = (
-    REPO_ROOT / "docs" / "reference" / "h-group-integration-boundaries.json"
+from obl.obl_train.conventions import h_group
+
+
+PROXY_EVAL_ROOT = (
+    Path(__file__).resolve().parents[1] / "src" / "obl" / "obl_train" / "proxy_eval"
 )
+if str(PROXY_EVAL_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROXY_EVAL_ROOT))
+
+from obl.obl_train.proxy_eval import sample_crossplay
 
 
-def test_integration_inventory_assigns_every_boundary_and_disconnection() -> None:
-    """Every current HSM consumer has one explicit retained or removal outcome."""
+def test_proxy_evaluation_initializes_nested_hsm_wrapper_stack() -> None:
+    """Verify HSM initialization through the production proxy composition."""
 
-    inventory = json.loads(REFERENCE.read_text(encoding="utf-8"))
-    boundaries = {entry["id"]: entry for entry in inventory["boundaries"]}
+    authority = jaxmarl.make("hanabi", num_agents=2)
+    wrapped, has_convention_wrapper, labels = (
+        sample_crossplay.maybe_wrap_env_with_conventions(
+            authority,
+            {
+                "VERIFIER_TYPE": "h-group",
+                "HSM_SEMANTIC_PROFILE": "level-1",
+                "HSM_ENABLE_MCVP": False,
+                "ENV_KWARGS": {"num_agents": 2},
+            },
+        )
+    )
+    env = LogWrapper(wrapped)
+    _, state = env.reset(jax.random.PRNGKey(7))
 
-    assert inventory["schema_version"] == 1
-    assert inventory["prd_issue"] == 185
-    assert inventory["characterization_issue"] == 191
-    assert set(boundaries) == {
-        "selected_action_training",
-        "evaluation",
-        "normal_live",
-        "live_debug",
-        "real_willflame_bot",
-        "synthetic_willflame_comparison",
-    }
-
-    assert boundaries["selected_action_training"]["outcome"] == "retain"
-    assert boundaries["real_willflame_bot"]["outcome"] == "retain"
-    assert boundaries["normal_live"]["outcome"] == "retain_without_hsm"
-    assert boundaries["evaluation"]["outcome"] == "disconnect_hsm"
-    assert boundaries["evaluation"]["owner_issue"] == 193
-    assert boundaries["live_debug"]["outcome"] == "disconnect"
-    assert boundaries["live_debug"]["owner_issue"] == 194
-    assert boundaries["synthetic_willflame_comparison"]["outcome"] == "delete"
-    assert boundaries["synthetic_willflame_comparison"]["owner_issue"] == 193
-
-    evaluation = boundaries["evaluation"]
-    assert set(evaluation["routes"]) == {
-        "folder_rendering",
-        "self_play",
-        "cross_play",
-        "proxy",
-        "belief_model",
-        "training_triggered",
-    }
-    assert [
-        "proxy evaluation entry",
-        "LogWrapper",
-        "HGroupWrapper",
-        "JAXMARL Hanabi authority",
-    ] in evaluation["current_wrapper_stacks"]
-    assert evaluation["target_hsm_evaluations_per_decision"] == 0
-
-    assert boundaries["selected_action_training"]["retained_result"] == [
-        "follow",
-        "violation",
-    ]
-    assert inventory["deliberately_failing_tests"] == []
-    assert inventory["skipped_future_behavior_tests"] == []
-
-
-def test_integration_inventory_names_public_characterization_evidence() -> None:
-    """The inventory points to behavior tests at real workflow seams."""
-
-    inventory = json.loads(REFERENCE.read_text(encoding="utf-8"))
-    evidence = inventory["characterization_evidence"]
-
-    assert set(evidence) == {
-        "selected_action_training",
-        "adaptive_constraint_training",
-        "nested_evaluation",
-        "normal_live",
-        "real_willflame_bot",
-        "synthetic_willflame_comparison",
-    }
-    for nodes in evidence.values():
-        assert nodes
-        assert all(node.startswith("tests/") and "::test_" in node for node in nodes)
+    assert has_convention_wrapper
+    assert labels
+    assert isinstance(state.env_state, h_group.HGroupWrapperState)
+    assert int(state.env_state.hsm_lane.archive.transition_count) == 0

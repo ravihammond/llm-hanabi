@@ -45,9 +45,11 @@ HGroupWrapper)` is not evidence of disconnection.
 
 ## Live boundary and target
 
-Hanabi.live remains Game Authority for live play. The existing Compose browser
-smoke imports the normal play route, starts a vanilla stack, creates and joins a
-game, observes progress, and advances it with HSM debug disabled. Issue #194
+Hanabi.live remains Game Authority for live play. The fast normal-session CLI
+smoke imports the play route, starts the stack boundary, creates a Single Game,
+submits an accepted random-bot action, writes the resulting Saved Replay, and
+shuts down with HSM debug disabled. The opt-in Compose browser smoke additionally
+creates and joins a real game, observes progress, and advances it. Issue #194
 must preserve import, start, join, accepted-action progression, and shutdown
 when diagnostic modules are absent. The ordinary route will not import,
 construct, poll, cache, or update HSM diagnostics. HSM live debug itself is
@@ -69,8 +71,11 @@ retaining the Compose-managed external bot and raw cross-play behavior.
 ## Characterization and validation
 
 The JSON inventory names the behavior nodes that establish each current seam.
-The evaluation and synthetic comparison characterizations are intentionally
-green descriptions of current behavior. Issues #193 and #194 own their own RED
-tests for zero-HSM evaluation and diagnostic-free live reachability,
-respectively. No #191 assertion reaches a private compiler, solver, or source
-string, and no production fake, callback, mode, or environment switch is added.
+The nested proxy characterization resets the production
+`LogWrapper(HGroupWrapper(JAXMARL Hanabi))` composition and observes the inner
+HSM Archive State initialized at Replay Boundary zero. The evaluation and
+synthetic comparison characterizations are intentionally green descriptions of
+current behavior. Issues #193 and #194 own their own RED tests for zero-HSM
+evaluation and diagnostic-free live reachability, respectively. No #191
+assertion reaches a private compiler, solver, or source string, and no production
+fake, callback, mode, or environment switch is added.

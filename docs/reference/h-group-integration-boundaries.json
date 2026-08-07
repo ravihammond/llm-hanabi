@@ -106,9 +106,10 @@
       "tests/obl/obl_train/constraints/test_adaptive_constraint_smoke_config.py::test_tiny_h_group_training_completes_one_update"
     ],
     "nested_evaluation": [
-      "tests/obl/obl_train/conventions/h_group/test_evaluation_workflows.py::test_evaluation_decision_reuses_one_complete_pre_action_result"
+      "tests/test_h_group_integration_boundaries.py::test_proxy_evaluation_initializes_nested_hsm_wrapper_stack"
     ],
     "normal_live": [
+      "tests/hanabi_live/test_cli_play.py::test_play_runs_random_bot_live_slice_and_writes_replay",
       "tests/hanabi_live/test_compose_smoke.py::test_compose_stack_starts_observable_vanilla_hanabi_live_game"
     ],
     "real_willflame_bot": [
