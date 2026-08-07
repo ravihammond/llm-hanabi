@@ -1618,7 +1618,7 @@ def _project_diagnostic_observer_card_notes(
 
 
 @partial(jit, static_argnames=("include_history",))
-def _project_candidate_clues(
+def _compile_post_clue_projection(
     archive: ObserverReplayProjection,
     request: HSMEvaluationRequest,
     result: HSMResult,
@@ -1626,7 +1626,14 @@ def _project_candidate_clues(
     *,
     include_history: bool = True,
 ) -> HSMResult:
-    """Classify physically legal focused clues at the selected boundary.
+    """Compile immutable direct-clue facts at the selected boundary.
+
+    The returned value is a counterfactual Post-Clue Projection. It restricts
+    only the candidate clue's positive and negative literal domains and adds
+    jointly supported direct meanings. It does not record a transition,
+    reveal or draw a card, advance the turn, or mutate authority state. Final
+    Follow/Violation reduction belongs to the shared-core analyzer used by the
+    two retained workflows.
 
     Args:
         include_history: Whether historical touches and ready-Play sources may
@@ -2005,9 +2012,9 @@ def _project_candidate_clues(
     evidence = evidence.at[:, int(EvidenceFlag.TEMPO)].set(clue_valid & tempo)
     evidence = evidence.at[:, int(EvidenceFlag.SAVE_PRINCIPLE_APPLIED)].set(save_follow)
 
-    classification = project_action_hierarchy(
-        result.action_classification, rule_follow, rule_violation
-    ).replace(
+    classification = result.action_classification.replace(
+        rule_follow_mask=rule_follow,
+        rule_violation_mask=rule_violation,
         focused_meaning_mask=focused_meanings,
         semantic_evidence_mask=evidence,
         clue_focus_slot=jnp.where(clue_valid, focus_slot, -1).astype(jnp.int8),
@@ -2994,8 +3001,37 @@ def _project_obligation_responses(
     rule_follow = rule_follow.at[int(Classifier.PROMPT_RESPONSE)].set(prompt_follow)
     rule_follow = rule_follow.at[int(Classifier.FINESSE_RESPONSE)].set(finesse_follow)
     rule_violation = result.action_classification.rule_violation_mask
-    classification = project_action_hierarchy(
+    reduced = project_action_hierarchy(
         result.action_classification, rule_follow, rule_violation
+    )
+    # Direct clue facts are compiled into an immutable Post-Clue Projection,
+    # but their final hierarchy result belongs to the shared analyzer used by
+    # selected training and the installed profiler. Prompt/Finesse response
+    # classification remains on this legacy route until its dedicated
+    # migration, so preserve the unreduced clue headers here.
+    action_axis = jnp.arange(request.legal_action_mask.size, dtype=jnp.int32)
+    clue_action = (
+        (action_axis >= 2 * archive.hand_size.astype(jnp.int32))
+        & (action_axis < request.noop_action_id.astype(jnp.int32))
+    )
+    clue_evidence = result.action_classification.semantic_evidence_mask
+    deferred_connection = (
+        clue_evidence[:, int(EvidenceFlag.PLAY_WAITING)]
+        | clue_evidence[:, int(EvidenceFlag.PLAY_PROMPT)]
+        | clue_evidence[:, int(EvidenceFlag.PLAY_FINESSE)]
+    )
+    direct_clue = clue_action & ~deferred_connection
+    classification = reduced.replace(
+        final_follow_mask=jnp.where(
+            direct_clue,
+            result.action_classification.final_follow_mask,
+            reduced.final_follow_mask,
+        ),
+        final_violation_mask=jnp.where(
+            direct_clue,
+            result.action_classification.final_violation_mask,
+            reduced.final_violation_mask,
+        ),
     )
     candidate_mask = result.obligations.candidate_identity_masks[
         obligation_axis, current_index
@@ -7713,7 +7749,7 @@ def _conditional_clue_classifications(
                     blocked_finesse_owner_before=blocked_owner,
                 ),
             )
-            return _project_candidate_clues(
+            return _compile_post_clue_projection(
                 archive,
                 request,
                 result,
@@ -10810,7 +10846,7 @@ def _project_base_knowledge(
     result = result.replace(card_notes=historical_card_notes)
     result = lax.cond(
         jnp.any(legal_clue),
-        lambda current: _project_candidate_clues(
+        lambda current: _compile_post_clue_projection(
             archive,
             request,
             current,
@@ -10871,7 +10907,7 @@ def _project_boundary_zero_base_knowledge(
             card_count=card_count.astype(jnp.int8),
         ),
     )
-    result = _project_candidate_clues(
+    result = _compile_post_clue_projection(
         archive,
         request,
         result,
