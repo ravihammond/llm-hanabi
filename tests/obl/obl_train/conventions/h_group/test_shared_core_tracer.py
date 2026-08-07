@@ -73,6 +73,20 @@ def _standard_deck() -> list[tuple[int, int]]:
     ]
 
 
+def _deck_with_prefix(identities: tuple[int, ...]) -> list[tuple[int, int]]:
+    """Return a standard Deck Order beginning with exact physical identities."""
+
+    deck = [
+        identity
+        for identity in range(25)
+        for _ in range((3, 2, 2, 2, 1)[identity % 5])
+    ]
+    for destination, identity in enumerate(identities):
+        source = deck.index(identity, destination)
+        deck[destination], deck[source] = deck[source], deck[destination]
+    return [(identity // 5, identity % 5) for identity in deck]
+
+
 def _seed_zero_deck() -> tuple[list[tuple[int, int]], int]:
     """Return the profiler's two-player Game Seed 0 Deck Order and first seat."""
 
@@ -419,6 +433,233 @@ def test_compaction_chronology_does_not_expose_current_actors_hidden_truth() -> 
 
     assert classify(left_deck) == (False, True)
     assert classify(right_deck) == (False, True)
+
+
+@pytest.mark.jax
+def test_post_opening_chop_discard_follows_in_selected_action_training() -> None:
+    """Classify the compacted oldest untouched card after Early Game ends."""
+
+    deck, first_player = _seed_zero_deck()
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=202,
+        deck_order=deck,
+        num_players=2,
+        source_id="current-discard-migration",
+        first_player=first_player,
+    )
+    for action_id in (10, 1, 10):
+        history = adapter.record_action(history, action_id=action_id)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=3,
+        evidence_boundary=3,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[1]
+        .set(True),
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=1,
+    )
+
+    assert bool(outcome.success_valid)
+    assert bool(outcome.success.final_follow)
+    assert not bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
+def test_dead_suit_discard_follows_before_chop_in_selected_action_training() -> None:
+    """Classify a known Red 4 as Trash after every Red 1 is discarded."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=202,
+        deck_order=_deck_with_prefix(
+            (0, 4, 10, 15, 20, 0, 3, 1, 2, 5, 0, 6, 7)
+        ),
+        num_players=2,
+        source_id="current-dead-suit-migration",
+    )
+    for action_id in (10, 0, 18, 4, 17, 15, 0):
+        history = adapter.record_action(history, action_id=action_id)
+
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=7,
+        evidence_boundary=7,
+        perspective_player=1,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[0]
+        .set(True),
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=0,
+    )
+
+    assert bool(outcome.success_valid)
+    assert bool(outcome.success.final_follow)
+    assert not bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
+def test_duplicate_gotten_copy_is_trash_before_chop_in_selected_training() -> None:
+    """Classify an exact duplicate only after two copies are literally gotten."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=202,
+        deck_order=_deck_with_prefix((3, 5, 6, 7, 8, 3, 10, 11, 12, 13)),
+        num_players=2,
+        source_id="current-duplicate-trash-migration",
+    )
+    for action_id in (18, 18, 10, 10):
+        history = adapter.record_action(history, action_id=action_id)
+
+    def classify(action_id: int) -> tuple[bool, bool]:
+        """Return selected-action classification for one legal discard."""
+
+        outcome = adapter.evaluate_selected_action(
+            history,
+            target_boundary=4,
+            evidence_boundary=4,
+            perspective_player=0,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[action_id]
+            .set(True),
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=action_id,
+        )
+        assert bool(outcome.success_valid)
+        return (
+            bool(outcome.success.final_follow),
+            bool(outcome.success.final_violation),
+        )
+
+    assert classify(0) == (True, False)
+    assert classify(1) == (False, True)
+
+
+@pytest.mark.jax
+def test_ready_play_is_independent_of_hidden_focus_truth_in_selected_training() -> None:
+    """Keep a ready Play response invariant across observer-equivalent decks."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+
+    def classify(hidden_focus: int) -> tuple[bool, bool]:
+        """Classify the same color-clued focus for one hidden identity."""
+
+        history = adapter.initialize_history(
+            generation_id=202,
+            deck_order=_deck_with_prefix(
+                (10, 11, 12, 13, 14, hidden_focus, 5, 6, 7, 8)
+            ),
+            num_players=2,
+            source_id="current-ready-play-migration",
+        )
+        history = adapter.record_action(history, action_id=10)
+        outcome = adapter.evaluate_selected_action(
+            history,
+            target_boundary=1,
+            evidence_boundary=1,
+            perspective_player=1,
+            legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+            .at[5]
+            .set(True),
+            semantic_profile=semantic_profile_from_config({}),
+            selected_action_id=5,
+        )
+        assert bool(outcome.success_valid)
+        return (
+            bool(outcome.success.final_follow),
+            bool(outcome.success.final_violation),
+        )
+
+    assert classify(0) == (True, False)
+    assert classify(2) == (True, False)
+
+
+@pytest.mark.jax
+def test_early_game_clue_vetoes_chop_discard_in_selected_training() -> None:
+    """Resolve an opening chop discard as Violation-only while a clue remains."""
+
+    adapter = h_group.JAXMARLHSMAdapter(
+        h_group.ArchiveReplaySpine(selected_action_num_players=2)
+    )
+    history = adapter.initialize_history(
+        generation_id=202,
+        deck_order=_deck_with_prefix((5, 6, 7, 8, 9, 0, 11, 12, 13, 14)),
+        num_players=2,
+        source_id="current-early-game-migration",
+    )
+    outcome = adapter.evaluate_selected_action(
+        history,
+        target_boundary=0,
+        evidence_boundary=0,
+        perspective_player=0,
+        legal_action_mask=jnp.zeros((MAX_ACTIONS,), dtype=jnp.bool_)
+        .at[0]
+        .set(True)
+        .at[10]
+        .set(True),
+        semantic_profile=semantic_profile_from_config({}),
+        selected_action_id=0,
+    )
+
+    assert bool(outcome.success_valid)
+    assert not bool(outcome.success.final_follow)
+    assert bool(outcome.success.final_violation)
+
+
+@pytest.mark.jax
+def test_post_opening_chop_discard_matches_installed_profiler(
+    tmp_path: Path,
+) -> None:
+    """Publish the same compacted chop classification from the command seam."""
+
+    json_output = tmp_path / "current-discard-migration.json"
+    completed = subprocess.run(
+        (
+            "uv",
+            "run",
+            "hsm-profiler",
+            "--seed",
+            "0",
+            "--turn",
+            "3",
+            "--preset-actions",
+            "10,1,10",
+            "--num-players",
+            "2",
+            "--json-output",
+            str(json_output),
+            "--timeout-seconds",
+            "300",
+        ),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=310,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert re.search(
+        r"^Discard card 1 \(1\).*FOLLOWS$",
+        completed.stdout,
+        re.MULTILINE,
+    )
+    structured = json.loads(json_output.read_text(encoding="utf-8"))
+    selected = next(
+        action for action in structured["hsm"]["actions"] if action["action_id"] == 1
+    )
+    assert selected == {"action_id": 1, "follows": True, "violates": False}
 
 
 @pytest.mark.jax

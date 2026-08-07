@@ -99,7 +99,12 @@ class SolverPlan:
     """Minimal physical and semantic program for one candidate action.
 
     Attributes:
-        active: Whether this legal action is owned by the clue-free play tracer.
+        active: Whether the migrated current-action family owns this legal action.
+        is_play: Whether the candidate is a current-hand play.
+        is_discard: Whether the candidate is a current-hand discard.
+        slot: Canonical HSM Hand Slot selected by the action.
+        exhaustive_training: Whether classification needs support for every hand
+            cell rather than the play rule's first immutable Violation witness.
         physical: Exact domains and indistinguishable-copy multiplicities for
             every active card cell.
         query_cells: Symbolic cells addressed by exact knowledge queries.
@@ -111,6 +116,10 @@ class SolverPlan:
     """
 
     active: jnp.ndarray
+    is_play: jnp.ndarray
+    is_discard: jnp.ndarray
+    slot: jnp.ndarray
+    exhaustive_training: jnp.ndarray
     physical: PhysicalDomains
     query_cells: jnp.ndarray
     query_identity_masks: jnp.ndarray
@@ -127,11 +136,11 @@ def compile_action(
 ) -> SolverPlan:
     """Lower one candidate into the action-local physical and semantic plan.
 
-    The current tracer compiles one playable-identity query, complementary
-    playable and non-playable Convention Applications, their exact-one Meaning
-    Constraint, canonical justification leaves, and the execution topology that
-    consumes those rows. ``active`` is false unless the action is a legal play
-    owned by this tracer; inactive plans retain the same static array shapes.
+    The current tracer compiles one playable- or Trash-identity query,
+    complementary Convention Applications, their exact-one Meaning Constraint,
+    canonical justification leaves, and the execution topology that consumes
+    those rows. ``active`` is false unless the action is a migrated legal play
+    or discard; inactive plans retain the same static array shapes.
 
     Args:
         boundary: Observer-relative physical domains and current hand geometry.
@@ -146,15 +155,17 @@ def compile_action(
 
     action = action_id.astype(jnp.int32)
     hand_size = boundary.hand_size.astype(jnp.int32)
-    slot = action - hand_size
+    play_slot = action - hand_size
+    is_play = (play_slot >= 0) & (play_slot < hand_size)
+    is_discard = (action >= 0) & (action < hand_size)
+    slot = jnp.where(is_play, play_slot, action)
     safe_slot = jnp.clip(slot, 0, MAX_HAND_SIZE - 1)
-    is_play = (slot >= 0) & (slot < hand_size)
     action_legal = request.legal_action_mask[
         jnp.clip(action, 0, request.legal_action_mask.size - 1)
     ]
     active = (
         boundary.active
-        & is_play
+        & (is_play | is_discard)
         & action_legal
         & boundary.physical.cell_valid[safe_slot]
     )
@@ -163,11 +174,17 @@ def compile_action(
     # UNRESOLVED; no padding or preferred meaning is involved.
     return SolverPlan(
         active=active,
+        is_play=is_play,
+        is_discard=is_discard,
+        slot=safe_slot.astype(jnp.int8),
+        exhaustive_training=is_discard,
         physical=boundary.physical,
         query_cells=safe_slot.astype(jnp.int8)[None],
-        query_identity_masks=boundary.playable_identity_mask.astype(jnp.uint32)[
-            None
-        ],
+        query_identity_masks=jnp.where(
+            is_play,
+            boundary.playable_identity_mask,
+            boundary.trash_identity_mask,
+        ).astype(jnp.uint32)[None],
         applications=ConventionApplicationProgram(
             valid=jnp.asarray([True, True], dtype=jnp.bool_),
             query_ids=jnp.asarray([0, 0], dtype=jnp.int8),

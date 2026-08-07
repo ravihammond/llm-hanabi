@@ -59,11 +59,16 @@ class TrainingWorldFold:
     Attributes:
         feasible: Whether at least one semantic branch is physically feasible.
         false_feasible: Whether the non-playable semantic branch is feasible.
+        supported_identity_masks: Exact supported identities when the action
+            requires exhaustive hand support; otherwise the visited prefix.
+        query_known: Whether the action query holds in every feasible world.
         worlds_visited: Number of branches visited before the pair became final.
     """
 
     feasible: jnp.ndarray
     false_feasible: jnp.ndarray
+    supported_identity_masks: jnp.ndarray
+    query_known: jnp.ndarray
     worlds_visited: jnp.ndarray
 
 
@@ -483,7 +488,11 @@ def _fold_feasible_worlds(
         """Continue until exhausted or a Violation witness is final."""
 
         choice_id, _, _, _, false_feasible, *_ = state
-        return plan.active & (choice_id < 2) & ~false_feasible
+        return (
+            plan.active
+            & (choice_id < 2)
+            & (plan.exhaustive_training | ~false_feasible)
+        )
 
     def fold_choice(state: tuple[jnp.ndarray, ...]) -> tuple[jnp.ndarray, ...]:
         """Visit the next false/true semantic branch."""
@@ -533,6 +542,8 @@ def _fold_feasible_worlds(
         return TrainingWorldFold(
             feasible=feasible,
             false_feasible=false_feasible,
+            supported_identity_masks=supported,
+            query_known=feasible & ~false_feasible,
             worlds_visited=worlds_visited,
         )
 
