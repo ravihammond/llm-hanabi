@@ -1404,7 +1404,15 @@ def empty_hsm_profile_telemetry(
     *,
     include_decisions: bool = False,
 ) -> HSMProfileTelemetry:
-    """Return inactive profiler storage for the requested compile-time detail."""
+    """Return inactive profiler storage for the compile-time detail projection.
+
+    Args:
+        include_decisions: Whether to allocate the bounded search-choice ledger.
+
+    Returns:
+        Inactive fixed-shape telemetry. ``decisions`` is ``None`` unless the
+        ledger was requested.
+    """
 
     scalar = jnp.asarray(0, dtype=jnp.int32)
     hand_valid = jnp.zeros((MAX_HAND_SIZE,), dtype=jnp.bool_)

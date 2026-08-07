@@ -381,7 +381,17 @@ def _make_boundary_inspection(
 
     The returned operation derives the acting player's legal catalogue from the
     synchronized authority/archive boundary and returns the input state
-    unchanged alongside the sole HSM evaluation result.
+    unchanged alongside the sole HSM evaluation result. ``include_decisions``
+    selects whether the compiled result retains the bounded search-choice ledger.
+
+    Args:
+        environment: Raw Hanabi authority supplying the legal-action mask.
+        implementation: Canonical profiler catalogue implementation.
+        semantic_profile: Static Level-1 semantic configuration.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        A pure read-only boundary-inspection operation.
     """
 
     adapter = JAXMARLHSMAdapter(implementation)
@@ -570,6 +580,9 @@ def _canonical_action_ids(num_players: int) -> tuple[int, ...]:
     color_base = 2 * hand_size
     rank_base = color_base + (num_players - 1) * len(_COLOR_NAMES)
     action_ids = [*range(hand_size), *range(hand_size, 2 * hand_size)]
+    # Authority stores all colour clues before all rank clues. Presentation is
+    # recipient-major, so each recipient's two disjoint ID blocks are appended
+    # together without changing the canonical IDs used for semantic lookup.
     for relative_target in range(num_players - 1):
         action_ids.extend(
             range(
@@ -1659,6 +1672,8 @@ def run_profile(
 
     phase_callback(ProfileWorkerPhase.TARGET_DISPATCH)
     target_dispatch_started = clock_ns()
+    catalogue_device_dispatches = 0
+    catalogue_device_dispatches += 1
     profile_state, target_metrics = inspection_executable(profile_state)
     target_dispatched = clock_ns()
     phase_callback(ProfileWorkerPhase.TARGET_SYNCHRONIZATION)
@@ -1762,7 +1777,7 @@ def run_profile(
             timings=timings,
             regions=regions,
             replay_device_dispatches=replay_device_dispatches,
-            catalogue_device_dispatches=target_hsm_evaluations,
+            catalogue_device_dispatches=catalogue_device_dispatches,
             canonical_transitions=archive_transition_count,
         ),
     )

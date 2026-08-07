@@ -583,7 +583,19 @@ def _solve_and_project_profiled_catalogue(
     capacity_manifest: CapacityManifest,
     include_decisions: bool,
 ) -> HSMProfiledCatalogueComputation:
-    """Solve and retain the complete profiler catalogue without a selection."""
+    """Solve and retain the complete profiler catalogue without a selection.
+
+    Args:
+        boundary: Once-prepared observer-relative boundary state.
+        request: Catalogue coordinate and authority-legal action mask.
+        compilation: Chronological knowledge shared by all candidate actions.
+        multi_root: Compiled historical and current action semantics.
+        capacity_manifest: Static topology-specific capacity contract.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        The complete catalogue computation with optional decision detail.
+    """
 
     from .compiler import (
         project_modeled_self_beliefs,
@@ -649,7 +661,22 @@ def _profile_telemetry_from_result(
     hierarchy_work: Any | None = None,
     include_decisions: bool,
 ) -> Any:
-    """Project bounded profiler telemetry from the already-computed HSM Result."""
+    """Project bounded telemetry from the already-computed HSM Result.
+
+    Args:
+        result: Same-solve semantic result for the legal catalogue.
+        request: Catalogue coordinate and authority-legal action mask.
+        multi_root: Compiled historical and current action semantics.
+        projection: Observer replay projection used by the solve.
+        modeled_self_beliefs: Optional precomputed multi-hand belief projection.
+        success_valid: Whether the semantic result completed successfully.
+        failure: Failure value paired with the semantic result.
+        hierarchy_work: Optional same-solve hierarchy work counters.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        Profiler telemetry whose decision ledger is absent unless requested.
+    """
 
     from .contract import (
         HSM_PROFILE_COUNTER_COUNT,
@@ -927,7 +954,17 @@ def evaluate_profiled_catalogue_jax(
     capacity_manifest: CapacityManifest,
     include_decisions: bool,
 ) -> HSMProfiledCatalogueComputation:
-    """Compose one fixed-capacity all-action profiler evaluation as pure JAX."""
+    """Compose one fixed-capacity all-action profiler evaluation as pure JAX.
+
+    Args:
+        archive: Canonical archive at the inspected Replay Boundary.
+        request: Observer-relative catalogue coordinate and legal-action mask.
+        capacity_manifest: Static topology-specific capacity contract.
+        include_decisions: Whether to retain the bounded search-choice ledger.
+
+    Returns:
+        The complete catalogue computation with optional decision detail.
+    """
 
     from .contract import (
         HSMInvariantDefect,

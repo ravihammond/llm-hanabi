@@ -80,7 +80,18 @@ class HSMProfileImplementation(HSMImplementation[ArchiveState], Protocol):
         *,
         include_decisions: bool,
     ) -> HSMProfiledCatalogueComputation:
-        """Evaluate the complete action catalogue without selecting an action."""
+        """Evaluate the complete action catalogue without selecting an action.
+
+        Args:
+            archive: Canonical archive at the inspected Replay Boundary.
+            request: Observer-relative catalogue coordinate and legal-action mask.
+            include_decisions: Whether to retain the bounded search-choice ledger.
+
+        Returns:
+            The complete catalogue computation. Its telemetry omits the decision
+            ledger when ``include_decisions`` is false.
+        """
+
 
 def initialize_archive(
     implementation: HSMImplementation[ArchiveState],

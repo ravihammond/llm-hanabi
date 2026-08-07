@@ -1742,7 +1742,17 @@ class ArchiveReplaySpine:
         *,
         include_decisions: bool,
     ) -> HSMProfiledCatalogueComputation:
-        """Evaluate every action without requiring a selected action."""
+        """Evaluate every legal action without requiring a selected action.
+
+        Args:
+            archive: Canonical archive at the inspected Replay Boundary.
+            request: Observer-relative catalogue coordinate and legal-action mask.
+            include_decisions: Whether to retain the bounded search-choice ledger.
+
+        Returns:
+            The complete catalogue computation. Its telemetry omits the decision
+            ledger when ``include_decisions`` is false.
+        """
 
         from .contract import empty_hsm_profile_telemetry
         from .manifests import generate_fixed_profile_catalogue_manifest
