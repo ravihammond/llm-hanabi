@@ -43,6 +43,35 @@ if TYPE_CHECKING:
     from .pipeline import HSMStageExecution
 
 
+def generation_id_from_game_seed_key(game_seed_key: jnp.ndarray) -> jnp.ndarray:
+    """Derive a nonzero Archive Generation ID from one JAX Game Seed key.
+
+    Args:
+        game_seed_key: Typed or legacy scalar JAX key used for authority reset.
+
+    Returns:
+        Nonzero generation-scoped identity for the initialized archive.
+
+    Raises:
+        ValueError: If the value is not one scalar JAX key.
+    """
+
+    if jax.dtypes.issubdtype(game_seed_key.dtype, jax.dtypes.prng_key):
+        if game_seed_key.shape != ():
+            raise ValueError("Game Seed key must be one scalar typed JAX key")
+        key_data = jax.random.key_data(game_seed_key)
+    else:
+        key_data = game_seed_key
+    if key_data.shape != (2,) or key_data.dtype != jnp.dtype(jnp.uint32):
+        raise ValueError("Game Seed key must contain two uint32 words")
+    candidate = key_data[1] + jnp.asarray(1, dtype=jnp.uint32)
+    return jnp.where(
+        candidate == 0,
+        jnp.asarray(jnp.iinfo(jnp.uint32).max, dtype=jnp.uint32),
+        candidate,
+    )
+
+
 class CardZone(IntEnum):
     """Physical locations occupied by born Stable Cards."""
 

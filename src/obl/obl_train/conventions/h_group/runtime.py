@@ -25,17 +25,11 @@ from .contract import (
     HSMEvaluationRequest,
     HSMProfiledCatalogueComputation,
     HSMProfileTelemetry,
-    HSMProfiledSelectedActionComputation,
     HSMSelectedActionProjection,
     SelectedActionMode,
-    empty_hsm_profile_telemetry,
     empty_hsm_result,
 )
 from .outcomes import selected_action_outcome
-from .evaluation import (
-    HSMSelectedActionPerformanceSidecar,
-    selected_action_performance_sidecar,
-)
 from .workflow_adapters import canonical_transition_from_action_id
 
 
@@ -148,129 +142,6 @@ def evaluate_h_group_selected_action(
     )
 
 
-def evaluate_h_group_profiled_selected_action(
-    implementation: HSMProfileImplementation[HSMArchiveState],
-    lane: HGroupLaneState,
-    *,
-    perspective_player: jnp.ndarray,
-    legal_action_mask: jnp.ndarray,
-    selected_action_id: jnp.ndarray,
-    semantic_profile: SemanticProfile,
-) -> tuple[
-    HGroupLaneState,
-    ActionTimeClassificationRecord,
-    jnp.ndarray,
-    HSMProfileTelemetry,
-]:
-    """Evaluate one selected action and retain its same-run telemetry sidecar."""
-
-    _validate_decision_schema(
-        perspective_player,
-        legal_action_mask,
-        selected_action_id=selected_action_id,
-    )
-    boundary = lane.archive.transition_count.astype(jnp.int16)
-    request = _evaluation_request(
-        lane.archive,
-        target_boundary=boundary,
-        evidence_boundary=boundary,
-        perspective_player=perspective_player,
-        legal_action_mask=legal_action_mask,
-        semantic_profile=semantic_profile,
-    )
-    computation: HSMProfiledSelectedActionComputation = (
-        implementation.evaluate_hsm_profiled(
-            lane.archive,
-            request,
-            selected_action_id=selected_action_id,
-        )
-    )
-    outcome = computation.outcome
-    success_valid = outcome.success_valid
-    action_time = _capture_selected_action_time(outcome.success)
-    action_time = jax.tree.map(
-        lambda value: jnp.where(success_valid, value, jnp.zeros_like(value)),
-        action_time,
-    )
-    updated = lane.replace(
-        failure_valid=~success_valid,
-        failure=outcome.failure,
-    )
-    telemetry = computation.telemetry.replace(
-        semantic_result_valid=success_valid,
-        failure_category=outcome.failure.category,
-        failure_phase=outcome.failure.phase,
-    )
-    return (
-        jax.lax.stop_gradient(updated),
-        jax.lax.stop_gradient(action_time),
-        success_valid,
-        jax.lax.stop_gradient(telemetry),
-    )
-
-
-def evaluate_h_group_selected_action_with_performance(
-    implementation: HSMProfileImplementation[HSMArchiveState],
-    lane: HGroupLaneState,
-    *,
-    perspective_player: jnp.ndarray,
-    legal_action_mask: jnp.ndarray,
-    selected_action_id: jnp.ndarray,
-    semantic_profile: SemanticProfile,
-) -> tuple[
-    HGroupLaneState,
-    ActionTimeClassificationRecord,
-    jnp.ndarray,
-    HSMSelectedActionPerformanceSidecar,
-]:
-    """Evaluate once and retain only the lightweight performance projection."""
-
-    updated, action_time, success, telemetry = (
-        evaluate_h_group_profiled_selected_action(
-            implementation,
-            lane,
-            perspective_player=perspective_player,
-            legal_action_mask=legal_action_mask,
-            selected_action_id=selected_action_id,
-            semantic_profile=semantic_profile,
-        )
-    )
-    return (
-        updated,
-        action_time,
-        success,
-        selected_action_performance_sidecar(telemetry),
-    )
-
-
-def skip_h_group_selected_action_with_performance(
-    lane: HGroupLaneState,
-    *,
-    perspective_player: jnp.ndarray,
-    selected_action_id: jnp.ndarray,
-    semantic_profile: SemanticProfile,
-) -> tuple[
-    HGroupLaneState,
-    ActionTimeClassificationRecord,
-    jnp.ndarray,
-    HSMSelectedActionPerformanceSidecar,
-]:
-    """Skip semantics and return a canonical inactive performance sidecar."""
-
-    current, action_time, success = skip_h_group_selected_action(
-        lane,
-        perspective_player=perspective_player,
-        selected_action_id=selected_action_id,
-        semantic_profile=semantic_profile,
-    )
-    return (
-        current,
-        action_time,
-        success,
-        selected_action_performance_sidecar(empty_hsm_profile_telemetry()),
-    )
-
-
 def evaluate_h_group_profiled_catalogue(
     implementation: HSMProfileImplementation[HSMArchiveState],
     lane: HGroupLaneState,
@@ -358,29 +229,6 @@ def skip_h_group_selected_action(
         jax.lax.stop_gradient(action_time),
         jnp.asarray(True, dtype=jnp.bool_),
     )
-
-
-def skip_h_group_profiled_selected_action(
-    lane: HGroupLaneState,
-    *,
-    perspective_player: jnp.ndarray,
-    selected_action_id: jnp.ndarray,
-    semantic_profile: SemanticProfile,
-) -> tuple[
-    HGroupLaneState,
-    ActionTimeClassificationRecord,
-    jnp.ndarray,
-    HSMProfileTelemetry,
-]:
-    """Skip semantic work and return canonical inactive profile telemetry."""
-
-    current, action_time, success = skip_h_group_selected_action(
-        lane,
-        perspective_player=perspective_player,
-        selected_action_id=selected_action_id,
-        semantic_profile=semantic_profile,
-    )
-    return current, action_time, success, empty_hsm_profile_telemetry()
 
 
 def advance_h_group_lane(

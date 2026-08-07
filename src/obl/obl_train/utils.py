@@ -25,14 +25,13 @@ from functools import partial
 from flax.training.train_state import TrainState
 from omegaconf import OmegaConf
 from conventions.base import BaseConventionRewardWrapper
-from conventions.utils import HGroupRuntime, get_convention_runtime, get_verifier
+from conventions.utils import get_verifier
 from jaxmarl.wrappers.baselines import LogWrapper
 from llm_hanabi.game_seed import (
     key_from_game_seed,
     keys_from_game_seed_range,
     runtime_key_from_game_seed_key,
 )
-from obl.obl_train.conventions import h_group
 from obl.obl_train.hanabi_render import (
     format_card_identity,
     format_compact_game_state,
@@ -99,30 +98,13 @@ def save_model_checkpoint(train_state, run_name, wandb_run_name, process_id, con
 def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy_batch_size=1):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     h_group_route = config.get("VERIFIER_TYPE") == "h-group"
-    hsm_performance_enabled = bool(
-        config.get("HSM_EVAL_PERFORMANCE", False)
-    ) and h_group_route
     if h_group_route:
-        convention_runtime = get_convention_runtime(config)
-        assert isinstance(convention_runtime, HGroupRuntime)
         verifier = None
-        env = h_group.HGroupWrapper(
-            env,
-            implementation=convention_runtime.implementation,
-            semantic_profile=convention_runtime.semantic_profile,
-            accumulate_hsm_performance=hsm_performance_enabled,
-        )
+        env = LogWrapper(env)
     else:
         verifier, _ = get_verifier(config)
         env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)
     play_action_range = jnp.arange(env.hand_size, 2 * env.hand_size)
-    hsm_diagnostics = bool(config.get("HSM_EVAL_DIAGNOSTICS", False)) and not h_group_route
-    hsm_carry_enabled = hsm_diagnostics or hsm_performance_enabled
-    hsm_profile = (
-        h_group.semantic_profile_from_config(config)
-        if hsm_diagnostics
-        else None
-    )
 
     n = len(all_agents_params)
     sp_joint_policy_index_tuples = [tuple([i for _ in range(env.num_agents)]) for i in range(n)]
@@ -175,21 +157,10 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
 
     agent = Agent(config, env)
 
-    def play_game(rng, agents_params, generation_id):
+    def play_game(rng, agents_params):
         game_seed_key = rng
         rng = runtime_key_from_game_seed_key(game_seed_key)
         obs_O_, env_state = env.reset(game_seed_key)
-        if hsm_diagnostics:
-            hsm_archive = h_group.initialize_jaxmarl_evaluation_archive(
-                h_group.ArchiveReplaySpine(),
-                generation_id=generation_id,
-                state=env_state.env_state,
-            )
-            hsm_state = h_group.initialize_jaxmarl_evaluation_state(
-                hsm_archive
-            )
-        elif hsm_performance_enabled:
-            hsm_performance_totals = h_group.empty_hsm_performance_totals()
         hidden_states_L1W_ = [agent.initialize_hidden_state(config["RNN"], config["NUM_RNN_LAYERS"], 1, config["LAYER_WIDTH"]) for _ in agents_params]
         cum_reward = 0.0
         done = False
@@ -207,17 +178,11 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         ep_step = 1e-10 
 
         def cond_fn(val):
-            base_val = val[:-1] if hsm_carry_enabled else val
-            ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = base_val
+            ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = val
             return jnp.logical_not(done)
 
         def body_fn(val):
-            base_val = val[:-1] if hsm_carry_enabled else val
-            ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = base_val
-            if hsm_diagnostics:
-                hsm_state = val[-1]
-            elif hsm_performance_enabled:
-                hsm_performance_totals = val[-1]
+            ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, prev_action, action_matrix = val
             environment_legal_A_ = env.get_legal_moves(env_state.env_state)
             if h_group_route:
                 avail_actions_A_ = environment_legal_A_
@@ -301,21 +266,6 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             cur_player_idx = jnp.nonzero(env_state.env_state.cur_player_idx, size=1)[0][0]
             cur_action = actions_array.at[cur_player_idx].get()
 
-            if hsm_diagnostics:
-                authority_agent = env_state.env_state.seat_order[cur_player_idx]
-                legal_by_agent = jnp.stack(
-                    [environment_legal_A_[agent_id] for agent_id in env.agents]
-                )
-                selected_action = actions_array[authority_agent].astype(jnp.int8)
-                hsm_state = h_group.observe_jaxmarl_diagnostic_decision(
-                    h_group.ArchiveReplaySpine(),
-                    hsm_state,
-                    authority_legal_mask=legal_by_agent[authority_agent].astype(jnp.bool_),
-                    selected_action_id=selected_action,
-                    semantic_profile=hsm_profile,
-                    workflow="ordinary",
-                )
-
             action_matrix = jax.lax.cond(
                 prev_action > -1,
                 lambda am: am.at[prev_action, cur_action].add(1),
@@ -326,29 +276,8 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
             rng, _rng = jax.random.split(rng)
             obs_O_, env_state, reward, dones, info = env.step(_rng, env_state, actions)
 
-            if hsm_performance_enabled:
-                performance_sidecar = jax.tree.map(
-                    lambda value: value[0],
-                    info["hsm_performance_sidecar"],
-                )
-                hsm_performance_totals = h_group.add_hsm_performance(
-                    hsm_performance_totals,
-                    performance_sidecar,
-                )
-
             cum_reward += reward["__all__"]
-            if h_group_route:
-                action_time = info["hsm_action_time"]
-                final_follow = action_time.final_follow[0].astype(jnp.float32)
-                final_violation = action_time.final_violation[0].astype(jnp.float32)
-                cum_convention_applies += 1.0
-                cum_convention_played += final_follow
-                cum_convention_broken += final_violation
-                cum_convention_action_taken += jnp.logical_or(
-                    action_time.final_follow[0],
-                    action_time.final_violation[0],
-                ).astype(jnp.float32)
-            else:
+            if not h_group_route:
                 if conv_idx > -1:
                     info = jax.tree_util.tree_map(
                         lambda x: x[:, conv_idx], info["all_info"]
@@ -361,28 +290,11 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
                 ].mean()
             done = dones["__all__"]
             ep_step += 1
-            next_val = (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, cur_action, action_matrix)
-            if hsm_diagnostics:
-                return (*next_val, hsm_state)
-            if hsm_performance_enabled:
-                return (*next_val, hsm_performance_totals)
-            return next_val
+            return (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, cur_action, action_matrix)
 
         init_val = (ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, rng, done, env_state, obs_O_, hidden_states_L1W_, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, -1, action_matrix)
-        if hsm_diagnostics:
-            init_val = (*init_val, hsm_state)
-        elif hsm_performance_enabled:
-            init_val = (*init_val, hsm_performance_totals)
         loop_result = jax.lax.while_loop(cond_fn, body_fn, init_val)
-        base_result = loop_result[:-1] if hsm_carry_enabled else loop_result
-        ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, _, _, _, _, _, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, _, action_matrix = base_result
-        if hsm_diagnostics:
-            hsm_state = loop_result[-1]
-            h_group.log_evaluation_metrics(
-                hsm_state.metric_totals,
-                workflow="ordinary",
-                valid=hsm_state.valid,
-            )
+        ep_step, cum_reward, cum_convention_applies, cum_convention_played, cum_convention_broken, cum_convention_action_taken, _, _, _, _, _, num_plays, num_neither_known, num_color_known, num_rank_known, num_both_known, cum_conv_slot_action_taken, cum_conv_slot_neither_known, cum_conv_slot_color_known, cum_conv_slot_rank_known, cum_conv_slot_both_known, _, action_matrix = loop_result
     
         percent_neither_known = num_neither_known / num_plays 
         percent_color_known = num_color_known / num_plays
@@ -398,31 +310,17 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
         percent_convention_played = cum_convention_played / (cum_convention_action_taken) 
         percent_convention_broken = cum_convention_broken / (cum_convention_action_taken)
 
-        result = (cum_reward, (percent_neither_known, percent_color_known, percent_rank_known, percent_both_known, percent_conv_slot_neither_known, percent_conv_slot_color_known, percent_conv_slot_rank_known, percent_conv_slot_both_known, action_matrix, percent_convention_applies, percent_convention_played, percent_convention_broken, cum_convention_action_taken))
-        if hsm_diagnostics:
-            return (*result, hsm_state.valid)
-        if hsm_performance_enabled:
-            return (*result, loop_result[-1])
-        return result
+        return (cum_reward, (percent_neither_known, percent_color_known, percent_rank_known, percent_both_known, percent_conv_slot_neither_known, percent_conv_slot_color_known, percent_conv_slot_rank_known, percent_conv_slot_both_known, action_matrix, percent_convention_applies, percent_convention_played, percent_convention_broken, cum_convention_action_taken))
 
-    def evaluate_joint_policy(rngs, agents_params, generation_ids):
-        return jax.vmap(play_game, (0, None, 0))(
-            rngs, agents_params, generation_ids
-        )
+    def evaluate_joint_policy(rngs, agents_params):
+        return jax.vmap(play_game, (0, None))(rngs, agents_params)
 
     @jax.jit 
-    def evaluate_joint_policies_batch(rngs, joint_policies, generation_ids):
-        return jax.vmap(evaluate_joint_policy, (0, 0, 0))(
-            rngs, joint_policies, generation_ids
-        )
+    def evaluate_joint_policies_batch(rngs, joint_policies):
+        return jax.vmap(evaluate_joint_policy, (0, 0))(rngs, joint_policies)
 
     # --- Batched loop over joint policies ---
     J = rngs.shape[0]
-    # Archive Generation identity is lane-scoped, not seed-scoped: joint
-    # policies intentionally replay the same Game Seeds in independent lanes.
-    generation_ids = jnp.arange(
-        1, J * num_rollouts + 1, dtype=jnp.uint32
-    ).reshape((J, num_rollouts))
     scores_batch_outs = []
     percent_neither_known_batch_outs = []
     percent_color_known_batch_outs = []
@@ -437,27 +335,17 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     percent_convention_played_batch_outs = []
     percent_convention_broken_batch_outs = []
     cum_convention_action_taken_batch_outs = []
-    hsm_performance_batch_outs = []
     print(f"  {theme.muted('Progress:')}", flush=True)
     for start in range(0, J, joint_policy_batch_size):
         time_before_batch = time.time()
         stop = min(start + joint_policy_batch_size, J)
         rngs_batch = rngs[start:stop]
-        generation_ids_batch = generation_ids[start:stop]
         joint_policy_index_tuples_batch = joint_policy_index_tuples[start:stop]
         joint_policies_list_batch = [[all_agents_params[i] for i in index_tuple] for index_tuple in joint_policy_index_tuples_batch]
         joint_policies_batch = jax.tree.map(lambda *xs: jnp.stack(xs), *joint_policies_list_batch)
-        batch_result = evaluate_joint_policies_batch(
-            rngs_batch, joint_policies_batch, generation_ids_batch
+        cum_reward, metrics_result = evaluate_joint_policies_batch(
+            rngs_batch, joint_policies_batch
         )
-        if hsm_diagnostics:
-            cum_reward, metrics_result, hsm_valid = batch_result
-            h_group.require_valid_evaluation(hsm_valid)
-        elif hsm_performance_enabled:
-            cum_reward, metrics_result, hsm_performance_totals = batch_result
-            hsm_performance_batch_outs.append(hsm_performance_totals)
-        else:
-            cum_reward, metrics_result = batch_result
         (percent_neither_known, percent_color_known, percent_rank_known, percent_both_known, percent_conv_slot_neither_known, percent_conv_slot_color_known, percent_conv_slot_rank_known, percent_conv_slot_both_known, action_matrix, percent_convention_applies, percent_convention_played, percent_convention_broken, cum_convention_action_taken) = metrics_result
 
         scores_batch_outs.append(cum_reward)
@@ -583,22 +471,6 @@ def get_cross_play_scores(rng, all_agents_params, conv_idx, config, joint_policy
     )
     if config.get("EVAL_RETURN_SCORE_RAWS", False):
         result = (*result, xp_scores_raw)
-    if hsm_performance_enabled:
-        batched_performance = jax.tree.map(
-            lambda *values: jnp.concatenate(values, axis=0),
-            *hsm_performance_batch_outs,
-        )
-        performance_totals = h_group.reduce_hsm_performance_totals(
-            batched_performance
-        )
-        return (
-            *result,
-            {
-                "hsm_performance": h_group.hsm_performance_result(
-                    performance_totals
-                )
-            },
-        )
     return result
 
 
@@ -639,14 +511,8 @@ def render_self_play_game(
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     h_group_route = config.get("VERIFIER_TYPE") == "h-group"
     if h_group_route:
-        convention_runtime = get_convention_runtime(config)
-        assert isinstance(convention_runtime, HGroupRuntime)
         verifier = None
-        env = h_group.HGroupWrapper(
-            env,
-            implementation=convention_runtime.implementation,
-            semantic_profile=convention_runtime.semantic_profile,
-        )
+        env = LogWrapper(env)
     else:
         verifier, _ = get_verifier(config)
         env = BaseConventionRewardWrapper(env=env, verifier=verifier, r_mix=None)

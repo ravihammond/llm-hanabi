@@ -590,9 +590,10 @@ def make_train(config, run_name, wandb_run_name):
                             dict_to_log[f"{conv_str_repr}/{process_id}_eval/FracConventionBroken"] = sp_convention_metrics[2][process_id]
                             dict_to_log[f"{conv_str_repr}/{process_id}_eval/CumConventionActionTaken"] = sp_convention_metrics[3][process_id]
 
-                for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
-                    rng, _rng = jax.random.split(rng)
-                    log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
+                if config.get("VERIFIER_TYPE") != "h-group":
+                    for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
+                        rng, _rng = jax.random.split(rng)
+                        log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
 
                 rng, _rng = jax.random.split(rng)
                 log_eval_policy_metrics(_rng, -1, "All")

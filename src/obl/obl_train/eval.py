@@ -14,14 +14,13 @@ from flax.traverse_util import unflatten_dict
 from agent import Agent
 from networks import ActorCritic
 from conventions.unit import encode_convention
-from conventions.utils import get_convention_runtime, get_verifier
+from conventions.utils import get_verifier
 import time
 
 def evaluate(config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     if config.get("VERIFIER_TYPE") == "h-group":
-        convention_runtime = get_convention_runtime(config)
-        config["CONVENTIONS_STR"] = list(convention_runtime.labels)
+        config["CONVENTIONS_STR"] = ["HSM"]
     else:
         _, convention_labels = get_verifier(config)
         config["CONVENTIONS_STR"] = convention_labels
@@ -145,15 +144,16 @@ def evaluate(config):
                     print(f"{conv_str_repr} Seed {process_id} - FracConventionPlayed: {sp_convention_metrics[1][process_id]}")
                     print(f"{conv_str_repr} Seed {process_id} - FracConventionBroken: {sp_convention_metrics[2][process_id]}")
 
-        for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]): 
-            rng, _rng = jax.random.split(rng)
-            log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
+        if config.get("VERIFIER_TYPE") != "h-group":
+            for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
+                rng, _rng = jax.random.split(rng)
+                log_eval_policy_metrics(_rng, conv_idx, conv_str_repr)
 
         rng, _rng = jax.random.split(rng)
         log_eval_policy_metrics(_rng, -1, "All")
         
 
-    if config["EVAL_BELIEF_MODEL"]:
+    if config["EVAL_BELIEF_MODEL"] and config.get("VERIFIER_TYPE") != "h-group":
         for conv_idx, conv_str_repr in enumerate(config["CONVENTIONS_STR"]):
             bm_acc, conv_played = evaluate_belief_models(bm_train_state, actor_critic_params_stacked, conv_idx, config)
             print(f"{conv_str_repr} BM Accuracy:", bm_acc)
